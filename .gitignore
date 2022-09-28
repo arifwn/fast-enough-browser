@@ -1,0 +1,6 @@
+.venv
+*.code-workspace
+.tool-versions
+.envrc
+__pycache__
+*.pyc
