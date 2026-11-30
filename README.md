@@ -59,8 +59,10 @@ Tests import the installed package, so if you see `ModuleNotFoundError: No modul
 ### 6. Run the app
 
 ```sh
-feb                  # or: python -m fastenough
+python -m fastenough.browser [URL]   # or: feb [URL], python -m fastenough [URL]
 ```
+
+The launcher picks the user interface for your platform (Linux, macOS, Windows or Android desktop shell, falling back to the terminal shell when there is no display). Choose one explicitly with `--shell`, for example `--shell terminal`. None of the shells are implemented yet, so for now each one only says so.
 
 ## Writing tests
 

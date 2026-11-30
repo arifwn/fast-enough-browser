@@ -34,7 +34,8 @@ All modules live under the single `fastenough` package (see [ADR 0004](adr/0004-
 | `fastenough.js` | Engine-agnostic API (`js.api`) and the pure Python JavaScript engine. Optional native engine backends. | stdlib, `utils`. Native backends: their engine binding, behind an extra. |
 | `fastenough.webapi` | Bindings that expose `dom`, `net`, timers, `console`, etc. to any engine through `js.api`. | `dom`, `css`, `net`, `js.api`, `utils` |
 | `fastenough.renderer` | Style resolution, layout, painting to a display list, output backends. | stdlib, `utils`, `dom`, `css` |
-| `fastenough.ui` | The standalone browser: windows, tabs, chrome, input, event loop, page lifecycle. | everything above, plus platform toolkits behind extras |
+| `fastenough.ui` | The standalone browser: windows, tabs, chrome, input, event loop, page lifecycle, platform shells and shell selection. | everything above, plus platform toolkits behind extras |
+| `fastenough.browser` | Launcher (`python -m fastenough.browser`, `feb`): parses the command line and runs the shell `ui` selects for the platform. See [ADR 0008](adr/0008-browser-launcher-module.md). | `ui` |
 
 `webapi` is a proposed module. It exists so that `dom` stays usable without any JavaScript engine, `js` stays usable without a DOM, and the DOM bindings are written once and work with every engine.
 
@@ -43,6 +44,7 @@ All modules live under the single `fastenough` package (see [ADR 0004](adr/0004-
 Arrows point from a module to what it depends on. Dependencies only point downward, and cycles are forbidden.
 
 ```
+  browser   ──► ui
   ui        ──► renderer, webapi, net, js, dom, css
   webapi    ──► dom, css, net, js.api
   renderer  ──► dom, css
@@ -55,6 +57,7 @@ Arrows point from a module to what it depends on. Dependencies only point downwa
 
 ```mermaid
 graph TD
+  browser --> ui
   ui --> renderer
   ui --> webapi
   ui --> net
@@ -73,6 +76,7 @@ Key rules:
 - `css` never imports `dom`. Selector matching and the cascade work against a small duck-typed *element protocol* (tag name, attributes, parent, siblings, and a few state flags). `dom` elements implement it, and so can lxml trees, other DOM libraries, or test doubles.
 - `dom` never imports `js` or `net`. Scripts and subresources are discovered by the parser and handed to whoever drives the page (normally `ui`, or a headless driver).
 - `renderer` never fetches anything. Images, fonts and stylesheets reach it through a loader callback supplied by the caller.
+- No module imports `ui` except `browser`, the entry point ([ADR 0008](adr/0008-browser-launcher-module.md)).
 - Only `ui` and optional engine backends may have third-party dependencies, and only behind extras.
 
 ## Page load data flow
@@ -108,7 +112,7 @@ The component that runs this loop (the *page driver*) owns the event loop, sched
 | Library: scripted DOM | `dom`, `js`, `webapi` | Running page scripts against a parsed document without rendering. |
 | Headless rendering | `net`, `dom`, `css`, `renderer` (+ `js`) | Generating a PNG screenshot of a page. |
 | Text-mode browser | all, with the terminal shell | A lynx-like browser in a console. |
-| Standalone GUI browser | all, with a platform shell | `feb https://example.com` |
+| Standalone GUI browser | all, with a platform shell | `python -m fastenough.browser https://example.com` (or `feb`) |
 
 ## Python version policy
 

@@ -30,6 +30,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0005](0005-pluggable-js-engine-interface.md) | Pluggable JavaScript engine interface | Accepted |
 | [0006](0006-renderer-display-list-and-output-backends.md) | Renderer display list and output backends | Accepted |
 | [0007](0007-src-layout.md) | src layout | Accepted |
+| [0008](0008-browser-launcher-module.md) | Browser launcher module | Accepted |
 
 ## Template
 

@@ -4,7 +4,7 @@ This file provides guidance to AI Coding Agent when working with code in this re
 
 ## Project
 
-`fastenough` is an early-stage web browser written in Python (GPLv3). Most of it is still scaffolding: the CLI entry point only prints "coming soon...", and `src/fastenough/js`, `renderer`, `ui` and `utils` are empty directories reserved for future subsystems. The only real code so far is the DOM layer (`dom`) and the CSS selector engine (`css.selectors`). The package uses the `src/` layout: code lives in `src/fastenough/`.
+`fastenough` is an early-stage web browser written in Python (GPLv3). Most of it is still scaffolding: the launcher (`browser`) picks a platform shell from `ui`, but every shell is a placeholder that prints "not implemented yet", and `src/fastenough/js`, `renderer` and `utils` are empty directories reserved for future subsystems. The only real code so far is the DOM layer (`dom`) and the CSS selector engine (`css.selectors`). The package uses the `src/` layout: code lives in `src/fastenough/`.
 
 There is no rendering/UI dependency yet. `pygame` was removed because upstream has no Python 3.15 support; when the renderer starts, `pygame-ce` is the intended candidate (it is a drop-in `import pygame` replacement).
 
@@ -26,7 +26,7 @@ python -m venv .venv                  # only needed if .venv is missing
 ## Commands
 
 ```sh
-python -m fastenough                  # run the app (same as the `feb` console script)
+python -m fastenough.browser [URL]    # run the app (same as `python -m fastenough` and `feb`)
 .venv/bin/pytest                      # run all tests
 .venv/bin/pytest tests/dom/test_element.py::test_invalid_selector_raises  # one test
 .venv/bin/ruff check .                # lint
@@ -52,7 +52,9 @@ The target design lives in `docs/`: `docs/architecture.md` (module map and depen
 
 What exists today:
 
-- `src/fastenough/__init__.py` holds `__version__` (read by `pyproject.toml`) and `execute_from_command_line()`, the entry point used by both `__main__.py` and the `feb` script.
+- `src/fastenough/__init__.py` holds `__version__` (read by `pyproject.toml`) and `execute_from_command_line()`, used by `__main__.py` and the `feb` script. It lazily delegates to `fastenough.browser.main`.
+- `src/fastenough/browser/`: the launcher (ADR 0008). `main(argv)` parses `[URL] [--shell NAME] [--version]`, calls `ui.select_shell` and runs the shell. It is the only module allowed to import `ui`.
+- `src/fastenough/ui/`: `SHELLS` (name to module), `default_shells(platform)`, `load_shell(name)`, `select_shell(name=None)`, `ShellUnavailableError`. Shell modules in `ui/shells/` (`linux`, `macos`, `windows`, `android`, `terminal`) provide `available()` and `run(url) -> int`, and are imported lazily so `import fastenough.ui` never needs a toolkit (checked in `tests/test_dependencies.py`).
 - `src/fastenough/dom/`: `dom.parse(html)` (or `DOMLoader().from_string(html)`) returns a `Document`. `parser.py` tokenizes with the stdlib `html.parser` and builds the tree with a simplified WHATWG tree builder (implicit html/head/body, void elements, common implied end tags; no adoption agency, foster parenting or implicit tbody). A new parser is created per call, so parsing is thread-safe. `nodes.py` holds `Node`, `ParentNode`, `Document`, `DocumentType`, `Element`, `CharacterData`, `Text`, `Comment` (with `__slots__`); there is exactly one Python object per node. Elements expose `queryselector` (returns `None` when nothing matches), `queryselectorall`, `matches`, `tag_name`, `attributes` (read-only mapping), `get/set/has/remove_attribute`, `id`, `class_list`, `children`, `child_nodes`, sibling/parent accessors, `text_content`, `append`, `remove`. Per-element state such as `computed_style` is set in `__init__`, never as mutable class attributes.
 - `src/fastenough/css/selectors.py`: selector parser and matcher (`compile(text)` is cached and returns a `Selector` with `matches`/`select`; invalid or unsupported selectors raise `SelectorError`, a `ValueError`). It matches any object implementing the element protocol in its docstring and must never import `dom`.
 - `src/fastenough/css/data/default_css/html.css` is the user-agent stylesheet (taken from WebKit/KHTML, LGPL header retained). The CSS engine that will consume it does not exist yet. It is shipped via `[tool.setuptools.package-data]`; load it with `importlib.resources.files("fastenough")`, not a filesystem path.

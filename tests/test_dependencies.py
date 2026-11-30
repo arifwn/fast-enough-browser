@@ -13,12 +13,17 @@ CORE_MODULES = [
     "fastenough.css",
     "fastenough.css.selectors",
     "fastenough.dom",
+    # Not core, but importing them must not pull in a toolkit: shells load lazily.
+    "fastenough.ui",
+    "fastenough.browser",
 ]
 
-# Allowed fastenough imports per module (ADR 0003). Only modules with code are listed.
+# Allowed fastenough imports per module (ADR 0003, ADR 0008). Only modules with
+# code are listed. `ui` may import anything, so it is not listed.
 ALLOWED_IMPORTS = {
     "css": set(),
     "dom": {"css"},
+    "browser": {"ui"},
 }
 
 

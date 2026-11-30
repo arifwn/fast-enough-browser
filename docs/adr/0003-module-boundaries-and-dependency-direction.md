@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-30
+- Amended by: [0008](0008-browser-launcher-module.md) (rule 4: `browser` may import `ui`)
 
 ## Context
 
