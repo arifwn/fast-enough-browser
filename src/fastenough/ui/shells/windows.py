@@ -1,12 +1,14 @@
-"""Windows desktop shell. Toolkit not chosen yet."""
+"""Windows desktop shell. Toolkit not chosen yet (see docs/adr/0009)."""
 
 import sys
 
 from . import not_implemented
 
 
-def available() -> bool:
-    return sys.platform in ("win32", "cygwin")
+def probe() -> str | None:
+    if sys.platform not in ("win32", "cygwin"):
+        return "only runs on Windows"
+    return None
 
 
 def run(url: str | None) -> int:

@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-30
+- Amended by: [0009](0009-platform-shells-extras-and-discovery.md) (shell interface, discovery and selection)
 - Amends: [0003](0003-module-boundaries-and-dependency-direction.md), rule 4
 
 ## Context

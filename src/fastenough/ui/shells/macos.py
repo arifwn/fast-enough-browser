@@ -1,12 +1,18 @@
-"""macOS desktop shell. Toolkit not chosen yet."""
+"""macOS desktop shell: AppKit through PyObjC (``pip install fastenough[macos]``)."""
 
 import sys
 
 from . import not_implemented
 
 
-def available() -> bool:
-    return sys.platform == "darwin"
+def probe() -> str | None:
+    if sys.platform != "darwin":
+        return "only runs on macOS"
+    try:
+        import AppKit  # noqa: F401
+    except ImportError:
+        return "PyObjC is not installed (pip install fastenough[macos])"
+    return None
 
 
 def run(url: str | None) -> int:

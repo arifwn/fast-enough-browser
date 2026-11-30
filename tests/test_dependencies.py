@@ -1,9 +1,12 @@
 """Architecture checks from docs/adr/0002 (stdlib only) and 0003 (dependency direction)."""
 
 import ast
+import importlib.util
 import subprocess
 import sys
+import sysconfig
 from importlib.resources import files
+from pathlib import Path
 
 import pytest
 
@@ -40,8 +43,25 @@ def test_core_module_imports_only_stdlib(module):
     )
     loaded = {name.partition(".")[0] for name in result.stdout.split()}
 
-    third_party = sorted(loaded - set(sys.stdlib_module_names) - {"fastenough"})
+    third_party = sorted(
+        name
+        for name in loaded - set(sys.stdlib_module_names) - {"fastenough"}
+        if not _in_stdlib_dir(name)
+    )
     assert third_party == []
+
+
+def _in_stdlib_dir(name):
+    """Whether module ``name`` is a file in the standard library directory.
+
+    ``sys.stdlib_module_names`` omits some private helpers, such as
+    ``_missing_stdlib_info`` (imported by ``traceback``).
+    """
+    spec = importlib.util.find_spec(name)
+    if spec is None or spec.origin is None:
+        return False
+    stdlib = {Path(sysconfig.get_path(key)) for key in ("stdlib", "platstdlib")}
+    return Path(spec.origin).parent in stdlib
 
 
 def _fastenough_imports(path):

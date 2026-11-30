@@ -1,0 +1,23 @@
+"""GNOME desktop shell: GTK 4 through PyGObject (``pip install fastenough[gnome]``)."""
+
+import os
+
+from . import not_implemented
+
+
+def probe() -> str | None:
+    if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
+        return "no display (DISPLAY and WAYLAND_DISPLAY are unset)"
+    try:
+        import gi
+    except ImportError:
+        return "PyGObject is not installed (pip install fastenough[gnome])"
+    try:
+        gi.require_version("Gtk", "4.0")
+    except ValueError:
+        return "GTK 4 is not installed (install it with the system package manager)"
+    return None
+
+
+def run(url: str | None) -> int:
+    return not_implemented("gnome")

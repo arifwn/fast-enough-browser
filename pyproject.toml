@@ -16,8 +16,21 @@ dependencies = []
 [project.urls]
 Source = "https://github.com/arifwn/fast-enough-browser"
 
+[project.optional-dependencies]
+# Extras are named after the shell they enable (ADR 0009).
+gnome = ["PyGObject>=3.50"]
+macos = ["pyobjc-framework-Cocoa>=10.3"]
+
 [project.scripts]
 feb = "fastenough:execute_from_command_line"
+
+# Shell name -> module. Other distributions can register shells here too.
+[project.entry-points."fastenough.shells"]
+android = "fastenough.ui.shells.android"
+gnome = "fastenough.ui.shells.gnome"
+macos = "fastenough.ui.shells.macos"
+terminal = "fastenough.ui.shells.terminal"
+windows = "fastenough.ui.shells.windows"
 
 [tool.setuptools.dynamic]
 version = {attr = "fastenough.__version__"}

@@ -31,6 +31,8 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0006](0006-renderer-display-list-and-output-backends.md) | Renderer display list and output backends | Accepted |
 | [0007](0007-src-layout.md) | src layout | Accepted |
 | [0008](0008-browser-launcher-module.md) | Browser launcher module | Accepted |
+| [0009](0009-platform-shells-extras-and-discovery.md) | Platform shells, extras and shell discovery | Accepted |
+| [0010](0010-stdlib-terminal-shell.md) | Standard library terminal shell | Accepted |
 
 ## Template
 

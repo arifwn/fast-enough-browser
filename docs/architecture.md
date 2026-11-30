@@ -12,7 +12,7 @@ The browser is assembled from modules that are useful on their own. Another proj
 2. **Independent modules.** Each module has a documented public API, a narrow set of allowed dependencies, and can be used without the others (beyond those dependencies). See [ADR 0003](adr/0003-module-boundaries-and-dependency-direction.md).
 3. **Swappable JavaScript engine.** The pure Python engine is the default. Wrappers around SpiderMonkey and V8 can be selected at runtime through the same interface. See [ADR 0005](adr/0005-pluggable-js-engine-interface.md).
 4. **Many output targets.** The same rendering pipeline produces pixels for a GUI window, a raw RGBA buffer, a PNG file, or a character grid for a text-mode browser. See [ADR 0006](adr/0006-renderer-display-list-and-output-backends.md).
-5. **Multiplatform UI.** Standalone shells for Linux, macOS, Windows and Android, plus a terminal shell. Platform dependencies are confined to `ui`.
+5. **Multiplatform UI.** `pip install fastenough` alone gives a stdlib-only terminal shell. Native shells (GNOME, macOS, later Windows and Android) are one extra away, for example `fastenough[gnome]`, and are picked automatically when they can run ([ADR 0009](adr/0009-platform-shells-extras-and-discovery.md), [ADR 0010](adr/0010-stdlib-terminal-shell.md)). Platform dependencies are confined to `ui`.
 
 ## Non-goals (for now)
 
@@ -35,7 +35,7 @@ All modules live under the single `fastenough` package (see [ADR 0004](adr/0004-
 | `fastenough.webapi` | Bindings that expose `dom`, `net`, timers, `console`, etc. to any engine through `js.api`. | `dom`, `css`, `net`, `js.api`, `utils` |
 | `fastenough.renderer` | Style resolution, layout, painting to a display list, output backends. | stdlib, `utils`, `dom`, `css` |
 | `fastenough.ui` | The standalone browser: windows, tabs, chrome, input, event loop, page lifecycle, platform shells and shell selection. | everything above, plus platform toolkits behind extras |
-| `fastenough.browser` | Launcher (`python -m fastenough.browser`, `feb`): parses the command line and runs the shell `ui` selects for the platform. See [ADR 0008](adr/0008-browser-launcher-module.md). | `ui` |
+| `fastenough.browser` | Launcher (`python -m fastenough.browser`, `feb`): parses the command line and runs the shell `ui` selects for the platform. See [ADR 0008](adr/0008-browser-launcher-module.md) and [ADR 0009](adr/0009-platform-shells-extras-and-discovery.md). | `ui` |
 
 `webapi` is a proposed module. It exists so that `dom` stays usable without any JavaScript engine, `js` stays usable without a DOM, and the DOM bindings are written once and work with every engine.
 

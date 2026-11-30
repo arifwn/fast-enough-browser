@@ -5,8 +5,10 @@ import sys
 from . import not_implemented
 
 
-def available() -> bool:
-    return sys.platform == "android"
+def probe() -> str | None:
+    if sys.platform != "android":
+        return "only runs on Android"
+    return None
 
 
 def run(url: str | None) -> int:

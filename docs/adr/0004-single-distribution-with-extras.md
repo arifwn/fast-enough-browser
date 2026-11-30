@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-30
+- Amended by: [0009](0009-platform-shells-extras-and-discovery.md) (`ui` extras are named after the shell: `gnome`, `macos`)
 
 ## Context
 
