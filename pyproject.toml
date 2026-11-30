@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=84"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fastenough"
+dynamic = ["version"]
+description = "A web browser written in Python"
+readme = "README.md"
+requires-python = ">=3.15"
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
+authors = [{name = "Arif Widi Nugroho", email = "arif@sainsmograf.com"}]
+dependencies = [
+    "lxml==6.2.1",
+    "cssselect==1.6.0",
+]
+
+[project.urls]
+Source = "https://github.com/arifwn/fast-enough-browser"
+
+[project.scripts]
+feb = "fastenough:execute_from_command_line"
+
+[tool.setuptools.dynamic]
+version = {attr = "fastenough.__version__"}
+
+[tool.setuptools.packages.find]
+include = ["fastenough*"]
