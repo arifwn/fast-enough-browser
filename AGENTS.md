@@ -23,6 +23,10 @@ python -m venv .venv                  # only needed if .venv is missing
 
 `.tool-versions` is committed and is the single source for the exact interpreter version (asdf and mise read it). When bumping Python, update it together with `requires-python` and the ruff `target-version` in `pyproject.toml` as needed. The step-by-step setup for new contributors lives in `README.md` ("Getting started"); keep it in sync when setup changes.
 
+## Secrets
+
+`.envrc` (git-ignored, loaded by direnv) holds secrets such as the PyPI upload token (`TWINE_PASSWORD`, `UV_PUBLISH_TOKEN`). Never read, print, `cat`, `grep` or `source`-and-echo it, and never commit it: anything you read ends up in the session transcript. To check that a variable is set without revealing it, use something like `test -n "$TWINE_PASSWORD" && echo set`. If you need to change `.envrc`, ask the user to do it, or write placeholder values only.
+
 ## Commands
 
 ```sh
