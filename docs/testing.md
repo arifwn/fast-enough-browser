@@ -68,7 +68,7 @@ tests/
   ui/
 ```
 
-Repository-level developer scripts live in `tools/`. `tools/update_html5lib_expected_failures.py` regenerates `tests/dom/conformance/expected_failures.txt` from the vendored tree-construction suite. `tools/bench_parse.py` times `dom.parse` (and optionally the tokenizer alone with `--tokenizer`) on a deterministic 1 MB synthetic page and on the concatenated tree-construction `#data` inputs, best of 5. The tokenizer expected-failures file is edited by hand (there is no generator for it).
+Repository-level developer scripts live in `tools/`. `tools/update_html5lib_expected_failures.py` regenerates `tests/dom/conformance/expected_failures.txt` from the vendored tree-construction suite. `tools/bench_parse.py` times `dom.parse` (and optionally the tokenizer alone with `--tokenizer`) on a deterministic 1 MB synthetic page, a deterministic 1 MB content-heavy page (character references, comments and inline scripts), and the concatenated tree-construction `#data` inputs, best of 5. The tokenizer expected-failures file is edited by hand (there is no generator for it).
 
 Rules:
 

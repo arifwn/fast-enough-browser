@@ -1,8 +1,10 @@
 """Benchmark ``dom.parse`` and the tokenizer on deterministic inputs.
 
-Two inputs are used: a synthetic, tag-heavy page of about 1 MB (built without
-randomness) and every ``#data`` section of the vendored html5lib tree-construction
-suite concatenated. Each measurement is the best of five runs.
+Three inputs are used: a synthetic, tag-heavy page of about 1 MB, a
+content-heavy page of about 1 MB full of character references, comments and
+inline scripts (all built without randomness), and every ``#data`` section of
+the vendored html5lib tree-construction suite concatenated. Each measurement is
+the best of five runs.
 
     .venv/bin/python tools/bench_parse.py
     .venv/bin/python tools/bench_parse.py --tokenizer
@@ -65,6 +67,46 @@ def synthetic_page(target=1_000_000):
     return "".join(parts)
 
 
+def content_page(target=1_000_000):
+    """Build a deterministic, content-heavy page of about ``target`` characters.
+
+    It stresses the paths that used to grow quadratically: long comments, named
+    references in text and attribute values, text with a lone ``<``, and inline
+    script blocks full of ``<`` and ``&&``.
+    """
+    parts = [
+        '<!DOCTYPE html><html><head><meta charset="utf-8">',
+        "<title>Content benchmark</title></head><body>",
+        "<!-- " + ("A generated page for the parser benchmark. " * 20) + "-->",
+    ]
+    script_body = "".join(
+        f"if (item{line} < limit && limit > 0) {{ values.push('a<b'); }}\n"
+        for line in range(12)
+    )
+    length = sum(len(part) for part in parts)
+    index = 0
+    while length < target:
+        block = (
+            f'<article class="entry entry-{index % 11}" id="entry-{index}">'
+            f"<!-- entry {index}: " + ("metadata " * 30) + "-->"
+            f"<h2>Entry {index}</h2>"
+            f"<p>Copyright &copy; 2026 Example &nbsp; all rights reserved. "
+            f"Values 1 < 2 &amp;&amp; 3 &gt; 2 stay in text.</p>"
+            f'<p><a href="/search?q=item+{index}&amp;page={index % 10}'
+            f'&amp;sort=asc&amp;lang=en">result {index}</a></p>'
+            f'<div class="panel" data-config="'
+            + ("key=value&amp;" * 12)
+            + f'id={index}&amp;mode=full">'
+            f"<script>{script_body}</script>"
+            f"</div></article>"
+        )
+        parts.append(block)
+        length += len(block)
+        index += 1
+    parts.append("</body></html>")
+    return "".join(parts)
+
+
 def suite_input():
     cases = load_suite().discover_cases()
     return "\n".join(case.data for case in cases)
@@ -103,6 +145,7 @@ def main():
 
     inputs = {
         "synthetic page": synthetic_page(),
+        "content page": content_page(),
         "tree-construction #data": suite_input(),
     }
 

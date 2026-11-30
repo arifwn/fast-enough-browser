@@ -242,12 +242,40 @@ class Doctype:
         )
 
 
+class _Parts:
+    """A string buffer that appends without copying the text built so far.
+
+    ``text += more`` on an object attribute copies the whole string every time,
+    because CPython only optimizes ``+=`` for locals. A long run built one piece
+    at a time is therefore quadratic. Keeping the pieces in a list and joining
+    them once, when the token is emitted, keeps it linear.
+    """
+
+    __slots__ = ("_pieces",)
+
+    def __init__(self, text=""):
+        self._pieces = [text] if text else []
+
+    def __bool__(self):
+        return bool(self._pieces)
+
+    def append(self, text):
+        if text:
+            self._pieces.append(text)
+
+    def clear(self):
+        self._pieces.clear()
+
+    def value(self):
+        return "".join(self._pieces)
+
+
 class _Attribute:
     __slots__ = ("name", "value")
 
     def __init__(self):
-        self.name = ""
-        self.value = ""
+        self.name = _Parts()
+        self.value = _Parts()
 
 
 class _EOFType(str):
@@ -270,6 +298,11 @@ _ALPHA = _UPPER_ALPHA | _LOWER_ALPHA
 _DIGITS = frozenset("0123456789")
 _ALNUM = _ALPHA | _DIGITS
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+# Lowercasing a whole run with ``str.lower`` would also change non-ASCII
+# characters, and the state machine only folds ASCII upper-case letters. This
+# translation table does exactly that, one code point at a time.
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 # ASCII controls other than ASCII whitespace and NULL, see "Preprocessing the
 # input stream". DEL and the C1 controls are controls too.
@@ -350,16 +383,34 @@ _C1_REPLACEMENTS = {
 
 # Runs of ordinary characters for the states that would otherwise consume one
 # character at a time. The match stops at the first character with special
-# meaning in that state.
+# meaning in that state, so the state machine still handles every special case.
 _RUN_PATTERNS = {
     State.DATA: re.compile(r"[&<\x00]"),
     State.RCDATA: re.compile(r"[&<\x00]"),
     State.RAWTEXT: re.compile(r"[<\x00]"),
     State.SCRIPT_DATA: re.compile(r"[<\x00]"),
     State.PLAINTEXT: re.compile(r"[\x00]"),
+    State.CDATA_SECTION: re.compile(r"\]"),
+    State.TAG_NAME: re.compile(r"[ \t\n\f/>\x00]"),
+    State.ATTRIBUTE_NAME: re.compile(r"[ \t\n\f/=>\x00\"'<]"),
     State.ATTRIBUTE_VALUE_DOUBLE_QUOTED: re.compile(r'["&\x00]'),
     State.ATTRIBUTE_VALUE_SINGLE_QUOTED: re.compile(r"['&\x00]"),
     State.ATTRIBUTE_VALUE_UNQUOTED: re.compile(r"[\t\n\f &>\x00\"'<=`]"),
+    State.RCDATA_END_TAG_NAME: re.compile(r"[^A-Za-z]"),
+    State.RAWTEXT_END_TAG_NAME: re.compile(r"[^A-Za-z]"),
+    State.SCRIPT_DATA_END_TAG_NAME: re.compile(r"[^A-Za-z]"),
+    State.SCRIPT_DATA_ESCAPED: re.compile(r"[<\-\x00]"),
+    State.SCRIPT_DATA_ESCAPED_END_TAG_NAME: re.compile(r"[^A-Za-z]"),
+    State.SCRIPT_DATA_DOUBLE_ESCAPE_START: re.compile(r"[^A-Za-z]"),
+    State.SCRIPT_DATA_DOUBLE_ESCAPED: re.compile(r"[<\-\x00]"),
+    State.SCRIPT_DATA_DOUBLE_ESCAPE_END: re.compile(r"[^A-Za-z]"),
+    State.BOGUS_COMMENT: re.compile(r"[>\x00]"),
+    State.COMMENT: re.compile(r"[<\-\x00]"),
+    State.DOCTYPE_NAME: re.compile(r"[ \t\n\f>\x00]"),
+    State.DOCTYPE_PUBLIC_IDENTIFIER_DOUBLE_QUOTED: re.compile(r'["\x00>]'),
+    State.DOCTYPE_PUBLIC_IDENTIFIER_SINGLE_QUOTED: re.compile(r"['\x00>]"),
+    State.DOCTYPE_SYSTEM_IDENTIFIER_DOUBLE_QUOTED: re.compile(r'["\x00>]'),
+    State.DOCTYPE_SYSTEM_IDENTIFIER_SINGLE_QUOTED: re.compile(r"['\x00>]"),
 }
 
 # Index the per-state tables by ``State.value``: an enum hash is a surprising
@@ -369,20 +420,13 @@ for _state, _pattern in _RUN_PATTERNS.items():
     _RUN_PATTERNS_BY_VALUE[_state.value] = _pattern
 del _state, _pattern
 
-_ATTRIBUTE_RUN_STATES = frozenset(
+_ATTRIBUTE_RETURN_STATES = frozenset(
     {
         State.ATTRIBUTE_VALUE_DOUBLE_QUOTED,
         State.ATTRIBUTE_VALUE_SINGLE_QUOTED,
         State.ATTRIBUTE_VALUE_UNQUOTED,
     }
 )
-
-_ATTRIBUTE_RUN_BY_VALUE = [False] * (len(State) + 1)
-for _state in _ATTRIBUTE_RUN_STATES:
-    _ATTRIBUTE_RUN_BY_VALUE[_state.value] = True
-del _state
-
-_ATTRIBUTE_RETURN_STATES = _ATTRIBUTE_RUN_STATES
 
 
 def _is_alpha(char):
@@ -436,7 +480,7 @@ class Tokenizer:
         self._current = _EOF
         self._reconsume = False
         self._out = deque()
-        self._text = ""
+        self._text = _Parts()
         self._done = False
         self.on_error = on_error
 
@@ -447,9 +491,9 @@ class Tokenizer:
         self._char_ref_buffer = ""
         self._char_ref_code = 0
         self.return_state = State.DATA
-        self.temp_buffer = ""
+        self.temp_buffer = _Parts()
 
-        self.tag_name = ""
+        self.tag_name = _Parts()
         self.tag_attrs = []
         self.tag_seen = set()
         self.tag_self_closing = False
@@ -457,8 +501,11 @@ class Tokenizer:
         self.attr = None
         self.attr_checked = False
 
-        self.comment_data = ""
+        self.comment_data = _Parts()
         self.doctype = None
+        self._doctype_name = None
+        self._doctype_public_id = None
+        self._doctype_system_id = None
 
     @property
     def state(self):
@@ -489,8 +536,8 @@ class Tokenizer:
                 yield self._out.popleft()
             if self._done:
                 if self._text:
-                    text = self._text
-                    self._text = ""
+                    text = self._text.value()
+                    self._text.clear()
                     yield Character(text)
                 return
             self._step()
@@ -510,10 +557,7 @@ class Tokenizer:
             if end > self._pos:
                 self._report_stream_errors(self._pos, end)
                 run = self._input[self._pos : end]
-                if _ATTRIBUTE_RUN_BY_VALUE[state_value]:
-                    self._append_attribute_value(run)
-                else:
-                    self._chars(run)
+                _RUN_APPENDERS_BY_VALUE[state_value](self, run)
                 self._pos = end
                 return
 
@@ -536,13 +580,13 @@ class Tokenizer:
             self.on_error(code)
 
     def _chars(self, text):
-        if text:
-            self._text += text
+        self._text.append(text)
 
     def _emit(self, token):
         if self._text:
-            self._out.append(Character(self._text))
-            self._text = ""
+            text = self._text.value()
+            self._text.clear()
+            self._out.append(Character(text))
         self._out.append(token)
 
     def _emit_eof(self):
@@ -570,7 +614,7 @@ class Tokenizer:
 
     def _new_tag(self, is_end):
         self.tag_is_end = is_end
-        self.tag_name = ""
+        self.tag_name = _Parts()
         self.tag_attrs = []
         self.tag_seen = set()
         self.tag_self_closing = False
@@ -584,48 +628,91 @@ class Tokenizer:
 
     def _append_attribute_value(self, text):
         if self.attr is not None:
-            self.attr.value += text
+            self.attr.value.append(text)
+
+    def _append_text(self, text):
+        self._chars(text)
+
+    def _append_comment(self, text):
+        self.comment_data.append(text)
+
+    def _append_tag_name(self, text):
+        self.tag_name.append(text.translate(_ASCII_LOWER))
+
+    def _append_attribute_name(self, text):
+        self.attr.name.append(text.translate(_ASCII_LOWER))
+
+    def _append_end_tag_name(self, text):
+        self.tag_name.append(text.translate(_ASCII_LOWER))
+        self.temp_buffer.append(text)
+
+    def _append_doctype_name(self, text):
+        self._doctype_name.append(text.translate(_ASCII_LOWER))
+
+    def _append_doctype_public_id(self, text):
+        self._doctype_public_id.append(text)
+
+    def _append_doctype_system_id(self, text):
+        self._doctype_system_id.append(text)
+
+    def _append_double_escape_name(self, text):
+        self.temp_buffer.append(text.translate(_ASCII_LOWER))
+        self._chars(text)
 
     def _check_attribute(self):
         if self.attr is None or self.attr_checked:
             return
         self.attr_checked = True
-        if self.attr.name in self.tag_seen:
+        name = self.attr.name.value()
+        if name in self.tag_seen:
             self._error("duplicate-attribute")
             self.tag_attrs.remove(self.attr)
         else:
-            self.tag_seen.add(self.attr.name)
+            self.tag_seen.add(name)
 
     def _appropriate_end_tag(self):
-        return self.last_start_tag is not None and self.tag_name == self.last_start_tag
+        return (
+            self.last_start_tag is not None
+            and self.tag_name.value() == self.last_start_tag
+        )
 
     def _emit_tag(self):
         self._check_attribute()
         attributes = {}
         for attribute in self.tag_attrs:
-            attributes[attribute.name] = attribute.value
+            attributes[attribute.name.value()] = attribute.value.value()
+        name = self.tag_name.value()
         if self.tag_is_end:
             if self.tag_attrs:
                 self._error("end-tag-with-attributes")
             if self.tag_self_closing:
                 self._error("end-tag-with-trailing-solidus")
-            self._emit(EndTag(self.tag_name))
+            self._emit(EndTag(name))
         else:
-            self._emit(StartTag(self.tag_name, attributes, self.tag_self_closing))
-            self.last_start_tag = self.tag_name
+            self._emit(StartTag(name, attributes, self.tag_self_closing))
+            self.last_start_tag = name
 
     # Comments and DOCTYPEs
 
     def _new_comment(self, data=""):
-        self.comment_data = data
+        self.comment_data = _Parts(data)
 
     def _emit_comment(self):
-        self._emit(Comment(self.comment_data))
+        self._emit(Comment(self.comment_data.value()))
 
     def _new_doctype(self, name=None):
         self.doctype = Doctype(name, None, None, False)
+        self._doctype_name = _Parts(name) if name is not None else None
+        self._doctype_public_id = None
+        self._doctype_system_id = None
 
     def _emit_doctype(self):
+        if self._doctype_name is not None:
+            self.doctype.name = self._doctype_name.value()
+        if self._doctype_public_id is not None:
+            self.doctype.public_id = self._doctype_public_id.value()
+        if self._doctype_system_id is not None:
+            self.doctype.system_id = self._doctype_system_id.value()
         self._emit(self.doctype)
         self.doctype = None
 
@@ -811,18 +898,18 @@ class Tokenizer:
             self._error("eof-in-tag")
             self._emit_eof()
         elif _is_upper_alpha(char):
-            self.tag_name += char.lower()
+            self.tag_name.append(char.lower())
         elif char == "\x00":
             self._error("unexpected-null-character")
-            self.tag_name += "\ufffd"
+            self.tag_name.append("\ufffd")
         else:
-            self.tag_name += char
+            self.tag_name.append(char)
 
     # 13.2.5.9 RCDATA less-than sign state
 
     def _rcdata_less_than_sign_state(self, char):
         if char == "/":
-            self.temp_buffer = ""
+            self.temp_buffer.clear()
             self._state = State.RCDATA_END_TAG_OPEN.value
         else:
             self._chars("<")
@@ -847,7 +934,7 @@ class Tokenizer:
 
     def _rawtext_less_than_sign_state(self, char):
         if char == "/":
-            self.temp_buffer = ""
+            self.temp_buffer.clear()
             self._state = State.RAWTEXT_END_TAG_OPEN.value
         else:
             self._chars("<")
@@ -872,7 +959,7 @@ class Tokenizer:
 
     def _script_data_less_than_sign_state(self, char):
         if char == "/":
-            self.temp_buffer = ""
+            self.temp_buffer.clear()
             self._state = State.SCRIPT_DATA_END_TAG_OPEN.value
         elif char == "!":
             self._state = State.SCRIPT_DATA_ESCAPE_START.value
@@ -975,10 +1062,10 @@ class Tokenizer:
 
     def _script_data_escaped_less_than_sign_state(self, char):
         if char == "/":
-            self.temp_buffer = ""
+            self.temp_buffer.clear()
             self._state = State.SCRIPT_DATA_ESCAPED_END_TAG_OPEN.value
         elif _is_alpha(char):
-            self.temp_buffer = ""
+            self.temp_buffer.clear()
             self._chars("<")
             self._reconsume_in(State.SCRIPT_DATA_DOUBLE_ESCAPE_START)
         else:
@@ -1004,16 +1091,16 @@ class Tokenizer:
 
     def _script_data_double_escape_start_state(self, char):
         if char in _WHITESPACE or char in "/>":
-            if self.temp_buffer == "script":
+            if self.temp_buffer.value() == "script":
                 self._state = State.SCRIPT_DATA_DOUBLE_ESCAPED.value
             else:
                 self._state = State.SCRIPT_DATA_ESCAPED.value
             self._chars(char)
         elif _is_upper_alpha(char):
-            self.temp_buffer += char.lower()
+            self.temp_buffer.append(char.lower())
             self._chars(char)
         elif _is_lower_alpha(char):
-            self.temp_buffer += char
+            self.temp_buffer.append(char)
             self._chars(char)
         else:
             self._reconsume_in(State.SCRIPT_DATA_ESCAPED)
@@ -1082,7 +1169,7 @@ class Tokenizer:
 
     def _script_data_double_escaped_less_than_sign_state(self, char):
         if char == "/":
-            self.temp_buffer = ""
+            self.temp_buffer.clear()
             self._state = State.SCRIPT_DATA_DOUBLE_ESCAPE_END.value
             self._chars("/")
         else:
@@ -1092,16 +1179,16 @@ class Tokenizer:
 
     def _script_data_double_escape_end_state(self, char):
         if char in _WHITESPACE or char in "/>":
-            if self.temp_buffer == "script":
+            if self.temp_buffer.value() == "script":
                 self._state = State.SCRIPT_DATA_ESCAPED.value
             else:
                 self._state = State.SCRIPT_DATA_DOUBLE_ESCAPED.value
             self._chars(char)
         elif _is_upper_alpha(char):
-            self.temp_buffer += char.lower()
+            self.temp_buffer.append(char.lower())
             self._chars(char)
         elif _is_lower_alpha(char):
-            self.temp_buffer += char
+            self.temp_buffer.append(char)
             self._chars(char)
         else:
             self._reconsume_in(State.SCRIPT_DATA_DOUBLE_ESCAPED)
@@ -1116,7 +1203,7 @@ class Tokenizer:
         elif char == "=":
             self._error("unexpected-equals-sign-before-attribute-name")
             self._new_attribute()
-            self.attr.name = "="
+            self.attr.name = _Parts("=")
             self._state = State.ATTRIBUTE_NAME.value
         else:
             self._new_attribute()
@@ -1132,15 +1219,15 @@ class Tokenizer:
             self._check_attribute()
             self._state = State.BEFORE_ATTRIBUTE_VALUE.value
         elif _is_upper_alpha(char):
-            self.attr.name += char.lower()
+            self.attr.name.append(char.lower())
         elif char == "\x00":
             self._error("unexpected-null-character")
-            self.attr.name += "\ufffd"
+            self.attr.name.append("\ufffd")
         elif char in "\"'<":
             self._error("unexpected-character-in-attribute-name")
-            self.attr.name += char
+            self.attr.name.append(char)
         else:
-            self.attr.name += char
+            self.attr.name.append(char)
 
     # 13.2.5.34 After attribute name state
 
@@ -1273,9 +1360,9 @@ class Tokenizer:
             self._emit_eof()
         elif char == "\x00":
             self._error("unexpected-null-character")
-            self.comment_data += "\ufffd"
+            self.comment_data.append("\ufffd")
         else:
-            self.comment_data += char
+            self.comment_data.append(char)
 
     # 13.2.5.42 Markup declaration open state
 
@@ -1328,35 +1415,35 @@ class Tokenizer:
             self._emit_comment()
             self._emit_eof()
         else:
-            self.comment_data += "-"
+            self.comment_data.append("-")
             self._reconsume_in(State.COMMENT)
 
     # 13.2.5.45 Comment state
 
     def _comment_state(self, char):
         if char == "<":
-            self.comment_data += "<"
+            self.comment_data.append("<")
             self._state = State.COMMENT_LESS_THAN_SIGN.value
         elif char == "-":
             self._state = State.COMMENT_END_DASH.value
         elif char == "\x00":
             self._error("unexpected-null-character")
-            self.comment_data += "\ufffd"
+            self.comment_data.append("\ufffd")
         elif char is _EOF:
             self._error("eof-in-comment")
             self._emit_comment()
             self._emit_eof()
         else:
-            self.comment_data += char
+            self.comment_data.append(char)
 
     # 13.2.5.46 Comment less-than sign state
 
     def _comment_less_than_sign_state(self, char):
         if char == "!":
-            self.comment_data += "!"
+            self.comment_data.append("!")
             self._state = State.COMMENT_LESS_THAN_SIGN_BANG.value
         elif char == "<":
-            self.comment_data += "<"
+            self.comment_data.append("<")
         else:
             self._reconsume_in(State.COMMENT)
 
@@ -1395,7 +1482,7 @@ class Tokenizer:
             self._emit_comment()
             self._emit_eof()
         else:
-            self.comment_data += "-"
+            self.comment_data.append("-")
             self._reconsume_in(State.COMMENT)
 
     # 13.2.5.51 Comment end state
@@ -1407,20 +1494,20 @@ class Tokenizer:
         elif char == "!":
             self._state = State.COMMENT_END_BANG.value
         elif char == "-":
-            self.comment_data += "-"
+            self.comment_data.append("-")
         elif char is _EOF:
             self._error("eof-in-comment")
             self._emit_comment()
             self._emit_eof()
         else:
-            self.comment_data += "--"
+            self.comment_data.append("--")
             self._reconsume_in(State.COMMENT)
 
     # 13.2.5.52 Comment end bang state
 
     def _comment_end_bang_state(self, char):
         if char == "-":
-            self.comment_data += "--!"
+            self.comment_data.append("--!")
             self._state = State.COMMENT_END_DASH.value
         elif char == ">":
             self._error("incorrectly-closed-comment")
@@ -1431,7 +1518,7 @@ class Tokenizer:
             self._emit_comment()
             self._emit_eof()
         else:
-            self.comment_data += "--!"
+            self.comment_data.append("--!")
             self._reconsume_in(State.COMMENT)
 
     # 13.2.5.53 DOCTYPE state
@@ -1488,17 +1575,17 @@ class Tokenizer:
             self._state = State.DATA.value
             self._emit_doctype()
         elif _is_upper_alpha(char):
-            self.doctype.name += char.lower()
+            self._doctype_name.append(char.lower())
         elif char == "\x00":
             self._error("unexpected-null-character")
-            self.doctype.name += "\ufffd"
+            self._doctype_name.append("\ufffd")
         elif char is _EOF:
             self._error("eof-in-doctype")
             self.doctype.force_quirks = True
             self._emit_doctype()
             self._emit_eof()
         else:
-            self.doctype.name += char
+            self._doctype_name.append(char)
 
     # 13.2.5.56 After DOCTYPE name state
 
@@ -1533,11 +1620,11 @@ class Tokenizer:
             self._state = State.BEFORE_DOCTYPE_PUBLIC_IDENTIFIER.value
         elif char == '"':
             self._error("missing-whitespace-after-doctype-public-keyword")
-            self.doctype.public_id = ""
+            self._doctype_public_id = _Parts()
             self._state = State.DOCTYPE_PUBLIC_IDENTIFIER_DOUBLE_QUOTED.value
         elif char == "'":
             self._error("missing-whitespace-after-doctype-public-keyword")
-            self.doctype.public_id = ""
+            self._doctype_public_id = _Parts()
             self._state = State.DOCTYPE_PUBLIC_IDENTIFIER_SINGLE_QUOTED.value
         elif char == ">":
             self._error("missing-doctype-public-identifier")
@@ -1560,10 +1647,10 @@ class Tokenizer:
         if char in _WHITESPACE:
             return
         if char == '"':
-            self.doctype.public_id = ""
+            self._doctype_public_id = _Parts()
             self._state = State.DOCTYPE_PUBLIC_IDENTIFIER_DOUBLE_QUOTED.value
         elif char == "'":
-            self.doctype.public_id = ""
+            self._doctype_public_id = _Parts()
             self._state = State.DOCTYPE_PUBLIC_IDENTIFIER_SINGLE_QUOTED.value
         elif char == ">":
             self._error("missing-doctype-public-identifier")
@@ -1587,7 +1674,7 @@ class Tokenizer:
             self._state = State.AFTER_DOCTYPE_PUBLIC_IDENTIFIER.value
         elif char == "\x00":
             self._error("unexpected-null-character")
-            self.doctype.public_id += "\ufffd"
+            self._doctype_public_id.append("\ufffd")
         elif char == ">":
             self._error("abrupt-doctype-public-identifier")
             self.doctype.force_quirks = True
@@ -1599,7 +1686,7 @@ class Tokenizer:
             self._emit_doctype()
             self._emit_eof()
         else:
-            self.doctype.public_id += char
+            self._doctype_public_id.append(char)
 
     # 13.2.5.60 DOCTYPE public identifier (single-quoted) state
 
@@ -1608,7 +1695,7 @@ class Tokenizer:
             self._state = State.AFTER_DOCTYPE_PUBLIC_IDENTIFIER.value
         elif char == "\x00":
             self._error("unexpected-null-character")
-            self.doctype.public_id += "\ufffd"
+            self._doctype_public_id.append("\ufffd")
         elif char == ">":
             self._error("abrupt-doctype-public-identifier")
             self.doctype.force_quirks = True
@@ -1620,7 +1707,7 @@ class Tokenizer:
             self._emit_doctype()
             self._emit_eof()
         else:
-            self.doctype.public_id += char
+            self._doctype_public_id.append(char)
 
     # 13.2.5.61 After DOCTYPE public identifier state
 
@@ -1634,13 +1721,13 @@ class Tokenizer:
             self._error(
                 "missing-whitespace-between-doctype-public-and-system-identifiers"
             )
-            self.doctype.system_id = ""
+            self._doctype_system_id = _Parts()
             self._state = State.DOCTYPE_SYSTEM_IDENTIFIER_DOUBLE_QUOTED.value
         elif char == "'":
             self._error(
                 "missing-whitespace-between-doctype-public-and-system-identifiers"
             )
-            self.doctype.system_id = ""
+            self._doctype_system_id = _Parts()
             self._state = State.DOCTYPE_SYSTEM_IDENTIFIER_SINGLE_QUOTED.value
         elif char is _EOF:
             self._error("eof-in-doctype")
@@ -1661,10 +1748,10 @@ class Tokenizer:
             self._state = State.DATA.value
             self._emit_doctype()
         elif char == '"':
-            self.doctype.system_id = ""
+            self._doctype_system_id = _Parts()
             self._state = State.DOCTYPE_SYSTEM_IDENTIFIER_DOUBLE_QUOTED.value
         elif char == "'":
-            self.doctype.system_id = ""
+            self._doctype_system_id = _Parts()
             self._state = State.DOCTYPE_SYSTEM_IDENTIFIER_SINGLE_QUOTED.value
         elif char is _EOF:
             self._error("eof-in-doctype")
@@ -1683,11 +1770,11 @@ class Tokenizer:
             self._state = State.BEFORE_DOCTYPE_SYSTEM_IDENTIFIER.value
         elif char == '"':
             self._error("missing-whitespace-after-doctype-system-keyword")
-            self.doctype.system_id = ""
+            self._doctype_system_id = _Parts()
             self._state = State.DOCTYPE_SYSTEM_IDENTIFIER_DOUBLE_QUOTED.value
         elif char == "'":
             self._error("missing-whitespace-after-doctype-system-keyword")
-            self.doctype.system_id = ""
+            self._doctype_system_id = _Parts()
             self._state = State.DOCTYPE_SYSTEM_IDENTIFIER_SINGLE_QUOTED.value
         elif char == ">":
             self._error("missing-doctype-system-identifier")
@@ -1710,10 +1797,10 @@ class Tokenizer:
         if char in _WHITESPACE:
             return
         if char == '"':
-            self.doctype.system_id = ""
+            self._doctype_system_id = _Parts()
             self._state = State.DOCTYPE_SYSTEM_IDENTIFIER_DOUBLE_QUOTED.value
         elif char == "'":
-            self.doctype.system_id = ""
+            self._doctype_system_id = _Parts()
             self._state = State.DOCTYPE_SYSTEM_IDENTIFIER_SINGLE_QUOTED.value
         elif char == ">":
             self._error("missing-doctype-system-identifier")
@@ -1737,7 +1824,7 @@ class Tokenizer:
             self._state = State.AFTER_DOCTYPE_SYSTEM_IDENTIFIER.value
         elif char == "\x00":
             self._error("unexpected-null-character")
-            self.doctype.system_id += "\ufffd"
+            self._doctype_system_id.append("\ufffd")
         elif char == ">":
             self._error("abrupt-doctype-system-identifier")
             self.doctype.force_quirks = True
@@ -1749,7 +1836,7 @@ class Tokenizer:
             self._emit_doctype()
             self._emit_eof()
         else:
-            self.doctype.system_id += char
+            self._doctype_system_id.append(char)
 
     # 13.2.5.66 DOCTYPE system identifier (single-quoted) state
 
@@ -1758,7 +1845,7 @@ class Tokenizer:
             self._state = State.AFTER_DOCTYPE_SYSTEM_IDENTIFIER.value
         elif char == "\x00":
             self._error("unexpected-null-character")
-            self.doctype.system_id += "\ufffd"
+            self._doctype_system_id.append("\ufffd")
         elif char == ">":
             self._error("abrupt-doctype-system-identifier")
             self.doctype.force_quirks = True
@@ -1770,7 +1857,7 @@ class Tokenizer:
             self._emit_doctype()
             self._emit_eof()
         else:
-            self.doctype.system_id += char
+            self._doctype_system_id.append(char)
 
     # 13.2.5.67 After DOCTYPE system identifier state
 
@@ -1848,7 +1935,11 @@ class Tokenizer:
     # 13.2.5.78 Named character reference state
 
     def _named_character_reference_state(self, char):
-        remaining = char + self._input[self._pos :]
+        # Only the next MAX_NAMED_REFERENCE_LENGTH characters can take part in
+        # the longest match, so do not copy the rest of the input here.
+        remaining = (
+            char + self._input[self._pos : self._pos + MAX_NAMED_REFERENCE_LENGTH - 1]
+        )
         limit = min(len(remaining), MAX_NAMED_REFERENCE_LENGTH)
         match = None
         for length in range(limit, 0, -1):
@@ -1987,15 +2078,15 @@ class Tokenizer:
             self._state = State.DATA.value
             self._emit_tag()
         elif _is_upper_alpha(char):
-            self.tag_name += char.lower()
-            self.temp_buffer += char
+            self.tag_name.append(char.lower())
+            self.temp_buffer.append(char)
         elif _is_lower_alpha(char):
-            self.tag_name += char
-            self.temp_buffer += char
+            self.tag_name.append(char)
+            self.temp_buffer.append(char)
         else:
             self._chars("</")
-            self._chars(self.temp_buffer)
-            self.temp_buffer = ""
+            self._chars(self.temp_buffer.value())
+            self.temp_buffer.clear()
             self._reconsume_in(return_state)
 
 
@@ -2128,6 +2219,50 @@ _STATE_HANDLERS_BY_VALUE = [None] * (len(State) + 1)
 for _state, _handler in _STATE_HANDLERS.items():
     _STATE_HANDLERS_BY_VALUE[_state.value] = _handler
 del _state, _handler
+
+# Where each run pattern's match goes: the method that appends the run to the
+# buffer the per-character state would use.
+_RUN_APPENDERS = {
+    State.DATA: Tokenizer._append_text,
+    State.RCDATA: Tokenizer._append_text,
+    State.RAWTEXT: Tokenizer._append_text,
+    State.SCRIPT_DATA: Tokenizer._append_text,
+    State.PLAINTEXT: Tokenizer._append_text,
+    State.CDATA_SECTION: Tokenizer._append_text,
+    State.TAG_NAME: Tokenizer._append_tag_name,
+    State.ATTRIBUTE_NAME: Tokenizer._append_attribute_name,
+    State.ATTRIBUTE_VALUE_DOUBLE_QUOTED: Tokenizer._append_attribute_value,
+    State.ATTRIBUTE_VALUE_SINGLE_QUOTED: Tokenizer._append_attribute_value,
+    State.ATTRIBUTE_VALUE_UNQUOTED: Tokenizer._append_attribute_value,
+    State.RCDATA_END_TAG_NAME: Tokenizer._append_end_tag_name,
+    State.RAWTEXT_END_TAG_NAME: Tokenizer._append_end_tag_name,
+    State.SCRIPT_DATA_END_TAG_NAME: Tokenizer._append_end_tag_name,
+    State.SCRIPT_DATA_ESCAPED: Tokenizer._append_text,
+    State.SCRIPT_DATA_ESCAPED_END_TAG_NAME: Tokenizer._append_end_tag_name,
+    State.SCRIPT_DATA_DOUBLE_ESCAPE_START: Tokenizer._append_double_escape_name,
+    State.SCRIPT_DATA_DOUBLE_ESCAPED: Tokenizer._append_text,
+    State.SCRIPT_DATA_DOUBLE_ESCAPE_END: Tokenizer._append_double_escape_name,
+    State.BOGUS_COMMENT: Tokenizer._append_comment,
+    State.COMMENT: Tokenizer._append_comment,
+    State.DOCTYPE_NAME: Tokenizer._append_doctype_name,
+    State.DOCTYPE_PUBLIC_IDENTIFIER_DOUBLE_QUOTED: (
+        Tokenizer._append_doctype_public_id
+    ),
+    State.DOCTYPE_PUBLIC_IDENTIFIER_SINGLE_QUOTED: (
+        Tokenizer._append_doctype_public_id
+    ),
+    State.DOCTYPE_SYSTEM_IDENTIFIER_DOUBLE_QUOTED: (
+        Tokenizer._append_doctype_system_id
+    ),
+    State.DOCTYPE_SYSTEM_IDENTIFIER_SINGLE_QUOTED: (
+        Tokenizer._append_doctype_system_id
+    ),
+}
+
+_RUN_APPENDERS_BY_VALUE = [None] * (len(State) + 1)
+for _state, _appender in _RUN_APPENDERS.items():
+    _RUN_APPENDERS_BY_VALUE[_state.value] = _appender
+del _state, _appender
 
 
 def _preprocess(text):
