@@ -1,9 +1,12 @@
 .venv
 *.code-workspace
-.tool-versions
 .envrc
 __pycache__
 *.pyc
 *.egg-info/
 build/
 dist/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/

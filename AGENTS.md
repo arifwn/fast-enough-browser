@@ -10,37 +10,44 @@ There is no rendering/UI dependency yet. `pygame` was removed because upstream h
 
 ## Environment
 
-- Python 3.15.2, pinned in `.tool-versions` (asdf). `.venv/bin/python` is a symlink into the asdf 3.15.2 install, so the venv only works when that asdf version is installed.
-- Dependencies are pinned in `pyproject.toml` (`requires-python = ">=3.15"`): `lxml==6.2.1` (HTML parsing) and `cssselect==1.6.0` (CSS selector matching, pulled in via `lxml.cssselect`).
+- Python 3.15.2, pinned in the committed `.tool-versions` (asdf/mise). `.venv/bin/python` is a symlink into the asdf 3.15.2 install, so the venv only works when that asdf version is installed.
+- Runtime dependencies are pinned in `pyproject.toml` (`requires-python = ">=3.15"`): `lxml==6.2.1` (HTML parsing) and `cssselect==1.6.0` (CSS selector matching, pulled in via `lxml.cssselect`).
+- Dev tools live in PEP 735 dependency groups in `pyproject.toml`: `test` (pytest), `lint` (ruff), and `dev` (both). Installing groups needs pip >= 25.1.
 - `html5lib`, `six` and `webencodings` were removed: nothing imported them and html5lib has been unmaintained since 2020. Parsing is done by lxml.
 
 ```sh
-python -m venv .venv        # only needed if .venv is missing
-.venv/bin/pip install -e .  # installs dependencies, the package and the `feb` script
+python -m venv .venv                  # only needed if .venv is missing
+.venv/bin/pip install --upgrade pip   # --group needs pip >= 25.1
+.venv/bin/pip install -e . --group dev
 ```
+
+`.tool-versions` is committed and is the single source for the exact interpreter version (asdf and mise read it). When bumping Python, update it together with `requires-python` and the ruff `target-version` in `pyproject.toml` as needed. The step-by-step setup for new contributors lives in `README.md` ("Getting started"); keep it in sync when setup changes.
 
 ## Commands
 
 ```sh
-python -m fastenough        # run the app (same as the `feb` console script)
-python ./tests/runtests.py  # run all tests
+python -m fastenough                  # run the app (same as the `feb` console script)
+.venv/bin/pytest                      # run all tests
+.venv/bin/pytest tests/dom/test_element.py::test_invalid_selector_raises  # one test
+.venv/bin/ruff check .                # lint
+.venv/bin/ruff format .               # format
 ```
 
-`tests/runtests.py` discovers `*_test.py` files in each subdirectory of `tests/` (e.g. `tests/dom/`) and runs each as a separate suite. It does not set a non-zero exit code on failure, so read the output. Test files must end in `_test.py`, not the `test_*.py` default.
+Run `pytest`, `ruff check .` and `ruff format --check .` before considering a change done.
 
-Running a single test file or test, from the repo root:
+## Testing
 
-```sh
-python -m unittest discover -s tests/dom -p 'placeholder_test.py' -t .
-python -m unittest tests.dom.placeholder_test.TestStringMethods.test_upper
-```
-
-`tests/` and `tests/dom/` have `__init__.py` files so that `unittest discover` can import them as packages; without them discovery fails on Python 3.15. When tests import `fastenough`, the package must be importable: run from the repo root with `python -m unittest`, or install it with `.venv/bin/pip install -e .` (running `tests/runtests.py` directly puts `tests/` on `sys.path`, not the repo root).
+- pytest only, configured under `[tool.pytest]` in `pyproject.toml` (native TOML config, pytest >= 9).
+- Test files are `tests/**/test_*.py`, mirroring the package layout (`tests/dom/` for `fastenough/dom/`). Write plain `assert`-style test functions, not `unittest.TestCase` classes. Use `pytest.mark.parametrize` for input tables and `pytest.raises` for errors.
+- `--import-mode=importlib` is set, so `tests/` has no `__init__.py` files and test modules cannot import each other. Put shared fixtures in `conftest.py` (`tests/conftest.py` provides `loader` and `document`, a parsed sample page).
+- Tests import the installed package, so `pip install -e .` is required.
+- `strict = true` turns unknown markers/config keys and unexpected xfail passes into errors, and `filterwarnings = ["error"]` turns warnings into failures. Fix the cause, or add a narrowly scoped `filterwarnings` entry with a comment explaining why.
+- `tests/test_package.py` checks that the user-agent stylesheet is reachable via `importlib.resources`. When adding non-Python files to the package, add them to `[tool.setuptools.package-data]` too, or they will be missing from built wheels (editable installs hide this).
 
 ## Architecture
 
 - `fastenough/__init__.py` holds `__version__` (read by `pyproject.toml`) and `execute_from_command_line()`, the entry point used by both `__main__.py` and the `feb` script.
-- `fastenough/dom/`: `DOMLoader.from_string(html)` parses HTML with lxml's `etree.HTMLParser` and wraps the tree in a `DOMElement`. `DOMElement` exposes a browser-style API (`queryselector`, `queryselectorall` via `lxml.cssselect.CSSSelector`); `children`, `text`, `attributes`, `class_list` and `computed_style` are stubs.
-- `fastenough/css/data/default_css/html.css` is the user-agent stylesheet (taken from WebKit/KHTML, LGPL header retained). The CSS engine that will consume it does not exist yet.
+- `fastenough/dom/`: `DOMLoader().from_string(html)` parses HTML with a per-instance lxml `etree.HTMLParser` (lxml parsers are not thread-safe) and wraps the tree in a `DOMElement`. `DOMElement` exposes a browser-style API (`queryselector`, which returns `None` when nothing matches, and `queryselectorall` via `lxml.cssselect.CSSSelector`); `children`, `text`, `attributes` and `class_list` are stubs. Per-element state such as `computed_style` is set in `__init__`, never as mutable class attributes.
+- `fastenough/css/data/default_css/html.css` is the user-agent stylesheet (taken from WebKit/KHTML, LGPL header retained). The CSS engine that will consume it does not exist yet. It is shipped via `[tool.setuptools.package-data]`; load it with `importlib.resources.files("fastenough")`, not a filesystem path.
 
-Packaging metadata, dependencies and the `feb` entry point live in `pyproject.toml` (setuptools backend, version read dynamically from `fastenough.__version__`). There is no `setup.py`/`setup.cfg` and no `requirements.txt`.
+Packaging metadata, dependencies, the `feb` entry point, and pytest/ruff config live in `pyproject.toml` (setuptools backend, version read dynamically from `fastenough.__version__`). There is no `setup.py`/`setup.cfg`, no `requirements.txt`, and no separate `pytest.ini`/`ruff.toml`.

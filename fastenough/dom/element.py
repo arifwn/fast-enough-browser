@@ -1,24 +1,24 @@
-
 from lxml.cssselect import CSSSelector
 
-class DOMElement():
-    id = None
-    tree = None
-    computed_style = {}
 
-    def __init__(self, tree) -> None:
+class DOMElement:
+    """Browser-style wrapper around an lxml element or element tree."""
+
+    def __init__(self, tree):
         self.tree = tree
+        self.id = None
+        self.computed_style = {}
 
     def queryselector(self, selector):
-        sel = CSSSelector(selector)
-        tree = sel(self.tree)
-        if len(tree) > 0:
-            return DOMElement(tree[0])
+        """Return the first element matching ``selector``, or ``None``."""
+        matches = CSSSelector(selector)(self.tree)
+        if matches:
+            return DOMElement(matches[0])
+        return None
 
     def queryselectorall(self, selector):
-        sel = CSSSelector(selector)
-        trees = sel(self.tree)
-        return [DOMElement(tree) for tree in trees]
+        """Return every element matching ``selector``, in document order."""
+        return [DOMElement(match) for match in CSSSelector(selector)(self.tree)]
 
     @property
     def children(self):
@@ -26,7 +26,7 @@ class DOMElement():
 
     @property
     def text(self):
-        pass
+        return None
 
     @property
     def attributes(self):
@@ -35,5 +35,3 @@ class DOMElement():
     @property
     def class_list(self):
         return []
-
-    
