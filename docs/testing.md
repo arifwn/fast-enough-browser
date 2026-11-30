@@ -53,10 +53,14 @@ tests/
     test_nodes.py
     test_parser.py
     test_serialize.py
+    test_tokenizer.py         tokenizer API behaviours (state switching, errors, ...)
     conformance/
       expected_failures.txt   known tree-construction failures, grouped by cause
       suite.py                .dat parser and tree dump shared with the updater
       test_tree_construction.py
+      tokenizer_expected_failures.txt  hand-maintained, currently empty
+      tokenizer_suite.py      .test loader and token comparison shared with the runner
+      test_tokenizer.py
   css/
   js/
   net/
@@ -64,7 +68,7 @@ tests/
   ui/
 ```
 
-Repository-level developer scripts live in `tools/`. `tools/update_html5lib_expected_failures.py` regenerates `tests/dom/conformance/expected_failures.txt` from the vendored suite.
+Repository-level developer scripts live in `tools/`. `tools/update_html5lib_expected_failures.py` regenerates `tests/dom/conformance/expected_failures.txt` from the vendored tree-construction suite. The tokenizer expected-failures file is edited by hand (there is no generator for it).
 
 Rules:
 

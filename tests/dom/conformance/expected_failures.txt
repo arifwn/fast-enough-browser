@@ -631,22 +631,6 @@ quirks01-2
 quirks01-3
 tests6-46
 
-# Parser crashes
-menuitem-element-1
-menuitem-element-10
-tests1-16
-tests1-109
-tests18-5
-tests2-17
-tests25-15
-tests25-16
-tests6-0
-tests7-3
-tests7-4
-tests7-5
-tests7-6
-webkit02-21
-
 # Other
 blocks-1
 blocks-3
@@ -699,7 +683,6 @@ html5test-com-20
 main-element-1
 menuitem-element-8
 noscript01-9
-noscript01-11
 noscript01-13
 noscript01-16
 pending-spec-changes-0
@@ -773,6 +756,7 @@ tests1-97
 tests1-99
 tests1-102
 tests1-104
+tests1-109
 tests1-111
 tests15-0
 tests15-1
@@ -927,6 +911,7 @@ tests4-8
 tests5-1
 tests5-6
 tests5-7
+tests6-0
 tests6-7
 tests6-8
 tests6-9

@@ -222,12 +222,25 @@ class _TreeBuilder(HTMLParser):
 
     def handle_endtag(self, tag):
         if self.body is None:
-            if tag == "head" and self.head is not None:
+            if tag == "head":
+                # "before head" creates the head element and reprocesses the
+                # token, so </head> at the start produces an empty <head>.
+                self.ensure_head()
                 self.stack = [self.html]
             elif tag in ("body", "html", "br"):
+                # These are reprocessed through "anything else" until they
+                # reach the body. </br> then acts like the <br> start tag.
                 self.ensure_body()
-            elif self.current.local_name == tag and tag not in ("html", "head"):
+                if tag == "br":
+                    self.insert("br", ())
+            elif (
+                self.html is not None
+                and self.current.local_name == tag
+                and tag not in ("html", "head")
+            ):
                 self.stack.pop()
+            # Any other end tag before <body> exists is ignored, as the
+            # "initial", "before html" and "before head" modes require.
             return
 
         if tag in ("body", "html"):

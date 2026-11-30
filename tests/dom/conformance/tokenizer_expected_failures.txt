@@ -1,0 +1,3 @@
+# Tokenizer cases that currently fail, one id per line, with a reason.
+# This file is maintained by hand; the tree-construction list has its own
+# generated file. Remove an id when its case starts passing.

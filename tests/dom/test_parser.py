@@ -99,6 +99,21 @@ def outline(node):
             "<!-- c --> html(head body(p('x')))",
             id="comment-before-html",
         ),
+        pytest.param("</p>", "html(head body)", id="stray-p-end-tag-before-html"),
+        pytest.param(
+            "</div>hello",
+            "html(head body('hello'))",
+            id="stray-div-end-tag-before-html",
+        ),
+        pytest.param(
+            "<!doctype html></span><p>x",
+            "!html html(head body(p('x')))",
+            id="stray-span-end-tag-after-doctype",
+        ),
+        pytest.param("</head>", "html(head body)", id="end-tag-head-at-start"),
+        pytest.param("</body>", "html(head body)", id="end-tag-body-at-start"),
+        pytest.param("</html>", "html(head body)", id="end-tag-html-at-start"),
+        pytest.param("</br>", "html(head body(br))", id="end-tag-br-at-start"),
     ],
 )
 def test_tree_construction(html, expected):
