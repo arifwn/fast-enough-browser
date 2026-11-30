@@ -10,3 +10,10 @@ dist/
 .ruff_cache/
 .coverage
 htmlcov/
+
+# Secrets: never commit (see AGENTS.md, "Secrets")
+.env
+.env.*
+.pypirc
+*.pem
+*.key
