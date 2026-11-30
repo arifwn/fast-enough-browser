@@ -48,8 +48,10 @@ tests/
     conftest.py               dom fixtures (sample documents, parsers)
     test_attributes.py
     test_element.py
+    test_fragment.py
     test_nodes.py
     test_parser.py
+    test_serialize.py
     conformance/              (planned) html5lib-tests runners
   css/
   js/

@@ -447,3 +447,216 @@ def test_shallow_clone_of_a_document_has_no_children(document):
 
     assert isinstance(clone, dom.Document)
     assert clone.child_nodes == []
+
+
+def test_append_rejects_a_doctype_after_the_document_element():
+    document = dom.Document()
+    root = document.append(document.create_element("html"))
+
+    with pytest.raises(dom.HierarchyRequestError, match="doctype must come before"):
+        document.append(dom.DocumentType("html"))
+
+    assert document.child_nodes == [root]
+    assert document.doctype is None
+
+
+def test_insert_before_rejects_an_element_before_the_doctype():
+    document = dom.Document()
+    doctype = document.append(dom.DocumentType("html"))
+
+    with pytest.raises(dom.HierarchyRequestError, match="doctype must come before"):
+        document.insert_before(document.create_element("html"), doctype)
+
+    assert document.child_nodes == [doctype]
+    assert document.document_element is None
+
+
+def test_replace_child_rejects_a_doctype_after_the_document_element():
+    document = dom.Document()
+    document.append(document.create_element("html"))
+    comment = document.append(document.create_comment("note"))
+
+    with pytest.raises(dom.HierarchyRequestError, match="doctype must come before"):
+        document.replace_child(dom.DocumentType("html"), comment)
+
+    assert comment.parent is document
+    assert document.doctype is None
+
+
+def test_replace_with_rejects_a_doctype_after_the_document_element():
+    document = dom.Document()
+    document.append(document.create_element("html"))
+    comment = document.append(document.create_comment("note"))
+
+    with pytest.raises(dom.HierarchyRequestError, match="doctype must come before"):
+        comment.replace_with(dom.DocumentType("html"))
+
+    assert comment.parent is document
+    assert comment.next_sibling is None
+    assert document.doctype is None
+
+
+def test_insert_before_allows_a_doctype_before_the_document_element():
+    document = dom.Document()
+    root = document.append(document.create_element("html"))
+    doctype = dom.DocumentType("html")
+
+    document.insert_before(doctype, root)
+
+    assert document.child_nodes == [doctype, root]
+    assert document.doctype is doctype
+
+
+def test_create_document_fragment_returns_a_detached_empty_fragment(document):
+    fragment = document.create_document_fragment()
+
+    assert isinstance(fragment, dom.DocumentFragment)
+    assert isinstance(fragment, dom.ParentNode)
+    assert fragment.parent is None
+    assert fragment.child_nodes == []
+
+
+def test_append_inserts_a_fragments_children_in_order(document):
+    main = document.query_selector("#main")
+    fragment = document.create_document_fragment()
+    em = document.create_element("em")
+    text = document.create_text_node("between")
+    strong = document.create_element("strong")
+    fragment.append(em)
+    fragment.append(text)
+    fragment.append(strong)
+
+    result = main.append(fragment)
+
+    assert result is fragment
+    assert fragment.parent is None
+    assert fragment.child_nodes == []
+    assert child_tags(main) == ["p", "p", "a", "em", "strong"]
+    assert em.parent is main
+    assert text.parent is main
+    assert strong.parent is main
+    assert main.child_nodes[-2] is text
+
+
+def test_insert_before_inserts_a_fragments_children_before_the_reference(document):
+    main = document.query_selector("#main")
+    first = main.query_selector("p")
+    fragment = document.create_document_fragment()
+    em = document.create_element("em")
+    strong = document.create_element("strong")
+    fragment.append(em)
+    fragment.append(strong)
+
+    main.insert_before(fragment, first)
+
+    assert child_tags(main) == ["em", "strong", "p", "p", "a"]
+    assert fragment.child_nodes == []
+    assert em.parent is main
+    assert strong.parent is main
+
+
+def test_replace_child_inserts_a_fragments_children(document):
+    main = document.query_selector("#main")
+    first = main.query_selector("p")
+    fragment = document.create_document_fragment()
+    fragment.append(document.create_element("em"))
+    fragment.append(document.create_element("strong"))
+
+    result = main.replace_child(fragment, first)
+
+    assert result is first
+    assert first.parent is None
+    assert child_tags(main) == ["em", "strong", "p", "a"]
+    assert fragment.child_nodes == []
+
+
+def test_replace_with_inserts_a_fragments_children(document):
+    main = document.query_selector("#main")
+    first = main.query_selector("p")
+    fragment = document.create_document_fragment()
+    fragment.append(document.create_element("em"))
+    fragment.append(document.create_element("strong"))
+
+    first.replace_with(fragment)
+
+    assert first.parent is None
+    assert child_tags(main) == ["em", "strong", "p", "a"]
+    assert fragment.child_nodes == []
+
+
+def test_inserting_a_fragment_with_two_elements_into_a_document_is_rejected(document):
+    fragment = document.create_document_fragment()
+    first = fragment.append(document.create_element("html"))
+    second = fragment.append(document.create_element("html"))
+
+    with pytest.raises(dom.HierarchyRequestError, match="one element"):
+        document.append(fragment)
+
+    assert fragment.child_nodes == [first, second]
+    assert first.parent is fragment
+    assert second.parent is fragment
+    assert document.document_element is not first
+
+
+def test_inserting_a_fragment_with_text_into_a_document_is_rejected(document):
+    fragment = document.create_document_fragment()
+    text = fragment.append(document.create_text_node("x"))
+    body = document.body
+
+    with pytest.raises(dom.HierarchyRequestError, match="Text"):
+        document.append(fragment)
+
+    assert fragment.child_nodes == [text]
+    assert text.parent is fragment
+    assert document.body is body
+
+
+def test_rejected_fragment_insertion_leaves_the_tree_unchanged():
+    document = dom.Document()
+    root = document.append(document.create_element("html"))
+    fragment = document.create_document_fragment()
+    first = fragment.append(document.create_element("p"))
+    second = fragment.append(document.create_element("p"))
+
+    with pytest.raises(dom.HierarchyRequestError, match="one element"):
+        document.append(fragment)
+
+    assert document.child_nodes == [root]
+    assert fragment.child_nodes == [first, second]
+    assert first.parent is fragment
+    assert second.parent is fragment
+
+
+def test_deep_clone_of_a_fragment_copies_its_children(document):
+    fragment = document.create_document_fragment()
+    fragment.append(document.create_element("em"))
+    fragment.append(document.create_text_node("x"))
+
+    clone = fragment.clone(deep=True)
+
+    assert isinstance(clone, dom.DocumentFragment)
+    assert clone is not fragment
+    assert [type(node).__name__ for node in clone.child_nodes] == ["Element", "Text"]
+    assert clone.child_nodes[0] is not fragment.child_nodes[0]
+    assert clone.child_nodes[0].parent is clone
+    assert clone.text_content == "x"
+
+
+def test_shallow_clone_of_a_fragment_has_no_children(document):
+    fragment = document.create_document_fragment()
+    fragment.append(document.create_element("em"))
+
+    clone = fragment.clone()
+
+    assert isinstance(clone, dom.DocumentFragment)
+    assert clone.child_nodes == []
+
+
+def test_query_selector_works_on_a_fragment():
+    fragment = dom.parse_fragment("<p class='a'>x</p><p>y</p>")
+
+    assert fragment.query_selector("p.a").text_content == "x"
+    assert [element.text_content for element in fragment.query_selector_all("p")] == [
+        "x",
+        "y",
+    ]

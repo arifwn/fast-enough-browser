@@ -7,6 +7,7 @@ from .nodes import (
     CharacterData,
     Comment,
     Document,
+    DocumentFragment,
     DocumentType,
     Element,
     HierarchyRequestError,
@@ -14,13 +15,14 @@ from .nodes import (
     ParentNode,
     Text,
 )
-from .parser import parse
+from .parser import parse, parse_fragment
 
 __all__ = [
     "CharacterData",
     "ClassList",
     "Comment",
     "Document",
+    "DocumentFragment",
     "DocumentType",
     "Element",
     "HierarchyRequestError",
@@ -29,4 +31,5 @@ __all__ = [
     "SelectorError",
     "Text",
     "parse",
+    "parse_fragment",
 ]

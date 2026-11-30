@@ -1,4 +1,4 @@
-"""The DOM node tree: Document, DocumentType, Element, Text and Comment.
+"""The DOM node tree: Document, DocumentType, DocumentFragment, Element, Text and Comment.
 
 Each node is a single Python object, so querying the same element twice returns the
 same object. Elements implement the element protocol used by
@@ -66,18 +66,18 @@ class Node:
     def replace_with(self, *nodes):
         """Replace this node with ``nodes``, in order.
 
-        Does nothing when this node has no parent.
+        Does nothing when this node has no parent. A DocumentFragment in ``nodes``
+        is replaced by its children.
         """
         parent = self.parent
         if parent is None:
             return
         reference = self.next_sibling
-        while reference is not None and reference in nodes:
+        while reference is not None and any(reference is node for node in nodes):
             reference = reference.next_sibling
-        parent._validate_insertion_set(nodes, removed=self)
+        parent._validate_insertion_set(nodes, reference=reference, removed=self)
         self.remove()
-        for node in nodes:
-            parent.insert_before(node, reference)
+        parent._insert_nodes(nodes, reference)
 
     def clone(self, deep=False):
         """Return a copy of this node, detached from any parent.
@@ -102,7 +102,7 @@ class Node:
 
 
 class ParentNode(Node):
-    """A node that can have children: Document or Element."""
+    """A node that can have children: Document, DocumentFragment or Element."""
 
     __slots__ = ("child_nodes",)
 
@@ -126,28 +126,27 @@ class ParentNode(Node):
         )
 
     def append(self, node):
-        """Append ``node`` as the last child, moving it if it already has a parent."""
+        """Append ``node`` as the last child, moving it if it already has a parent.
+
+        A DocumentFragment is replaced by its children, in order.
+        """
         return self.insert_before(node, None)
 
     def insert_before(self, node, reference=None):
         """Insert ``node`` before ``reference``, or append it when ``reference`` is None.
 
-        A node that already has a parent is moved. Raises ``HierarchyRequestError``
-        when the insertion would create a cycle, when ``reference`` is not a child
-        of this node, or when the result would be an invalid tree.
+        A node that already has a parent is moved. A DocumentFragment is replaced
+        by its children, in order, and is left empty. Raises
+        ``HierarchyRequestError`` when the insertion would create a cycle, when
+        ``reference`` is not a child of this node, or when the result would be an
+        invalid tree. Validation happens before anything is changed.
         """
         if reference is not None and reference not in self.child_nodes:
             raise HierarchyRequestError("reference node is not a child of this node")
         if reference is node:
             return node
-        self._validate_insertion(node)
-        node.remove()
-        if reference is None:
-            self.child_nodes.append(node)
-        else:
-            index = self.child_nodes.index(reference)
-            self.child_nodes.insert(index, node)
-        node.parent = self
+        self._validate_insertion(node, reference=reference)
+        self._insert_nodes((node,), reference)
         return node
 
     def replace_child(self, new, old):
@@ -160,12 +159,12 @@ class ParentNode(Node):
             raise HierarchyRequestError("node to replace is not a child of this node")
         if new is old:
             return old
-        self._validate_insertion(new, removed=old)
+        self._validate_insertion(new, reference=old, removed=old)
         reference = old.next_sibling
         if reference is new:
             reference = new.next_sibling
         old.remove()
-        self.insert_before(new, reference)
+        self._insert_nodes((new,), reference)
         return old
 
     def descendants(self):
@@ -188,7 +187,47 @@ class ParentNode(Node):
         """Return every descendant element matching ``selector``, in document order."""
         return list(selectors.compile(selector).select(self))
 
-    def _validate_insertion(self, node, removed=None):
+    def _insert_node(self, node, reference):
+        """Insert a single node without validating it."""
+        node.remove()
+        if reference is None:
+            self.child_nodes.append(node)
+        else:
+            self.child_nodes.insert(self.child_nodes.index(reference), node)
+        node.parent = self
+        return node
+
+    def _insert_nodes(self, nodes, reference):
+        """Insert nodes without validating them, expanding DocumentFragments."""
+        for node in nodes:
+            if isinstance(node, DocumentFragment):
+                for child in list(node.child_nodes):
+                    self._insert_node(child, reference)
+            else:
+                self._insert_node(node, reference)
+
+    def _validate_insertion(self, node, reference=None, removed=None):
+        """Validate inserting one node before ``reference``, as if ``removed`` were gone."""
+        self._validate_insertion_set((node,), reference=reference, removed=removed)
+
+    def _validate_insertion_set(self, nodes, reference=None, removed=None):
+        """Validate inserting several nodes at once, before mutating the tree."""
+        effective = []
+        for node in nodes:
+            self._validate_node(node)
+            if isinstance(node, DocumentFragment):
+                for child in node.child_nodes:
+                    self._validate_node(child)
+                effective.extend(node.child_nodes)
+            else:
+                effective.append(node)
+        if isinstance(self, Document):
+            self._validate_document_children(
+                self._prospective_children(effective, reference, removed)
+            )
+
+    def _validate_node(self, node):
+        """Check that one node may be a child of this node, ignoring its siblings."""
         if not isinstance(node, Node):
             raise TypeError("expected a Node")
         if isinstance(node, Document):
@@ -206,34 +245,46 @@ class ParentNode(Node):
                     "cannot insert a node into itself or its descendant"
                 )
             ancestor = ancestor.parent
-        if isinstance(self, Document):
-            if isinstance(node, Element) and _has_other(
-                self.child_nodes, Element, (node, removed)
-            ):
-                raise HierarchyRequestError(
-                    "a Document can have only one element child"
-                )
-            if isinstance(node, DocumentType) and _has_other(
-                self.child_nodes, DocumentType, (node, removed)
-            ):
-                raise HierarchyRequestError(
-                    "a Document can have only one doctype child"
-                )
 
-    def _validate_insertion_set(self, nodes, removed):
-        """Validate inserting several nodes at once, before mutating the tree."""
-        for node in nodes:
-            self._validate_insertion(node, removed)
-        if not isinstance(self, Document):
-            return
-        children = [child for child in self.child_nodes if child is not removed]
-        for node in nodes:
-            if all(node is not child for child in children):
-                children.append(node)
-        if sum(isinstance(child, Element) for child in children) > 1:
+    def _prospective_children(self, nodes, reference, removed):
+        """The child list this node would have after inserting ``nodes`` before ``reference``."""
+        excluded = {id(child) for child in nodes}
+        if removed is not None:
+            excluded.add(id(removed))
+
+        children = [child for child in self.child_nodes if id(child) not in excluded]
+        if reference is None:
+            index = len(children)
+        elif id(reference) in excluded:
+            original = self.child_nodes.index(reference)
+            index = sum(
+                1 for child in self.child_nodes[:original] if id(child) not in excluded
+            )
+        else:
+            index = children.index(reference)
+        children[index:index] = nodes
+        return children
+
+    def _validate_document_children(self, children):
+        """Check the invariants of a Document's child list."""
+        if any(isinstance(child, Text) for child in children):
+            raise HierarchyRequestError("a Document cannot have a Text child")
+        elements = [
+            index for index, child in enumerate(children) if isinstance(child, Element)
+        ]
+        doctypes = [
+            index
+            for index, child in enumerate(children)
+            if isinstance(child, DocumentType)
+        ]
+        if len(elements) > 1:
             raise HierarchyRequestError("a Document can have only one element child")
-        if sum(isinstance(child, DocumentType) for child in children) > 1:
+        if len(doctypes) > 1:
             raise HierarchyRequestError("a Document can have only one doctype child")
+        if doctypes and elements and doctypes[0] > elements[0]:
+            raise HierarchyRequestError(
+                "a doctype must come before the document element"
+            )
 
 
 class Document(ParentNode):
@@ -259,6 +310,17 @@ class Document(ParentNode):
     def create_comment(self, data):
         """Create a detached Comment node."""
         return Comment(str(data))
+
+    def create_document_fragment(self):
+        """Create a detached, empty DocumentFragment."""
+        return DocumentFragment()
+
+    @property
+    def outer_html(self):
+        """The HTML serialization of the document and its children."""
+        from .serialize import serialize_children
+
+        return serialize_children(self)
 
     @property
     def doctype(self):
@@ -340,8 +402,57 @@ class Element(ParentNode):
         """Return whether this element matches ``selector``."""
         return selectors.compile(selector).matches(self)
 
+    @property
+    def inner_html(self):
+        """The HTML serialization of this element's children."""
+        from .serialize import serialize_children
+
+        return serialize_children(self)
+
+    @inner_html.setter
+    def inner_html(self, html):
+        """Replace this element's children with the fragment parsed from ``html``.
+
+        The element itself is the parsing context, so e.g. setting it on a
+        ``<ul>`` parses list items as a ``<ul>`` fragment would.
+        """
+        from .parser import parse_fragment
+
+        fragment = parse_fragment(html, context=self)
+        for child in list(self.child_nodes):
+            child.remove()
+        for child in list(fragment.child_nodes):
+            self.append(child)
+
+    @property
+    def outer_html(self):
+        """The HTML serialization of this element, including its tags."""
+        from .serialize import serialize_element
+
+        return serialize_element(self)
+
     def _shallow_clone(self):
         return Element(self.local_name, self._attributes)
+
+
+class DocumentFragment(ParentNode):
+    """A lightweight container for a group of nodes.
+
+    A DocumentFragment is never part of the tree: inserting one inserts its
+    children, in order, and leaves it empty.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self):
+        return "<DocumentFragment>"
+
+    @property
+    def inner_html(self):
+        """The HTML serialization of this fragment's children."""
+        from .serialize import serialize_children
+
+        return serialize_children(self)
 
 
 class DocumentType(Node):
@@ -386,11 +497,3 @@ class Text(CharacterData):
 
 class Comment(CharacterData):
     __slots__ = ()
-
-
-def _has_other(nodes, node_type, excluded):
-    """Whether ``nodes`` holds a ``node_type`` that is not in ``excluded``."""
-    return any(
-        isinstance(node, node_type) and all(node is not item for item in excluded)
-        for node in nodes
-    )

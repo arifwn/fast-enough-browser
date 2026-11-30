@@ -12,14 +12,8 @@ MathML), so trees for badly nested markup can differ from those built by browser
 
 from html.parser import HTMLParser
 
-from .nodes import Comment, Document, DocumentType, Element, Text
-
-VOID_ELEMENTS = frozenset(
-    {
-        "area", "base", "basefont", "bgsound", "br", "col", "embed", "hr", "img",
-        "input", "keygen", "link", "meta", "param", "source", "track", "wbr",
-    }
-)  # fmt: skip
+from .elements import VOID_ELEMENTS
+from .nodes import Comment, Document, DocumentFragment, DocumentType, Element, Text
 
 # Elements that belong in <head> when they appear before <body> starts.
 HEAD_ELEMENTS = frozenset(
@@ -38,6 +32,15 @@ HEAD_ELEMENTS = frozenset(
 )
 
 HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
+
+_WHITESPACE = " \t\n\r\f"
+
+# Fragment contexts whose content is text. ``noscript`` is left out because
+# scripting is disabled, so it is parsed as markup.
+RCDATA_CONTEXTS = frozenset({"textarea", "title"})
+RAWTEXT_CONTEXTS = frozenset(
+    {"iframe", "noembed", "noframes", "plaintext", "script", "style", "xmp"}
+)
 
 # Start tags that close an open <p> element.
 CLOSES_P = HEADINGS | frozenset(
@@ -84,15 +87,68 @@ def parse(html):
     return builder.document
 
 
+def parse_fragment(html, context="body"):
+    """Parse ``html`` as a fragment in ``context`` and return a ``DocumentFragment``.
+
+    ``context`` is a tag name or an element; only its element type matters. For
+    raw text and RCDATA contexts (``script``, ``style``, ``title``, ``textarea``,
+    ...) the markup is kept as text.
+
+    This is an approximation of the spec's fragment parsing algorithm: the
+    interim tree builder below is reused with a container standing in for the
+    context element. The context element's attributes, form owner and namespace
+    are not modelled, ``noscript`` is parsed as markup because scripting is
+    disabled, an end tag that matches the context element ends raw text mode
+    instead of staying text, and the tree builder's usual limitations (no
+    adoption agency, foster parenting or implicit ``tbody``) apply.
+    """
+    name = _context_name(context)
+    builder = _TreeBuilder(fragment_context=name)
+    builder.feed(html)
+    builder.close()
+    fragment = DocumentFragment()
+    for child in list(builder.container.child_nodes):
+        fragment.append(child)
+    return fragment
+
+
+def _context_name(context):
+    if isinstance(context, Element):
+        return context.local_name
+    if not isinstance(context, str):
+        raise TypeError("context must be an element or a tag name")
+    name = context.lower()
+    if not name or any(char in _WHITESPACE for char in name):
+        raise ValueError(f"invalid context name {context!r}")
+    return name
+
+
 class _TreeBuilder(HTMLParser):
-    def __init__(self):
+    def __init__(self, fragment_context=None):
         super().__init__(convert_charrefs=True)
         self.document = Document()
         self.html = None
         self.head = None
         self.body = None
+        self.container = None
         # Open elements, innermost last. Before <body>: [html] or [html, head, ...].
         self.stack = []
+        if fragment_context is not None:
+            self._set_up_fragment(fragment_context)
+
+    def _set_up_fragment(self, context):
+        """Create the implicit structure and a container standing in for ``context``."""
+        self.html = self.document.append(Element("html"))
+        self.head = self.html.append(Element("head"))
+        self.body = self.html.append(Element("body"))
+        self.container = self.body.append(Element(context))
+        # pop_until and close_any_other never pop the first two entries, so the
+        # context container is protected like <body> is in a whole document.
+        self.stack = [self.html, self.container]
+        if context in RCDATA_CONTEXTS:
+            self.set_cdata_mode(context, escapable=True)
+        elif context in RAWTEXT_CONTEXTS:
+            self.set_cdata_mode(context, escapable=False)
 
     @property
     def current(self):
