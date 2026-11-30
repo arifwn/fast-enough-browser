@@ -1,0 +1,53 @@
+# Architecture decision records
+
+An ADR records one significant decision: the situation that called for it, what was decided, and what follows from it. ADRs are not rewritten when circumstances change. A new ADR supersedes the old one, and the old one's status is updated to point to it.
+
+## When to write one
+
+Write an ADR when a change affects:
+
+- module boundaries or the dependency rules in [../architecture.md](../architecture.md),
+- the dependency policy (adding any runtime dependency, or allowing one in a new module),
+- packaging and distribution,
+- an interface that several modules or external users rely on (for example `js.api`, the CSS element protocol, the renderer `Surface`).
+
+## Process
+
+1. Copy the template below to `NNNN-short-title.md`, using the next free number.
+2. Set the status to `Proposed` and open a pull request.
+3. Once agreed, change the status to `Accepted` and update the affected design documents in the same change.
+
+Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`.
+
+## Index
+
+| # | Title | Status |
+| --- | --- | --- |
+| [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
+| [0002](0002-pure-python-and-dependency-policy.md) | Pure Python and dependency policy | Accepted |
+| [0003](0003-module-boundaries-and-dependency-direction.md) | Module boundaries and dependency direction | Accepted |
+| [0004](0004-single-distribution-with-extras.md) | Single distribution with optional extras | Accepted |
+| [0005](0005-pluggable-js-engine-interface.md) | Pluggable JavaScript engine interface | Accepted |
+| [0006](0006-renderer-display-list-and-output-backends.md) | Renderer display list and output backends | Accepted |
+| [0007](0007-src-layout.md) | src layout | Accepted |
+
+## Template
+
+```markdown
+# NNNN. Title
+
+- Status: Proposed
+- Date: YYYY-MM-DD
+
+## Context
+
+What situation or problem calls for a decision. Facts, constraints, forces.
+
+## Decision
+
+What we will do, stated plainly.
+
+## Consequences
+
+What becomes easier, what becomes harder, follow-up work, risks.
+```

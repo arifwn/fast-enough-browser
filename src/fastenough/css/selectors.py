@@ -1,0 +1,518 @@
+"""CSS selector parsing and matching.
+
+Supported: type and universal selectors, ``#id``, ``.class``, attribute selectors
+(``[a]``, ``=``, ``~=``, ``|=``, ``^=``, ``$=``, ``*=``, with the ``i``/``s`` flags),
+the descendant, child (``>``), next-sibling (``+``) and subsequent-sibling (``~``)
+combinators, selector lists, and the pseudo-classes ``:root``, ``:first-child``,
+``:last-child``, ``:only-child``, ``:first-of-type``, ``:last-of-type``,
+``:only-of-type``, ``:nth-child()``, ``:nth-last-child()``, ``:nth-of-type()``,
+``:nth-last-of-type()``, ``:not()``, ``:is()`` and ``:where()``.
+
+Anything else (pseudo-elements, namespaces, other pseudo-classes) raises
+``SelectorError`` instead of silently matching nothing.
+
+Matching works on any object implementing the element protocol, so this module does
+not depend on ``fastenough.dom``:
+
+- ``local_name``: lowercase tag name,
+- ``parent_element``: parent element or ``None``,
+- ``previous_element_sibling`` / ``next_element_sibling``: element or ``None``,
+- ``get_attribute(name)``: attribute value or ``None``,
+- ``element_children()``: iterable of child elements (also needed on the root passed
+  to ``Selector.select``, which may be a document).
+"""
+
+import functools
+import re
+from dataclasses import dataclass
+
+__all__ = [
+    "ComplexSelector",
+    "Selector",
+    "SelectorError",
+    "compile",
+    "split_ascii_whitespace",
+]
+
+_WHITESPACE = " \t\n\r\f"
+_ASCII_WHITESPACE = re.compile(r"[ \t\n\r\f]+")
+_NTH = re.compile(
+    r"(?P<a>[+-]?\d*)n\s*(?:(?P<sign>[+-])\s*(?P<b>\d+))?|(?P<int>[+-]?\d+)",
+)
+_NTH_FUNCTIONS = frozenset(
+    {"nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"}
+)
+_LOGICAL_FUNCTIONS = frozenset({"not", "is", "where"})
+# Pseudo-classes without arguments, expressed as equivalent filters.
+_SIMPLE_PSEUDO_CLASSES = {
+    "root": ("root",),
+    "first-child": ("nth", "nth-child", 0, 1),
+    "last-child": ("nth", "nth-last-child", 0, 1),
+    "first-of-type": ("nth", "nth-of-type", 0, 1),
+    "last-of-type": ("nth", "nth-last-of-type", 0, 1),
+    "only-child": ("only", "child"),
+    "only-of-type": ("only", "type"),
+}
+
+
+class SelectorError(ValueError):
+    """Raised for a selector that is invalid or uses an unsupported feature."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Compound:
+    type_name: str | None  # None or "*" match any element
+    filters: tuple
+
+
+@dataclass(frozen=True, slots=True)
+class ComplexSelector:
+    """Compound selectors joined by combinators, e.g. ``ul > li.done``."""
+
+    compounds: tuple[_Compound, ...]
+    combinators: tuple[str, ...]  # combinators[i] sits between compounds[i] and [i+1]
+
+    @property
+    def specificity(self) -> tuple[int, int, int]:
+        a = b = c = 0
+        for compound in self.compounds:
+            ca, cb, cc = _compound_specificity(compound)
+            a, b, c = a + ca, b + cb, c + cc
+        return (a, b, c)
+
+    def matches(self, element) -> bool:
+        return _match_from(self, len(self.compounds) - 1, element)
+
+
+class Selector:
+    """A compiled selector list. Create one with ``compile()``."""
+
+    __slots__ = ("selectors", "text")
+
+    def __init__(self, text: str, selectors: tuple[ComplexSelector, ...]):
+        self.text = text
+        self.selectors = selectors
+
+    def __repr__(self):
+        return f"<Selector {self.text!r}>"
+
+    def matches(self, element) -> bool:
+        """Return whether ``element`` matches any selector in the list."""
+        return any(selector.matches(element) for selector in self.selectors)
+
+    def select(self, root):
+        """Yield matching descendants of ``root`` (not ``root`` itself) in document order."""
+        stack = list(reversed(list(root.element_children())))
+        while stack:
+            element = stack.pop()
+            if self.matches(element):
+                yield element
+            stack.extend(reversed(list(element.element_children())))
+
+
+@functools.lru_cache(maxsize=512)
+def compile(text: str) -> Selector:
+    """Parse a selector list, raising ``SelectorError`` if it is invalid."""
+    return Selector(text, tuple(_Parser(text).parse()))
+
+
+def split_ascii_whitespace(value: str) -> list[str]:
+    """Split on ASCII whitespace, as HTML does for class lists."""
+    return [token for token in _ASCII_WHITESPACE.split(value) if token]
+
+
+# Parsing
+
+
+class _Parser:
+    def __init__(self, text: str):
+        self.text = text
+        self.pos = 0
+
+    def parse(self) -> list[ComplexSelector]:
+        return self.parse_selector_list(stop="")
+
+    def error(self, message: str):
+        raise SelectorError(f"{message} at position {self.pos} in {self.text!r}")
+
+    def peek(self, offset: int = 0) -> str:
+        index = self.pos + offset
+        return self.text[index] if index < len(self.text) else ""
+
+    def skip_whitespace(self) -> bool:
+        start = self.pos
+        while self.pos < len(self.text) and self.text[self.pos] in _WHITESPACE:
+            self.pos += 1
+        return self.pos > start
+
+    def parse_selector_list(self, stop: str) -> list[ComplexSelector]:
+        """Parse comma-separated selectors until ``stop`` ("" means end of input)."""
+        selectors = []
+        while True:
+            self.skip_whitespace()
+            selectors.append(self.parse_complex())
+            self.skip_whitespace()
+            char = self.peek()
+            if char == ",":
+                self.pos += 1
+            elif char == stop:
+                return selectors
+            elif char == "":
+                self.error("unexpected end of selector")
+            else:
+                self.error(f"unexpected {char!r}")
+
+    def parse_complex(self) -> ComplexSelector:
+        compounds = [self.parse_compound()]
+        combinators = []
+        while True:
+            had_whitespace = self.skip_whitespace()
+            char = self.peek()
+            if char and char in ">+~":
+                self.pos += 1
+                self.skip_whitespace()
+                combinators.append(char)
+            elif had_whitespace and char and char not in ",)":
+                combinators.append(" ")
+            else:
+                break
+            compounds.append(self.parse_compound())
+        return ComplexSelector(tuple(compounds), tuple(combinators))
+
+    def parse_compound(self) -> _Compound:
+        type_name = None
+        if self.peek() == "*":
+            self.pos += 1
+            type_name = "*"
+        elif self.at_ident():
+            type_name = self.parse_ident().lower()
+
+        filters = []
+        while True:
+            char = self.peek()
+            if char == "#":
+                self.pos += 1
+                filters.append(("id", self.parse_ident()))
+            elif char == ".":
+                self.pos += 1
+                filters.append(("class", self.parse_ident()))
+            elif char == "[":
+                filters.append(self.parse_attribute())
+            elif char == ":":
+                filters.append(self.parse_pseudo())
+            elif char == "|":
+                self.error("namespaces are not supported")
+            else:
+                break
+
+        if type_name is None and not filters:
+            self.error("expected a selector")
+        return _Compound(type_name, tuple(filters))
+
+    def parse_attribute(self) -> tuple:
+        self.pos += 1  # [
+        self.skip_whitespace()
+        name = self.parse_ident().lower()
+        self.skip_whitespace()
+        char = self.peek()
+        if char == "]":
+            self.pos += 1
+            return ("attr", name, None, None, False)
+
+        if char == "=":
+            operator = "="
+            self.pos += 1
+        elif char and char in "~|^$*" and self.peek(1) == "=":
+            operator = char + "="
+            self.pos += 2
+        else:
+            self.error("expected an attribute operator or ']'")
+
+        self.skip_whitespace()
+        if self.peek() in ("'", '"'):
+            value = self.parse_string()
+        else:
+            value = self.parse_ident()
+
+        self.skip_whitespace()
+        case_insensitive = False
+        if self.at_ident():
+            flag = self.parse_ident().lower()
+            if flag not in ("i", "s"):
+                self.error(f"unknown attribute selector flag {flag!r}")
+            case_insensitive = flag == "i"
+            self.skip_whitespace()
+
+        if self.peek() != "]":
+            self.error("expected ']'")
+        self.pos += 1
+        return ("attr", name, operator, value, case_insensitive)
+
+    def parse_pseudo(self) -> tuple:
+        self.pos += 1  # :
+        if self.peek() == ":":
+            self.error("pseudo-elements are not supported")
+        name = self.parse_ident().lower()
+
+        if self.peek() != "(":
+            if name in _SIMPLE_PSEUDO_CLASSES:
+                return _SIMPLE_PSEUDO_CLASSES[name]
+            self.error(f"unsupported pseudo-class ':{name}'")
+
+        self.pos += 1  # (
+        if name in _LOGICAL_FUNCTIONS:
+            selectors = self.parse_selector_list(stop=")")
+            self.pos += 1  # )
+            return (name, tuple(selectors))
+        if name in _NTH_FUNCTIONS:
+            a, b = self.parse_nth()
+            self.pos += 1  # )
+            return ("nth", name, a, b)
+        self.error(f"unsupported pseudo-class ':{name}()'")
+
+    def parse_nth(self) -> tuple[int, int]:
+        end = self.text.find(")", self.pos)
+        if end == -1:
+            self.error("expected ')'")
+        argument = self.text[self.pos : end].strip(_WHITESPACE).lower()
+        self.pos = end
+
+        if argument == "odd":
+            return (2, 1)
+        if argument == "even":
+            return (2, 0)
+        match = _NTH.fullmatch(argument)
+        if match is None:
+            self.error(f"invalid :nth argument {argument!r}")
+        if match["int"] is not None:
+            return (0, int(match["int"]))
+        a = {"": 1, "+": 1, "-": -1}.get(match["a"])
+        if a is None:
+            a = int(match["a"])
+        b = int(match["b"] or 0)
+        if match["sign"] == "-":
+            b = -b
+        return (a, b)
+
+    # Tokens
+
+    def is_escape(self, offset: int = 0) -> bool:
+        return self.peek(offset) == "\\" and self.peek(offset + 1) not in ("", "\n")
+
+    def is_name_start(self, offset: int = 0) -> bool:
+        char = self.peek(offset)
+        if not char:
+            return False
+        return char == "_" or (char.isascii() and char.isalpha()) or not char.isascii()
+
+    def is_name_char(self, offset: int = 0) -> bool:
+        char = self.peek(offset)
+        return bool(char) and (
+            self.is_name_start(offset) or char.isdigit() or char == "-"
+        )
+
+    def at_ident(self) -> bool:
+        if self.peek() == "-":
+            return self.peek(1) == "-" or self.is_name_start(1) or self.is_escape(1)
+        return self.is_name_start() or self.is_escape()
+
+    def parse_ident(self) -> str:
+        if not self.at_ident():
+            self.error("expected an identifier")
+        chars = []
+        while True:
+            if self.is_name_char():
+                chars.append(self.peek())
+                self.pos += 1
+            elif self.is_escape():
+                chars.append(self.consume_escape())
+            else:
+                return "".join(chars)
+
+    def parse_string(self) -> str:
+        quote = self.peek()
+        self.pos += 1
+        chars = []
+        while True:
+            char = self.peek()
+            if char == "":
+                self.error("unterminated string")
+            elif char == quote:
+                self.pos += 1
+                return "".join(chars)
+            elif char == "\n":
+                self.error("newline in string")
+            elif char == "\\":
+                if self.peek(1) == "\n":
+                    self.pos += 2
+                elif self.peek(1) == "":
+                    self.pos += 1
+                else:
+                    chars.append(self.consume_escape())
+            else:
+                chars.append(char)
+                self.pos += 1
+
+    def consume_escape(self) -> str:
+        self.pos += 1  # backslash
+        hex_digits = ""
+        while (
+            len(hex_digits) < 6
+            and self.peek()
+            and self.peek() in "0123456789abcdefABCDEF"
+        ):
+            hex_digits += self.peek()
+            self.pos += 1
+        if not hex_digits:
+            char = self.peek()
+            self.pos += 1
+            return char
+        if self.peek() and self.peek() in _WHITESPACE:
+            self.pos += 1
+        code_point = int(hex_digits, 16)
+        if code_point == 0 or 0xD800 <= code_point <= 0xDFFF or code_point > 0x10FFFF:
+            return "�"
+        return chr(code_point)
+
+
+# Matching
+
+
+def _match_from(selector: ComplexSelector, index: int, element) -> bool:
+    """Match compounds[index] against element, then walk combinators leftwards."""
+    if not _match_compound(selector.compounds[index], element):
+        return False
+    if index == 0:
+        return True
+
+    combinator = selector.combinators[index - 1]
+    if combinator == ">":
+        parent = element.parent_element
+        return parent is not None and _match_from(selector, index - 1, parent)
+    if combinator == " ":
+        ancestor = element.parent_element
+        while ancestor is not None:
+            if _match_from(selector, index - 1, ancestor):
+                return True
+            ancestor = ancestor.parent_element
+        return False
+    if combinator == "+":
+        sibling = element.previous_element_sibling
+        return sibling is not None and _match_from(selector, index - 1, sibling)
+    # "~"
+    sibling = element.previous_element_sibling
+    while sibling is not None:
+        if _match_from(selector, index - 1, sibling):
+            return True
+        sibling = sibling.previous_element_sibling
+    return False
+
+
+def _match_compound(compound: _Compound, element) -> bool:
+    if (
+        compound.type_name not in (None, "*")
+        and element.local_name != compound.type_name
+    ):
+        return False
+    return all(_match_filter(item, element) for item in compound.filters)
+
+
+def _match_filter(item: tuple, element) -> bool:
+    match item:
+        case ("id", value):
+            return element.get_attribute("id") == value
+        case ("class", value):
+            return value in split_ascii_whitespace(element.get_attribute("class") or "")
+        case ("attr", name, operator, value, case_insensitive):
+            return _match_attribute(
+                element.get_attribute(name), operator, value, case_insensitive
+            )
+        case ("nth", kind, a, b):
+            return _nth_matches(a, b, _position(element, kind))
+        case ("only", "child"):
+            return (
+                element.previous_element_sibling is None
+                and element.next_element_sibling is None
+            )
+        case ("only", "type"):
+            return (
+                _position(element, "nth-of-type") == 1
+                and _position(element, "nth-last-of-type") == 1
+            )
+        case ("root",):
+            return element.parent_element is None
+        case ("not", selectors):
+            return not any(selector.matches(element) for selector in selectors)
+        case ("is" | "where", selectors):
+            return any(selector.matches(element) for selector in selectors)
+    raise AssertionError(f"unknown selector filter {item!r}")
+
+
+def _match_attribute(actual, operator, value, case_insensitive) -> bool:
+    if actual is None:
+        return False
+    if operator is None:
+        return True
+    if case_insensitive:
+        actual, value = actual.lower(), value.lower()
+    match operator:
+        case "=":
+            return actual == value
+        case "~=":
+            return (
+                bool(value)
+                and not _ASCII_WHITESPACE.search(value)
+                and value in split_ascii_whitespace(actual)
+            )
+        case "|=":
+            return actual == value or actual.startswith(value + "-")
+        case "^=":
+            return bool(value) and actual.startswith(value)
+        case "$=":
+            return bool(value) and actual.endswith(value)
+        case "*=":
+            return bool(value) and value in actual
+    raise AssertionError(f"unknown attribute operator {operator!r}")
+
+
+def _position(element, kind: str) -> int:
+    """1-based index of element among its siblings, as counted by an :nth-* pseudo-class."""
+    from_end = "last" in kind
+    of_type = kind.endswith("of-type")
+    position = 1
+    sibling = (
+        element.next_element_sibling if from_end else element.previous_element_sibling
+    )
+    while sibling is not None:
+        if not of_type or sibling.local_name == element.local_name:
+            position += 1
+        sibling = (
+            sibling.next_element_sibling
+            if from_end
+            else sibling.previous_element_sibling
+        )
+    return position
+
+
+def _nth_matches(a: int, b: int, position: int) -> bool:
+    """Whether position == a*n + b for some integer n >= 0."""
+    if a == 0:
+        return position == b
+    offset = position - b
+    return offset % a == 0 and offset // a >= 0
+
+
+def _compound_specificity(compound: _Compound) -> tuple[int, int, int]:
+    a = b = c = 0
+    if compound.type_name not in (None, "*"):
+        c += 1
+    for item in compound.filters:
+        kind = item[0]
+        if kind == "id":
+            a += 1
+        elif kind in ("not", "is"):
+            sa, sb, sc = max(selector.specificity for selector in item[1])
+            a, b, c = a + sa, b + sb, c + sc
+        elif kind != "where":
+            b += 1
+    return (a, b, c)

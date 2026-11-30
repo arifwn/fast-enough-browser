@@ -4,16 +4,16 @@ This file provides guidance to AI Coding Agent when working with code in this re
 
 ## Project
 
-`fastenough` is an early-stage web browser written in Python (GPLv3). Most of it is still scaffolding: the CLI entry point only prints "coming soon...", and `fastenough/js`, `fastenough/renderer`, `fastenough/ui` and `fastenough/utils` are empty directories reserved for future subsystems. The only real code so far is the DOM layer.
+`fastenough` is an early-stage web browser written in Python (GPLv3). Most of it is still scaffolding: the CLI entry point only prints "coming soon...", and `src/fastenough/js`, `renderer`, `ui` and `utils` are empty directories reserved for future subsystems. The only real code so far is the DOM layer (`dom`) and the CSS selector engine (`css.selectors`). The package uses the `src/` layout: code lives in `src/fastenough/`.
 
 There is no rendering/UI dependency yet. `pygame` was removed because upstream has no Python 3.15 support; when the renderer starts, `pygame-ce` is the intended candidate (it is a drop-in `import pygame` replacement).
 
 ## Environment
 
 - Python 3.15.2, pinned in the committed `.tool-versions` (asdf/mise). `.venv/bin/python` is a symlink into the asdf 3.15.2 install, so the venv only works when that asdf version is installed.
-- Runtime dependencies are pinned in `pyproject.toml` (`requires-python = ">=3.15"`): `lxml==6.2.1` (HTML parsing) and `cssselect==1.6.0` (CSS selector matching, pulled in via `lxml.cssselect`).
+- There are no runtime dependencies (`dependencies = []` in `pyproject.toml`, `requires-python = ">=3.15"`). The core modules are standard library only (ADR 0002), enforced by `tests/test_dependencies.py`. Do not add a runtime dependency without a new ADR.
 - Dev tools live in PEP 735 dependency groups in `pyproject.toml`: `test` (pytest), `lint` (ruff), and `dev` (both). Installing groups needs pip >= 25.1.
-- `html5lib`, `six` and `webencodings` were removed: nothing imported them and html5lib has been unmaintained since 2020. Parsing is done by lxml.
+- `lxml` and `cssselect` were removed (rationale in `docs/modules/dom.md`): HTML is parsed with the stdlib `html.parser` plus our own tree builder, and selectors are matched by `fastenough.css.selectors`. `html5lib`, `six` and `webencodings` were removed earlier (unused, html5lib unmaintained since 2020).
 
 ```sh
 python -m venv .venv                  # only needed if .venv is missing
@@ -37,17 +37,24 @@ Run `pytest`, `ruff check .` and `ruff format --check .` before considering a ch
 
 ## Testing
 
+The full testing guide (conventions, markers, conformance suites, planned coverage/nox/CI) is `docs/testing.md`. Follow it when writing tests. Summary:
+
 - pytest only, configured under `[tool.pytest]` in `pyproject.toml` (native TOML config, pytest >= 9).
-- Test files are `tests/**/test_*.py`, mirroring the package layout (`tests/dom/` for `fastenough/dom/`). Write plain `assert`-style test functions, not `unittest.TestCase` classes. Use `pytest.mark.parametrize` for input tables and `pytest.raises` for errors.
-- `--import-mode=importlib` is set, so `tests/` has no `__init__.py` files and test modules cannot import each other. Put shared fixtures in `conftest.py` (`tests/conftest.py` provides `loader` and `document`, a parsed sample page).
-- Tests import the installed package, so `pip install -e .` is required.
+- Test files are `tests/**/test_*.py`, mirroring the package layout (`tests/dom/` for `src/fastenough/dom/`). Write plain `assert`-style test functions, not `unittest.TestCase` classes. Use `pytest.mark.parametrize` for input tables and `pytest.raises` for errors.
+- `--import-mode=importlib` is set, so `tests/` has no `__init__.py` files and test modules cannot import each other. Put fixtures in the closest `conftest.py` (`tests/dom/conftest.py` provides `loader` and `document`, a parsed sample page).
+- Tests import the installed package (the `src/` layout makes the source tree unimportable without installing), so `pip install -e .` is required.
 - `strict = true` turns unknown markers/config keys and unexpected xfail passes into errors, and `filterwarnings = ["error"]` turns warnings into failures. Fix the cause, or add a narrowly scoped `filterwarnings` entry with a comment explaining why.
 - `tests/test_package.py` checks that the user-agent stylesheet is reachable via `importlib.resources`. When adding non-Python files to the package, add them to `[tool.setuptools.package-data]` too, or they will be missing from built wheels (editable installs hide this).
 
 ## Architecture
 
-- `fastenough/__init__.py` holds `__version__` (read by `pyproject.toml`) and `execute_from_command_line()`, the entry point used by both `__main__.py` and the `feb` script.
-- `fastenough/dom/`: `DOMLoader().from_string(html)` parses HTML with a per-instance lxml `etree.HTMLParser` (lxml parsers are not thread-safe) and wraps the tree in a `DOMElement`. `DOMElement` exposes a browser-style API (`queryselector`, which returns `None` when nothing matches, and `queryselectorall` via `lxml.cssselect.CSSSelector`); `children`, `text`, `attributes` and `class_list` are stubs. Per-element state such as `computed_style` is set in `__init__`, never as mutable class attributes.
-- `fastenough/css/data/default_css/html.css` is the user-agent stylesheet (taken from WebKit/KHTML, LGPL header retained). The CSS engine that will consume it does not exist yet. It is shipped via `[tool.setuptools.package-data]`; load it with `importlib.resources.files("fastenough")`, not a filesystem path.
+The target design lives in `docs/`: `docs/architecture.md` (module map and dependency rules), `docs/modules/*.md` (one per module) and `docs/adr/` (decision records). Read the relevant module doc before working on a module. Respect the allowed-dependency table in `docs/adr/0003-module-boundaries-and-dependency-direction.md` and the stdlib-only policy in ADR 0002. Changes to module boundaries, dependency rules, packaging or shared interfaces need a new ADR, and design changes should update the matching doc in the same change.
+
+What exists today:
+
+- `src/fastenough/__init__.py` holds `__version__` (read by `pyproject.toml`) and `execute_from_command_line()`, the entry point used by both `__main__.py` and the `feb` script.
+- `src/fastenough/dom/`: `dom.parse(html)` (or `DOMLoader().from_string(html)`) returns a `Document`. `parser.py` tokenizes with the stdlib `html.parser` and builds the tree with a simplified WHATWG tree builder (implicit html/head/body, void elements, common implied end tags; no adoption agency, foster parenting or implicit tbody). A new parser is created per call, so parsing is thread-safe. `nodes.py` holds `Node`, `ParentNode`, `Document`, `DocumentType`, `Element`, `CharacterData`, `Text`, `Comment` (with `__slots__`); there is exactly one Python object per node. Elements expose `queryselector` (returns `None` when nothing matches), `queryselectorall`, `matches`, `tag_name`, `attributes` (read-only mapping), `get/set/has/remove_attribute`, `id`, `class_list`, `children`, `child_nodes`, sibling/parent accessors, `text_content`, `append`, `remove`. Per-element state such as `computed_style` is set in `__init__`, never as mutable class attributes.
+- `src/fastenough/css/selectors.py`: selector parser and matcher (`compile(text)` is cached and returns a `Selector` with `matches`/`select`; invalid or unsupported selectors raise `SelectorError`, a `ValueError`). It matches any object implementing the element protocol in its docstring and must never import `dom`.
+- `src/fastenough/css/data/default_css/html.css` is the user-agent stylesheet (taken from WebKit/KHTML, LGPL header retained). The CSS engine that will consume it does not exist yet. It is shipped via `[tool.setuptools.package-data]`; load it with `importlib.resources.files("fastenough")`, not a filesystem path.
 
 Packaging metadata, dependencies, the `feb` entry point, and pytest/ruff config live in `pyproject.toml` (setuptools backend, version read dynamically from `fastenough.__version__`). There is no `setup.py`/`setup.cfg`, no `requirements.txt`, and no separate `pytest.ini`/`ruff.toml`.

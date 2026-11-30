@@ -11,10 +11,7 @@ requires-python = ">=3.15"
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
 authors = [{name = "Arif Widi Nugroho", email = "arif@sainsmograf.com"}]
-dependencies = [
-    "lxml==6.2.1",
-    "cssselect==1.6.0",
-]
+dependencies = []
 
 [project.urls]
 Source = "https://github.com/arifwn/fast-enough-browser"
@@ -26,6 +23,7 @@ feb = "fastenough:execute_from_command_line"
 version = {attr = "fastenough.__version__"}
 
 [tool.setuptools.packages.find]
+where = ["src"]
 include = ["fastenough*"]
 
 [tool.setuptools.package-data]

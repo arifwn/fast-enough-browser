@@ -1,6 +1,8 @@
 # fast-enough-browser
 
-A web browser written in Python. Early stage: only the DOM layer exists so far.
+A web browser written in pure Python, with no runtime dependencies outside the standard library. Early stage: only the DOM layer and a CSS selector engine exist so far.
+
+The browser is built from modules meant to be reusable on their own: `dom` (HTML parsing and DOM), `css`, `js` (a pure Python JavaScript engine), `net`, `renderer` (graphics buffer, PNG or text-mode output) and `ui` (the standalone browser). See [docs/](docs/README.md) for the design, starting with [docs/architecture.md](docs/architecture.md).
 
 ## Getting started
 
@@ -34,7 +36,6 @@ python -m pip install -e . --group dev
 
 The first command upgrades pip, because installing dependency groups (`--group`) needs pip 25.1 or newer. The second installs:
 
-- the runtime dependencies (`lxml`, `cssselect`),
 - the `fastenough` package itself in editable mode, so code changes take effect without reinstalling,
 - the `feb` command,
 - the dev tools from the `dev` group in `pyproject.toml` (pytest, ruff).
@@ -63,7 +64,7 @@ feb                  # or: python -m fastenough
 
 ## Writing tests
 
-Tests use pytest and live under `tests/`, mirroring the package layout (`tests/dom/` covers `fastenough/dom/`). Name files `test_*.py`, write plain functions with `assert`, and put shared fixtures in `tests/conftest.py`. Warnings are treated as errors.
+Tests use pytest and live under `tests/`, mirroring the package layout (`tests/dom/` covers `src/fastenough/dom/`). Name files `test_*.py`, write plain functions with `assert`, and put fixtures in the nearest `conftest.py` (for example `tests/dom/conftest.py`). Warnings are treated as errors.
 
 ## Linting and formatting
 
