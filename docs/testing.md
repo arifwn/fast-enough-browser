@@ -44,6 +44,7 @@ tests/
   test_cli.py                 the feb entry point
   test_dependencies.py        stdlib-only and dependency-direction checks
   data/                       shared input files, conformance suites (each with its LICENSE)
+    html5lib-tests/           vendored html5lib-tests (LICENSE, SOURCE, tree-construction/, tokenizer/)
   dom/
     conftest.py               dom fixtures (sample documents, parsers)
     test_attributes.py
@@ -52,13 +53,18 @@ tests/
     test_nodes.py
     test_parser.py
     test_serialize.py
-    conformance/              (planned) html5lib-tests runners
+    conformance/
+      expected_failures.txt   known tree-construction failures, grouped by cause
+      suite.py                .dat parser and tree dump shared with the updater
+      test_tree_construction.py
   css/
   js/
   net/
   renderer/
   ui/
 ```
+
+Repository-level developer scripts live in `tools/`. `tools/update_html5lib_expected_failures.py` regenerates `tests/dom/conformance/expected_failures.txt` from the vendored suite.
 
 Rules:
 
@@ -111,12 +117,17 @@ Conventions:
 
 ## Markers
 
-Markers are registered under `[tool.pytest]` `markers` in `pyproject.toml`. With `strict = true`, an unregistered marker is an error. Planned markers:
+Markers are registered under `[tool.pytest]` `markers` in `pyproject.toml`. With `strict = true`, an unregistered marker is an error. Registered markers:
 
 | Marker | Meaning | Run by default |
 | --- | --- | --- |
 | `conformance` | Generated from an external conformance suite (html5lib-tests, css-parsing-tests, Test262). | Yes |
 | `slow` | Takes more than about a second (large conformance suites, benchmarks used as tests). | Yes, deselect locally with `-m "not slow"` |
+
+Planned marker:
+
+| Marker | Meaning | Run by default |
+| --- | --- | --- |
 | `ui` | Needs an optional toolkit or a display. Skipped automatically when unavailable. | When available |
 
 ## Conformance suites

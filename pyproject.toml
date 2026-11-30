@@ -53,6 +53,10 @@ testpaths = ["tests"]
 addopts = ["-ra", "--import-mode=importlib"]
 strict = true
 filterwarnings = ["error"]
+markers = [
+    "conformance: Generated from an external conformance suite (html5lib-tests, css-parsing-tests, Test262).",
+    "slow: Takes more than about a second (large conformance suites, benchmarks used as tests).",
+]
 
 [tool.ruff]
 target-version = "py315"

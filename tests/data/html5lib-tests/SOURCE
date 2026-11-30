@@ -1,0 +1,17 @@
+html5lib-tests
+==============
+
+Upstream: https://github.com/html5lib/html5lib-tests
+Commit:   9329e64694e7835d0dcff9811e22856ef6ad16f9
+Vendored: 2026-12-01
+Copied:   LICENSE, tree-construction/ (including scripted/), tokenizer/
+
+This is the last commit on the default branch that still contains
+tree-construction/. The next commit (224991e, "Tree construction tests have
+moved to WPT") removed the directory, and the current tip (c5495c5) only points
+readers at https://github.com/web-platform-tests/wpt/tree/master/html/syntax/parsing.
+The tokenizer/ directory is vendored from the same commit so both suites stay
+consistent when the tokenizer runner is added in roadmap step 5.
+
+Re-vendor by checking out the commit above and copying those paths; update this
+file with the new commit and date.

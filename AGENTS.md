@@ -49,6 +49,7 @@ The full testing guide (conventions, markers, conformance suites, planned covera
 - Tests import the installed package (the `src/` layout makes the source tree unimportable without installing), so `pip install -e .` is required.
 - `strict = true` turns unknown markers/config keys and unexpected xfail passes into errors, and `filterwarnings = ["error"]` turns warnings into failures. Fix the cause, or add a narrowly scoped `filterwarnings` entry with a comment explaining why.
 - `tests/test_package.py` checks that the user-agent stylesheet is reachable via `importlib.resources`. When adding non-Python files to the package, add them to `[tool.setuptools.package-data]` too, or they will be missing from built wheels (editable installs hide this).
+- The html5lib-tests tree-construction conformance harness lives in `tests/dom/conformance/` with its data in `tests/data/html5lib-tests/`; run it with `pytest -m conformance`, and regenerate `expected_failures.txt` after an intentional parser change with `.venv/bin/python tools/update_html5lib_expected_failures.py`.
 
 ## Architecture
 
