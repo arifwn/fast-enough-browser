@@ -1,19 +1,44 @@
 """HTML parsing into a ``Document``.
 
-Tokenizing is done by the standard library's ``html.parser``, which decodes character
-references and treats ``<script>``/``<style>`` content as raw text. Tree building is a
-simplified version of the WHATWG tree construction algorithm: it always produces
-``html``/``head``/``body``, puts head-only elements in ``<head>``, handles void
-elements, and applies the common implied end tags (``<p>``, ``<li>``, ``<dd>``/``<dt>``,
-headings, table rows and cells, ``<option>``). It does not implement the adoption
-agency algorithm, foster parenting, implicit ``<tbody>`` or foreign content (SVG,
-MathML), so trees for badly nested markup can differ from those built by browsers.
+Tokenizing is done by our WHATWG tokenizer in ``html/tokenizer.py``. Tree building
+is a simplified version of the WHATWG tree construction algorithm: it always
+produces ``html``/``head``/``body``, puts head-only elements in ``<head>``, handles
+void elements, switches the tokenizer into RCDATA, RAWTEXT, script data and
+PLAINTEXT for elements whose content is text, and applies the common implied end
+tags (``<p>``, ``<li>``, ``<dd>``/``<dt>``, headings, table rows and cells,
+``<option>``). It ignores U+0000 characters in body text and drops the newline
+right after ``<pre>``, ``<listing>`` and ``<textarea>``, as the spec requires. It
+does not implement insertion modes, the adoption agency algorithm, foster
+parenting, implicit ``<tbody>`` or foreign content (SVG, MathML), so trees for
+badly nested markup can differ from those built by browsers.
 """
 
-from html.parser import HTMLParser
-
-from .elements import VOID_ELEMENTS
-from .nodes import Comment, Document, DocumentFragment, DocumentType, Element, Text
+from .elements import (
+    PLAINTEXT_ELEMENTS,
+    RAWTEXT_ELEMENTS,
+    RCDATA_ELEMENTS,
+    SCRIPT_DATA_ELEMENTS,
+    VOID_ELEMENTS,
+)
+from .html.tokenizer import (
+    Character,
+    Comment,
+    Doctype,
+    EndTag,
+    StartTag,
+    State,
+    Tokenizer,
+)
+from .nodes import (
+    Comment as CommentNode,
+)
+from .nodes import (
+    Document,
+    DocumentFragment,
+    DocumentType,
+    Element,
+    Text,
+)
 
 # Elements that belong in <head> when they appear before <body> starts.
 HEAD_ELEMENTS = frozenset(
@@ -34,13 +59,6 @@ HEAD_ELEMENTS = frozenset(
 HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 
 _WHITESPACE = " \t\n\r\f"
-
-# Fragment contexts whose content is text. ``noscript`` is left out because
-# scripting is disabled, so it is parsed as markup.
-RCDATA_CONTEXTS = frozenset({"textarea", "title"})
-RAWTEXT_CONTEXTS = frozenset(
-    {"iframe", "noembed", "noframes", "plaintext", "script", "style", "xmp"}
-)
 
 # Start tags that close an open <p> element.
 CLOSES_P = HEADINGS | frozenset(
@@ -82,8 +100,7 @@ def parse(html):
     Every call uses a new parser, so this is safe to call from several threads.
     """
     builder = _TreeBuilder()
-    builder.feed(html)
-    builder.close()
+    builder.parse(html)
     return builder.document
 
 
@@ -91,21 +108,19 @@ def parse_fragment(html, context="body"):
     """Parse ``html`` as a fragment in ``context`` and return a ``DocumentFragment``.
 
     ``context`` is a tag name or an element; only its element type matters. For
-    raw text and RCDATA contexts (``script``, ``style``, ``title``, ``textarea``,
+    RCDATA and text contexts (``script``, ``style``, ``title``, ``textarea``,
     ...) the markup is kept as text.
 
     This is an approximation of the spec's fragment parsing algorithm: the
     interim tree builder below is reused with a container standing in for the
     context element. The context element's attributes, form owner and namespace
     are not modelled, ``noscript`` is parsed as markup because scripting is
-    disabled, an end tag that matches the context element ends raw text mode
-    instead of staying text, and the tree builder's usual limitations (no
-    adoption agency, foster parenting or implicit ``tbody``) apply.
+    disabled, and the tree builder's usual limitations (no adoption agency,
+    foster parenting or implicit ``tbody``) apply.
     """
     name = _context_name(context)
     builder = _TreeBuilder(fragment_context=name)
-    builder.feed(html)
-    builder.close()
+    builder.parse(html)
     fragment = DocumentFragment()
     for child in list(builder.container.child_nodes):
         fragment.append(child)
@@ -123,16 +138,33 @@ def _context_name(context):
     return name
 
 
-class _TreeBuilder(HTMLParser):
+def _fragment_state(context):
+    """The tokenizer's initial state when parsing a fragment in ``context``."""
+    if context in RCDATA_ELEMENTS:
+        return State.RCDATA
+    if context in RAWTEXT_ELEMENTS:
+        return State.RAWTEXT
+    if context in SCRIPT_DATA_ELEMENTS:
+        return State.SCRIPT_DATA
+    if context in PLAINTEXT_ELEMENTS:
+        return State.PLAINTEXT
+    return State.DATA
+
+
+class _TreeBuilder:
     def __init__(self, fragment_context=None):
-        super().__init__(convert_charrefs=True)
         self.document = Document()
         self.html = None
         self.head = None
         self.body = None
         self.container = None
+        self.fragment_context = fragment_context
         # Open elements, innermost last. Before <body>: [html] or [html, head, ...].
         self.stack = []
+        self.tokenizer = None
+        # Set after <pre>, <listing> and <textarea>: an immediately following LF
+        # is dropped ("in body" insertion mode).
+        self.drop_next_lf = False
         if fragment_context is not None:
             self._set_up_fragment(fragment_context)
 
@@ -145,10 +177,18 @@ class _TreeBuilder(HTMLParser):
         # pop_until and close_any_other never pop the first two entries, so the
         # context container is protected like <body> is in a whole document.
         self.stack = [self.html, self.container]
-        if context in RCDATA_CONTEXTS:
-            self.set_cdata_mode(context, escapable=True)
-        elif context in RAWTEXT_CONTEXTS:
-            self.set_cdata_mode(context, escapable=False)
+
+    def parse(self, html):
+        tokenizer = Tokenizer(html)
+        self.tokenizer = tokenizer
+        if self.fragment_context is not None:
+            # "Parsing HTML fragments": start in the context element's content
+            # mode. last_start_tag is deliberately left unset, so an end tag
+            # matching the context stays text.
+            tokenizer.state = _fragment_state(self.fragment_context)
+        for token in tokenizer:
+            self.dispatch(token)
+        self.ensure_body()
 
     @property
     def current(self):
@@ -164,34 +204,51 @@ class _TreeBuilder(HTMLParser):
     def ensure_head(self, attrs=()):
         self.ensure_html()
         if self.head is None:
-            self.head = self.html.append(Element("head", _attributes(attrs)))
+            self.head = self.html.append(Element("head", attrs))
             self.stack = [self.html, self.head]
 
     def ensure_body(self, attrs=()):
         self.ensure_head()
         if self.body is None:
-            self.body = self.html.append(Element("body", _attributes(attrs)))
+            self.body = self.html.append(Element("body", attrs))
             self.stack = [self.html, self.body]
 
-    # html.parser callbacks
+    # Token dispatch
 
-    def handle_decl(self, decl):
-        if (
-            decl[:7].lower() == "doctype"
-            and self.html is None
-            and self.document.doctype is None
-        ):
-            parts = decl[7:].split()
-            self.document.append(DocumentType(parts[0].lower() if parts else ""))
+    def dispatch(self, token):
+        token_type = type(token)
+        if token_type is Character:
+            data = token.data
+            if self.drop_next_lf:
+                self.drop_next_lf = False
+                data = data.removeprefix("\n")
+            self.handle_data(data)
+            return
+
+        self.drop_next_lf = False
+        if token_type is StartTag:
+            self.handle_start_tag(token.name, token.attributes)
+        elif token_type is EndTag:
+            self.handle_end_tag(token.name)
+        elif token_type is Comment:
+            self.handle_comment(token.data)
+        elif token_type is Doctype:
+            self.handle_doctype(token)
+
+    def handle_doctype(self, token):
+        if self.html is None and self.document.doctype is None:
+            self.document.append(
+                DocumentType(
+                    token.name or "",
+                    token.public_id or "",
+                    token.system_id or "",
+                )
+            )
 
     def handle_comment(self, data):
-        self.current.append(Comment(data))
+        self.current.append(CommentNode(data))
 
-    def handle_startendtag(self, tag, attrs):
-        # HTML ignores the self-closing flag; void elements are closed anyway.
-        self.handle_starttag(tag, attrs)
-
-    def handle_starttag(self, tag, attrs):
+    def handle_start_tag(self, tag, attrs):
         if tag == "html":
             self.ensure_html()
             _merge_attributes(self.html, attrs)
@@ -220,7 +277,7 @@ class _TreeBuilder(HTMLParser):
         self.close_implied_by(tag)
         self.insert(tag, attrs)
 
-    def handle_endtag(self, tag):
+    def handle_end_tag(self, tag):
         if self.body is None:
             if tag == "head":
                 # "before head" creates the head element and reprocesses the
@@ -262,29 +319,60 @@ class _TreeBuilder(HTMLParser):
             self.close_any_other(tag)
 
     def handle_data(self, data):
-        # Outside <body> (and not inside e.g. <title>), whitespace is dropped and
-        # other text implicitly starts the body.
-        if self.body is None and self.current in (self.document, self.html, self.head):
-            data = data.lstrip(" \t\n\r\f")
+        if "\x00" in data:
+            # "in body" ignores U+0000 characters. Reprocessing one still moves
+            # the parser into the body, which matters when the body does not
+            # exist yet.
+            data = data.replace("\x00", "")
+            if self.body is None:
+                self.ensure_body()
+        elif self.body is None and self.current in (
+            self.document,
+            self.html,
+            self.head,
+        ):
+            # Outside <body> (and not inside e.g. <title>), whitespace is dropped
+            # and other text implicitly starts the body.
+            data = data.lstrip(_WHITESPACE)
             if not data:
                 return
             self.ensure_body()
+        if not data:
+            return
         last = self.current.child_nodes[-1] if self.current.child_nodes else None
         if isinstance(last, Text):
             last.data += data
         else:
             self.current.append(Text(data))
 
-    def close(self):
-        super().close()
-        self.ensure_body()
-
     # Tree construction helpers
 
-    def insert(self, tag, attrs):
-        element = self.current.append(Element(tag, _attributes(attrs)))
+    def insert(self, tag, attrs=()):
+        element = self.current.append(Element(tag, attrs))
         if tag not in VOID_ELEMENTS:
             self.stack.append(element)
+        self._enter_text_mode(tag)
+        if tag in ("pre", "listing", "textarea"):
+            self.drop_next_lf = True
+        return element
+
+    def _enter_text_mode(self, tag):
+        """Put the tokenizer into the content mode of the element just inserted."""
+        tokenizer = self.tokenizer
+        if tokenizer is None:
+            return
+        if tag in RCDATA_ELEMENTS:
+            state = State.RCDATA
+        elif tag in RAWTEXT_ELEMENTS:
+            state = State.RAWTEXT
+        elif tag in SCRIPT_DATA_ELEMENTS:
+            state = State.SCRIPT_DATA
+        elif tag in PLAINTEXT_ELEMENTS:
+            state = State.PLAINTEXT
+        else:
+            return
+        tokenizer.state = state
+        tokenizer.last_start_tag = tag
 
     def in_scope(self, names, boundaries):
         for element in reversed(self.stack):
@@ -335,15 +423,8 @@ class _TreeBuilder(HTMLParser):
                 return
 
 
-def _attributes(attrs):
-    """Convert html.parser attributes to a dict. The first duplicate wins, as in browsers."""
-    result = {}
-    for name, value in attrs:
-        result.setdefault(name, "" if value is None else value)
-    return result
-
-
 def _merge_attributes(element, attrs):
-    for name, value in _attributes(attrs).items():
+    """Merge token attributes into ``element``, keeping the first value for a name."""
+    for name, value in attrs.items():
         if not element.has_attribute(name):
             element.set_attribute(name, value)

@@ -145,6 +145,26 @@ def test_html_and_body_attributes_are_merged():
     assert dict(document.body.attributes) == {"class": "a", "id": "b"}
 
 
+def test_doctype_public_and_system_ids_are_recorded():
+    document = dom.parse(
+        '<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN" '
+        '"http://www.w3.org/TR/html4/strict.dtd"><p>x'
+    )
+    doctype = document.doctype
+
+    assert doctype.public_id == "-//W3C//DTD HTML 4.01//EN"
+    assert doctype.system_id == "http://www.w3.org/TR/html4/strict.dtd"
+    assert doctype.clone().public_id == doctype.public_id
+    assert doctype.clone().system_id == doctype.system_id
+
+
+def test_doctype_ids_default_to_empty_strings():
+    doctype = dom.parse("<!doctype html>").doctype
+
+    assert doctype.public_id == ""
+    assert doctype.system_id == ""
+
+
 def test_character_references_are_decoded():
     document = dom.parse('<p title="a &amp; b">&lt;tag&gt; &copy; &#x41;</p>')
     p = document.query_selector("p")

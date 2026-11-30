@@ -1,7 +1,7 @@
-"""WHATWG HTML tokenizer and (later) tree builder.
+"""WHATWG HTML tokenizer.
 
-The tokenizer is not used by :func:`fastenough.dom.parse` yet; see ``tokenizer.py``
-for its API.
+``parser.py`` drives the tree builder with :class:`Tokenizer`; ``tokenizer.py``
+documents its API.
 """
 
 from .tokenizer import (

@@ -4,7 +4,7 @@ This document describes how `fastenough` is tested. It follows common practice i
 
 ## Principles
 
-- **Test behaviour, not implementation.** Tests use each module's public API and check observable results. This matters especially for `dom`, whose interim parser (stdlib `html.parser` plus a simplified tree builder) will be replaced by a full WHATWG parser. Tests that check the resulting tree through `tag_name`, `children` and `text_content` survive that replacement.
+- **Test behaviour, not implementation.** Tests use each module's public API and check observable results. This matters especially for `dom`, whose parser combines the WHATWG tokenizer with a simplified tree builder that will grow into the full insertion-mode algorithm. Tests that check the resulting tree through `tag_name`, `children` and `text_content` survive that replacement.
 - **Fast and deterministic.** The default test run finishes in seconds, needs no network, no display and no third-party services, and gives the same result every time.
 - **Each module is tested on its own.** Tests for a module import only that module and its allowed dependencies ([ADR 0003](adr/0003-module-boundaries-and-dependency-direction.md)). That way the module stays reusable, and failures point at the right module.
 - **Standards are measured with their official test suites.** Hand-written unit tests cover our API and edge cases. Spec conformance is tracked with the suites the standards bodies and other implementers maintain.
@@ -68,7 +68,7 @@ tests/
   ui/
 ```
 
-Repository-level developer scripts live in `tools/`. `tools/update_html5lib_expected_failures.py` regenerates `tests/dom/conformance/expected_failures.txt` from the vendored tree-construction suite. The tokenizer expected-failures file is edited by hand (there is no generator for it).
+Repository-level developer scripts live in `tools/`. `tools/update_html5lib_expected_failures.py` regenerates `tests/dom/conformance/expected_failures.txt` from the vendored tree-construction suite. `tools/bench_parse.py` times `dom.parse` (and optionally the tokenizer alone with `--tokenizer`) on a deterministic 1 MB synthetic page and on the concatenated tree-construction `#data` inputs, best of 5. The tokenizer expected-failures file is edited by hand (there is no generator for it).
 
 Rules:
 
@@ -227,4 +227,4 @@ GitHub Actions calls `nox` on Linux, macOS and Windows, so CI and local runs use
 ## Open questions
 
 - **Test runtime budget.** As conformance suites grow, decide whether the default `pytest` run includes them all, or whether a fast subset runs by default and the rest in nox and CI. Running tests in parallel with `pytest-xdist` is the usual answer once the suite gets slow.
-- **Benchmarks.** Parser and layout speed should be tracked, likely with `pytest-benchmark` or a separate script, kept out of the default test run.
+- **Benchmarks.** Parser speed is tracked with `tools/bench_parse.py`, kept out of the default test run. Layout speed will need a similar script once layout exists, likely with `pytest-benchmark`.

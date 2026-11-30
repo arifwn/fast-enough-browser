@@ -456,19 +456,25 @@ class DocumentFragment(ParentNode):
 
 
 class DocumentType(Node):
-    """A ``<!DOCTYPE>`` node."""
+    """A ``<!DOCTYPE>`` node.
 
-    __slots__ = ("name",)
+    ``public_id`` and ``system_id`` are empty strings when the DOCTYPE has no
+    such identifier, as in the DOM Standard.
+    """
 
-    def __init__(self, name):
+    __slots__ = ("name", "public_id", "system_id")
+
+    def __init__(self, name, public_id="", system_id=""):
         super().__init__()
         self.name = name
+        self.public_id = public_id
+        self.system_id = system_id
 
     def __repr__(self):
         return f"<DocumentType {self.name}>"
 
     def _shallow_clone(self):
-        return DocumentType(self.name)
+        return DocumentType(self.name, self.public_id, self.system_id)
 
 
 class CharacterData(Node):

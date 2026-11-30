@@ -32,6 +32,54 @@ def test_state_can_be_switched_between_tokens():
     ]
 
 
+@pytest.mark.parametrize(
+    "state",
+    [
+        pytest.param(State.DATA, id="data"),
+        pytest.param(State.RCDATA, id="rcdata"),
+        pytest.param(State.RAWTEXT, id="rawtext"),
+        pytest.param(State.SCRIPT_DATA, id="script-data"),
+        pytest.param(State.PLAINTEXT, id="plaintext"),
+        pytest.param(State.CDATA_SECTION, id="cdata-section"),
+    ],
+)
+def test_content_states_can_be_entered_between_tokens(state):
+    tokenizer = Tokenizer("<b>x")
+
+    tokenizer.state = state
+
+    assert tokenizer.state is state
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        pytest.param(State.TAG_NAME, id="tag-name"),
+        pytest.param(State.ATTRIBUTE_NAME, id="attribute-name"),
+        pytest.param(State.DOCTYPE_NAME, id="doctype-name"),
+        pytest.param(State.COMMENT, id="comment"),
+        pytest.param(State.CHARACTER_REFERENCE, id="character-reference"),
+        pytest.param(State.CDATA_SECTION_BRACKET, id="cdata-section-bracket"),
+    ],
+)
+def test_internal_states_cannot_be_entered_between_tokens(state):
+    tokenizer = Tokenizer("<b>x")
+
+    with pytest.raises(ValueError, match="cannot enter the tokenizer"):
+        tokenizer.state = state
+
+    assert tokenizer.state is State.DATA
+
+
+def test_state_rejects_values_that_are_not_states():
+    tokenizer = Tokenizer("x")
+
+    with pytest.raises(ValueError, match="cannot enter the tokenizer"):
+        tokenizer.state = "DATA"
+
+    assert tokenizer.state is State.DATA
+
+
 def test_last_start_tag_makes_an_end_tag_appropriate():
     tokenizer = Tokenizer("</title>finished")
     tokenizer.state = State.RCDATA

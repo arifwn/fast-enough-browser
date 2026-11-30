@@ -65,6 +65,24 @@ def test_rcdata_context_decodes_character_references(context):
     assert fragment.child_nodes[0].data == "a & b <b>"
 
 
+@pytest.mark.parametrize(
+    ("context", "end_tag"),
+    [
+        pytest.param("script", "</script>", id="script"),
+        pytest.param("style", "</style>", id="style"),
+        pytest.param("title", "</title>", id="title"),
+        pytest.param("textarea", "</textarea>", id="textarea"),
+    ],
+)
+def test_end_tag_matching_the_context_stays_text(context, end_tag):
+    # "Parsing HTML fragments" does not set the tokenizer's last start tag, so
+    # no end tag is "appropriate" and the matching end tag stays text.
+    fragment = dom.parse_fragment(f"a{end_tag}b", context=context)
+
+    assert child_types(fragment) == ["Text"]
+    assert fragment.child_nodes[0].data == f"a{end_tag}b"
+
+
 def test_parse_fragment_accepts_an_element_as_the_context(document):
     ul = document.create_element("ul")
 

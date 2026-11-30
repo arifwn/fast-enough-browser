@@ -1,0 +1,120 @@
+"""Benchmark ``dom.parse`` and the tokenizer on deterministic inputs.
+
+Two inputs are used: a synthetic, tag-heavy page of about 1 MB (built without
+randomness) and every ``#data`` section of the vendored html5lib tree-construction
+suite concatenated. Each measurement is the best of five runs.
+
+    .venv/bin/python tools/bench_parse.py
+    .venv/bin/python tools/bench_parse.py --tokenizer
+"""
+
+import argparse
+import importlib.util
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SUITE_PATH = ROOT / "tests" / "dom" / "conformance" / "suite.py"
+
+RUNS = 5
+
+
+def load_suite():
+    spec = importlib.util.spec_from_file_location(
+        "_fastenough_html5lib_suite", SUITE_PATH
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def synthetic_page(target=1_000_000):
+    """Build a deterministic, tag-heavy page of about ``target`` characters."""
+    parts = [
+        "<!DOCTYPE html><html><head><title>Benchmark</title>",
+        (
+            "<style>body{margin:0;font:16px/1.5 sans-serif}"
+            ".card{padding:1rem;border:1px solid #ccc}</style>"
+        ),
+        "<script>window.bench = function (a, b) { return a < b && b > 0; };</script>",
+        "</head><body>",
+    ]
+    length = sum(len(part) for part in parts)
+    index = 0
+    while length < target:
+        block = (
+            f'<section id="section-{index}" class="section block-{index % 7}">'
+            f"<!-- block {index} -->"
+            f'<div class="card card-{index % 5}" id="card-{index}" '
+            f'data-index="{index}">'
+            f'<div class="card-header"><h2>Heading {index}</h2></div>'
+            f'<div class="card-body">'
+            f'<p class="lede">Text <b>bold</b>, <i>italic</i> and '
+            f'<span class="highlight">inline</span> content number {index}.</p>'
+            f'<p><a href="/search?q=item+{index}&amp;page={index % 10}'
+            f'&amp;sort=asc">link {index}</a></p>'
+            f'<ul class="list"><li>one</li><li>two</li><li>three</li></ul>'
+            f'<table class="data"><tr><th>Key</th><th>Value</th></tr>'
+            f"<tr><td>k{index}</td><td>v{index}</td></tr></table>"
+            f"</div></div></section>"
+        )
+        parts.append(block)
+        length += len(block)
+        index += 1
+    parts.append("</body></html>")
+    return "".join(parts)
+
+
+def suite_input():
+    cases = load_suite().discover_cases()
+    return "\n".join(case.data for case in cases)
+
+
+def best_of(func, runs=RUNS):
+    best = None
+    for _ in range(runs):
+        start = time.perf_counter()
+        func()
+        elapsed = time.perf_counter() - start
+        if best is None or elapsed < best:
+            best = elapsed
+    return best
+
+
+def report(name, text, seconds):
+    megabytes = len(text.encode("utf-8")) / 1_000_000
+    print(
+        f"{name:<32} {len(text):>9,} chars  {megabytes:>7.2f} MB  "
+        f"{seconds:>8.3f} s  {megabytes / seconds:>7.2f} MB/s"
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--tokenizer",
+        action="store_true",
+        help="also time the tokenizer on its own",
+    )
+    args = parser.parse_args()
+
+    from fastenough import dom
+    from fastenough.dom.html import Tokenizer
+
+    inputs = {
+        "synthetic page": synthetic_page(),
+        "tree-construction #data": suite_input(),
+    }
+
+    for name, text in inputs.items():
+        seconds = best_of(lambda text=text: dom.parse(text))
+        report(f"dom.parse: {name}", text, seconds)
+
+    if args.tokenizer:
+        for name, text in inputs.items():
+            seconds = best_of(lambda text=text: sum(1 for _ in Tokenizer(text)))
+            report(f"tokenizer: {name}", text, seconds)
+
+
+if __name__ == "__main__":
+    main()

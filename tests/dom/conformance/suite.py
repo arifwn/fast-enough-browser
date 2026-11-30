@@ -163,6 +163,9 @@ def _dump_node(node, depth, lines):
     elif isinstance(node, dom.Comment):
         lines.append(f"{prefix}<!-- {node.data} -->")
     elif isinstance(node, dom.DocumentType):
-        lines.append(f"{prefix}<!DOCTYPE {node.name}>")
+        line = f"{prefix}<!DOCTYPE {node.name}"
+        if node.public_id or node.system_id:
+            line += f' "{node.public_id}" "{node.system_id}"'
+        lines.append(line + ">")
     else:
         raise TypeError(f"cannot dump node of type {type(node).__name__}")
