@@ -9,6 +9,14 @@ from types import MappingProxyType
 
 from fastenough.css import selectors
 
+from .attributes import ClassList
+
+_WHITESPACE = " \t\n\r\f"
+
+
+class HierarchyRequestError(ValueError):
+    """Raised when a tree operation would produce an invalid tree."""
+
 
 class Node:
     """Base class of every node in the tree."""
@@ -55,6 +63,36 @@ class Node:
             self.parent.child_nodes.remove(self)
             self.parent = None
 
+    def replace_with(self, *nodes):
+        """Replace this node with ``nodes``, in order.
+
+        Does nothing when this node has no parent.
+        """
+        parent = self.parent
+        if parent is None:
+            return
+        reference = self.next_sibling
+        while reference is not None and reference in nodes:
+            reference = reference.next_sibling
+        parent._validate_insertion_set(nodes, removed=self)
+        self.remove()
+        for node in nodes:
+            parent.insert_before(node, reference)
+
+    def clone(self, deep=False):
+        """Return a copy of this node, detached from any parent.
+
+        A shallow clone has no children. A deep clone copies the whole subtree.
+        """
+        clone = self._shallow_clone()
+        if deep and isinstance(self, ParentNode):
+            for child in self.child_nodes:
+                clone.append(child.clone(deep=True))
+        return clone
+
+    def _shallow_clone(self):
+        return type(self)()
+
     def _sibling(self, step):
         if self.parent is None:
             return None
@@ -89,17 +127,46 @@ class ParentNode(Node):
 
     def append(self, node):
         """Append ``node`` as the last child, moving it if it already has a parent."""
-        if isinstance(node, Document):
-            raise TypeError("a Document cannot be a child node")
-        ancestor = self
-        while ancestor is not None:
-            if ancestor is node:
-                raise ValueError("cannot append a node to itself or its descendant")
-            ancestor = ancestor.parent
+        return self.insert_before(node, None)
+
+    def insert_before(self, node, reference=None):
+        """Insert ``node`` before ``reference``, or append it when ``reference`` is None.
+
+        A node that already has a parent is moved. Raises ``HierarchyRequestError``
+        when the insertion would create a cycle, when ``reference`` is not a child
+        of this node, or when the result would be an invalid tree.
+        """
+        if reference is not None and reference not in self.child_nodes:
+            raise HierarchyRequestError("reference node is not a child of this node")
+        if reference is node:
+            return node
+        self._validate_insertion(node)
         node.remove()
+        if reference is None:
+            self.child_nodes.append(node)
+        else:
+            index = self.child_nodes.index(reference)
+            self.child_nodes.insert(index, node)
         node.parent = self
-        self.child_nodes.append(node)
         return node
+
+    def replace_child(self, new, old):
+        """Replace the child ``old`` with ``new`` and return ``old``.
+
+        Raises ``HierarchyRequestError`` when ``old`` is not a child of this node
+        or when inserting ``new`` would be invalid.
+        """
+        if old not in self.child_nodes:
+            raise HierarchyRequestError("node to replace is not a child of this node")
+        if new is old:
+            return old
+        self._validate_insertion(new, removed=old)
+        reference = old.next_sibling
+        if reference is new:
+            reference = new.next_sibling
+        old.remove()
+        self.insert_before(new, reference)
+        return old
 
     def descendants(self):
         """Yield every descendant node in document order (not this node)."""
@@ -110,16 +177,63 @@ class ParentNode(Node):
             if isinstance(node, ParentNode):
                 stack.extend(reversed(node.child_nodes))
 
-    def queryselector(self, selector):
+    def query_selector(self, selector):
         """Return the first descendant element matching ``selector``, or ``None``.
 
         Raises ``fastenough.css.selectors.SelectorError`` for an invalid selector.
         """
         return next(selectors.compile(selector).select(self), None)
 
-    def queryselectorall(self, selector):
+    def query_selector_all(self, selector):
         """Return every descendant element matching ``selector``, in document order."""
         return list(selectors.compile(selector).select(self))
+
+    def _validate_insertion(self, node, removed=None):
+        if not isinstance(node, Node):
+            raise TypeError("expected a Node")
+        if isinstance(node, Document):
+            raise HierarchyRequestError("a Document cannot be a child node")
+        if isinstance(node, DocumentType) and not isinstance(self, Document):
+            raise HierarchyRequestError(
+                "a DocumentType can only be a child of a Document"
+            )
+        if isinstance(node, Text) and isinstance(self, Document):
+            raise HierarchyRequestError("a Document cannot have a Text child")
+        ancestor = self
+        while ancestor is not None:
+            if ancestor is node:
+                raise HierarchyRequestError(
+                    "cannot insert a node into itself or its descendant"
+                )
+            ancestor = ancestor.parent
+        if isinstance(self, Document):
+            if isinstance(node, Element) and _has_other(
+                self.child_nodes, Element, (node, removed)
+            ):
+                raise HierarchyRequestError(
+                    "a Document can have only one element child"
+                )
+            if isinstance(node, DocumentType) and _has_other(
+                self.child_nodes, DocumentType, (node, removed)
+            ):
+                raise HierarchyRequestError(
+                    "a Document can have only one doctype child"
+                )
+
+    def _validate_insertion_set(self, nodes, removed):
+        """Validate inserting several nodes at once, before mutating the tree."""
+        for node in nodes:
+            self._validate_insertion(node, removed)
+        if not isinstance(self, Document):
+            return
+        children = [child for child in self.child_nodes if child is not removed]
+        for node in nodes:
+            if all(node is not child for child in children):
+                children.append(node)
+        if sum(isinstance(child, Element) for child in children) > 1:
+            raise HierarchyRequestError("a Document can have only one element child")
+        if sum(isinstance(child, DocumentType) for child in children) > 1:
+            raise HierarchyRequestError("a Document can have only one doctype child")
 
 
 class Document(ParentNode):
@@ -129,6 +243,22 @@ class Document(ParentNode):
 
     def __repr__(self):
         return "<Document>"
+
+    def create_element(self, name):
+        """Create a detached element with a lowercase name."""
+        if not isinstance(name, str):
+            raise TypeError("element name must be a string")
+        if not name or any(char in _WHITESPACE for char in name):
+            raise ValueError(f"invalid element name {name!r}")
+        return Element(name)
+
+    def create_text_node(self, data):
+        """Create a detached Text node."""
+        return Text(str(data))
+
+    def create_comment(self, data):
+        """Create a detached Comment node."""
+        return Comment(str(data))
 
     @property
     def doctype(self):
@@ -161,7 +291,7 @@ class Document(ParentNode):
 class Element(ParentNode):
     """An HTML element."""
 
-    __slots__ = ("_attributes", "computed_style", "local_name")
+    __slots__ = ("_attributes", "_class_list", "computed_style", "local_name")
 
     def __init__(self, local_name, attributes=None):
         super().__init__()
@@ -169,6 +299,7 @@ class Element(ParentNode):
         self._attributes = {
             name.lower(): value for name, value in (attributes or {}).items()
         }
+        self._class_list = ClassList(self)
         self.computed_style = {}
 
     def __repr__(self):
@@ -202,12 +333,15 @@ class Element(ParentNode):
 
     @property
     def class_list(self):
-        """The class names, split on ASCII whitespace."""
-        return selectors.split_ascii_whitespace(self._attributes.get("class", ""))
+        """A live, set-like view of the ``class`` attribute."""
+        return self._class_list
 
     def matches(self, selector):
         """Return whether this element matches ``selector``."""
         return selectors.compile(selector).matches(self)
+
+    def _shallow_clone(self):
+        return Element(self.local_name, self._attributes)
 
 
 class DocumentType(Node):
@@ -221,6 +355,9 @@ class DocumentType(Node):
 
     def __repr__(self):
         return f"<DocumentType {self.name}>"
+
+    def _shallow_clone(self):
+        return DocumentType(self.name)
 
 
 class CharacterData(Node):
@@ -239,6 +376,9 @@ class CharacterData(Node):
     def text_content(self):
         return self.data
 
+    def _shallow_clone(self):
+        return type(self)(self.data)
+
 
 class Text(CharacterData):
     __slots__ = ()
@@ -246,3 +386,11 @@ class Text(CharacterData):
 
 class Comment(CharacterData):
     __slots__ = ()
+
+
+def _has_other(nodes, node_type, excluded):
+    """Whether ``nodes`` holds a ``node_type`` that is not in ``excluded``."""
+    return any(
+        isinstance(node, node_type) and all(node is not item for item in excluded)
+        for node in nodes
+    )

@@ -1,0 +1,449 @@
+import pytest
+
+from fastenough import dom
+
+
+def child_tags(parent):
+    return [child.tag_name for child in parent.children]
+
+
+def test_hierarchy_request_error_is_a_value_error():
+    assert issubclass(dom.HierarchyRequestError, ValueError)
+
+
+def test_create_element_returns_a_detached_element(document):
+    span = document.create_element("SPAN")
+
+    assert isinstance(span, dom.Element)
+    assert span.tag_name == "span"
+    assert span.parent is None
+    assert span.child_nodes == []
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("", id="empty"),
+        pytest.param("two words", id="whitespace"),
+        pytest.param("tab\tname", id="tab"),
+    ],
+)
+def test_create_element_rejects_invalid_names(document, name):
+    with pytest.raises(ValueError, match="invalid element name"):
+        document.create_element(name)
+
+
+def test_create_element_rejects_non_string_names(document):
+    with pytest.raises(TypeError, match="element name"):
+        document.create_element(1)
+
+
+def test_create_text_node_returns_a_detached_text(document):
+    text = document.create_text_node("hello")
+
+    assert isinstance(text, dom.Text)
+    assert text.data == "hello"
+    assert text.text_content == "hello"
+    assert text.parent is None
+
+
+def test_create_comment_returns_a_detached_comment(document):
+    comment = document.create_comment("note")
+
+    assert isinstance(comment, dom.Comment)
+    assert comment.data == "note"
+    assert comment.parent is None
+
+
+def test_insert_before_places_node_before_reference(document):
+    main = document.query_selector("#main")
+    first = main.query_selector("p")
+    em = document.create_element("em")
+
+    main.insert_before(em, first)
+
+    assert child_tags(main) == ["em", "p", "p", "a"]
+    assert em.parent is main
+
+
+def test_insert_before_without_reference_appends(document):
+    main = document.query_selector("#main")
+    em = document.create_element("em")
+
+    main.insert_before(em)
+
+    assert child_tags(main) == ["p", "p", "a", "em"]
+    assert main.child_nodes[-1] is em
+
+
+def test_insert_before_moves_node_from_old_parent(document):
+    main = document.query_selector("#main")
+    link = main.query_selector("a")
+
+    document.body.insert_before(link, main)
+
+    assert link.parent is document.body
+    assert link not in main.child_nodes
+    assert child_tags(document.body) == ["a", "div"]
+
+
+def test_insert_before_moves_node_within_the_same_parent(document):
+    main = document.query_selector("#main")
+    first = main.query_selector("p")
+    link = main.query_selector("a")
+
+    main.insert_before(link, first)
+
+    assert child_tags(main) == ["a", "p", "p"]
+
+
+def test_insert_before_itself_is_a_no_op(document):
+    main = document.query_selector("#main")
+    first = main.query_selector("p")
+
+    main.insert_before(first, first)
+
+    assert child_tags(main) == ["p", "p", "a"]
+    assert first.parent is main
+
+
+def test_insert_before_rejects_inserting_a_node_into_itself(document):
+    main = document.query_selector("#main")
+
+    with pytest.raises(dom.HierarchyRequestError, match="itself or its descendant"):
+        main.insert_before(main)
+
+
+def test_insert_before_rejects_inserting_an_ancestor_into_a_descendant(document):
+    main = document.query_selector("#main")
+    first = main.query_selector("p")
+
+    with pytest.raises(dom.HierarchyRequestError, match="itself or its descendant"):
+        first.insert_before(main)
+
+
+def test_insert_before_rejects_a_reference_that_is_not_a_child(document):
+    main = document.query_selector("#main")
+
+    with pytest.raises(dom.HierarchyRequestError, match="reference node"):
+        main.insert_before(document.create_element("em"), document.body)
+
+
+def test_insert_before_rejects_a_document_as_a_child(document):
+    main = document.query_selector("#main")
+
+    with pytest.raises(dom.HierarchyRequestError, match="Document"):
+        main.insert_before(dom.Document())
+
+
+def test_insert_before_rejects_a_second_document_element(document):
+    with pytest.raises(dom.HierarchyRequestError, match="one element"):
+        document.insert_before(document.create_element("html"))
+
+
+def test_insert_before_rejects_a_second_doctype(document):
+    with pytest.raises(dom.HierarchyRequestError, match="one doctype"):
+        document.insert_before(dom.DocumentType("html"))
+
+
+def test_insert_before_rejects_a_doctype_in_an_element(document):
+    main = document.query_selector("#main")
+
+    with pytest.raises(dom.HierarchyRequestError, match="DocumentType"):
+        main.insert_before(dom.DocumentType("html"))
+
+
+def test_insert_before_rejects_text_in_a_document(document):
+    with pytest.raises(dom.HierarchyRequestError, match="Text"):
+        document.insert_before(document.create_text_node("x"))
+
+
+def test_insert_before_allows_comments_in_a_document(document):
+    comment = document.create_comment("note")
+
+    document.insert_before(comment, document.document_element)
+
+    assert comment.parent is document
+    assert comment.next_sibling is document.document_element
+
+
+def test_insert_before_allows_moving_the_document_element(document):
+    root = document.document_element
+
+    document.insert_before(root)
+
+    assert document.document_element is root
+    assert [node for node in document.children] == [root]
+
+
+def test_replace_child_swaps_the_child_and_returns_the_old_node(document):
+    main = document.query_selector("#main")
+    first = main.query_selector("p")
+    em = document.create_element("em")
+
+    result = main.replace_child(em, first)
+
+    assert result is first
+    assert first.parent is None
+    assert em.parent is main
+    assert child_tags(main) == ["em", "p", "a"]
+
+
+def test_replace_child_moves_the_new_node_from_its_old_parent(document):
+    main = document.query_selector("#main")
+    first = main.query_selector("p")
+    link = main.query_selector("a")
+
+    main.replace_child(link, first)
+
+    assert child_tags(main) == ["a", "p"]
+    assert link.parent is main
+    assert first.parent is None
+
+
+def test_replace_child_with_the_same_node_is_a_no_op(document):
+    main = document.query_selector("#main")
+    first = main.query_selector("p")
+
+    result = main.replace_child(first, first)
+
+    assert result is first
+    assert child_tags(main) == ["p", "p", "a"]
+
+
+def test_replace_child_rejects_an_old_node_that_is_not_a_child(document):
+    main = document.query_selector("#main")
+
+    with pytest.raises(dom.HierarchyRequestError, match="not a child"):
+        main.replace_child(document.create_element("em"), document.body)
+
+
+def test_replace_child_rejects_a_new_node_that_is_an_ancestor(document):
+    main = document.query_selector("#main")
+    first = main.query_selector("p")
+
+    with pytest.raises(dom.HierarchyRequestError, match="itself or its descendant"):
+        main.replace_child(main, first)
+
+
+def test_replace_child_allows_replacing_the_document_element(document):
+    old = document.document_element
+    new = document.create_element("html")
+
+    result = document.replace_child(new, old)
+
+    assert result is old
+    assert old.parent is None
+    assert document.document_element is new
+    assert new.parent is document
+
+
+def test_replace_child_rejects_creating_a_second_document_element(document):
+    comment = document.create_comment("note")
+    document.insert_before(comment, document.document_element)
+
+    with pytest.raises(dom.HierarchyRequestError, match="one element"):
+        document.replace_child(document.create_element("html"), comment)
+
+
+def test_replace_child_allows_replacing_the_doctype(document):
+    old = document.doctype
+    new = dom.DocumentType("html")
+
+    result = document.replace_child(new, old)
+
+    assert result is old
+    assert document.doctype is new
+
+
+def test_replace_with_swaps_a_node_for_another(document):
+    main = document.query_selector("#main")
+    first = main.query_selector("p")
+    em = document.create_element("em")
+
+    first.replace_with(em)
+
+    assert first.parent is None
+    assert em.parent is main
+    assert child_tags(main) == ["em", "p", "a"]
+
+
+def test_replace_with_multiple_nodes_keeps_their_order(document):
+    main = document.query_selector("#main")
+    first = main.query_selector("p")
+
+    first.replace_with(document.create_element("em"), document.create_element("strong"))
+
+    assert child_tags(main) == ["em", "strong", "p", "a"]
+
+
+def test_replace_with_no_nodes_removes_the_node(document):
+    main = document.query_selector("#main")
+    first = main.query_selector("p")
+
+    first.replace_with()
+
+    assert first.parent is None
+    assert child_tags(main) == ["p", "a"]
+
+
+def test_replace_with_on_a_detached_node_does_nothing(document):
+    detached = document.create_element("span")
+    replacement = document.create_element("b")
+
+    detached.replace_with(replacement)
+
+    assert detached.parent is None
+    assert replacement.parent is None
+
+
+def test_replace_with_skips_references_that_are_being_moved():
+    document = dom.parse("<div><p>1</p><p>2</p><span>3</span></div>")
+    div = document.query_selector("div")
+    first, second = document.query_selector_all("p")
+
+    first.replace_with(second, document.create_element("em"))
+
+    assert child_tags(div) == ["p", "em", "span"]
+
+
+def test_replace_with_rejects_inserting_an_ancestor(document):
+    first = document.query_selector("#main").query_selector("p")
+
+    with pytest.raises(dom.HierarchyRequestError, match="itself or its descendant"):
+        first.replace_with(document.body)
+
+
+def test_replace_with_rejects_text_in_a_document(document):
+    root = document.document_element
+
+    with pytest.raises(dom.HierarchyRequestError, match="Text"):
+        root.replace_with(document.create_text_node("x"))
+
+
+def test_replace_with_rejects_two_document_elements_without_mutating(document):
+    root = document.document_element
+
+    with pytest.raises(dom.HierarchyRequestError, match="one element"):
+        root.replace_with(
+            document.create_element("html"), document.create_element("html")
+        )
+
+    assert document.document_element is root
+    assert root.parent is document
+
+
+def test_replace_with_rejects_two_doctypes_without_mutating(document):
+    old = document.doctype
+
+    with pytest.raises(dom.HierarchyRequestError, match="one doctype"):
+        old.replace_with(dom.DocumentType("html"), dom.DocumentType("html"))
+
+    assert document.doctype is old
+    assert old.parent is document
+
+
+def test_clone_returns_a_different_detached_object(document):
+    main = document.query_selector("#main")
+
+    clone = main.clone()
+
+    assert clone is not main
+    assert clone.parent is None
+    assert clone.tag_name == "div"
+    assert clone.child_nodes == []
+
+
+def test_clone_copies_attributes_independently(document):
+    main = document.query_selector("#main")
+
+    clone = main.clone()
+
+    assert dict(clone.attributes) == dict(main.attributes)
+
+    clone.set_attribute("id", "copy")
+    assert clone.id == "copy"
+    assert main.id == "main"
+
+
+def test_deep_clone_copies_the_subtree(document):
+    main = document.query_selector("#main")
+
+    clone = main.clone(deep=True)
+
+    assert child_tags(clone) == ["p", "p", "a"]
+    assert clone.query_selector("a").text_content == "About"
+    assert clone.query_selector("a") is not main.query_selector("a")
+    assert clone.query_selector("a").parent is clone
+
+
+def test_deep_clone_preserves_classes(document):
+    main = document.query_selector("#main")
+
+    clone = main.clone(deep=True)
+
+    assert clone.class_list == ["container", "wide"]
+    assert clone.query_selector("p").class_list == ["intro"]
+
+
+def test_cloned_class_list_is_independent(document):
+    main = document.query_selector("#main")
+
+    clone = main.clone()
+    clone.class_list.add("extra")
+
+    assert "extra" in clone.class_list
+    assert "extra" not in main.class_list
+
+
+def test_clone_does_not_copy_computed_style(document):
+    main = document.query_selector("#main")
+    main.computed_style["color"] = "red"
+
+    clone = main.clone()
+
+    assert clone.computed_style == {}
+
+
+def test_clone_of_character_data_copies_the_data(document):
+    text = document.create_text_node("hello")
+    comment = document.create_comment("note")
+
+    text_clone = text.clone()
+    comment_clone = comment.clone()
+
+    assert isinstance(text_clone, dom.Text)
+    assert text_clone is not text
+    assert text_clone.data == "hello"
+    assert isinstance(comment_clone, dom.Comment)
+    assert comment_clone is not comment
+    assert comment_clone.data == "note"
+
+
+def test_deep_clone_of_an_element_copies_text_and_comments(document):
+    element = document.create_element("div")
+    element.append(document.create_text_node("hi"))
+    element.append(document.create_comment("note"))
+
+    clone = element.clone(deep=True)
+
+    assert [type(node).__name__ for node in clone.child_nodes] == ["Text", "Comment"]
+    assert clone.text_content == "hi"
+
+
+def test_deep_clone_of_a_document_copies_doctype_and_root(document):
+    clone = document.clone(deep=True)
+
+    assert isinstance(clone, dom.Document)
+    assert clone is not document
+    assert clone.doctype is not None
+    assert clone.doctype is not document.doctype
+    assert clone.document_element is not document.document_element
+    assert clone.document_element.tag_name == "html"
+
+
+def test_shallow_clone_of_a_document_has_no_children(document):
+    clone = document.clone()
+
+    assert isinstance(clone, dom.Document)
+    assert clone.child_nodes == []

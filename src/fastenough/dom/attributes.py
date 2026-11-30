@@ -1,0 +1,125 @@
+"""Attribute helpers: the live ``ClassList`` view of an element's class attribute."""
+
+from fastenough.css.selectors import split_ascii_whitespace
+
+# ASCII whitespace, as defined by the HTML standard.
+_WHITESPACE = " \t\n\r\f"
+
+
+class ClassList:
+    """A live, set-like view of an element's ``class`` attribute.
+
+    Reads always come from the attribute, so changing the attribute is reflected
+    immediately. Every change writes the tokens back to the attribute as a
+    space-separated string. Tokens are unique and kept in attribute order.
+    """
+
+    __slots__ = ("_owner",)
+
+    def __init__(self, owner):
+        self._owner = owner
+
+    def __repr__(self):
+        return f"ClassList({self._tokens()!r})"
+
+    def __len__(self):
+        return len(self._tokens())
+
+    def __iter__(self):
+        return iter(self._tokens())
+
+    def __contains__(self, token):
+        return token in self._tokens()
+
+    def __eq__(self, other):
+        tokens = self._tokens()
+        if isinstance(other, ClassList):
+            return tokens == other._tokens()
+        if isinstance(other, (list, tuple)):
+            return tokens == list(other)
+        if isinstance(other, (set, frozenset)):
+            return set(tokens) == other
+        return NotImplemented
+
+    def add(self, *tokens):
+        """Add each token that is not present yet, preserving existing order."""
+        for token in tokens:
+            _check_token(token)
+        current = self._tokens()
+        for token in tokens:
+            if token not in current:
+                current.append(token)
+        self._write(current)
+
+    def remove(self, *tokens):
+        """Remove each token that is present. Unknown tokens are ignored."""
+        for token in tokens:
+            _check_token(token)
+        removed = set(tokens)
+        self._write([token for token in self._tokens() if token not in removed])
+
+    def toggle(self, token, force=None):
+        """Toggle ``token`` and return whether it is present afterwards.
+
+        With ``force`` set, add the token when truthy and remove it otherwise.
+        """
+        _check_token(token)
+        current = self._tokens()
+        present = token in current
+        if force is None:
+            if present:
+                current.remove(token)
+            else:
+                current.append(token)
+            self._write(current)
+            return not present
+        if force:
+            if not present:
+                current.append(token)
+            self._write(current)
+            return True
+        if present:
+            current.remove(token)
+        self._write(current)
+        return False
+
+    def replace(self, token, new_token):
+        """Replace ``token`` with ``new_token``.
+
+        Returns ``True`` when ``token`` was present, ``False`` otherwise.
+        """
+        _check_token(token)
+        _check_token(new_token)
+        current = self._tokens()
+        if token not in current:
+            return False
+        replaced = [new_token if item == token else item for item in current]
+        self._write(_unique(replaced))
+        return True
+
+    def _tokens(self):
+        return _unique(split_ascii_whitespace(self._owner.get_attribute("class") or ""))
+
+    def _write(self, tokens):
+        if tokens != self._tokens():
+            self._owner.set_attribute("class", " ".join(tokens))
+
+
+def _unique(tokens):
+    """Drop duplicates while preserving order."""
+    seen = set()
+    unique = []
+    for token in tokens:
+        if token not in seen:
+            seen.add(token)
+            unique.append(token)
+    return unique
+
+
+def _check_token(token):
+    if not isinstance(token, str):
+        raise TypeError("class tokens must be strings")
+    if not token:
+        raise ValueError("class token must not be empty")
+    if any(char in _WHITESPACE for char in token):
+        raise ValueError("class token must not contain ASCII whitespace")

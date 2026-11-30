@@ -110,8 +110,15 @@ def test_document_accessors():
 
     assert document.doctype.name == "html"
     assert document.document_element.tag_name == "html"
-    assert document.head.queryselector("title").text_content == "T"
-    assert document.body.queryselector("p").text_content == "x"
+    assert document.head.query_selector("title").text_content == "T"
+    assert document.body.query_selector("p").text_content == "x"
+
+
+def test_duplicate_doctypes_are_ignored():
+    document = dom.parse("<!doctype html><!doctype html><p>x")
+
+    assert document.doctype.name == "html"
+    assert len(document.child_nodes) == 2
 
 
 def test_html_and_body_attributes_are_merged():
@@ -125,7 +132,7 @@ def test_html_and_body_attributes_are_merged():
 
 def test_character_references_are_decoded():
     document = dom.parse('<p title="a &amp; b">&lt;tag&gt; &copy; &#x41;</p>')
-    p = document.queryselector("p")
+    p = document.query_selector("p")
 
     assert p.text_content == "<tag> © A"
     assert p.get_attribute("title") == "a & b"
@@ -133,14 +140,14 @@ def test_character_references_are_decoded():
 
 def test_script_content_is_raw_text():
     document = dom.parse("<script>if (a < b && c) { x = '<p>'; }</script>")
-    script = document.head.queryselector("script")
+    script = document.head.query_selector("script")
 
     assert script.text_content == "if (a < b && c) { x = '<p>'; }"
-    assert document.queryselector("p") is None
+    assert document.query_selector("p") is None
 
 
 def test_valueless_and_duplicate_attributes():
-    element = dom.parse('<input disabled value="first" value="second">').queryselector(
+    element = dom.parse('<input disabled value="first" value="second">').query_selector(
         "input"
     )
 
@@ -149,7 +156,7 @@ def test_valueless_and_duplicate_attributes():
 
 
 def test_attribute_and_tag_names_are_lowercased():
-    element = dom.parse('<DIV DATA-X="Value">').queryselector("div")
+    element = dom.parse('<DIV DATA-X="Value">').query_selector("div")
 
     assert element.tag_name == "div"
     assert element.get_attribute("data-x") == "Value"
@@ -158,4 +165,4 @@ def test_attribute_and_tag_names_are_lowercased():
 def test_adjacent_text_is_merged():
     document = dom.parse("<p>a&amp;b</p>")
 
-    assert len(document.queryselector("p").child_nodes) == 1
+    assert len(document.query_selector("p").child_nodes) == 1

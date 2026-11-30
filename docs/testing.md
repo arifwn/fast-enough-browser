@@ -46,8 +46,10 @@ tests/
   data/                       shared input files, conformance suites (each with its LICENSE)
   dom/
     conftest.py               dom fixtures (sample documents, parsers)
+    test_attributes.py
     test_element.py
-    test_loader.py
+    test_nodes.py
+    test_parser.py
     conformance/              (planned) html5lib-tests runners
   css/
   js/
@@ -59,8 +61,8 @@ tests/
 Rules:
 
 - `tests/<module>/` mirrors `src/fastenough/<module>/`, and `tests/<module>/test_<file>.py` covers `src/fastenough/<module>/<file>.py` where that mapping makes sense. Larger behaviours can get their own file named after the behaviour (`test_adoption_agency.py`).
-- File names are `test_*.py`. Test functions are `test_*` and are named after the behaviour they check, written as a sentence: `test_queryselector_returns_none_without_match`, not `test_queryselector_3`.
-- Fixtures live in the closest `conftest.py` that covers every test using them. Module-specific fixtures belong in `tests/<module>/conftest.py` (for example `tests/dom/conftest.py` provides `loader` and `document`). A root `tests/conftest.py` is only for fixtures that several modules share, and there are none yet.
+- File names are `test_*.py`. Test functions are `test_*` and are named after the behaviour they check, written as a sentence: `test_query_selector_returns_none_without_match`, not `test_queryselector_3`.
+- Fixtures live in the closest `conftest.py` that covers every test using them. Module-specific fixtures belong in `tests/<module>/conftest.py` (for example `tests/dom/conftest.py` provides `document`, a parsed sample page). A root `tests/conftest.py` is only for fixtures that several modules share, and there are none yet.
 - Test input that is larger than a few lines goes into `tests/data/` (or `tests/<module>/data/`), not inline strings. Read it relative to the test file with `pathlib.Path(__file__).parent`.
 
 ## Writing tests
@@ -81,15 +83,15 @@ from fastenough import dom
         pytest.param("div > p", "p", id="child-combinator"),
     ],
 )
-def test_queryselector_returns_first_match(document, selector, expected_tag):
-    element = document.queryselector(selector)
+def test_query_selector_returns_first_match(document, selector, expected_tag):
+    element = document.query_selector(selector)
 
     assert element.tag_name == expected_tag
 
 
 def test_invalid_selector_raises(document):
     with pytest.raises(dom.SelectorError, match="expected a selector"):
-        document.queryselector("p >")
+        document.query_selector("p >")
 ```
 
 Conventions:

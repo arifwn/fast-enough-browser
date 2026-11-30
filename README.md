@@ -51,7 +51,7 @@ All tests should pass. To run a subset:
 ```sh
 pytest tests/dom/test_element.py                                    # one file
 pytest tests/dom/test_element.py::test_invalid_selector_raises      # one test
-pytest -k queryselector                                             # tests whose name matches
+pytest -k query_selector                                            # tests whose name matches
 ```
 
 Tests import the installed package, so if you see `ModuleNotFoundError: No module named 'fastenough'`, the virtual environment is not active or step 4 was skipped.

@@ -1,7 +1,6 @@
 import pytest
 
 from fastenough import dom
-from fastenough.dom import DOMLoader
 
 SAMPLE_HTML = """\
 <!DOCTYPE html>
@@ -16,11 +15,6 @@ SAMPLE_HTML = """\
   </body>
 </html>
 """
-
-
-@pytest.fixture
-def loader():
-    return DOMLoader()
 
 
 @pytest.fixture

@@ -120,7 +120,11 @@ class _TreeBuilder(HTMLParser):
     # html.parser callbacks
 
     def handle_decl(self, decl):
-        if decl[:7].lower() == "doctype" and self.html is None:
+        if (
+            decl[:7].lower() == "doctype"
+            and self.html is None
+            and self.document.doctype is None
+        ):
             parts = decl[7:].split()
             self.document.append(DocumentType(parts[0].lower() if parts else ""))
 

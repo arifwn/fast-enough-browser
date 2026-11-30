@@ -111,7 +111,6 @@ fastenough/dom/
     entities.py      named character references (generated data)
     treebuilder.py   insertion modes, active formatting elements, adoption agency
     encoding.py      encoding sniffing
-  loader.py          DOMLoader, kept as a thin convenience wrapper around parse()
 ```
 
 Paths are relative to `src/`. Today `parser.py` holds the interim tree builder that will become `html/treebuilder.py`.
@@ -132,15 +131,17 @@ for a in doc.query_selector_all("a[href]"):
 
 Pure Python, standard library only.
 
-- `dom.parse(html)` (and `DOMLoader().from_string(html)`) returns a `Document`. Each call uses a new parser, so parsing is thread-safe.
+- `dom.parse(html)` returns a `Document`. Each call uses a new parser, so parsing is thread-safe.
 - `parser.py`: tokenizing is done by the stdlib `html.parser` (which decodes character references and treats `<script>`/`<style>` as raw text). Tree building is a simplified version of the WHATWG algorithm: implicit `html`/`head`/`body`, head-only elements placed in `<head>`, void elements, the self-closing flag ignored on non-void elements, and the common implied end tags (`p`, `li`, `dd`/`dt`, headings, table rows and cells, `option`), using the spec's element scopes.
 - Not implemented yet: the adoption agency algorithm (misnested formatting elements such as `<b><i></b></i>`), foster parenting, implicit `<tbody>`, foreign content (SVG/MathML), RCDATA handling for `<title>`/`<textarea>` beyond what `html.parser` does, encoding sniffing, fragment parsing, serialization. Trees for badly nested markup can therefore differ from browsers.
-- `nodes.py`: `Node`, `ParentNode`, `Document`, `DocumentType`, `Element`, `CharacterData`, `Text`, `Comment`, using `__slots__`. There is exactly one Python object per node. Elements provide `queryselector`/`queryselectorall`/`matches` (via `css.selectors`), `tag_name`, `attributes` (read-only mapping), `get_attribute`/`set_attribute`/`has_attribute`/`remove_attribute`, `id`, `class_list` (a list for now), `children`, `child_nodes`, parent and sibling accessors, `text_content`, `append` and `remove`.
+- `nodes.py`: `Node`, `ParentNode`, `Document`, `DocumentType`, `Element`, `CharacterData`, `Text`, `Comment`, using `__slots__`. There is exactly one Python object per node. Elements provide `query_selector`/`query_selector_all`/`matches` (via `css.selectors`), `tag_name`, `attributes` (read-only mapping), `get_attribute`/`set_attribute`/`has_attribute`/`remove_attribute`, `id`, `class_list`, `children`, `child_nodes`, parent and sibling accessors and `text_content`. Tree mutation is `append`, `insert_before`, `replace_child`, `replace_with`, `remove` and `clone(deep=False)`; `Document` adds `create_element`, `create_text_node` and `create_comment`. Invalid tree operations (cycles, a reference that is not a child, a second document element or doctype, a doctype outside a document, text in a document) raise `HierarchyRequestError`, a `ValueError` subclass.
+- `attributes.py`: `ClassList`, a live set-like view of an element's `class` attribute, with `add`, `remove`, `toggle` and `replace`. Reads and writes always go through the attribute.
+- The public API uses PEP 8 snake_case, and `DOMLoader` was removed in favor of `parse()`.
 
 ## Roadmap
 
 1. ~~Native node tree and pure Python parsing, dropping `lxml` and `cssselect`.~~ Done (interim parser on top of `html.parser`).
-2. **Settle the public names** (see open questions) and add the rest of the basic tree API: `insert_before`, `replace_with`, `clone`, `create_element`, a live `ClassList`.
+2. ~~Settle the public names and add the rest of the basic tree API: `insert_before`, `replace_with`, `clone`, `create_element`, a live `ClassList`.~~ Done (snake_case names, `DOMLoader` removed, `HierarchyRequestError` added).
 3. **Serialization and fragment parsing** (`outer_html`, `inner_html`).
 4. **Conformance harness.** Vendor html5lib-tests and run the tree-construction suite against the current parser with an expected-failures list, so the gap is measured before the parser is replaced.
 5. **WHATWG tokenizer.** Pure Python tokenizer replacing `html.parser`, tested against the html5lib-tests tokenizer suite.
@@ -158,7 +159,6 @@ General conventions are in [../testing.md](../testing.md).
 
 ## Open questions
 
-- **Naming.** Rename `queryselector`/`queryselectorall` to `query_selector`/`query_selector_all` (PEP 8, matches the rest of the sketch), or keep the current names? `DOMElement` is gone (replaced by `Element`/`Document`); whether `DOMLoader` stays is part of the same decision.
 - **Memory layout.** The node classes use `__slots__`. Measure on large documents before considering a more compact array-based representation.
 - **Sibling lookup cost.** Sibling accessors find the node's index in `parent.child_nodes`, which is O(n). Fine for now; linked sibling pointers are the usual fix if profiling shows it matters.
 - **Thread safety.** Document that a document is not thread-safe and must be used from one thread at a time, like browser DOMs.

@@ -2,13 +2,14 @@
 
 from fastenough.css.selectors import SelectorError
 
-from .loader import DOMLoader
+from .attributes import ClassList
 from .nodes import (
     CharacterData,
     Comment,
     Document,
     DocumentType,
     Element,
+    HierarchyRequestError,
     Node,
     ParentNode,
     Text,
@@ -17,11 +18,12 @@ from .parser import parse
 
 __all__ = [
     "CharacterData",
+    "ClassList",
     "Comment",
-    "DOMLoader",
     "Document",
     "DocumentType",
     "Element",
+    "HierarchyRequestError",
     "Node",
     "ParentNode",
     "SelectorError",
