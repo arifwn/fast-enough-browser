@@ -40,6 +40,21 @@ def outline(node):
             "html(head(meta) body)",
             id="head-element-after-head-end",
         ),
+        pytest.param(
+            "<head></div> <meta>",
+            "html(head(' ' meta) body)",
+            id="in-head-ignores-other-end-tags",
+        ),
+        pytest.param(
+            "<div><desc></div>after",
+            "html(head body(div(desc) 'after'))",
+            id="html-desc-is-not-a-scope-boundary",
+        ),
+        pytest.param(
+            "<p><mi></p>",
+            "html(head body(p(mi)))",
+            id="html-mi-is-not-a-scope-boundary",
+        ),
         pytest.param("<p>a<p>b", "html(head body(p('a') p('b')))", id="p-closes-p"),
         pytest.param(
             "<p>a<div>b</div>", "html(head body(p('a') div('b')))", id="div-closes-p"
@@ -87,7 +102,7 @@ def outline(node):
         ),
         pytest.param(
             "<b><div>a</b>c</div>",
-            "html(head body(b(div('ac'))))",
+            "html(head body(b div(b('a') 'c')))",
             id="end-tag-blocked-by-special",
         ),
         pytest.param("a</p>b", "html(head body('a' p 'b'))", id="stray-p-end-tag"),
@@ -352,6 +367,36 @@ def _deeply_nested_elements(size):
     return "<div>" * size
 
 
+def _unclosed_formatting_elements(size):
+    return "<b>" * size
+
+
+def _repeated_misnesting(size):
+    return "<b><p>x</b>y</p>" * size
+
+
+def _furthest_block_with_many_children(size):
+    return "<b><div>" + "<i>x</i>" * size + "</b>"
+
+
+def _repeated_a_elements(size):
+    return "<a>x" * size
+
+
+def _text_after_formatting_elements_closed_by_a_block(size):
+    return "<p><b>x</p>" + "y" * size
+
+
+def _text_split_inside_reconstructed_formatting(size):
+    return "<b><p>" + "a</x>" * size
+
+
+def _text_merged_into_one_node(size):
+    # Each meta flushes text into the same Text node while it stays the last
+    # child of <html>, so merging must not copy the growing string every time.
+    return "<head></head>" + "\n<meta>" * size
+
+
 def _best_parse_time(html, runs=3):
     best = None
     for _ in range(runs):
@@ -370,6 +415,23 @@ def _best_parse_time(html, runs=3):
         pytest.param(_text_split_by_stray_end_tags, 50_000, id="stray-end-tags"),
         pytest.param(_text_split_by_comments, 20_000, id="comments"),
         pytest.param(_deeply_nested_elements, 5_000, id="deep-nesting"),
+        pytest.param(_unclosed_formatting_elements, 2_000, id="unclosed-formatting"),
+        pytest.param(_repeated_misnesting, 2_000, id="repeated-misnesting"),
+        pytest.param(
+            _furthest_block_with_many_children, 2_000, id="furthest-block-children"
+        ),
+        pytest.param(_repeated_a_elements, 2_000, id="repeated-a"),
+        pytest.param(
+            _text_after_formatting_elements_closed_by_a_block,
+            20_000,
+            id="text-after-formatting",
+        ),
+        pytest.param(
+            _text_split_inside_reconstructed_formatting,
+            20_000,
+            id="text-in-reconstructed-formatting",
+        ),
+        pytest.param(_text_merged_into_one_node, 20_000, id="text-merge"),
     ],
 )
 def test_parsing_time_grows_linearly(build, size):

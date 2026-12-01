@@ -9,13 +9,13 @@ Scripting is disabled, so the "scripting flag is disabled" branches apply:
 ``<noscript>`` is parsed as ordinary markup and the "in head noscript" insertion
 mode is used.
 
-Steps 6b to 6e of the parser roadmap are not implemented yet, and the places
+The list of active formatting elements, its markers and Noah's Ark clause,
+"reconstruct the active formatting elements" and the adoption agency algorithm
+are implemented (roadmap step 6b).
+
+Steps 6c to 6e of the parser roadmap are not implemented yet, and the places
 where their behaviour is emulated are marked ``Interim until step 6x``:
 
-- the list of active formatting elements, "reconstruct the active formatting
-  elements" and the adoption agency algorithm (6b): formatting elements, ``a``
-  and ``nobr`` are inserted as ordinary elements and closed by the "any other
-  end tag" steps;
 - the table insertion modes, foster parenting, implicit ``tbody`` and select
   handling (6c): table elements and ``select`` are inserted as ordinary
   elements, and the interim implied end tags for rows, cells, sections and
@@ -79,18 +79,21 @@ _SPECIAL = frozenset(
         "plaintext", "pre", "script", "search", "section", "select", "source",
         "style", "summary", "table", "tbody", "td", "template", "textarea",
         "tfoot", "th", "thead", "title", "tr", "track", "ul", "wbr", "xmp",
-        # MathML and SVG scope boundaries, kept for when foreign content lands.
-        "mi", "mo", "mn", "ms", "mtext", "annotation-xml", "foreignobject",
-        "desc",
+        # The MathML and SVG name entries (mi, mo, mn, ms, mtext,
+        # annotation-xml, foreignObject, desc) only apply to elements in those
+        # namespaces and come back in step 6e, with namespace checks.
     }
 )  # fmt: skip
 
 # The "has an element in scope" boundaries (13.2.4.2).
 _DEFAULT_SCOPE = frozenset(
     {
+        # Interim until step 6c: select scope, see dom.md.
         "applet", "caption", "html", "table", "td", "th", "marquee", "object",
-        "select", "template", "mi", "mo", "mn", "ms", "mtext",
-        "annotation-xml", "foreignobject", "desc", "title",
+        "select", "template",
+        # The MathML and SVG name entries (mi, mo, mn, ms, mtext,
+        # annotation-xml, foreignObject, desc, title) only apply to elements in
+        # those namespaces and come back in step 6e, with namespace checks.
     }
 )  # fmt: skip
 _LIST_ITEM_SCOPE = _DEFAULT_SCOPE | frozenset({"ol", "ul"})
@@ -120,16 +123,22 @@ _BLOCK_END_TAGS = frozenset(
         "address", "article", "aside", "blockquote", "button", "center",
         "details", "dialog", "dir", "div", "dl", "fieldset", "figcaption",
         "figure", "footer", "header", "hgroup", "listing", "main", "menu",
-        "nav", "ol", "pre", "search", "section", "select", "summary", "ul",
+        "nav", "ol", "pre", "search", "section", "summary", "ul",
+        # Interim until step 6c: select scope, see dom.md.
+        "select",
     }
 )  # fmt: skip
 
-# Elements inserted as ordinary elements until step 6b (active formatting
-# elements) and step 6c (tables, select) exist.
+# Elements in the formatting category (13.2.4.3) and the start tag group of the
+# "in body" mode that pushes them onto the list of active formatting elements.
 _FORMATTING_ELEMENTS = frozenset(
     {"a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small",
      "strike", "strong", "tt", "u"}
 )  # fmt: skip
+_FORMATTING_START_ELEMENTS = _FORMATTING_ELEMENTS - frozenset({"a", "nobr"})
+# Start tags that insert a marker at the end of the list of active formatting
+# elements.
+_FORMATTING_MARKER_ELEMENTS = frozenset({"applet", "marquee", "object"})
 _TABLE_SHIM_ELEMENTS = frozenset(
     {"caption", "col", "colgroup", "tbody", "td", "tfoot", "th",
      "thead", "tr"}
@@ -223,6 +232,29 @@ class _EOFMarker:
 
 
 _EOF = _EOFMarker()
+
+# A marker in the list of active formatting elements (13.2.4.3). A unique
+# object, so it cannot collide with an entry (``None`` would be ambiguous).
+_MARKER = object()
+
+
+class _FormattingEntry:
+    """One element entry in the list of active formatting elements.
+
+    The entry keeps the tag name and attributes of the token the element was
+    created from, so the element can be created again when it is reconstructed
+    or cloned by the adoption agency algorithm.
+    """
+
+    __slots__ = ("attributes", "element", "name")
+
+    def __init__(self, element, name, attributes):
+        self.element = element
+        self.name = name
+        self.attributes = attributes
+
+    def replaced_by(self, element):
+        return _FormattingEntry(element, self.name, self.attributes)
 
 
 def parse(html):
@@ -345,6 +377,12 @@ class _TreeBuilder:
     def __init__(self, fragment_context=None):
         self.document = Document()
         self.stack = []
+        # Identity set of the elements on the stack, so "reconstruct the
+        # active formatting elements" can tell whether an entry is still open
+        # without scanning the stack. It holds references, not ids, so a
+        # freed element cannot leave a stale id behind.
+        self._open_element_set = set()
+        self.active_formatting = []
         self.insertion_mode = self._initial
         self.original_insertion_mode = self._initial
         self.head_element_pointer = None
@@ -355,8 +393,10 @@ class _TreeBuilder:
         self.stopped = False
         self._open_p_count = 0
         self._drop_next_lf = False
-        self._pending_text_target = None
-        self._pending_text_pieces = None
+        # Text is buffered in ``_open_text_pieces`` and written to
+        # ``_open_text`` once, when the run ends. See ``_insert_character``.
+        self._open_text = None
+        self._open_text_pieces = None
         if fragment_context is not None:
             self._set_up_fragment(fragment_context)
 
@@ -369,6 +409,7 @@ class _TreeBuilder:
         root = Element("html")
         self._append_node(self.document, root)
         self.stack = [root]
+        self._open_element_set = {root}
         # "Reset the insertion mode appropriately" uses the context element when
         # the walk reaches the root of the stack (the fragment case).
         self.insertion_mode = self._reset_insertion_mode()
@@ -384,7 +425,7 @@ class _TreeBuilder:
 
     def move_children_into_fragment(self):
         """Move the root element's children into a new DocumentFragment."""
-        self._flush_text()
+        self._commit_text()
         root = self.stack[0]
         fragment = DocumentFragment()
         children = root.child_nodes
@@ -401,7 +442,7 @@ class _TreeBuilder:
         for token in tokenizer:
             self._dispatch(token)
         self._dispatch(_EOF)
-        self._flush_text()
+        self._commit_text()
 
     def _dispatch(self, token):
         if type(token) is Character:
@@ -439,28 +480,54 @@ class _TreeBuilder:
         target = self.stack[-1]
         if isinstance(target, Document):
             return
-        if self._pending_text_target is not target:
-            self._flush_text()
-            self._pending_text_target = target
-            self._pending_text_pieces = [data]
+        text = self._open_text
+        if (
+            text is not None
+            and text.parent is target
+            and target.child_nodes
+            and target.child_nodes[-1] is text
+        ):
+            # Same text node, still the last child: keep collecting. The data
+            # is written once, when the run ends, so repeated flushes into one
+            # node do not copy the growing string every time.
+            self._open_text_pieces.append(data)
+            return
+        self._commit_text()
+        children = target.child_nodes
+        if children and type(children[-1]) is Text:
+            text = children[-1]
         else:
-            self._pending_text_pieces.append(data)
+            text = Text("")
+            self._append_node(target, text)
+        self._open_text = text
+        self._open_text_pieces = [data]
+
+    def _commit_text(self):
+        """Write the buffered text into its Text node, if any."""
+        text = self._open_text
+        if text is None:
+            return
+        pieces = self._open_text_pieces
+        self._open_text = None
+        self._open_text_pieces = None
+        data = "".join(pieces)
+        if data:
+            text.data += data
 
     def _flush_text(self):
-        pieces = self._pending_text_pieces
-        if pieces is None:
+        """Commit the text run unless its Text node is still being extended.
+
+        Structural changes call this so pending text never ends up after a node
+        that is inserted later, but a Text node that is still the last child of
+        its parent can keep its data buffered.
+        """
+        text = self._open_text
+        if text is None:
             return
-        self._pending_text_pieces = None
-        target = self._pending_text_target
-        self._pending_text_target = None
-        data = "".join(pieces)
-        if not data:
+        parent = text.parent
+        if parent is not None and parent.child_nodes and parent.child_nodes[-1] is text:
             return
-        children = target.child_nodes
-        if children and isinstance(children[-1], Text):
-            children[-1].data += data
-        else:
-            self._append_node(target, Text(data))
+        self._commit_text()
 
     def _insert_comment(self, data, parent=None):
         self._flush_text()
@@ -492,10 +559,12 @@ class _TreeBuilder:
         if element.local_name == "p":
             self._open_p_count += 1
         self.stack.append(element)
+        self._open_element_set.add(element)
 
     def _pop(self):
         self._flush_text()
         element = self.stack.pop()
+        self._open_element_set.discard(element)
         if element.local_name == "p":
             self._open_p_count -= 1
         return element
@@ -516,6 +585,7 @@ class _TreeBuilder:
         """Pop the stack entries from ``index`` upwards."""
         self._flush_text()
         for element in self.stack[index:]:
+            self._open_element_set.discard(element)
             if element.local_name == "p":
                 self._open_p_count -= 1
         del self.stack[index:]
@@ -524,10 +594,37 @@ class _TreeBuilder:
         self._flush_text()
         for index in range(len(self.stack) - 1, -1, -1):
             if self.stack[index] is node:
+                del self.stack[index]
+                self._open_element_set.discard(node)
                 if node.local_name == "p":
                     self._open_p_count -= 1
-                del self.stack[index]
                 return
+
+    def _remove_stack_at(self, index):
+        """Remove the stack entry at ``index``; return it."""
+        element = self.stack.pop(index)
+        self._open_element_set.discard(element)
+        if element.local_name == "p":
+            self._open_p_count -= 1
+        return element
+
+    def _replace_stack_at(self, index, element):
+        """Replace the stack entry at ``index`` with a fresh element."""
+        removed = self.stack[index]
+        self._open_element_set.discard(removed)
+        if removed.local_name == "p":
+            self._open_p_count -= 1
+        self.stack[index] = element
+        self._open_element_set.add(element)
+        if element.local_name == "p":
+            self._open_p_count += 1
+
+    def _insert_stack_at(self, index, element):
+        """Insert a fresh element into the stack at ``index``."""
+        self.stack.insert(index, element)
+        self._open_element_set.add(element)
+        if element.local_name == "p":
+            self._open_p_count += 1
 
     def _has_in_scope(self, name, boundaries=_DEFAULT_SCOPE):
         # Fast path for the hot "p element in button scope" check: without an
@@ -580,6 +677,68 @@ class _TreeBuilder:
     def _close_p_in_button_scope(self):
         if self._has_in_scope("p", _BUTTON_SCOPE):
             self._close_p_element()
+
+    # The list of active formatting elements (13.2.4.3)
+
+    def _push_active_formatting(self, element, token):
+        """Push an element onto the list, applying the Noah's Ark clause."""
+        entries = self.active_formatting
+        name = token.name
+        attributes = token.attributes
+        matches = 0
+        for index in range(len(entries) - 1, -1, -1):
+            entry = entries[index]
+            if entry is _MARKER:
+                break
+            if entry.name == name and entry.attributes == attributes:
+                matches += 1
+                if matches == 3:
+                    # Noah's Ark: three is enough, so drop the earliest.
+                    del entries[index]
+                    break
+        entries.append(_FormattingEntry(element, name, attributes))
+
+    def _reconstruct_active_formatting(self):
+        """Reconstruct the active formatting elements (13.2.4.3)."""
+        entries = self.active_formatting
+        if not entries:
+            return
+        entry = entries[-1]
+        if entry is _MARKER or entry.element in self._open_element_set:
+            return
+        # Rewind: find the last entry that is a marker or still open.
+        index = len(entries) - 1
+        while index > 0:
+            index -= 1
+            entry = entries[index]
+            if entry is _MARKER or entry.element in self._open_element_set:
+                index += 1
+                break
+        # Create: recreate each entry from there on, in place.
+        while index < len(entries):
+            entry = entries[index]
+            element = self._insert_named_element(entry.name, entry.attributes)
+            entries[index] = entry.replaced_by(element)
+            index += 1
+
+    def _clear_active_formatting_to_marker(self):
+        """Clear the list of active formatting elements up to the last marker."""
+        entries = self.active_formatting
+        while entries:
+            if entries.pop() is _MARKER:
+                return
+
+    def _find_active_formatting(self, name):
+        """The last entry with ``name`` after the last marker, or ``None``."""
+        for entry in reversed(self.active_formatting):
+            if entry is _MARKER:
+                return None
+            if entry.name == name:
+                return entry
+        return None
+
+    def _push_marker(self):
+        self.active_formatting.append(_MARKER)
 
     def _generic_text_element(self, token, state):
         """The generic RCDATA and raw text element parsing algorithm (13.2.6.2)."""
@@ -782,6 +941,10 @@ class _TreeBuilder:
                     self._generate_all_implied_end_tags_thoroughly()
                     self._pop_until_name("template")
                 return False
+            # Any other end tag is ignored; only body, html and br act as
+            # "anything else".
+            if name not in ("body", "html", "br"):
+                return False
         self._pop()
         self.insertion_mode = self._after_head
         return True
@@ -860,7 +1023,7 @@ class _TreeBuilder:
                 return False
             if name in _HEAD_ELEMENTS:
                 head = self.head_element_pointer
-                self.stack.append(head)
+                self._push(head)
                 self._process_using(self._in_head, token)
                 self._remove_from_stack(head)
                 return False
@@ -902,6 +1065,7 @@ class _TreeBuilder:
             if not data:
                 return False
             token.data = data
+        self._reconstruct_active_formatting()
         self._insert_character(data)
         if not _is_whitespace(data):
             self.frameset_ok = False
@@ -994,6 +1158,7 @@ class _TreeBuilder:
             if self._has_in_scope("button"):
                 self._generate_implied_end_tags()
                 self._pop_until_name("button")
+            self._reconstruct_active_formatting()
             self._insert_element(token)
             self.frameset_ok = False
             return False
@@ -1008,12 +1173,14 @@ class _TreeBuilder:
             return False
 
         if name in ("area", "br", "embed", "img", "keygen", "wbr"):
+            self._reconstruct_active_formatting()
             self._insert_void_element(token)
             self.frameset_ok = False
             return False
 
         if name == "input":
             # Interim until step 6c: the select scope steps are not implemented.
+            self._reconstruct_active_formatting()
             self._insert_void_element(token)
             if token.attributes.get("type", "").lower() != "hidden":
                 self.frameset_ok = False
@@ -1045,6 +1212,7 @@ class _TreeBuilder:
 
         if name == "xmp":
             self._close_p_in_button_scope()
+            self._reconstruct_active_formatting()
             self.frameset_ok = False
             self._generic_text_element(token, State.RAWTEXT)
             return False
@@ -1059,7 +1227,9 @@ class _TreeBuilder:
             return False
 
         if name == "select":
-            # Interim until step 6c: select is an ordinary element.
+            # Interim until step 6c: select is an ordinary element, without the
+            # select scope checks.
+            self._reconstruct_active_formatting()
             self._insert_element(token)
             self.frameset_ok = False
             return False
@@ -1070,6 +1240,7 @@ class _TreeBuilder:
                 self._pop()
             if name == "optgroup" and self.stack[-1].local_name == "optgroup":
                 self._pop()
+            self._reconstruct_active_formatting()
             self._insert_element(token)
             return False
 
@@ -1091,22 +1262,50 @@ class _TreeBuilder:
             self._insert_table_shim(token)
             return False
 
-        if name in _FORMATTING_ELEMENTS:
-            # Interim until step 6b: no active formatting elements.
-            self._insert_element(token)
+        if name == "a":
+            existing = self._find_active_formatting("a")
+            if existing is not None:
+                existing_element = existing.element
+                self._adoption_agency(token)
+                index = self._active_formatting_index(existing_element)
+                if index is not None:
+                    del self.active_formatting[index]
+                if existing_element in self._open_element_set:
+                    self._remove_from_stack(existing_element)
+            self._reconstruct_active_formatting()
+            element = self._insert_element(token)
+            self._push_active_formatting(element, token)
             return False
 
-        if name in ("applet", "marquee", "object"):
-            # Interim until step 6b: no formatting marker.
+        if name in _FORMATTING_START_ELEMENTS:
+            self._reconstruct_active_formatting()
+            element = self._insert_element(token)
+            self._push_active_formatting(element, token)
+            return False
+
+        if name == "nobr":
+            self._reconstruct_active_formatting()
+            if self._has_in_scope("nobr"):
+                self._adoption_agency(token)
+                self._reconstruct_active_formatting()
+            element = self._insert_element(token)
+            self._push_active_formatting(element, token)
+            return False
+
+        if name in _FORMATTING_MARKER_ELEMENTS:
+            self._reconstruct_active_formatting()
             self._insert_element(token)
+            self._push_marker()
             self.frameset_ok = False
             return False
 
         if name in ("math", "svg"):
             # Interim until step 6e: foreign elements are ordinary HTML elements.
+            self._reconstruct_active_formatting()
             self._insert_element(token)
             return False
 
+        self._reconstruct_active_formatting()
         self._insert_element(token)
         return False
 
@@ -1167,13 +1366,25 @@ class _TreeBuilder:
             self._pop_until_any(_HEADINGS)
             return False
 
+        if name in _FORMATTING_ELEMENTS:
+            self._adoption_agency(token)
+            return False
+
+        if name in _FORMATTING_MARKER_ELEMENTS:
+            if not self._has_in_scope(name):
+                return False
+            self._generate_implied_end_tags()
+            self._pop_until_name(name)
+            self._clear_active_formatting_to_marker()
+            return False
+
         if name == "br":
+            self._reconstruct_active_formatting()
             self._insert_void_element(StartTag("br", {}))
             self.frameset_ok = False
             return False
 
-        # Interim until steps 6b and 6c: "any other end tag" also closes
-        # formatting, table and template elements.
+        # Interim until step 6c: "any other end tag" also closes table elements.
         return self._any_other_end_tag(name)
 
     def _close_item(self, names):
@@ -1200,6 +1411,187 @@ class _TreeBuilder:
             if element_name in _SPECIAL:
                 return False
         return False
+
+    def _detach_node(self, node):
+        """Remove a node from its parent, keeping the parent's child list order."""
+        parent = node.parent
+        if parent is not None:
+            parent.child_nodes.remove(node)
+            node.parent = None
+
+    def _move_children(self, source, target):
+        """Move all children of ``source`` to ``target`` in one list operation."""
+        children = source.child_nodes
+        if not children:
+            return
+        source.child_nodes = []
+        target.child_nodes = children
+        for child in children:
+            child.parent = target
+
+    def _active_formatting_index(self, element):
+        """The index of the entry for ``element`` in the list, or ``None``."""
+        for index, entry in enumerate(self.active_formatting):
+            if entry is not _MARKER and entry.element is element:
+                return index
+        return None
+
+    def _create_element_for_entry(self, entry):
+        """Create a detached element for the token the entry was created from."""
+        return Element(entry.name, entry.attributes)
+
+    def _adoption_agency(self, token):
+        """The adoption agency algorithm (13.2.6.4.7), step by step."""
+        subject = token.name
+
+        # Step 2: the current node is already the subject and not in the list.
+        if (
+            self.stack
+            and self.stack[-1].local_name == subject
+            and self._active_formatting_index(self.stack[-1]) is None
+        ):
+            self._pop()
+            return
+
+        self._flush_text()
+
+        # Step 3: the outer loop counter.
+        outer_loop_counter = 0
+
+        while True:
+            # Step 4.1: give up after eight passes.
+            if outer_loop_counter >= 8:
+                return
+            # Step 4.2
+            outer_loop_counter += 1
+
+            # Step 4.3: the last formatting element after the last marker.
+            entry = self._find_active_formatting(subject)
+            if entry is None:
+                self._any_other_end_tag(subject)
+                return
+            formatting_element = entry.element
+
+            formatting_index = None
+            for index, element in enumerate(self.stack):
+                if element is formatting_element:
+                    formatting_index = index
+                    break
+
+            # Step 4.4: not in the stack, so drop it from the list.
+            if formatting_index is None:
+                self.active_formatting.remove(entry)
+                return
+
+            # Step 4.5: in the stack but not in scope, so ignore the token.
+            if not self._has_element_in_scope(formatting_element):
+                return
+
+            # Step 4.6: formattingElement is not the current node (parse error).
+
+            # Step 4.7: the topmost special element below the formatting element.
+            furthest_block = None
+            for element in self.stack[formatting_index + 1 :]:
+                if element.local_name in _SPECIAL:
+                    furthest_block = element
+                    break
+
+            # Step 4.8: no furthest block, so close the formatting element.
+            if furthest_block is None:
+                while self.stack:
+                    if self._pop() is formatting_element:
+                        break
+                self.active_formatting.remove(entry)
+                return
+
+            # Step 4.9: the element immediately above the formatting element.
+            common_ancestor = self.stack[formatting_index - 1]
+
+            # Step 4.10: the bookmark, a position in the list of active
+            # formatting elements, kept up to date as entries move.
+            bookmark = self.active_formatting.index(entry)
+
+            # Step 4.11: node and lastNode start at the furthest block.
+            node = furthest_block
+            last_node = furthest_block
+
+            # Step 4.12: the inner loop counter.
+            inner_loop_counter = 0
+            bookmark_moved = False
+            stack_index = self.stack.index(furthest_block)
+
+            while True:
+                # Step 4.13.1
+                inner_loop_counter += 1
+                # Step 4.13.2: the element immediately above node.
+                stack_index -= 1
+                node = self.stack[stack_index]
+
+                # Step 4.13.3
+                if node is formatting_element:
+                    break
+
+                # Step 4.13.4: beyond the third pass, drop it from the list.
+                node_entry_index = self._active_formatting_index(node)
+                if inner_loop_counter > 3 and node_entry_index is not None:
+                    del self.active_formatting[node_entry_index]
+                    if node_entry_index < bookmark:
+                        bookmark -= 1
+                    node_entry_index = None
+
+                # Step 4.13.5: not in the list, so remove it from the stack.
+                if node_entry_index is None:
+                    self._remove_stack_at(stack_index)
+                    continue
+
+                # Step 4.13.6: recreate the element for its token and replace
+                # it in both the list and the stack.
+                node_entry = self.active_formatting[node_entry_index]
+                clone = self._create_element_for_entry(node_entry)
+                self.active_formatting[node_entry_index] = node_entry.replaced_by(clone)
+                self._replace_stack_at(stack_index, clone)
+                node = clone
+
+                # Step 4.13.7: the bookmark goes after the first new element.
+                if not bookmark_moved:
+                    bookmark = node_entry_index + 1
+                    bookmark_moved = True
+
+                # Step 4.13.8: attach the previous last node to this one.
+                if last_node is not None:
+                    self._detach_node(last_node)
+                    self._append_node(node, last_node)
+                last_node = node
+
+            # Step 4.14: insert lastNode at the appropriate place for inserting
+            # a node, using the common ancestor as the override target.
+            # Interim until step 6c: foster parenting.
+            self._detach_node(last_node)
+            self._append_node(common_ancestor, last_node)
+
+            # Step 4.15: a new element for the formatting element's token.
+            new_element = self._create_element_for_entry(entry)
+
+            # Step 4.16: replace the formatting element with the new element
+            # in the list, at the bookmark.
+            removed_index = self._active_formatting_index(formatting_element)
+            if removed_index is not None:
+                del self.active_formatting[removed_index]
+                if removed_index < bookmark:
+                    bookmark -= 1
+            self.active_formatting.insert(bookmark, entry.replaced_by(new_element))
+
+            # Step 4.17: replace the formatting element with the new element in
+            # the stack, immediately below the furthest block.
+            self._remove_from_stack(formatting_element)
+            furthest_index = self.stack.index(furthest_block)
+            self._insert_stack_at(furthest_index + 1, new_element)
+
+            # Step 4.18: move the furthest block's children to the new element.
+            self._move_children(furthest_block, new_element)
+
+            # Step 4.19: insert the new element into the furthest block.
+            self._append_node(furthest_block, new_element)
 
     def _insert_table_shim(self, token):
         """Interim until step 6c: insert a table part as an ordinary element."""
