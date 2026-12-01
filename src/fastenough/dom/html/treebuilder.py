@@ -12,15 +12,12 @@ mode is used.
 The list of active formatting elements, its markers and Noah's Ark clause,
 "reconstruct the active formatting elements" and the adoption agency algorithm
 are implemented (roadmap step 6b), as are the table insertion modes and foster
-parenting (roadmap step 6c).
+parenting (roadmap step 6c), and template contents with the "in template" mode
+(roadmap step 6d).
 
-Steps 6d and 6e of the parser roadmap are not implemented yet, and the places
-where their behaviour is emulated are marked ``Interim until step 6x``:
-
-- template contents and the stack of template insertion modes (6d):
-  ``template`` is an ordinary element;
-- foreign content (6e): ``svg`` and ``math`` are ordinary HTML elements and the
-  tokenizer's CDATA flag is left off.
+Step 6e of the parser roadmap is not implemented yet, and the places where its
+behaviour is emulated are marked ``Interim until step 6e``: ``svg`` and ``math``
+are ordinary HTML elements and the tokenizer's CDATA flag is left off.
 
 The document mode (``no-quirks``, ``quirks`` or ``limited-quirks``) is read from
 the DOCTYPE and stored on the ``Document``. It only changes table and paragraph
@@ -41,7 +38,9 @@ from ..nodes import (
     DocumentFragment,
     DocumentType,
     Element,
+    TemplateElement,
     Text,
+    _create_element,
 )
 from .tokenizer import (
     Character,
@@ -150,8 +149,7 @@ _CAPTION_CLOSERS = frozenset(
 _TABLE_BODY_CLOSERS = frozenset({"caption", "col", "colgroup"}) | _TABLE_SECTIONS
 _ROW_CLOSERS = frozenset({"caption", "col", "colgroup", "tr"}) | _TABLE_SECTIONS
 # The element types "clear the stack back to a table / table body / table row
-# context" stops at (13.2.6.4.9-14). Template is an ordinary element until step
-# 6d, but the spec lists it as a boundary, so it keeps that role.
+# context" stops at (13.2.6.4.9-14). A template element is a boundary there.
 _TABLE_CONTEXT = frozenset({"html", "table", "template"})
 _TABLE_BODY_CONTEXT = _TABLE_SECTIONS | frozenset({"html", "template"})
 _TABLE_ROW_CONTEXT = frozenset({"html", "template", "tr"})
@@ -313,7 +311,7 @@ def _context_element(context):
     name = context.lower()
     if not name or any(char in _WHITESPACE for char in name):
         raise ValueError(f"invalid context name {context!r}")
-    return Element(name)
+    return _create_element(name)
 
 
 def _fragment_state(name):
@@ -412,6 +410,12 @@ class _TreeBuilder:
         self.head_element_pointer = None
         self.form_element_pointer = None
         self.frameset_ok = True
+        # The stack of template insertion modes (13.2.4.2). It has one entry per
+        # open template element, plus one for a template fragment context.
+        self.template_insertion_modes = []
+        # Number of template elements on the stack, for the constant-time
+        # "there is a template element on the stack" checks.
+        self._open_template_count = 0
         self.fragment_context_element = fragment_context
         self.tokenizer = None
         self.stopped = False
@@ -440,10 +444,13 @@ class _TreeBuilder:
         source = _owner_document(context)
         if source is not None:
             self.document.mode = source.mode
-        root = Element("html")
+        root = _create_element("html")
         self._append_node(self.document, root)
         self.stack = [root]
         self._open_element_set = {root}
+        if context.local_name == "template":
+            # A fragment in a template context starts in "in template" mode.
+            self.template_insertion_modes.append(self._in_template)
         # "Reset the insertion mode appropriately" uses the context element when
         # the walk reaches the root of the stack (the fragment case).
         self.insertion_mode = self._reset_insertion_mode()
@@ -532,29 +539,39 @@ class _TreeBuilder:
 
         Returns ``(target_parent, reference_child)``. Foster parenting is
         consulted when the flag is set and the target is a table, tbody,
-        tfoot, thead or tr element.
+        tfoot, thead or tr element. A target that is a template element
+        redirects the insertion into its template contents.
         """
         target = self.stack[-1] if override_target is None else override_target
-        if not self.foster_parenting or target.local_name not in _TABLE_FOSTER_TARGETS:
-            return target, None
-        # Interim until step 6d: templates are ordinary elements, so a template
-        # cannot redirect the insertion into template contents. The spec's
-        # "last template or table" search still stops at one.
-        last_table = None
-        for element in reversed(self.stack):
-            if element.local_name in ("table", "template"):
-                last_table = element
-                break
-        if last_table is None:
-            # Fragment case: insert into the root html element.
-            return self.stack[0], None
-        if last_table.local_name == "template":
-            return last_table, None
-        parent = last_table.parent
-        if parent is not None:
-            return parent, last_table
-        index = self._index_from_end(self.stack, last_table)
-        return self.stack[index - 1], None
+        reference = None
+        if self.foster_parenting and target.local_name in _TABLE_FOSTER_TARGETS:
+            last_table = None
+            for element in reversed(self.stack):
+                if element.local_name in ("table", "template"):
+                    last_table = element
+                    break
+            if last_table is None:
+                # Fragment case: insert into the root html element.
+                return self.stack[0], None
+            if last_table.local_name == "template":
+                target = last_table
+            elif last_table.parent is not None:
+                target, reference = last_table.parent, last_table
+            else:
+                index = self._index_from_end(self.stack, last_table)
+                target = self.stack[index - 1]
+        if isinstance(target, TemplateElement):
+            return target.content, None
+        return target, reference
+
+    def _insertion_location(self):
+        """The appropriate place for inserting a node, without the foster scan."""
+        target = self.stack[-1]
+        if self.foster_parenting:
+            return self._appropriate_place_for_inserting_node()
+        if isinstance(target, TemplateElement):
+            return target.content, None
+        return target, None
 
     def _insert_before(self, parent, node, reference):
         """Insert a detached ``node`` before ``reference`` (or append it)."""
@@ -585,11 +602,7 @@ class _TreeBuilder:
     def _insert_character(self, data):
         if not data:
             return
-        if self.foster_parenting:
-            target, reference = self._appropriate_place_for_inserting_node()
-        else:
-            target = self.stack[-1]
-            reference = None
+        target, reference = self._insertion_location()
         if isinstance(target, Document):
             # The DOM will not let Document nodes have Text node children.
             self._commit_text()
@@ -658,10 +671,7 @@ class _TreeBuilder:
     def _insert_comment(self, data, parent=None):
         self._flush_text()
         if parent is None:
-            if self.foster_parenting:
-                parent, reference = self._appropriate_place_for_inserting_node()
-            else:
-                parent, reference = self.stack[-1], None
+            parent, reference = self._insertion_location()
         else:
             reference = None
         self._insert_before(parent, Comment(data), reference)
@@ -669,39 +679,33 @@ class _TreeBuilder:
     def _insert_element(self, token):
         """Create and insert an HTML element, then push it onto the stack."""
         self._flush_text()
-        element = Element(token.name, token.attributes)
-        if self.foster_parenting:
-            parent, reference = self._appropriate_place_for_inserting_node()
-        else:
-            parent, reference = self.stack[-1], None
+        element = _create_element(token.name, token.attributes)
+        parent, reference = self._insertion_location()
         self._insert_before(parent, element, reference)
         self._push(element)
         return element
 
     def _insert_named_element(self, name, attributes=None):
         self._flush_text()
-        element = Element(name, attributes)
-        if self.foster_parenting:
-            parent, reference = self._appropriate_place_for_inserting_node()
-        else:
-            parent, reference = self.stack[-1], None
+        element = _create_element(name, attributes)
+        parent, reference = self._insertion_location()
         self._insert_before(parent, element, reference)
         self._push(element)
         return element
 
     def _insert_void_element(self, token):
         self._flush_text()
-        element = Element(token.name, token.attributes)
-        if self.foster_parenting:
-            parent, reference = self._appropriate_place_for_inserting_node()
-        else:
-            parent, reference = self.stack[-1], None
+        element = _create_element(token.name, token.attributes)
+        parent, reference = self._insertion_location()
         self._insert_before(parent, element, reference)
         return element
 
     def _push(self, element):
-        if element.local_name == "p":
+        name = element.local_name
+        if name == "p":
             self._open_p_count += 1
+        elif name == "template":
+            self._open_template_count += 1
         self.stack.append(element)
         self._open_element_set.add(element)
 
@@ -709,8 +713,11 @@ class _TreeBuilder:
         self._flush_text()
         element = self.stack.pop()
         self._open_element_set.discard(element)
-        if element.local_name == "p":
+        name = element.local_name
+        if name == "p":
             self._open_p_count -= 1
+        elif name == "template":
+            self._open_template_count -= 1
         return element
 
     def _pop_until_name(self, name):
@@ -730,8 +737,11 @@ class _TreeBuilder:
         self._flush_text()
         for element in self.stack[index:]:
             self._open_element_set.discard(element)
-            if element.local_name == "p":
+            name = element.local_name
+            if name == "p":
                 self._open_p_count -= 1
+            elif name == "template":
+                self._open_template_count -= 1
         del self.stack[index:]
 
     def _remove_from_stack(self, node):
@@ -740,35 +750,50 @@ class _TreeBuilder:
             if self.stack[index] is node:
                 del self.stack[index]
                 self._open_element_set.discard(node)
-                if node.local_name == "p":
+                name = node.local_name
+                if name == "p":
                     self._open_p_count -= 1
+                elif name == "template":
+                    self._open_template_count -= 1
                 return
 
     def _remove_stack_at(self, index):
         """Remove the stack entry at ``index``; return it."""
         element = self.stack.pop(index)
         self._open_element_set.discard(element)
-        if element.local_name == "p":
+        name = element.local_name
+        if name == "p":
             self._open_p_count -= 1
+        elif name == "template":
+            self._open_template_count -= 1
         return element
 
     def _replace_stack_at(self, index, element):
         """Replace the stack entry at ``index`` with a fresh element."""
         removed = self.stack[index]
         self._open_element_set.discard(removed)
-        if removed.local_name == "p":
+        name = removed.local_name
+        if name == "p":
             self._open_p_count -= 1
+        elif name == "template":
+            self._open_template_count -= 1
         self.stack[index] = element
         self._open_element_set.add(element)
-        if element.local_name == "p":
+        name = element.local_name
+        if name == "p":
             self._open_p_count += 1
+        elif name == "template":
+            self._open_template_count += 1
 
     def _insert_stack_at(self, index, element):
         """Insert a fresh element into the stack at ``index``."""
         self.stack.insert(index, element)
         self._open_element_set.add(element)
-        if element.local_name == "p":
+        name = element.local_name
+        if name == "p":
             self._open_p_count += 1
+        elif name == "template":
+            self._open_template_count += 1
 
     def _has_in_scope(self, name, boundaries=_DEFAULT_SCOPE):
         # Fast path for the hot "p element in button scope" check: without an
@@ -920,6 +945,17 @@ class _TreeBuilder:
         self.active_formatting.append(_MARKER)
         self._formatting_counts.append({})
 
+    def _parsing_template_contents(self):
+        """Whether the parser is parsing template contents (13.2.4.2)."""
+        context = self.fragment_context_element
+        if self._open_template_count:
+            return True
+        return context is not None and context.local_name == "template"
+
+    def _pop_template_insertion_mode(self):
+        if self.template_insertion_modes:
+            self.template_insertion_modes.pop()
+
     def _generic_text_element(self, token, state):
         """The generic RCDATA and raw text element parsing algorithm (13.2.6.2)."""
         self._insert_element(token)
@@ -952,8 +988,8 @@ class _TreeBuilder:
             if name == "table":
                 return self._in_table
             if name == "template":
-                # Interim until step 6d: there is no stack of template insertion
-                # modes and no "in template" mode.
+                if self.template_insertion_modes:
+                    return self.template_insertion_modes[-1]
                 return self._in_body
             if name == "head" and not last:
                 return self._in_head
@@ -1016,7 +1052,7 @@ class _TreeBuilder:
                 return False
             token.data = rest
         elif token_type is StartTag and token.name == "html":
-            element = Element("html", token.attributes)
+            element = _create_element("html", token.attributes)
             self._append_node(self.document, element)
             self._push(element)
             self.insertion_mode = self._before_head
@@ -1028,7 +1064,7 @@ class _TreeBuilder:
             "br",
         ):
             return False
-        element = Element("html")
+        element = _create_element("html")
         self._append_node(self.document, element)
         self._push(element)
         self.insertion_mode = self._before_head
@@ -1105,8 +1141,11 @@ class _TreeBuilder:
                 self._generic_text_element(token, State.SCRIPT_DATA)
                 return False
             if name == "template":
-                # Interim until step 6d: template contents are not implemented.
                 self._insert_element(token)
+                self._push_marker()
+                self.frameset_ok = False
+                self.insertion_mode = self._in_template
+                self.template_insertion_modes.append(self._in_template)
                 return False
             if name == "head":
                 return False
@@ -1117,10 +1156,13 @@ class _TreeBuilder:
                 self.insertion_mode = self._after_head
                 return False
             if name == "template":
-                # Interim until step 6d: close an ordinary template element.
-                if any(element.local_name == "template" for element in self.stack):
-                    self._generate_all_implied_end_tags_thoroughly()
-                    self._pop_until_name("template")
+                if not self._open_template_count:
+                    return False
+                self._generate_all_implied_end_tags_thoroughly()
+                self._pop_until_name("template")
+                self._clear_active_formatting_to_marker()
+                self._pop_template_insertion_mode()
+                self.insertion_mode = self._reset_insertion_mode()
                 return False
             # Any other end tag is ignored; only body, html and br act as
             # "anything else".
@@ -1237,7 +1279,10 @@ class _TreeBuilder:
             return self._in_body_start_tag(token)
         if token_type is EndTag:
             return self._in_body_end_tag(token)
-        return False  # end of file: stop parsing
+        # End of file. An open template is closed by the "in template" rules.
+        if self.template_insertion_modes:
+            return self._in_template(token)
+        return False
 
     def _in_body_character(self, token):
         data = token.data
@@ -1256,7 +1301,8 @@ class _TreeBuilder:
         name = token.name
 
         if name == "html":
-            _merge_attributes(self.stack[0], token.attributes)
+            if not self._open_template_count:
+                _merge_attributes(self.stack[0], token.attributes)
             return False
 
         if name in _HEAD_ELEMENTS:
@@ -1267,7 +1313,11 @@ class _TreeBuilder:
             return False
 
         if name == "body":
-            if len(self.stack) > 1 and self.stack[1].local_name == "body":
+            if (
+                len(self.stack) > 1
+                and self.stack[1].local_name == "body"
+                and not self._open_template_count
+            ):
                 self.frameset_ok = False
                 _merge_attributes(self.stack[1], token.attributes)
             return False
@@ -1307,11 +1357,13 @@ class _TreeBuilder:
             return False
 
         if name == "form":
-            if self.form_element_pointer is not None:
+            parsing_template_contents = self._parsing_template_contents()
+            if self.form_element_pointer is not None and not parsing_template_contents:
                 return False
             self._close_p_in_button_scope()
             element = self._insert_element(token)
-            self.form_element_pointer = element
+            if not parsing_template_contents:
+                self.form_element_pointer = element
             return False
 
         if name == "li":
@@ -1506,6 +1558,10 @@ class _TreeBuilder:
             self.insertion_mode = self._after_body
             return True
 
+        if name == "template":
+            self._process_using(self._in_head, token)
+            return False
+
         if name in _BLOCK_END_TAGS:
             if not self._has_in_scope(name):
                 return False
@@ -1514,6 +1570,12 @@ class _TreeBuilder:
             return False
 
         if name == "form":
+            if self._parsing_template_contents():
+                if not self._has_in_scope("form"):
+                    return False
+                self._generate_implied_end_tags()
+                self._pop_until_name("form")
+                return False
             node = self.form_element_pointer
             self.form_element_pointer = None
             if node is None or not self._has_element_in_scope(node):
@@ -1639,7 +1701,7 @@ class _TreeBuilder:
 
     def _create_element_for_entry(self, entry):
         """Create a detached element for the token the entry was created from."""
-        return Element(entry.name, entry.attributes)
+        return _create_element(entry.name, entry.attributes)
 
     def _adoption_agency(self, token):
         """The adoption agency algorithm (13.2.6.4.7), step by step."""
@@ -1871,10 +1933,15 @@ class _TreeBuilder:
                     self._insert_void_element(token)
                     return False
             elif name == "form":
-                if self.form_element_pointer is not None:
+                parsing_template_contents = self._parsing_template_contents()
+                if (
+                    self.form_element_pointer is not None
+                    and not parsing_template_contents
+                ):
                     return False
                 element = self._insert_element(token)
-                self.form_element_pointer = element
+                if not parsing_template_contents:
+                    self.form_element_pointer = element
                 self._pop()
                 return False
         elif token_type is EndTag:
@@ -2153,6 +2220,46 @@ class _TreeBuilder:
         self._clear_active_formatting_to_marker()
         self.insertion_mode = self._in_row
 
+    # 13.2.6.4.16 The "in template" insertion mode
+
+    def _in_template(self, token):
+        token_type = type(token)
+        if token is _EOF:
+            if not self._open_template_count:
+                return False
+            self._pop_until_name("template")
+            self._clear_active_formatting_to_marker()
+            self._pop_template_insertion_mode()
+            self.insertion_mode = self._reset_insertion_mode()
+            return True
+        if token_type in (Character, CommentToken, Doctype):
+            self._process_using(self._in_body, token)
+            return False
+        if token_type is StartTag:
+            name = token.name
+            if name in _HEAD_ELEMENTS:
+                self._process_using(self._in_head, token)
+                return False
+            if name in ("caption", "colgroup", "tbody", "tfoot", "thead"):
+                mode = self._in_table
+            elif name == "col":
+                mode = self._in_column_group
+            elif name == "tr":
+                mode = self._in_table_body
+            elif name in ("td", "th"):
+                mode = self._in_row
+            else:
+                mode = self._in_body
+            self._pop_template_insertion_mode()
+            self.template_insertion_modes.append(mode)
+            self.insertion_mode = mode
+            return True
+        if token_type is EndTag:
+            if token.name == "template":
+                self._process_using(self._in_head, token)
+            return False
+        return False
+
     # "Clear the stack back to a table / table body / table row context"
 
     def _clear_stack_to_table_context(self):
@@ -2177,7 +2284,7 @@ class _TreeBuilder:
         if token_type is Character:
             whitespace, rest = _split_whitespace(token.data)
             if whitespace:
-                self._insert_character(whitespace)
+                self._process_using(self._in_body, Character(whitespace))
             if not rest:
                 return False
             token.data = rest
@@ -2285,7 +2392,7 @@ class _TreeBuilder:
         if token_type is Character:
             whitespace, rest = _split_whitespace(token.data)
             if whitespace:
-                self._insert_character(whitespace)
+                self._process_using(self._in_body, Character(whitespace))
             if not rest:
                 return False
             token.data = rest

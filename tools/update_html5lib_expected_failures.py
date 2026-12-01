@@ -52,18 +52,20 @@ def classify(case):
     expected = case.expected
     lower_data = data.lower()
 
-    if (
-        "template" in lower_data
-        or case.fragment_context == "template"
-        or TEMPLATE_CONTENT_TREE.search(expected)
-    ):
-        return "Templates"
+    # Checked before templates, because a few template cases also need foreign
+    # content and stay failing until step 6e.
     if (
         suite.is_foreign_context(case.fragment_context)
         or FOREIGN_INPUT.search(data)
         or FOREIGN_TREE.search(expected)
     ):
         return "Foreign content (SVG/MathML)"
+    if (
+        "template" in lower_data
+        or case.fragment_context == "template"
+        or TEMPLATE_CONTENT_TREE.search(expected)
+    ):
+        return "Templates"
     if DOCTYPE_WITH_IDS_TREE.search(expected):
         return "Doctype public/system ids"
     if Path(case.file).name.startswith(("adoption01", "adoption02")):

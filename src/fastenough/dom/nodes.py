@@ -312,7 +312,7 @@ class Document(ParentNode):
             raise TypeError("element name must be a string")
         if not name or any(char in _WHITESPACE for char in name):
             raise ValueError(f"invalid element name {name!r}")
-        return Element(name)
+        return _create_element(name)
 
     def create_text_node(self, data):
         """Create a detached Text node."""
@@ -425,15 +425,17 @@ class Element(ParentNode):
         """Replace this element's children with the fragment parsed from ``html``.
 
         The element itself is the parsing context, so e.g. setting it on a
-        ``<ul>`` parses list items as a ``<ul>`` fragment would.
+        ``<ul>`` parses list items as a ``<ul>`` fragment would. On a
+        ``template`` this replaces the children of its template contents.
         """
         from .html.treebuilder import parse_fragment
 
         fragment = parse_fragment(html, context=self)
-        for child in list(self.child_nodes):
+        target = self.content if isinstance(self, TemplateElement) else self
+        for child in list(target.child_nodes):
             child.remove()
         for child in list(fragment.child_nodes):
-            self.append(child)
+            target.append(child)
 
     @property
     def outer_html(self):
@@ -443,7 +445,45 @@ class Element(ParentNode):
         return serialize_element(self)
 
     def _shallow_clone(self):
-        return Element(self.local_name, self._attributes)
+        return _create_element(self.local_name, self._attributes)
+
+
+class TemplateElement(Element):
+    """A ``<template>`` element.
+
+    The parsed contents of a template are not its children: they live in
+    ``content``, a ``DocumentFragment``. ``child_nodes``, ``children``,
+    ``text_content`` and the query methods therefore stay empty, as in a
+    browser. The spec gives template contents an inert associated document;
+    this tree has no node document concept, so ``content`` has no document.
+    """
+
+    __slots__ = ("content",)
+
+    def __init__(self, local_name="template", attributes=None):
+        super().__init__(local_name, attributes)
+        self.content = DocumentFragment()
+
+    def __repr__(self):
+        return f"<TemplateElement {self.local_name}>"
+
+    def clone(self, deep=False):
+        """Clone the element; a deep clone also clones the template contents."""
+        clone = super().clone(deep)
+        if deep:
+            for child in self.content.child_nodes:
+                clone.content.append(child.clone(deep=True))
+        return clone
+
+    def _shallow_clone(self):
+        return TemplateElement(self.local_name, self._attributes)
+
+
+def _create_element(local_name, attributes=None):
+    """Create an element, using the template subclass for the template name."""
+    if local_name.lower() == "template":
+        return TemplateElement(local_name, attributes)
+    return Element(local_name, attributes)
 
 
 class DocumentFragment(ParentNode):

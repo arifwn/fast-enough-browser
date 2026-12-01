@@ -11,7 +11,7 @@ newline for ``pre``, ``textarea`` or ``listing``.
 """
 
 from .elements import RAW_TEXT_ELEMENTS, VOID_ELEMENTS
-from .nodes import Comment, DocumentType, Element, Text
+from .nodes import Comment, DocumentType, Element, TemplateElement, Text
 
 # An element serializes as void when it is one of the void elements or one of
 # basefont, bgsound, frame, keygen and param. VOID_ELEMENTS has all but frame.
@@ -20,8 +20,12 @@ SERIALIZES_AS_VOID = VOID_ELEMENTS | frozenset({"frame"})
 
 def serialize_children(node):
     """Serialize the children of ``node`` (an Element, Document or DocumentFragment)."""
-    if isinstance(node, Element) and node.local_name in SERIALIZES_AS_VOID:
-        return ""
+    if isinstance(node, Element):
+        if node.local_name in SERIALIZES_AS_VOID:
+            return ""
+        if isinstance(node, TemplateElement):
+            # A template serializes its template contents, not its children.
+            node = node.content
     return "".join(_serialize_child(child) for child in node.child_nodes)
 
 

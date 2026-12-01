@@ -156,8 +156,16 @@ def _dump_node(node, depth, lines):
         for name in sorted(node.attributes):
             attribute_prefix = "| " + "  " * (depth + 1)
             lines.append(f'{attribute_prefix}{name}="{node.attributes[name]}"')
-        for child in node.child_nodes:
-            _dump_node(child, depth + 1, lines)
+        if isinstance(node, dom.TemplateElement):
+            # html5lib-tests prints template contents as a "content" line one
+            # level deeper, followed by the contents' children.
+            content_prefix = "| " + "  " * (depth + 1)
+            lines.append(f"{content_prefix}content")
+            for child in node.content.child_nodes:
+                _dump_node(child, depth + 2, lines)
+        else:
+            for child in node.child_nodes:
+                _dump_node(child, depth + 1, lines)
     elif isinstance(node, dom.Text):
         lines.append(f'{prefix}"{node.data}"')
     elif isinstance(node, dom.Comment):

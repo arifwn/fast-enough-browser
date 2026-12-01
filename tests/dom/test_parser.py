@@ -370,6 +370,27 @@ def test_text_after_the_html_end_tag_is_appended_to_the_body():
     ]
 
 
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param(
+            "<!doctype html><body><p><b>x</p></body>\n",
+            "<p><b>x</b></p><b>\n</b>",
+            id="after-body",
+        ),
+        pytest.param(
+            "<!doctype html><body><b>x</html>\n",
+            "<b>x\n</b>",
+            id="after-after-body",
+        ),
+    ],
+)
+def test_whitespace_after_the_body_reconstructs_formatting_elements(html, expected):
+    # "After body" and "after after body" process whitespace with the "in body"
+    # rules, which reconstruct the active formatting elements first.
+    assert dom.parse(html).body.inner_html == expected
+
+
 def test_noscript_in_head_is_parsed_as_markup():
     document = dom.parse(
         "<!doctype html><head><noscript><link href=x></noscript></head><p>y"
@@ -454,6 +475,18 @@ def _many_distinct_formatting_elements(size):
     return "".join(f"<b id={index}>" for index in range(size)) + "<p>x" + "</b>" * size
 
 
+def _many_sibling_templates(size):
+    return "<div>" + "<template><p>x</p></template>" * size
+
+
+def _deeply_nested_templates(size):
+    return "<template>" * size + "x" + "</template>" * size
+
+
+def _text_split_by_tags_inside_a_template(size):
+    return "<template><p>" + "a</x>" * size
+
+
 def _best_parse_time(html, runs=3):
     best = None
     for _ in range(runs):
@@ -504,6 +537,11 @@ def _best_parse_time(html, runs=3):
         pytest.param(_deeply_nested_a_and_div, 2_000, id="nested-a-and-div"),
         pytest.param(
             _many_distinct_formatting_elements, 2_000, id="distinct-formatting"
+        ),
+        pytest.param(_many_sibling_templates, 2_000, id="sibling-templates"),
+        pytest.param(_deeply_nested_templates, 2_000, id="nested-templates"),
+        pytest.param(
+            _text_split_by_tags_inside_a_template, 20_000, id="text-in-template"
         ),
     ],
 )

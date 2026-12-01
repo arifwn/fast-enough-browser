@@ -53,6 +53,7 @@ tests/
     test_nodes.py
     test_parser.py
     test_serialize.py
+    test_templates.py
     test_tokenizer.py         tokenizer API behaviours (state switching, errors, ...)
     conformance/
       expected_failures.txt   known tree-construction failures, grouped by cause

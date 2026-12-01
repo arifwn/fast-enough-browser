@@ -14,6 +14,7 @@ from .nodes import (
     HierarchyRequestError,
     Node,
     ParentNode,
+    TemplateElement,
     Text,
 )
 
@@ -29,6 +30,7 @@ __all__ = [
     "Node",
     "ParentNode",
     "SelectorError",
+    "TemplateElement",
     "Text",
     "parse",
     "parse_fragment",
