@@ -177,3 +177,27 @@ def test_parse_fragment_with_a_template_context_keeps_form_elements():
     fragment = dom.parse_fragment(html, context="template")
 
     assert fragment.inner_html == '<form><input name="q"></form><div>after</div>'
+
+
+def test_parse_fragment_with_a_template_context_closes_a_form_like_the_pointer_would():
+    # The fragment context is not on the stack of open elements, so the form
+    # end tag takes the no-template step: it removes the form element pointer's
+    # element from the stack and leaves the open div alone.
+    fragment = dom.parse_fragment("<form><div></form>x", context="template")
+
+    assert fragment.inner_html == "<form><div>x</div></form>"
+
+
+def test_parse_fragment_with_a_template_context_ignores_a_nested_form():
+    fragment = dom.parse_fragment("<form><form>", context="template")
+
+    assert fragment.inner_html == "<form></form>"
+
+
+def test_parse_fragment_with_a_template_inside_a_form_ignores_a_form_start_tag():
+    document = dom.parse("<form><template></template></form>")
+    context = document.query_selector("template")
+
+    fragment = dom.parse_fragment("<form><p>x", context=context)
+
+    assert fragment.inner_html == "<p>x</p>"

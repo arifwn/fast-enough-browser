@@ -945,13 +945,6 @@ class _TreeBuilder:
         self.active_formatting.append(_MARKER)
         self._formatting_counts.append({})
 
-    def _parsing_template_contents(self):
-        """Whether the parser is parsing template contents (13.2.4.2)."""
-        context = self.fragment_context_element
-        if self._open_template_count:
-            return True
-        return context is not None and context.local_name == "template"
-
     def _pop_template_insertion_mode(self):
         if self.template_insertion_modes:
             self.template_insertion_modes.pop()
@@ -1357,7 +1350,7 @@ class _TreeBuilder:
             return False
 
         if name == "form":
-            parsing_template_contents = self._parsing_template_contents()
+            parsing_template_contents = bool(self._open_template_count)
             if self.form_element_pointer is not None and not parsing_template_contents:
                 return False
             self._close_p_in_button_scope()
@@ -1570,7 +1563,7 @@ class _TreeBuilder:
             return False
 
         if name == "form":
-            if self._parsing_template_contents():
+            if self._open_template_count:
                 if not self._has_in_scope("form"):
                     return False
                 self._generate_implied_end_tags()
@@ -1933,7 +1926,7 @@ class _TreeBuilder:
                     self._insert_void_element(token)
                     return False
             elif name == "form":
-                parsing_template_contents = self._parsing_template_contents()
+                parsing_template_contents = bool(self._open_template_count)
                 if (
                     self.form_element_pointer is not None
                     and not parsing_template_contents
