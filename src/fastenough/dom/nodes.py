@@ -290,10 +290,21 @@ class ParentNode(Node):
 class Document(ParentNode):
     """The root of a parsed HTML document."""
 
-    __slots__ = ()
+    __slots__ = ("mode",)
+
+    def __init__(self):
+        super().__init__()
+        # "no-quirks", "quirks" or "limited-quirks", set from the DOCTYPE by the
+        # tree builder's "initial" insertion mode.
+        self.mode = "no-quirks"
 
     def __repr__(self):
         return "<Document>"
+
+    def _shallow_clone(self):
+        clone = Document()
+        clone.mode = self.mode
+        return clone
 
     def create_element(self, name):
         """Create a detached element with a lowercase name."""
@@ -416,7 +427,7 @@ class Element(ParentNode):
         The element itself is the parsing context, so e.g. setting it on a
         ``<ul>`` parses list items as a ``<ul>`` fragment would.
         """
-        from .parser import parse_fragment
+        from .html.treebuilder import parse_fragment
 
         fragment = parse_fragment(html, context=self)
         for child in list(self.child_nodes):

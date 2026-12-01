@@ -91,6 +91,34 @@ def test_parse_fragment_accepts_an_element_as_the_context(document):
     assert [child.tag_name for child in fragment.children] == ["li", "li"]
 
 
+def test_parse_fragment_uses_the_form_pointer_of_the_context_ancestors():
+    document = dom.parse("<form><div id=x></div></form>")
+    context = document.query_selector("#x")
+
+    fragment = dom.parse_fragment("<form><input></form>", context=context)
+
+    assert [child.tag_name for child in fragment.children] == ["input"]
+
+
+def test_parse_fragment_with_a_form_as_the_context_ignores_a_form_start_tag():
+    document = dom.parse("<form id=f></form>")
+    context = document.query_selector("form")
+
+    fragment = dom.parse_fragment("<form><input>", context=context)
+
+    assert [child.tag_name for child in fragment.children] == ["input"]
+
+
+def test_parse_fragment_takes_the_document_mode_from_the_context_element():
+    document = dom.parse('<!DOCTYPE HTML PUBLIC "html"><table id=t>')
+    context = document.query_selector("#t")
+
+    fragment = dom.parse_fragment("<p><table>", context=context)
+
+    assert document.mode == "quirks"
+    assert fragment.query_selector("p > table") is not None
+
+
 def test_parse_fragment_rejects_a_non_string_context():
     with pytest.raises(TypeError, match="context"):
         dom.parse_fragment("x", context=1)

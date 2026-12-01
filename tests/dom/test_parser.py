@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from fastenough import dom
@@ -201,3 +203,182 @@ def test_adjacent_text_is_merged():
     document = dom.parse("<p>a&amp;b</p>")
 
     assert len(document.query_selector("p").child_nodes) == 1
+
+
+@pytest.mark.parametrize(
+    ("html", "mode"),
+    [
+        pytest.param("<!doctype html>", "no-quirks", id="html5"),
+        pytest.param(
+            "<!doctype html SYSTEM 'about:legacy-compat'>",
+            "no-quirks",
+            id="legacy-compat",
+        ),
+        pytest.param("", "quirks", id="missing-doctype"),
+        pytest.param("<!DOCTYPE>", "quirks", id="missing-name"),
+        pytest.param("<!DOCTYPE foo>", "quirks", id="not-html"),
+        pytest.param(
+            '<!DOCTYPE html PUBLIC "-//W3O//DTD W3 HTML Strict 3.0//EN//">',
+            "quirks",
+            id="quirks-public-id",
+        ),
+        pytest.param(
+            '<!DOCTYPE html PUBLIC "-/W3C/DTD HTML 4.0 Transitional/EN">',
+            "quirks",
+            id="quirks-public-id-transitional",
+        ),
+        pytest.param(
+            '<!DOCTYPE html PUBLIC "HTML">',
+            "quirks",
+            id="quirks-public-id-html",
+        ),
+        pytest.param(
+            '<!DOCTYPE html SYSTEM "http://www.ibm.com/data/dtd/v11/'
+            'ibmxhtml1-transitional.dtd">',
+            "quirks",
+            id="quirks-system-id",
+        ),
+        pytest.param(
+            '<!DOCTYPE html PUBLIC "-//IETF//DTD HTML 2.0//">',
+            "quirks",
+            id="quirks-public-prefix",
+        ),
+        pytest.param(
+            '<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">',
+            "quirks",
+            id="quirks-html401-transitional-without-system-id",
+        ),
+        pytest.param(
+            '<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" '
+            '"http://www.w3.org/TR/html4/loose.dtd">',
+            "limited-quirks",
+            id="limited-quirks-html401-transitional-with-system-id",
+        ),
+        pytest.param(
+            '<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01 Frameset//EN">',
+            "quirks",
+            id="quirks-html401-frameset-without-system-id",
+        ),
+        pytest.param(
+            '<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01 Frameset//EN" '
+            '"http://www.w3.org/TR/html4/frameset.dtd">',
+            "limited-quirks",
+            id="limited-quirks-html401-frameset-with-system-id",
+        ),
+        pytest.param(
+            '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN">',
+            "limited-quirks",
+            id="limited-quirks-xhtml10-transitional",
+        ),
+        pytest.param(
+            '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Frameset//EN">',
+            "limited-quirks",
+            id="limited-quirks-xhtml10-frameset",
+        ),
+        pytest.param(
+            '<!DOCTYPE html PUBLIC "-//w3c//dtd html 3.2//en">',
+            "quirks",
+            id="case-insensitive",
+        ),
+    ],
+)
+def test_document_mode_comes_from_the_doctype(html, mode):
+    assert dom.parse(html + "<p>x").mode == mode
+
+
+def test_table_closes_p_only_outside_quirks_mode():
+    standards = dom.parse("<!doctype html><p><table>")
+    quirks = dom.parse('<!DOCTYPE HTML PUBLIC "html"><p><table>')
+
+    assert standards.mode == "no-quirks"
+    assert standards.query_selector("p > table") is None
+    assert standards.body.children[-1].tag_name == "table"
+    assert quirks.mode == "quirks"
+    assert quirks.query_selector("p > table") is not None
+
+
+def test_end_tag_p_without_an_open_p_inserts_an_empty_p():
+    document = dom.parse("<div></p></div>")
+
+    assert document.body.inner_html == "<div><p></p></div>"
+
+
+def test_frameset_start_tag_is_ignored_after_body_content():
+    document = dom.parse("<!doctype html><body>x<frameset><frame>")
+
+    assert document.query_selector("frameset") is None
+    assert document.body.text_content == "x"
+
+
+def test_frameset_replaces_an_empty_body():
+    document = dom.parse("<!doctype html><frameset><frame></frameset>")
+
+    assert document.body is None
+    assert [child.tag_name for child in document.document_element.children] == [
+        "head",
+        "frameset",
+    ]
+
+
+def test_text_after_the_html_end_tag_is_appended_to_the_body():
+    document = dom.parse("<!doctype html><html><body>a</body></html>b")
+
+    assert document.body.text_content == "ab"
+    assert [child.tag_name for child in document.document_element.children] == [
+        "head",
+        "body",
+    ]
+
+
+def test_noscript_in_head_is_parsed_as_markup():
+    document = dom.parse(
+        "<!doctype html><head><noscript><link href=x></noscript></head><p>y"
+    )
+
+    noscript = document.head.query_selector("noscript")
+    assert noscript.query_selector("link").get_attribute("href") == "x"
+    assert document.body.query_selector("p").text_content == "y"
+
+
+def _text_split_by_stray_end_tags(size):
+    return "<p>" + "a</x>" * size
+
+
+def _text_split_by_comments(size):
+    return "<p>" + "a<!--x-->" * size
+
+
+def _deeply_nested_elements(size):
+    return "<div>" * size
+
+
+def _best_parse_time(html, runs=3):
+    best = None
+    for _ in range(runs):
+        start = time.perf_counter()
+        dom.parse(html)
+        elapsed = time.perf_counter() - start
+        if best is None or elapsed < best:
+            best = elapsed
+    return best
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("build", "size"),
+    [
+        pytest.param(_text_split_by_stray_end_tags, 50_000, id="stray-end-tags"),
+        pytest.param(_text_split_by_comments, 20_000, id="comments"),
+        pytest.param(_deeply_nested_elements, 5_000, id="deep-nesting"),
+    ],
+)
+def test_parsing_time_grows_linearly(build, size):
+    small = build(size)
+    large = build(size * 4)
+
+    small_time = _best_parse_time(small)
+    large_time = _best_parse_time(large)
+
+    assert large_time < small_time * 6, (
+        f"parsing 4x the input took {large_time / small_time:.1f}x as long"
+    )

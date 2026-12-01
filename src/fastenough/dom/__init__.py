@@ -3,6 +3,7 @@
 from fastenough.css.selectors import SelectorError
 
 from .attributes import ClassList
+from .html.treebuilder import parse, parse_fragment
 from .nodes import (
     CharacterData,
     Comment,
@@ -15,7 +16,6 @@ from .nodes import (
     ParentNode,
     Text,
 )
-from .parser import parse, parse_fragment
 
 __all__ = [
     "CharacterData",

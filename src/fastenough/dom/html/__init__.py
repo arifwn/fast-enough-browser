@@ -1,7 +1,7 @@
-"""WHATWG HTML tokenizer.
+"""WHATWG HTML tokenizer and tree builder.
 
-``parser.py`` drives the tree builder with :class:`Tokenizer`; ``tokenizer.py``
-documents its API.
+``treebuilder.py`` drives the tree building stage with :class:`Tokenizer`;
+``tokenizer.py`` documents its API.
 """
 
 from .tokenizer import (
