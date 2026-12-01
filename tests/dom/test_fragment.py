@@ -110,7 +110,7 @@ def test_parse_fragment_with_a_form_as_the_context_ignores_a_form_start_tag():
 
 
 def test_parse_fragment_takes_the_document_mode_from_the_context_element():
-    document = dom.parse('<!DOCTYPE HTML PUBLIC "html"><table id=t>')
+    document = dom.parse('<!DOCTYPE HTML PUBLIC "html"><div id=t></div>')
     context = document.query_selector("#t")
 
     fragment = dom.parse_fragment("<p><table>", context=context)

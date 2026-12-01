@@ -81,13 +81,38 @@ def outline(node):
         ),
         pytest.param(
             "<table><tr><td>a<td>b<tr><td>c</table>",
-            "html(head body(table(tr(td('a') td('b')) tr(td('c')))))",
+            "html(head body(table(tbody(tr(td('a') td('b')) tr(td('c'))))))",
             id="table-cells",
         ),
         pytest.param(
             "<select><option>a<option>b</select>",
             "html(head body(select(option('a') option('b'))))",
             id="option-closes-option",
+        ),
+        pytest.param(
+            "<select><optgroup><option>a<option>b</select>",
+            "html(head body(select(optgroup(option('a') option('b')))))",
+            id="option-inside-optgroup",
+        ),
+        pytest.param(
+            "<select><select>x",
+            "html(head body(select 'x'))",
+            id="nested-select-is-ignored",
+        ),
+        pytest.param(
+            "<select><input>x",
+            "html(head body(select input 'x'))",
+            id="input-closes-select",
+        ),
+        pytest.param(
+            "<select><hr>",
+            "html(head body(select(hr)))",
+            id="hr-stays-in-select",
+        ),
+        pytest.param(
+            "<select><b><option>x",
+            "html(head body(select(b(option('x')))))",
+            id="formatting-element-in-select",
         ),
         pytest.param(
             "<br>a<img>b", "html(head body(br 'a' img 'b'))", id="void-elements"
@@ -397,6 +422,38 @@ def _text_merged_into_one_node(size):
     return "<head></head>" + "\n<meta>" * size
 
 
+def _table_rows_and_cells(size):
+    return "<table>" + "<tr><td>x</td></tr>" * size
+
+
+def _table_rows_and_cells_with_implied_end_tags(size):
+    return "<table>" + "<tr><td>x" * size
+
+
+def _fostered_text_and_elements(size):
+    return "<table>" + "x<b>y</b>" * size
+
+
+def _fostered_paragraphs(size):
+    return "<div><table>" + "<p>z" * size
+
+
+def _table_whitespace_text(size):
+    return "<table>" + " <tr> " * size
+
+
+def _many_tables(size):
+    return "<table><td>x</table>" * size
+
+
+def _deeply_nested_a_and_div(size):
+    return "<a><div>" * size
+
+
+def _many_distinct_formatting_elements(size):
+    return "".join(f"<b id={index}>" for index in range(size)) + "<p>x" + "</b>" * size
+
+
 def _best_parse_time(html, runs=3):
     best = None
     for _ in range(runs):
@@ -432,6 +489,22 @@ def _best_parse_time(html, runs=3):
             id="text-in-reconstructed-formatting",
         ),
         pytest.param(_text_merged_into_one_node, 20_000, id="text-merge"),
+        pytest.param(_table_rows_and_cells, 2_000, id="table-rows-and-cells"),
+        pytest.param(
+            _table_rows_and_cells_with_implied_end_tags,
+            2_000,
+            id="table-implied-end-tags",
+        ),
+        pytest.param(
+            _fostered_text_and_elements, 2_000, id="fostered-text-and-elements"
+        ),
+        pytest.param(_fostered_paragraphs, 2_000, id="fostered-paragraphs"),
+        pytest.param(_table_whitespace_text, 2_000, id="table-whitespace-text"),
+        pytest.param(_many_tables, 2_000, id="many-tables"),
+        pytest.param(_deeply_nested_a_and_div, 2_000, id="nested-a-and-div"),
+        pytest.param(
+            _many_distinct_formatting_elements, 2_000, id="distinct-formatting"
+        ),
     ],
 )
 def test_parsing_time_grows_linearly(build, size):

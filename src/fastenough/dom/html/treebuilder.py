@@ -11,15 +11,12 @@ mode is used.
 
 The list of active formatting elements, its markers and Noah's Ark clause,
 "reconstruct the active formatting elements" and the adoption agency algorithm
-are implemented (roadmap step 6b).
+are implemented (roadmap step 6b), as are the table insertion modes and foster
+parenting (roadmap step 6c).
 
-Steps 6c to 6e of the parser roadmap are not implemented yet, and the places
+Steps 6d and 6e of the parser roadmap are not implemented yet, and the places
 where their behaviour is emulated are marked ``Interim until step 6x``:
 
-- the table insertion modes, foster parenting, implicit ``tbody`` and select
-  handling (6c): table elements and ``select`` are inserted as ordinary
-  elements, and the interim implied end tags for rows, cells, sections and
-  ``option``/``optgroup`` are kept;
 - template contents and the stack of template insertion modes (6d):
   ``template`` is an ordinary element;
 - foreign content (6e): ``svg`` and ``math`` are ordinary HTML elements and the
@@ -37,7 +34,6 @@ from ..elements import (
     RAWTEXT_ELEMENTS,
     RCDATA_ELEMENTS,
     SCRIPT_DATA_ELEMENTS,
-    VOID_ELEMENTS,
 )
 from ..nodes import (
     Comment,
@@ -88,7 +84,6 @@ _SPECIAL = frozenset(
 # The "has an element in scope" boundaries (13.2.4.2).
 _DEFAULT_SCOPE = frozenset(
     {
-        # Interim until step 6c: select scope, see dom.md.
         "applet", "caption", "html", "table", "td", "th", "marquee", "object",
         "select", "template",
         # The MathML and SVG name entries (mi, mo, mn, ms, mtext,
@@ -123,9 +118,7 @@ _BLOCK_END_TAGS = frozenset(
         "address", "article", "aside", "blockquote", "button", "center",
         "details", "dialog", "dir", "div", "dl", "fieldset", "figcaption",
         "figure", "footer", "header", "hgroup", "listing", "main", "menu",
-        "nav", "ol", "pre", "search", "section", "summary", "ul",
-        # Interim until step 6c: select scope, see dom.md.
-        "select",
+        "nav", "ol", "pre", "search", "section", "select", "summary", "ul",
     }
 )  # fmt: skip
 
@@ -139,14 +132,36 @@ _FORMATTING_START_ELEMENTS = _FORMATTING_ELEMENTS - frozenset({"a", "nobr"})
 # Start tags that insert a marker at the end of the list of active formatting
 # elements.
 _FORMATTING_MARKER_ELEMENTS = frozenset({"applet", "marquee", "object"})
-_TABLE_SHIM_ELEMENTS = frozenset(
-    {"caption", "col", "colgroup", "tbody", "td", "tfoot", "th",
-     "thead", "tr"}
+# Start tags the "in body" mode ignores: their content belongs to the table
+# modes, or to frames and heads that cannot appear here.
+_IGNORED_BODY_START_TAGS = frozenset(
+    {
+        "caption", "col", "colgroup", "frame", "head", "tbody", "td", "tfoot",
+        "th", "thead", "tr",
+    }
 )  # fmt: skip
-# Start tags the "in body" mode ignores (their content belongs to table modes
-# that do not exist yet, so the table elements above are shimmed instead).
-_IGNORED_BODY_START_TAGS = frozenset({"frame", "head"})
 _TABLE_SECTIONS = frozenset({"tbody", "tfoot", "thead"})
+# Start tags that close an open caption before being reprocessed in "in table".
+_CAPTION_CLOSERS = frozenset(
+    {"caption", "col", "colgroup", "tbody", "td", "tfoot", "th", "thead", "tr"}
+)
+# Start tags that close the current table body / row before being reprocessed
+# in "in table" (13.2.6.4.13-14).
+_TABLE_BODY_CLOSERS = frozenset({"caption", "col", "colgroup"}) | _TABLE_SECTIONS
+_ROW_CLOSERS = frozenset({"caption", "col", "colgroup", "tr"}) | _TABLE_SECTIONS
+# The element types "clear the stack back to a table / table body / table row
+# context" stops at (13.2.6.4.9-14). Template is an ordinary element until step
+# 6d, but the spec lists it as a boundary, so it keeps that role.
+_TABLE_CONTEXT = frozenset({"html", "table", "template"})
+_TABLE_BODY_CONTEXT = _TABLE_SECTIONS | frozenset({"html", "template"})
+_TABLE_ROW_CONTEXT = frozenset({"html", "template", "tr"})
+# Current nodes whose character content "in table" collects as pending table
+# character tokens, and the elements foster parenting redirects insertions out
+# of ("the appropriate place for inserting a node").
+_TABLE_TEXT_CURRENT_NODES = frozenset(
+    {"table", "tbody", "template", "tfoot", "thead", "tr"}
+)
+_TABLE_FOSTER_TARGETS = frozenset({"table", "tbody", "tfoot", "thead", "tr"})
 _HEAD_ELEMENTS = frozenset(
     {"base", "basefont", "bgsound", "link", "meta", "noframes", "script",
      "style", "template", "title"}
@@ -345,6 +360,11 @@ def _merge_attributes(element, attributes):
             element.set_attribute(name, value)
 
 
+def _formatting_key(entry):
+    """The tag name and attributes of a formatting entry, as a hashable key."""
+    return (entry.name, frozenset(entry.attributes.items()))
+
+
 def _doctype_mode(token):
     """The document mode a DOCTYPE token selects ("initial" insertion mode)."""
     name = (token.name or "").lower()
@@ -383,6 +403,10 @@ class _TreeBuilder:
         # freed element cannot leave a stale id behind.
         self._open_element_set = set()
         self.active_formatting = []
+        # Counts of the active formatting entries after the last marker, keyed
+        # by tag name and attributes. They keep the Noah's Ark clause constant
+        # time when the new element has no identical entries on the list.
+        self._formatting_counts = [{}]
         self.insertion_mode = self._initial
         self.original_insertion_mode = self._initial
         self.head_element_pointer = None
@@ -393,10 +417,20 @@ class _TreeBuilder:
         self.stopped = False
         self._open_p_count = 0
         self._drop_next_lf = False
+        # Foster parenting ("anything else" in "in table") redirects insertions
+        # out of the table into its parent.
+        self.foster_parenting = False
+        # "In table text" collects character tokens until the next non-character
+        # token.
+        self._pending_table_text = None
         # Text is buffered in ``_open_text_pieces`` and written to
         # ``_open_text`` once, when the run ends. See ``_insert_character``.
+        # The location is remembered so pending text can survive while it is
+        # still immediately before the insertion point.
         self._open_text = None
         self._open_text_pieces = None
+        self._open_text_parent = None
+        self._open_text_reference = None
         if fragment_context is not None:
             self._set_up_fragment(fragment_context)
 
@@ -422,6 +456,11 @@ class _TreeBuilder:
                 return node
             node = node.parent
         return None
+
+    def _fragment_context_is(self, name):
+        """Whether the fragment context element has the tag name ``name``."""
+        context = self.fragment_context_element
+        return context is not None and context.local_name == name
 
     def move_children_into_fragment(self):
         """Move the root element's children into a new DocumentFragment."""
@@ -461,15 +500,84 @@ class _TreeBuilder:
                 return
 
     def _process_using(self, mode, token):
-        """Process ``token`` using another mode's rules, without changing mode."""
-        while mode(token):
+        """Process ``token`` using another mode's rules.
+
+        A mode that returns ``True`` has switched ``insertion_mode`` to where
+        the token must be reprocessed, so the reprocessing continues with that
+        mode, exactly as the dispatch loop does.
+        """
+        while True:
+            if not mode(token):
+                return
             if self.stopped:
                 return
+            mode = self.insertion_mode
 
     # Tree construction helpers
 
+    def _index_from_end(self, sequence, target):
+        """The index of ``target`` found by searching ``sequence`` from the end.
+
+        Insertions and the adoption agency look for nodes near the end of their
+        list (foster-parented content sits immediately before the table), so
+        searching backwards keeps these lookups cheap.
+        """
+        for index in range(len(sequence) - 1, -1, -1):
+            if sequence[index] is target:
+                return index
+        return -1
+
+    def _appropriate_place_for_inserting_node(self, override_target=None):
+        """The appropriate place for inserting a node (13.2.6.1).
+
+        Returns ``(target_parent, reference_child)``. Foster parenting is
+        consulted when the flag is set and the target is a table, tbody,
+        tfoot, thead or tr element.
+        """
+        target = self.stack[-1] if override_target is None else override_target
+        if not self.foster_parenting or target.local_name not in _TABLE_FOSTER_TARGETS:
+            return target, None
+        # Interim until step 6d: templates are ordinary elements, so a template
+        # cannot redirect the insertion into template contents. The spec's
+        # "last template or table" search still stops at one.
+        last_table = None
+        for element in reversed(self.stack):
+            if element.local_name in ("table", "template"):
+                last_table = element
+                break
+        if last_table is None:
+            # Fragment case: insert into the root html element.
+            return self.stack[0], None
+        if last_table.local_name == "template":
+            return last_table, None
+        parent = last_table.parent
+        if parent is not None:
+            return parent, last_table
+        index = self._index_from_end(self.stack, last_table)
+        return self.stack[index - 1], None
+
+    def _insert_before(self, parent, node, reference):
+        """Insert a detached ``node`` before ``reference`` (or append it)."""
+        if reference is None:
+            return self._append_node(parent, node)
+        if reference is node:
+            return node
+        if parent is self._open_text_parent and reference is self._open_text_reference:
+            self._commit_text()
+        index = self._index_from_end(parent.child_nodes, reference)
+        if index < 0:
+            # The reference was removed after the location was computed; the
+            # spec drops the insertion in that case.
+            return node
+        node.parent = parent
+        parent.child_nodes.insert(index, node)
+        return node
+
     def _append_node(self, parent, node):
         """Append a fresh node, bypassing the public API's O(depth) validation."""
+        if parent is self._open_text_parent and self._open_text_reference is None:
+            # The pending text is no longer the last child.
+            self._commit_text()
         node.parent = parent
         parent.child_nodes.append(node)
         return node
@@ -477,30 +585,41 @@ class _TreeBuilder:
     def _insert_character(self, data):
         if not data:
             return
-        target = self.stack[-1]
+        if self.foster_parenting:
+            target, reference = self._appropriate_place_for_inserting_node()
+        else:
+            target = self.stack[-1]
+            reference = None
         if isinstance(target, Document):
+            # The DOM will not let Document nodes have Text node children.
+            self._commit_text()
             return
-        text = self._open_text
-        if (
-            text is not None
-            and text.parent is target
-            and target.child_nodes
-            and target.child_nodes[-1] is text
-        ):
-            # Same text node, still the last child: keep collecting. The data
-            # is written once, when the run ends, so repeated flushes into one
-            # node do not copy the growing string every time.
-            self._open_text_pieces.append(data)
-            return
-        self._commit_text()
+        if self._open_text is not None:
+            if (
+                self._open_text_parent is target
+                and self._open_text_reference is reference
+            ):
+                # Same insertion location: keep collecting. The data is
+                # written once, when the run ends, so repeated flushes into one
+                # node do not copy the growing string every time.
+                self._open_text_pieces.append(data)
+                return
+            self._commit_text()
         children = target.child_nodes
-        if children and type(children[-1]) is Text:
-            text = children[-1]
+        if reference is None:
+            previous = children[-1] if children else None
+        else:
+            index = self._index_from_end(children, reference)
+            previous = children[index - 1] if index > 0 else None
+        if type(previous) is Text:
+            text = previous
         else:
             text = Text("")
-            self._append_node(target, text)
+            self._insert_before(target, text, reference)
         self._open_text = text
         self._open_text_pieces = [data]
+        self._open_text_parent = target
+        self._open_text_reference = reference
 
     def _commit_text(self):
         """Write the buffered text into its Text node, if any."""
@@ -510,6 +629,8 @@ class _TreeBuilder:
         pieces = self._open_text_pieces
         self._open_text = None
         self._open_text_pieces = None
+        self._open_text_parent = None
+        self._open_text_reference = None
         data = "".join(pieces)
         if data:
             text.data += data
@@ -518,41 +639,64 @@ class _TreeBuilder:
         """Commit the text run unless its Text node is still being extended.
 
         Structural changes call this so pending text never ends up after a node
-        that is inserted later, but a Text node that is still the last child of
-        its parent can keep its data buffered.
+        that is inserted later, but a Text node that is still at its insertion
+        location can keep its data buffered.
         """
         text = self._open_text
         if text is None:
             return
-        parent = text.parent
-        if parent is not None and parent.child_nodes and parent.child_nodes[-1] is text:
-            return
+        if self._open_text_reference is None:
+            parent = self._open_text_parent
+            if (
+                parent is not None
+                and parent.child_nodes
+                and parent.child_nodes[-1] is text
+            ):
+                return
         self._commit_text()
 
     def _insert_comment(self, data, parent=None):
         self._flush_text()
-        target = self.stack[-1] if parent is None else parent
-        self._append_node(target, Comment(data))
+        if parent is None:
+            if self.foster_parenting:
+                parent, reference = self._appropriate_place_for_inserting_node()
+            else:
+                parent, reference = self.stack[-1], None
+        else:
+            reference = None
+        self._insert_before(parent, Comment(data), reference)
 
     def _insert_element(self, token):
         """Create and insert an HTML element, then push it onto the stack."""
         self._flush_text()
         element = Element(token.name, token.attributes)
-        self._append_node(self.stack[-1], element)
+        if self.foster_parenting:
+            parent, reference = self._appropriate_place_for_inserting_node()
+        else:
+            parent, reference = self.stack[-1], None
+        self._insert_before(parent, element, reference)
         self._push(element)
         return element
 
     def _insert_named_element(self, name, attributes=None):
         self._flush_text()
         element = Element(name, attributes)
-        self._append_node(self.stack[-1], element)
+        if self.foster_parenting:
+            parent, reference = self._appropriate_place_for_inserting_node()
+        else:
+            parent, reference = self.stack[-1], None
+        self._insert_before(parent, element, reference)
         self._push(element)
         return element
 
     def _insert_void_element(self, token):
         self._flush_text()
         element = Element(token.name, token.attributes)
-        self._append_node(self.stack[-1], element)
+        if self.foster_parenting:
+            parent, reference = self._appropriate_place_for_inserting_node()
+        else:
+            parent, reference = self.stack[-1], None
+        self._insert_before(parent, element, reference)
         return element
 
     def _push(self, element):
@@ -685,18 +829,49 @@ class _TreeBuilder:
         entries = self.active_formatting
         name = token.name
         attributes = token.attributes
-        matches = 0
-        for index in range(len(entries) - 1, -1, -1):
-            entry = entries[index]
-            if entry is _MARKER:
-                break
-            if entry.name == name and entry.attributes == attributes:
-                matches += 1
-                if matches == 3:
-                    # Noah's Ark: three is enough, so drop the earliest.
-                    del entries[index]
+        key = (name, frozenset(attributes.items()))
+        counts = self._formatting_counts[-1]
+        if counts.get(key, 0) >= 3:
+            # Three identical entries after the last marker are enough, so drop
+            # the earliest one.
+            matches = 0
+            for index in range(len(entries) - 1, -1, -1):
+                entry = entries[index]
+                if entry is _MARKER:
                     break
+                if entry.name == name and entry.attributes == attributes:
+                    matches += 1
+                    if matches == 3:
+                        del entries[index]
+                        counts[key] -= 1
+                        break
         entries.append(_FormattingEntry(element, name, attributes))
+        counts[key] = counts.get(key, 0) + 1
+
+    def _register_formatting_entry(self, entry):
+        key = _formatting_key(entry)
+        counts = self._formatting_counts[-1]
+        counts[key] = counts.get(key, 0) + 1
+
+    def _unregister_formatting_entry(self, entry):
+        key = _formatting_key(entry)
+        counts = self._formatting_counts[-1]
+        remaining = counts.get(key, 0) - 1
+        if remaining > 0:
+            counts[key] = remaining
+        else:
+            counts.pop(key, None)
+
+    def _delete_active_formatting_at(self, index):
+        entry = self.active_formatting[index]
+        del self.active_formatting[index]
+        self._unregister_formatting_entry(entry)
+        return entry
+
+    def _insert_active_formatting_at(self, index, entry):
+        self.active_formatting.insert(index, entry)
+        self._register_formatting_entry(entry)
+        return entry
 
     def _reconstruct_active_formatting(self):
         """Reconstruct the active formatting elements (13.2.4.3)."""
@@ -725,8 +900,12 @@ class _TreeBuilder:
         """Clear the list of active formatting elements up to the last marker."""
         entries = self.active_formatting
         while entries:
-            if entries.pop() is _MARKER:
+            entry = entries.pop()
+            if entry is _MARKER:
+                if len(self._formatting_counts) > 1:
+                    self._formatting_counts.pop()
                 return
+            self._unregister_formatting_entry(entry)
 
     def _find_active_formatting(self, name):
         """The last entry with ``name`` after the last marker, or ``None``."""
@@ -739,6 +918,7 @@ class _TreeBuilder:
 
     def _push_marker(self):
         self.active_formatting.append(_MARKER)
+        self._formatting_counts.append({})
 
     def _generic_text_element(self, token, state):
         """The generic RCDATA and raw text element parsing algorithm (13.2.6.2)."""
@@ -760,20 +940,21 @@ class _TreeBuilder:
                     node = self.fragment_context_element
             name = node.local_name
             if name in ("td", "th") and not last:
-                # Interim until step 6c: the "in cell" mode does not exist yet.
-                return self._in_body
+                return self._in_cell
             if name == "tr":
-                return self._in_body  # Interim until step 6c: "in row"
+                return self._in_row
             if name in _TABLE_SECTIONS:
-                return self._in_body  # Interim until step 6c: "in table body"
+                return self._in_table_body
             if name == "caption":
-                return self._in_body  # Interim until step 6c: "in caption"
+                return self._in_caption
             if name == "colgroup":
-                return self._in_body  # Interim until step 6c: "in column group"
+                return self._in_column_group
             if name == "table":
-                return self._in_body  # Interim until step 6c: "in table"
+                return self._in_table
             if name == "template":
-                return self._in_body  # Interim until step 6d: "in template"
+                # Interim until step 6d: there is no stack of template insertion
+                # modes and no "in template" mode.
+                return self._in_body
             if name == "head" and not last:
                 return self._in_head
             if name == "body":
@@ -1166,10 +1347,9 @@ class _TreeBuilder:
         if name == "table":
             if self.document.mode != "quirks":
                 self._close_p_in_button_scope()
-            # Interim until step 6c: no "in table" mode, so the table is an
-            # ordinary element and its contents stay in the current mode.
             self._insert_element(token)
             self.frameset_ok = False
+            self.insertion_mode = self._in_table
             return False
 
         if name in ("area", "br", "embed", "img", "keygen", "wbr"):
@@ -1179,7 +1359,10 @@ class _TreeBuilder:
             return False
 
         if name == "input":
-            # Interim until step 6c: the select scope steps are not implemented.
+            if self._fragment_context_is("select"):
+                return False
+            if self._has_in_scope("select"):
+                self._pop_until_name("select")
             self._reconstruct_active_formatting()
             self._insert_void_element(token)
             if token.attributes.get("type", "").lower() != "hidden":
@@ -1192,6 +1375,8 @@ class _TreeBuilder:
 
         if name == "hr":
             self._close_p_in_button_scope()
+            if self._has_in_scope("select"):
+                self._generate_implied_end_tags()
             self._insert_void_element(token)
             self.frameset_ok = False
             return False
@@ -1227,18 +1412,22 @@ class _TreeBuilder:
             return False
 
         if name == "select":
-            # Interim until step 6c: select is an ordinary element, without the
-            # select scope checks.
+            if self._fragment_context_is("select"):
+                return False
+            if self._has_in_scope("select"):
+                self._pop_until_name("select")
+                return False
             self._reconstruct_active_formatting()
             self._insert_element(token)
             self.frameset_ok = False
             return False
 
         if name in ("option", "optgroup"):
-            # Interim until step 6c: the interim implied end tags for options.
-            if self.stack[-1].local_name == "option":
-                self._pop()
-            if name == "optgroup" and self.stack[-1].local_name == "optgroup":
+            if self._has_in_scope("select"):
+                self._generate_implied_end_tags(
+                    exclude="optgroup" if name == "option" else None
+                )
+            elif self.stack[-1].local_name == "option":
                 self._pop()
             self._reconstruct_active_formatting()
             self._insert_element(token)
@@ -1256,12 +1445,6 @@ class _TreeBuilder:
             self._insert_element(token)
             return False
 
-        if name in _TABLE_SHIM_ELEMENTS:
-            # Interim until step 6c: rows, cells, sections and friends are
-            # ordinary elements with the interim implied end tags.
-            self._insert_table_shim(token)
-            return False
-
         if name == "a":
             existing = self._find_active_formatting("a")
             if existing is not None:
@@ -1269,7 +1452,7 @@ class _TreeBuilder:
                 self._adoption_agency(token)
                 index = self._active_formatting_index(existing_element)
                 if index is not None:
-                    del self.active_formatting[index]
+                    self._delete_active_formatting_at(index)
                 if existing_element in self._open_element_set:
                     self._remove_from_stack(existing_element)
             self._reconstruct_active_formatting()
@@ -1384,7 +1567,7 @@ class _TreeBuilder:
             self.frameset_ok = False
             return False
 
-        # Interim until step 6c: "any other end tag" also closes table elements.
+        # Any other end tag.
         return self._any_other_end_tag(name)
 
     def _close_item(self, names):
@@ -1415,15 +1598,24 @@ class _TreeBuilder:
     def _detach_node(self, node):
         """Remove a node from its parent, keeping the parent's child list order."""
         parent = node.parent
-        if parent is not None:
-            parent.child_nodes.remove(node)
-            node.parent = None
+        if parent is None:
+            return
+        if parent is self._open_text_parent and node is self._open_text_reference:
+            self._commit_text()
+        index = self._index_from_end(parent.child_nodes, node)
+        if index >= 0:
+            del parent.child_nodes[index]
+        node.parent = None
 
     def _move_children(self, source, target):
         """Move all children of ``source`` to ``target`` in one list operation."""
+        if source is self._open_text_parent:
+            self._commit_text()
         children = source.child_nodes
         if not children:
             return
+        if target is self._open_text_parent and self._open_text_reference is None:
+            self._commit_text()
         source.child_nodes = []
         target.child_nodes = children
         for child in children:
@@ -1431,10 +1623,19 @@ class _TreeBuilder:
 
     def _active_formatting_index(self, element):
         """The index of the entry for ``element`` in the list, or ``None``."""
-        for index, entry in enumerate(self.active_formatting):
+        entries = self.active_formatting
+        for index in range(len(entries) - 1, -1, -1):
+            entry = entries[index]
             if entry is not _MARKER and entry.element is element:
                 return index
         return None
+
+    def _remove_active_formatting(self, entry):
+        """Remove one formatting entry, searching the list from its end."""
+        index = self._index_from_end(self.active_formatting, entry)
+        if index >= 0:
+            self._delete_active_formatting_at(index)
+        return index
 
     def _create_element_for_entry(self, entry):
         """Create a detached element for the token the entry was created from."""
@@ -1472,15 +1673,11 @@ class _TreeBuilder:
                 return
             formatting_element = entry.element
 
-            formatting_index = None
-            for index, element in enumerate(self.stack):
-                if element is formatting_element:
-                    formatting_index = index
-                    break
+            formatting_index = self._index_from_end(self.stack, formatting_element)
 
             # Step 4.4: not in the stack, so drop it from the list.
-            if formatting_index is None:
-                self.active_formatting.remove(entry)
+            if formatting_index < 0:
+                self._remove_active_formatting(entry)
                 return
 
             # Step 4.5: in the stack but not in scope, so ignore the token.
@@ -1501,7 +1698,7 @@ class _TreeBuilder:
                 while self.stack:
                     if self._pop() is formatting_element:
                         break
-                self.active_formatting.remove(entry)
+                self._remove_active_formatting(entry)
                 return
 
             # Step 4.9: the element immediately above the formatting element.
@@ -1509,7 +1706,7 @@ class _TreeBuilder:
 
             # Step 4.10: the bookmark, a position in the list of active
             # formatting elements, kept up to date as entries move.
-            bookmark = self.active_formatting.index(entry)
+            bookmark = self._index_from_end(self.active_formatting, entry)
 
             # Step 4.11: node and lastNode start at the furthest block.
             node = furthest_block
@@ -1518,7 +1715,7 @@ class _TreeBuilder:
             # Step 4.12: the inner loop counter.
             inner_loop_counter = 0
             bookmark_moved = False
-            stack_index = self.stack.index(furthest_block)
+            stack_index = self._index_from_end(self.stack, furthest_block)
 
             while True:
                 # Step 4.13.1
@@ -1534,7 +1731,7 @@ class _TreeBuilder:
                 # Step 4.13.4: beyond the third pass, drop it from the list.
                 node_entry_index = self._active_formatting_index(node)
                 if inner_loop_counter > 3 and node_entry_index is not None:
-                    del self.active_formatting[node_entry_index]
+                    self._delete_active_formatting_at(node_entry_index)
                     if node_entry_index < bookmark:
                         bookmark -= 1
                     node_entry_index = None
@@ -1565,9 +1762,11 @@ class _TreeBuilder:
 
             # Step 4.14: insert lastNode at the appropriate place for inserting
             # a node, using the common ancestor as the override target.
-            # Interim until step 6c: foster parenting.
+            target, reference = self._appropriate_place_for_inserting_node(
+                common_ancestor
+            )
             self._detach_node(last_node)
-            self._append_node(common_ancestor, last_node)
+            self._insert_before(target, last_node, reference)
 
             # Step 4.15: a new element for the formatting element's token.
             new_element = self._create_element_for_entry(entry)
@@ -1576,15 +1775,15 @@ class _TreeBuilder:
             # in the list, at the bookmark.
             removed_index = self._active_formatting_index(formatting_element)
             if removed_index is not None:
-                del self.active_formatting[removed_index]
+                self._delete_active_formatting_at(removed_index)
                 if removed_index < bookmark:
                     bookmark -= 1
-            self.active_formatting.insert(bookmark, entry.replaced_by(new_element))
+            self._insert_active_formatting_at(bookmark, entry.replaced_by(new_element))
 
             # Step 4.17: replace the formatting element with the new element in
             # the stack, immediately below the furthest block.
             self._remove_from_stack(formatting_element)
-            furthest_index = self.stack.index(furthest_block)
+            furthest_index = self._index_from_end(self.stack, furthest_block)
             self._insert_stack_at(furthest_index + 1, new_element)
 
             # Step 4.18: move the furthest block's children to the new element.
@@ -1592,23 +1791,6 @@ class _TreeBuilder:
 
             # Step 4.19: insert the new element into the furthest block.
             self._append_node(furthest_block, new_element)
-
-    def _insert_table_shim(self, token):
-        """Interim until step 6c: insert a table part as an ordinary element."""
-        name = token.name
-        if name in ("td", "th"):
-            if self._has_any_in_scope({"td", "th"}, _TABLE_SCOPE):
-                self._pop_until_any({"td", "th"})
-        elif name == "tr":
-            if self._has_in_scope("tr", _TABLE_SCOPE):
-                self._pop_until_name("tr")
-        elif name in _TABLE_SECTIONS and self._has_any_in_scope(
-            _TABLE_SECTIONS, _TABLE_SCOPE
-        ):
-            self._pop_until_any(_TABLE_SECTIONS)
-        self._insert_element(token)
-        if name in VOID_ELEMENTS:
-            self._pop()
 
     # 13.2.6.4.8 The "text" insertion mode
 
@@ -1632,7 +1814,360 @@ class _TreeBuilder:
             return False
         return False
 
-    # 13.2.6.4.19 The "after body" insertion mode
+    # 13.2.6.4.9 The "in table" insertion mode
+
+    def _in_table(self, token):
+        token_type = type(token)
+        if token_type is Character:
+            if self.stack[-1].local_name in _TABLE_TEXT_CURRENT_NODES:
+                self._pending_table_text = []
+                self.original_insertion_mode = self.insertion_mode
+                self.insertion_mode = self._in_table_text
+                return True
+        elif token_type is CommentToken:
+            self._insert_comment(token.data)
+            return False
+        elif token_type is Doctype:
+            return False
+        elif token_type is StartTag:
+            name = token.name
+            if name == "caption":
+                self._clear_stack_to_table_context()
+                self._push_marker()
+                self._insert_element(token)
+                self.insertion_mode = self._in_caption
+                return False
+            if name == "colgroup":
+                self._clear_stack_to_table_context()
+                self._insert_element(token)
+                self.insertion_mode = self._in_column_group
+                return False
+            if name == "col":
+                self._clear_stack_to_table_context()
+                self._insert_named_element("colgroup")
+                self.insertion_mode = self._in_column_group
+                return True
+            if name in _TABLE_SECTIONS:
+                self._clear_stack_to_table_context()
+                self._insert_element(token)
+                self.insertion_mode = self._in_table_body
+                return False
+            if name in ("td", "th", "tr"):
+                self._clear_stack_to_table_context()
+                self._insert_named_element("tbody")
+                self.insertion_mode = self._in_table_body
+                return True
+            if name == "table":
+                if not self._has_in_scope("table", _TABLE_SCOPE):
+                    return False
+                self._pop_until_name("table")
+                self.insertion_mode = self._reset_insertion_mode()
+                return True
+            if name in ("style", "script", "template"):
+                self._process_using(self._in_head, token)
+                return False
+            if name == "input":
+                if token.attributes.get("type", "").lower() == "hidden":
+                    self._insert_void_element(token)
+                    return False
+            elif name == "form":
+                if self.form_element_pointer is not None:
+                    return False
+                element = self._insert_element(token)
+                self.form_element_pointer = element
+                self._pop()
+                return False
+        elif token_type is EndTag:
+            name = token.name
+            if name == "table":
+                if not self._has_in_scope("table", _TABLE_SCOPE):
+                    return False
+                self._pop_until_name("table")
+                self.insertion_mode = self._reset_insertion_mode()
+                return False
+            if name == "template":
+                self._process_using(self._in_head, token)
+                return False
+            if name in (
+                "body",
+                "caption",
+                "col",
+                "colgroup",
+                "html",
+                "tbody",
+                "td",
+                "tfoot",
+                "th",
+                "thead",
+                "tr",
+            ):
+                return False
+        elif token is _EOF:
+            self._process_using(self._in_body, token)
+            return False
+        self.foster_parenting = True
+        try:
+            self._process_using(self._in_body, token)
+        finally:
+            self.foster_parenting = False
+        return False
+
+    # 13.2.6.4.10 The "in table text" insertion mode
+
+    def _in_table_text(self, token):
+        if type(token) is Character:
+            data = token.data.replace("\x00", "")
+            if data:
+                self._pending_table_text.append(data)
+            return False
+        pending = self._pending_table_text or []
+        self._pending_table_text = None
+        data = "".join(pending)
+        if data and not _is_whitespace(data):
+            self.foster_parenting = True
+            try:
+                self._process_using(self._in_body, Character(data))
+            finally:
+                self.foster_parenting = False
+        else:
+            self._insert_character(data)
+        self._commit_text()
+        self.insertion_mode = self.original_insertion_mode
+        return True
+
+    # 13.2.6.4.11 The "in caption" insertion mode
+
+    def _in_caption(self, token):
+        token_type = type(token)
+        if token_type is EndTag and token.name == "caption":
+            if not self._has_in_scope("caption", _TABLE_SCOPE):
+                return False
+            self._close_caption()
+            return False
+        if (token_type is StartTag and token.name in _CAPTION_CLOSERS) or (
+            token_type is EndTag and token.name == "table"
+        ):
+            if not self._has_in_scope("caption", _TABLE_SCOPE):
+                return False
+            self._close_caption()
+            return True
+        if token_type is EndTag and token.name in (
+            "body",
+            "col",
+            "colgroup",
+            "html",
+            "tbody",
+            "td",
+            "tfoot",
+            "th",
+            "thead",
+            "tr",
+        ):
+            return False
+        self._process_using(self._in_body, token)
+        return False
+
+    def _close_caption(self):
+        self._generate_implied_end_tags()
+        self._pop_until_name("caption")
+        self._clear_active_formatting_to_marker()
+        self.insertion_mode = self._in_table
+
+    # 13.2.6.4.12 The "in column group" insertion mode
+
+    def _in_column_group(self, token):
+        token_type = type(token)
+        if token_type is Character:
+            whitespace, rest = _split_whitespace(token.data)
+            if whitespace:
+                self._insert_character(whitespace)
+            if not rest:
+                return False
+            token.data = rest
+        elif token_type is CommentToken:
+            self._insert_comment(token.data)
+            return False
+        elif token_type is Doctype:
+            return False
+        elif token_type is StartTag:
+            name = token.name
+            if name == "html":
+                return self._in_body(token)
+            if name == "col":
+                self._insert_void_element(token)
+                return False
+            if name == "template":
+                self._process_using(self._in_head, token)
+                return False
+        elif token_type is EndTag:
+            name = token.name
+            if name == "colgroup":
+                if self.stack[-1].local_name != "colgroup":
+                    return False
+                self._pop()
+                self.insertion_mode = self._in_table
+                return False
+            if name == "col":
+                return False
+            if name == "template":
+                self._process_using(self._in_head, token)
+                return False
+        elif token is _EOF:
+            self._process_using(self._in_body, token)
+            return False
+        if self.stack[-1].local_name != "colgroup":
+            return False
+        self._pop()
+        self.insertion_mode = self._in_table
+        return True
+
+    # 13.2.6.4.13 The "in table body" insertion mode
+
+    def _in_table_body(self, token):
+        token_type = type(token)
+        if token_type is StartTag:
+            name = token.name
+            if name == "tr":
+                self._clear_stack_to_table_body_context()
+                self._insert_element(token)
+                self.insertion_mode = self._in_row
+                return False
+            if name in ("th", "td"):
+                self._clear_stack_to_table_body_context()
+                self._insert_named_element("tr")
+                self.insertion_mode = self._in_row
+                return True
+        elif token_type is EndTag:
+            name = token.name
+            if name in _TABLE_SECTIONS:
+                if not self._has_in_scope(name, _TABLE_SCOPE):
+                    return False
+                self._clear_stack_to_table_body_context()
+                self._pop()
+                self.insertion_mode = self._in_table
+                return False
+            if name in (
+                "body",
+                "caption",
+                "col",
+                "colgroup",
+                "html",
+                "td",
+                "th",
+                "tr",
+            ):
+                return False
+        if (token_type is StartTag and token.name in _TABLE_BODY_CLOSERS) or (
+            token_type is EndTag and token.name == "table"
+        ):
+            if not self._has_any_in_scope(_TABLE_SECTIONS, _TABLE_SCOPE):
+                return False
+            self._clear_stack_to_table_body_context()
+            self._pop()
+            self.insertion_mode = self._in_table
+            return True
+        self._process_using(self._in_table, token)
+        return False
+
+    # 13.2.6.4.14 The "in row" insertion mode
+
+    def _in_row(self, token):
+        token_type = type(token)
+        if token_type is StartTag:
+            name = token.name
+            if name in ("th", "td"):
+                self._clear_stack_to_table_row_context()
+                self._insert_element(token)
+                self.insertion_mode = self._in_cell
+                self._push_marker()
+                return False
+            if name in _ROW_CLOSERS:
+                if not self._has_in_scope("tr", _TABLE_SCOPE):
+                    return False
+                self._clear_stack_to_table_row_context()
+                self._pop()
+                self.insertion_mode = self._in_table_body
+                return True
+        elif token_type is EndTag:
+            name = token.name
+            if name == "tr":
+                if not self._has_in_scope("tr", _TABLE_SCOPE):
+                    return False
+                self._clear_stack_to_table_row_context()
+                self._pop()
+                self.insertion_mode = self._in_table_body
+                return False
+            if name == "table":
+                if not self._has_in_scope("tr", _TABLE_SCOPE):
+                    return False
+                self._clear_stack_to_table_row_context()
+                self._pop()
+                self.insertion_mode = self._in_table_body
+                return True
+            if name in _TABLE_SECTIONS:
+                if not self._has_in_scope(name, _TABLE_SCOPE):
+                    return False
+                if not self._has_in_scope("tr", _TABLE_SCOPE):
+                    return False
+                self._clear_stack_to_table_row_context()
+                self._pop()
+                self.insertion_mode = self._in_table_body
+                return True
+            if name in ("body", "caption", "col", "colgroup", "html", "td", "th"):
+                return False
+        self._process_using(self._in_table, token)
+        return False
+
+    # 13.2.6.4.15 The "in cell" insertion mode
+
+    def _in_cell(self, token):
+        token_type = type(token)
+        if token_type is EndTag and token.name in ("td", "th"):
+            if not self._has_in_scope(token.name, _TABLE_SCOPE):
+                return False
+            self._generate_implied_end_tags()
+            self._pop_until_name(token.name)
+            self._clear_active_formatting_to_marker()
+            self.insertion_mode = self._in_row
+            return False
+        if token_type is StartTag and token.name in _CAPTION_CLOSERS:
+            self._close_cell()
+            return True
+        if token_type is EndTag:
+            name = token.name
+            if name in ("body", "caption", "col", "colgroup", "html"):
+                return False
+            if name in ("table", "tbody", "tfoot", "thead", "tr"):
+                if not self._has_in_scope(name, _TABLE_SCOPE):
+                    return False
+                self._close_cell()
+                return True
+        self._process_using(self._in_body, token)
+        return False
+
+    def _close_cell(self):
+        self._generate_implied_end_tags()
+        while len(self.stack) > 1:
+            if self._pop().local_name in ("td", "th"):
+                break
+        self._clear_active_formatting_to_marker()
+        self.insertion_mode = self._in_row
+
+    # "Clear the stack back to a table / table body / table row context"
+
+    def _clear_stack_to_table_context(self):
+        while self.stack[-1].local_name not in _TABLE_CONTEXT:
+            self._pop()
+
+    def _clear_stack_to_table_body_context(self):
+        while self.stack[-1].local_name not in _TABLE_BODY_CONTEXT:
+            self._pop()
+
+    def _clear_stack_to_table_row_context(self):
+        while self.stack[-1].local_name not in _TABLE_ROW_CONTEXT:
+            self._pop()
+
+    # 13.2.6.4.17 The "after body" insertion mode
 
     def _after_body(self, token):
         token_type = type(token)
@@ -1660,7 +2195,7 @@ class _TreeBuilder:
         self.insertion_mode = self._in_body
         return True
 
-    # 13.2.6.4.20 The "in frameset" insertion mode
+    # 13.2.6.4.18 The "in frameset" insertion mode
 
     def _in_frameset(self, token):
         token_type = type(token)
@@ -1704,7 +2239,7 @@ class _TreeBuilder:
             return False
         return False
 
-    # 13.2.6.4.21 The "after frameset" insertion mode
+    # 13.2.6.4.19 The "after frameset" insertion mode
 
     def _after_frameset(self, token):
         token_type = type(token)
@@ -1734,7 +2269,7 @@ class _TreeBuilder:
             return False
         return False
 
-    # 13.2.6.4.22 The "after after body" insertion mode
+    # 13.2.6.4.20 The "after after body" insertion mode
 
     def _after_after_body(self, token):
         token_type = type(token)
@@ -1759,7 +2294,7 @@ class _TreeBuilder:
         self.insertion_mode = self._in_body
         return True
 
-    # 13.2.6.4.23 The "after after frameset" insertion mode
+    # 13.2.6.4.21 The "after after frameset" insertion mode
 
     def _after_after_frameset(self, token):
         token_type = type(token)
