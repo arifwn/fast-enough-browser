@@ -217,5 +217,52 @@ def test_compile_is_cached():
     assert selectors.compile("ul li") is selectors.compile("ul li")
 
 
+SVG_NAMESPACE = "http://www.w3.org/2000/svg"
+
+
+def foreign(name, attributes=None, *children):
+    element = E(name, attributes, *children)
+    element.namespace_uri = SVG_NAMESPACE
+    return element
+
+
+def test_type_selectors_are_case_insensitive_for_html_elements():
+    document = FakeDocument(E("html", None, E("div")))
+
+    assert ids(document, "DIV") == ["div"]
+    assert ids(document, "Div") == ["div"]
+
+
+def test_type_selectors_are_case_sensitive_for_foreign_elements():
+    document = FakeDocument(E("html", None, E("svg", None, foreign("foreignObject"))))
+
+    assert ids(document, "foreignObject") == ["foreignObject"]
+    assert ids(document, "foreignobject") == []
+    assert ids(document, "FOREIGNOBJECT") == []
+
+
+def test_attribute_selectors_are_case_sensitive_for_foreign_elements():
+    document = FakeDocument(E("html", None, foreign("svg", {"viewBox": "0 0 10 10"})))
+
+    assert ids(document, "[viewBox]") == ["svg"]
+    assert ids(document, "[viewbox]") == []
+    assert ids(document, "[VIEWBOX]") == []
+
+
+def test_nth_of_type_compares_the_namespace():
+    document = FakeDocument(
+        E("html", None, E("head", None, E("title"), foreign("title")))
+    )
+
+    assert ids(document, "title:nth-of-type(1)") == ["title", "title"]
+    assert ids(document, "title:nth-of-type(2)") == []
+
+
+@pytest.mark.parametrize("selector", ["svg|rect", "*|*", "|div", "[xlink|href]"])
+def test_namespace_prefixes_raise(selector):
+    with pytest.raises(SelectorError):
+        selectors.compile(selector)
+
+
 def test_split_ascii_whitespace_keeps_non_ascii_spaces():
     assert selectors.split_ascii_whitespace(" a\tb\u00a0c\n") == ["a", "b\u00a0c"]

@@ -11,6 +11,7 @@ newline for ``pre``, ``textarea`` or ``listing``.
 """
 
 from .elements import RAW_TEXT_ELEMENTS, VOID_ELEMENTS
+from .namespaces import HTML_NAMESPACE
 from .nodes import Comment, DocumentType, Element, TemplateElement, Text
 
 # An element serializes as void when it is one of the void elements or one of
@@ -18,10 +19,15 @@ from .nodes import Comment, DocumentType, Element, TemplateElement, Text
 SERIALIZES_AS_VOID = VOID_ELEMENTS | frozenset({"frame"})
 
 
+def _is_html(element):
+    """Whether ``element`` is an HTML element, the only kind with special rules."""
+    return element.namespace_uri == HTML_NAMESPACE
+
+
 def serialize_children(node):
     """Serialize the children of ``node`` (an Element, Document or DocumentFragment)."""
     if isinstance(node, Element):
-        if node.local_name in SERIALIZES_AS_VOID:
+        if _is_html(node) and node.local_name in SERIALIZES_AS_VOID:
             return ""
         if isinstance(node, TemplateElement):
             # A template serializes its template contents, not its children.
@@ -31,7 +37,7 @@ def serialize_children(node):
 
 def serialize_element(element):
     """Serialize ``element``, including its start and end tag."""
-    if element.local_name in SERIALIZES_AS_VOID:
+    if _is_html(element) and element.local_name in SERIALIZES_AS_VOID:
         return _start_tag(element)
     return f"{_start_tag(element)}{serialize_children(element)}</{element.local_name}>"
 
@@ -40,8 +46,11 @@ def _serialize_child(node):
     if isinstance(node, Element):
         return serialize_element(node)
     if isinstance(node, Text):
-        if isinstance(node.parent, Element) and node.parent.local_name in (
-            RAW_TEXT_ELEMENTS
+        parent = node.parent
+        if (
+            isinstance(parent, Element)
+            and _is_html(parent)
+            and parent.local_name in RAW_TEXT_ELEMENTS
         ):
             return node.data
         return _escape(node.data)
@@ -53,6 +62,8 @@ def _serialize_child(node):
 
 
 def _start_tag(element):
+    # Attribute names are qualified names, so xlink:href, xml:lang and
+    # xmlns:xlink serialize as stored.
     parts = [f"<{element.local_name}"]
     for name, value in element.attributes.items():
         parts.append(f' {name}="{_escape(value, attribute=True)}"')

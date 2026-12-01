@@ -10,6 +10,7 @@ from types import MappingProxyType
 from fastenough.css import selectors
 
 from .attributes import ClassList
+from .namespaces import HTML_NAMESPACE
 
 _WHITESPACE = " \t\n\r\f"
 
@@ -307,12 +308,24 @@ class Document(ParentNode):
         return clone
 
     def create_element(self, name):
-        """Create a detached element with a lowercase name."""
-        if not isinstance(name, str):
-            raise TypeError("element name must be a string")
-        if not name or any(char in _WHITESPACE for char in name):
-            raise ValueError(f"invalid element name {name!r}")
+        """Create a detached HTML element with a lowercase name."""
+        _check_element_name(name, "element name")
         return _create_element(name)
+
+    def create_element_ns(self, namespace_uri, qualified_name):
+        """Create a detached element in ``namespace_uri``.
+
+        The name keeps its case outside the HTML namespace, so
+        ``create_element_ns(SVG_NAMESPACE, "foreignObject")`` has the local name
+        ``foreignObject``. A qualified name with a prefix raises ``ValueError``:
+        parsed elements never have one, so prefixes are not supported yet.
+        """
+        _check_element_name(qualified_name, "qualified name")
+        if ":" in qualified_name:
+            raise ValueError(
+                f"prefixed qualified names are not supported: {qualified_name!r}"
+            )
+        return _create_element(qualified_name, namespace_uri=namespace_uri)
 
     def create_text_node(self, data):
         """Create a detached Text node."""
@@ -362,16 +375,37 @@ class Document(ParentNode):
 
 
 class Element(ParentNode):
-    """An HTML element."""
+    """An element in the tree.
 
-    __slots__ = ("_attributes", "_class_list", "computed_style", "local_name")
+    ``namespace_uri`` is the element's namespace URI, the HTML namespace by
+    default. Only HTML elements lowercase their local name and their attribute
+    names; foreign elements keep the case they are given, like
+    ``foreignObject`` or ``viewBox``.
+    """
 
-    def __init__(self, local_name, attributes=None):
+    __slots__ = (
+        "_attribute_namespaces",
+        "_attributes",
+        "_class_list",
+        "computed_style",
+        "local_name",
+        "namespace_uri",
+    )
+
+    def __init__(self, local_name, attributes=None, namespace_uri=HTML_NAMESPACE):
         super().__init__()
-        self.local_name = local_name.lower()
-        self._attributes = {
-            name.lower(): value for name, value in (attributes or {}).items()
-        }
+        self.namespace_uri = namespace_uri
+        if namespace_uri == HTML_NAMESPACE:
+            self.local_name = local_name.lower()
+            self._attributes = {
+                name.lower(): value for name, value in (attributes or {}).items()
+            }
+        else:
+            self.local_name = local_name
+            self._attributes = dict(attributes or {})
+        # Namespaced attributes are rare, so their namespaces live in a dict that
+        # is created on first use.
+        self._attribute_namespaces = None
         self._class_list = ClassList(self)
         self.computed_style = {}
 
@@ -380,25 +414,79 @@ class Element(ParentNode):
 
     @property
     def tag_name(self):
-        """The lowercase tag name, e.g. ``"p"``."""
+        """The tag name: the lowercase local name for HTML elements.
+
+        Foreign elements keep the case of their local name, e.g.
+        ``"foreignObject"``.
+        """
+        if self.namespace_uri == HTML_NAMESPACE:
+            return self.local_name.lower()
         return self.local_name
 
     @property
     def attributes(self):
-        """Read-only mapping of attribute names to values, in source order."""
+        """Read-only mapping of qualified names to values, in source order."""
         return MappingProxyType(self._attributes)
 
     def get_attribute(self, name):
-        return self._attributes.get(name.lower())
+        if self.namespace_uri == HTML_NAMESPACE:
+            name = name.lower()
+        return self._attributes.get(name)
 
     def set_attribute(self, name, value):
-        self._attributes[name.lower()] = str(value)
+        if self.namespace_uri == HTML_NAMESPACE:
+            name = name.lower()
+        self._attributes[name] = str(value)
+        if self._attribute_namespaces is not None:
+            # The non-namespaced setter replaces the attribute, whatever
+            # namespace it used to have.
+            self._attribute_namespaces.pop(name, None)
 
     def has_attribute(self, name):
-        return name.lower() in self._attributes
+        if self.namespace_uri == HTML_NAMESPACE:
+            name = name.lower()
+        return name in self._attributes
 
     def remove_attribute(self, name):
-        self._attributes.pop(name.lower(), None)
+        if self.namespace_uri == HTML_NAMESPACE:
+            name = name.lower()
+        self._attributes.pop(name, None)
+        if self._attribute_namespaces is not None:
+            self._attribute_namespaces.pop(name, None)
+
+    def set_attribute_ns(self, namespace_uri, qualified_name, value):
+        """Set ``qualified_name`` in ``namespace_uri`` to ``value``.
+
+        Unlike ``set_attribute``, the name is never lowercased: the method
+        follows the DOM's ``setAttributeNS``. A falsy namespace removes any
+        namespace recorded for the name.
+        """
+        self._attributes[qualified_name] = str(value)
+        if namespace_uri:
+            if self._attribute_namespaces is None:
+                self._attribute_namespaces = {}
+            self._attribute_namespaces[qualified_name] = namespace_uri
+        elif self._attribute_namespaces is not None:
+            self._attribute_namespaces.pop(qualified_name, None)
+
+    def get_attribute_ns(self, namespace_uri, local_name):
+        """The value of the attribute with this namespace and local name."""
+        if not namespace_uri:
+            return self._attributes.get(local_name)
+        for qualified_name, uri in (self._attribute_namespaces or {}).items():
+            if uri == namespace_uri and qualified_name.rpartition(":")[2] == local_name:
+                return self._attributes.get(qualified_name)
+        return None
+
+    def attribute_namespace_uri(self, qualified_name):
+        """The namespace URI recorded for ``qualified_name``, or ``None``.
+
+        The name is the element's stored qualified name, without the HTML
+        lowercasing that ``get_attribute`` applies.
+        """
+        if self._attribute_namespaces is None:
+            return None
+        return self._attribute_namespaces.get(qualified_name)
 
     @property
     def id(self):
@@ -445,7 +533,16 @@ class Element(ParentNode):
         return serialize_element(self)
 
     def _shallow_clone(self):
-        return _create_element(self.local_name, self._attributes)
+        clone = _create_element(
+            self.local_name, self._attributes, namespace_uri=self.namespace_uri
+        )
+        clone._copy_attribute_namespaces(self)
+        return clone
+
+    def _copy_attribute_namespaces(self, source):
+        """Copy ``source``'s attribute namespaces, if it has any."""
+        if source._attribute_namespaces is not None:
+            self._attribute_namespaces = dict(source._attribute_namespaces)
 
 
 class TemplateElement(Element):
@@ -476,14 +573,24 @@ class TemplateElement(Element):
         return clone
 
     def _shallow_clone(self):
-        return TemplateElement(self.local_name, self._attributes)
+        clone = TemplateElement(self.local_name, self._attributes)
+        clone._copy_attribute_namespaces(self)
+        return clone
 
 
-def _create_element(local_name, attributes=None):
-    """Create an element, using the template subclass for the template name."""
-    if local_name.lower() == "template":
+def _create_element(local_name, attributes=None, namespace_uri=HTML_NAMESPACE):
+    """Create an element, using the template subclass for an HTML template."""
+    if namespace_uri == HTML_NAMESPACE and local_name.lower() == "template":
         return TemplateElement(local_name, attributes)
-    return Element(local_name, attributes)
+    return Element(local_name, attributes, namespace_uri)
+
+
+def _check_element_name(name, label):
+    """Check a name passed to ``create_element`` or ``create_element_ns``."""
+    if not isinstance(name, str):
+        raise TypeError(f"{label} must be a string")
+    if not name or any(char in _WHITESPACE for char in name):
+        raise ValueError(f"invalid {label} {name!r}")
 
 
 class DocumentFragment(ParentNode):

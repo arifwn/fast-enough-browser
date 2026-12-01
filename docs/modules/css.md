@@ -34,7 +34,7 @@ class SelectableElement(Protocol):
     @property
     def local_name(self) -> str: ...
     @property
-    def namespace(self) -> str | None: ...
+    def namespace_uri(self) -> str | None: ...  # optional; absent means HTML
     @property
     def parent_element(self) -> "SelectableElement | None": ...
     @property
@@ -47,6 +47,8 @@ class SelectableElement(Protocol):
     def is_hovered(self) -> bool: ...
     def is_focused(self) -> bool: ...
 ```
+
+`local_name` is the tag name as stored: lowercase for HTML elements, case-preserved for foreign ones. `namespace_uri` is optional; an element without the property, or one whose namespace is the HTML namespace, is treated as HTML. Type selectors and attribute selector names match ASCII case-insensitively against HTML elements and case-sensitively against foreign elements, so `foreignObject` matches an SVG element and `foreignobject` does not. Namespace prefixes in selectors (`svg|rect`) are not supported. See [ADR 0011](../adr/0011-element-namespaces.md).
 
 ## Public API sketch
 
@@ -87,13 +89,13 @@ fastenough/css/
 
 ## Current state
 
-- `css.selectors` exists (`src/fastenough/css/selectors.py`): type, universal, id, class and attribute selectors (all operators, `i`/`s` flags), all four combinators, selector lists, `:root`, `:first-child`, `:last-child`, `:only-child`, the `-of-type` variants, `:nth-child()`, `:nth-last-child()`, `:nth-of-type()`, `:nth-last-of-type()`, `:not()`, `:is()`, `:where()`, and specificity. Anything else raises `SelectorError` instead of silently matching nothing. `compile()` is cached. `dom` uses it for its query methods. Tests run it against a fake element class, which keeps it independent of `dom`.
+- `css.selectors` exists (`src/fastenough/css/selectors.py`): type, universal, id, class and attribute selectors (all operators, `i`/`s` flags), all four combinators, selector lists, `:root`, `:first-child`, `:last-child`, `:only-child`, the `-of-type` variants, `:nth-child()`, `:nth-last-child()`, `:nth-of-type()`, `:nth-last-of-type()`, `:not()`, `:is()`, `:where()`, and specificity. Anything else raises `SelectorError` instead of silently matching nothing. `compile()` is cached. Type selectors and attribute names are case-insensitive for HTML elements and case-sensitive for foreign elements, read through the optional `namespace_uri` protocol property (ADR 0011); namespace prefixes raise `SelectorError`. `dom` uses it for its query methods. Tests run it against a fake element class, which keeps it independent of `dom`.
 - The user-agent stylesheet (`src/fastenough/css/data/default_css/html.css`, from WebKit/KHTML, LGPL header retained) is shipped but nothing parses it yet.
 
 ## Roadmap
 
 1. Tokenizer and parser, tested against the [css-parsing-tests](https://github.com/SimonSapin/css-parsing-tests) suite.
-2. ~~Selector engine, then switch `dom` from `cssselect` to it.~~ Done. Remaining: dynamic pseudo-classes (`:hover`, `:focus`, form states) through optional protocol methods, `:empty`, `:has()`, namespaces, `:nth-child(An+B of S)`.
+2. ~~Selector engine, then switch `dom` from `cssselect` to it.~~ Done. Remaining: dynamic pseudo-classes (`:hover`, `:focus`, form states) through optional protocol methods, `:empty`, `:has()`, namespace prefixes in selectors, `:nth-child(An+B of S)`.
 3. Cascade and computed values for the properties needed by block and inline layout: `display`, box model, `color`, `background-color`, font properties, `width`/`height`, `position` (static only at first).
 4. `@media`, then more properties as `renderer` needs them.
 

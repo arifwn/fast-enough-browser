@@ -14,17 +14,27 @@ Anything else (pseudo-elements, namespaces, other pseudo-classes) raises
 Matching works on any object implementing the element protocol, so this module does
 not depend on ``fastenough.dom``:
 
-- ``local_name``: lowercase tag name,
+- ``local_name``: tag name as stored (lowercase for HTML elements),
+- ``namespace_uri`` (optional): namespace URI; an element without the property is
+  treated as an HTML element, as is one whose namespace is the HTML namespace,
 - ``parent_element``: parent element or ``None``,
 - ``previous_element_sibling`` / ``next_element_sibling``: element or ``None``,
 - ``get_attribute(name)``: attribute value or ``None``,
 - ``element_children()``: iterable of child elements (also needed on the root passed
   to ``Selector.select``, which may be a document).
+
+Type selectors and attribute selector names are ASCII case-insensitive against HTML
+elements and case-sensitive against foreign (SVG and MathML) elements. Namespace
+prefixes such as ``svg|rect`` are not supported.
 """
 
 import functools
 import re
 from dataclasses import dataclass
+
+# The HTML namespace URI from Infra. Copied instead of imported from ``dom``: css
+# must never import dom (ADR 0003).
+_HTML_NAMESPACE = "http://www.w3.org/1999/xhtml"
 
 __all__ = [
     "ComplexSelector",
@@ -63,6 +73,7 @@ class SelectorError(ValueError):
 class _Compound:
     type_name: str | None  # None or "*" match any element
     filters: tuple
+    type_name_case: str | None = None  # the type name as written, before lowercasing
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,12 +191,13 @@ class _Parser:
         return ComplexSelector(tuple(compounds), tuple(combinators))
 
     def parse_compound(self) -> _Compound:
-        type_name = None
+        type_name = type_name_case = None
         if self.peek() == "*":
             self.pos += 1
             type_name = "*"
         elif self.at_ident():
-            type_name = self.parse_ident().lower()
+            type_name_case = self.parse_ident()
+            type_name = type_name_case.lower()
 
         filters = []
         while True:
@@ -207,17 +219,18 @@ class _Parser:
 
         if type_name is None and not filters:
             self.error("expected a selector")
-        return _Compound(type_name, tuple(filters))
+        return _Compound(type_name, tuple(filters), type_name_case)
 
     def parse_attribute(self) -> tuple:
         self.pos += 1  # [
         self.skip_whitespace()
-        name = self.parse_ident().lower()
+        name_case = self.parse_ident()
+        name = name_case.lower()
         self.skip_whitespace()
         char = self.peek()
         if char == "]":
             self.pos += 1
-            return ("attr", name, None, None, False)
+            return ("attr", name, name_case, None, None, False)
 
         if char == "=":
             operator = "="
@@ -246,7 +259,7 @@ class _Parser:
         if self.peek() != "]":
             self.error("expected ']'")
         self.pos += 1
-        return ("attr", name, operator, value, case_insensitive)
+        return ("attr", name, name_case, operator, value, case_insensitive)
 
     def parse_pseudo(self) -> tuple:
         self.pos += 1  # :
@@ -408,12 +421,34 @@ def _match_from(selector: ComplexSelector, index: int, element) -> bool:
     return False
 
 
+def _element_namespace(element):
+    """The element's namespace URI; elements without the property are HTML."""
+    try:
+        return element.namespace_uri
+    except AttributeError:
+        return _HTML_NAMESPACE
+
+
+def _is_html(element) -> bool:
+    """Whether ``element`` is an HTML element; a missing namespace means HTML."""
+    return _element_namespace(element) == _HTML_NAMESPACE
+
+
+def _same_type(first, second) -> bool:
+    """Whether two elements have the same expanded name (namespace and local name)."""
+    return first.local_name == second.local_name and _element_namespace(
+        first
+    ) == _element_namespace(second)
+
+
 def _match_compound(compound: _Compound, element) -> bool:
-    if (
-        compound.type_name not in (None, "*")
-        and element.local_name != compound.type_name
-    ):
-        return False
+    type_name = compound.type_name
+    if type_name not in (None, "*"):
+        if _is_html(element):
+            if element.local_name != type_name:
+                return False
+        elif element.local_name != compound.type_name_case:
+            return False
     return all(_match_filter(item, element) for item in compound.filters)
 
 
@@ -423,10 +458,10 @@ def _match_filter(item: tuple, element) -> bool:
             return element.get_attribute("id") == value
         case ("class", value):
             return value in split_ascii_whitespace(element.get_attribute("class") or "")
-        case ("attr", name, operator, value, case_insensitive):
-            return _match_attribute(
-                element.get_attribute(name), operator, value, case_insensitive
-            )
+        case ("attr", name, name_case, operator, value, case_insensitive):
+            # HTML attribute names are lowercase, foreign ones keep their case.
+            actual = element.get_attribute(name if _is_html(element) else name_case)
+            return _match_attribute(actual, operator, value, case_insensitive)
         case ("nth", kind, a, b):
             return _nth_matches(a, b, _position(element, kind))
         case ("only", "child"):
@@ -484,7 +519,7 @@ def _position(element, kind: str) -> int:
         element.next_element_sibling if from_end else element.previous_element_sibling
     )
     while sibling is not None:
-        if not of_type or sibling.local_name == element.local_name:
+        if not of_type or _same_type(sibling, element):
             position += 1
         sibling = (
             sibling.next_element_sibling

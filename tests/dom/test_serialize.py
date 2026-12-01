@@ -136,6 +136,40 @@ def test_outer_html_of_an_empty_document_is_empty():
     assert dom.Document().outer_html == ""
 
 
+def test_foreign_elements_are_not_void(document):
+    element = document.create_element_ns(dom.SVG_NAMESPACE, "br")
+    element.append(document.create_text_node("x"))
+
+    assert element.inner_html == "x"
+    assert element.outer_html == "<br>x</br>"
+
+
+@pytest.mark.parametrize("tag", ["script", "style", "plaintext"])
+def test_foreign_elements_are_not_raw_text(document, tag):
+    element = document.create_element_ns(dom.SVG_NAMESPACE, tag)
+    element.append(document.create_text_node("a < b & c"))
+
+    assert element.outer_html == f"<{tag}>a &lt; b &amp; c</{tag}>"
+
+
+def test_foreign_element_names_keep_their_case(document):
+    element = document.create_element_ns(dom.SVG_NAMESPACE, "clipPath")
+
+    assert element.outer_html == "<clipPath></clipPath>"
+
+
+def test_namespaced_attribute_names_are_serialized_as_qualified_names(document):
+    element = document.create_element_ns(dom.SVG_NAMESPACE, "use")
+    element.set_attribute_ns(dom.XLINK_NAMESPACE, "xlink:href", "#shape")
+    element.set_attribute_ns(dom.XML_NAMESPACE, "xml:lang", "en")
+    element.set_attribute_ns(dom.XMLNS_NAMESPACE, "xmlns:xlink", dom.XLINK_NAMESPACE)
+
+    assert element.outer_html == (
+        f'<use xlink:href="#shape" xml:lang="en" xmlns:xlink="{dom.XLINK_NAMESPACE}">'
+        "</use>"
+    )
+
+
 @pytest.mark.parametrize(
     "html",
     [

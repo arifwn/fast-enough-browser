@@ -28,6 +28,18 @@ _MARKERS = frozenset(
     }
 )
 
+# html5lib-tests prints foreign elements as "<prefix local-name>" and namespaced
+# attributes as "prefix local-name=...".
+_ELEMENT_PREFIXES = {
+    dom.SVG_NAMESPACE: "svg",
+    dom.MATHML_NAMESPACE: "math",
+}
+_ATTRIBUTE_PREFIXES = {
+    dom.XLINK_NAMESPACE: "xlink",
+    dom.XML_NAMESPACE: "xml",
+    dom.XMLNS_NAMESPACE: "xmlns",
+}
+
 
 class UnsupportedCaseError(Exception):
     """Raised for a case the harness cannot express, such as a foreign fragment context."""
@@ -152,10 +164,21 @@ def dump_tree(root):
 def _dump_node(node, depth, lines):
     prefix = "| " + "  " * depth
     if isinstance(node, dom.Element):
-        lines.append(f"{prefix}<{node.local_name}>")
-        for name in sorted(node.attributes):
-            attribute_prefix = "| " + "  " * (depth + 1)
-            lines.append(f'{attribute_prefix}{name}="{node.attributes[name]}"')
+        element_prefix = _ELEMENT_PREFIXES.get(node.namespace_uri)
+        name = node.local_name
+        if element_prefix is not None:
+            name = f"{element_prefix} {name}"
+        lines.append(f"{prefix}<{name}>")
+        attribute_prefix = "| " + "  " * (depth + 1)
+        attributes = []
+        for name, value in node.attributes.items():
+            namespace_uri = node.attribute_namespace_uri(name)
+            attribute_element_prefix = _ATTRIBUTE_PREFIXES.get(namespace_uri)
+            if attribute_element_prefix is not None:
+                local_name = name.rpartition(":")[2]
+                name = f"{attribute_element_prefix} {local_name}"
+            attributes.append(f'{attribute_prefix}{name}="{value}"')
+        lines.extend(sorted(attributes))
         if isinstance(node, dom.TemplateElement):
             # html5lib-tests prints template contents as a "content" line one
             # level deeper, followed by the contents' children.
