@@ -1,4 +1,4 @@
-"""The cascade: pick the winning declaration for each property.
+"""The cascade and computed values.
 
 Implements the cascade sorting order of CSS Cascade 5 for this subset:
 
@@ -11,24 +11,37 @@ Implements the cascade sorting order of CSS Cascade 5 for this subset:
 4. order of appearance: stylesheet order within an origin, rule index, then
    declaration order.
 
-Values are not interpreted yet: :meth:`StyleResolver.cascaded_values` returns
-the winning :class:`~fastenough.css.parser.Declaration`, whose value stays a
-list of component values. The property table, inheritance and computed values
-are roadmap step 3b.
+:meth:`StyleResolver.cascaded_values` applies the cascade to longhands: the
+property table in :mod:`fastenough.css.properties` validates each source
+declaration and expands shorthands, so ``margin: 0`` later in the source beats
+an earlier ``margin-top: 5px``. The result maps every winning longhand name to
+a :class:`~fastenough.css.properties.LonghandDeclaration`.
+
+:meth:`StyleResolver.computed_style` applies defaulting (inheritance,
+``inherit``/``initial``/``unset``) and the computed-value rules, and returns a
+:class:`ComputedStyle`, a read-only mapping from every supported longhand to
+its computed value. Computed lengths are ``float`` pixels; percentages stay
+:class:`~fastenough.css.values.Percentage` for the renderer.
 
 Stylesheets are indexed once per resolver. A complex selector is bucketed by
 the id, class or type name of its rightmost compound, so an element only tests
-selectors that can possibly match it. Matching is cached by element identity
-in a plain dict: ``dom`` elements are hashable by identity, and mutating the
-tree or the stylesheets does not invalidate the cache yet (create a new
-resolver after a mutation).
+selectors that can possibly match it. Matches and computed styles are cached
+by element identity in plain dicts: ``dom`` elements are hashable by
+identity, and mutating the tree or the stylesheets does not invalidate the
+caches yet (create a new resolver after a mutation).
+
+Simplifications documented in :mod:`fastenough.css.properties`: ``revert``
+is treated as ``unset``, ``var()`` substitution is not implemented, ``ex`` and
+``ch`` are half an em (no font metrics yet), and ``currentcolor`` is resolved
+at computed-value time in properties other than ``color``.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
-from . import parser, selectors
+from . import parser, properties, selectors
 from .stylesheet import (
     Origin,
     StyleRule,
@@ -37,7 +50,7 @@ from .stylesheet import (
     normalize_property_name,
 )
 
-__all__ = ["MatchedRule", "StyleResolver"]
+__all__ = ["ComputedStyle", "MatchedRule", "StyleResolver"]
 
 # Scaled by ten so the inline-style ranks can sit between the rule tiers.
 _NORMAL_RANK = {Origin.USER_AGENT: 0, Origin.USER: 10, Origin.AUTHOR: 20}
@@ -49,6 +62,23 @@ _INLINE_IMPORTANT = 35
 
 _UNIVERSAL = ("universal",)
 _DEFAULT_USER_AGENT = object()
+
+_BORDER_WIDTHS = tuple(
+    f"border-{side}-width" for side in ("top", "right", "bottom", "left")
+)
+
+# Properties whose computed value depends on another property computed first.
+_FIRST = ("color", "font-size", "font-weight", "line-height")
+_LAST = ("display", *_BORDER_WIDTHS)
+_COMPUTE_ORDER = (
+    _FIRST
+    + tuple(
+        name
+        for name in properties.LONGHANDS
+        if name not in _FIRST and name not in _LAST
+    )
+    + _LAST
+)
 
 
 def _as_stylesheets(value):
@@ -67,9 +97,10 @@ class MatchedRule:
     ``stylesheet`` is the sheet the rule belongs to, ``rule`` the
     :class:`~fastenough.css.stylesheet.StyleRule`, ``index`` its index in that
     sheet, ``specificity`` the specificity of the most specific complex
-    selector in its list that matched, and ``declarations`` the rule's
-    declarations in source order. ``origin`` and ``sheet_order`` are the
-    cascade inputs carried along for diagnostics and sorting.
+    selector in its list that matched, and ``declarations`` the rule's raw
+    declarations in source order. ``longhands`` holds the validated, expanded
+    longhand declarations the cascade uses. ``origin`` and ``sheet_order``
+    are the cascade inputs carried along for diagnostics and sorting.
 
     The inline ``style`` attribute is a pseudo-entry: ``inline`` is true,
     ``stylesheet`` and ``rule`` are ``None``, ``index`` is 0, ``specificity``
@@ -86,10 +117,63 @@ class MatchedRule:
     origin: Origin
     sheet_order: int
     inline: bool = False
+    longhands: tuple = ()
+
+
+class ComputedStyle(Mapping):
+    """The computed style of one element: a read-only mapping.
+
+    Keys are every supported longhand name plus any custom properties the
+    element or an ancestor declares. Values are computed values: keywords as
+    lowercase strings, lengths as ``float`` pixels, percentages as
+    :class:`~fastenough.css.values.Percentage`, colors as
+    :class:`~fastenough.css.values.Color`, and so on. Custom property values
+    stay raw component values.
+    """
+
+    __slots__ = ("_values",)
+
+    def __init__(self, values):
+        self._values = values
+
+    def __getitem__(self, name):
+        return self._values[name]
+
+    def __iter__(self):
+        return iter(self._values)
+
+    def __len__(self):
+        return len(self._values)
+
+    def __repr__(self):
+        return f"ComputedStyle({len(self._values)} properties)"
+
+
+@dataclass(frozen=True, slots=True)
+class _ValidatedDeclaration:
+    """Source-level declaration data shared by rules and inline styles."""
+
+    declarations: tuple
+    longhands: tuple
+
+
+def _validate_declarations(declarations):
+    longhands = []
+    for position, declaration in enumerate(declarations):
+        parsed = properties.parse_declaration(declaration.name, declaration.value)
+        if parsed is None:
+            continue
+        for name, value in parsed.items():
+            longhands.append(
+                properties.LonghandDeclaration(
+                    name, value, declaration.important, position
+                )
+            )
+    return _ValidatedDeclaration(tuple(declarations), tuple(longhands))
 
 
 class StyleResolver:
-    """Resolve cascaded values for elements against a set of stylesheets.
+    """Resolve cascaded and computed values for elements against stylesheets.
 
     ``user_agent``, ``user`` and ``author`` each take a stylesheet, an
     iterable of stylesheets, or ``None``. The argument a sheet is passed under
@@ -99,13 +183,18 @@ class StyleResolver:
     :func:`fastenough.css.default_stylesheet`, loaded on first use rather than
     when this module is imported. Pass ``user_agent=()`` for no UA sheet.
 
-    The resolver caches matches per element in a plain dict, using the
-    element's identity hash (``dom`` does not override ``__eq__``). DOM or
-    stylesheet mutation invalidation is a later concern: build a new resolver
-    after changing either.
+    ``viewport`` is the ``(width, height)`` in pixels used for ``vw``/``vh``/
+    ``vmin``/``vmax``; it defaults to ``(1280, 720)``.
+
+    The resolver caches matches and computed styles per element in plain
+    dicts, using the element's identity hash (``dom`` does not override
+    ``__eq__``). DOM or stylesheet mutation invalidation is a later concern:
+    build a new resolver after changing either.
     """
 
-    def __init__(self, user_agent=_DEFAULT_USER_AGENT, user=(), author=()):
+    def __init__(
+        self, user_agent=_DEFAULT_USER_AGENT, user=(), author=(), viewport=None
+    ):
         if user_agent is _DEFAULT_USER_AGENT:
             user_agent = default_stylesheet()
         self.stylesheets = {
@@ -113,8 +202,11 @@ class StyleResolver:
             Origin.USER: _as_stylesheets(user),
             Origin.AUTHOR: _as_stylesheets(author),
         }
+        self.viewport = (1280.0, 720.0) if viewport is None else tuple(viewport)
         self._index = {}
         self._matched_cache = {}
+        self._computed_cache = {}
+        self._root_font_size = None
         for origin, sheets in self.stylesheets.items():
             for order, sheet in enumerate(sheets):
                 self._index_sheet(sheet, origin, order)
@@ -189,6 +281,7 @@ class StyleResolver:
                         tuple(rule.declarations),
                         origin,
                         order,
+                        longhands=rule.longhands,
                     ),
                 )
             )
@@ -196,16 +289,18 @@ class StyleResolver:
         result = [entry[4] for entry in entries]
         inline = self._inline_declarations(element)
         if inline:
+            validated = _validate_declarations(inline)
             result.append(
                 MatchedRule(
                     None,
                     None,
                     0,
                     (0, 0, 0),
-                    inline,
+                    validated.declarations,
                     Origin.AUTHOR,
                     0,
                     inline=True,
+                    longhands=validated.longhands,
                 )
             )
         return tuple(result)
@@ -229,10 +324,11 @@ class StyleResolver:
         return list(cached)
 
     def cascaded_values(self, element):
-        """Return ``{property name: winning Declaration}`` for ``element``.
+        """Return ``{longhand: winning LonghandDeclaration}`` for ``element``.
 
-        This is the cascaded value step: values are still lists of component
-        values, and inheritance and the property table are not applied yet.
+        Shorthands are expanded and invalid declarations are dropped before
+        the cascade, so the keys are always longhand names. Custom properties
+        appear under their own name with raw component values.
         """
         winners = {}
         best_keys = {}
@@ -241,7 +337,7 @@ class StyleResolver:
                 origin = Origin.AUTHOR
             else:
                 origin = entry.origin
-            for declaration_index, declaration in enumerate(entry.declarations):
+            for declaration in entry.longhands:
                 if entry.inline:
                     rank = (
                         _INLINE_IMPORTANT if declaration.important else _INLINE_NORMAL
@@ -255,10 +351,89 @@ class StyleResolver:
                     entry.specificity,
                     entry.sheet_order,
                     entry.index,
-                    declaration_index,
+                    declaration.index,
                 )
                 current = best_keys.get(declaration.name)
                 if current is None or key > current:
                     best_keys[declaration.name] = key
                     winners[declaration.name] = declaration
         return winners
+
+    def _initial(self, name, context):
+        prop = properties.LONGHANDS[name]
+        return prop.compute(prop.initial, context)
+
+    def _resolve(self, name, cascaded, context):
+        prop = properties.LONGHANDS[name]
+        declaration = cascaded.get(name)
+        if declaration is None:
+            if prop.inherited and context.parent is not None:
+                return context.parent[name]
+            return self._initial(name, context)
+
+        value = declaration.value
+        if isinstance(value, str) and value in properties.CSS_WIDE_KEYWORDS:
+            if value == "inherit" or (value in ("unset", "revert") and prop.inherited):
+                if context.parent is not None:
+                    return context.parent[name]
+                return self._initial(name, context)
+            return self._initial(name, context)
+        return prop.compute(value, context)
+
+    def _compute_style(self, element, parent, is_root):
+        cascaded = self.cascaded_values(element)
+        context = properties.ComputeContext(
+            computed={},
+            parent=parent,
+            root_font_size=16.0
+            if self._root_font_size is None
+            else self._root_font_size,
+            viewport=self.viewport,
+            is_root=is_root,
+        )
+        computed = {}
+        for name in _COMPUTE_ORDER:
+            computed[name] = self._resolve(name, cascaded, context)
+            context.computed = computed
+
+        # Custom properties inherit by default and keep their raw values.
+        custom = {}
+        if parent is not None:
+            for name in parent:
+                if name.startswith("--"):
+                    custom[name] = parent[name]
+        for name, declaration in cascaded.items():
+            if name.startswith("--"):
+                custom[name] = declaration.value
+
+        ordered = {name: computed[name] for name in properties.LONGHANDS}
+        ordered.update(custom)
+        return ComputedStyle(ordered)
+
+    def computed_style(self, element):
+        """Return the element's :class:`ComputedStyle`.
+
+        The parent's style is needed first, so the resolver walks up to the
+        nearest ancestor with a cached style (or the root) and computes the
+        chain from there down iteratively. A 100,000-deep tree therefore does
+        not hit ``RecursionError``.
+        """
+        cached = self._computed_cache.get(element)
+        if cached is not None:
+            return cached
+
+        chain = []
+        current = element
+        while current is not None and current not in self._computed_cache:
+            chain.append(current)
+            current = current.parent_element
+        parent = self._computed_cache.get(current) if current is not None else None
+
+        for node in reversed(chain):
+            is_root = node.parent_element is None
+            style = self._compute_style(node, parent, is_root)
+            if is_root:
+                self._root_font_size = style["font-size"]
+            self._computed_cache[node] = style
+            parent = style
+        return self._computed_cache[element]

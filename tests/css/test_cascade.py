@@ -3,7 +3,7 @@
 import pytest
 
 from fastenough import css
-from fastenough.css import parser
+from fastenough.css import values
 from fastenough.css.stylesheet import Origin
 
 SVG_NAMESPACE = "http://www.w3.org/2000/svg"
@@ -53,28 +53,30 @@ def sheet(text, origin=Origin.AUTHOR):
     return css.parse_stylesheet(text, origin=origin)
 
 
-def value(declaration):
-    return parser.source_text(declaration.value)
-
-
 def resolver(**stylesheets):
     stylesheets.setdefault("user_agent", ())
     return css.StyleResolver(**stylesheets)
 
 
 def color(element, **stylesheets):
-    return value(resolver(**stylesheets).cascaded_values(element)["color"])
+    style = resolver(**stylesheets).computed_style(element)
+    return values.serialize_color(style["color"])
+
+
+RED = "rgb(255, 0, 0)"
+BLUE = "rgb(0, 0, 255)"
+GREEN = "rgb(0, 128, 0)"
 
 
 def test_origin_order_from_user_agent_to_author():
     element = E("p")
-    ua = sheet("p { color: ua }", Origin.USER_AGENT)
-    user = sheet("p { color: user }", Origin.USER)
-    author = sheet("p { color: author }", Origin.AUTHOR)
+    ua = sheet("p { color: red }", Origin.USER_AGENT)
+    user = sheet("p { color: blue }", Origin.USER)
+    author = sheet("p { color: green }", Origin.AUTHOR)
 
-    assert color(element, user_agent=ua, user=user, author=author) == "author"
-    assert color(element, user_agent=ua, user=user) == "user"
-    assert color(element, user_agent=ua) == "ua"
+    assert color(element, user_agent=ua, user=user, author=author) == GREEN
+    assert color(element, user_agent=ua, user=user) == BLUE
+    assert color(element, user_agent=ua) == RED
 
 
 @pytest.mark.parametrize(
@@ -82,46 +84,46 @@ def test_origin_order_from_user_agent_to_author():
     [
         pytest.param(
             {
-                "user_agent": "p { color: ua !important }",
-                "user": "p { color: user !important }",
-                "author": "p { color: author !important }",
+                "user_agent": "p { color: red !important }",
+                "user": "p { color: blue !important }",
+                "author": "p { color: green !important }",
             },
-            "ua",
+            RED,
             id="all-important",
         ),
         pytest.param(
             {
-                "user_agent": "p { color: ua }",
-                "user": "p { color: user !important }",
-                "author": "p { color: author !important }",
+                "user_agent": "p { color: red }",
+                "user": "p { color: blue !important }",
+                "author": "p { color: green !important }",
             },
-            "user",
+            BLUE,
             id="user-important-beats-author-important",
         ),
         pytest.param(
             {
-                "user_agent": "p { color: ua }",
-                "user": "p { color: user }",
-                "author": "p { color: author !important }",
+                "user_agent": "p { color: red }",
+                "user": "p { color: blue }",
+                "author": "p { color: green !important }",
             },
-            "author",
+            GREEN,
             id="author-important-beats-normal",
         ),
         pytest.param(
             {
-                "user_agent": "p { color: ua }",
-                "user": "p { color: user }",
-                "author": "p { color: author }",
+                "user_agent": "p { color: red }",
+                "user": "p { color: blue }",
+                "author": "p { color: green }",
             },
-            "author",
+            GREEN,
             id="author-normal-beats-user-normal",
         ),
         pytest.param(
             {
-                "user_agent": "p { color: ua !important }",
-                "author": "p { color: author !important }",
+                "user_agent": "p { color: red !important }",
+                "author": "p { color: green !important }",
             },
-            "ua",
+            RED,
             id="ua-important-beats-author-important",
         ),
     ],
@@ -138,46 +140,46 @@ def test_importance_reverses_origin_order(sheets, expected):
 
 
 def test_inline_style_beats_an_id_selector():
-    element = E("p", {"id": "x", "style": "color: inline"})
+    element = E("p", {"id": "x", "style": "color: red"})
 
-    assert color(element, author=sheet("#x { color: rule }")) == "inline"
+    assert color(element, author=sheet("#x { color: blue }")) == RED
 
 
 def test_important_rule_beats_normal_inline_style():
-    element = E("p", {"id": "x", "style": "color: inline"})
+    element = E("p", {"id": "x", "style": "color: red"})
 
-    assert color(element, author=sheet("#x { color: rule !important }")) == "rule"
+    assert color(element, author=sheet("#x { color: blue !important }")) == BLUE
 
 
 def test_inline_important_beats_author_important():
-    element = E("p", {"id": "x", "style": "color: inline !important"})
+    element = E("p", {"id": "x", "style": "color: red !important"})
 
-    assert color(element, author=sheet("#x { color: rule !important }")) == "inline"
+    assert color(element, author=sheet("#x { color: blue !important }")) == RED
 
 
 def test_user_important_beats_inline_important():
-    element = E("p", {"id": "x", "style": "color: inline !important"})
+    element = E("p", {"id": "x", "style": "color: red !important"})
 
     assert (
         color(
             element,
-            user=sheet("p { color: user !important }", Origin.USER),
-            author=sheet("#x { color: rule !important }"),
+            user=sheet("p { color: green !important }", Origin.USER),
+            author=sheet("#x { color: blue !important }"),
         )
-        == "user"
+        == GREEN
     )
 
 
 def test_user_agent_important_beats_inline_important():
-    element = E("p", {"id": "x", "style": "color: inline !important"})
+    element = E("p", {"id": "x", "style": "color: red !important"})
 
     assert (
         color(
             element,
-            user_agent=sheet("p { color: ua !important }", Origin.USER_AGENT),
-            author=sheet("#x { color: rule !important }"),
+            user_agent=sheet("p { color: blue !important }", Origin.USER_AGENT),
+            author=sheet("#x { color: blue !important }"),
         )
-        == "ua"
+        == BLUE
     )
 
 
@@ -189,33 +191,31 @@ def test_specificity_uses_the_most_specific_matching_selector_in_the_list():
     assert (
         color(
             element,
-            author=sheet("p, #x { color: list } .c { color: class }"),
+            author=sheet("p, #x { color: red } .c { color: blue }"),
         )
-        == "list"
+        == RED
     )
 
 
 def test_source_order_within_a_stylesheet():
     element = E("p")
 
-    assert color(element, author=sheet("p { color: first } p { color: second }")) == (
-        "second"
-    )
+    assert color(element, author=sheet("p { color: red } p { color: blue }")) == BLUE
 
 
 def test_source_order_across_stylesheets():
     element = E("p")
-    first = sheet("p { color: first }")
-    second = sheet("p { color: second }")
+    first = sheet("p { color: red }")
+    second = sheet("p { color: blue }")
 
-    assert color(element, author=[first, second]) == "second"
-    assert color(element, author=[second, first]) == "first"
+    assert color(element, author=[first, second]) == BLUE
+    assert color(element, author=[second, first]) == RED
 
 
 def test_last_duplicate_declaration_wins():
     element = E("p")
 
-    assert color(element, author=sheet("p { color: red; color: blue }")) == "blue"
+    assert color(element, author=sheet("p { color: red; color: blue }")) == BLUE
 
 
 def test_dropped_invalid_selectors_do_not_take_part():
@@ -223,14 +223,14 @@ def test_dropped_invalid_selectors_do_not_take_part():
     stylesheet = sheet("p::before { color: red } p { color: blue }")
 
     assert stylesheet.dropped_rules == 1
-    assert color(element, author=stylesheet) == "blue"
+    assert color(element, author=stylesheet) == BLUE
     assert [
         entry.rule.index for entry in resolver(author=stylesheet).matched_rules(element)
     ] == [1]
 
 
 def test_matched_rules_include_the_inline_style_last():
-    element = E("p", {"id": "x", "style": "color: inline"})
+    element = E("p", {"id": "x", "style": "color: red"})
     stylesheet = sheet("p { color: a } #x { color: b }")
     matched = resolver(author=stylesheet).matched_rules(element)
 
@@ -303,11 +303,11 @@ def test_rule_index_matches_brute_force_over_every_rule():
 def test_custom_property_case_is_preserved_through_the_cascade():
     element = E("p", {"style": "--Foo: inline; COLOR: red"})
 
-    values = resolver(author=sheet("p { --Bar: rule; color: blue }")).cascaded_values(
+    cascaded = resolver(author=sheet("p { --Bar: rule; color: blue }")).cascaded_values(
         element
     )
 
-    assert values["--Foo"].value[0].value == "inline"
-    assert values["--Bar"].value[0].value == "rule"
-    assert "COLOR" not in values
-    assert value(values["color"]) == "red"
+    assert cascaded["--Foo"].value[0].value == "inline"
+    assert cascaded["--Bar"].value[0].value == "rule"
+    assert "COLOR" not in cascaded
+    assert cascaded["color"].value == values.Color(255, 0, 0)

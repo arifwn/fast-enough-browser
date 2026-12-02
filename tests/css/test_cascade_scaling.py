@@ -40,10 +40,26 @@ def _elements(document):
         stack.extend(reversed(list(element.element_children())))
 
 
+def _nested_page(depth):
+    """A single chain of ``depth`` divs, to exercise parent-to-child computation."""
+    parts = ["<!DOCTYPE html><html><body>"]
+    parts.extend("<div>" for _ in range(depth))
+    parts.append("x")
+    parts.extend("</div>" for _ in range(depth))
+    parts.append("</body></html>")
+    return parse("".join(parts))
+
+
 def _cascade_all(document, stylesheet):
     resolver = css.StyleResolver(user_agent=(), author=stylesheet)
     for element in _elements(document):
         resolver.cascaded_values(element)
+
+
+def _compute_all(document, stylesheet):
+    resolver = css.StyleResolver(user_agent=(), author=stylesheet)
+    for element in _elements(document):
+        resolver.computed_style(element)
 
 
 def _name_sheet(count):
@@ -105,4 +121,34 @@ def test_cascade_time_grows_linearly_with_rules_that_cannot_match():
 
     assert large_time < small_time * 6, (
         f"indexing 4x the rules took {large_time / small_time:.1f}x as long"
+    )
+
+
+@pytest.mark.slow
+def test_computed_style_time_grows_linearly_with_flat_elements():
+    small_page = _page(1_000)
+    large_page = _page(4_000)
+    stylesheet = _name_sheet(200)
+
+    small_time, large_time = _best_times(
+        lambda page: _compute_all(page, stylesheet), small_page, large_page
+    )
+
+    assert large_time < small_time * 6, (
+        f"computing 4x the elements took {large_time / small_time:.1f}x as long"
+    )
+
+
+@pytest.mark.slow
+def test_computed_style_time_grows_linearly_with_nested_elements():
+    small_page = _nested_page(1_000)
+    large_page = _nested_page(4_000)
+    stylesheet = _name_sheet(200)
+
+    small_time, large_time = _best_times(
+        lambda page: _compute_all(page, stylesheet), small_page, large_page
+    )
+
+    assert large_time < small_time * 6, (
+        f"computing 4x the nested elements took {large_time / small_time:.1f}x as long"
     )

@@ -193,6 +193,9 @@ def test_select_excludes_root(tree):
         (":link", (0, 1, 0)),
         (":any-link", (0, 1, 0)),
         (":visited", (0, 1, 0)),
+        (":heading", (0, 1, 0)),
+        (":heading(1, 2)", (0, 1, 0)),
+        ("h1:heading(1)", (0, 1, 1)),
     ],
 )
 def test_specificity(selector, specificity):
@@ -238,6 +241,42 @@ def test_identifier_escapes():
     assert ids(document, ".a\\:b") == ["é"]
     assert ids(document, ".\\31 x") == ["é"]
     assert ids(document, "#\\e9") == ["é"]
+
+
+def test_heading_pseudo_classes():
+    document = FakeDocument(
+        E("html", None, E("body", None, E("h1"), E("h2"), E("h6"), E("h3")))
+    )
+
+    assert ids(document, ":heading") == ["h1", "h2", "h6", "h3"]
+    assert ids(document, ":heading(1)") == ["h1"]
+    assert ids(document, ":heading(2, 6)") == ["h2", "h6"]
+    assert ids(document, ":heading(7)") == []
+    assert ids(document, ":heading(3)") == ["h3"]
+
+
+def test_heading_does_not_match_other_elements_or_foreign_elements():
+    document = FakeDocument(
+        E("html", None, E("body", None, E("div"), E("p"), foreign("h1")))
+    )
+
+    assert ids(document, ":heading") == []
+    assert ids(document, ":heading(1)") == []
+
+
+def test_heading_accepts_signed_integer_levels():
+    document = FakeDocument(E("html", None, E("h2")))
+
+    assert ids(document, ":heading(+2)") == ["h2"]
+    assert ids(document, ":heading(-2)") == []
+
+
+@pytest.mark.parametrize(
+    "selector", [":heading()", ":heading(a)", ":heading(1 2)", ":heading(1,)"]
+)
+def test_invalid_heading_arguments_raise(selector):
+    with pytest.raises(SelectorError, match="invalid :heading argument"):
+        selectors.compile(selector)
 
 
 def test_compile_is_cached():

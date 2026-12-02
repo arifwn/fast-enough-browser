@@ -1,0 +1,8 @@
+# Expected failures for tests/css/conformance/test_color.py.
+#
+# Empty: all six sRGB color files pass. The other color files (lab, lch,
+# oklab, oklch, hwb, color(), color_functions_5) are out of scope for step 3b
+# and are not run.
+#
+# Format: one case id per line, "<file stem>-<pair index>", optionally
+# followed by "# reason". Group causes with comments if any are added later.

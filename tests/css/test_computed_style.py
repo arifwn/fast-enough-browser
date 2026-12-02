@@ -1,0 +1,324 @@
+"""Computed values, inheritance and defaulting, integrated with ``dom``."""
+
+from collections.abc import Mapping
+
+import pytest
+
+from fastenough import css
+from fastenough.css import values
+from fastenough.dom import parse
+
+
+class FakeElement:
+    """Tiny element protocol implementation for the deep-tree test."""
+
+    __slots__ = ("_attributes", "local_name", "parent_element")
+
+    def __init__(self, local_name="div", parent_element=None, attributes=None):
+        self.local_name = local_name
+        self.parent_element = parent_element
+        self._attributes = attributes or {}
+
+    def get_attribute(self, name):
+        return self._attributes.get(name)
+
+    def element_children(self):
+        return iter(())
+
+    previous_element_sibling = None
+    next_element_sibling = None
+
+
+def resolve(html, style="", **resolver_kwargs):
+    document = parse(f"<!DOCTYPE html><html><body>{html}</body></html>")
+    resolver = css.StyleResolver(author=css.parse_stylesheet(style), **resolver_kwargs)
+    return document, resolver
+
+
+def test_computed_style_is_a_read_only_mapping_of_every_longhand():
+    from fastenough.css import properties
+
+    document, resolver = resolve("<p>x</p>")
+    style = resolver.computed_style(document.query_selector("p"))
+
+    assert isinstance(style, Mapping)
+    assert set(properties.LONGHANDS) <= set(style)
+    with pytest.raises(TypeError):
+        style["color"] = values.Color(1, 2, 3)
+
+
+def test_h1_under_the_default_root():
+    document, resolver = resolve("<h1>x</h1>")
+    style = resolver.computed_style(document.query_selector("h1"))
+
+    assert style["font-size"] == 32.0
+    assert style["margin-top"] == 0.67 * 32
+    assert style["margin-bottom"] == 0.67 * 32
+    assert style["font-weight"] == 700
+    assert style["display"] == "block"
+
+
+def test_p_margins_are_one_em():
+    document, resolver = resolve("<p>x</p>")
+    style = resolver.computed_style(document.query_selector("p"))
+
+    assert style["margin-top"] == 16.0
+    assert style["margin-bottom"] == 16.0
+
+
+def test_small_inside_h1_uses_the_parent_font_size():
+    document, resolver = resolve("<h1>x <small>y</small></h1>")
+    small = resolver.computed_style(document.query_selector("small"))
+
+    assert small["font-size"] == 32.0 / 1.2
+    assert small["font-weight"] == 700
+
+
+def test_em_and_rem_chains():
+    style = """
+      html { font-size: 10px }
+      .outer { font-size: 2em; width: 2em }
+      .inner { font-size: 150%; margin-left: 2rem; width: 3em }
+    """
+    document, resolver = resolve(
+        '<div class="outer"><p class="inner">x</p></div>', style
+    )
+    outer = resolver.computed_style(document.query_selector(".outer"))
+    inner = resolver.computed_style(document.query_selector(".inner"))
+
+    assert outer["font-size"] == 20.0
+    assert outer["width"] == 40.0
+    assert inner["font-size"] == 30.0
+    assert inner["width"] == 90.0
+    assert inner["margin-left"] == 20.0
+
+
+def test_percentages_stay_percentages_except_font_size_and_line_height():
+    style = """
+      .box { width: 50%; margin-left: 10%; }
+      .text { font-size: 200%; line-height: 150%; }
+    """
+    document, resolver = resolve('<div class="box"><p class="text">x</p></div>', style)
+    box = resolver.computed_style(document.query_selector(".box"))
+    text = resolver.computed_style(document.query_selector(".text"))
+
+    assert box["width"] == values.Percentage(50)
+    assert box["margin-left"] == values.Percentage(10)
+    assert text["font-size"] == 32.0
+    assert text["line-height"] == 48.0
+
+
+def test_line_height_number_is_inherited_as_a_number():
+    style = ".parent { font-size: 20px; line-height: 1.5 } .child { font-size: 40px }"
+    document, resolver = resolve(
+        '<div class="parent"><p class="child">x</p></div>', style
+    )
+
+    assert (
+        resolver.computed_style(document.query_selector(".parent"))["line-height"]
+        == 1.5
+    )
+    assert (
+        resolver.computed_style(document.query_selector(".child"))["line-height"] == 1.5
+    )
+
+
+def test_absolute_and_viewport_lengths_compute_to_pixels():
+    style = ".x { margin-top: 1in; margin-left: 2.54cm; padding-top: 12pt; padding-left: 10vw; padding-right: 10vh; padding-bottom: 10vmin }"
+    document, resolver = resolve('<div class="x">x</div>', style, viewport=(1000, 500))
+    style = resolver.computed_style(document.query_selector(".x"))
+
+    assert style["margin-top"] == 96.0
+    assert style["margin-left"] == 96.0
+    assert style["padding-top"] == 16.0
+    assert style["padding-left"] == 100.0
+    assert style["padding-right"] == 50.0
+    assert style["padding-bottom"] == 50.0
+
+
+def test_ex_and_ch_are_half_an_em():
+    style = ".x { font-size: 20px; margin-top: 2ex; margin-left: 2ch }"
+    document, resolver = resolve('<div class="x">x</div>', style)
+    style = resolver.computed_style(document.query_selector(".x"))
+
+    assert style["margin-top"] == 20.0
+    assert style["margin-left"] == 20.0
+
+
+def test_color_is_inherited_and_currentcolor_resolves_in_other_properties():
+    style = """
+      .parent { color: red; border: 3px solid currentcolor }
+      .child { background-color: currentcolor }
+    """
+    document, resolver = resolve(
+        '<div class="parent"><p class="child">x</p></div>', style
+    )
+    parent = resolver.computed_style(document.query_selector(".parent"))
+    child = resolver.computed_style(document.query_selector(".child"))
+
+    assert parent["color"] == values.Color(255, 0, 0)
+    assert parent["border-top-color"] == values.Color(255, 0, 0)
+    assert child["color"] == values.Color(255, 0, 0)
+    assert child["background-color"] == values.Color(255, 0, 0)
+
+
+def test_currentcolor_on_color_means_inherit():
+    style = ".parent { color: blue } .child { color: currentcolor }"
+    document, resolver = resolve(
+        '<div class="parent"><p class="child">x</p></div>', style
+    )
+
+    assert resolver.computed_style(document.query_selector(".child"))["color"] == (
+        values.Color(0, 0, 255)
+    )
+
+
+def test_links_use_the_linktext_system_color():
+    document, resolver = resolve('<a href="/x">x</a>')
+
+    assert resolver.computed_style(document.query_selector("a"))["color"] == (
+        values.Color(0, 0, 238)
+    )
+
+
+def test_bolder_and_lighter_follow_the_spec_table():
+    style = ".bold { font-weight: bolder } .light { font-weight: lighter }"
+    document, resolver = resolve(
+        '<b class="bold"><b class="bold">x</b></b>'
+        '<b style="font-weight: 700"><b class="light">y</b></b>',
+        style,
+    )
+    outer, inner = document.query_selector_all("b")[:2]
+
+    assert resolver.computed_style(outer)["font-weight"] == 700
+    assert resolver.computed_style(inner)["font-weight"] == 900
+    light = document.query_selector(".light")
+    assert resolver.computed_style(light)["font-weight"] == 400
+
+
+def test_floats_and_absolute_positioning_blockify_display():
+    style = """
+      .float { float: left; display: inline }
+      .absolute { position: absolute; display: inline-block }
+      .fixed { position: fixed; display: inline-table }
+      .row { display: table-row; position: absolute }
+    """
+    document, resolver = resolve(
+        '<div class="float">a</div><div class="absolute">b</div>'
+        '<div class="fixed">c</div><div class="row">d</div>',
+        style,
+    )
+
+    assert (
+        resolver.computed_style(document.query_selector(".float"))["display"] == "block"
+    )
+    assert (
+        resolver.computed_style(document.query_selector(".absolute"))["display"]
+        == "block"
+    )
+    assert (
+        resolver.computed_style(document.query_selector(".fixed"))["display"] == "table"
+    )
+    assert (
+        resolver.computed_style(document.query_selector(".row"))["display"] == "block"
+    )
+
+
+def test_hidden_is_display_none():
+    document, resolver = resolve("<div hidden>x</div><div>y</div>")
+
+    assert (
+        resolver.computed_style(document.query_selector("[hidden]"))["display"]
+        == "none"
+    )
+    assert (
+        resolver.computed_style(document.query_selector("div:not([hidden])"))["display"]
+        == "block"
+    )
+
+
+def test_border_width_is_zero_without_a_border_style():
+    style = ".solid { border: 1px solid } .bare { border-width: 1px }"
+    document, resolver = resolve(
+        '<div class="solid">a</div><div class="bare">b</div>', style
+    )
+
+    assert (
+        resolver.computed_style(document.query_selector(".solid"))["border-top-width"]
+        == 1.0
+    )
+    assert (
+        resolver.computed_style(document.query_selector(".bare"))["border-top-width"]
+        == 0.0
+    )
+
+
+def test_border_width_keywords_compute_to_pixels():
+    style = ".x { border: thin solid; border-bottom-width: thick }"
+    document, resolver = resolve('<div class="x">x</div>', style)
+    style = resolver.computed_style(document.query_selector(".x"))
+
+    assert style["border-top-width"] == 1.0
+    assert style["border-bottom-width"] == 5.0
+
+
+def test_css_wide_keywords():
+    style = """
+      .parent { color: red; margin-top: 5px }
+      .initial { color: initial; margin-top: initial }
+      .inherit { color: inherit; margin-top: inherit }
+      .unset-color { color: unset }
+      .unset-margin { margin-top: unset }
+      .revert { color: revert }
+    """
+    document, resolver = resolve(
+        '<div class="parent">'
+        '<p class="initial">a</p><p class="inherit">b</p>'
+        '<p class="unset-color">c</p><p class="unset-margin">d</p>'
+        '<p class="revert">e</p></div>',
+        style,
+    )
+
+    def computed(selector, name):
+        return resolver.computed_style(document.query_selector(selector))[name]
+
+    assert computed(".initial", "color") == values.Color(0, 0, 0)
+    assert computed(".initial", "margin-top") == 0.0
+    assert computed(".inherit", "color") == values.Color(255, 0, 0)
+    assert computed(".inherit", "margin-top") == 5.0
+    assert computed(".unset-color", "color") == values.Color(255, 0, 0)
+    assert computed(".unset-margin", "margin-top") == 0.0
+    # revert is treated as unset for now.
+    assert computed(".revert", "color") == values.Color(255, 0, 0)
+
+
+def test_custom_properties_inherit_with_raw_values():
+    style = ".parent { --X: 1px }"
+    document, resolver = resolve(
+        '<div class="parent"><p class="child">x</p></div>', style
+    )
+    parent = resolver.computed_style(document.query_selector(".parent"))
+    child = resolver.computed_style(document.query_selector(".child"))
+
+    assert parent["--X"][0].source_text == "1px"
+    assert child["--X"][0].source_text == "1px"
+
+
+def test_computed_style_is_cached_by_element_identity():
+    document, resolver = resolve("<p>x</p>")
+    element = document.query_selector("p")
+
+    assert resolver.computed_style(element) is resolver.computed_style(element)
+
+
+def test_deep_tree_does_not_recurse():
+    root = FakeElement("html")
+    node = root
+    for _ in range(100_000):
+        node = FakeElement("div", node)
+    resolver = css.StyleResolver(user_agent=())
+
+    style = resolver.computed_style(node)
+
+    assert style["display"] == "inline"
+    assert style["font-size"] == 16.0

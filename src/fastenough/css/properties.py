@@ -1,0 +1,1207 @@
+"""The property table: supported longhands, shorthands and value grammars.
+
+This is a public module. It answers two questions that other tools need:
+
+- :func:`is_supported` tells whether a property name is in the table;
+- :func:`parse_declaration` validates one declaration and returns it expanded
+  to longhands, or ``None`` when the declaration is invalid and should be
+  dropped.
+
+Only longhands have entries in :data:`LONGHANDS`; each :class:`Property`
+records whether it is inherited, its initial value, a parse function
+(component values to a specified value) and a compute function (specified
+value to computed value, used by the cascade).
+
+Shorthands in :data:`SHORTHANDS` expand to longhands. CSS-wide keywords
+(``initial``, ``inherit``, ``unset`` and ``revert``) are accepted for every
+property and shorthand and produce the keyword for every longhand involved.
+``revert`` is treated as ``unset`` for now, because there are no origin
+rollbacks; this is documented rather than silent.
+
+Value representation is intentionally small:
+
+- keywords are lowercase strings;
+- lengths are :class:`~fastenough.css.values.Length` (computed lengths are
+  ``float`` pixels) and percentages are
+  :class:`~fastenough.css.values.Percentage`;
+- numbers are ``int``/``float``;
+- colors are :class:`~fastenough.css.values.Color`, or the ``"currentcolor"``
+  marker;
+- ``font-family`` is a tuple of family names;
+- ``text-decoration-line`` is a ``frozenset`` of line keywords (empty for
+  ``none``);
+- ``border-spacing`` is a pair of lengths.
+
+Custom properties (``--*``) are not in the table. :func:`parse_declaration`
+keeps them with their raw component values, and the cascade inherits them.
+``var()`` substitution is not implemented: a normal declaration whose value
+contains a ``var()`` function is treated as invalid.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from . import parser, tokenizer, values
+
+__all__ = [
+    "LONGHANDS",
+    "SHORTHANDS",
+    "ComputeContext",
+    "LonghandDeclaration",
+    "Property",
+    "Shorthand",
+    "is_supported",
+    "parse_declaration",
+]
+
+CSS_WIDE_KEYWORDS = frozenset({"initial", "inherit", "unset", "revert"})
+
+
+def _ascii_lower(value: str) -> str:
+    return value.lower() if value.isascii() else value
+
+
+def _strip(items):
+    start, end = 0, len(items)
+    while start < end and getattr(items[start], "type", None) == "whitespace":
+        start += 1
+    while end > start and getattr(items[end - 1], "type", None) == "whitespace":
+        end -= 1
+    return items[start:end]
+
+
+def _significant(items):
+    return [item for item in items if getattr(item, "type", None) != "whitespace"]
+
+
+def _single(items):
+    items = _strip(list(items))
+    return items[0] if len(items) == 1 else None
+
+
+def _component_list(value):
+    """Normalize a declaration value: a string or an iterable of components."""
+    if isinstance(value, str):
+        return parser.parse_component_value_list(value)
+    return list(value)
+
+
+# Parsers for shared value shapes.
+
+
+def _keyword_set(*names):
+    allowed = frozenset(names)
+
+    def parse(items):
+        item = _single(items)
+        if isinstance(item, tokenizer.IdentToken):
+            name = _ascii_lower(item.value)
+            if name in allowed:
+                return name
+        return None
+
+    return parse
+
+
+def _length_percentage(allow_auto=False, allow_negative=True, keywords=()):
+    allowed = frozenset(keywords)
+
+    def parse(items):
+        item = _single(items)
+        if isinstance(item, tokenizer.IdentToken):
+            name = _ascii_lower(item.value)
+            if allow_auto and name == "auto":
+                return "auto"
+            if name in allowed:
+                return name
+            return None
+        value = values.parse_length_percentage([item] if item is not None else items)
+        if value is None:
+            return None
+        if not allow_negative and value.value < 0:
+            return None
+        return value
+
+    return parse
+
+
+def _length(allow_negative=True, keywords=()):
+    allowed = frozenset(keywords)
+
+    def parse(items):
+        item = _single(items)
+        if isinstance(item, tokenizer.IdentToken):
+            name = _ascii_lower(item.value)
+            return name if name in allowed else None
+        value = values.parse_length([item] if item is not None else items)
+        if value is None:
+            return None
+        if not allow_negative and value.value < 0:
+            return None
+        return value
+
+    return parse
+
+
+def _parse_color_value(items):
+    return values.parse_color(items)
+
+
+_ABSOLUTE_SIZES = {
+    "xx-small": 16.0 * 3 / 5,
+    "x-small": 16.0 * 3 / 4,
+    "small": 16.0 * 8 / 9,
+    "medium": 16.0,
+    "large": 16.0 * 6 / 5,
+    "x-large": 16.0 * 3 / 2,
+    "xx-large": 16.0 * 2,
+    "xxx-large": 16.0 * 3,
+}
+
+_GENERIC_FAMILIES = frozenset(
+    {
+        "serif",
+        "sans-serif",
+        "cursive",
+        "fantasy",
+        "monospace",
+        "system-ui",
+        "ui-serif",
+        "ui-sans-serif",
+        "ui-monospace",
+        "ui-rounded",
+        "math",
+        "emoji",
+        "fangsong",
+    }
+)
+
+
+def _parse_font_family(items):
+    segments = [[]]
+    for item in items:
+        if getattr(item, "type", None) == "comma":
+            segments.append([])
+        else:
+            segments[-1].append(item)
+    families = []
+    for segment in segments:
+        components = _significant(segment)
+        if not components:
+            return None
+        if len(components) == 1 and isinstance(components[0], tokenizer.StringToken):
+            families.append(components[0].value)
+            continue
+        words = []
+        for component in components:
+            if not isinstance(component, tokenizer.IdentToken):
+                return None
+            words.append(component.value)
+        name = " ".join(words)
+        if len(words) == 1 and _ascii_lower(name) in _GENERIC_FAMILIES:
+            name = _ascii_lower(name)
+        families.append(name)
+    return tuple(families)
+
+
+def _parse_font_size(items):
+    item = _single(items)
+    if item is None:
+        return None
+    if isinstance(item, tokenizer.IdentToken):
+        name = _ascii_lower(item.value)
+        if name in _ABSOLUTE_SIZES or name in ("larger", "smaller"):
+            return name
+        return None
+    value = values.parse_length_percentage([item])
+    if value is None or value.value < 0:
+        return None
+    return value
+
+
+def _parse_font_weight(items):
+    item = _single(items)
+    if item is None:
+        return None
+    if isinstance(item, tokenizer.IdentToken):
+        name = _ascii_lower(item.value)
+        return name if name in ("normal", "bold", "bolder", "lighter") else None
+    if isinstance(item, tokenizer.NumberToken):
+        number = item.value
+        if 1 <= number <= 1000:
+            return number
+    return None
+
+
+def _parse_line_height(items):
+    item = _single(items)
+    if item is None:
+        return None
+    if isinstance(item, tokenizer.IdentToken):
+        return "normal" if _ascii_lower(item.value) == "normal" else None
+    if isinstance(item, tokenizer.NumberToken):
+        return item.value if item.value >= 0 else None
+    value = values.parse_length_percentage([item])
+    if value is None or value.value < 0:
+        return None
+    return value
+
+
+def _parse_vertical_align(items):
+    keywords = frozenset(
+        {
+            "baseline",
+            "sub",
+            "super",
+            "text-top",
+            "text-bottom",
+            "middle",
+            "top",
+            "bottom",
+        }
+    )
+    item = _single(items)
+    if isinstance(item, tokenizer.IdentToken):
+        name = _ascii_lower(item.value)
+        return name if name in keywords else None
+    return values.parse_length_percentage([item] if item is not None else items)
+
+
+def _parse_text_decoration_line(items):
+    keywords = frozenset({"underline", "overline", "line-through"})
+    components = _significant(items)
+    if not components:
+        return None
+    if len(components) == 1:
+        item = components[0]
+        if isinstance(item, tokenizer.IdentToken):
+            name = _ascii_lower(item.value)
+            if name == "none":
+                return frozenset()
+            if name in keywords:
+                return frozenset({name})
+        return None
+    lines = set()
+    for item in components:
+        if not isinstance(item, tokenizer.IdentToken):
+            return None
+        name = _ascii_lower(item.value)
+        if name not in keywords:
+            return None
+        lines.add(name)
+    return frozenset(lines)
+
+
+def _parse_list_style_type(items):
+    item = _single(items)
+    if isinstance(item, tokenizer.IdentToken):
+        # Any identifier is a valid <counter-style> name; case is folded for
+        # the predefined keywords and kept simple.
+        return _ascii_lower(item.value)
+    return None
+
+
+def _parse_border_spacing(items):
+    components = _significant(items)
+    if not 1 <= len(components) <= 2:
+        return None
+    lengths = []
+    for item in components:
+        value = values.parse_length([item])
+        if value is None or value.value < 0:
+            return None
+        lengths.append(value)
+    if len(lengths) == 1:
+        lengths.append(lengths[0])
+    return tuple(lengths)
+
+
+# Longhand parsers, tied to their value shapes.
+
+
+def _parse_border_width(items):
+    item = _single(items)
+    if isinstance(item, tokenizer.IdentToken):
+        name = _ascii_lower(item.value)
+        return name if name in ("thin", "medium", "thick") else None
+    value = values.parse_length([item] if item is not None else items)
+    if value is None or value.value < 0:
+        return None
+    return value
+
+
+# Compute functions.
+
+
+_PX_PER_UNIT = {
+    "px": 1.0,
+    "in": 96.0,
+    "cm": 96.0 / 2.54,
+    "mm": 96.0 / 25.4,
+    "q": 96.0 / 101.6,
+    "pt": 96.0 / 72.0,
+    "pc": 16.0,
+}
+
+
+@dataclass(slots=True)
+class ComputeContext:
+    """Inputs a compute function needs for one element.
+
+    ``computed`` holds the values already computed for this element (the
+    cascade fills it in dependency order), ``parent`` the parent's
+    :class:`~fastenough.css.cascade.ComputedStyle` or ``None`` at the root,
+    ``root_font_size`` the root element's computed ``font-size``,
+    ``viewport`` the ``(width, height)`` in pixels and ``is_root`` whether the
+    element is the root.
+    """
+
+    computed: dict
+    parent: object
+    root_font_size: float
+    viewport: tuple[float, float]
+    is_root: bool
+
+    @property
+    def font_size(self) -> float:
+        return self.computed.get("font-size", 16.0)
+
+    @property
+    def color(self):
+        if "color" in self.computed:
+            return self.computed["color"]
+        if self.parent is not None:
+            return self.parent["color"]
+        return values.SYSTEM_COLORS["canvastext"]
+
+    @property
+    def parent_color(self):
+        if self.parent is not None:
+            return self.parent["color"]
+        return values.SYSTEM_COLORS["canvastext"]
+
+
+def length_to_pixels(length: values.Length, context: ComputeContext) -> float:
+    """Compute a specified length to pixels using ``context``."""
+    unit = length.unit
+    factor = _PX_PER_UNIT.get(unit)
+    if factor is not None:
+        return length.value * factor
+    if unit == "em":
+        return length.value * context.font_size
+    if unit == "rem":
+        return length.value * context.root_font_size
+    if unit == "ex":
+        # No font metrics yet: the spec's fallback for an unknown x-height.
+        return length.value * context.font_size * 0.5
+    if unit == "ch":
+        # No font metrics yet: approximate the advance of "0" as half an em.
+        return length.value * context.font_size * 0.5
+    width, height = context.viewport
+    if unit == "vw":
+        return length.value * width / 100.0
+    if unit == "vh":
+        return length.value * height / 100.0
+    if unit == "vmin":
+        return length.value * min(width, height) / 100.0
+    if unit == "vmax":
+        return length.value * max(width, height) / 100.0
+    raise AssertionError(f"unknown length unit {unit!r}")
+
+
+def _compute_identity(value, context):
+    return value
+
+
+def _compute_length(value, context):
+    if isinstance(value, values.Length):
+        return length_to_pixels(value, context)
+    return value
+
+
+def _compute_length_percentage(value, context):
+    if isinstance(value, values.Length):
+        return length_to_pixels(value, context)
+    return value
+
+
+def _compute_own_color(value, context):
+    if value == "currentcolor":
+        return context.parent_color
+    return value
+
+
+def _compute_color(value, context):
+    if value == "currentcolor":
+        return context.color
+    return value
+
+
+def _compute_font_size(value, context):
+    parent_size = context.parent["font-size"] if context.parent is not None else 16.0
+    if isinstance(value, str):
+        if value in _ABSOLUTE_SIZES:
+            return _ABSOLUTE_SIZES[value]
+        if value == "larger":
+            return parent_size * 1.2
+        if value == "smaller":
+            return parent_size / 1.2
+        raise AssertionError(f"unknown font-size keyword {value!r}")
+    if isinstance(value, values.Percentage):
+        return parent_size * value.value / 100.0
+    if isinstance(value, values.Length):
+        # Font-relative units in font-size are relative to the parent's size.
+        unit = value.unit
+        if unit == "em":
+            return value.value * parent_size
+        if unit == "ex":
+            return value.value * parent_size * 0.5
+        if unit == "ch":
+            return value.value * parent_size * 0.5
+        if unit == "rem":
+            return value.value * context.root_font_size
+        return length_to_pixels(value, context)
+    return float(value)
+
+
+def _compute_font_weight(value, context):
+    parent_weight = context.parent["font-weight"] if context.parent is not None else 400
+    if not isinstance(value, str):
+        return value
+    if value == "normal":
+        return 400
+    if value == "bold":
+        return 700
+    if value == "bolder":
+        if parent_weight < 350:
+            return 400
+        if parent_weight < 550:
+            return 700
+        if parent_weight < 900:
+            return 900
+        return parent_weight
+    if value == "lighter":
+        if parent_weight < 100:
+            return parent_weight
+        if parent_weight < 550:
+            return 100
+        if parent_weight < 750:
+            return 400
+        return 700
+    raise AssertionError(f"unknown font-weight keyword {value!r}")
+
+
+def _compute_line_height(value, context):
+    if isinstance(value, values.Percentage):
+        return context.font_size * value.value / 100.0
+    if isinstance(value, values.Length):
+        return length_to_pixels(value, context)
+    return value
+
+
+def _compute_border_spacing(value, context):
+    return tuple(length_to_pixels(length, context) for length in value)
+
+
+def _compute_border_width(side):
+    def compute(value, context):
+        style = context.computed.get(f"border-{side}-style", "none")
+        if style in ("none", "hidden"):
+            return 0.0
+        if isinstance(value, str):
+            return {"thin": 1.0, "medium": 3.0, "thick": 5.0}[value]
+        return length_to_pixels(value, context)
+
+    return compute
+
+
+_BLOCKIFY = {
+    "inline": "block",
+    "inline-block": "block",
+    "inline-table": "table",
+    "inline-flex": "flex",
+    "inline-grid": "grid",
+    "table-row-group": "block",
+    "table-header-group": "block",
+    "table-footer-group": "block",
+    "table-row": "block",
+    "table-cell": "block",
+    "table-column-group": "block",
+    "table-column": "block",
+    "table-caption": "block",
+    "ruby": "block",
+    "ruby-text": "block",
+    "ruby-base": "block",
+    "ruby-base-container": "block",
+    "ruby-text-container": "block",
+}
+
+
+def _compute_display(value, context):
+    if value not in _BLOCKIFY:
+        return value
+    out_of_flow = context.computed.get("position") in ("absolute", "fixed")
+    floating = context.computed.get("float", "none") != "none"
+    if context.is_root or out_of_flow or floating:
+        return _BLOCKIFY[value]
+    return value
+
+
+# Longhand definitions. Initial values are specified values; the cascade
+# computes them like any other value.
+
+
+def _property(name, inherited, initial, parse, compute=_compute_identity):
+    return Property(name, inherited, initial, parse, compute)
+
+
+@dataclass(frozen=True, slots=True)
+class Property:
+    """One supported longhand."""
+
+    name: str
+    inherited: bool
+    initial: object
+    parse: object
+    compute: object
+
+
+@dataclass(frozen=True, slots=True)
+class LonghandDeclaration:
+    """A validated longhand declaration, as used by the cascade.
+
+    ``value`` is a specified value, ``important`` the declaration's
+    importance, and ``index`` its position among the source declarations of
+    the rule (or of the inline style attribute) for source-order ties.
+    """
+
+    name: str
+    value: object
+    important: bool
+    index: int
+
+
+_DISPLAY_KEYWORDS = (
+    "block",
+    "inline",
+    "inline-block",
+    "list-item",
+    "none",
+    "contents",
+    "flow-root",
+    "table",
+    "table-row-group",
+    "table-header-group",
+    "table-footer-group",
+    "table-row",
+    "table-column-group",
+    "table-column",
+    "table-caption",
+    "table-cell",
+    "inline-table",
+    "flex",
+    "inline-flex",
+    "grid",
+    "inline-grid",
+    "ruby",
+    "ruby-base",
+    "ruby-text",
+    "ruby-base-container",
+    "ruby-text-container",
+)
+
+_POSITIONS = ("static", "relative", "absolute", "fixed", "sticky")
+_FLOATS = ("none", "left", "right")
+_CLEARS = ("none", "left", "right", "both")
+_VISIBILITIES = ("visible", "hidden", "collapse")
+_BOX_SIZINGS = ("content-box", "border-box")
+_OVERFLOWS = ("visible", "hidden", "clip", "scroll", "auto")
+_BORDER_STYLES = (
+    "none",
+    "hidden",
+    "dotted",
+    "dashed",
+    "solid",
+    "double",
+    "groove",
+    "ridge",
+    "inset",
+    "outset",
+)
+_TEXT_ALIGNS = (
+    "start",
+    "end",
+    "left",
+    "right",
+    "center",
+    "justify",
+    "match-parent",
+)
+_TEXT_TRANSFORMS = (
+    "none",
+    "capitalize",
+    "uppercase",
+    "lowercase",
+    "full-width",
+)
+_TEXT_DECORATION_STYLES = ("solid", "double", "dotted", "dashed", "wavy")
+_WHITE_SPACES = (
+    "normal",
+    "pre",
+    "nowrap",
+    "pre-wrap",
+    "pre-line",
+    "break-spaces",
+)
+_LIST_STYLE_POSITIONS = ("inside", "outside")
+_CAPTION_SIDES = ("top", "bottom")
+_BORDER_COLLAPSES = ("collapse", "separate")
+
+
+def _build_longhands():
+    props = {}
+
+    def add(prop):
+        props[prop.name] = prop
+
+    add(
+        _property(
+            "display",
+            False,
+            "inline",
+            _keyword_set(*_DISPLAY_KEYWORDS),
+            _compute_display,
+        )
+    )
+    add(_property("position", False, "static", _keyword_set(*_POSITIONS)))
+    add(_property("float", False, "none", _keyword_set(*_FLOATS)))
+    add(_property("clear", False, "none", _keyword_set(*_CLEARS)))
+    add(_property("visibility", True, "visible", _keyword_set(*_VISIBILITIES)))
+    add(_property("box-sizing", False, "content-box", _keyword_set(*_BOX_SIZINGS)))
+    add(_property("overflow-x", False, "visible", _keyword_set(*_OVERFLOWS)))
+    add(_property("overflow-y", False, "visible", _keyword_set(*_OVERFLOWS)))
+
+    size = _length_percentage(
+        allow_auto=True,
+        allow_negative=False,
+        keywords=("min-content", "max-content", "fit-content"),
+    )
+    max_size = _length_percentage(
+        allow_negative=False,
+        keywords=("none", "min-content", "max-content", "fit-content"),
+    )
+    add(_property("width", False, "auto", size, _compute_length_percentage))
+    add(_property("height", False, "auto", size, _compute_length_percentage))
+    add(_property("min-width", False, "auto", size, _compute_length_percentage))
+    add(_property("min-height", False, "auto", size, _compute_length_percentage))
+    add(_property("max-width", False, "none", max_size, _compute_length_percentage))
+    add(_property("max-height", False, "none", max_size, _compute_length_percentage))
+
+    offset = _length_percentage(allow_auto=True)
+    for side in ("top", "right", "bottom", "left"):
+        add(_property(side, False, "auto", offset, _compute_length_percentage))
+
+    margin = _length_percentage(allow_auto=True)
+    padding = _length_percentage(allow_negative=False)
+    for side in ("top", "right", "bottom", "left"):
+        add(
+            _property(
+                f"margin-{side}",
+                False,
+                values.Length(0.0, "px"),
+                margin,
+                _compute_length_percentage,
+            )
+        )
+        add(
+            _property(
+                f"padding-{side}",
+                False,
+                values.Length(0.0, "px"),
+                padding,
+                _compute_length_percentage,
+            )
+        )
+
+    for side in ("top", "right", "bottom", "left"):
+        add(
+            _property(
+                f"border-{side}-width",
+                False,
+                "medium",
+                _parse_border_width,
+                _compute_border_width(side),
+            )
+        )
+        add(
+            _property(
+                f"border-{side}-style",
+                False,
+                "none",
+                _keyword_set(*_BORDER_STYLES),
+            )
+        )
+        add(
+            _property(
+                f"border-{side}-color",
+                False,
+                "currentcolor",
+                _parse_color_value,
+                _compute_color,
+            )
+        )
+
+    add(
+        _property(
+            "color",
+            True,
+            values.SYSTEM_COLORS["canvastext"],
+            _parse_color_value,
+            _compute_own_color,
+        )
+    )
+    add(
+        _property(
+            "background-color",
+            False,
+            values.Color(0, 0, 0, 0),
+            _parse_color_value,
+            _compute_color,
+        )
+    )
+
+    add(_property("font-family", True, ("serif",), _parse_font_family))
+    add(_property("font-size", True, "medium", _parse_font_size, _compute_font_size))
+    add(
+        _property(
+            "font-style", True, "normal", _keyword_set("normal", "italic", "oblique")
+        )
+    )
+    add(
+        _property(
+            "font-weight", True, "normal", _parse_font_weight, _compute_font_weight
+        )
+    )
+    add(
+        _property(
+            "line-height", True, "normal", _parse_line_height, _compute_line_height
+        )
+    )
+    add(_property("text-align", True, "start", _keyword_set(*_TEXT_ALIGNS)))
+    add(
+        _property(
+            "text-indent",
+            True,
+            values.Length(0.0, "px"),
+            _length_percentage(),
+            _compute_length_percentage,
+        )
+    )
+    add(
+        _property(
+            "text-transform",
+            True,
+            "none",
+            _keyword_set(*_TEXT_TRANSFORMS),
+        )
+    )
+    add(
+        _property(
+            "text-decoration-line",
+            False,
+            frozenset(),
+            _parse_text_decoration_line,
+        )
+    )
+    add(
+        _property(
+            "text-decoration-style",
+            False,
+            "solid",
+            _keyword_set(*_TEXT_DECORATION_STYLES),
+        )
+    )
+    add(
+        _property(
+            "text-decoration-color",
+            False,
+            "currentcolor",
+            _parse_color_value,
+            _compute_color,
+        )
+    )
+    add(_property("white-space", True, "normal", _keyword_set(*_WHITE_SPACES)))
+    add(
+        _property(
+            "vertical-align",
+            False,
+            "baseline",
+            _parse_vertical_align,
+            _compute_length_percentage,
+        )
+    )
+    add(
+        _property(
+            "letter-spacing",
+            True,
+            "normal",
+            _length(keywords=("normal",)),
+            _compute_length,
+        )
+    )
+    add(
+        _property(
+            "word-spacing",
+            True,
+            "normal",
+            _length_percentage(keywords=("normal",)),
+            _compute_length_percentage,
+        )
+    )
+
+    add(
+        _property(
+            "list-style-type",
+            True,
+            "disc",
+            _parse_list_style_type,
+        )
+    )
+    add(
+        _property(
+            "list-style-position",
+            True,
+            "outside",
+            _keyword_set(*_LIST_STYLE_POSITIONS),
+        )
+    )
+    add(
+        _property("border-collapse", True, "separate", _keyword_set(*_BORDER_COLLAPSES))
+    )
+    add(
+        _property(
+            "border-spacing",
+            True,
+            (values.Length(0.0, "px"), values.Length(0.0, "px")),
+            _parse_border_spacing,
+            _compute_border_spacing,
+        )
+    )
+    add(_property("caption-side", True, "top", _keyword_set(*_CAPTION_SIDES)))
+
+    return props
+
+
+LONGHANDS = _build_longhands()
+
+
+# Shorthands.
+
+
+def _expand_four(items):
+    if len(items) == 1:
+        return items * 4
+    if len(items) == 2:
+        return [items[0], items[1], items[0], items[1]]
+    if len(items) == 3:
+        return [items[0], items[1], items[2], items[1]]
+    return items
+
+
+def _box_shorthand(names, parse_one):
+    def parse(items):
+        components = _significant(items)
+        if not 1 <= len(components) <= 4:
+            return None
+        parsed = []
+        for component in components:
+            value = parse_one([component])
+            if value is None:
+                return None
+            parsed.append(value)
+        return dict(zip(names, _expand_four(parsed), strict=True))
+
+    return parse
+
+
+def _parse_border_components(items):
+    components = _significant(items)
+    if not 1 <= len(components) <= 3:
+        return None
+    width = style = color = _MISSING
+    for component in components:
+        value = _parse_border_width([component])
+        if value is not None and width is _MISSING:
+            width = value
+            continue
+        value = _keyword_set(*_BORDER_STYLES)([component])
+        if value is not None and style is _MISSING:
+            style = value
+            continue
+        value = values.parse_color([component])
+        if value is not None and color is _MISSING:
+            color = value
+            continue
+        return None
+    return width, style, color
+
+
+_MISSING = object()
+
+
+def _border_shorthand(sides):
+    def parse(items):
+        parsed = _parse_border_components(items)
+        if parsed is None:
+            return None
+        width, style, color = parsed
+        result = {}
+        for side in sides:
+            result[f"border-{side}-width"] = "medium" if width is _MISSING else width
+            result[f"border-{side}-style"] = "none" if style is _MISSING else style
+            result[f"border-{side}-color"] = (
+                "currentcolor" if color is _MISSING else color
+            )
+        return result
+
+    return parse
+
+
+def _parse_overflow(items):
+    components = _significant(items)
+    if not 1 <= len(components) <= 2:
+        return None
+    parse_one = _keyword_set(*_OVERFLOWS)
+    values_ = [parse_one([component]) for component in components]
+    if any(value is None for value in values_):
+        return None
+    x = values_[0]
+    y = values_[1] if len(values_) == 2 else x
+    return {"overflow-x": x, "overflow-y": y}
+
+
+def _parse_list_style(items):
+    components = _significant(items)
+    if not components:
+        return None
+    type_value = position = _MISSING
+    none_seen = False
+    for component in components:
+        if not isinstance(component, tokenizer.IdentToken):
+            # An image part other than none is out of scope.
+            return None
+        name = _ascii_lower(component.value)
+        if name in _LIST_STYLE_POSITIONS:
+            if position is not _MISSING:
+                return None
+            position = name
+        elif name == "none":
+            none_seen = True
+        else:
+            if type_value is not _MISSING:
+                return None
+            type_value = name
+    if type_value is _MISSING:
+        type_value = "none" if none_seen else "disc"
+    return {
+        "list-style-type": type_value,
+        "list-style-position": "outside" if position is _MISSING else position,
+    }
+
+
+def _parse_text_decoration(items):
+    line = set()
+    none = False
+    style = color = _MISSING
+    components = _significant(items)
+    if not components:
+        return None
+    for component in components:
+        if isinstance(component, tokenizer.IdentToken):
+            name = _ascii_lower(component.value)
+            if name in ("underline", "overline", "line-through"):
+                line.add(name)
+                continue
+            if name == "none":
+                none = True
+                continue
+            if name in _TEXT_DECORATION_STYLES and style is _MISSING:
+                style = name
+                continue
+        value = (
+            values.parse_color([component])
+            if len(_significant([component])) == 1
+            else None
+        )
+        if value is not None and color is _MISSING:
+            color = value
+            continue
+        return None
+    if none and line:
+        return None
+    return {
+        "text-decoration-line": frozenset() if none else frozenset(line),
+        "text-decoration-style": "solid" if style is _MISSING else style,
+        "text-decoration-color": "currentcolor" if color is _MISSING else color,
+    }
+
+
+def _parse_background(items):
+    components = _significant(items)
+    if len(components) != 1:
+        return None
+    color = values.parse_color(components)
+    if color is None:
+        return None
+    return {"background-color": color}
+
+
+@dataclass(frozen=True, slots=True)
+class Shorthand:
+    """A shorthand: its expanded longhands and a parse function."""
+
+    name: str
+    longhands: tuple[str, ...]
+    parse: object
+
+
+def _build_shorthands():
+    shorthands = {}
+
+    box_sides = ("top", "right", "bottom", "left")
+    for name, prefix, item_parser in (
+        ("margin", "margin", _length_percentage(allow_auto=True)),
+        ("padding", "padding", _length_percentage(allow_negative=False)),
+        ("inset", "", _length_percentage(allow_auto=True)),
+    ):
+        names = [f"{prefix}-{side}" if prefix else side for side in box_sides]
+        shorthands[name] = Shorthand(
+            name, tuple(names), _box_shorthand(tuple(names), item_parser)
+        )
+
+    for suffix, item_parser in (
+        ("width", _parse_border_width),
+        ("style", _keyword_set(*_BORDER_STYLES)),
+        ("color", _parse_color_value),
+    ):
+        names = [f"border-{side}-{suffix}" for side in box_sides]
+        shorthands[f"border-{suffix}"] = Shorthand(
+            f"border-{suffix}", tuple(names), _box_shorthand(tuple(names), item_parser)
+        )
+
+    for name, sides in (
+        ("border", box_sides),
+        ("border-top", ("top",)),
+        ("border-right", ("right",)),
+        ("border-bottom", ("bottom",)),
+        ("border-left", ("left",)),
+    ):
+        names = []
+        for side in sides:
+            names.extend(
+                (f"border-{side}-width", f"border-{side}-style", f"border-{side}-color")
+            )
+        shorthands[name] = Shorthand(name, tuple(names), _border_shorthand(sides))
+
+    shorthands["overflow"] = Shorthand(
+        "overflow", ("overflow-x", "overflow-y"), _parse_overflow
+    )
+    shorthands["list-style"] = Shorthand(
+        "list-style",
+        ("list-style-type", "list-style-position"),
+        _parse_list_style,
+    )
+    shorthands["text-decoration"] = Shorthand(
+        "text-decoration",
+        ("text-decoration-line", "text-decoration-style", "text-decoration-color"),
+        _parse_text_decoration,
+    )
+    shorthands["background"] = Shorthand(
+        "background", ("background-color",), _parse_background
+    )
+    return shorthands
+
+
+SHORTHANDS = _build_shorthands()
+
+
+def is_supported(name: str) -> bool:
+    """Whether ``name`` (case-insensitive) is a supported property or shorthand."""
+    name = _ascii_lower(name)
+    return name in LONGHANDS or name in SHORTHANDS
+
+
+def _normalize_name(name: str) -> str:
+    if name.startswith("--"):
+        return name
+    return _ascii_lower(name)
+
+
+def _contains_var(items):
+    for item in items:
+        if isinstance(item, parser.Function):
+            if _ascii_lower(item.name) == "var":
+                return True
+            if _contains_var(item.arguments):
+                return True
+        elif isinstance(item, parser.SimpleBlock) and _contains_var(item.content):
+            return True
+    return False
+
+
+def _is_css_wide(items):
+    components = _significant(items)
+    if len(components) != 1:
+        return None
+    item = components[0]
+    if isinstance(item, tokenizer.IdentToken):
+        name = _ascii_lower(item.value)
+        if name in CSS_WIDE_KEYWORDS:
+            return name
+    return None
+
+
+def parse_declaration(name, value):
+    """Validate one declaration and return it expanded to longhands.
+
+    ``name`` is a property or shorthand name; ``value`` is a list of
+    component values or a string. The result maps longhand names to specified
+    values, or is ``None`` when the declaration is invalid and should be
+    dropped. CSS-wide keywords set every expanded longhand to the keyword.
+    ``revert`` is returned as written but treated as ``unset`` by the cascade.
+
+    Custom property declarations (``--*``) return ``{name: [component
+    values]}``; their case is preserved. A normal declaration whose value
+    contains ``var()`` is invalid for now because substitution is not
+    implemented.
+    """
+    name = _normalize_name(name)
+    items = _component_list(value)
+    if name.startswith("--"):
+        return {name: items}
+
+    if _contains_var(items):
+        return None
+
+    wide = _is_css_wide(items)
+    if wide is not None:
+        shorthand = SHORTHANDS.get(name)
+        if shorthand is not None:
+            return {longhand: wide for longhand in shorthand.longhands}
+        if name in LONGHANDS:
+            return {name: wide}
+        return None
+
+    shorthand = SHORTHANDS.get(name)
+    if shorthand is not None:
+        return shorthand.parse(items)
+
+    prop = LONGHANDS.get(name)
+    if prop is not None:
+        parsed = prop.parse(items)
+        if parsed is None:
+            return None
+        return {name: parsed}
+
+    return None

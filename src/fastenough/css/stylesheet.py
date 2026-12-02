@@ -17,7 +17,7 @@ import functools
 from enum import Enum
 from importlib.resources import files
 
-from . import parser, selectors
+from . import parser, properties, selectors
 
 __all__ = [
     "Origin",
@@ -47,22 +47,33 @@ def normalize_property_name(name):
 class StyleRule:
     """A parsed style rule, ready for the cascade.
 
-    ``selector`` is the compiled :class:`~fastenough.css.selectors.Selector`,
+     ``selector`` is the compiled :class:`~fastenough.css.selectors.Selector`,
     ``selector_text`` the prelude's source text (stripped), ``declarations``
     the declarations of the block in source order (duplicates included),
-    ``index`` the rule's position among the stylesheet's rules (at-rules and
-    dropped rules count), and ``raw`` the original parser
+    ``longhands`` the validated, expanded
+    :class:`~fastenough.css.properties.LonghandDeclaration` objects that the
+    cascade uses (unknown properties and invalid values are dropped from this
+    list only), ``index`` the rule's position among the stylesheet's rules
+    (at-rules and dropped rules count), and ``raw`` the original parser
     :class:`~fastenough.css.parser.QualifiedRule` for serialization.
 
     Nested rules inside a declaration block are ignored in this version.
     """
 
-    __slots__ = ("declarations", "index", "raw", "selector", "selector_text")
+    __slots__ = (
+        "declarations",
+        "index",
+        "longhands",
+        "raw",
+        "selector",
+        "selector_text",
+    )
 
-    def __init__(self, selector, selector_text, declarations, index, raw):
+    def __init__(self, selector, selector_text, declarations, index, raw, longhands=()):
         self.selector = selector
         self.selector_text = selector_text
         self.declarations = declarations
+        self.longhands = longhands
         self.index = index
         self.raw = raw
 
@@ -121,7 +132,30 @@ def parse_stylesheet(text, origin=Origin.AUTHOR):
         ]
         for declaration in declarations:
             declaration.name = normalize_property_name(declaration.name)
-        rules.append(StyleRule(selector, selector_text, declarations, index, raw))
+        longhands = []
+        for position, declaration in enumerate(declarations):
+            parsed = properties.parse_declaration(declaration.name, declaration.value)
+            if parsed is None:
+                continue
+            for longhand_name, longhand_value in parsed.items():
+                longhands.append(
+                    properties.LonghandDeclaration(
+                        longhand_name,
+                        longhand_value,
+                        declaration.important,
+                        position,
+                    )
+                )
+        rules.append(
+            StyleRule(
+                selector,
+                selector_text,
+                declarations,
+                index,
+                raw,
+                tuple(longhands),
+            )
+        )
     return StyleSheet(origin, rules, dropped)
 
 

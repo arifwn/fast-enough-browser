@@ -3,7 +3,7 @@
 from importlib.resources import files
 
 from fastenough import css
-from fastenough.css import parser
+from fastenough.css import parser, values
 from fastenough.css.stylesheet import Origin, StyleRule
 
 
@@ -18,16 +18,11 @@ def test_compiled_and_dropped_rule_counts_are_pinned():
     sheet = css.default_stylesheet()
 
     assert sheet.origin is Origin.USER_AGENT
-    assert len([rule for rule in sheet.rules if isinstance(rule, StyleRule)]) == 127
-    assert sheet.dropped_rules == 19
+    assert len([rule for rule in sheet.rules if isinstance(rule, StyleRule)]) == 136
+    assert sheet.dropped_rules == 11
 
 
-def _display(element, style_resolver):
-    declaration = style_resolver.cascaded_values(element).get("display")
-    return None if declaration is None else parser.source_text(declaration.value)
-
-
-def test_display_values_through_the_cascade():
+def test_display_values_through_the_computed_style():
     from fastenough.dom import parse
 
     document = parse(
@@ -40,14 +35,52 @@ def test_display_values_through_the_cascade():
     )
     style_resolver = css.StyleResolver()
 
-    assert _display(document.query_selector("div"), style_resolver) == "block"
-    assert _display(document.query_selector("p"), style_resolver) == "block"
-    assert _display(document.query_selector("span"), style_resolver) is None
-    assert _display(document.query_selector("head"), style_resolver) == "none"
-    assert _display(document.query_selector("script"), style_resolver) == "none"
-    assert _display(document.query_selector("[hidden]"), style_resolver) == "none"
-    assert _display(document.query_selector("li"), style_resolver) == "list-item"
-    assert _display(document.query_selector("table"), style_resolver) == "table"
+    def display(selector):
+        return style_resolver.computed_style(document.query_selector(selector))[
+            "display"
+        ]
+
+    assert display("div") == "block"
+    assert display("p") == "block"
+    assert display("span") == "inline"
+    assert display("head") == "none"
+    assert display("script") == "none"
+    assert display("[hidden]") == "none"
+    assert display("li") == "list-item"
+    assert display("table") == "table"
+
+
+def test_headings_get_their_spec_styles():
+    from fastenough.dom import parse
+
+    document = parse("<!DOCTYPE html><html><body><h1>x</h1><h6>x</h6></body></html>")
+    style_resolver = css.StyleResolver()
+    h1 = style_resolver.computed_style(document.query_selector("h1"))
+    h6 = style_resolver.computed_style(document.query_selector("h6"))
+
+    assert h1["display"] == "block"
+    assert h1["font-size"] == 32.0
+    assert 0.67 * 32 == h1["margin-top"] == h1["margin-bottom"]
+    assert h1["margin-left"] == 0.0
+    assert h1["font-weight"] == 700
+
+    assert h6["display"] == "block"
+    assert h6["font-size"] == 0.67 * 16
+    assert h6["margin-top"] == 2.33 * 0.67 * 16
+    assert h6["font-weight"] == 700
+
+
+def test_body_has_the_browser_default_margin():
+    from fastenough.dom import parse
+
+    document = parse("<!DOCTYPE html><html><body><p>x</p></body></html>")
+    style_resolver = css.StyleResolver()
+    body = style_resolver.computed_style(document.query_selector("body"))
+
+    assert body["margin-top"] == 8.0
+    assert body["margin-right"] == 8.0
+    assert body["margin-bottom"] == 8.0
+    assert body["margin-left"] == 8.0
 
 
 def test_link_colors_come_from_the_new_link_pseudo_classes():
@@ -59,8 +92,5 @@ def test_link_colors_come_from_the_new_link_pseudo_classes():
     style_resolver = css.StyleResolver()
     linked, plain = document.query_selector_all("a")
 
-    assert (
-        parser.source_text(style_resolver.cascaded_values(linked)["color"].value)
-        == "LinkText"
-    )
-    assert "color" not in style_resolver.cascaded_values(plain)
+    assert style_resolver.computed_style(linked)["color"] == values.Color(0, 0, 238)
+    assert style_resolver.computed_style(plain)["color"] == values.Color(0, 0, 0)

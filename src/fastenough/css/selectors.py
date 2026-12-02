@@ -7,8 +7,13 @@ combinators, selector lists, and the pseudo-classes ``:root``, ``:first-child``,
 ``:last-child``, ``:only-child``, ``:first-of-type``, ``:last-of-type``,
 ``:only-of-type``, ``:nth-child()``, ``:nth-last-child()``, ``:nth-of-type()``,
 ``:nth-last-of-type()``, ``:not()``, ``:is()``, ``:where()``, ``:link``,
-``:any-link`` (HTML ``a`` and ``area`` elements with an ``href`` attribute) and
-``:visited`` (never matches, because there is no history).
+``:any-link`` (HTML ``a`` and ``area`` elements with an ``href`` attribute),
+``:visited`` (never matches, because there is no history) and ``:heading`` /
+``:heading(...)``.
+
+``:heading`` matches HTML ``h1`` to ``h6``. The heading level is the digit of
+the element's tag name. The HTML ``headingoffset`` attribute changes the
+exposed heading level but is ignored for now.
 
 Anything else (pseudo-elements, namespaces, other pseudo-classes) raises
 ``SelectorError`` instead of silently matching nothing.
@@ -67,10 +72,14 @@ _SIMPLE_PSEUDO_CLASSES = {
     "link": ("link",),
     "any-link": ("link",),
     "visited": ("visited",),
+    "heading": ("heading", None),
 }
 
 # HTML elements that are hyperlinks when they have an href attribute.
 _LINK_ELEMENTS = frozenset({"a", "area"})
+# HTML heading elements and the heading level each exposes.
+_HEADING_LEVELS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
+_HEADING_INTEGER = re.compile(r"[+-]?[0-9]+")
 
 
 class SelectorError(ValueError):
@@ -304,6 +313,10 @@ class _Parser:
             self.error(f"unsupported pseudo-class ':{name}'")
 
         self.pos += 1  # (
+        if name == "heading":
+            levels = self.parse_heading_levels()
+            self.pos += 1  # )
+            return ("heading", levels)
         if name in _LOGICAL_FUNCTIONS:
             selectors = self.parse_selector_list(stop=")")
             self.pos += 1  # )
@@ -313,6 +326,20 @@ class _Parser:
             self.pos += 1  # )
             return ("nth", name, a, b)
         self.error(f"unsupported pseudo-class ':{name}()'")
+
+    def parse_heading_levels(self) -> frozenset[int]:
+        end = self.text.find(")", self.pos)
+        if end == -1:
+            self.error("expected ')'")
+        argument = self.text[self.pos : end]
+        self.pos = end
+        levels = []
+        for part in argument.split(","):
+            part = part.strip(_WHITESPACE)
+            if _HEADING_INTEGER.fullmatch(part) is None:
+                self.error(f"invalid :heading argument {argument!r}")
+            levels.append(int(part))
+        return frozenset(levels)
 
     def parse_nth(self) -> tuple[int, int]:
         end = self.text.find(")", self.pos)
@@ -465,6 +492,17 @@ def _is_html(element) -> bool:
     return _element_namespace(element) == _HTML_NAMESPACE
 
 
+def _heading_level(element):
+    """The element's exposed heading level, or ``None`` when it has none.
+
+    Only HTML ``h1`` to ``h6`` have a level for now; the ``headingoffset``
+    attribute is ignored.
+    """
+    if not _is_html(element):
+        return None
+    return _HEADING_LEVELS.get(element.local_name)
+
+
 def _same_type(first, second) -> bool:
     """Whether two elements have the same expanded name (namespace and local name)."""
     return first.local_name == second.local_name and _element_namespace(
@@ -516,6 +554,9 @@ def _match_filter(item: tuple, element) -> bool:
         case ("visited",):
             # There is no browsing history in the engine yet.
             return False
+        case ("heading", levels):
+            level = _heading_level(element)
+            return level is not None and (levels is None or level in levels)
         case ("not", selectors):
             return not any(selector.matches(element) for selector in selectors)
         case ("is" | "where", selectors):

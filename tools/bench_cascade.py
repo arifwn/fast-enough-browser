@@ -3,8 +3,9 @@
 The page is the one ``tools/bench_parse.py`` generates (about 1 MB of
 sections, cards, paragraphs, lists and tables). The author stylesheet has about
 1,000 rules mixing id, class, type, attribute and descendant selectors. The
-measurement resolves every element's cascaded values, best of five, with a
-fresh resolver per run so the per-element cache starts empty.
+measurement resolves every element's cascaded values and then every element's
+computed style, best of five, with a fresh resolver per run so the per-element
+cache starts empty.
 
     .venv/bin/python tools/bench_cascade.py
 """
@@ -73,6 +74,12 @@ def resolve_all(page, stylesheet):
         resolver.cascaded_values(element)
 
 
+def compute_all(page, stylesheet):
+    resolver = css.StyleResolver(user_agent=(), author=stylesheet)
+    for element in elements_in(page):
+        resolver.computed_style(element)
+
+
 def best_time(operation, runs=RUNS):
     best = None
     for _ in range(runs):
@@ -93,11 +100,13 @@ def main():
     element_count = sum(1 for _ in elements_in(page))
 
     elapsed = best_time(lambda: resolve_all(page, stylesheet))
+    computed = best_time(lambda: compute_all(page, stylesheet))
 
     print(f"best of {RUNS} runs")
     print(f"page: {len(html):,} chars, {element_count:,} elements")
     print(f"stylesheet: {len(stylesheet.rules):,} style rules")
     print(f"cascade all elements: {elapsed * 1000:.1f}ms")
+    print(f"computed style for all elements: {computed * 1000:.1f}ms")
 
 
 if __name__ == "__main__":
