@@ -142,9 +142,10 @@ def parse_and_dump(case):
     if case.fragment_context is None:
         root = dom.parse(case.data)
     elif is_foreign_context(case.fragment_context):
-        raise UnsupportedCaseError(
-            f"foreign fragment context {case.fragment_context!r} is not supported"
-        )
+        prefix, _, name = case.fragment_context.partition(" ")
+        namespace_uri = dom.SVG_NAMESPACE if prefix == "svg" else dom.MATHML_NAMESPACE
+        context = dom.Document().create_element_ns(namespace_uri, name)
+        root = dom.parse_fragment(case.data, context=context)
     else:
         root = dom.parse_fragment(case.data, context=case.fragment_context)
     return dump_tree(root)

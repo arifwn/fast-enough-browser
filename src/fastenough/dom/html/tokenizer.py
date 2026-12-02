@@ -6,6 +6,9 @@ to get tokens, and change :attr:`Tokenizer.state` between tokens to put the
 tokenizer into RCDATA, RAWTEXT, script data or PLAINTEXT mode. The tree builder
 must also set :attr:`Tokenizer.last_start_tag` (for the "appropriate end tag"
 checks) and :attr:`Tokenizer.allow_cdata` (true only in foreign content).
+:attr:`Tokenizer.has_cdata_marker` is true when the input contains a CDATA
+section start marker, so the tree builder can skip maintaining
+``allow_cdata`` for input that cannot have one.
 
 Parse errors are reported through the ``on_error`` callback using the spec's
 error code names. They never stop tokenization and no input makes the tokenizer
@@ -487,6 +490,10 @@ class Tokenizer:
         self._state = State.DATA.value
         self.last_start_tag = None
         self.allow_cdata = False
+        # Whether the input contains a CDATA section start marker at all. The
+        # tree builder can skip maintaining ``allow_cdata`` when it cannot
+        # matter.
+        self.has_cdata_marker = "<![CDATA[" in self._input
 
         self._char_ref_buffer = ""
         self._char_ref_code = 0

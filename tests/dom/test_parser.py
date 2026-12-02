@@ -487,6 +487,22 @@ def _text_split_by_tags_inside_a_template(size):
     return "<template><p>" + "a</x>" * size
 
 
+def _many_sibling_svgs(size):
+    return "<svg><path></path></svg>" * size
+
+
+def _deeply_nested_svg_elements(size):
+    return "<svg>" + "<g>" * size
+
+
+def _long_text_inside_svg(size):
+    return "<svg><text>" + "x" * size
+
+
+def _many_foreign_breakouts(size):
+    return "<svg><p>" * size
+
+
 def _best_parse_time(html, runs=3):
     best = None
     for _ in range(runs):
@@ -543,6 +559,10 @@ def _best_parse_time(html, runs=3):
         pytest.param(
             _text_split_by_tags_inside_a_template, 20_000, id="text-in-template"
         ),
+        pytest.param(_many_sibling_svgs, 2_000, id="sibling-svgs"),
+        pytest.param(_deeply_nested_svg_elements, 2_000, id="nested-svg"),
+        pytest.param(_long_text_inside_svg, 50_000, id="text-in-svg"),
+        pytest.param(_many_foreign_breakouts, 2_000, id="foreign-breakouts"),
     ],
 )
 def test_parsing_time_grows_linearly(build, size):

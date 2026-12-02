@@ -13,13 +13,13 @@ def test_elements_default_to_the_html_namespace(document):
     assert element.tag_name == "div"
 
 
-def test_the_parser_still_creates_only_html_elements():
-    document = dom.parse("<svg><circle cx=1></circle><math><mi>x</mi></math></svg>")
+def test_the_parser_creates_foreign_elements_in_their_namespaces():
+    document = dom.parse("<svg><circle cx=1></circle></svg><math><mi>x</mi></math>")
 
-    assert document.query_selector("svg").namespace_uri == dom.HTML_NAMESPACE
-    assert document.query_selector("circle").namespace_uri == dom.HTML_NAMESPACE
-    assert document.query_selector("math").namespace_uri == dom.HTML_NAMESPACE
-    assert document.query_selector("mi").namespace_uri == dom.HTML_NAMESPACE
+    assert document.query_selector("svg").namespace_uri == dom.SVG_NAMESPACE
+    assert document.query_selector("circle").namespace_uri == dom.SVG_NAMESPACE
+    assert document.query_selector("math").namespace_uri == dom.MATHML_NAMESPACE
+    assert document.query_selector("mi").namespace_uri == dom.MATHML_NAMESPACE
 
 
 def test_create_element_ns_keeps_the_case_outside_html(document):

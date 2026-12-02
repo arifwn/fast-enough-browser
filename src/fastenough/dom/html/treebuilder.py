@@ -12,12 +12,10 @@ mode is used.
 The list of active formatting elements, its markers and Noah's Ark clause,
 "reconstruct the active formatting elements" and the adoption agency algorithm
 are implemented (roadmap step 6b), as are the table insertion modes and foster
-parenting (roadmap step 6c), and template contents with the "in template" mode
-(roadmap step 6d).
-
-Step 6e of the parser roadmap is not implemented yet, and the places where its
-behaviour is emulated are marked ``Interim until step 6e``: ``svg`` and ``math``
-are ordinary HTML elements and the tokenizer's CDATA flag is left off.
+parenting (roadmap step 6c), template contents with the "in template" mode
+(roadmap step 6d), and foreign content (roadmap step 6e): the tree construction
+dispatcher, the rules for parsing tokens in foreign content, MathML and SVG
+attribute and tag name adjustment, the integration points, and CDATA sections.
 
 The document mode (``no-quirks``, ``quirks`` or ``limited-quirks``) is read from
 the DOCTYPE and stored on the ``Document``. It only changes table and paragraph
@@ -31,6 +29,14 @@ from ..elements import (
     RAWTEXT_ELEMENTS,
     RCDATA_ELEMENTS,
     SCRIPT_DATA_ELEMENTS,
+)
+from ..namespaces import (
+    HTML_NAMESPACE,
+    MATHML_NAMESPACE,
+    SVG_NAMESPACE,
+    XLINK_NAMESPACE,
+    XML_NAMESPACE,
+    XMLNS_NAMESPACE,
 )
 from ..nodes import (
     Comment,
@@ -60,8 +66,9 @@ _WHITESPACE_RE = re.compile(r"[\t\n\f\r ]*")
 _HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 
 # The "special" category (13.2.4.2). Elements in this set stop the "any other
-# end tag" walk and several "close the previous list item" loops.
-_SPECIAL = frozenset(
+# end tag" walk and several "close the previous list item" loops. The MathML
+# and SVG entries only match elements in their own namespace (step 6e).
+_HTML_SPECIAL = frozenset(
     {
         "address", "applet", "area", "article", "aside", "base", "basefont",
         "bgsound", "blockquote", "body", "br", "button", "caption", "center",
@@ -74,25 +81,185 @@ _SPECIAL = frozenset(
         "plaintext", "pre", "script", "search", "section", "select", "source",
         "style", "summary", "table", "tbody", "td", "template", "textarea",
         "tfoot", "th", "thead", "title", "tr", "track", "ul", "wbr", "xmp",
-        # The MathML and SVG name entries (mi, mo, mn, ms, mtext,
-        # annotation-xml, foreignObject, desc) only apply to elements in those
-        # namespaces and come back in step 6e, with namespace checks.
     }
 )  # fmt: skip
+_MATHML_SPECIAL = frozenset({"annotation-xml", "mi", "mn", "mo", "ms", "mtext"})
+_SVG_SPECIAL = frozenset({"desc", "foreignObject", "title"})
 
-# The "has an element in scope" boundaries (13.2.4.2).
-_DEFAULT_SCOPE = frozenset(
-    {
-        "applet", "caption", "html", "table", "td", "th", "marquee", "object",
-        "select", "template",
-        # The MathML and SVG name entries (mi, mo, mn, ms, mtext,
-        # annotation-xml, foreignObject, desc, title) only apply to elements in
-        # those namespaces and come back in step 6e, with namespace checks.
-    }
-)  # fmt: skip
+# The "has an element in scope" boundaries (13.2.4.2), each with the namespace
+# it must be in. The HTML entries only stop the walk for HTML elements, and the
+# MathML and SVG entries only for elements in their own namespace.
+_DEFAULT_SCOPE_NAMESPACES = {
+    "applet": HTML_NAMESPACE,
+    "caption": HTML_NAMESPACE,
+    "html": HTML_NAMESPACE,
+    "marquee": HTML_NAMESPACE,
+    "object": HTML_NAMESPACE,
+    "select": HTML_NAMESPACE,
+    "table": HTML_NAMESPACE,
+    "td": HTML_NAMESPACE,
+    "template": HTML_NAMESPACE,
+    "th": HTML_NAMESPACE,
+    "annotation-xml": MATHML_NAMESPACE,
+    "mi": MATHML_NAMESPACE,
+    "mn": MATHML_NAMESPACE,
+    "mo": MATHML_NAMESPACE,
+    "ms": MATHML_NAMESPACE,
+    "mtext": MATHML_NAMESPACE,
+    "desc": SVG_NAMESPACE,
+    "foreignObject": SVG_NAMESPACE,
+    "title": SVG_NAMESPACE,
+}
+_SCOPE_NAMESPACES = _DEFAULT_SCOPE_NAMESPACES | {
+    "button": HTML_NAMESPACE,
+    "ol": HTML_NAMESPACE,
+    "ul": HTML_NAMESPACE,
+}
+_DEFAULT_SCOPE = frozenset(_DEFAULT_SCOPE_NAMESPACES)
 _LIST_ITEM_SCOPE = _DEFAULT_SCOPE | frozenset({"ol", "ul"})
 _BUTTON_SCOPE = _DEFAULT_SCOPE | frozenset({"button"})
 _TABLE_SCOPE = frozenset({"html", "table", "template"})
+
+# The MathML text integration points and the SVG HTML integration points
+# (13.2.6, "tree construction dispatcher"). A MathML annotation-xml element is
+# an HTML integration point too, when its encoding attribute says HTML.
+_MATHML_TEXT_INTEGRATION_POINTS = frozenset({"mi", "mn", "mo", "ms", "mtext"})
+_SVG_HTML_INTEGRATION_POINTS = frozenset({"desc", "foreignObject", "title"})
+_HTML_INTEGRATION_POINT_ENCODINGS = frozenset({"application/xhtml+xml", "text/html"})
+
+# "Adjust MathML attributes" and "adjust SVG attributes" (13.2.6.5): the token
+# keeps attribute names lowercase, so these are the case fixes for the element.
+_MATHML_ATTRIBUTE_ADJUSTMENTS = {"definitionurl": "definitionURL"}
+_SVG_ATTRIBUTE_ADJUSTMENTS = {
+    "attributename": "attributeName",
+    "attributetype": "attributeType",
+    "basefrequency": "baseFrequency",
+    "baseprofile": "baseProfile",
+    "calcmode": "calcMode",
+    "clippathunits": "clipPathUnits",
+    "diffuseconstant": "diffuseConstant",
+    "edgemode": "edgeMode",
+    "filterunits": "filterUnits",
+    "glyphref": "glyphRef",
+    "gradienttransform": "gradientTransform",
+    "gradientunits": "gradientUnits",
+    "kernelmatrix": "kernelMatrix",
+    "kernelunitlength": "kernelUnitLength",
+    "keypoints": "keyPoints",
+    "keysplines": "keySplines",
+    "keytimes": "keyTimes",
+    "lengthadjust": "lengthAdjust",
+    "limitingconeangle": "limitingConeAngle",
+    "markerheight": "markerHeight",
+    "markerunits": "markerUnits",
+    "markerwidth": "markerWidth",
+    "maskcontentunits": "maskContentUnits",
+    "maskunits": "maskUnits",
+    "numoctaves": "numOctaves",
+    "pathlength": "pathLength",
+    "patterncontentunits": "patternContentUnits",
+    "patterntransform": "patternTransform",
+    "patternunits": "patternUnits",
+    "pointsatx": "pointsAtX",
+    "pointsaty": "pointsAtY",
+    "pointsatz": "pointsAtZ",
+    "preservealpha": "preserveAlpha",
+    "preserveaspectratio": "preserveAspectRatio",
+    "primitiveunits": "primitiveUnits",
+    "refx": "refX",
+    "refy": "refY",
+    "repeatcount": "repeatCount",
+    "repeatdur": "repeatDur",
+    "requiredextensions": "requiredExtensions",
+    "requiredfeatures": "requiredFeatures",
+    "specularconstant": "specularConstant",
+    "specularexponent": "specularExponent",
+    "spreadmethod": "spreadMethod",
+    "startoffset": "startOffset",
+    "stddeviation": "stdDeviation",
+    "stitchtiles": "stitchTiles",
+    "surfacescale": "surfaceScale",
+    "systemlanguage": "systemLanguage",
+    "tablevalues": "tableValues",
+    "targetx": "targetX",
+    "targety": "targetY",
+    "textlength": "textLength",
+    "viewbox": "viewBox",
+    "viewtarget": "viewTarget",
+    "xchannelselector": "xChannelSelector",
+    "ychannelselector": "yChannelSelector",
+    "zoomandpan": "zoomAndPan",
+}
+
+# "Adjust SVG tag names" (13.2.6.5): the SVG element names that are not all
+# lowercase. The token name is lowercased, so these are the case fixes.
+_SVG_ELEMENT_ADJUSTMENTS = {
+    "altglyph": "altGlyph",
+    "altglyphdef": "altGlyphDef",
+    "altglyphitem": "altGlyphItem",
+    "animatecolor": "animateColor",
+    "animatemotion": "animateMotion",
+    "animatetransform": "animateTransform",
+    "clippath": "clipPath",
+    "feblend": "feBlend",
+    "fecolormatrix": "feColorMatrix",
+    "fecomponenttransfer": "feComponentTransfer",
+    "fecomposite": "feComposite",
+    "feconvolvematrix": "feConvolveMatrix",
+    "fediffuselighting": "feDiffuseLighting",
+    "fedisplacementmap": "feDisplacementMap",
+    "fedistantlight": "feDistantLight",
+    "fedropshadow": "feDropShadow",
+    "feflood": "feFlood",
+    "fefunca": "feFuncA",
+    "fefuncb": "feFuncB",
+    "fefuncg": "feFuncG",
+    "fefuncr": "feFuncR",
+    "fegaussianblur": "feGaussianBlur",
+    "feimage": "feImage",
+    "femerge": "feMerge",
+    "femergenode": "feMergeNode",
+    "femorphology": "feMorphology",
+    "feoffset": "feOffset",
+    "fepointlight": "fePointLight",
+    "fespecularlighting": "feSpecularLighting",
+    "fespotlight": "feSpotLight",
+    "fetile": "feTile",
+    "feturbulence": "feTurbulence",
+    "foreignobject": "foreignObject",
+    "glyphref": "glyphRef",
+    "lineargradient": "linearGradient",
+    "radialgradient": "radialGradient",
+    "textpath": "textPath",
+}
+
+# "Adjust foreign attributes" (13.2.6.5): the attributes that get a namespace.
+_FOREIGN_ATTRIBUTE_NAMESPACES = {
+    "xlink:actuate": XLINK_NAMESPACE,
+    "xlink:arcrole": XLINK_NAMESPACE,
+    "xlink:href": XLINK_NAMESPACE,
+    "xlink:role": XLINK_NAMESPACE,
+    "xlink:show": XLINK_NAMESPACE,
+    "xlink:title": XLINK_NAMESPACE,
+    "xlink:type": XLINK_NAMESPACE,
+    "xml:lang": XML_NAMESPACE,
+    "xml:space": XML_NAMESPACE,
+    "xmlns": XMLNS_NAMESPACE,
+    "xmlns:xlink": XMLNS_NAMESPACE,
+}
+
+# Start tags that break out of foreign content, and the br and p end tags
+# (13.2.6.5).
+_FOREIGN_BREAKOUT_START_TAGS = frozenset(
+    {
+        "b", "big", "blockquote", "body", "br", "center", "code", "dd", "div",
+        "dl", "dt", "em", "embed", "h1", "h2", "h3", "h4", "h5", "h6", "head",
+        "hr", "i", "img", "li", "listing", "menu", "meta", "nobr", "ol", "p",
+        "pre", "ruby", "s", "small", "span", "strong", "strike", "sub", "sup",
+        "table", "tt", "u", "ul", "var",
+    }
+)  # fmt: skip
+_FONT_BREAKOUT_ATTRIBUTES = frozenset({"color", "face", "size"})
 
 _IMPLIED_END_TAGS = frozenset(
     {"dd", "dt", "li", "optgroup", "option", "p", "rb", "rp", "rt", "rtc"}
@@ -297,7 +464,7 @@ def parse_fragment(html, context="body"):
     context_element = _context_element(context)
     builder = _TreeBuilder(fragment_context=context_element)
     tokenizer = Tokenizer(html)
-    tokenizer.state = _fragment_state(context_element.local_name)
+    tokenizer.state = _fragment_state(context_element)
     builder.run(tokenizer)
     return builder.move_children_into_fragment()
 
@@ -314,8 +481,15 @@ def _context_element(context):
     return _create_element(name)
 
 
-def _fragment_state(name):
-    """The tokenizer's initial state when parsing a fragment in ``name``."""
+def _fragment_state(context):
+    """The tokenizer's initial state when parsing a fragment in ``context``.
+
+    Only HTML context elements have a content mode; a foreign context parses
+    with the ordinary data state.
+    """
+    if context.namespace_uri != HTML_NAMESPACE:
+        return State.DATA
+    name = context.local_name
     if name in RCDATA_ELEMENTS:
         return State.RCDATA
     if name in RAWTEXT_ELEMENTS:
@@ -356,6 +530,56 @@ def _merge_attributes(element, attributes):
     for name, value in attributes.items():
         if not element.has_attribute(name):
             element.set_attribute(name, value)
+
+
+def _is_special(element):
+    """Whether ``element`` is in the stack's "special" category (13.2.4.2)."""
+    name = element.local_name
+    namespace = element.namespace_uri
+    if namespace == HTML_NAMESPACE:
+        return name in _HTML_SPECIAL
+    if namespace == MATHML_NAMESPACE:
+        return name in _MATHML_SPECIAL
+    if namespace == SVG_NAMESPACE:
+        return name in _SVG_SPECIAL
+    return False
+
+
+def _is_mathml_text_integration_point(element):
+    """Whether ``element`` is a MathML text integration point (13.2.6)."""
+    return (
+        element.namespace_uri == MATHML_NAMESPACE
+        and element.local_name in _MATHML_TEXT_INTEGRATION_POINTS
+    )
+
+
+def _is_html_integration_point(element):
+    """Whether ``element`` is an HTML integration point (13.2.6)."""
+    namespace = element.namespace_uri
+    if namespace == SVG_NAMESPACE:
+        return element.local_name in _SVG_HTML_INTEGRATION_POINTS
+    if namespace == MATHML_NAMESPACE:
+        if element.local_name != "annotation-xml":
+            return False
+        encoding = element.get_attribute("encoding")
+        return (
+            encoding is not None
+            and encoding.lower() in _HTML_INTEGRATION_POINT_ENCODINGS
+        )
+    return False
+
+
+def _rename_attributes(attributes, adjustments):
+    """Apply one of the foreign content attribute case tables to a token."""
+    for name in attributes:
+        if name in adjustments:
+            break
+    else:
+        return attributes
+    adjusted = {}
+    for name, value in attributes.items():
+        adjusted[adjustments.get(name, name)] = value
+    return adjusted
 
 
 def _formatting_key(entry):
@@ -419,6 +643,13 @@ class _TreeBuilder:
         self.fragment_context_element = fragment_context
         self.tokenizer = None
         self.stopped = False
+        # Whether the adjusted current node is a foreign element. It drives the
+        # tree construction dispatcher and the tokenizer's CDATA flag, and is
+        # updated by the stack helpers below. ``_foreign_count`` counts the
+        # foreign elements on the stack, so the common HTML case can skip the
+        # namespace lookup on pop.
+        self._top_foreign = False
+        self._foreign_count = 0
         self._open_p_count = 0
         self._drop_next_lf = False
         # Foster parenting ("anything else" in "in table") redirects insertions
@@ -448,7 +679,7 @@ class _TreeBuilder:
         self._append_node(self.document, root)
         self.stack = [root]
         self._open_element_set = {root}
-        if context.local_name == "template":
+        if context.local_name == "template" and context.namespace_uri == HTML_NAMESPACE:
             # A fragment in a template context starts in "in template" mode.
             self.template_insertion_modes.append(self._in_template)
         # "Reset the insertion mode appropriately" uses the context element when
@@ -459,15 +690,23 @@ class _TreeBuilder:
     def _fragment_form_pointer(self, context):
         node = context
         while node is not None:
-            if isinstance(node, Element) and node.local_name == "form":
+            if (
+                isinstance(node, Element)
+                and node.local_name == "form"
+                and node.namespace_uri == HTML_NAMESPACE
+            ):
                 return node
             node = node.parent
         return None
 
     def _fragment_context_is(self, name):
-        """Whether the fragment context element has the tag name ``name``."""
+        """Whether the fragment context element is an HTML element named ``name``."""
         context = self.fragment_context_element
-        return context is not None and context.local_name == name
+        return (
+            context is not None
+            and context.local_name == name
+            and context.namespace_uri == HTML_NAMESPACE
+        )
 
     def move_children_into_fragment(self):
         """Move the root element's children into a new DocumentFragment."""
@@ -485,10 +724,34 @@ class _TreeBuilder:
 
     def run(self, tokenizer):
         self.tokenizer = tokenizer
-        for token in tokenizer:
-            self._dispatch(token)
+        self._set_top_foreign()
+        if not tokenizer.has_cdata_marker:
+            # The tokenizer will never read allow_cdata, so the flag is left
+            # alone and _dispatch reads the maintained state.
+            for token in tokenizer:
+                self._dispatch(token)
+        else:
+            # The CDATA flag is true exactly while the adjusted current node is
+            # a foreign element (13.2.6.5). It is set after each token, for the
+            # next one, because that is when the tokenizer reads it.
+            tokenizer.allow_cdata = self._top_foreign
+            for token in tokenizer:
+                self._dispatch(token)
+                tokenizer.allow_cdata = self._top_foreign
         self._dispatch(_EOF)
         self._commit_text()
+
+    def _set_top_foreign(self):
+        """Recompute whether the adjusted current node is a foreign element."""
+        stack = self.stack
+        if not stack:
+            self._top_foreign = False
+        elif self.fragment_context_element is not None and len(stack) == 1:
+            self._top_foreign = (
+                self.fragment_context_element.namespace_uri != HTML_NAMESPACE
+            )
+        else:
+            self._top_foreign = stack[-1].namespace_uri != HTML_NAMESPACE
 
     def _dispatch(self, token):
         if type(token) is Character:
@@ -503,6 +766,15 @@ class _TreeBuilder:
         else:
             self._drop_next_lf = False
         while not self.stopped:
+            # The tree construction dispatcher (13.2.6): HTML content, or the
+            # rules for foreign content. A breakout from foreign content is
+            # reprocessed with the current insertion mode.
+            if (
+                self._top_foreign
+                and self._use_foreign_content(token)
+                and not self._in_foreign_content(token)
+            ):
+                return
             if not self.insertion_mode(token):
                 return
 
@@ -519,6 +791,145 @@ class _TreeBuilder:
             if self.stopped:
                 return
             mode = self.insertion_mode
+
+    # The tree construction dispatcher and foreign content (13.2.6, 13.2.6.5)
+
+    def _adjusted_current_node(self):
+        """The adjusted current node (13.2.4.2)."""
+        if self.fragment_context_element is not None and len(self.stack) == 1:
+            return self.fragment_context_element
+        return self.stack[-1]
+
+    def _use_foreign_content(self, token):
+        """Whether the dispatcher uses the foreign content rules for ``token``."""
+        stack = self.stack
+        if not stack:
+            return False
+        node = stack[-1]
+        if self.fragment_context_element is not None and len(stack) == 1:
+            node = self.fragment_context_element
+        if node.namespace_uri == HTML_NAMESPACE:
+            return False
+        if token is _EOF:
+            return False
+        token_type = type(token)
+        if _is_mathml_text_integration_point(node):
+            if token_type is StartTag:
+                return token.name in ("mglyph", "malignmark")
+            if token_type is Character:
+                return False
+        elif (
+            node.namespace_uri == MATHML_NAMESPACE
+            and node.local_name == "annotation-xml"
+            and token_type is StartTag
+            and token.name == "svg"
+        ):
+            return False
+        return not (
+            _is_html_integration_point(node)
+            and (token_type is StartTag or token_type is Character)
+        )
+
+    def _in_foreign_content(self, token):
+        """The rules for parsing tokens in foreign content (13.2.6.5).
+
+        Returns ``True`` when the token must be reprocessed with the current
+        insertion mode after the stack broke out of foreign content.
+        """
+        token_type = type(token)
+        if token_type is Character:
+            data = token.data
+            if "\x00" in data:
+                # A NULL character token is inserted as U+FFFD and does not
+                # change the frameset-ok flag.
+                pieces = []
+                for char in data:
+                    if char == "\x00":
+                        pieces.append("\ufffd")
+                    else:
+                        pieces.append(char)
+                        if char not in _WHITESPACE:
+                            self.frameset_ok = False
+                data = "".join(pieces)
+            elif not _is_whitespace(data):
+                self.frameset_ok = False
+            self._insert_character(data)
+            return False
+        if token_type is CommentToken:
+            self._insert_comment(token.data)
+            return False
+        if token_type is Doctype:
+            return False
+        if token_type is StartTag:
+            name = token.name
+            if name in _FOREIGN_BREAKOUT_START_TAGS or (
+                name == "font"
+                and any(
+                    attribute in token.attributes
+                    for attribute in _FONT_BREAKOUT_ATTRIBUTES
+                )
+            ):
+                self._break_out_of_foreign_content()
+                return True
+            adjusted = self._adjusted_current_node()
+            namespace_uri = adjusted.namespace_uri
+            if namespace_uri == MATHML_NAMESPACE:
+                token.attributes = _rename_attributes(
+                    token.attributes, _MATHML_ATTRIBUTE_ADJUSTMENTS
+                )
+            elif namespace_uri == SVG_NAMESPACE:
+                adjusted_name = _SVG_ELEMENT_ADJUSTMENTS.get(name)
+                if adjusted_name is not None:
+                    token.name = adjusted_name
+                token.attributes = _rename_attributes(
+                    token.attributes, _SVG_ATTRIBUTE_ADJUSTMENTS
+                )
+            self._insert_foreign_element(token, namespace_uri)
+            if token.self_closing:
+                # The SVG script case also ends with a pop, because scripting
+                # is disabled.
+                self._pop()
+            return False
+        if token_type is EndTag:
+            if token.name in ("br", "p"):
+                self._break_out_of_foreign_content()
+                return True
+            return self._foreign_other_end_tag(token)
+        # The tokenizer does not produce processing instruction tokens.
+        return False
+
+    def _break_out_of_foreign_content(self):
+        """Pop foreign elements until an HTML element or an integration point."""
+        while True:
+            node = self.stack[-1]
+            if node.namespace_uri == HTML_NAMESPACE:
+                return
+            if _is_mathml_text_integration_point(node):
+                return
+            if _is_html_integration_point(node):
+                return
+            self._pop()
+
+    def _foreign_other_end_tag(self, token):
+        """The "any other end tag" rule for foreign content (13.2.6.5)."""
+        name = token.name
+        index = len(self.stack) - 1
+        node = self.stack[index]
+        while True:
+            if index == 0:
+                return False
+            if node.local_name.lower() == name:
+                while self.stack:
+                    if self._pop() is node:
+                        break
+                return False
+            index -= 1
+            node = self.stack[index]
+            if node.namespace_uri != HTML_NAMESPACE:
+                continue
+            # An HTML element means the rest of the token is handled by the
+            # current insertion mode.
+            return True
 
     # Tree construction helpers
 
@@ -544,10 +955,17 @@ class _TreeBuilder:
         """
         target = self.stack[-1] if override_target is None else override_target
         reference = None
-        if self.foster_parenting and target.local_name in _TABLE_FOSTER_TARGETS:
+        if (
+            self.foster_parenting
+            and target.local_name in _TABLE_FOSTER_TARGETS
+            and target.namespace_uri == HTML_NAMESPACE
+        ):
             last_table = None
             for element in reversed(self.stack):
-                if element.local_name in ("table", "template"):
+                name = element.local_name
+                if (
+                    name == "table" or name == "template"
+                ) and element.namespace_uri == HTML_NAMESPACE:
                     last_table = element
                     break
             if last_table is None:
@@ -693,6 +1111,24 @@ class _TreeBuilder:
         self._push(element)
         return element
 
+    def _insert_foreign_element(self, token, namespace_uri):
+        """Insert a foreign element for ``token`` (13.2.6.5)."""
+        self._flush_text()
+        attributes = token.attributes
+        element = _create_element(token.name, attributes, namespace_uri=namespace_uri)
+        # "Adjust foreign attributes": the names keep their qualified form, and
+        # the namespace is recorded on the element.
+        for name, value in attributes.items():
+            attribute_namespace = _FOREIGN_ATTRIBUTE_NAMESPACES.get(name)
+            if attribute_namespace is not None:
+                element.set_attribute_ns(attribute_namespace, name, value)
+        parent, reference = self._insertion_location()
+        self._insert_before(parent, element, reference)
+        self._push(element)
+        self._foreign_count += 1
+        self._top_foreign = True
+        return element
+
     def _insert_void_element(self, token):
         self._flush_text()
         element = _create_element(token.name, token.attributes)
@@ -702,34 +1138,48 @@ class _TreeBuilder:
 
     def _push(self, element):
         name = element.local_name
-        if name == "p":
+        if name == "p" and element.namespace_uri == HTML_NAMESPACE:
             self._open_p_count += 1
-        elif name == "template":
+        elif name == "template" and element.namespace_uri == HTML_NAMESPACE:
             self._open_template_count += 1
         self.stack.append(element)
         self._open_element_set.add(element)
+        # A foreign element is only pushed through _insert_foreign_element, which
+        # sets the flag itself. Otherwise an HTML element keeps the flag false.
+        if self._top_foreign:
+            self._top_foreign = element.namespace_uri != HTML_NAMESPACE
 
     def _pop(self):
         self._flush_text()
         element = self.stack.pop()
         self._open_element_set.discard(element)
         name = element.local_name
-        if name == "p":
+        if name == "p" and element.namespace_uri == HTML_NAMESPACE:
             self._open_p_count -= 1
-        elif name == "template":
+        elif name == "template" and element.namespace_uri == HTML_NAMESPACE:
             self._open_template_count -= 1
+        if element.namespace_uri != HTML_NAMESPACE:
+            self._foreign_count -= 1
+        if self._foreign_count or (
+            self.fragment_context_element is not None and len(self.stack) == 1
+        ):
+            self._set_top_foreign()
+        else:
+            self._top_foreign = False
         return element
 
     def _pop_until_name(self, name):
         self._flush_text()
         while self.stack:
-            if self._pop().local_name == name:
+            element = self._pop()
+            if element.local_name == name and element.namespace_uri == HTML_NAMESPACE:
                 return
 
     def _pop_until_any(self, names):
         self._flush_text()
         while self.stack:
-            if self._pop().local_name in names:
+            element = self._pop()
+            if element.local_name in names and element.namespace_uri == HTML_NAMESPACE:
                 return
 
     def _discard_from(self, index):
@@ -738,11 +1188,14 @@ class _TreeBuilder:
         for element in self.stack[index:]:
             self._open_element_set.discard(element)
             name = element.local_name
-            if name == "p":
+            if name == "p" and element.namespace_uri == HTML_NAMESPACE:
                 self._open_p_count -= 1
-            elif name == "template":
+            elif name == "template" and element.namespace_uri == HTML_NAMESPACE:
                 self._open_template_count -= 1
+            if element.namespace_uri != HTML_NAMESPACE:
+                self._foreign_count -= 1
         del self.stack[index:]
+        self._set_top_foreign()
 
     def _remove_from_stack(self, node):
         self._flush_text()
@@ -751,10 +1204,13 @@ class _TreeBuilder:
                 del self.stack[index]
                 self._open_element_set.discard(node)
                 name = node.local_name
-                if name == "p":
+                if name == "p" and node.namespace_uri == HTML_NAMESPACE:
                     self._open_p_count -= 1
-                elif name == "template":
+                elif name == "template" and node.namespace_uri == HTML_NAMESPACE:
                     self._open_template_count -= 1
+                if node.namespace_uri != HTML_NAMESPACE:
+                    self._foreign_count -= 1
+                self._set_top_foreign()
                 return
 
     def _remove_stack_at(self, index):
@@ -762,10 +1218,13 @@ class _TreeBuilder:
         element = self.stack.pop(index)
         self._open_element_set.discard(element)
         name = element.local_name
-        if name == "p":
+        if name == "p" and element.namespace_uri == HTML_NAMESPACE:
             self._open_p_count -= 1
-        elif name == "template":
+        elif name == "template" and element.namespace_uri == HTML_NAMESPACE:
             self._open_template_count -= 1
+        if element.namespace_uri != HTML_NAMESPACE:
+            self._foreign_count -= 1
+        self._set_top_foreign()
         return element
 
     def _replace_stack_at(self, index, element):
@@ -773,27 +1232,40 @@ class _TreeBuilder:
         removed = self.stack[index]
         self._open_element_set.discard(removed)
         name = removed.local_name
-        if name == "p":
+        if name == "p" and removed.namespace_uri == HTML_NAMESPACE:
             self._open_p_count -= 1
-        elif name == "template":
+        elif name == "template" and removed.namespace_uri == HTML_NAMESPACE:
             self._open_template_count -= 1
+        if removed.namespace_uri != HTML_NAMESPACE:
+            self._foreign_count -= 1
         self.stack[index] = element
         self._open_element_set.add(element)
         name = element.local_name
-        if name == "p":
+        if name == "p" and element.namespace_uri == HTML_NAMESPACE:
             self._open_p_count += 1
-        elif name == "template":
+        elif name == "template" and element.namespace_uri == HTML_NAMESPACE:
             self._open_template_count += 1
+        if element.namespace_uri != HTML_NAMESPACE:
+            self._foreign_count += 1
+        self._set_top_foreign()
 
     def _insert_stack_at(self, index, element):
         """Insert a fresh element into the stack at ``index``."""
         self.stack.insert(index, element)
         self._open_element_set.add(element)
         name = element.local_name
-        if name == "p":
+        if name == "p" and element.namespace_uri == HTML_NAMESPACE:
             self._open_p_count += 1
-        elif name == "template":
+        elif name == "template" and element.namespace_uri == HTML_NAMESPACE:
             self._open_template_count += 1
+        if element.namespace_uri != HTML_NAMESPACE:
+            self._foreign_count += 1
+        self._set_top_foreign()
+
+    def _current_node_is(self, name):
+        """Whether the current node is an HTML element named ``name``."""
+        element = self.stack[-1]
+        return element.local_name == name and element.namespace_uri == HTML_NAMESPACE
 
     def _has_in_scope(self, name, boundaries=_DEFAULT_SCOPE):
         # Fast path for the hot "p element in button scope" check: without an
@@ -803,18 +1275,24 @@ class _TreeBuilder:
             return False
         for element in reversed(self.stack):
             element_name = element.local_name
-            if element_name == name:
+            if element_name == name and element.namespace_uri == HTML_NAMESPACE:
                 return True
-            if element_name in boundaries:
+            if (
+                element_name in boundaries
+                and element.namespace_uri == _SCOPE_NAMESPACES[element_name]
+            ):
                 return False
         return False
 
     def _has_any_in_scope(self, names, boundaries=_DEFAULT_SCOPE):
         for element in reversed(self.stack):
             element_name = element.local_name
-            if element_name in names:
+            if element_name in names and element.namespace_uri == HTML_NAMESPACE:
                 return True
-            if element_name in boundaries:
+            if (
+                element_name in boundaries
+                and element.namespace_uri == _SCOPE_NAMESPACES[element_name]
+            ):
                 return False
         return False
 
@@ -822,20 +1300,33 @@ class _TreeBuilder:
         for element in reversed(self.stack):
             if element is target:
                 return True
-            if element.local_name in boundaries:
+            element_name = element.local_name
+            if (
+                element_name in boundaries
+                and element.namespace_uri == _SCOPE_NAMESPACES[element_name]
+            ):
                 return False
         return False
 
     def _generate_implied_end_tags(self, exclude=None):
         while self.stack:
-            name = self.stack[-1].local_name
-            if name not in _IMPLIED_END_TAGS or name == exclude:
+            element = self.stack[-1]
+            name = element.local_name
+            if (
+                name not in _IMPLIED_END_TAGS
+                or name == exclude
+                or element.namespace_uri != HTML_NAMESPACE
+            ):
                 return
             self._pop()
 
     def _generate_all_implied_end_tags_thoroughly(self):
         while self.stack:
-            if self.stack[-1].local_name not in _ALL_IMPLIED_END_TAGS:
+            element = self.stack[-1]
+            if (
+                element.local_name not in _ALL_IMPLIED_END_TAGS
+                or element.namespace_uri != HTML_NAMESPACE
+            ):
                 return
             self._pop()
 
@@ -968,32 +1459,33 @@ class _TreeBuilder:
                 if self.fragment_context_element is not None:
                     node = self.fragment_context_element
             name = node.local_name
-            if name in ("td", "th") and not last:
-                return self._in_cell
-            if name == "tr":
-                return self._in_row
-            if name in _TABLE_SECTIONS:
-                return self._in_table_body
-            if name == "caption":
-                return self._in_caption
-            if name == "colgroup":
-                return self._in_column_group
-            if name == "table":
-                return self._in_table
-            if name == "template":
-                if self.template_insertion_modes:
-                    return self.template_insertion_modes[-1]
-                return self._in_body
-            if name == "head" and not last:
-                return self._in_head
-            if name == "body":
-                return self._in_body
-            if name == "frameset":
-                return self._in_frameset
-            if name == "html":
-                if self.head_element_pointer is None:
-                    return self._before_head
-                return self._after_head
+            if node.namespace_uri == HTML_NAMESPACE:
+                if name in ("td", "th") and not last:
+                    return self._in_cell
+                if name == "tr":
+                    return self._in_row
+                if name in _TABLE_SECTIONS:
+                    return self._in_table_body
+                if name == "caption":
+                    return self._in_caption
+                if name == "colgroup":
+                    return self._in_column_group
+                if name == "table":
+                    return self._in_table
+                if name == "template":
+                    if self.template_insertion_modes:
+                        return self.template_insertion_modes[-1]
+                    return self._in_body
+                if name == "head" and not last:
+                    return self._in_head
+                if name == "body":
+                    return self._in_body
+                if name == "frameset":
+                    return self._in_frameset
+                if name == "html":
+                    if self.head_element_pointer is None:
+                        return self._before_head
+                    return self._after_head
             if last:
                 return self._in_body
             index -= 1
@@ -1309,6 +1801,7 @@ class _TreeBuilder:
             if (
                 len(self.stack) > 1
                 and self.stack[1].local_name == "body"
+                and self.stack[1].namespace_uri == HTML_NAMESPACE
                 and not self._open_template_count
             ):
                 self.frameset_ok = False
@@ -1316,7 +1809,11 @@ class _TreeBuilder:
             return False
 
         if name == "frameset":
-            if len(self.stack) < 2 or self.stack[1].local_name != "body":
+            if (
+                len(self.stack) < 2
+                or self.stack[1].local_name != "body"
+                or self.stack[1].namespace_uri != HTML_NAMESPACE
+            ):
                 return False
             if not self.frameset_ok:
                 return False
@@ -1337,7 +1834,10 @@ class _TreeBuilder:
 
         if name in _HEADINGS:
             self._close_p_in_button_scope()
-            if self.stack[-1].local_name in _HEADINGS:
+            if (
+                self.stack[-1].local_name in _HEADINGS
+                and self.stack[-1].namespace_uri == HTML_NAMESPACE
+            ):
                 self._pop()
             self._insert_element(token)
             return False
@@ -1472,7 +1972,10 @@ class _TreeBuilder:
                 self._generate_implied_end_tags(
                     exclude="optgroup" if name == "option" else None
                 )
-            elif self.stack[-1].local_name == "option":
+            elif (
+                self.stack[-1].local_name == "option"
+                and self.stack[-1].namespace_uri == HTML_NAMESPACE
+            ):
                 self._pop()
             self._reconstruct_active_formatting()
             self._insert_element(token)
@@ -1528,9 +2031,20 @@ class _TreeBuilder:
             return False
 
         if name in ("math", "svg"):
-            # Interim until step 6e: foreign elements are ordinary HTML elements.
             self._reconstruct_active_formatting()
-            self._insert_element(token)
+            if name == "math":
+                namespace_uri = MATHML_NAMESPACE
+                token.attributes = _rename_attributes(
+                    token.attributes, _MATHML_ATTRIBUTE_ADJUSTMENTS
+                )
+            else:
+                namespace_uri = SVG_NAMESPACE
+                token.attributes = _rename_attributes(
+                    token.attributes, _SVG_ATTRIBUTE_ADJUSTMENTS
+                )
+            self._insert_foreign_element(token, namespace_uri)
+            if token.self_closing:
+                self._pop()
             return False
 
         self._reconstruct_active_formatting()
@@ -1631,22 +2145,23 @@ class _TreeBuilder:
         while index >= 0:
             element = self.stack[index]
             name = element.local_name
-            if name in names:
+            if name in names and element.namespace_uri == HTML_NAMESPACE:
                 self._generate_implied_end_tags(exclude=name)
                 self._pop_until_any(names)
                 return
-            if name in _SPECIAL and name not in ("address", "div", "p"):
+            if _is_special(element) and name not in ("address", "div", "p"):
                 return
             index -= 1
 
     def _any_other_end_tag(self, name):
         for index in range(len(self.stack) - 1, -1, -1):
-            element_name = self.stack[index].local_name
-            if element_name == name:
+            element = self.stack[index]
+            element_name = element.local_name
+            if element_name == name and element.namespace_uri == HTML_NAMESPACE:
                 self._generate_implied_end_tags(exclude=name)
                 self._discard_from(index)
                 return False
-            if element_name in _SPECIAL:
+            if _is_special(element):
                 return False
         return False
 
@@ -1704,6 +2219,7 @@ class _TreeBuilder:
         if (
             self.stack
             and self.stack[-1].local_name == subject
+            and self.stack[-1].namespace_uri == HTML_NAMESPACE
             and self._active_formatting_index(self.stack[-1]) is None
         ):
             self._pop()
@@ -1744,7 +2260,7 @@ class _TreeBuilder:
             # Step 4.7: the topmost special element below the formatting element.
             furthest_block = None
             for element in self.stack[formatting_index + 1 :]:
-                if element.local_name in _SPECIAL:
+                if _is_special(element):
                     furthest_block = element
                     break
 
@@ -1874,7 +2390,10 @@ class _TreeBuilder:
     def _in_table(self, token):
         token_type = type(token)
         if token_type is Character:
-            if self.stack[-1].local_name in _TABLE_TEXT_CURRENT_NODES:
+            if (
+                self.stack[-1].local_name in _TABLE_TEXT_CURRENT_NODES
+                and self.stack[-1].namespace_uri == HTML_NAMESPACE
+            ):
                 self._pending_table_text = []
                 self.original_insertion_mode = self.insertion_mode
                 self.insertion_mode = self._in_table_text
@@ -2057,7 +2576,7 @@ class _TreeBuilder:
         elif token_type is EndTag:
             name = token.name
             if name == "colgroup":
-                if self.stack[-1].local_name != "colgroup":
+                if not self._current_node_is("colgroup"):
                     return False
                 self._pop()
                 self.insertion_mode = self._in_table
@@ -2070,7 +2589,7 @@ class _TreeBuilder:
         elif token is _EOF:
             self._process_using(self._in_body, token)
             return False
-        if self.stack[-1].local_name != "colgroup":
+        if not self._current_node_is("colgroup"):
             return False
         self._pop()
         self.insertion_mode = self._in_table
@@ -2203,7 +2722,11 @@ class _TreeBuilder:
     def _close_cell(self):
         self._generate_implied_end_tags()
         while len(self.stack) > 1:
-            if self._pop().local_name in ("td", "th"):
+            element = self._pop()
+            if (
+                element.local_name in ("td", "th")
+                and element.namespace_uri == HTML_NAMESPACE
+            ):
                 break
         self._clear_active_formatting_to_marker()
         self.insertion_mode = self._in_row
@@ -2251,15 +2774,33 @@ class _TreeBuilder:
     # "Clear the stack back to a table / table body / table row context"
 
     def _clear_stack_to_table_context(self):
-        while self.stack[-1].local_name not in _TABLE_CONTEXT:
+        while True:
+            element = self.stack[-1]
+            if (
+                element.local_name in _TABLE_CONTEXT
+                and element.namespace_uri == HTML_NAMESPACE
+            ):
+                return
             self._pop()
 
     def _clear_stack_to_table_body_context(self):
-        while self.stack[-1].local_name not in _TABLE_BODY_CONTEXT:
+        while True:
+            element = self.stack[-1]
+            if (
+                element.local_name in _TABLE_BODY_CONTEXT
+                and element.namespace_uri == HTML_NAMESPACE
+            ):
+                return
             self._pop()
 
     def _clear_stack_to_table_row_context(self):
-        while self.stack[-1].local_name not in _TABLE_ROW_CONTEXT:
+        while True:
+            element = self.stack[-1]
+            if (
+                element.local_name in _TABLE_ROW_CONTEXT
+                and element.namespace_uri == HTML_NAMESPACE
+            ):
+                return
             self._pop()
 
     # 13.2.6.4.17 The "after body" insertion mode
@@ -2326,9 +2867,8 @@ class _TreeBuilder:
             if self.stack[-1] is self.stack[0]:
                 return False
             self._pop()
-            if (
-                self.fragment_context_element is None
-                and self.stack[-1].local_name != "frameset"
+            if self.fragment_context_element is None and not self._current_node_is(
+                "frameset"
             ):
                 self.insertion_mode = self._after_frameset
             return False
