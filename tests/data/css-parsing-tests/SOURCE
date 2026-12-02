@@ -1,0 +1,21 @@
+css-parsing-tests
+=================
+
+Upstream: https://github.com/SimonSapin/css-parsing-tests
+Commit:   203ce36bffd617db7f118c551e32794561fb273d
+Date:     2025-09-24
+Vendored: 2026-12-02
+Copied:   LICENSE, README.rst, An+B.json, blocks_contents.json,
+          component_value_list.json, declaration_list.json,
+          one_component_value.json, one_declaration.json, one_rule.json,
+          rule_list.json, stylesheet.json, stylesheet_bytes.json, and the
+          color_*.json files
+
+The suite tests the CSS Syntax Level 3 parsing algorithms. The runner is
+tests/css/conformance/test_syntax.py; it currently runs every file except
+An+B.json and color_*.json, which belong to the selector engine and the
+cascade respectively (see docs/modules/css.md). The LICENSE file is a public
+domain dedication (CC0-style).
+
+Re-vendor by checking out the commit above and copying those files; update
+this file with the new commit and date.
