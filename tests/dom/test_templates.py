@@ -194,6 +194,17 @@ def test_parse_fragment_with_a_template_context_ignores_a_nested_form():
     assert fragment.inner_html == "<form></form>"
 
 
+def test_form_start_tag_in_a_template_table_is_ignored():
+    # "In table" ignores a form start tag while a template is on the stack, so
+    # the table gets no form element (unlike the "in body" step).
+    document = dom.parse("<template><table><form></table></template>")
+
+    template = find_template(document)
+
+    assert template.content.query_selector("form") is None
+    assert template.content.inner_html == "<table></table>"
+
+
 def test_parse_fragment_with_a_template_inside_a_form_ignores_a_form_start_tag():
     document = dom.parse("<form><template></template></form>")
     context = document.query_selector("template")

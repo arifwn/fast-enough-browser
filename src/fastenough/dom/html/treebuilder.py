@@ -1926,15 +1926,10 @@ class _TreeBuilder:
                     self._insert_void_element(token)
                     return False
             elif name == "form":
-                parsing_template_contents = bool(self._open_template_count)
-                if (
-                    self.form_element_pointer is not None
-                    and not parsing_template_contents
-                ):
+                if self._open_template_count or self.form_element_pointer is not None:
                     return False
                 element = self._insert_element(token)
-                if not parsing_template_contents:
-                    self.form_element_pointer = element
+                self.form_element_pointer = element
                 self._pop()
                 return False
         elif token_type is EndTag:
