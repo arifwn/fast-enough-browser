@@ -113,6 +113,10 @@ fastenough/css/
 3. Cascade and computed values for the properties needed by block and inline layout: `display`, box model, `color`, `background-color`, font properties, `width`/`height`, `position` (static only at first).
 4. `@media`, then more properties as `renderer` needs them.
 
+## Consumers outside the browser
+
+The planned sibling projects in [../architecture.md](../architecture.md#planned-sibling-projects) put two requirements on this module beyond what the renderer needs. The above-the-fold CSS generator needs the cascade to report which rules matched an element (with each rule's stylesheet and source position) and needs rules to serialize back to CSS text inside their wrapping at-rules, so tokens must keep their exact source text. The HTML to PDF generator needs print media and CSS Paged Media (`@page`, page break properties).
+
 ## Open questions
 
 - How to handle incremental style invalidation when the DOM mutates (start with recomputing everything, then add invalidation by selector features).

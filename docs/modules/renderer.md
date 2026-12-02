@@ -100,6 +100,10 @@ Empty directory.
 4. Hit testing and incremental re-layout for `ui`.
 5. Tables, flexbox, grid.
 
+## Consumers outside the browser
+
+The planned sibling projects in [../architecture.md](../architecture.md#planned-sibling-projects) use the renderer headlessly. The HTML to PDF generator consumes the display list with its own PDF writer and needs layout fragmentation into pages, so the display list must stay a documented, backend-independent interface ([ADR 0006](../adr/0006-renderer-display-list-and-output-backends.md)) and text runs must carry enough font information to embed fonts. The above-the-fold CSS generator needs the border box of each element after layout. The website thumbnail generator needs `RasterBackend`, the PNG writer and image downscaling.
+
 ## Open questions
 
 - **Fonts without native dependencies.** Options: (a) bundle a bitmap font, simplest but not scalable; (b) a pure Python TrueType/OpenType parser and glyph rasterizer, which is a real project in itself; (c) let `Surface` implementations provide text measurement and drawing, so GUI shells use native text while headless output uses (a) or (b). Likely answer: (c) plus (a) first, then (b).

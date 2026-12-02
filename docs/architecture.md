@@ -115,6 +115,16 @@ The component that runs this loop (the *page driver*) owns the event loop, sched
 | Terminal pixel mode | all, with the terminal shell | The page rasterized and shown as an image in kitty, Ghostty, iTerm2, WezTerm or sixel terminals ([ADR 0012](adr/0012-terminal-color-images-and-pixel-mode.md)). |
 | Standalone GUI browser | all, with a platform shell | `python -m fastenough.browser https://example.com` (or `feb`) |
 
+## Planned sibling projects
+
+Besides the browser, the core modules should support tools built on them as separate projects that depend on `fastenough`, the way `ui` is expected to move out (see [modules/ui.md](modules/ui.md)). Each one is a check that the module APIs are usable outside the browser. None of them is started; the list records what they need, so the core modules do not design it out.
+
+| Project | Uses | Needs from the core modules |
+| --- | --- | --- |
+| HTML to PDF generator | `dom`, `css`, `renderer`, optionally `net` and `js` | Print media (`@media print`) and CSS Paged Media in `css` (`@page` size and margins, `break-before`/`break-after`/`break-inside`); layout fragmentation into pages in `renderer`; a PDF writer that consumes the display list (vector shapes, text with embedded fonts, images), which lives in the sibling project. Text in PDFs depends on the font approach (open question in [modules/renderer.md](modules/renderer.md)). |
+| Above-the-fold (critical) CSS generator | `dom`, `css`, `renderer`, optionally `net` | The rules that matched each element, with their position in the source stylesheet, from the cascade; rules serialized back to CSS text, keeping the at-rules that wrap them (`@media`, `@supports`) and those they depend on (`@font-face`, `@keyframes`, custom properties); element border boxes from layout at one or more viewport sizes, to tell which elements fall in the first viewport. |
+| Website thumbnail generator | `net`, `dom`, `css`, `renderer`, optionally `js` | The headless page driver (open question below), `RasterBackend` and the PNG writer at a fixed viewport size, and a good downscaling filter for small thumbnails. Fast enough rasterization for batch use. |
+
 ## Python version policy
 
 The project tracks the latest CPython release (currently 3.15, pinned in `.tool-versions`). The pure Python modules should avoid CPython-only tricks so that they can also run on other interpreters such as PyPy where feasible. That is a goal, not a guarantee, and is not tested yet.
