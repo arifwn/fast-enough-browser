@@ -14,7 +14,8 @@ In scope:
 - Output backends that consume a display list (see [ADR 0006](../adr/0006-renderer-display-list-and-output-backends.md)):
   - `RasterBackend`: software rasterizer into an RGBA `bytearray`.
   - `PNGWriter`: encodes an RGBA buffer as PNG using only `zlib` and `struct`.
-  - `TextBackend`: maps the layout onto a character grid (lynx/w3m style), with links and form fields as text.
+  - `TextBackend`: maps the layout onto a grid of styled cells (lynx/w3m style): each cell has a character, foreground and background RGB colors, bold/italic/underline/strikethrough, and the link or form field it belongs to. It keeps full colors; reducing them to a terminal's color depth is `ui`'s job ([ADR 0012](../adr/0012-terminal-color-images-and-pixel-mode.md)).
+  - Image-to-cells conversion for text output: scales a decoded image to its box in cells and draws it with half blocks, quadrant or sextant blocks, braille patterns or an ASCII brightness ramp, with dithering for low color depths (ADR 0012).
   - `Surface` protocol: implemented by `ui` shells to draw with native or toolkit primitives (for example hardware-accelerated rectangles and native text).
 - Hit testing (which element is at a point), needed by `ui` for clicks and hover.
 - Image decoding in pure Python for the formats a browser needs most: PNG first (stdlib `zlib`), then GIF, then baseline JPEG. Decoders can be swapped for native ones by `ui`.
@@ -80,7 +81,8 @@ fastenough/renderer/
   backends/
     raster.py        RGBA software rasterizer
     png.py           PNG encoder
-    text.py          character-grid backend
+    text.py          character-grid backend (styled cells)
+    cellart.py       images as character-cell art (blocks, braille, ASCII)
     surface.py       Surface protocol and the adapter that drives it
   fonts/             font loading, metrics, glyph rasterization
   images/            png.py, gif.py, jpeg.py decoders
@@ -93,8 +95,8 @@ Empty directory.
 ## Roadmap
 
 1. Block layout with text in a fixed-width bitmap font, `TextBackend` and `RasterBackend`, PNG output. This is enough for a headless "render a simple page" demo.
-2. Inline layout with proper line breaking, proportional fonts, colors and borders.
-3. Images, then floats and positioning.
+2. Inline layout with proper line breaking, proportional fonts, colors and borders. `TextBackend` cells carry CSS colors and text attributes from here on.
+3. Images, then floats and positioning. In text output, images become character-cell art (half blocks first, then braille, quadrants, sextants and ASCII).
 4. Hit testing and incremental re-layout for `ui`.
 5. Tables, flexbox, grid.
 
@@ -104,3 +106,4 @@ Empty directory.
 - **Text shaping and bidi.** Complex scripts need shaping (what HarfBuzz does) and the Unicode bidi algorithm. Start with simple left-to-right text and per-character advance widths.
 - **Rasterizer performance.** Pure Python per-pixel loops are slow. Mitigations: work on spans instead of pixels, use `bytearray` slice assignment for fills, cache rendered glyphs, and accept that `ui` backends will usually draw with toolkit primitives instead.
 - How the text backend represents layout features that do not map onto a grid (overlapping boxes, positioned elements).
+- **Raster speed for the terminal's pixel mode** ([ADR 0012](../adr/0012-terminal-color-images-and-pixel-mode.md)). Pixel mode rasterizes the whole viewport on every change, so it is the most demanding user of `RasterBackend`. Rasterizing a strip taller than the viewport, painting only damaged regions and caching glyphs all help; whether pure Python is fast enough for comfortable scrolling is not known yet.

@@ -34,6 +34,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0009](0009-platform-shells-extras-and-discovery.md) | Platform shells, extras and shell discovery | Accepted |
 | [0010](0010-stdlib-terminal-shell.md) | Standard library terminal shell | Accepted |
 | [0011](0011-element-namespaces.md) | Element namespaces | Accepted |
+| [0012](0012-terminal-color-images-and-pixel-mode.md) | Terminal colors, character-cell images and pixel mode | Accepted |
 
 ## Template
 

@@ -15,7 +15,10 @@ In scope:
 - Platform shells, each a thin adapter that implements a small shell interface:
   - Desktop shells named after the desktop or toolkit they target: `gnome` (GTK 4), `macos` (AppKit), `windows` (toolkit not decided).
   - Android shell.
-  - The `terminal` shell, part of the base install: a modern TUI built on VT escape sequences with the standard library only, no `curses` (which Windows lacks) and no TUI framework ([ADR 0010](../adr/0010-stdlib-terminal-shell.md)). It renders pages with the renderer's `TextBackend`.
+  - The `terminal` shell, part of the base install: a modern TUI built on VT escape sequences with the standard library only, no `curses` (which Windows lacks) and no TUI framework ([ADR 0010](../adr/0010-stdlib-terminal-shell.md)). It has three output levels, picked from the terminal's detected capabilities and overridable by the user ([ADR 0012](../adr/0012-terminal-color-images-and-pixel-mode.md)):
+    - **Text mode** (default): pages from the renderer's `TextBackend` with CSS colors and text attributes, reduced to the terminal's color depth (24-bit, 256, 16 or none; off with `NO_COLOR`).
+    - **Character-cell images** in text mode: half blocks, quadrants, sextants, braille or ASCII, for terminals without a graphics protocol.
+    - **Real images and pixel mode** on terminals with the kitty graphics protocol (kitty, Ghostty, WezTerm, Konsole), iTerm2 inline images (iTerm2, WezTerm) or sixel (foot, Windows Terminal, xterm): either real images inside the text layout, or the whole page rasterized by `RasterBackend` and shown as an image, so it looks as it would in a GUI shell, like viu does for single images. The encoders are our own, standard library only.
 - Settings, such as the JavaScript engine choice (`python`, `spidermonkey`, `v8`, when installed), the default page, and the shell to use.
 - Shell discovery and selection: finding installed shells through entry points, which ones to try on each platform, and falling back when one cannot run ([ADR 0009](../adr/0009-platform-shells-extras-and-discovery.md)). The command line itself (`feb [URL]`, `--shell`, `--list-shells`, later `--js-engine` and headless commands such as `screenshot`) is parsed by `fastenough.browser`, which then calls into `ui`.
 
@@ -83,6 +86,10 @@ fastenough/ui/
     terminal.py     terminal shell (VT escape sequences, stdlib only)
   term/             terminal layer for the terminal shell: output, POSIX and
                     Windows input backends, small widget set
+    capabilities.py color depth, graphics protocol and cell pixel size
+                    detection (environment and terminal queries), overrides
+    color.py        color quantization to 256/16 colors, SGR output
+    graphics.py     kitty, iTerm2 and sixel image encoders
 ```
 
 Shells are named after the desktop or toolkit they target, and their extras use the same name. Shells that share a toolkit can share an implementation module.
@@ -95,7 +102,9 @@ Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `feb --l
 
 ## Roadmap
 
-1. Terminal shell plus a minimal page driver: open a URL, render with `TextBackend`, follow links with the keyboard. It needs no third-party dependency and exercises the whole pipeline. A lynx-style `--dump` mode for non-interactive use comes with it.
+1. Terminal shell plus a minimal page driver: open a URL, render with `TextBackend`, follow links with the keyboard. It needs no third-party dependency and exercises the whole pipeline. A lynx-style `--dump` mode for non-interactive use comes with it. Colors and text attributes come with it too, with capability detection and the `--color` override.
+   - 1a. Terminal images as character-cell art (half blocks first, then braille, quadrants, sextants, ASCII), with the `--images` override. Needs the renderer's image decoders.
+   - 1b. Terminal graphics protocols: real images inside text mode through kitty, iTerm2 and sixel, then pixel mode (`--render=pixels`), which shows the rasterized page and maps mouse input to page pixels. Needs `RasterBackend` with readable text.
 2. GNOME shell.
 3. Tabs, history, settings, JS engine selection.
 4. macOS shell, then Windows shell (toolkit decided then).
@@ -108,3 +117,5 @@ Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `feb --l
 - **Event loop.** Whether the page driver is built on `asyncio` with each shell integrating its toolkit loop, or the shell's loop drives the page with periodic ticks. This interacts with the sync/async question in [net.md](net.md).
 - **Headless driver location.** The page driver is needed by headless screenshots too, which should not require `ui`. It may belong in a small module of its own (for example `fastenough.driver`; `fastenough.browser` is taken by the launcher) that `ui` builds on.
 - Whether the chrome itself (address bar, tabs) is drawn with native widgets or rendered as HTML by `fastenough` itself.
+- **Terminal page colors.** A page's background colors can clash with the terminal's own theme (a dark terminal showing a white page). ADR 0012 allows full colors, foreground only, or none; which one is the default is open.
+- **Pixel mode scrolling.** Whether to re-send the whole viewport on scroll, keep a taller rendered image and move its placement (kitty can display part of an image), or combine both. It depends on how fast the rasterizer turns out to be.

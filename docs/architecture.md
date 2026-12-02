@@ -111,7 +111,8 @@ The component that runs this loop (the *page driver*) owns the event loop, sched
 | Library: run JavaScript | `js` | Embedding a JS interpreter in a Python app. |
 | Library: scripted DOM | `dom`, `js`, `webapi` | Running page scripts against a parsed document without rendering. |
 | Headless rendering | `net`, `dom`, `css`, `renderer` (+ `js`) | Generating a PNG screenshot of a page. |
-| Text-mode browser | all, with the terminal shell | A lynx-like browser in a console. |
+| Text-mode browser | all, with the terminal shell | A lynx-like browser in a console, with colors and images drawn as block or braille characters when the terminal allows. |
+| Terminal pixel mode | all, with the terminal shell | The page rasterized and shown as an image in kitty, Ghostty, iTerm2, WezTerm or sixel terminals ([ADR 0012](adr/0012-terminal-color-images-and-pixel-mode.md)). |
 | Standalone GUI browser | all, with a platform shell | `python -m fastenough.browser https://example.com` (or `feb`) |
 
 ## Python version policy
