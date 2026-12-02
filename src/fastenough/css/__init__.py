@@ -1,6 +1,28 @@
-"""CSS support: syntax (``tokenizer`` and ``parser``), selector engine and the user-agent stylesheet.
+"""CSS support: syntax (``tokenizer`` and ``parser``), selector engine, stylesheets and the cascade.
 
 This package depends only on the standard library. It never imports ``fastenough.dom``:
 selectors match against any object implementing the element protocol described in
 ``fastenough.css.selectors``.
+
+``parse_stylesheet`` here returns a :class:`StyleSheet` with compiled selectors and an
+origin; :func:`fastenough.css.parser.parse_stylesheet` keeps returning the raw parser
+rule list.
 """
+
+from .cascade import StyleResolver
+from .stylesheet import (
+    Origin,
+    StyleRule,
+    StyleSheet,
+    default_stylesheet,
+    parse_stylesheet,
+)
+
+__all__ = [
+    "Origin",
+    "StyleResolver",
+    "StyleRule",
+    "StyleSheet",
+    "default_stylesheet",
+    "parse_stylesheet",
+]

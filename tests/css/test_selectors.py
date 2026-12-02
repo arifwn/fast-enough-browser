@@ -145,6 +145,30 @@ def test_attribute_selectors(tree, selector, matches):
     assert bool(ids(tree, f"p{selector}")) == matches
 
 
+@pytest.mark.parametrize(
+    ("selector", "name", "href", "expected"),
+    [
+        pytest.param(":link", "a", "/page", True, id="a-with-href"),
+        pytest.param(":any-link", "a", "/page", True, id="any-link-a"),
+        pytest.param(":link", "area", "/page", True, id="area-with-href"),
+        pytest.param(":link", "a", None, False, id="a-without-href"),
+        pytest.param(":any-link", "div", "/page", False, id="not-a-link-element"),
+        pytest.param(":visited", "a", "/page", False, id="visited-never-matches"),
+    ],
+)
+def test_link_pseudo_classes(selector, name, href, expected):
+    attributes = {"href": href} if href is not None else {}
+
+    assert selectors.compile(selector).matches(E(name, attributes)) is expected
+
+
+def test_link_pseudo_classes_do_not_match_foreign_elements():
+    element = E("a", {"href": "/page"})
+    element.namespace_uri = "http://www.w3.org/2000/svg"
+
+    assert not selectors.compile(":link").matches(element)
+
+
 def test_select_excludes_root(tree):
     ul = selectors.compile("#list").select(tree).__next__()
 
@@ -166,6 +190,9 @@ def test_select_excludes_root(tree):
         (":is(li, .a)", (0, 1, 0)),
         (":where(#x) li", (0, 0, 1)),
         ("li:nth-child(2n)", (0, 1, 1)),
+        (":link", (0, 1, 0)),
+        (":any-link", (0, 1, 0)),
+        (":visited", (0, 1, 0)),
     ],
 )
 def test_specificity(selector, specificity):

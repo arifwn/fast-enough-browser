@@ -6,9 +6,9 @@ contents, custom properties containing blocks, ParseError placement, very
 deep nesting and linear-time scaling.
 """
 
+import gc
 import random
 import time
-from importlib.resources import files
 
 import pytest
 
@@ -246,6 +246,26 @@ def test_deeply_nested_blocks_do_not_recurse():
     assert isinstance(values[0], parser.SimpleBlock)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("a { color: red }", id="rule"),
+        pytest.param('input[type="hidden" i]', id="attribute-selector"),
+        pytest.param("calc(1px + 2%)", id="function"),
+        pytest.param("url( foo )", id="url"),
+        pytest.param("a{b:c", id="unclosed-block"),
+        pytest.param("calc(1px", id="unclosed-function"),
+        pytest.param("[](){}", id="empty-blocks"),
+        pytest.param("a\\41 b", id="escape"),
+        pytest.param("", id="empty"),
+    ],
+)
+def test_parser_source_text_round_trips(text):
+    values = parser.parse_component_value_list(text)
+
+    assert parser.source_text(values) == tokenizer.preprocess(text)
+
+
 def test_no_input_raises():
     entry_points = [
         tokenizer.tokenize,
@@ -275,24 +295,31 @@ def test_no_input_raises():
                 ) from error
 
 
-def test_user_agent_stylesheet_parses():
-    path = files("fastenough") / "css" / "data" / "default_css" / "html.css"
-    rules = parser.parse_stylesheet(path.read_text(encoding="utf-8"))
+def _best_times(operation, small_text, large_text, runs=5):
+    """Best-of-``runs`` timings for both sizes, measured alternately.
 
-    errors = [rule for rule in rules if isinstance(rule, ParseError)]
-    assert errors == []
-    assert len(rules) > 100
-
-
-def _best_time(operation, text, runs=3):
-    best = None
-    for _ in range(runs):
-        start = time.perf_counter()
-        operation(text)
-        elapsed = time.perf_counter() - start
-        if best is None or elapsed < best:
-            best = elapsed
-    return best
+    The inputs take tens of milliseconds, so a collection during a run can
+    dominate the measurement. Interleaving the sizes also keeps the two runs
+    under comparable machine load; measuring all small runs first and then all
+    large ones made the ratio swing between about 2x and 7x on a noisy machine.
+    """
+    best_small = best_large = None
+    gc.disable()
+    try:
+        for _ in range(runs):
+            for text, small in ((small_text, True), (large_text, False)):
+                gc.collect()
+                start = time.perf_counter()
+                operation(text)
+                elapsed = time.perf_counter() - start
+                if small:
+                    if best_small is None or elapsed < best_small:
+                        best_small = elapsed
+                elif best_large is None or elapsed < best_large:
+                    best_large = elapsed
+    finally:
+        gc.enable()
+    return best_small, best_large
 
 
 def _long_string(size):
@@ -327,28 +354,29 @@ def _nested_blocks(size):
 @pytest.mark.parametrize(
     ("operation", "build", "size"),
     [
-        pytest.param(tokenizer.tokenize, _long_string, 20_000, id="long-string"),
-        pytest.param(tokenizer.tokenize, _long_comment, 20_000, id="long-comment"),
-        pytest.param(tokenizer.tokenize, _long_ident, 20_000, id="long-ident"),
-        pytest.param(tokenizer.tokenize, _long_unterminated_url, 20_000, id="long-url"),
-        pytest.param(parser.parse_stylesheet, _many_rules, 2_000, id="many-rules"),
+        pytest.param(tokenizer.tokenize, _long_string, 500_000, id="long-string"),
+        pytest.param(tokenizer.tokenize, _long_comment, 10_000_000, id="long-comment"),
+        pytest.param(tokenizer.tokenize, _long_ident, 700_000, id="long-ident"),
+        pytest.param(
+            tokenizer.tokenize, _long_unterminated_url, 200_000, id="long-url"
+        ),
+        pytest.param(parser.parse_stylesheet, _many_rules, 10_000, id="many-rules"),
         pytest.param(
             parser.parse_declaration_list,
             _many_declarations,
-            2_000,
+            10_000,
             id="many-declarations",
         ),
         pytest.param(
             parser.parse_component_value_list,
             _nested_blocks,
-            5_000,
+            20_000,
             id="nested-blocks",
         ),
     ],
 )
 def test_parsing_time_grows_linearly(operation, build, size):
-    small_time = _best_time(operation, build(size))
-    large_time = _best_time(operation, build(size * 4))
+    small_time, large_time = _best_times(operation, build(size), build(size * 4))
 
     assert large_time < small_time * 6, (
         f"parsing 4x the input took {large_time / small_time:.1f}x as long"

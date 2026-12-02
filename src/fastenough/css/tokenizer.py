@@ -5,9 +5,11 @@ Level 3 (https://drafts.csswg.org/css-syntax-3/). Every algorithm here is named
 after the spec's term, with a comment at the step that names it.
 
 The public entry point is :func:`tokenize`, which preprocesses the input stream
-("3.3. Preprocessing the input stream") and returns a flat list of tokens. A
-comment is not a token: like the spec's tokenizer, comments are consumed and
-dropped. The tokenizer can also yield :class:`ParseError` nodes for
+("3.3. Preprocessing the input stream") and returns a flat list of tokens. Every
+token keeps ``source_text``, the exact slice of the preprocessed input it was
+consumed from, so concatenating the tokens' source text reproduces comment-free
+input. A comment is not a token: like the spec's tokenizer, comments are
+consumed and dropped. The tokenizer can also yield :class:`ParseError` nodes for
 tokenizer-level parse errors that the suite represents as nodes next to the
 token that triggered them (an unterminated string or unquoted URL at EOF).
 
@@ -107,22 +109,30 @@ class ParseError:
 class Token:
     """Base class for CSS tokens.
 
-    ``representation`` is the source text consumed for the token ("4.2.
-    Definitions"). The spec uses it for the few algorithms that look at the
-    original spelling; the suite exposes it for numeric tokens. Tokens produced
-    directly by an algorithm, rather than by the tokenizer, have an empty
-    representation.
+    ``source_text`` is the exact slice of the preprocessed input that the token
+    was consumed from ("4.2. Definitions"). Concatenating the source text of
+    every token gives back the preprocessed input, except for comments, which
+    the tokenizer consumes and drops as the spec does.
+
+    The numeric tokens (``NumberToken``, ``PercentageToken`` and
+    ``DimensionToken``) also keep ``representation`` with the spec's meaning:
+    the number part as written, which is only the whole token's source text
+    for a number. ``5%`` has the representation ``"5"`` and the source text
+    ``"5%"``.
+
+    Tokens produced directly by an algorithm, rather than by the tokenizer,
+    have an empty source text.
     """
 
-    __slots__ = ("representation",)
+    __slots__ = ("source_text",)
 
     type = None
 
-    def __init__(self, representation=""):
-        self.representation = representation
+    def __init__(self, source_text=""):
+        self.source_text = source_text
 
     def __repr__(self):
-        return f"{type(self).__name__}({self.representation!r})"
+        return f"{type(self).__name__}({self.source_text!r})"
 
 
 class WhitespaceToken(Token):
@@ -134,8 +144,8 @@ class IdentToken(Token):
     __slots__ = ("value",)
     type = "ident"
 
-    def __init__(self, value, representation=""):
-        super().__init__(representation)
+    def __init__(self, value, source_text=""):
+        super().__init__(source_text)
         self.value = value
 
     def __repr__(self):
@@ -146,8 +156,8 @@ class FunctionToken(Token):
     __slots__ = ("value",)
     type = "function"
 
-    def __init__(self, value, representation=""):
-        super().__init__(representation)
+    def __init__(self, value, source_text=""):
+        super().__init__(source_text)
         self.value = value
 
     def __repr__(self):
@@ -158,8 +168,8 @@ class AtKeywordToken(Token):
     __slots__ = ("value",)
     type = "at-keyword"
 
-    def __init__(self, value, representation=""):
-        super().__init__(representation)
+    def __init__(self, value, source_text=""):
+        super().__init__(source_text)
         self.value = value
 
     def __repr__(self):
@@ -170,8 +180,8 @@ class HashToken(Token):
     __slots__ = ("is_id", "value")
     type = "hash"
 
-    def __init__(self, value, is_id, representation=""):
-        super().__init__(representation)
+    def __init__(self, value, is_id, source_text=""):
+        super().__init__(source_text)
         self.value = value
         self.is_id = is_id
 
@@ -183,8 +193,8 @@ class StringToken(Token):
     __slots__ = ("value",)
     type = "string"
 
-    def __init__(self, value, representation=""):
-        super().__init__(representation)
+    def __init__(self, value, source_text=""):
+        super().__init__(source_text)
         self.value = value
 
     def __repr__(self):
@@ -200,8 +210,8 @@ class URLToken(Token):
     __slots__ = ("value",)
     type = "url"
 
-    def __init__(self, value, representation=""):
-        super().__init__(representation)
+    def __init__(self, value, source_text=""):
+        super().__init__(source_text)
         self.value = value
 
     def __repr__(self):
@@ -217,8 +227,8 @@ class DelimToken(Token):
     __slots__ = ("value",)
     type = "delim"
 
-    def __init__(self, value, representation=""):
-        super().__init__(representation)
+    def __init__(self, value, source_text=""):
+        super().__init__(source_text)
         self.value = value
 
     def __repr__(self):
@@ -226,40 +236,43 @@ class DelimToken(Token):
 
 
 class NumberToken(Token):
-    __slots__ = ("is_integer", "value")
+    __slots__ = ("is_integer", "representation", "value")
     type = "number"
 
-    def __init__(self, value, is_integer, representation=""):
-        super().__init__(representation)
+    def __init__(self, value, is_integer, representation="", source_text=""):
+        super().__init__(source_text)
         self.value = value
         self.is_integer = is_integer
+        self.representation = representation
 
     def __repr__(self):
         return f"NumberToken({self.representation!r}, value={self.value!r})"
 
 
 class PercentageToken(Token):
-    __slots__ = ("is_integer", "value")
+    __slots__ = ("is_integer", "representation", "value")
     type = "percentage"
 
-    def __init__(self, value, is_integer, representation=""):
-        super().__init__(representation)
+    def __init__(self, value, is_integer, representation="", source_text=""):
+        super().__init__(source_text)
         self.value = value
         self.is_integer = is_integer
+        self.representation = representation
 
     def __repr__(self):
         return f"PercentageToken({self.representation!r}, value={self.value!r})"
 
 
 class DimensionToken(Token):
-    __slots__ = ("is_integer", "unit", "value")
+    __slots__ = ("is_integer", "representation", "unit", "value")
     type = "dimension"
 
-    def __init__(self, value, is_integer, unit, representation=""):
-        super().__init__(representation)
+    def __init__(self, value, is_integer, unit, representation="", source_text=""):
+        super().__init__(source_text)
         self.value = value
         self.is_integer = is_integer
         self.unit = unit
+        self.representation = representation
 
     def __repr__(self):
         return f"DimensionToken({self.representation!r}, unit={self.unit!r})"
@@ -269,8 +282,8 @@ class UnicodeRangeToken(Token):
     __slots__ = ("end", "start")
     type = "unicode-range"
 
-    def __init__(self, start, end, representation=""):
-        super().__init__(representation)
+    def __init__(self, start, end, source_text=""):
+        super().__init__(source_text)
         self.start = start
         self.end = end
 
@@ -440,10 +453,10 @@ class _Tokenizer:
             return self.consume_hash_token(start)
         if char == "(":
             self.pos += 1
-            return OpenParenToken(self.representation(start))
+            return OpenParenToken(self.source_text(start))
         if char == ")":
             self.pos += 1
-            return CloseParenToken(self.representation(start))
+            return CloseParenToken(self.source_text(start))
         if char == "+":
             if self.starts_number():
                 return self.consume_numeric_token()
@@ -479,7 +492,7 @@ class _Tokenizer:
             if self.starts_ident_sequence(self.pos + 1):
                 self.pos += 1
                 value = self.consume_ident_sequence()
-                return AtKeywordToken(value, self.representation(start))
+                return AtKeywordToken(value, self.source_text(start))
             return self.consume_delim_token()
         if char == "[":
             self.pos += 1
@@ -507,7 +520,8 @@ class _Tokenizer:
             return self.consume_ident_like_token(start)
         return self.consume_delim_token()
 
-    def representation(self, start):
+    def source_text(self, start):
+        """The preprocessed input slice consumed since ``start``."""
         return self.text[start : self.pos]
 
     def consume_whitespace(self):
@@ -521,9 +535,10 @@ class _Tokenizer:
         return WhitespaceToken(text[start:pos])
 
     def consume_delim_token(self):
+        start = self.pos
         char = self.text[self.pos]
         self.pos += 1
-        return DelimToken(char)
+        return DelimToken(char, self.source_text(start))
 
     # -- 4.3.2 Consume comments ----------------------------------------------
 
@@ -539,14 +554,19 @@ class _Tokenizer:
     # -- 4.3.3 Consume a numeric token ---------------------------------------
 
     def consume_numeric_token(self):
-        value, is_integer, number_representation = self.consume_number()
+        start = self.pos
+        value, is_integer, representation = self.consume_number()
         if self.starts_ident_sequence():
             unit = self.consume_ident_sequence()
-            return DimensionToken(value, is_integer, unit, number_representation)
+            return DimensionToken(
+                value, is_integer, unit, representation, self.source_text(start)
+            )
         if self.peek() == "%":
             self.pos += 1
-            return PercentageToken(value, is_integer, number_representation)
-        return NumberToken(value, is_integer, number_representation)
+            return PercentageToken(
+                value, is_integer, representation, self.source_text(start)
+            )
+        return NumberToken(value, is_integer, representation, self.source_text(start))
 
     # -- 4.3.4 Consume an ident-like token -----------------------------------
 
@@ -563,12 +583,12 @@ class _Tokenizer:
             if (first != "" and first in "\"'") or (
                 first in _WHITESPACE and second != "" and second in "\"'"
             ):
-                return FunctionToken(value, self.representation(start))
+                return FunctionToken(value, self.source_text(start))
             return self.consume_url_token(start)
         if self.peek() == "(":
             self.pos += 1
-            return FunctionToken(value, self.representation(start))
-        return IdentToken(value, self.representation(start))
+            return FunctionToken(value, self.source_text(start))
+        return IdentToken(value, self.source_text(start))
 
     def is_whitespace(self, index):
         if index < self.length:
@@ -589,18 +609,17 @@ class _Tokenizer:
             if char == ending:
                 chunks.append(text[chunk_start : self.pos])
                 self.pos += 1
-                return StringToken("".join(chunks), self.representation(start))
+                return StringToken("".join(chunks), self.source_text(start))
             if char == _NEWLINE:
                 # Reconsume the newline; a whitespace token follows.
-                chunks.append(text[chunk_start : self.pos])
-                return BadStringToken("".join(chunks))
+                return BadStringToken(self.source_text(start))
             if char == "\\":
                 chunks.append(text[chunk_start : self.pos])
                 self.pos += 1
                 if self.pos >= length:
                     # Escaped EOF: "do nothing"; the EOF step reports it.
                     self.error = "eof-in-string"
-                    return StringToken("".join(chunks), self.representation(start))
+                    return StringToken("".join(chunks), self.source_text(start))
                 if text[self.pos] == _NEWLINE:
                     self.pos += 1
                 else:
@@ -611,7 +630,7 @@ class _Tokenizer:
         # EOF in a string: a parse error, but the string token is returned.
         chunks.append(text[chunk_start : self.pos])
         self.error = "eof-in-string"
-        return StringToken("".join(chunks), self.representation(start))
+        return StringToken("".join(chunks), self.source_text(start))
 
     # -- 4.3.6 Consume a url token -------------------------------------------
 
@@ -628,22 +647,22 @@ class _Tokenizer:
             if char == ")":
                 chunks.append(text[chunk_start : self.pos])
                 self.pos += 1
-                return URLToken("".join(chunks), self.representation(start))
+                return URLToken("".join(chunks), self.source_text(start))
             if char in _WHITESPACE:
                 chunks.append(text[chunk_start : self.pos])
                 while self.is_whitespace(self.pos):
                     self.pos += 1
                 if self.pos >= length:
                     self.error = "eof-in-url"
-                    return URLToken("".join(chunks), self.representation(start))
+                    return URLToken("".join(chunks), self.source_text(start))
                 if text[self.pos] == ")":
                     self.pos += 1
-                    return URLToken("".join(chunks), self.representation(start))
+                    return URLToken("".join(chunks), self.source_text(start))
                 self.consume_remnants_of_bad_url()
-                return BadURLToken(self.representation(start))
+                return BadURLToken(self.source_text(start))
             if char in "\"'(" or _is_non_printable(char):
                 self.consume_remnants_of_bad_url()
-                return BadURLToken(self.representation(start))
+                return BadURLToken(self.source_text(start))
             if char == "\\":
                 if self.valid_escape():
                     chunks.append(text[chunk_start : self.pos])
@@ -652,12 +671,12 @@ class _Tokenizer:
                     chunk_start = self.pos
                     continue
                 self.consume_remnants_of_bad_url()
-                return BadURLToken(self.representation(start))
+                return BadURLToken(self.source_text(start))
             self.pos += 1
         # EOF in a url: a parse error, but the url token is returned.
         chunks.append(text[chunk_start : self.pos])
         self.error = "eof-in-url"
-        return URLToken("".join(chunks), self.representation(start))
+        return URLToken("".join(chunks), self.source_text(start))
 
     # -- 4.3.7 Consume an escaped code point ---------------------------------
 
@@ -848,7 +867,7 @@ class _Tokenizer:
                 range_end = int(self.text[second_start : self.pos], 16)
             else:
                 range_end = range_start
-        return UnicodeRangeToken(range_start, range_end, self.representation(start))
+        return UnicodeRangeToken(range_start, range_end, self.source_text(start))
 
     # -- 4.3.15 Consume the remnants of a bad url ----------------------------
 
@@ -871,5 +890,5 @@ class _Tokenizer:
             is_id = self.starts_ident_sequence(self.pos + 1)
             self.pos += 1
             value = self.consume_ident_sequence()
-            return HashToken(value, is_id, self.representation(start))
+            return HashToken(value, is_id, self.source_text(start))
         return self.consume_delim_token()

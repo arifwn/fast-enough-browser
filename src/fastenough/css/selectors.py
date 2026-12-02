@@ -6,7 +6,9 @@ the descendant, child (``>``), next-sibling (``+``) and subsequent-sibling (``~`
 combinators, selector lists, and the pseudo-classes ``:root``, ``:first-child``,
 ``:last-child``, ``:only-child``, ``:first-of-type``, ``:last-of-type``,
 ``:only-of-type``, ``:nth-child()``, ``:nth-last-child()``, ``:nth-of-type()``,
-``:nth-last-of-type()``, ``:not()``, ``:is()`` and ``:where()``.
+``:nth-last-of-type()``, ``:not()``, ``:is()``, ``:where()``, ``:link``,
+``:any-link`` (HTML ``a`` and ``area`` elements with an ``href`` attribute) and
+``:visited`` (never matches, because there is no history).
 
 Anything else (pseudo-elements, namespaces, other pseudo-classes) raises
 ``SelectorError`` instead of silently matching nothing.
@@ -62,7 +64,13 @@ _SIMPLE_PSEUDO_CLASSES = {
     "last-of-type": ("nth", "nth-last-of-type", 0, 1),
     "only-child": ("only", "child"),
     "only-of-type": ("only", "type"),
+    "link": ("link",),
+    "any-link": ("link",),
+    "visited": ("visited",),
 }
+
+# HTML elements that are hyperlinks when they have an href attribute.
+_LINK_ELEMENTS = frozenset({"a", "area"})
 
 
 class SelectorError(ValueError):
@@ -93,6 +101,29 @@ class ComplexSelector:
 
     def matches(self, element) -> bool:
         return _match_from(self, len(self.compounds) - 1, element)
+
+    def rightmost_keys(self) -> tuple[tuple[str, str], ...]:
+        """Index keys for the rightmost compound, most selective first.
+
+        The keys are ``("id", value)``, then one ``("class", value)`` per
+        class in source order, then ``("type", name)``. The type name is the
+        lowercased form the matcher uses for HTML; foreign elements look up
+        the same lowercased form and the full match enforces the case rules
+        of ADR 0011. A universal or bare pseudo-class compound returns no
+        keys. The cascade indexes a selector under its first key, or in the
+        universal bucket when there is none.
+        """
+        compound = self.compounds[-1]
+        keys = []
+        for item in compound.filters:
+            if item[0] == "id":
+                keys.append(("id", item[1]))
+        for item in compound.filters:
+            if item[0] == "class":
+                keys.append(("class", item[1]))
+        if compound.type_name not in (None, "*"):
+            keys.append(("type", compound.type_name))
+        return tuple(keys)
 
 
 class Selector:
@@ -476,6 +507,15 @@ def _match_filter(item: tuple, element) -> bool:
             )
         case ("root",):
             return element.parent_element is None
+        case ("link",):
+            return (
+                _is_html(element)
+                and element.local_name in _LINK_ELEMENTS
+                and element.get_attribute("href") is not None
+            )
+        case ("visited",):
+            # There is no browsing history in the engine yet.
+            return False
         case ("not", selectors):
             return not any(selector.matches(element) for selector in selectors)
         case ("is" | "where", selectors):

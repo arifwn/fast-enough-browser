@@ -2,8 +2,10 @@
 
 The conformance suite covers the bulk of the tokenizer; these tests focus on
 the corners it represents poorly: preprocessing, escapes at EOF, URLs, number
-representations, unicode ranges and comments.
+representations, unicode ranges, comments and the source text round trip.
 """
+
+import random
 
 import pytest
 
@@ -52,7 +54,7 @@ def test_input_preprocessing(text, expected):
 
 
 def test_input_preprocessing_values():
-    assert tokenizer.tokenize("a\r\nb")[1].representation == "\n"
+    assert tokenizer.tokenize("a\r\nb")[1].source_text == "\n"
     assert tokenizer.tokenize("\0")[0].value == "\ufffd"
     assert tokenizer.tokenize("\ud800")[0].value == "\ufffd"
 
@@ -241,6 +243,69 @@ def test_cdo_and_cdc():
         "WhitespaceToken",
         "CDCToken",
     ]
+
+
+@pytest.mark.parametrize(
+    ("text", "kwargs"),
+    [
+        pytest.param("a", {}, id="ident"),
+        pytest.param("foo(", {}, id="function"),
+        pytest.param("@media", {}, id="at-keyword"),
+        pytest.param("#id", {}, id="hash"),
+        pytest.param('"text"', {}, id="string"),
+        pytest.param("'a\nb'", {}, id="bad-string"),
+        pytest.param("url(foo)", {}, id="url"),
+        pytest.param("url(foo bar)", {}, id="bad-url"),
+        pytest.param("+", {}, id="delim"),
+        pytest.param("-12.5e2", {}, id="number"),
+        pytest.param("50%", {}, id="percentage"),
+        pytest.param("3px", {}, id="dimension"),
+        pytest.param("u+1-2f", {"unicode_ranges_allowed": True}, id="unicode-range"),
+        pytest.param(" \n\t", {}, id="whitespace"),
+        pytest.param("<!--", {}, id="cdo"),
+        pytest.param("-->", {}, id="cdc"),
+        pytest.param(":;,[](){}", {}, id="punctuation"),
+        pytest.param("\\41 b", {}, id="escape"),
+        pytest.param("url(foo", {}, id="url-at-eof"),
+        pytest.param('"text', {}, id="string-at-eof"),
+    ],
+)
+def test_source_text_round_trips(text, kwargs):
+    tokens = tokenizer.tokenize(text, **kwargs)
+    source = "".join(
+        token.source_text
+        for token in tokens
+        if not isinstance(token, tokenizer.ParseError)
+    )
+
+    assert source == tokenizer.preprocess(text)
+
+
+def test_source_text_of_numeric_tokens_is_the_whole_token():
+    percentage = _single("50%", PercentageToken)
+    dimension = _single("3px", DimensionToken)
+    number = _single("12", NumberToken)
+
+    assert (percentage.representation, percentage.source_text) == ("50", "50%")
+    assert (dimension.representation, dimension.source_text) == ("3", "3px")
+    assert (number.representation, number.source_text) == ("12", "12")
+
+
+def test_source_text_round_trips_random_input():
+    # No "/" or "*": comments would be dropped and the comparison would fail.
+    alphabet = "ab{}[]()'\"\\;:!#@ \n\r\f\0-+.,%0123456789uU?~|^$=<>&\ud800\u00e9"
+    random_source = random.Random(20261203)
+    for _ in range(500):
+        text = "".join(
+            random_source.choice(alphabet) for _ in range(random_source.randrange(60))
+        )
+        tokens = tokenizer.tokenize(text)
+        source = "".join(
+            token.source_text
+            for token in tokens
+            if not isinstance(token, tokenizer.ParseError)
+        )
+        assert source == tokenizer.preprocess(text), repr(text)
 
 
 def test_selector_operators_are_delims_not_tokens():

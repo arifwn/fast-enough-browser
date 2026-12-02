@@ -55,6 +55,7 @@ __all__ = [
     "parse_stylesheet",
     "parse_stylesheet_contents",
     "parse_unicode_range_descriptor",
+    "source_text",
 ]
 
 _OPEN_TOKENS = (OpenCurlyToken, OpenSquareToken, OpenParenToken)
@@ -116,31 +117,71 @@ class Declaration:
 
 
 class SimpleBlock:
-    """A ``{}``, ``[]`` or ``()`` block and its component values."""
+    """A ``{}``, ``[]`` or ``()`` block and its component values.
 
-    __slots__ = ("content", "type")
+    ``closed`` is false when the input ended before the matching closing
+    token; :func:`source_text` needs it to decide whether to write the closing
+    character.
+    """
 
-    def __init__(self, type, content):
+    __slots__ = ("closed", "content", "type")
+
+    def __init__(self, type, content, closed=True):
         self.type = type
         self.content = content
+        self.closed = closed
 
     def __repr__(self):
-        return f"SimpleBlock({self.type!r}, {self.content!r})"
+        return f"SimpleBlock({self.type!r}, {self.content!r}, closed={self.closed})"
 
 
 class Function:
-    """A function and its argument component values."""
+    """A function and its argument component values.
 
-    __slots__ = ("arguments", "name")
+    ``closed`` is false when the input ended before the closing ``)``.
+    """
+
+    __slots__ = ("arguments", "closed", "name")
 
     type = "function-block"
 
-    def __init__(self, name, arguments):
+    def __init__(self, name, arguments, closed=True):
         self.name = name
         self.arguments = arguments
+        self.closed = closed
 
     def __repr__(self):
-        return f"Function({self.name!r}, {self.arguments!r})"
+        return f"Function({self.name!r}, {self.arguments!r}, closed={self.closed})"
+
+
+def source_text(component_values):
+    """Serialize a list of component values back to CSS text.
+
+    Every token carries the exact slice of the preprocessed input it came
+    from, so the result equals the input (after preprocessing) when the input
+    has no comments: comments are dropped by the tokenizer. Blocks and
+    functions write their brackets, and omit the closing character when the
+    input ended before it. :class:`ParseError` nodes, which never appear in a
+    component value list, are skipped.
+    """
+    parts = []
+    for value in component_values:
+        if isinstance(value, SimpleBlock):
+            parts.append(value.type[0])
+            parts.append(source_text(value.content))
+            if value.closed:
+                parts.append(value.type[1])
+        elif isinstance(value, Function):
+            parts.append(value.name)
+            parts.append("(")
+            parts.append(source_text(value.arguments))
+            if value.closed:
+                parts.append(")")
+        elif isinstance(value, ParseError):
+            continue
+        else:
+            parts.append(value.source_text)
+    return "".join(parts)
 
 
 class TokenStream:
@@ -220,7 +261,14 @@ def _consume_component_value_list(stream, stop_type=None, nested=False):
     return _consume_values(stream, stop_type, nested, None)
 
 
-def _consume_values(stream, stop_type, nested, close_type):
+def _consume_values(stream, stop_type, nested, close_type, container=None):
+    """Consume component values into a list, tracking closed blocks.
+
+    ``container`` is the :class:`SimpleBlock` or :class:`Function` whose
+    contents are being consumed (when there is one); it is marked closed when
+    the matching closing token is consumed at the top level. Nested blocks and
+    functions are marked as they are popped from the stack.
+    """
     result = []
     current = result
     stack = []
@@ -232,23 +280,25 @@ def _consume_values(stream, stop_type, nested, close_type):
 
         if isinstance(item, _OPEN_TOKENS):
             stream.consume()
-            block = SimpleBlock(item.type + _CLOSE_TYPE[item.type], [])
+            block = SimpleBlock(item.type + _CLOSE_TYPE[item.type], [], closed=False)
             current.append(block)
-            stack.append((current, _CLOSE_TYPE[item.type]))
+            stack.append((current, _CLOSE_TYPE[item.type], block))
             current = block.content
             continue
         if isinstance(item, FunctionToken):
             stream.consume()
-            function = Function(item.value, [])
+            function = Function(item.value, [], closed=False)
             current.append(function)
-            stack.append((current, ")"))
+            stack.append((current, ")", function))
             current = function.arguments
             continue
 
         if stack:
             if item.type == stack[-1][1]:
                 stream.consume()
-                current = stack.pop()[0]
+                parent, _, block = stack.pop()
+                block.closed = True
+                current = parent
                 continue
         else:
             if stop_type is not None and item.type == stop_type:
@@ -256,6 +306,8 @@ def _consume_values(stream, stop_type, nested, close_type):
             if close_type is not None:
                 if item.type == close_type:
                     stream.consume()
+                    if container is not None:
+                        container.closed = True
                     return result
             elif nested and item.type == "}":
                 return result
@@ -273,12 +325,15 @@ def _consume_one_component_value(stream):
     """
     item = stream.consume()
     if isinstance(item, _OPEN_TOKENS):
-        return SimpleBlock(
-            item.type + _CLOSE_TYPE[item.type],
-            _consume_values(stream, None, False, _CLOSE_TYPE[item.type]),
+        block = SimpleBlock(item.type + _CLOSE_TYPE[item.type], [], closed=False)
+        block.content = _consume_values(
+            stream, None, False, _CLOSE_TYPE[item.type], block
         )
+        return block
     if isinstance(item, FunctionToken):
-        return Function(item.value, _consume_values(stream, None, False, ")"))
+        function = Function(item.value, [], closed=False)
+        function.arguments = _consume_values(stream, None, False, ")", function)
+        return function
     return item
 
 
