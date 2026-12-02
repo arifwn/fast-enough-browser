@@ -145,7 +145,7 @@ Standards work is measured with external suites, vendored as data under `tests/d
 | `css` | [css-parsing-tests](https://github.com/SimonSapin/css-parsing-tests); selector tests derived from [web-platform-tests](https://github.com/web-platform-tests/wpt) |
 | `js` | [test262-parser-tests](https://github.com/tc39/test262-parser-tests), then [Test262](https://github.com/tc39/test262) |
 
-Each suite is turned into parametrized pytest cases by a small runner in `tests/<module>/conformance/`, one test id per upstream case, so a single case can be run by id.
+Each suite is turned into parametrized pytest cases by a small runner in `tests/<module>/conformance/`, one test id per upstream case, so a single case can be run by id. The CSS runner is `tests/css/conformance/test_syntax.py`, with data in `tests/data/css-parsing-tests/`; it runs one entry point per suite file and keeps its expected failures in `tests/css/conformance/expected_failures.txt`.
 
 Cases we do not pass yet are listed in an **expected-failures file** next to the runner (`expected_failures.txt`, one test id per line, with comments grouping them by cause). The runner marks those cases `xfail(strict=True)`:
 

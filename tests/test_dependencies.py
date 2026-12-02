@@ -14,7 +14,9 @@ import pytest
 CORE_MODULES = [
     "fastenough",
     "fastenough.css",
+    "fastenough.css.parser",
     "fastenough.css.selectors",
+    "fastenough.css.tokenizer",
     "fastenough.dom",
     # Not core, but importing them must not pull in a toolkit: shells load lazily.
     "fastenough.ui",

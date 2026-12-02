@@ -1,0 +1,83 @@
+"""Benchmark the CSS tokenizer and parser on deterministic inputs.
+
+Two inputs are used: a synthetic stylesheet of about 1 MB with selectors,
+declarations, comments, strings, URLs, numbers with units, nesting and
+at-rules, and the shipped user-agent stylesheet repeated to about 1 MB. Each
+measurement is the best of five runs, for the tokenizer alone and for
+``parse_stylesheet``.
+
+    .venv/bin/python tools/bench_css.py
+"""
+
+import time
+from importlib.resources import files
+
+from fastenough.css import parser, tokenizer
+
+TARGET = 1_000_000
+RUNS = 5
+
+
+def synthetic_stylesheet(target=TARGET):
+    """Build a deterministic, varied stylesheet of about ``target`` chars."""
+    parts = [
+        "/* Synthetic benchmark stylesheet. */\n",
+        '@charset "utf-8";\n',
+        "@media screen and (min-width: 40em) {\n",
+    ]
+    length = sum(map(len, parts))
+    index = 0
+    while length < target:
+        block = (
+            f".card-{index} > a:hover, #main .item:nth-child(2n+1) {{\n"
+            f"  margin: {index % 10}px auto 1.5em -0.5em;\n"
+            "  color: #aabbcc; background: url(images/bg.png) no-repeat;\n"
+            "  font: italic small-caps bold 16px/1.5 'Helvetica Neue', sans-serif;\n"
+            f"  width: calc(100% - {index % 7}em);\n"
+            f'  content: "card {index}";\n'
+            "}\n"
+        )
+        parts.append(block)
+        length += len(block)
+        index += 1
+    parts.append("}\n")
+    return "".join(parts)
+
+
+def user_agent_stylesheet(target=TARGET):
+    """Repeat the shipped user-agent stylesheet until it is about ``target``."""
+    path = files("fastenough") / "css" / "data" / "default_css" / "html.css"
+    css = path.read_text(encoding="utf-8")
+    copies = target // len(css) + 1
+    return css * copies
+
+
+def best_time(function, text, runs=RUNS):
+    best = None
+    for _ in range(runs):
+        start = time.perf_counter()
+        function(text)
+        elapsed = time.perf_counter() - start
+        if best is None or elapsed < best:
+            best = elapsed
+    return best
+
+
+def main():
+    inputs = [
+        ("synthetic", synthetic_stylesheet()),
+        ("user-agent", user_agent_stylesheet()),
+    ]
+    print(f"best of {RUNS} runs")
+    print(f"{'input':<12} {'size':>10} {'tokenize':>10} {'parse':>10}")
+    for name, text in inputs:
+        tokenize_time = best_time(tokenizer.tokenize, text)
+        parse_time = best_time(parser.parse_stylesheet, text)
+        print(
+            f"{name:<12} {len(text):>9,} {tokenize_time * 1000:>8.1f}ms"
+            f" {parse_time * 1000:>8.1f}ms"
+        )
+
+
+if __name__ == "__main__":
+    main()

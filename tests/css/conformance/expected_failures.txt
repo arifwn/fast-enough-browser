@@ -1,0 +1,90 @@
+# css-parsing-tests cases that the Editor's Draft implementation does not pass,
+# grouped by cause. Each id is <file stem>-<pair index>.
+#
+# The suite was written against the 2021 Candidate Recommendation; the
+# tokenizer and parser implement the current Editor's Draft. None of these are
+# "not done yet": each is either a disagreement with the draft or a deferred
+# feature named below.
+
+# Unicode ranges are optional. The Editor's Draft only produces
+# <unicode-range-token>s when the tokenizer is called with "unicode ranges
+# allowed", which happens solely for the unicode-range descriptor. The suite
+# tokenizes every input with them enabled, so it expects `u+1` to be a range
+# where the draft gives an ident and a number.
+component_value_list-38
+component_value_list-39
+component_value_list-40
+component_value_list-41
+component_value_list-42
+component_value_list-43
+component_value_list-44
+component_value_list-45
+component_value_list-46
+
+# Selector match operators are not CSS Syntax tokens. The suite's tokenizer
+# emits ~=, |=, ^=, $=, *= and || as single tokens for its selector users; the
+# draft's token set has only <delim-token>s for those characters.
+component_value_list-47
+component_value_list-48
+
+# Unmatched closing tokens. The suite's tokenizer reports a stray ], ) or }
+# (one that does not match an open block) as an error node. The draft keeps it
+# as an ordinary component value, so the enclosing block contains the token.
+component_value_list-49
+one_component_value-8
+
+# At-rules in a declaration list. The Editor's Draft's "parse a list of
+# declarations" consumes an at-rule and drops the result; the 2021 CR returned
+# the at-rule in the list. The draft change is listed in "Changes" as the
+# restoration of "parse a list of declarations" for style blocks.
+declaration_list-6
+declaration_list-7
+declaration_list-8
+
+# Declaration whitespace and semicolons. The suite follows tinycss2, which
+# keeps the whitespace after the colon and the whitespace left behind when
+# !important is removed, and which lets "parse a declaration" consume a
+# semicolon as part of the value. The draft discards the whitespace after the
+# colon and at the end of the value, and extra tokens after the declaration
+# are a syntax error ("extra-input").
+one_declaration-11
+one_declaration-12
+one_declaration-14
+one_declaration-15
+one_declaration-16
+one_declaration-17
+one_declaration-18
+one_declaration-19
+
+# Byte stream decoding (deferred). "Parse a stylesheet" from bytes needs the
+# WHATWG Encoding label table (encodings such as ISO-8859-2 and the @charset
+# sniffing rules), which the standard library does not provide. The roadmap in
+# docs/modules/css.md carries this as deferred work.
+stylesheet_bytes-0
+stylesheet_bytes-1
+stylesheet_bytes-2
+stylesheet_bytes-3
+stylesheet_bytes-4
+stylesheet_bytes-5
+stylesheet_bytes-6
+stylesheet_bytes-7
+stylesheet_bytes-8
+stylesheet_bytes-9
+stylesheet_bytes-10
+stylesheet_bytes-11
+stylesheet_bytes-12
+stylesheet_bytes-13
+stylesheet_bytes-14
+stylesheet_bytes-15
+stylesheet_bytes-16
+stylesheet_bytes-17
+stylesheet_bytes-18
+stylesheet_bytes-19
+stylesheet_bytes-20
+stylesheet_bytes-21
+stylesheet_bytes-22
+stylesheet_bytes-23
+stylesheet_bytes-24
+stylesheet_bytes-25
+stylesheet_bytes-26
+stylesheet_bytes-27
