@@ -40,6 +40,7 @@ contains a ``var()`` function is treated as invalid.
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 
 from . import parser, tokenizer, values
@@ -344,6 +345,23 @@ _PX_PER_UNIT = {
     "pc": 16.0,
 }
 
+_MAX_NUMBER = sys.float_info.max
+
+
+def clamp_number(value: float) -> float:
+    """Clamp a computed number to the finite float range.
+
+    The tokenizer clamps literals, but computed-value arithmetic can overflow
+    again: ``em`` chains multiply, absolute units multiply by their factor and
+    ``larger`` multiplies by 1.2. Every computed length or font size goes
+    through here so a ``ComputedStyle`` never holds ``inf`` or ``nan``.
+    """
+    if value > _MAX_NUMBER:
+        return _MAX_NUMBER
+    if value < -_MAX_NUMBER:
+        return -_MAX_NUMBER
+    return float(value)
+
 
 @dataclass(slots=True)
 class ComputeContext:
@@ -383,30 +401,34 @@ class ComputeContext:
 
 
 def length_to_pixels(length: values.Length, context: ComputeContext) -> float:
-    """Compute a specified length to pixels using ``context``."""
+    """Compute a specified length to pixels using ``context``.
+
+    The result is clamped to the finite float range, because large values and
+    unit factors can overflow during the multiplication.
+    """
     unit = length.unit
     factor = _PX_PER_UNIT.get(unit)
     if factor is not None:
-        return length.value * factor
+        return clamp_number(length.value * factor)
     if unit == "em":
-        return length.value * context.font_size
+        return clamp_number(length.value * context.font_size)
     if unit == "rem":
-        return length.value * context.root_font_size
+        return clamp_number(length.value * context.root_font_size)
     if unit == "ex":
         # No font metrics yet: the spec's fallback for an unknown x-height.
-        return length.value * context.font_size * 0.5
+        return clamp_number(length.value * context.font_size * 0.5)
     if unit == "ch":
         # No font metrics yet: approximate the advance of "0" as half an em.
-        return length.value * context.font_size * 0.5
+        return clamp_number(length.value * context.font_size * 0.5)
     width, height = context.viewport
     if unit == "vw":
-        return length.value * width / 100.0
+        return clamp_number(length.value * width / 100.0)
     if unit == "vh":
-        return length.value * height / 100.0
+        return clamp_number(length.value * height / 100.0)
     if unit == "vmin":
-        return length.value * min(width, height) / 100.0
+        return clamp_number(length.value * min(width, height) / 100.0)
     if unit == "vmax":
-        return length.value * max(width, height) / 100.0
+        return clamp_number(length.value * max(width, height) / 100.0)
     raise AssertionError(f"unknown length unit {unit!r}")
 
 
@@ -444,25 +466,25 @@ def _compute_font_size(value, context):
         if value in _ABSOLUTE_SIZES:
             return _ABSOLUTE_SIZES[value]
         if value == "larger":
-            return parent_size * 1.2
+            return clamp_number(parent_size * 1.2)
         if value == "smaller":
-            return parent_size / 1.2
+            return clamp_number(parent_size / 1.2)
         raise AssertionError(f"unknown font-size keyword {value!r}")
     if isinstance(value, values.Percentage):
-        return parent_size * value.value / 100.0
+        return clamp_number(parent_size * value.value / 100.0)
     if isinstance(value, values.Length):
         # Font-relative units in font-size are relative to the parent's size.
         unit = value.unit
         if unit == "em":
-            return value.value * parent_size
+            return clamp_number(value.value * parent_size)
         if unit == "ex":
-            return value.value * parent_size * 0.5
+            return clamp_number(value.value * parent_size * 0.5)
         if unit == "ch":
-            return value.value * parent_size * 0.5
+            return clamp_number(value.value * parent_size * 0.5)
         if unit == "rem":
-            return value.value * context.root_font_size
+            return clamp_number(value.value * context.root_font_size)
         return length_to_pixels(value, context)
-    return float(value)
+    return clamp_number(float(value))
 
 
 def _compute_font_weight(value, context):
@@ -494,7 +516,7 @@ def _compute_font_weight(value, context):
 
 def _compute_line_height(value, context):
     if isinstance(value, values.Percentage):
-        return context.font_size * value.value / 100.0
+        return clamp_number(context.font_size * value.value / 100.0)
     if isinstance(value, values.Length):
         return length_to_pixels(value, context)
     return value

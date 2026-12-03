@@ -1,0 +1,814 @@
+"""Media queries: parsing, evaluation and serialization.
+
+Implements the ``@media`` grammar from Media Queries Level 4 and 5 and a
+three-valued evaluation. A query evaluates to true, false or unknown:
+``<general-enclosed>`` and unknown features are unknown, and ``not unknown``
+stays unknown. At the top level of a query unknown counts as false, so a
+query whose value is unknown becomes ``not all`` in effect.
+
+:func:`parse_media_query_list` accepts a string or component values and
+returns a :class:`MediaQueryList`. Parsing follows the spec's error recovery:
+a query that does not match the grammar becomes ``not all`` on its own, and
+the other entries of the comma list are kept. An empty list matches.
+
+Evaluation reads a single :class:`MediaContext`, supplied by the caller. This
+module never imports the cascade; it depends on the parser, the typed values
+and the unit factors in :mod:`fastenough.css.properties`.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+from . import parser, properties, tokenizer, values
+
+__all__ = ["MediaContext", "MediaQueryList", "parse_media_query_list"]
+
+
+@dataclass(frozen=True, slots=True)
+class MediaContext:
+    """The device and viewport a media query is evaluated against.
+
+    The defaults describe a plain screen: 1280 by 720 CSS pixels at 1 dppx,
+    8 bits per color channel, no scripting and a fine hovering pointer.
+    ``scripting`` defaults to ``"none"`` because there is no JavaScript engine
+    yet, so the user-agent sheet's ``(scripting)`` block does not apply.
+    """
+
+    media_type: str = "screen"
+    width: float = 1280.0
+    height: float = 720.0
+    resolution: float = 1.0
+    color_bits: int = 8
+    monochrome_bits: int = 0
+    grid: bool = False
+    scripting: str = "none"
+    hover: str = "hover"
+    pointer: str = "fine"
+    update: str = "fast"
+    prefers_color_scheme: str = "light"
+    prefers_reduced_motion: str = "no-preference"
+
+
+# ---------------------------------------------------------------------------
+# Evaluation nodes
+# ---------------------------------------------------------------------------
+
+
+def _and(left, right):
+    """Kleene AND: false wins, then unknown, then true."""
+    if left is False or right is False:
+        return False
+    if left is None or right is None:
+        return None
+    return True
+
+
+def _or(left, right):
+    """Kleene OR: true wins, then unknown, then false."""
+    if left is True or right is True:
+        return True
+    if left is None or right is None:
+        return None
+    return False
+
+
+def _not(value):
+    if value is None:
+        return None
+    return not value
+
+
+class _Parens:
+    """A ``( ... )`` term wrapping a feature or a nested condition."""
+
+    __slots__ = ("child",)
+
+    def __init__(self, child):
+        self.child = child
+
+    def __str__(self):
+        return f"({self.child})"
+
+    def __repr__(self):
+        return f"_Parens({self.child!r})"
+
+    def evaluate(self, context):
+        return self.child.evaluate(context)
+
+
+class _GeneralEnclosed:
+    """An unrecognized parenthesized or functional term; always unknown."""
+
+    __slots__ = ("text",)
+
+    def __init__(self, text):
+        self.text = text
+
+    def __str__(self):
+        return self.text
+
+    def __repr__(self):
+        return f"_GeneralEnclosed({self.text!r})"
+
+    def evaluate(self, context):
+        return None
+
+
+class _Not:
+    __slots__ = ("term",)
+
+    def __init__(self, term):
+        self.term = term
+
+    def __str__(self):
+        return f"not {self.term}"
+
+    def __repr__(self):
+        return f"_Not({self.term!r})"
+
+    def evaluate(self, context):
+        return _not(self.term.evaluate(context))
+
+
+class _And:
+    __slots__ = ("terms",)
+
+    def __init__(self, terms):
+        self.terms = tuple(terms)
+
+    def __str__(self):
+        return " and ".join(str(term) for term in self.terms)
+
+    def __repr__(self):
+        return f"_And({self.terms!r})"
+
+    def evaluate(self, context):
+        result = True
+        for term in self.terms:
+            result = _and(result, term.evaluate(context))
+        return result
+
+
+class _Or:
+    __slots__ = ("terms",)
+
+    def __init__(self, terms):
+        self.terms = tuple(terms)
+
+    def __str__(self):
+        return " or ".join(str(term) for term in self.terms)
+
+    def __repr__(self):
+        return f"_Or({self.terms!r})"
+
+    def evaluate(self, context):
+        result = False
+        for term in self.terms:
+            result = _or(result, term.evaluate(context))
+        return result
+
+
+# ---------------------------------------------------------------------------
+# Feature definitions
+# ---------------------------------------------------------------------------
+
+
+def _lower(value):
+    return value.lower() if value.isascii() else value
+
+
+def _length_to_pixels(length, context):
+    """Resolve a media-query length against the initial font size, not a document."""
+    unit = length.unit
+    factor = properties._PX_PER_UNIT.get(unit)
+    if factor is not None:
+        return properties.clamp_number(length.value * factor)
+    if unit in ("em", "rem"):
+        # Relative to the initial font size: media queries have no element.
+        return properties.clamp_number(length.value * 16.0)
+    if unit in ("ex", "ch"):
+        # No font metrics: half an em, as in properties.py.
+        return properties.clamp_number(length.value * 8.0)
+    width, height = context.width, context.height
+    if unit == "vw":
+        return properties.clamp_number(length.value * width / 100.0)
+    if unit == "vh":
+        return properties.clamp_number(length.value * height / 100.0)
+    if unit == "vmin":
+        return properties.clamp_number(length.value * min(width, height) / 100.0)
+    if unit == "vmax":
+        return properties.clamp_number(length.value * max(width, height) / 100.0)
+    raise AssertionError(f"unknown media length unit {unit!r}")
+
+
+def _parse_length_value(items):
+    return values.parse_length(list(items))
+
+
+def _parse_ratio_value(items):
+    if len(items) == 1 and isinstance(items[0], tokenizer.NumberToken):
+        numerator = float(items[0].value)
+        denominator = 1.0
+    elif (
+        len(items) == 3
+        and isinstance(items[0], tokenizer.NumberToken)
+        and isinstance(items[1], tokenizer.DelimToken)
+        and items[1].value == "/"
+        and isinstance(items[2], tokenizer.NumberToken)
+    ):
+        numerator = float(items[0].value)
+        denominator = float(items[2].value)
+    else:
+        return None
+    if numerator < 0 or denominator < 0:
+        return None
+    if numerator == 0 or denominator == 0:
+        return math.nan
+    if not (math.isfinite(numerator) and math.isfinite(denominator)):
+        return math.nan
+    return numerator / denominator
+
+
+def _parse_resolution_value(items):
+    if len(items) != 1:
+        return None
+    item = items[0]
+    if isinstance(item, tokenizer.IdentToken):
+        return math.inf if _lower(item.value) == "infinite" else None
+    if not isinstance(item, tokenizer.DimensionToken):
+        return None
+    unit = _lower(item.unit)
+    value = float(item.value)
+    if unit in ("dppx", "x"):
+        return value
+    if unit == "dpi":
+        return value / 96.0
+    if unit == "dpcm":
+        return value * 2.54 / 96.0
+    return None
+
+
+def _parse_integer_value(items):
+    if len(items) != 1 or not isinstance(items[0], tokenizer.NumberToken):
+        return None
+    if not items[0].is_integer:
+        return None
+    return int(items[0].value)
+
+
+def _parse_grid_value(items):
+    value = _parse_integer_value(items)
+    if value not in (0, 1):
+        return None
+    return value
+
+
+def _parse_keyword_value(allowed):
+    def parse(items):
+        if len(items) != 1 or not isinstance(items[0], tokenizer.IdentToken):
+            return None
+        value = _lower(items[0].value)
+        return value if value in allowed else None
+
+    return parse
+
+
+def _numeric_boolean(current):
+    if isinstance(current, float) and math.isnan(current):
+        return False
+    return current != 0
+
+
+def _keyword_boolean(current):
+    return current != "none"
+
+
+def _ratio_current(context):
+    if context.width == 0 or context.height == 0:
+        return math.nan
+    return context.width / context.height
+
+
+def _orientation_current(context):
+    return "portrait" if context.height >= context.width else "landscape"
+
+
+def _identity(current, context):
+    return current
+
+
+@dataclass(frozen=True, slots=True)
+class _FeatureDef:
+    kind: str
+    parse: object
+    current: object
+    boolean: object
+    resolve: object = _identity
+
+
+_FEATURES = {
+    "width": _FeatureDef(
+        "range",
+        _parse_length_value,
+        lambda c: c.width,
+        _numeric_boolean,
+        _length_to_pixels,
+    ),
+    "height": _FeatureDef(
+        "range",
+        _parse_length_value,
+        lambda c: c.height,
+        _numeric_boolean,
+        _length_to_pixels,
+    ),
+    "device-width": _FeatureDef(
+        "range",
+        _parse_length_value,
+        lambda c: c.width,
+        _numeric_boolean,
+        _length_to_pixels,
+    ),
+    "device-height": _FeatureDef(
+        "range",
+        _parse_length_value,
+        lambda c: c.height,
+        _numeric_boolean,
+        _length_to_pixels,
+    ),
+    "aspect-ratio": _FeatureDef(
+        "range", _parse_ratio_value, _ratio_current, _numeric_boolean
+    ),
+    "device-aspect-ratio": _FeatureDef(
+        "range", _parse_ratio_value, _ratio_current, _numeric_boolean
+    ),
+    "orientation": _FeatureDef(
+        "discrete",
+        _parse_keyword_value(("portrait", "landscape")),
+        _orientation_current,
+        _keyword_boolean,
+    ),
+    "resolution": _FeatureDef(
+        "range", _parse_resolution_value, lambda c: c.resolution, _numeric_boolean
+    ),
+    "color": _FeatureDef(
+        "range", _parse_integer_value, lambda c: c.color_bits, _numeric_boolean
+    ),
+    "color-index": _FeatureDef(
+        "range", _parse_integer_value, lambda c: 0, _numeric_boolean
+    ),
+    "monochrome": _FeatureDef(
+        "range", _parse_integer_value, lambda c: c.monochrome_bits, _numeric_boolean
+    ),
+    "grid": _FeatureDef(
+        "discrete", _parse_grid_value, lambda c: int(c.grid), _numeric_boolean
+    ),
+    "hover": _FeatureDef(
+        "discrete",
+        _parse_keyword_value(("none", "hover")),
+        lambda c: c.hover,
+        _keyword_boolean,
+    ),
+    "any-hover": _FeatureDef(
+        "discrete",
+        _parse_keyword_value(("none", "hover")),
+        lambda c: c.hover,
+        _keyword_boolean,
+    ),
+    "pointer": _FeatureDef(
+        "discrete",
+        _parse_keyword_value(("none", "coarse", "fine")),
+        lambda c: c.pointer,
+        _keyword_boolean,
+    ),
+    "any-pointer": _FeatureDef(
+        "discrete",
+        _parse_keyword_value(("none", "coarse", "fine")),
+        lambda c: c.pointer,
+        _keyword_boolean,
+    ),
+    "update": _FeatureDef(
+        "discrete",
+        _parse_keyword_value(("none", "slow", "fast")),
+        lambda c: c.update,
+        _keyword_boolean,
+    ),
+    "scripting": _FeatureDef(
+        "discrete",
+        _parse_keyword_value(("none", "initial-only", "enabled")),
+        lambda c: c.scripting,
+        _keyword_boolean,
+    ),
+    "prefers-color-scheme": _FeatureDef(
+        "discrete",
+        _parse_keyword_value(("light", "dark")),
+        lambda c: c.prefers_color_scheme,
+        _keyword_boolean,
+    ),
+    "prefers-reduced-motion": _FeatureDef(
+        "discrete",
+        _parse_keyword_value(("no-preference", "reduce")),
+        lambda c: c.prefers_reduced_motion,
+        _keyword_boolean,
+    ),
+}
+
+_DISCRETE_FEATURES = frozenset(
+    name for name, definition in _FEATURES.items() if definition.kind == "discrete"
+)
+
+
+def _compare(current, operator, target):
+    if isinstance(current, float) and math.isnan(current):
+        return False
+    if isinstance(target, float) and math.isnan(target):
+        return False
+    if operator == "=":
+        return current == target
+    if operator == "<":
+        return current < target
+    if operator == "<=":
+        return current <= target
+    if operator == ">":
+        return current > target
+    if operator == ">=":
+        return current >= target
+    raise AssertionError(f"unknown comparison {operator!r}")
+
+
+class _Feature:
+    """A media feature inside parentheses, stripped of the parentheses."""
+
+    __slots__ = ("boolean", "constraints", "invalid", "name", "text")
+
+    def __init__(self, name, constraints=(), boolean=False, invalid=False, text=""):
+        self.name = name
+        self.constraints = tuple(constraints)
+        self.boolean = boolean
+        self.invalid = invalid
+        self.text = text
+
+    def __str__(self):
+        return self.text
+
+    def __repr__(self):
+        return f"_Feature({self.text!r})"
+
+    def evaluate(self, context):
+        if self.invalid:
+            return None
+        definition = _FEATURES.get(self.name)
+        if definition is None:
+            return None
+        current = definition.current(context)
+        if self.boolean:
+            return definition.boolean(current)
+        if not self.constraints:
+            return None
+        if definition.kind == "discrete" and any(
+            operator != "=" for operator, _ in self.constraints
+        ):
+            return None
+        for operator, value in self.constraints:
+            target = definition.resolve(value, context)
+            if not _compare(current, operator, target):
+                return False
+        return True
+
+
+# ---------------------------------------------------------------------------
+# Media query parsing
+# ---------------------------------------------------------------------------
+
+
+class MediaQuery:
+    """One ``<media-query>``: an optional type and negation, and a condition."""
+
+    __slots__ = ("condition", "media_type", "negated")
+
+    def __init__(self, media_type=None, condition=None, negated=False):
+        self.media_type = media_type
+        self.condition = condition
+        self.negated = negated
+
+    def __str__(self):
+        if self.media_type is None:
+            return str(self.condition)
+        text = self.media_type
+        if self.condition is not None:
+            text = f"{text} and {self.condition}"
+        if self.negated:
+            text = f"not {text}"
+        return text
+
+    def __repr__(self):
+        return f"MediaQuery({self!s})"
+
+    def matches(self, context):
+        if self.media_type is None:
+            result = self.condition.evaluate(context)
+        else:
+            matches_type = (
+                self.media_type == "all" or self.media_type == context.media_type
+            )
+            if self.condition is None:
+                result = matches_type
+            else:
+                result = _and(matches_type, self.condition.evaluate(context))
+        if self.negated:
+            result = _not(result)
+        return result is True
+
+
+_NOT_ALL = MediaQuery("all", None, negated=True)
+
+_RESERVED_TYPES = frozenset({"only", "not", "and", "or", "layer"})
+
+
+def _is_ident(item, name):
+    return isinstance(item, tokenizer.IdentToken) and _lower(item.value) == name
+
+
+def _is_term(item):
+    return (isinstance(item, parser.SimpleBlock) and item.type == "()") or isinstance(
+        item, parser.Function
+    )
+
+
+def _significant(values):
+    return [item for item in values if getattr(item, "type", None) != "whitespace"]
+
+
+def _normalized_source(items):
+    return " ".join(parser.source_text(items).split()).lower()
+
+
+def _split_operators(items):
+    """Drop whitespace and fuse adjacent comparison delimiters.
+
+    ``<`` and ``>`` only combine with a following ``=`` when there is no
+    whitespace between them, as the grammar requires. Operators become plain
+    strings in the returned list; every other entry is a component value.
+    """
+    result = []
+    index = 0
+    length = len(items)
+    while index < length:
+        item = items[index]
+        if getattr(item, "type", None) == "whitespace":
+            index += 1
+            continue
+        if isinstance(item, tokenizer.DelimToken) and item.value in ("<", ">"):
+            operator = item.value
+            following = items[index + 1] if index + 1 < length else None
+            if isinstance(following, tokenizer.DelimToken) and following.value == "=":
+                operator += "="
+                index += 1
+            result.append(operator)
+        elif isinstance(item, tokenizer.DelimToken) and item.value == "=":
+            result.append("=")
+        else:
+            result.append(item)
+        index += 1
+    return result
+
+
+def _flip(operator):
+    return {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "=": "="}[operator]
+
+
+def _parse_feature(raw):
+    """Parse the inside of a ``( ... )`` block as a feature, or return ``None``."""
+    items = _split_operators(raw)
+    text = _normalized_source(raw)
+    if not items:
+        return None
+
+    if len(items) == 1 and isinstance(items[0], tokenizer.IdentToken):
+        name = _lower(items[0].value)
+        if name.startswith(("min-", "max-")):
+            # A prefixed feature in a boolean context is a syntax error.
+            return _Feature(name, invalid=True, text=text)
+        return _Feature(name, boolean=True, text=text)
+
+    if (
+        len(items) >= 3
+        and isinstance(items[0], tokenizer.IdentToken)
+        and isinstance(items[1], tokenizer.ColonToken)
+    ):
+        name = _lower(items[0].value)
+        value_items = items[2:]
+        operator = "="
+        if name.startswith(("min-", "max-")):
+            base = name[4:]
+            if base in _DISCRETE_FEATURES:
+                return _Feature(name, invalid=True, text=text)
+            operator = ">=" if name.startswith("min-") else "<="
+            if base not in _FEATURES:
+                return _Feature(name, invalid=True, text=text)
+            name = base
+        definition = _FEATURES.get(name)
+        if definition is None:
+            # An unknown feature name is syntactically valid and unknown.
+            return _Feature(name, invalid=True, text=text)
+        parsed = definition.parse(value_items)
+        if parsed is None:
+            return _Feature(name, invalid=True, text=text)
+        return _Feature(name, ((operator, parsed),), text=text)
+
+    operator_positions = [
+        index for index, item in enumerate(items) if isinstance(item, str)
+    ]
+    if len(operator_positions) == 1:
+        position = operator_positions[0]
+        left = items[:position]
+        right = items[position + 1 :]
+        operator = items[position]
+        if len(left) == 1 and isinstance(left[0], tokenizer.IdentToken):
+            name_items, value_items = left, right
+        elif len(right) == 1 and isinstance(right[0], tokenizer.IdentToken):
+            name_items, value_items = right, left
+            operator = _flip(operator)
+        else:
+            return None
+        constraints = [(operator, value_items)]
+    elif len(operator_positions) == 2:
+        first, second = operator_positions
+        if second != first + 2 or not isinstance(
+            items[first + 1], tokenizer.IdentToken
+        ):
+            return None
+        left = items[:first]
+        right = items[second + 1 :]
+        first_operator = items[first]
+        second_operator = items[second]
+        if (first_operator.startswith("<") and second_operator.startswith("<")) or (
+            first_operator.startswith(">") and second_operator.startswith(">")
+        ):
+            constraints = [
+                (_flip(first_operator), left),
+                (second_operator, right),
+            ]
+        else:
+            # Mixed directions do not match <mf-range>.
+            return None
+        name_items = [items[first + 1]]
+    else:
+        return None
+
+    name = _lower(name_items[0].value)
+    if name.startswith(("min-", "max-")) or name not in _FEATURES:
+        return _Feature(name, invalid=True, text=text)
+    definition = _FEATURES[name]
+    if definition.kind == "discrete":
+        return _Feature(name, invalid=True, text=text)
+    parsed_constraints = []
+    for operator, value_items in constraints:
+        parsed = definition.parse(value_items)
+        if parsed is None:
+            return _Feature(name, invalid=True, text=text)
+        parsed_constraints.append((operator, parsed))
+    return _Feature(name, parsed_constraints, text=text)
+
+
+def _parse_in_parens(item):
+    if isinstance(item, parser.SimpleBlock) and item.type == "()":
+        feature = _parse_feature(item.content)
+        if feature is not None:
+            return _Parens(feature)
+        condition = _parse_condition(_significant(item.content), allow_or=True)
+        if condition is not None:
+            return _Parens(condition)
+        return _GeneralEnclosed(_normalized_source([item]))
+    if isinstance(item, parser.Function):
+        return _GeneralEnclosed(_normalized_source([item]))
+    return None
+
+
+def _parse_condition(items, allow_or):
+    if not items:
+        return None
+    if _is_ident(items[0], "not"):
+        if len(items) != 2 or not _is_term(items[1]):
+            return None
+        term = _parse_in_parens(items[1])
+        return None if term is None else _Not(term)
+    if not _is_term(items[0]):
+        return None
+    terms = [_parse_in_parens(items[0])]
+    mode = None
+    index = 1
+    while index < len(items):
+        keyword = (
+            _lower(items[index].value)
+            if isinstance(items[index], tokenizer.IdentToken)
+            else None
+        )
+        if keyword not in ("and", "or"):
+            return None
+        if keyword == "or" and not allow_or:
+            return None
+        if mode is None:
+            mode = keyword
+        elif keyword != mode:
+            # Mixing and/or without parentheses is invalid.
+            return None
+        if index + 1 >= len(items) or not _is_term(items[index + 1]):
+            return None
+        terms.append(_parse_in_parens(items[index + 1]))
+        index += 2
+    if mode == "and":
+        return _And(terms)
+    if mode == "or":
+        return _Or(terms)
+    return terms[0]
+
+
+def _valid_type(item):
+    if not isinstance(item, tokenizer.IdentToken):
+        return None
+    name = _lower(item.value)
+    if name in _RESERVED_TYPES:
+        return None
+    return name
+
+
+def _parse_media_query(items):
+    """Parse one media query, or return ``None`` when it does not match."""
+    items = _significant(items)
+    if not items:
+        return None
+    first = items[0]
+    if _is_ident(first, "not") and len(items) > 1 and _is_term(items[1]):
+        if len(items) != 2:
+            return None
+        term = _parse_in_parens(items[1])
+        return MediaQuery(condition=_Not(term)) if term is not None else None
+    if _is_ident(first, "only"):
+        if len(items) < 2:
+            return None
+        media_type = _valid_type(items[1])
+        rest = items[2:]
+        negated = False
+    elif _is_ident(first, "not"):
+        if len(items) < 2:
+            return None
+        media_type = _valid_type(items[1])
+        rest = items[2:]
+        negated = True
+    elif isinstance(first, tokenizer.IdentToken) and not _is_term(first):
+        media_type = _valid_type(first)
+        rest = items[1:]
+        negated = False
+    else:
+        condition = _parse_condition(items, allow_or=True)
+        return MediaQuery(condition=condition) if condition is not None else None
+    if media_type is None:
+        return None
+    condition = None
+    if rest:
+        if not _is_ident(rest[0], "and"):
+            return None
+        condition = _parse_condition(rest[1:], allow_or=False)
+        if condition is None:
+            return None
+    return MediaQuery(media_type, condition, negated)
+
+
+class MediaQueryList:
+    """A parsed media query list."""
+
+    __slots__ = ("queries",)
+
+    def __init__(self, queries):
+        self.queries = tuple(queries)
+
+    def __str__(self):
+        return ", ".join(str(query) for query in self.queries)
+
+    def __repr__(self):
+        return f"MediaQueryList({self!s})"
+
+    def matches(self, context):
+        """Whether any query matches; an empty list matches.
+
+        A query that evaluates to unknown counts as false, per the spec.
+        """
+        if not self.queries:
+            return True
+        return any(query.matches(context) for query in self.queries)
+
+
+def parse_media_query_list(source):
+    """Parse a string or component values into a :class:`MediaQueryList`.
+
+    Each comma-separated entry is parsed independently. An entry that does
+    not match the grammar is replaced by ``not all``; the rest are kept.
+    """
+    groups = parser.parse_comma_separated_component_values(source)
+    queries = []
+    for group in groups:
+        query = _parse_media_query(group)
+        queries.append(_NOT_ALL if query is None else query)
+    return MediaQueryList(queries)

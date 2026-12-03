@@ -11,6 +11,7 @@ rule list.
 
 from .cascade import ComputedStyle, StyleResolver
 from .stylesheet import (
+    MediaRule,
     Origin,
     StyleRule,
     StyleSheet,
@@ -20,6 +21,7 @@ from .stylesheet import (
 
 __all__ = [
     "ComputedStyle",
+    "MediaRule",
     "Origin",
     "StyleResolver",
     "StyleRule",

@@ -1,0 +1,260 @@
+"""Media query parsing, evaluation and serialization."""
+
+import pytest
+
+from fastenough.css.media import MediaContext, parse_media_query_list
+
+SCREEN = MediaContext()
+
+
+def matches(query, **overrides):
+    return parse_media_query_list(query).matches(MediaContext(**overrides))
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("all", True),
+        ("screen", True),
+        ("print", False),
+        ("tv", False),
+        ("handheld", False),
+        ("only screen", True),
+        ("not screen", False),
+        ("not print", True),
+        ("SCREEN", True),
+        ("Screen", True),
+        ("screen and (min-width: 600px)", True),
+        ("screen and (min-width: 2000px)", False),
+    ],
+)
+def test_media_types(query, expected):
+    assert matches(query) is expected
+
+
+@pytest.mark.parametrize(
+    "query", ["only", "not", "and", "or", "layer", "only and (color)"]
+)
+def test_reserved_words_are_not_media_types(query):
+    media = parse_media_query_list(query)
+
+    assert str(media) == "not all"
+    assert media.matches(SCREEN) is False
+
+
+def test_a_bad_query_does_not_wipe_out_the_rest_of_the_list():
+    assert str(parse_media_query_list("layer, screen")) == "not all, screen"
+    assert matches("layer, screen") is True
+    assert str(parse_media_query_list("screen and foo bar, print")) == "not all, print"
+    assert matches("screen and foo bar, print", media_type="print") is True
+
+
+def test_empty_list_matches_and_not_all_does_not():
+    assert matches("") is True
+    assert matches("not all") is False
+
+
+@pytest.mark.parametrize(
+    ("query", "width", "expected"),
+    [
+        ("(width >= 600px)", 599, False),
+        ("(width >= 600px)", 600, True),
+        ("(width >= 600px)", 601, True),
+        ("(600px <= width)", 599, False),
+        ("(600px <= width)", 600, True),
+        ("(400px < width < 800px)", 400, False),
+        ("(400px < width < 800px)", 401, True),
+        ("(400px < width < 800px)", 799, True),
+        ("(400px < width < 800px)", 800, False),
+        ("(800px > width > 400px)", 401, True),
+        ("(800px > width > 400px)", 800, False),
+    ],
+)
+def test_range_syntax(query, width, expected):
+    assert matches(query, width=width) is expected
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "(400px < width > 800px)",
+        "(400px <= width >= 800px)",
+        "(width = = 600px)",
+    ],
+)
+def test_mixed_or_broken_ranges_do_not_match(query):
+    assert matches(query) is False
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("(min-width: 40em)", True),
+        ("(min-width: 40.1em)", False),
+        ("(min-width: 640px)", True),
+        ("(max-width: 639px)", False),
+    ],
+)
+def test_relative_lengths_use_the_initial_font_size(query, expected):
+    assert matches(query, width=640) is expected
+
+
+@pytest.mark.parametrize(
+    ("query", "width", "expected"),
+    [
+        ("(min-width: 50vw)", 1000, True),
+        ("(min-width: 50vw)", 400, True),
+        ("(min-width: 150vw)", 400, False),
+        ("(max-width: 40vw)", 400, False),
+        ("(max-width: 150vw)", 400, True),
+    ],
+)
+def test_viewport_units_use_the_context(query, width, expected):
+    assert matches(query, width=width) is expected
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "(min-width)",
+        "(max-height)",
+        "(min-hover: hover)",
+        "(max-grid: 1)",
+        "(min-width > 5px)",
+    ],
+)
+def test_min_max_prefixes_are_limited_to_range_features(query):
+    assert matches(query) is False
+
+
+def test_min_max_prefix_on_a_range_feature_works():
+    assert matches("(min-resolution: 96dpi)") is True
+    assert matches("(min-color: 8)") is True
+    assert matches("(min-width: 600px)", width=600) is True
+    assert matches("(max-width: 600px)", width=601) is False
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["(foo: bar)", "(width: red)", "foo(bar)", "(not a feature at all)"],
+)
+def test_unknown_terms_are_false_at_the_top_level(query):
+    assert matches(query) is False
+
+
+def test_three_valued_logic():
+    assert matches("not (foo: bar)") is False
+    assert matches("(foo: bar) or (width > 0)") is True
+    assert matches("(foo: bar) and (width > 0)") is False
+    assert matches("(foo: bar) or (width < 0)") is False
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "(a) and (b) or (c)",
+        "(a) or (b) and (c)",
+        "not (a) and (b)",
+        "(a) (b)",
+        "screen (a)",
+        "screen and",
+    ],
+)
+def test_mixing_and_or_without_parentheses_is_invalid(query):
+    assert str(parse_media_query_list(query)) == "not all"
+
+
+def test_nested_conditions_and_extra_parentheses():
+    assert matches("not ((width < 0) and (height > 0))") is True
+    assert matches("((width > 0))") is True
+    assert matches("not ((width > 0) or (height < 0))") is False
+
+
+@pytest.mark.parametrize(
+    ("query", "overrides", "expected"),
+    [
+        ("(aspect-ratio: 16/9)", {}, True),
+        ("(aspect-ratio: 16 / 9)", {}, True),
+        ("(aspect-ratio: 4/3)", {}, False),
+        ("(min-aspect-ratio: 1/1)", {}, True),
+        ("(max-aspect-ratio: 1/1)", {}, False),
+        ("(orientation: landscape)", {}, True),
+        ("(orientation: portrait)", {}, False),
+        ("(orientation: landscape)", {"width": 600, "height": 800}, False),
+        ("(orientation: portrait)", {"width": 600, "height": 800}, True),
+        ("(resolution: 1dppx)", {}, True),
+        ("(resolution: 96dpi)", {}, True),
+        ("(resolution: 1x)", {}, True),
+        ("(resolution: 37.8dpcm)", {}, False),
+        ("(max-resolution: 38dpcm)", {}, True),
+        ("(min-resolution: 96dpi)", {}, True),
+        ("(resolution: infinite)", {}, False),
+        ("(color)", {}, True),
+        ("(color: 8)", {}, True),
+        ("(color: 0)", {}, False),
+        ("(min-color: 8)", {}, True),
+        ("(monochrome)", {}, False),
+        ("(color-index)", {}, False),
+        ("(grid)", {}, False),
+        ("(grid: 0)", {}, True),
+        ("(grid: 1)", {}, False),
+        ("(hover: hover)", {}, True),
+        ("(hover)", {}, True),
+        ("(any-hover: none)", {}, False),
+        ("(pointer: fine)", {}, True),
+        ("(pointer: coarse)", {}, False),
+        ("(any-pointer: coarse)", {}, False),
+        ("(update: fast)", {}, True),
+        ("(update: none)", {}, False),
+        ("(scripting)", {}, False),
+        ("(scripting: none)", {}, True),
+        ("(scripting: enabled)", {}, False),
+        ("(prefers-color-scheme: light)", {}, True),
+        ("(prefers-color-scheme: dark)", {}, False),
+        ("(prefers-reduced-motion: no-preference)", {}, True),
+        ("(prefers-reduced-motion: reduce)", {}, False),
+        ("(device-width: 1280px)", {}, True),
+        ("(device-height: 720px)", {}, True),
+        ("(device-aspect-ratio: 16/9)", {}, True),
+    ],
+)
+def test_feature_table(query, overrides, expected):
+    assert matches(query, **overrides) is expected
+
+
+def test_unknown_feature_values_are_unknown_not_invalid():
+    media = parse_media_query_list("(hover: sideways)")
+
+    assert str(media) == "(hover: sideways)"
+    assert media.matches(SCREEN) is False
+
+
+def test_tokens_are_ascii_case_insensitive():
+    assert matches("(MIN-WIDTH: 600PX)") is True
+    assert matches("(HOVER: HOVER)") is True
+    assert matches("(ORIENTATION: LANDSCAPE)") is True
+
+
+def test_serialization_normalizes_and_keeps_invalid_queries():
+    media = parse_media_query_list(
+        "SCREEN, not  PRINT, layer, (MIN-WIDTH: 600PX), ((width > 0)), (foo: bar)"
+    )
+
+    assert str(media) == (
+        "screen, not print, not all, (min-width: 600px), ((width > 0)), (foo: bar)"
+    )
+
+
+def test_only_is_dropped_from_the_normalized_form():
+    assert str(parse_media_query_list("only SCREEN")) == "screen"
+
+
+def test_media_query_list_accepts_component_values():
+    from fastenough.css import parser
+
+    component_values = parser.parse_component_value_list(
+        "screen and (min-width: 600px)"
+    )
+    media = parse_media_query_list(component_values)
+
+    assert media.matches(SCREEN) is True

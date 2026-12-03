@@ -86,6 +86,15 @@ class Color:
     b: float
     alpha: float = 1.0
 
+    def __post_init__(self):
+        # Channels are floats in every code path (named colors and system
+        # colors are written as integers above); serialization and equality do
+        # not care, but a single type keeps downstream arithmetic predictable.
+        object.__setattr__(self, "r", float(self.r))
+        object.__setattr__(self, "g", float(self.g))
+        object.__setattr__(self, "b", float(self.b))
+        object.__setattr__(self, "alpha", float(self.alpha))
+
     def __repr__(self):
         return f"Color({self.r}, {self.g}, {self.b}, alpha={self.alpha})"
 
@@ -387,6 +396,10 @@ def _hue(token):
 
 def _hsl_to_rgb(hue: float, saturation: float, lightness: float):
     """Convert clamped HSL to sRGB channels in 0-255, per CSS Color 4's sample code."""
+    # A non-finite hue makes ``hue % 360`` a ``nan``. The tokenizer clamps
+    # numbers, but this function is public within the package, so guard here.
+    if not math.isfinite(hue):
+        hue = 0.0
     hue = hue % 360.0
     saturation = _clamp(saturation, 0.0, 100.0) / 100.0
     lightness = _clamp(lightness, 0.0, 100.0) / 100.0

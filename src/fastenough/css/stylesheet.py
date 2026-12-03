@@ -6,9 +6,15 @@ selector is invalid or unsupported by the selector engine are dropped, as a
 browser drops them, and counted in ``StyleSheet.dropped_rules`` for tests and
 diagnostics.
 
-At-rules stay in ``StyleSheet.rules`` as their raw parser objects, so nothing
-is lost when a sheet is serialized later. The cascade ignores all of them for
-now (``@media`` evaluation is roadmap step 4).
+``@media`` rules become :class:`MediaRule` objects holding their compiled
+child rules, so the cascade can evaluate the media query and index the block
+once per resolver. Other at-rules stay in the rule list as their raw parser
+objects, so nothing is lost when a sheet is serialized later.
+
+Every rule carries a ``source_order``: one counter that increases in document
+order (pre-order) across the whole sheet, nested rules included. The cascade
+sorts by it, so a rule inside ``@media`` and a later top-level rule compare
+correctly. ``index`` remains the position in the containing rule list.
 """
 
 from __future__ import annotations
@@ -17,9 +23,10 @@ import functools
 from enum import Enum
 from importlib.resources import files
 
-from . import parser, properties, selectors
+from . import media, parser, properties, selectors
 
 __all__ = [
+    "MediaRule",
     "Origin",
     "StyleRule",
     "StyleSheet",
@@ -53,8 +60,10 @@ class StyleRule:
     ``longhands`` the validated, expanded
     :class:`~fastenough.css.properties.LonghandDeclaration` objects that the
     cascade uses (unknown properties and invalid values are dropped from this
-    list only), ``index`` the rule's position among the stylesheet's rules
-    (at-rules and dropped rules count), and ``raw`` the original parser
+    list only), ``index`` the rule's position in its containing rule list
+    (at-rules and dropped rules count), ``source_order`` its document-order
+    number in the whole sheet, ``parent_rule`` the enclosing
+    :class:`MediaRule` or ``None``, and ``raw`` the original parser
     :class:`~fastenough.css.parser.QualifiedRule` for serialization.
 
     Nested rules inside a declaration block are ignored in this version.
@@ -64,27 +73,78 @@ class StyleRule:
         "declarations",
         "index",
         "longhands",
+        "parent_rule",
         "raw",
         "selector",
         "selector_text",
+        "source_order",
     )
 
-    def __init__(self, selector, selector_text, declarations, index, raw, longhands=()):
+    def __init__(
+        self,
+        selector,
+        selector_text,
+        declarations,
+        index,
+        raw,
+        longhands=(),
+        source_order=None,
+        parent_rule=None,
+    ):
         self.selector = selector
         self.selector_text = selector_text
         self.declarations = declarations
         self.longhands = longhands
         self.index = index
+        self.source_order = index if source_order is None else source_order
+        self.parent_rule = parent_rule
         self.raw = raw
 
     def __repr__(self):
-        return f"StyleRule({self.selector_text!r}, index={self.index})"
+        return (
+            f"StyleRule({self.selector_text!r}, index={self.index},"
+            f" source_order={self.source_order})"
+        )
+
+
+class MediaRule:
+    """An ``@media`` rule with its compiled child rules.
+
+    ``media`` is the parsed :class:`~fastenough.css.media.MediaQueryList`,
+    ``media_text`` the prelude's source text (stripped), ``rules`` the child
+    rules in source order, ``index`` the position in the containing rule list,
+    ``source_order`` the document-order number, ``parent_rule`` the enclosing
+    :class:`MediaRule` or ``None``, and ``raw`` the parser
+    :class:`~fastenough.css.parser.AtRule`.
+    """
+
+    __slots__ = (
+        "index",
+        "media",
+        "media_text",
+        "parent_rule",
+        "raw",
+        "rules",
+        "source_order",
+    )
+
+    def __init__(self, media, media_text, rules, index, source_order, parent_rule, raw):
+        self.media = media
+        self.media_text = media_text
+        self.rules = rules
+        self.index = index
+        self.source_order = source_order
+        self.parent_rule = parent_rule
+        self.raw = raw
+
+    def __repr__(self):
+        return f"MediaRule({self.media_text!r}, {len(self.rules)} rules)"
 
 
 class StyleSheet:
     """A stylesheet: an origin and its rules in source order.
 
-    ``rules`` holds :class:`StyleRule` objects and the raw
+    ``rules`` holds :class:`StyleRule`, :class:`MediaRule` and the raw
     :class:`~fastenough.css.parser.AtRule` objects, in source order. Rules
     dropped because their selector did not compile are not in the list;
     ``dropped_rules`` counts them.
@@ -103,6 +163,72 @@ class StyleSheet:
             f" {self.dropped_rules} dropped)"
         )
 
+    def style_rules(self):
+        """Iterate every style rule in document order, ``@media`` included.
+
+        Rules inside a media block are yielded whether or not its query
+        matches; evaluation belongs to the resolver.
+        """
+        stack = list(reversed(self.rules))
+        while stack:
+            rule = stack.pop()
+            if isinstance(rule, StyleRule):
+                yield rule
+            elif isinstance(rule, MediaRule):
+                stack.extend(reversed(rule.rules))
+
+
+def _compile_style_rule(raw, index, source_order, parent_rule):
+    """Compile one qualified rule, or return ``None`` when its selector fails."""
+    selector_text = parser.source_text(raw.prelude).strip()
+    try:
+        selector = selectors.compile(selector_text)
+    except selectors.SelectorError:
+        return None
+    declarations = [
+        item
+        for item in parser.parse_block_contents(raw.content)
+        if isinstance(item, parser.Declaration)
+    ]
+    for declaration in declarations:
+        declaration.name = normalize_property_name(declaration.name)
+    longhands = []
+    for position, declaration in enumerate(declarations):
+        parsed = properties.parse_declaration(declaration.name, declaration.value)
+        if parsed is None:
+            continue
+        for longhand_name, longhand_value in parsed.items():
+            longhands.append(
+                properties.LonghandDeclaration(
+                    longhand_name,
+                    longhand_value,
+                    declaration.important,
+                    position,
+                )
+            )
+    return StyleRule(
+        selector,
+        selector_text,
+        declarations,
+        index,
+        raw,
+        tuple(longhands),
+        source_order,
+        parent_rule,
+    )
+
+
+def _is_media_at_rule(raw):
+    return (
+        isinstance(raw, parser.AtRule)
+        and raw.name.isascii()
+        and raw.name.lower() == "media"
+    )
+
+
+def _is_media_rule(raw):
+    return _is_media_at_rule(raw) and raw.content is not None
+
 
 def parse_stylesheet(text, origin=Origin.AUTHOR):
     """Parse ``text`` into a :class:`StyleSheet` for ``origin``.
@@ -112,51 +238,57 @@ def parse_stylesheet(text, origin=Origin.AUTHOR):
     selector raises :class:`~fastenough.css.selectors.SelectorError` is
     dropped and counted; a top-level parse error stays in the rule list.
     Property names are lowercased here, except custom properties.
+
+    ``@media`` rules with a block are expanded into :class:`MediaRule`
+    objects, and their children are compiled the same way. Nested media
+    blocks are walked with an explicit stack, so deep nesting does not
+    recurse. A statement ``@media ...;`` without a block is invalid CSS and
+    is dropped; every other at-rule stays raw.
     """
-    rules = []
+    top_level = []
     dropped = 0
-    for index, raw in enumerate(parser.parse_stylesheet(text)):
-        if not isinstance(raw, parser.QualifiedRule):
-            rules.append(raw)
+    source_order = 0
+    stack = [[list(parser.parse_stylesheet(text)), 0, top_level, None]]
+    while stack:
+        frame = stack[-1]
+        raw_rules, position, output, parent = frame
+        if position >= len(raw_rules):
+            stack.pop()
             continue
-        selector_text = parser.source_text(raw.prelude).strip()
-        try:
-            selector = selectors.compile(selector_text)
-        except selectors.SelectorError:
-            dropped += 1
-            continue
-        declarations = [
-            item
-            for item in parser.parse_block_contents(raw.content)
-            if isinstance(item, parser.Declaration)
-        ]
-        for declaration in declarations:
-            declaration.name = normalize_property_name(declaration.name)
-        longhands = []
-        for position, declaration in enumerate(declarations):
-            parsed = properties.parse_declaration(declaration.name, declaration.value)
-            if parsed is None:
-                continue
-            for longhand_name, longhand_value in parsed.items():
-                longhands.append(
-                    properties.LonghandDeclaration(
-                        longhand_name,
-                        longhand_value,
-                        declaration.important,
-                        position,
-                    )
-                )
-        rules.append(
-            StyleRule(
-                selector,
-                selector_text,
-                declarations,
-                index,
+        frame[1] += 1
+        raw = raw_rules[position]
+        if isinstance(raw, parser.QualifiedRule):
+            compiled = _compile_style_rule(raw, position, source_order, parent)
+            source_order += 1
+            if compiled is None:
+                dropped += 1
+            else:
+                output.append(compiled)
+        elif _is_media_rule(raw):
+            media_text = parser.source_text(raw.prelude).strip()
+            rule = MediaRule(
+                media.parse_media_query_list(raw.prelude),
+                media_text,
+                [],
+                position,
+                source_order,
+                parent,
                 raw,
-                tuple(longhands),
             )
-        )
-    return StyleSheet(origin, rules, dropped)
+            source_order += 1
+            output.append(rule)
+            stack.append(
+                [list(parser.parse_rule_list(raw.content)), 0, rule.rules, rule]
+            )
+        else:
+            # Raw at-rules do not take part in the cascade, but they still
+            # advance the document-order counter so ordering stays stable.
+            source_order += 1
+            if _is_media_at_rule(raw):
+                # A statement @media without a block is invalid CSS.
+                continue
+            output.append(raw)
+    return StyleSheet(origin, top_level, dropped)
 
 
 @functools.cache

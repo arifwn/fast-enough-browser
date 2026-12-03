@@ -18,7 +18,10 @@ def test_compiled_and_dropped_rule_counts_are_pinned():
     sheet = css.default_stylesheet()
 
     assert sheet.origin is Origin.USER_AGENT
+    # The 136 top-level style rules are unchanged; @media (scripting) is now a
+    # MediaRule, and style_rules() sees the one rule inside it.
     assert len([rule for rule in sheet.rules if isinstance(rule, StyleRule)]) == 136
+    assert len(list(sheet.style_rules())) == 137
     assert sheet.dropped_rules == 11
 
 

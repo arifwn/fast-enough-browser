@@ -55,7 +55,9 @@
  *   as they are; the stylesheet loader drops them, as a browser would, and
  *   they start matching when the selector engine grows.
  * - @namespace is declared once for the whole sheet instead of before each
- *   section. @media blocks are kept as written and are not evaluated yet.
+ *   section. @media blocks are evaluated against the resolver's media
+ *   context; (scripting) is false in this browser, so the noscript rule below
+ *   does not apply yet.
  * - The body margin default is written as a rule. The spec derives it from
  *   the marginheight/marginwidth/topmargin/leftmargin presentational hints;
  *   attribute hints are not supported yet, but every browser's UA sheet has

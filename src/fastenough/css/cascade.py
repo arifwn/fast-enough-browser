@@ -8,8 +8,8 @@ Implements the cascade sorting order of CSS Cascade 5 for this subset:
 2. the ``style`` attribute, which is author origin and beats every selector
    in its origin and importance tier;
 3. specificity of the most specific matching complex selector;
-4. order of appearance: stylesheet order within an origin, rule index, then
-   declaration order.
+4. order of appearance: stylesheet order within an origin, the rule's
+   document-order number, then declaration order.
 
 :meth:`StyleResolver.cascaded_values` applies the cascade to longhands: the
 property table in :mod:`fastenough.css.properties` validates each source
@@ -42,7 +42,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from . import parser, properties, selectors
+from .media import MediaContext
 from .stylesheet import (
+    MediaRule,
     Origin,
     StyleRule,
     StyleSheet,
@@ -96,11 +98,13 @@ class MatchedRule:
 
     ``stylesheet`` is the sheet the rule belongs to, ``rule`` the
     :class:`~fastenough.css.stylesheet.StyleRule`, ``index`` its index in that
-    sheet, ``specificity`` the specificity of the most specific complex
+    sheet, ``source_order`` its document-order number in the whole sheet,
+    ``specificity`` the specificity of the most specific complex
     selector in its list that matched, and ``declarations`` the rule's raw
     declarations in source order. ``longhands`` holds the validated, expanded
     longhand declarations the cascade uses. ``origin`` and ``sheet_order``
-    are the cascade inputs carried along for diagnostics and sorting.
+    are the cascade inputs carried along for diagnostics and sorting. The
+    enclosing ``@media`` chain is reached through ``rule.parent_rule``.
 
     The inline ``style`` attribute is a pseudo-entry: ``inline`` is true,
     ``stylesheet`` and ``rule`` are ``None``, ``index`` is 0, ``specificity``
@@ -118,6 +122,7 @@ class MatchedRule:
     sheet_order: int
     inline: bool = False
     longhands: tuple = ()
+    source_order: int = 0
 
 
 class ComputedStyle(Mapping):
@@ -184,7 +189,15 @@ class StyleResolver:
     when this module is imported. Pass ``user_agent=()`` for no UA sheet.
 
     ``viewport`` is the ``(width, height)`` in pixels used for ``vw``/``vh``/
-    ``vmin``/``vmax``; it defaults to ``(1280, 720)``.
+    ``vmin``/``vmax``; it defaults to ``(1280, 720)``. ``media`` is a
+    :class:`~fastenough.css.media.MediaContext` for ``@media`` evaluation; it
+    defaults to a screen of that size with scripting off. Supplying both is
+    allowed when they agree, and raises :class:`ValueError` otherwise, so
+    there is one source of truth for the viewport.
+
+    Media queries are evaluated once, while the sheets are indexed. A
+    different viewport or media type therefore needs a new resolver; that
+    fits the caching model below.
 
     The resolver caches matches and computed styles per element in plain
     dicts, using the element's identity hash (``dom`` does not override
@@ -193,7 +206,12 @@ class StyleResolver:
     """
 
     def __init__(
-        self, user_agent=_DEFAULT_USER_AGENT, user=(), author=(), viewport=None
+        self,
+        user_agent=_DEFAULT_USER_AGENT,
+        user=(),
+        author=(),
+        viewport=None,
+        media=None,
     ):
         if user_agent is _DEFAULT_USER_AGENT:
             user_agent = default_stylesheet()
@@ -202,7 +220,19 @@ class StyleResolver:
             Origin.USER: _as_stylesheets(user),
             Origin.AUTHOR: _as_stylesheets(author),
         }
-        self.viewport = (1280.0, 720.0) if viewport is None else tuple(viewport)
+        if media is None:
+            if viewport is None:
+                media = MediaContext()
+            else:
+                width, height = viewport
+                media = MediaContext(width=width, height=height)
+        elif viewport is not None and tuple(viewport) != (media.width, media.height):
+            raise ValueError(
+                "viewport and media describe different viewport sizes: "
+                f"{tuple(viewport)!r} != {(media.width, media.height)!r}"
+            )
+        self.media = media
+        self.viewport = (media.width, media.height)
         self._index = {}
         self._matched_cache = {}
         self._computed_cache = {}
@@ -212,7 +242,13 @@ class StyleResolver:
                 self._index_sheet(sheet, origin, order)
 
     def _index_sheet(self, sheet, origin, order):
-        for rule in sheet.rules:
+        stack = list(reversed(sheet.rules))
+        while stack:
+            rule = stack.pop()
+            if isinstance(rule, MediaRule):
+                if rule.media.matches(self.media):
+                    stack.extend(reversed(rule.rules))
+                continue
             if not isinstance(rule, StyleRule):
                 continue
             for selector in rule.selector.selectors:
@@ -272,7 +308,7 @@ class StyleResolver:
                     rank,
                     specificity,
                     order,
-                    rule.index,
+                    rule.source_order,
                     MatchedRule(
                         sheet,
                         rule,
@@ -282,6 +318,7 @@ class StyleResolver:
                         origin,
                         order,
                         longhands=rule.longhands,
+                        source_order=rule.source_order,
                     ),
                 )
             )
@@ -350,7 +387,7 @@ class StyleResolver:
                     rank,
                     entry.specificity,
                     entry.sheet_order,
-                    entry.index,
+                    entry.source_order,
                     declaration.index,
                 )
                 current = best_keys.get(declaration.name)

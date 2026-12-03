@@ -20,6 +20,7 @@ position, so tokenization is linear in the input length.
 from __future__ import annotations
 
 import re
+import sys
 
 __all__ = [
     "AtKeywordToken",
@@ -73,6 +74,23 @@ _NULL_OR_SURROGATE = re.compile("[\0\ud800-\udfff]")
 # Above this many characters the numeric value falls back to ``float``; the
 # token's type flag still says "integer".
 _MAX_INT_DIGITS = 4000
+
+# Numeric values are clamped to the finite float range. Without this a literal
+# such as ``1e400`` becomes ``inf``, and later arithmetic (``em`` chains,
+# ``hsl()`` hue rotation) turns it into ``inf`` or ``nan``. The bound matches
+# the largest finite float, which browsers exceed only slightly.
+_MAX_NUMBER = sys.float_info.max
+_MAX_INTEGER = int(_MAX_NUMBER)
+
+
+def _clamp_number(value):
+    """Clamp a numeric token value to the finite float range."""
+    if value > _MAX_NUMBER:
+        return _MAX_NUMBER if isinstance(value, float) else _MAX_INTEGER
+    if value < -_MAX_NUMBER:
+        return -_MAX_NUMBER if isinstance(value, float) else -_MAX_INTEGER
+    return value
+
 
 # The ending token for each opening token, used by the parser.
 MIRRORED = {"{": "}", "[": "]", "(": ")"}
@@ -820,9 +838,9 @@ class _Tokenizer:
         representation = text[start : self.pos]
         if is_integer:
             if len(representation) <= _MAX_INT_DIGITS:
-                return int(representation), True, representation
-            return float(representation), True, representation
-        return float(representation), False, representation
+                return _clamp_number(int(representation)), True, representation
+            return _clamp_number(float(representation)), True, representation
+        return _clamp_number(float(representation)), False, representation
 
     # -- 4.3.14 Consume a unicode-range token --------------------------------
 

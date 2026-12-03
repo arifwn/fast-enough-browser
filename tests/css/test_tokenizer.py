@@ -5,7 +5,9 @@ the corners it represents poorly: preprocessing, escapes at EOF, URLs, number
 representations, unicode ranges, comments and the source text round trip.
 """
 
+import math
 import random
+import sys
 
 import pytest
 
@@ -180,10 +182,11 @@ def test_very_long_number_does_not_raise():
     assert tokens[0].is_integer is True
 
 
-def test_huge_exponent_is_infinite_number():
+def test_huge_exponent_is_clamped_to_a_finite_number():
     token = _single("1e999999999", NumberToken)
 
-    assert token.value == float("inf")
+    assert token.value == sys.float_info.max
+    assert math.isfinite(token.value)
 
 
 def test_unicode_range_needs_the_opt_in():

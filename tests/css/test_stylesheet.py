@@ -2,7 +2,7 @@
 
 from fastenough import css
 from fastenough.css import parser
-from fastenough.css.stylesheet import Origin, StyleRule, StyleSheet
+from fastenough.css.stylesheet import MediaRule, Origin, StyleRule, StyleSheet
 
 
 def test_parse_stylesheet_compiles_selectors_and_keeps_order():
@@ -15,7 +15,7 @@ def test_parse_stylesheet_compiles_selectors_and_keeps_order():
     assert sheet.dropped_rules == 0
     assert [type(rule).__name__ for rule in sheet.rules] == [
         "StyleRule",
-        "AtRule",
+        "MediaRule",
         "StyleRule",
     ]
     assert [rule.index for rule in sheet.rules if isinstance(rule, StyleRule)] == [
@@ -28,6 +28,82 @@ def test_parse_stylesheet_compiles_selectors_and_keeps_order():
         "p",
         "#x",
     ]
+
+
+def test_media_rule_holds_its_compiled_children():
+    sheet = css.parse_stylesheet(
+        "@MEDIA screen and (min-width: 600px) { p { color: red } }"
+    )
+    (media_rule,) = sheet.rules
+
+    assert isinstance(media_rule, MediaRule)
+    assert media_rule.media_text == "screen and (min-width: 600px)"
+    assert str(media_rule.media) == "screen and (min-width: 600px)"
+    assert media_rule.index == 0
+    assert media_rule.source_order == 0
+    assert media_rule.parent_rule is None
+    (child,) = media_rule.rules
+    assert isinstance(child, StyleRule)
+    assert child.parent_rule is media_rule
+    assert child.index == 0
+    assert child.source_order == 1
+
+
+def test_nested_media_rules_keep_pre_order_source_numbers():
+    sheet = css.parse_stylesheet(
+        "a { color: red }"
+        "@media screen { b { color: blue } @media (min-width: 1px) { c { color: green } } }"
+        "d { color: yellow }"
+    )
+
+    assert [rule.source_order for rule in sheet.style_rules()] == [0, 2, 4, 5]
+    assert [rule.selector_text for rule in sheet.style_rules()] == [
+        "a",
+        "b",
+        "c",
+        "d",
+    ]
+    outer, inner = sheet.rules[1], sheet.rules[1].rules[1]
+    assert isinstance(outer, MediaRule)
+    assert isinstance(inner, MediaRule)
+    assert inner.parent_rule is outer
+
+
+def test_statement_media_is_dropped_and_other_at_rules_stay_raw():
+    sheet = css.parse_stylesheet(
+        "@media screen; @supports (display: grid) { p { color: red } } p { color: blue }"
+    )
+
+    assert [type(rule).__name__ for rule in sheet.rules] == [
+        "AtRule",
+        "StyleRule",
+    ]
+    assert [rule.selector_text for rule in sheet.style_rules()] == ["p"]
+
+
+def test_dropped_rules_inside_media_are_counted():
+    sheet = css.parse_stylesheet(
+        "@media screen { p::before { color: red } p { color: blue } }"
+    )
+
+    assert sheet.dropped_rules == 1
+    assert [rule.selector_text for rule in sheet.style_rules()] == ["p"]
+
+
+def test_ten_thousand_nested_media_blocks_do_not_recurse():
+    depth = 10_000
+    sheet = css.parse_stylesheet(
+        "@media all {" * depth + "p { color: red }" + "}" * depth
+    )
+
+    rules = list(sheet.style_rules())
+    assert [rule.selector_text for rule in rules] == ["p"]
+    rule = rules[0]
+    depth_seen = 0
+    while rule is not None:
+        rule = rule.parent_rule
+        depth_seen += 1
+    assert depth_seen == depth + 1  # the style rule itself is the extra step
 
 
 def test_origin_argument_is_stored():
