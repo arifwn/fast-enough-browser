@@ -12,6 +12,9 @@ rule list.
 from . import supports
 from .cascade import ComputedStyle, StyleResolver
 from .stylesheet import (
+    AnonymousLayer,
+    LayerBlockRule,
+    LayerStatementRule,
     MediaRule,
     Origin,
     StyleRule,
@@ -22,7 +25,10 @@ from .stylesheet import (
 )
 
 __all__ = [
+    "AnonymousLayer",
     "ComputedStyle",
+    "LayerBlockRule",
+    "LayerStatementRule",
     "MediaRule",
     "Origin",
     "StyleResolver",

@@ -172,15 +172,14 @@ def test_a_chain_of_reverts_lands_on_the_user_agent_value():
     assert style["display"] == "block"
 
 
-@pytest.mark.parametrize("keyword", ["revert", "revert-layer"])
-def test_revert_layer_behaves_like_revert(keyword):
+def test_revert_layer_without_layers_behaves_like_revert():
     element = E("p")
 
     assert (
         color(
             element,
             user=sheet("p { color: green }"),
-            author=sheet(f"p {{ color: red }} p {{ color: {keyword} }}"),
+            author=sheet("p { color: red } p { color: revert-layer }"),
         )
         == GREEN
     )

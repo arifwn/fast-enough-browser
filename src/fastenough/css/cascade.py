@@ -4,19 +4,28 @@ Implements the cascade sorting order of CSS Cascade 5 for this subset:
 
 1. origin and importance, from lowest to highest precedence: user agent
    normal, user normal, author normal, author important, user important, user
-   agent important (animations, transitions and cascade layers are ignored);
+   agent important (animations and transitions are ignored);
 2. the ``style`` attribute, which is author origin and beats every selector
    in its origin and importance tier;
-3. specificity of the most specific matching complex selector;
-4. order of appearance: stylesheet order within an origin, the rule's
+3. cascade layer, from lowest to highest precedence: for normal declarations
+   a layer declared later wins, and unlayered rules win over every layer; for
+   important declarations the order is reversed, so an earlier layer wins and
+   unlayered important rules are the weakest important;
+4. specificity of the most specific matching complex selector;
+5. order of appearance: stylesheet order within an origin, the rule's
    document-order number, then declaration order.
+
+Layer order is computed by the resolver, because layers declared inside a
+false ``@media`` or ``@supports`` do not take part in it. It is per origin and
+global across the sheets of that origin, in sheet order. The resolver exposes
+it through :meth:`StyleResolver.layer_order`.
 
 :meth:`StyleResolver.cascaded_values` applies the cascade to longhands: the
 property table in :mod:`fastenough.css.properties` validates each source
 declaration and expands shorthands, so ``margin: 0`` later in the source beats
 an earlier ``margin-top: 5px``. The result maps every winning longhand name to
 a :class:`~fastenough.css.properties.LonghandDeclaration`, with ``revert`` and
-``revert-layer`` already rolled back to the earlier origins.
+``revert-layer`` already rolled back to the earlier origins or layers.
 
 :meth:`StyleResolver.computed_style` applies defaulting (inheritance,
 ``inherit``/``initial``/``unset``) and the computed-value rules, and returns a
@@ -31,10 +40,10 @@ by element identity in plain dicts: ``dom`` elements are hashable by
 identity, and mutating the tree or the stylesheets does not invalidate the
 caches yet (create a new resolver after a mutation).
 
-Simplifications documented in :mod:`fastenough.css.properties`: ``revert-layer``
-behaves like ``revert`` because there are no cascade layers yet, ``ex`` and
-``ch`` are half an em (no font metrics yet), and ``currentcolor`` is resolved
-at computed-value time in properties other than ``color``.
+Simplifications documented in :mod:`fastenough.css.properties`: ``revert`` and
+``revert-layer`` reached through ``var()`` substitution behave as ``unset``,
+``ex`` and ``ch`` are half an em (no font metrics yet), and ``currentcolor``
+is resolved at computed-value time in properties other than ``color``.
 
 ``var()`` substitution follows CSS Variables Level 1. A custom property whose
 substitution fails, whose value is in a dependency cycle, or whose result
@@ -52,6 +61,8 @@ from dataclasses import dataclass
 from . import parser, properties, selectors
 from .media import MediaContext
 from .stylesheet import (
+    LayerBlockRule,
+    LayerStatementRule,
     MediaRule,
     Origin,
     StyleRule,
@@ -78,44 +89,149 @@ _BORDER_WIDTHS = tuple(
     f"border-{side}-width" for side in ("top", "right", "bottom", "left")
 )
 
-# The cascade-dependent keywords that roll back to an earlier origin.
-_REVERT_KEYWORDS = frozenset({"revert", "revert-layer"})
-# Slots in the per-property candidates list, one per origin in author, user,
-# user-agent order. An author-origin revert may fall back to user or user
-# agent, and a user-origin revert only to the user agent.
-_AUTHOR_INDEX, _USER_INDEX, _USER_AGENT_INDEX = 0, 1, 2
-_ORIGIN_INDEX = {
-    Origin.AUTHOR: _AUTHOR_INDEX,
-    Origin.USER: _USER_INDEX,
-    Origin.USER_AGENT: _USER_AGENT_INDEX,
+# The cascade-dependent keywords that roll back to an earlier origin or layer.
+_REVERT = "revert"
+_REVERT_LAYER = "revert-layer"
+_REVERT_KEYWORDS = frozenset({_REVERT, _REVERT_LAYER})
+
+# Slots in the per-property candidates list. The inline style is its own
+# bucket even when it has the same origin as author rules, because
+# ``revert-layer`` from an inline declaration has to see the author rules
+# that the inline style just replaced.
+_AUTHOR_RULES, _AUTHOR_INLINE, _USER_RULES, _USER_AGENT_RULES = 0, 1, 2, 3
+_RULES_SLOT = {
+    Origin.AUTHOR: _AUTHOR_RULES,
+    Origin.USER: _USER_RULES,
+    Origin.USER_AGENT: _USER_AGENT_RULES,
 }
+# The layer-free path packs the three origins into three slots and keeps any
+# inline candidate separately.
+_FLAT_SLOT = {Origin.AUTHOR: 0, Origin.USER: 1, Origin.USER_AGENT: 2}
+# Origins from highest to lowest for the rollback of ``revert``.
+_REVERT_ORDER = (Origin.AUTHOR, Origin.USER, Origin.USER_AGENT)
+
+# A candidate is ``(key, declaration)``. The key is
+# ``(rank, layer_key, specificity, sheet_order, source_order, index)``;
+# for normal declarations ``layer_key`` is the layer position and for
+# important declarations it is negated, which reverses the layer order. The
+# inline style has its own rank (25 or 35) and a constant layer key, so it
+# beats rule declarations of the same origin and importance whatever layer
+# they are in.
+_INLINE_LAYER_KEY = 0
 
 
 def _is_revert(value) -> bool:
     return isinstance(value, str) and value in _REVERT_KEYWORDS
 
 
-def _best_candidate(candidates, indices):
-    """The winning ``(index, (key, declaration))`` among ``indices``, or ``None``.
+def _candidate_layer_position(candidate):
+    """The layer position encoded in a rule candidate's sort key."""
+    key, declaration = candidate
+    return -key[1] if declaration.important else key[1]
 
-    ``candidates`` holds at most one declaration and its sort key per origin,
-    so this compares at most three entries.
-    """
+
+def _best_slot(value):
+    """The highest-keyed candidate in a rule slot (a candidate or a dict)."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        return value
     best = None
-    best_index = None
-    best_key = None
-    for index in indices:
-        candidate = candidates[index]
-        if candidate is None:
-            continue
-        key, _ = candidate
-        if best_key is None or key > best_key:
-            best_key = key
+    for candidate in value.values():
+        if best is None or candidate[0] > best[0]:
             best = candidate
-            best_index = index
-    if best is None:
-        return None, None
-    return best_index, best
+    return best
+
+
+def _best_rules(candidates, origin, *, normal_only=False, below=None):
+    """The best rule candidate of ``origin`` under the given filters.
+
+    ``normal_only`` drops important declarations, which ``revert-layer``
+    needs. ``below`` keeps only layers whose position is lower than the given
+    one, never the unlayered bucket, which sorts last.
+    """
+    value = candidates[_RULES_SLOT[origin]]
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        if normal_only and value[1].important:
+            return None
+        if below is not None and 0 >= below:
+            return None
+        return value
+
+    best = None
+    for position, candidate in value.items():
+        if below is not None and position >= below:
+            continue
+        if normal_only and candidate[1].important:
+            continue
+        if best is None or candidate[0] > best[0]:
+            best = candidate
+    return best
+
+
+def _best_origin(candidates, origin):
+    """The best candidate of one origin, including the inline style."""
+    best = _best_slot(candidates[_RULES_SLOT[origin]])
+    if origin is Origin.AUTHOR:
+        inline = candidates[_AUTHOR_INLINE]
+        if inline is not None and (best is None or inline[0] > best[0]):
+            best = inline
+    return best
+
+
+def _best_after(candidates, origin=None):
+    """The best ``(origin, candidate)`` after ``origin`` in precedence order.
+
+    ``None`` starts at the highest origin, which gives the overall winner. A
+    revert discards its origin and looks at every earlier one at once, so an
+    empty intermediate origin does not stop the rollback.
+    """
+    start = 0 if origin is None else _REVERT_ORDER.index(origin) + 1
+    best = None
+    best_origin = None
+    for candidate_origin in _REVERT_ORDER[start:]:
+        candidate = _best_origin(candidates, candidate_origin)
+        if candidate is not None and (best is None or candidate[0] > best[0]):
+            best = candidate
+            best_origin = candidate_origin
+    return best_origin, best
+
+
+# The layer-free case keeps the original one-bucket-per-origin shape, with the
+# inline style as its own author bucket. It is the common path for the shipped
+# user-agent sheet and most pages.
+
+
+def _best_origin_flat(candidates, origin, inline):
+    best = candidates[_FLAT_SLOT[origin]]
+    if (
+        origin is Origin.AUTHOR
+        and inline is not None
+        and (best is None or inline[0] > best[0])
+    ):
+        best = inline
+    return best
+
+
+def _best_after_flat(candidates, inline, origin=None):
+    start = 0 if origin is None else _REVERT_ORDER.index(origin) + 1
+    best = None
+    best_origin = None
+    for candidate_origin in _REVERT_ORDER[start:]:
+        candidate = _best_origin_flat(candidates, candidate_origin, inline)
+        if candidate is not None and (best is None or candidate[0] > best[0]):
+            best = candidate
+            best_origin = candidate_origin
+    return best_origin, best
+
+
+def _best_rules_flat(candidates, origin, *, normal_only=False):
+    candidate = candidates[_FLAT_SLOT[origin]]
+    if candidate is None or (normal_only and candidate[1].important):
+        return None
+    return candidate
 
 
 # Properties whose computed value depends on another property computed first.
@@ -255,13 +371,15 @@ class MatchedRule:
     declarations in source order. ``longhands`` holds the validated, expanded
     longhand declarations the cascade uses. ``origin`` and ``sheet_order``
     are the cascade inputs carried along for diagnostics and sorting. The
-    enclosing ``@media`` chain is reached through ``rule.parent_rule``.
+    enclosing ``@media``, ``@supports`` or ``@layer`` chain is reached through
+    ``rule.parent_rule``, and ``layer`` is the rule's full cascade layer path
+    (``()`` when unlayered).
 
     The inline ``style`` attribute is a pseudo-entry: ``inline`` is true,
     ``stylesheet`` and ``rule`` are ``None``, ``index`` is 0, ``specificity``
-    is ``(0, 0, 0)`` (it beats selectors by origin rank, not specificity), and
-    ``declarations`` are the parsed style attribute. It is always the last
-    entry of :meth:`StyleResolver.matched_rules`.
+    is ``(0, 0, 0)`` (it beats selectors by origin rank, not specificity),
+    ``layer`` is ``()``, and ``declarations`` are the parsed style attribute.
+    It is always the last entry of :meth:`StyleResolver.matched_rules`.
     """
 
     stylesheet: StyleSheet | None
@@ -274,6 +392,7 @@ class MatchedRule:
     inline: bool = False
     longhands: tuple = ()
     source_order: int = 0
+    layer: tuple = ()
 
 
 class ComputedStyle(Mapping):
@@ -423,9 +542,72 @@ class StyleResolver:
         self._custom_value_cache = {}
         self._declaration_size_cache = {}
         self._root_font_size = None
+        # Layer order is built while indexing because only matching
+        # conditional blocks declare layers. Each origin keeps the children of
+        # every layer in first-declaration order, and a set of declared paths.
+        self._layer_children = {origin: {} for origin in Origin}
+        self._layer_declared = {origin: set() for origin in Origin}
         for origin, sheets in self.stylesheets.items():
             for order, sheet in enumerate(sheets):
                 self._index_sheet(sheet, origin, order)
+        self._layer_order = {}
+        self._layer_position = {}
+        for origin in Origin:
+            flat = self._flatten_layers(origin)
+            self._layer_order[origin] = flat
+            positions = {path: index for index, path in enumerate(flat)}
+            # Unlayered rules are the implicit outer layer, after every
+            # explicit layer, for both normal and important declarations.
+            positions[()] = len(flat)
+            self._layer_position[origin] = positions
+        self._has_layers = {
+            origin: bool(self._layer_order[origin]) for origin in Origin
+        }
+        self._any_layers = any(self._has_layers.values())
+
+    def _declare_layer(self, origin, path):
+        """Record that ``path`` was declared, prefix layers first."""
+        declared = self._layer_declared[origin]
+        if path in declared:
+            return
+        children = self._layer_children[origin]
+        parent = path[:-1]
+        # Nested blocks arrive outer first, so the parent is usually known
+        # already. This keeps deep nesting from rebuilding every prefix.
+        if not parent or parent in declared:
+            declared.add(path)
+            children.setdefault(parent, []).append(path)
+            return
+        missing = [path]
+        length = len(parent)
+        while length and parent[:length] not in declared:
+            missing.append(parent[:length])
+            length -= 1
+        for prefix in reversed(missing):
+            declared.add(prefix)
+            children.setdefault(prefix[:-1], []).append(prefix)
+
+    def _flatten_layers(self, origin):
+        """The explicit layer paths of one origin in ascending precedence.
+
+        The walk is a post-order traversal of the layer tree: a layer's nested
+        layers come before the layer's own implicit sub-layer, and the
+        unlayered implicit outer layer is left out because it always sorts
+        last.
+        """
+        children = self._layer_children[origin]
+        flattened = []
+        stack = [((), iter(children.get((), ())))]
+        while stack:
+            path, iterator = stack[-1]
+            for child in iterator:
+                stack.append((child, iter(children.get(child, ()))))
+                break
+            else:
+                stack.pop()
+                if path:
+                    flattened.append(path)
+        return tuple(flattened)
 
     def _index_sheet(self, sheet, origin, order):
         stack = list(reversed(sheet.rules))
@@ -439,6 +621,14 @@ class StyleResolver:
                 if rule.matches:
                     stack.extend(reversed(rule.rules))
                 continue
+            if isinstance(rule, LayerBlockRule):
+                self._declare_layer(origin, rule.layer)
+                stack.extend(reversed(rule.rules))
+                continue
+            if isinstance(rule, LayerStatementRule):
+                for layer in rule.layers:
+                    self._declare_layer(origin, layer)
+                continue
             if not isinstance(rule, StyleRule):
                 continue
             for selector in rule.selector.selectors:
@@ -447,6 +637,17 @@ class StyleResolver:
                 self._index.setdefault(bucket, []).append(
                     (sheet, origin, order, rule, selector)
                 )
+
+    def layer_order(self, origin=Origin.AUTHOR):
+        """The explicit cascade layers of ``origin``, lowest precedence first.
+
+        Paths are tuples of name segments and
+        :class:`~fastenough.css.stylesheet.AnonymousLayer` instances. Nested
+        layers come immediately before their parent, which is the parent's
+        implicit sub-layer; the implicit unlayered outer layer is not
+        included because it always sorts last.
+        """
+        return self._layer_order[origin]
 
     def _candidates(self, element):
         """Yield indexed selectors that can possibly match ``element``."""
@@ -490,30 +691,60 @@ class StyleResolver:
 
     def _compute_matched_rules(self, element):
         entries = []
-        for sheet, origin, order, rule, specificity in self._rule_matches(element):
-            important = any(item.important for item in rule.declarations)
-            rank = (_IMPORTANT_RANK if important else _NORMAL_RANK)[origin]
-            entries.append(
-                (
-                    rank,
-                    specificity,
-                    order,
-                    rule.source_order,
-                    MatchedRule(
-                        sheet,
-                        rule,
-                        rule.index,
+        if self._any_layers:
+            for sheet, origin, order, rule, specificity in self._rule_matches(element):
+                important = any(item.important for item in rule.declarations)
+                rank = (_IMPORTANT_RANK if important else _NORMAL_RANK)[origin]
+                position = self._layer_position[origin][rule.layer]
+                layer_key = -position if important else position
+                entries.append(
+                    (
+                        rank,
+                        layer_key,
                         specificity,
-                        tuple(rule.declarations),
-                        origin,
                         order,
-                        longhands=rule.longhands,
-                        source_order=rule.source_order,
-                    ),
+                        rule.source_order,
+                        MatchedRule(
+                            sheet,
+                            rule,
+                            rule.index,
+                            specificity,
+                            tuple(rule.declarations),
+                            origin,
+                            order,
+                            longhands=rule.longhands,
+                            source_order=rule.source_order,
+                            layer=rule.layer,
+                        ),
+                    )
                 )
-            )
-        entries.sort(key=lambda entry: entry[:4])
-        result = [entry[4] for entry in entries]
+            entries.sort(key=lambda entry: entry[:5])
+            result = [entry[5] for entry in entries]
+        else:
+            for sheet, origin, order, rule, specificity in self._rule_matches(element):
+                important = any(item.important for item in rule.declarations)
+                rank = (_IMPORTANT_RANK if important else _NORMAL_RANK)[origin]
+                entries.append(
+                    (
+                        rank,
+                        specificity,
+                        order,
+                        rule.source_order,
+                        MatchedRule(
+                            sheet,
+                            rule,
+                            rule.index,
+                            specificity,
+                            tuple(rule.declarations),
+                            origin,
+                            order,
+                            longhands=rule.longhands,
+                            source_order=rule.source_order,
+                        ),
+                    )
+                )
+            entries.sort(key=lambda entry: entry[:4])
+            result = [entry[4] for entry in entries]
         inline = self._inline_declarations(element)
         if inline:
             validated = _validate_declarations(inline)
@@ -558,30 +789,113 @@ class StyleResolver:
         appear under their own name with raw component values, or with a
         CSS-wide keyword when their whole value was one.
 
-        A winning ``revert`` or ``revert-layer`` is rolled back here: the
-        property is re-decided among the declarations of the earlier origins,
-        and again if that winner is also a revert keyword. An author-origin
-        revert (the inline ``style`` attribute included) rolls back to the
-        user level, a user-origin revert to the user-agent level, and a
-        user-agent revert stays in the result for defaulting to treat as
-        ``unset``. A property that rolls back to nothing is absent.
+        A winning ``revert`` or ``revert-layer`` is rolled back here, and
+        again if that winner is also a revert keyword:
+
+        - ``revert`` discards the whole origin, both importances and the
+          inline style, and re-decides among the earlier origins. A
+          user-agent ``revert`` stays in the result for defaulting to treat as
+          ``unset``.
+        - ``revert-layer`` in a rule re-decides among the normal declarations
+          of the same origin in layers with a lower position, never the
+          inline style. If there is none, it rolls back to the earlier
+          origins like ``revert``.
+        - ``revert-layer`` in a normal inline declaration re-decides among
+          the author normal rules in every layer, unlayered included.
+        - ``revert-layer`` in an important inline declaration removes only
+          the inline style and re-decides among all author rules, both
+          importances.
+
+        A property that rolls back to nothing is absent.
         """
-        per_origin = {}
+        if not self._any_layers:
+            return self._cascaded_values_without_layers(element)
+        per_property = {}
+        has_layers = self._has_layers
         for entry in self.matched_rules(element):
-            if entry.inline:
+            inline = entry.inline
+            if inline:
                 origin = Origin.AUTHOR
+                slot = _AUTHOR_INLINE
+                position = None
             else:
                 origin = entry.origin
-            origin_index = _ORIGIN_INDEX[origin]
+                slot = _RULES_SLOT[origin]
+                position = self._layer_position[origin][entry.layer]
+            layered = False if inline else has_layers[origin]
             for declaration in entry.longhands:
-                if entry.inline:
+                if inline:
                     rank = (
                         _INLINE_IMPORTANT if declaration.important else _INLINE_NORMAL
                     )
+                    layer_key = _INLINE_LAYER_KEY
                 else:
                     rank = (_IMPORTANT_RANK if declaration.important else _NORMAL_RANK)[
                         origin
                     ]
+                    layer_key = -position if declaration.important else position
+                key = (
+                    rank,
+                    layer_key,
+                    entry.specificity,
+                    entry.sheet_order,
+                    entry.source_order,
+                    declaration.index,
+                )
+                candidates = per_property.get(declaration.name)
+                if candidates is None:
+                    candidates = [None, None, None, None]
+                    per_property[declaration.name] = candidates
+                candidate = (key, declaration)
+                if layered:
+                    bucket = candidates[slot]
+                    if bucket is None:
+                        bucket = {}
+                        candidates[slot] = bucket
+                    current = bucket.get(position)
+                    if current is None or key > current[0]:
+                        bucket[position] = candidate
+                else:
+                    current = candidates[slot]
+                    if current is None or key > current[0]:
+                        candidates[slot] = candidate
+
+        winners = {}
+        for name, candidates in per_property.items():
+            winner = self._rollback(candidates)
+            if winner is not None:
+                winners[name] = winner
+        return winners
+
+    def _cascaded_values_without_layers(self, element):
+        """The cascade for a resolver that has no cascade layers."""
+        per_property = {}
+        inline_properties = None
+        for entry in self.matched_rules(element):
+            if entry.inline:
+                if inline_properties is None:
+                    inline_properties = {}
+                for declaration in entry.longhands:
+                    rank = (
+                        _INLINE_IMPORTANT if declaration.important else _INLINE_NORMAL
+                    )
+                    key = (
+                        rank,
+                        entry.specificity,
+                        entry.sheet_order,
+                        entry.source_order,
+                        declaration.index,
+                    )
+                    current = inline_properties.get(declaration.name)
+                    if current is None or key > current[0]:
+                        inline_properties[declaration.name] = (key, declaration)
+                continue
+            origin = entry.origin
+            slot = _FLAT_SLOT[origin]
+            for declaration in entry.longhands:
+                rank = (_IMPORTANT_RANK if declaration.important else _NORMAL_RANK)[
+                    origin
+                ]
                 key = (
                     rank,
                     entry.specificity,
@@ -589,27 +903,98 @@ class StyleResolver:
                     entry.source_order,
                     declaration.index,
                 )
-                candidates = per_origin.get(declaration.name)
+                candidates = per_property.get(declaration.name)
                 if candidates is None:
                     candidates = [None, None, None]
-                    per_origin[declaration.name] = candidates
-                current = candidates[origin_index]
+                    per_property[declaration.name] = candidates
+                current = candidates[slot]
                 if current is None or key > current[0]:
-                    candidates[origin_index] = (key, declaration)
+                    candidates[slot] = (key, declaration)
 
         winners = {}
-        for name, candidates in per_origin.items():
-            index, candidate = _best_candidate(candidates, (0, 1, 2))
-            while candidate is not None:
-                if index == _USER_AGENT_INDEX or not _is_revert(candidate[1].value):
-                    winners[name] = candidate[1]
-                    break
-                if index == _AUTHOR_INDEX:
-                    allowed = (_USER_INDEX, _USER_AGENT_INDEX)
-                else:
-                    allowed = (_USER_AGENT_INDEX,)
-                index, candidate = _best_candidate(candidates, allowed)
+        if inline_properties is None:
+            for name, candidates in per_property.items():
+                winner = self._rollback_without_layers(candidates, None)
+                if winner is not None:
+                    winners[name] = winner
+            return winners
+        names = set(per_property)
+        names.update(inline_properties)
+        for name in names:
+            inline = inline_properties.get(name)
+            candidates = per_property.get(name)
+            if candidates is None:
+                candidates = [None, None, None]
+            winner = self._rollback_without_layers(candidates, inline)
+            if winner is not None:
+                winners[name] = winner
         return winners
+
+    @staticmethod
+    def _rollback_without_layers(candidates, inline):
+        """Apply the revert keywords when every rule is unlayered."""
+        origin, candidate = _best_after_flat(candidates, inline)
+        while candidate is not None:
+            declaration = candidate[1]
+            value = declaration.value
+            if not _is_revert(value):
+                return declaration
+            if value == _REVERT:
+                if origin is Origin.USER_AGENT:
+                    return declaration
+                origin, candidate = _best_after_flat(candidates, inline, origin)
+                continue
+            if candidate is inline:
+                candidate = _best_rules_flat(
+                    candidates,
+                    Origin.AUTHOR,
+                    normal_only=not declaration.important,
+                )
+                if candidate is None:
+                    origin, candidate = _best_after_flat(
+                        candidates, inline, Origin.AUTHOR
+                    )
+                continue
+            # Every rule is unlayered, so there is no lower layer to try.
+            if origin is Origin.USER_AGENT:
+                return declaration
+            origin, candidate = _best_after_flat(candidates, inline, origin)
+        return None
+
+    @staticmethod
+    def _rollback(candidates):
+        """Apply ``revert`` and ``revert-layer`` to one property's candidates."""
+        origin, candidate = _best_after(candidates)
+        while candidate is not None:
+            _, declaration = candidate
+            inline = candidate is candidates[_AUTHOR_INLINE]
+            value = declaration.value
+            if not _is_revert(value):
+                return declaration
+            if value == _REVERT:
+                if origin is Origin.USER_AGENT:
+                    return declaration
+                origin, candidate = _best_after(candidates, origin)
+                continue
+            # revert-layer
+            if inline:
+                candidate = _best_rules(
+                    candidates,
+                    Origin.AUTHOR,
+                    normal_only=not declaration.important,
+                )
+                if candidate is None:
+                    origin, candidate = _best_after(candidates, Origin.AUTHOR)
+                continue
+            position = _candidate_layer_position(candidate)
+            candidate = _best_rules(
+                candidates, origin, normal_only=True, below=position
+            )
+            if candidate is None:
+                if origin is Origin.USER_AGENT:
+                    return declaration
+                origin, candidate = _best_after(candidates, origin)
+        return None
 
     def _initial(self, name, context):
         prop = properties.LONGHANDS[name]

@@ -15,10 +15,11 @@ value to computed value, used by the cascade).
 Shorthands in :data:`SHORTHANDS` expand to longhands. The five CSS-wide
 keywords (``initial``, ``inherit``, ``unset``, ``revert`` and
 ``revert-layer``) are accepted for every property and shorthand and produce
-the keyword for every longhand involved. ``revert`` and ``revert-layer`` roll
-back to an earlier origin in the cascade; there are no cascade layers yet, so
-``revert-layer`` behaves like ``revert``. The cascade applies the rollback
-and leaves a keyword that survives to the user-agent origin for defaulting.
+the keyword for every longhand involved. ``revert`` rolls back to an earlier
+origin in the cascade and ``revert-layer`` rolls back to an earlier cascade
+layer (or to an earlier origin when there is none). The cascade applies the
+rollback and leaves a keyword that survives to the user-agent origin for
+defaulting.
 The same keywords work on custom properties when the whole value is exactly
 one of them.
 
@@ -1409,7 +1410,7 @@ def parse_declaration(name, value):
     values, or is ``None`` when the declaration is invalid and should be
     dropped. CSS-wide keywords set every expanded longhand to the keyword.
     ``revert`` and ``revert-layer`` are returned as written; the cascade
-    rolls them back to an earlier origin.
+    rolls them back to an earlier origin or cascade layer.
 
     Custom property declarations (``--*``) return ``{name: (component
     values,)}``, a new tuple; their case is preserved, and leading and
