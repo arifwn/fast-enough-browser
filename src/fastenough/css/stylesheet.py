@@ -6,10 +6,11 @@ selector is invalid or unsupported by the selector engine are dropped, as a
 browser drops them, and counted in ``StyleSheet.dropped_rules`` for tests and
 diagnostics.
 
-``@media`` rules become :class:`MediaRule` objects holding their compiled
-child rules, so the cascade can evaluate the media query and index the block
-once per resolver. Other at-rules stay in the rule list as their raw parser
-objects, so nothing is lost when a sheet is serialized later.
+``@media`` and ``@supports`` rules become :class:`MediaRule` and
+:class:`SupportsRule` objects holding their compiled child rules, so the
+cascade can evaluate the condition and index the block once per resolver.
+Other at-rules stay in the rule list as their raw parser objects, so nothing
+is lost when a sheet is serialized later.
 
 Every rule carries a ``source_order``: one counter that increases in document
 order (pre-order) across the whole sheet, nested rules included. The cascade
@@ -23,13 +24,14 @@ import functools
 from enum import Enum
 from importlib.resources import files
 
-from . import media, parser, properties, selectors
+from . import media, parser, properties, selectors, supports
 
 __all__ = [
     "MediaRule",
     "Origin",
     "StyleRule",
     "StyleSheet",
+    "SupportsRule",
     "default_stylesheet",
     "normalize_property_name",
     "parse_stylesheet",
@@ -62,9 +64,10 @@ class StyleRule:
     cascade uses (unknown properties and invalid values are dropped from this
     list only), ``index`` the rule's position in its containing rule list
     (at-rules and dropped rules count), ``source_order`` its document-order
-    number in the whole sheet, ``parent_rule`` the enclosing
-    :class:`MediaRule` or ``None``, and ``raw`` the original parser
-    :class:`~fastenough.css.parser.QualifiedRule` for serialization.
+    number in the whole sheet, ``parent_rule`` the enclosing conditional rule
+    (:class:`MediaRule` or :class:`SupportsRule`) or ``None``, and ``raw`` the
+    original parser :class:`~fastenough.css.parser.QualifiedRule` for
+    serialization.
 
     Nested rules inside a declaration block are ignored in this version.
     """
@@ -114,7 +117,7 @@ class MediaRule:
     ``media_text`` the prelude's source text (stripped), ``rules`` the child
     rules in source order, ``index`` the position in the containing rule list,
     ``source_order`` the document-order number, ``parent_rule`` the enclosing
-    :class:`MediaRule` or ``None``, and ``raw`` the parser
+    conditional rule or ``None``, and ``raw`` the parser
     :class:`~fastenough.css.parser.AtRule`.
     """
 
@@ -141,13 +144,57 @@ class MediaRule:
         return f"MediaRule({self.media_text!r}, {len(self.rules)} rules)"
 
 
+class SupportsRule:
+    """An ``@supports`` rule with its compiled child rules.
+
+    ``condition`` is the parsed
+    :class:`~fastenough.css.supports.SupportsCondition`,
+    ``condition_text`` the prelude's source text (stripped), ``rules`` the
+    child rules in source order, ``index`` the position in the containing rule
+    list, ``source_order`` the document-order number, ``parent_rule`` the
+    enclosing conditional rule or ``None``, and ``raw`` the parser
+    :class:`~fastenough.css.parser.AtRule`. ``matches`` mirrors
+    ``condition.matches``.
+    """
+
+    __slots__ = (
+        "condition",
+        "condition_text",
+        "index",
+        "parent_rule",
+        "raw",
+        "rules",
+        "source_order",
+    )
+
+    def __init__(
+        self, condition, condition_text, rules, index, source_order, parent_rule, raw
+    ):
+        self.condition = condition
+        self.condition_text = condition_text
+        self.rules = rules
+        self.index = index
+        self.source_order = source_order
+        self.parent_rule = parent_rule
+        self.raw = raw
+
+    @property
+    def matches(self):
+        return self.condition.matches
+
+    def __repr__(self):
+        return f"SupportsRule({self.condition_text!r}, {len(self.rules)} rules)"
+
+
 class StyleSheet:
     """A stylesheet: an origin and its rules in source order.
 
-    ``rules`` holds :class:`StyleRule`, :class:`MediaRule` and the raw
+    ``rules`` holds :class:`StyleRule`, :class:`MediaRule`,
+    :class:`SupportsRule` and the raw
     :class:`~fastenough.css.parser.AtRule` objects, in source order. Rules
-    dropped because their selector did not compile are not in the list;
-    ``dropped_rules`` counts them.
+    dropped because their selector did not compile, and ``@supports`` rules
+    with an invalid condition, are not in the list; ``dropped_rules`` counts
+    them.
     """
 
     __slots__ = ("dropped_rules", "origin", "rules")
@@ -164,17 +211,17 @@ class StyleSheet:
         )
 
     def style_rules(self):
-        """Iterate every style rule in document order, ``@media`` included.
+        """Iterate every style rule in document order, conditionals included.
 
-        Rules inside a media block are yielded whether or not its query
-        matches; evaluation belongs to the resolver.
+        Rules inside an ``@media`` or ``@supports`` block are yielded whether
+        or not its condition matches; evaluation belongs to the resolver.
         """
         stack = list(reversed(self.rules))
         while stack:
             rule = stack.pop()
             if isinstance(rule, StyleRule):
                 yield rule
-            elif isinstance(rule, MediaRule):
+            elif isinstance(rule, (MediaRule, SupportsRule)):
                 stack.extend(reversed(rule.rules))
 
 
@@ -230,6 +277,18 @@ def _is_media_rule(raw):
     return _is_media_at_rule(raw) and raw.content is not None
 
 
+def _is_supports_at_rule(raw):
+    return (
+        isinstance(raw, parser.AtRule)
+        and raw.name.isascii()
+        and raw.name.lower() == "supports"
+    )
+
+
+def _is_supports_rule(raw):
+    return _is_supports_at_rule(raw) and raw.content is not None
+
+
 def parse_stylesheet(text, origin=Origin.AUTHOR):
     """Parse ``text`` into a :class:`StyleSheet` for ``origin``.
 
@@ -239,11 +298,14 @@ def parse_stylesheet(text, origin=Origin.AUTHOR):
     dropped and counted; a top-level parse error stays in the rule list.
     Property names are lowercased here, except custom properties.
 
-    ``@media`` rules with a block are expanded into :class:`MediaRule`
-    objects, and their children are compiled the same way. Nested media
-    blocks are walked with an explicit stack, so deep nesting does not
-    recurse. A statement ``@media ...;`` without a block is invalid CSS and
-    is dropped; every other at-rule stays raw.
+    ``@media`` and ``@supports`` rules with a block are expanded into
+    :class:`MediaRule` and :class:`SupportsRule` objects, and their children
+    are compiled the same way. Nested conditional blocks of either kind are
+    walked with one explicit stack, so deep nesting does not recurse. An
+    ``@supports`` rule whose condition is invalid is dropped with its
+    contents and counted; a statement ``@media ...;`` or ``@supports ...;``
+    without a block is invalid CSS and is dropped; every other at-rule stays
+    raw.
     """
     top_level = []
     dropped = 0
@@ -280,12 +342,33 @@ def parse_stylesheet(text, origin=Origin.AUTHOR):
             stack.append(
                 [list(parser.parse_rule_list(raw.content)), 0, rule.rules, rule]
             )
+        elif _is_supports_rule(raw):
+            condition = supports.parse_supports_condition(raw.prelude)
+            if condition is None:
+                # An invalid condition drops the rule and everything in it.
+                source_order += 1
+                dropped += 1
+                continue
+            rule = SupportsRule(
+                condition,
+                parser.source_text(raw.prelude).strip(),
+                [],
+                position,
+                source_order,
+                parent,
+                raw,
+            )
+            source_order += 1
+            output.append(rule)
+            stack.append(
+                [list(parser.parse_rule_list(raw.content)), 0, rule.rules, rule]
+            )
         else:
             # Raw at-rules do not take part in the cascade, but they still
             # advance the document-order counter so ordering stays stable.
             source_order += 1
-            if _is_media_at_rule(raw):
-                # A statement @media without a block is invalid CSS.
+            if _is_media_at_rule(raw) or _is_supports_at_rule(raw):
+                # A statement @media or @supports without a block is invalid.
                 continue
             output.append(raw)
     return StyleSheet(origin, top_level, dropped)

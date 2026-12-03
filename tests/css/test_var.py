@@ -382,22 +382,29 @@ def _random_case(rng):
 def test_randomized_cases_match_a_slow_reference():
     rng = random.Random(20261204)
     for _case in range(300):
-        document = parse("<div><div><div></div></div></div>")
+        document = parse("<div><div><div></div><div></div></div></div>")
         elements = [
             document.query_selector("div"),
             document.query_selector_all("div")[1],
             document.query_selector_all("div")[2],
+            document.query_selector_all("div")[3],
         ]
-        style_texts = []
-        for element in elements:
-            text = _random_case(rng)
-            style_texts.append(text)
-            element.set_attribute("style", text)
+        # The last two are siblings that share a stylesheet rule, so they use
+        # the same declaration objects and the same parent. The second one
+        # therefore hits the custom property caches inside one resolver.
+        shared = _random_case(rng)
+        for element in elements[:2]:
+            element.set_attribute("style", _random_case(rng))
+        for element in elements[2:]:
+            element.set_attribute("class", "shared")
 
-        resolver = css.StyleResolver(author=css.parse_stylesheet(""), user_agent=())
+        resolver = css.StyleResolver(
+            author=css.parse_stylesheet(".shared { " + shared + " }"), user_agent=()
+        )
         inherited = {}
         parent_color = BLACK
-        for element in elements:
+        sibling_values = None
+        for index, element in enumerate(elements):
             style = resolver.computed_style(element)
             reference = _slow_custom_properties(
                 resolver.cascaded_values(element), inherited
@@ -411,6 +418,124 @@ def test_randomized_cases_match_a_slow_reference():
                     reference[name]
                 )
 
+            if index == 2:
+                sibling_values = {
+                    name: style[name] for name in style if name.startswith("--")
+                }
+            elif index == 3:
+                assert set(sibling_values) == {
+                    name for name in style if name.startswith("--")
+                }
+                for name, value in sibling_values.items():
+                    assert style[name] is value
+
             parent_color = _reference_color(reference, parent_color)
             assert style["color"] == parent_color
             inherited = reference
+
+
+def test_computed_custom_values_do_not_alias_the_stylesheet():
+    sheet = css.parse_stylesheet("div { --a: red }")
+    document = parse("<div></div><div></div>")
+    resolver = css.StyleResolver(author=sheet, user_agent=())
+    first, second = document.query_selector_all("div")
+
+    value = resolver.computed_style(first)["--a"]
+
+    assert isinstance(value, tuple)
+    assert isinstance(properties.parse_declaration("--a", "red")["--a"], tuple)
+    with pytest.raises(AttributeError):
+        value.clear()
+    assert parser.source_text(resolver.computed_style(second)["--a"]) == "red"
+    fresh = css.StyleResolver(author=sheet, user_agent=())
+    assert parser.source_text(fresh.computed_style(second)["--a"]) == "red"
+
+
+def _declaration_chain(levels=16):
+    declarations = ["--p1: lol"]
+    for index in range(2, levels + 1):
+        declarations.append(f"--p{index}: var(--p{index - 1}) var(--p{index - 1})")
+    return "* { " + "; ".join(declarations) + " }"
+
+
+def test_a_shared_declaration_set_shares_resolved_values():
+    html = (
+        "<div id='root'>"
+        + "<div>" * 48
+        + "<div id='deep'></div>"
+        + "</div>" * 48
+        + "<div id='sibling'></div>"
+        + "<div id='cousin-a'><div id='cousin-a2'></div></div>"
+        + "<div id='cousin-b'><div id='cousin-b2'></div></div>"
+        + "</div>"
+    )
+    document = parse(html)
+    resolver = css.StyleResolver(
+        author=css.parse_stylesheet(_declaration_chain()), user_agent=()
+    )
+
+    def value(selector):
+        element = document.query_selector(selector)
+        return resolver.computed_style(element)["--p16"]
+
+    root = value("#root")
+    sibling = value("#sibling")
+    cousin_a2 = value("#cousin-a2")
+
+    assert value("#deep") is root  # parent and child along the chain
+    assert sibling is root  # siblings
+    assert value("#cousin-a") is root
+    assert value("#cousin-b2") is cousin_a2  # cousins
+
+
+def test_a_large_inherited_value_is_shared():
+    big = "a " * 25_000 + "a"
+    document, resolver = resolve(
+        "<div><p>a</p><p>b</p></div>",
+        ":root { --big: " + big + " } * { --copy: var(--big) }",
+    )
+    first, second = document.query_selector_all("p")
+
+    one = resolver.computed_style(first)
+    two = resolver.computed_style(second)
+    container = resolver.computed_style(document.query_selector("div"))
+
+    assert one["--big"] is two["--big"] is container["--big"]
+    assert one["--copy"] is two["--copy"] is container["--copy"]
+
+
+def test_custom_value_caches_are_per_resolver():
+    sheet = css.parse_stylesheet("* { --x: red; --y: var(--x) }")
+    element = parse("<p>").query_selector("p")
+
+    first = css.StyleResolver(author=sheet, user_agent=()).computed_style(element)
+    second = css.StyleResolver(author=sheet, user_agent=()).computed_style(element)
+
+    assert first["--y"] == second["--y"]
+    assert first["--y"] is not second["--y"]
+
+
+def test_inline_var_values_on_many_siblings_stay_independent():
+    children = "".join(
+        f"<div style='--v: {index}; --copy: var(--v)'></div>" for index in range(200)
+    )
+    document = parse("<section>" + children + "</section>")
+    resolver = css.StyleResolver(author=css.parse_stylesheet(""), user_agent=())
+
+    for index, element in enumerate(document.query_selector_all("div")):
+        style = resolver.computed_style(element)
+        assert parser.source_text(style["--copy"]).strip() == str(index)
+
+
+def test_an_over_long_reference_does_not_use_its_fallback():
+    big = "a " * 30_000 + "a"
+    document, resolver = resolve(
+        "<p>",
+        "p { --big: " + big + "; --two: var(--big) var(--big, x);"
+        " margin-top: var(--big) var(--big, 1px) }",
+    )
+
+    style = computed(document, resolver, "p")
+
+    assert "--two" not in style
+    assert style["margin-top"] == 0.0

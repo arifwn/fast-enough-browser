@@ -56,6 +56,7 @@ from .stylesheet import (
     Origin,
     StyleRule,
     StyleSheet,
+    SupportsRule,
     default_stylesheet,
     normalize_property_name,
 )
@@ -283,15 +284,22 @@ class ComputedStyle(Mapping):
     lowercase strings, lengths as ``float`` pixels, percentages as
     :class:`~fastenough.css.values.Percentage`, colors as
     :class:`~fastenough.css.values.Color`, and so on. Custom property values
-    are component value lists with every ``var()`` substituted; an absent
+    are tuples of component values with every ``var()`` substituted; an absent
     custom property is the guaranteed-invalid value.
+
+    Treat every value as read-only. Custom property tuples and the parser
+    objects nested inside them are shared between elements and with the
+    stylesheet, so mutating one would change every style that uses it. To
+    change styles, edit the stylesheet or the DOM and build a new
+    :class:`StyleResolver`.
     """
 
-    __slots__ = ("_has_custom", "_values")
+    __slots__ = ("_custom_sizes", "_has_custom", "_values")
 
-    def __init__(self, values, has_custom=False):
+    def __init__(self, values, has_custom=False, custom_sizes=None):
         self._values = values
         self._has_custom = has_custom
+        self._custom_sizes = {} if custom_sizes is None else custom_sizes
 
     def __getitem__(self, name):
         return self._values[name]
@@ -312,6 +320,25 @@ class _ValidatedDeclaration:
 
     declarations: tuple
     longhands: tuple
+
+
+@dataclass(frozen=True, slots=True)
+class _CustomDeclarations:
+    """The per-declaration-set half of the custom property cache.
+
+    ``raw`` holds the values that still contain ``var()``; ``graph``,
+    ``cycles`` and ``order`` are computed from it once. ``external`` names
+    reference an inherited value and are the second cache key's names.
+    ``declarations`` keeps the declaration objects whose ``id`` is in the key
+    alive, so an id cannot be reused for a different object.
+    """
+
+    raw: dict
+    graph: dict
+    cycles: set
+    order: list
+    external: tuple
+    declarations: tuple
 
 
 def _validate_declarations(declarations):
@@ -388,6 +415,13 @@ class StyleResolver:
         self._index = {}
         self._matched_cache = {}
         self._computed_cache = {}
+        # Custom property caches, per resolver so an edited stylesheet or a new
+        # media context is never served stale results. Level one is keyed by
+        # the element's custom declarations, level two also by the inherited
+        # values of the names they reference but do not declare.
+        self._custom_decl_cache = {}
+        self._custom_value_cache = {}
+        self._declaration_size_cache = {}
         self._root_font_size = None
         for origin, sheets in self.stylesheets.items():
             for order, sheet in enumerate(sheets):
@@ -399,6 +433,10 @@ class StyleResolver:
             rule = stack.pop()
             if isinstance(rule, MediaRule):
                 if rule.media.matches(self.media):
+                    stack.extend(reversed(rule.rules))
+                continue
+            if isinstance(rule, SupportsRule):
+                if rule.matches:
                     stack.extend(reversed(rule.rules))
                 continue
             if not isinstance(rule, StyleRule):
@@ -638,6 +676,50 @@ class StyleResolver:
             return self._initial(name, context)
         return prop.compute(value, context)
 
+    def _declaration_size(self, declaration):
+        """The component count of one declaration value, cached by identity.
+
+        The same declaration object appears on every element a rule matches,
+        so the count is computed once per declaration, never again while it
+        is alive. The cached tuple holds the declaration to keep its id valid.
+        """
+        key = id(declaration)
+        cached = self._declaration_size_cache.get(key)
+        if cached is None:
+            size = properties.component_size(declaration.value)
+            self._declaration_size_cache[key] = (declaration, size)
+            return size
+        return cached[1]
+
+    def _build_custom_declarations(self, key, custom_declarations, raw):
+        """Build and cache the graph and external names for one declaration set."""
+        graph = {}
+        referenced = set()
+        for name, value in raw.items():
+            references = properties.var_references(value)
+            referenced.update(references)
+            graph[name] = {reference for reference in references if reference in raw}
+        fixed = {
+            name
+            for name, declaration in custom_declarations
+            if name not in raw
+            and not (
+                isinstance(declaration.value, str)
+                and declaration.value in properties.CSS_WIDE_KEYWORDS
+            )
+        }
+        cycles = _cycle_members(graph)
+        entry = _CustomDeclarations(
+            raw,
+            graph,
+            cycles,
+            _dependency_order(graph, cycles),
+            tuple(sorted(referenced - set(raw) - fixed)),
+            tuple(declaration for _, declaration in custom_declarations),
+        )
+        self._custom_decl_cache[key] = entry
+        return entry
+
     def _custom_properties(self, cascaded, parent):
         """Compute the element's custom properties, ``var()`` included.
 
@@ -645,18 +727,34 @@ class StyleResolver:
         component count so a reference can be checked against the
         substitution limit before it is copied. An omitted name is the
         guaranteed-invalid value.
+
+        The values that contain ``var()`` are resolved through two
+        per-resolver caches. The first is keyed by the element's custom
+        declarations, so the dependency graph and Tarjan pass run once per
+        distinct declaration set; the second also keys on the inherited values
+        the declarations reference, so elements in the same situation share
+        the resolved tuples and their sizes.
         """
+        custom_declarations = tuple(
+            (name, declaration)
+            for name, declaration in cascaded.items()
+            if name.startswith("--")
+        )
         values = {}
         sizes = {}
         if parent is not None:
+            parent_sizes = parent._custom_sizes
             for name in parent:
                 if name.startswith("--"):
-                    values[name] = parent[name]
+                    value = parent[name]
+                    values[name] = value
+                    size = parent_sizes.get(name)
+                    if size is None:
+                        size = properties.component_size(value)
+                    sizes[name] = size
 
         raw = {}
-        for name, declaration in cascaded.items():
-            if not name.startswith("--"):
-                continue
+        for name, declaration in custom_declarations:
             value = declaration.value
             if isinstance(value, str) and value in properties.CSS_WIDE_KEYWORDS:
                 if value == "initial" or parent is None or name not in parent:
@@ -672,32 +770,58 @@ class StyleResolver:
                 sizes.pop(name, None)
             else:
                 values[name] = value
-                sizes.pop(name, None)
+                sizes[name] = self._declaration_size(declaration)
 
         if not raw:
             return values, sizes
 
-        graph = {}
-        for name, value in raw.items():
-            graph[name] = {
-                reference
-                for reference in properties.var_references(value)
-                if reference in raw
-            }
+        key = tuple(
+            (name, id(declaration)) for name, declaration in custom_declarations
+        )
+        entry = self._custom_decl_cache.get(key)
+        if entry is None:
+            entry = self._build_custom_declarations(key, custom_declarations, raw)
 
-        cycles = _cycle_members(graph)
-        for name in cycles:
-            values.pop(name, None)
-            sizes.pop(name, None)
+        inherited_key = []
+        inherited_references = []
+        for name in entry.external:
+            if parent is not None and name in parent:
+                value = parent[name]
+                inherited_key.append((name, id(value)))
+                inherited_references.append(value)
+            else:
+                inherited_key.append((name, None))
+        value_key = (key, tuple(inherited_key))
 
-        lookup = _CustomLookup(values, sizes)
-        for name in _dependency_order(graph, cycles):
-            result = properties.substitute_vars(raw[name], lookup)
-            if result is None:
+        cached = self._custom_value_cache.get(value_key)
+        if cached is None:
+            lookup = _CustomLookup(values, sizes)
+            resolved = {}
+            for name in entry.cycles:
+                # A cycle member is the guaranteed-invalid value.
                 values.pop(name, None)
                 sizes.pop(name, None)
-            else:
-                value, size = result
+            for name in entry.order:
+                result = properties.substitute_vars(entry.raw[name], lookup)
+                if result is None:
+                    values.pop(name, None)
+                    sizes.pop(name, None)
+                else:
+                    value, size = result
+                    resolved[name] = (value, size)
+                    lookup.values[name] = value
+                    lookup.sizes[name] = size
+            # Keep the declarations and inherited values alive: inline styles
+            # are parsed fresh per element, and a freed object's id could
+            # otherwise be reused for a different value and hit this entry.
+            cached = (
+                resolved,
+                entry.declarations,
+                tuple(inherited_references),
+            )
+            self._custom_value_cache[value_key] = cached
+        else:
+            for name, (value, size) in cached[0].items():
                 values[name] = value
                 sizes[name] = size
         return values, sizes
@@ -711,6 +835,7 @@ class StyleResolver:
             pending_cache = {}
         else:
             custom = {}
+            custom_sizes = {}
             lookup = _EMPTY_LOOKUP
             pending_cache = {}
         context = properties.ComputeContext(
@@ -731,7 +856,7 @@ class StyleResolver:
 
         ordered = {name: computed[name] for name in properties.LONGHANDS}
         ordered.update(custom)
-        return ComputedStyle(ordered, bool(custom))
+        return ComputedStyle(ordered, bool(custom), custom_sizes)
 
     def computed_style(self, element):
         """Return the element's :class:`ComputedStyle`.

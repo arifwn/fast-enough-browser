@@ -12,7 +12,7 @@ import time
 import pytest
 
 from fastenough import css
-from fastenough.css import media, parser, properties, selectors, values
+from fastenough.css import media, parser, properties, selectors, supports, values
 from fastenough.dom import parse
 
 DEPTH = 10_000
@@ -360,3 +360,67 @@ def test_billion_laughs_is_bounded():
     assert "--p30" not in style
     assert style["color"] == properties.parse_declaration("color", "green")["color"]
     assert elapsed < 5.0, f"billion laughs took {elapsed:.2f}s"
+
+
+def _big_var_case(elements):
+    big = "a " * 25_000 + "a"
+    source = ":root { --big: " + big + " } * { --copy: var(--big) }"
+    sheet = css.parse_stylesheet(source)
+    document = parse("<p></p>" * elements)
+    nodes = document.query_selector_all("p")
+
+    def run():
+        resolver = css.StyleResolver(author=sheet, user_agent=())
+        for node in nodes:
+            resolver.computed_style(node)
+
+    return run
+
+
+def test_the_big_custom_property_case_scales_linearly():
+    small = _best_time(_big_var_case(200))
+    large = _best_time(_big_var_case(800))
+
+    assert large < small * 8, f"{large:.3f}s versus {small:.3f}s"
+
+
+def test_deeply_nested_supports_parentheses_are_invalid_fast():
+    nesting = "(" * 20_000
+
+    def run():
+        assert supports.parse_supports_condition(nesting) is None
+        assert supports.supports(nesting) is False
+        css.parse_stylesheet("@supports " + nesting + " { p { color: red } }")
+
+    assert _best_time(run, runs=1) < 5.0
+
+
+def test_deeply_nested_supports_not_is_invalid_fast():
+    nesting = "not (" * 20_000
+
+    def run():
+        assert supports.parse_supports_condition(nesting) is None
+        assert supports.supports(nesting) is False
+        css.parse_stylesheet("@supports " + nesting + " { p { color: red } }")
+
+    assert _best_time(run, runs=1) < 5.0
+
+
+def test_twenty_thousand_nested_supports_blocks_do_not_recurse():
+    depth = 20_000
+    source = "@supports (color: green) {" * depth + "p { color: red }" + "}" * depth
+
+    sheet = css.parse_stylesheet(source)
+
+    assert [rule.selector_text for rule in sheet.style_rules()] == ["p"]
+
+
+def test_selector_with_deep_logical_nesting_is_false():
+    depth = 20_000
+    text = "selector(" + ":is(" * depth + "p" + ")" * depth + ")"
+
+    condition = supports.parse_supports_condition(text)
+
+    assert condition is not None
+    assert condition.matches is False
+    assert supports.supports(text) is False

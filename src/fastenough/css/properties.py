@@ -750,11 +750,13 @@ def component_size(items):
 def substitute_vars(items, lookup, limit=MAX_SUBSTITUTION_LENGTH):
     """Replace every ``var()`` in ``items``, returning ``(values, size)``.
 
-    ``lookup(name)`` returns ``(values, size)`` for a valid custom property or
-    ``None`` for the guaranteed-invalid value. Substitution is token-level:
-    lists and changed blocks are rebuilt, never re-tokenized, and source lists
-    are not mutated. Returns ``None`` when a reference is invalid without a
-    fallback or the result would exceed ``limit``.
+    ``values`` is a tuple. ``lookup(name)`` returns ``(values, size)`` for a
+    valid custom property or ``None`` for the guaranteed-invalid value.
+    Substitution is token-level: lists and changed blocks are rebuilt, never
+    re-tokenized, and source lists are not mutated. Returns ``None`` when a
+    reference is invalid without a fallback or the result would exceed
+    ``limit``. A reference that exists but would push the result past ``limit``
+    makes the whole substitution invalid; its fallback does not apply.
     """
     output = []
     total = 0
@@ -785,17 +787,21 @@ def substitute_vars(items, lookup, limit=MAX_SUBSTITUTION_LENGTH):
             if name is None:
                 return None
             entry = lookup(name)
-            if entry is not None and total + entry[1] <= limit:
+            if entry is None:
+                # Only a missing property is the guaranteed-invalid value that
+                # a fallback may replace.
+                if fallback is not None:
+                    stack.append([fallback, 0, target, None])
+                else:
+                    return None
+            else:
                 values, size = entry
+                if total + size > limit:
+                    # A reference that exists but is too long makes the whole
+                    # substitution invalid; the fallback must not rescue it.
+                    return None
                 target.extend(values)
                 total += size
-            elif fallback is not None:
-                # A missing or over-long reference is the guaranteed-invalid
-                # value, so the fallback applies just as it does for a missing
-                # property.
-                stack.append([fallback, 0, target, None])
-            else:
-                return None
         elif isinstance(item, parser.Function):
             stack.append([item.arguments, 0, [], ("function", item.name, item.closed)])
         elif isinstance(item, parser.SimpleBlock):
@@ -805,7 +811,7 @@ def substitute_vars(items, lookup, limit=MAX_SUBSTITUTION_LENGTH):
             total += 1
             if total > limit:
                 return None
-    return output, total
+    return tuple(output), total
 
 
 _DISPLAY_KEYWORDS = (
@@ -1405,11 +1411,13 @@ def parse_declaration(name, value):
     ``revert`` and ``revert-layer`` are returned as written; the cascade
     rolls them back to an earlier origin.
 
-    Custom property declarations (``--*``) return ``{name: [component
-    values]}``; their case is preserved, and leading and trailing whitespace
-    is trimmed whether the input was a string or a list. A custom property
-    whose whole value is a CSS-wide keyword returns ``{name: keyword}``
-    instead, with the keyword lowercased.
+    Custom property declarations (``--*``) return ``{name: (component
+    values,)}``, a new tuple; their case is preserved, and leading and
+    trailing whitespace is trimmed whether the input was a string or a list.
+    The tuple is never the caller's list, so computed values can share it
+    without aliasing the stylesheet. A custom property whose whole value is a
+    CSS-wide keyword returns ``{name: keyword}`` instead, with the keyword
+    lowercased.
 
     A supported normal property whose value contains a well-formed ``var()``
     returns one shared :class:`PendingSubstitution` for every longhand it
@@ -1425,7 +1433,7 @@ def parse_declaration(name, value):
         wide = _is_css_wide(items)
         if wide is not None:
             return {name: wide}
-        return {name: items}
+        return {name: tuple(items)}
 
     if _contains_var(items):
         if not _valid_var_syntax(items):

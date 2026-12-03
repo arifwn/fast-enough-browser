@@ -71,14 +71,16 @@ def test_nested_media_rules_keep_pre_order_source_numbers():
 
 def test_statement_media_is_dropped_and_other_at_rules_stay_raw():
     sheet = css.parse_stylesheet(
-        "@media screen; @supports (display: grid) { p { color: red } } p { color: blue }"
+        "@media screen; @supports (display: grid) { p { color: red } }"
+        " @font-face { font-family: x } p { color: blue }"
     )
 
     assert [type(rule).__name__ for rule in sheet.rules] == [
+        "SupportsRule",
         "AtRule",
         "StyleRule",
     ]
-    assert [rule.selector_text for rule in sheet.style_rules()] == ["p"]
+    assert [rule.selector_text for rule in sheet.style_rules()] == ["p", "p"]
 
 
 def test_dropped_rules_inside_media_are_counted():
