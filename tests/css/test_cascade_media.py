@@ -57,6 +57,11 @@ def test_a_rule_inside_a_matching_media_block_applies():
     assert color(E("p"), "@media all { p { color: red } }") == RED
 
 
+def test_a_media_block_with_a_whitespace_only_prelude_applies():
+    assert color(E("p"), "@media { p { color: red } }") == RED
+    assert color(E("p"), "@media /* x */ { p { color: red } }") == RED
+
+
 def test_a_rule_inside_a_non_matching_media_block_does_not_apply():
     assert color(E("p"), "@media print { p { color: red } }") == BLACK
 

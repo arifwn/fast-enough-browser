@@ -165,18 +165,26 @@ def source_text(component_values):
     component value list, are skipped.
     """
     parts = []
-    for value in component_values:
+    # A stack of (items, position, closing character) frames. The closing
+    # character is None for the top level and for an unclosed block or
+    # function, which must not write a closing bracket.
+    stack = [[component_values, 0, None]]
+    while stack:
+        items, position, closing = stack[-1]
+        if position >= len(items):
+            stack.pop()
+            if closing is not None:
+                parts.append(closing)
+            continue
+        stack[-1][1] += 1
+        value = items[position]
         if isinstance(value, SimpleBlock):
             parts.append(value.type[0])
-            parts.append(source_text(value.content))
-            if value.closed:
-                parts.append(value.type[1])
+            stack.append([value.content, 0, value.type[1] if value.closed else None])
         elif isinstance(value, Function):
             parts.append(value.name)
             parts.append("(")
-            parts.append(source_text(value.arguments))
-            if value.closed:
-                parts.append(")")
+            stack.append([value.arguments, 0, ")" if value.closed else None])
         elif isinstance(value, ParseError):
             continue
         else:

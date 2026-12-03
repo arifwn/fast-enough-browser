@@ -15,7 +15,8 @@ Implements the cascade sorting order of CSS Cascade 5 for this subset:
 property table in :mod:`fastenough.css.properties` validates each source
 declaration and expands shorthands, so ``margin: 0`` later in the source beats
 an earlier ``margin-top: 5px``. The result maps every winning longhand name to
-a :class:`~fastenough.css.properties.LonghandDeclaration`.
+a :class:`~fastenough.css.properties.LonghandDeclaration`, with ``revert`` and
+``revert-layer`` already rolled back to the earlier origins.
 
 :meth:`StyleResolver.computed_style` applies defaulting (inheritance,
 ``inherit``/``initial``/``unset``) and the computed-value rules, and returns a
@@ -30,10 +31,11 @@ by element identity in plain dicts: ``dom`` elements are hashable by
 identity, and mutating the tree or the stylesheets does not invalidate the
 caches yet (create a new resolver after a mutation).
 
-Simplifications documented in :mod:`fastenough.css.properties`: ``revert``
-is treated as ``unset``, ``var()`` substitution is not implemented, ``ex`` and
-``ch`` are half an em (no font metrics yet), and ``currentcolor`` is resolved
-at computed-value time in properties other than ``color``.
+Simplifications documented in :mod:`fastenough.css.properties`: ``var()``
+substitution is not implemented, ``revert-layer`` behaves like ``revert``
+because there are no cascade layers yet, ``ex`` and ``ch`` are half an em (no
+font metrics yet), and ``currentcolor`` is resolved at computed-value time in
+properties other than ``color``.
 """
 
 from __future__ import annotations
@@ -68,6 +70,46 @@ _DEFAULT_USER_AGENT = object()
 _BORDER_WIDTHS = tuple(
     f"border-{side}-width" for side in ("top", "right", "bottom", "left")
 )
+
+# The cascade-dependent keywords that roll back to an earlier origin.
+_REVERT_KEYWORDS = frozenset({"revert", "revert-layer"})
+# Slots in the per-property candidates list, one per origin in author, user,
+# user-agent order. An author-origin revert may fall back to user or user
+# agent, and a user-origin revert only to the user agent.
+_AUTHOR_INDEX, _USER_INDEX, _USER_AGENT_INDEX = 0, 1, 2
+_ORIGIN_INDEX = {
+    Origin.AUTHOR: _AUTHOR_INDEX,
+    Origin.USER: _USER_INDEX,
+    Origin.USER_AGENT: _USER_AGENT_INDEX,
+}
+
+
+def _is_revert(value) -> bool:
+    return isinstance(value, str) and value in _REVERT_KEYWORDS
+
+
+def _best_candidate(candidates, indices):
+    """The winning ``(index, (key, declaration))`` among ``indices``, or ``None``.
+
+    ``candidates`` holds at most one declaration and its sort key per origin,
+    so this compares at most three entries.
+    """
+    best = None
+    best_index = None
+    best_key = None
+    for index in indices:
+        candidate = candidates[index]
+        if candidate is None:
+            continue
+        key, _ = candidate
+        if best_key is None or key > best_key:
+            best_key = key
+            best = candidate
+            best_index = index
+    if best is None:
+        return None, None
+    return best_index, best
+
 
 # Properties whose computed value depends on another property computed first.
 _FIRST = ("color", "font-size", "font-weight", "line-height")
@@ -133,7 +175,8 @@ class ComputedStyle(Mapping):
     lowercase strings, lengths as ``float`` pixels, percentages as
     :class:`~fastenough.css.values.Percentage`, colors as
     :class:`~fastenough.css.values.Color`, and so on. Custom property values
-    stay raw component values.
+    stay raw component values; an absent custom property is the
+    guaranteed-invalid value.
     """
 
     __slots__ = ("_values",)
@@ -365,15 +408,24 @@ class StyleResolver:
 
         Shorthands are expanded and invalid declarations are dropped before
         the cascade, so the keys are always longhand names. Custom properties
-        appear under their own name with raw component values.
+        appear under their own name with raw component values, or with a
+        CSS-wide keyword when their whole value was one.
+
+        A winning ``revert`` or ``revert-layer`` is rolled back here: the
+        property is re-decided among the declarations of the earlier origins,
+        and again if that winner is also a revert keyword. An author-origin
+        revert (the inline ``style`` attribute included) rolls back to the
+        user level, a user-origin revert to the user-agent level, and a
+        user-agent revert stays in the result for defaulting to treat as
+        ``unset``. A property that rolls back to nothing is absent.
         """
-        winners = {}
-        best_keys = {}
+        per_origin = {}
         for entry in self.matched_rules(element):
             if entry.inline:
                 origin = Origin.AUTHOR
             else:
                 origin = entry.origin
+            origin_index = _ORIGIN_INDEX[origin]
             for declaration in entry.longhands:
                 if entry.inline:
                     rank = (
@@ -390,10 +442,26 @@ class StyleResolver:
                     entry.source_order,
                     declaration.index,
                 )
-                current = best_keys.get(declaration.name)
-                if current is None or key > current:
-                    best_keys[declaration.name] = key
-                    winners[declaration.name] = declaration
+                candidates = per_origin.get(declaration.name)
+                if candidates is None:
+                    candidates = [None, None, None]
+                    per_origin[declaration.name] = candidates
+                current = candidates[origin_index]
+                if current is None or key > current[0]:
+                    candidates[origin_index] = (key, declaration)
+
+        winners = {}
+        for name, candidates in per_origin.items():
+            index, candidate = _best_candidate(candidates, (0, 1, 2))
+            while candidate is not None:
+                if index == _USER_AGENT_INDEX or not _is_revert(candidate[1].value):
+                    winners[name] = candidate[1]
+                    break
+                if index == _AUTHOR_INDEX:
+                    allowed = (_USER_INDEX, _USER_AGENT_INDEX)
+                else:
+                    allowed = (_USER_AGENT_INDEX,)
+                index, candidate = _best_candidate(candidates, allowed)
         return winners
 
     def _initial(self, name, context):
@@ -410,7 +478,9 @@ class StyleResolver:
 
         value = declaration.value
         if isinstance(value, str) and value in properties.CSS_WIDE_KEYWORDS:
-            if value == "inherit" or (value in ("unset", "revert") and prop.inherited):
+            if value == "inherit" or (
+                value in ("unset", "revert", "revert-layer") and prop.inherited
+            ):
                 if context.parent is not None:
                     return context.parent[name]
                 return self._initial(name, context)
@@ -433,15 +503,26 @@ class StyleResolver:
             computed[name] = self._resolve(name, cascaded, context)
             context.computed = computed
 
-        # Custom properties inherit by default and keep their raw values.
+        # Custom properties inherit by default and keep their raw values. The
+        # CSS-wide keywords work on them too: ``initial`` is the
+        # guaranteed-invalid value, which is represented by leaving the
+        # property out of the computed style, and the inherit-like keywords
+        # take the parent's value (or nothing at the root).
         custom = {}
         if parent is not None:
             for name in parent:
                 if name.startswith("--"):
                     custom[name] = parent[name]
         for name, declaration in cascaded.items():
-            if name.startswith("--"):
-                custom[name] = declaration.value
+            if not name.startswith("--"):
+                continue
+            value = declaration.value
+            if isinstance(value, str) and value in properties.CSS_WIDE_KEYWORDS:
+                if value == "initial" or parent is None or name not in parent:
+                    custom.pop(name, None)
+                # Otherwise the inherited value copied above stays.
+                continue
+            custom[name] = value
 
         ordered = {name: computed[name] for name in properties.LONGHANDS}
         ordered.update(custom)

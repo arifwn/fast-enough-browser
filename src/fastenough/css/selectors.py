@@ -11,6 +11,18 @@ combinators, selector lists, and the pseudo-classes ``:root``, ``:first-child``,
 ``:visited`` (never matches, because there is no history) and ``:heading`` /
 ``:heading(...)``.
 
+Logical pseudo-classes (``:is()``, ``:where()`` and ``:not()``) may nest, but
+only up to :data:`MAX_NESTING_DEPTH` levels. A deeper selector raises
+``SelectorError``, so the selector parser's recursion stays bounded and a
+hostile stylesheet cannot crash it. This is an implementation limit, like the
+ones browsers have; it is far past any real-world selector.
+
+Matching is iterative. A complex selector is matched right to left with an
+explicit stack and the usual WebKit/Servo failure statuses, so a chain of
+descendant combinators cannot backtrack exponentially. ``:is()``, ``:where()``
+and ``:not()`` still call back into matching recursively, which the parser's
+depth limit keeps bounded.
+
 ``:heading`` matches HTML ``h1`` to ``h6``. The heading level is the digit of
 the element's tag name. The HTML ``headingoffset`` attribute changes the
 exposed heading level but is ignored for now.
@@ -50,6 +62,10 @@ __all__ = [
     "compile",
     "split_ascii_whitespace",
 ]
+
+# Implementation limits on nesting, so hostile input cannot exhaust the
+# recursion limit in the parser or in nested pseudo-class matching.
+MAX_NESTING_DEPTH = 32
 
 _WHITESPACE = " \t\n\r\f"
 _ASCII_WHITESPACE = re.compile(r"[ \t\n\r\f]+")
@@ -179,6 +195,7 @@ class _Parser:
     def __init__(self, text: str):
         self.text = text
         self.pos = 0
+        self.depth = 0
 
     def parse(self) -> list[ComplexSelector]:
         return self.parse_selector_list(stop="")
@@ -318,7 +335,15 @@ class _Parser:
             self.pos += 1  # )
             return ("heading", levels)
         if name in _LOGICAL_FUNCTIONS:
-            selectors = self.parse_selector_list(stop=")")
+            if self.depth >= MAX_NESTING_DEPTH:
+                self.error(
+                    f"logical pseudo-classes nest deeper than {MAX_NESTING_DEPTH}"
+                )
+            self.depth += 1
+            try:
+                selectors = self.parse_selector_list(stop=")")
+            finally:
+                self.depth -= 1
             self.pos += 1  # )
             return (name, tuple(selectors))
         if name in _NTH_FUNCTIONS:
@@ -449,34 +474,82 @@ class _Parser:
 # Matching
 
 
-def _match_from(selector: ComplexSelector, index: int, element) -> bool:
-    """Match compounds[index] against element, then walk combinators leftwards."""
-    if not _match_compound(selector.compounds[index], element):
-        return False
-    if index == 0:
-        return True
+# Failure statuses for the matching loop, following the WebKit/Servo matcher.
+# A compound that does not match is a sibling restart; a failure may have to
+# back off as far as the nearest descendant combinator, and some failures mean
+# no element at all can make the selector match.
+_RESTART_SIBLING = 1
+_RESTART_DESCENDANT = 2
+_GLOBAL = 3
 
-    combinator = selector.combinators[index - 1]
-    if combinator == ">":
-        parent = element.parent_element
-        return parent is not None and _match_from(selector, index - 1, parent)
-    if combinator == " ":
-        ancestor = element.parent_element
-        while ancestor is not None:
-            if _match_from(selector, index - 1, ancestor):
-                return True
-            ancestor = ancestor.parent_element
-        return False
-    if combinator == "+":
-        sibling = element.previous_element_sibling
-        return sibling is not None and _match_from(selector, index - 1, sibling)
-    # "~"
-    sibling = element.previous_element_sibling
-    while sibling is not None:
-        if _match_from(selector, index - 1, sibling):
+
+def _first_candidate(combinator: str, element):
+    """The nearest element the combinator allows to the left, or ``None``."""
+    if combinator in (" ", ">"):
+        return element.parent_element
+    return element.previous_element_sibling
+
+
+def _next_candidate(combinator: str, candidate):
+    """The next element to the left to try after ``candidate`` fails."""
+    if combinator in (" ", ">"):
+        return candidate.parent_element
+    return candidate.previous_element_sibling
+
+
+def _match_from(selector: ComplexSelector, index: int, element) -> bool:
+    """Match a complex selector right to left, without recursion.
+
+    This is the standard WebKit/Servo backtracking algorithm. Each frame on
+    the stack records a compound that already matched, the combinator to its
+    left and the current candidate element further left. A failed compound
+    carries a status that says how far to back off, so chains of descendant
+    combinators cannot backtrack exponentially.
+    """
+    compounds = selector.compounds
+    combinators = selector.combinators
+    stack = []
+    current = element
+    while True:
+        if not _match_compound(compounds[index], current):
+            status = _RESTART_SIBLING
+        elif index == 0:
             return True
-        sibling = sibling.previous_element_sibling
-    return False
+        else:
+            combinator = combinators[index - 1]
+            candidate = _first_candidate(combinator, current)
+            if candidate is not None:
+                stack.append([index, combinator, candidate])
+                index -= 1
+                current = candidate
+                continue
+            status = _GLOBAL if combinator in (" ", ">") else _RESTART_DESCENDANT
+
+        # Propagate the failure to the nearest frame that can retry.
+        while True:
+            if not stack:
+                return False
+            frame = stack[-1]
+            frame_index, combinator, candidate = frame
+            if status == _GLOBAL or combinator == "+":
+                stack.pop()
+                continue
+            if combinator == ">":
+                status = _RESTART_DESCENDANT
+                stack.pop()
+                continue
+            if combinator == "~" and status == _RESTART_DESCENDANT:
+                stack.pop()
+                continue
+            candidate = _next_candidate(combinator, candidate)
+            if candidate is None:
+                status = _GLOBAL if combinator == " " else _RESTART_DESCENDANT
+                stack.pop()
+                continue
+            frame[2] = candidate
+            index = frame_index - 1
+            current = candidate
+            break
 
 
 def _element_namespace(element):

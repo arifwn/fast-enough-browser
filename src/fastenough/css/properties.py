@@ -12,11 +12,15 @@ records whether it is inherited, its initial value, a parse function
 (component values to a specified value) and a compute function (specified
 value to computed value, used by the cascade).
 
-Shorthands in :data:`SHORTHANDS` expand to longhands. CSS-wide keywords
-(``initial``, ``inherit``, ``unset`` and ``revert``) are accepted for every
-property and shorthand and produce the keyword for every longhand involved.
-``revert`` is treated as ``unset`` for now, because there are no origin
-rollbacks; this is documented rather than silent.
+Shorthands in :data:`SHORTHANDS` expand to longhands. The five CSS-wide
+keywords (``initial``, ``inherit``, ``unset``, ``revert`` and
+``revert-layer``) are accepted for every property and shorthand and produce
+the keyword for every longhand involved. ``revert`` and ``revert-layer`` roll
+back to an earlier origin in the cascade; there are no cascade layers yet, so
+``revert-layer`` behaves like ``revert``. The cascade applies the rollback
+and leaves a keyword that survives to the user-agent origin for defaulting.
+The same keywords work on custom properties when the whole value is exactly
+one of them.
 
 Value representation is intentionally small:
 
@@ -56,7 +60,7 @@ __all__ = [
     "parse_declaration",
 ]
 
-CSS_WIDE_KEYWORDS = frozenset({"initial", "inherit", "unset", "revert"})
+CSS_WIDE_KEYWORDS = frozenset({"initial", "inherit", "unset", "revert", "revert-layer"})
 
 
 def _ascii_lower(value: str) -> str:
@@ -1161,14 +1165,21 @@ def _normalize_name(name: str) -> str:
 
 
 def _contains_var(items):
-    for item in items:
-        if isinstance(item, parser.Function):
-            if _ascii_lower(item.name) == "var":
-                return True
-            if _contains_var(item.arguments):
-                return True
-        elif isinstance(item, parser.SimpleBlock) and _contains_var(item.content):
-            return True
+    """Whether a component value list contains a ``var()`` at any depth.
+
+    Walks the tree with an explicit stack, so hostile nesting cannot raise
+    ``RecursionError``.
+    """
+    stack = [items]
+    while stack:
+        current = stack.pop()
+        for item in current:
+            if isinstance(item, parser.Function):
+                if _ascii_lower(item.name) == "var":
+                    return True
+                stack.append(item.arguments)
+            elif isinstance(item, parser.SimpleBlock):
+                stack.append(item.content)
     return False
 
 
@@ -1191,16 +1202,21 @@ def parse_declaration(name, value):
     component values or a string. The result maps longhand names to specified
     values, or is ``None`` when the declaration is invalid and should be
     dropped. CSS-wide keywords set every expanded longhand to the keyword.
-    ``revert`` is returned as written but treated as ``unset`` by the cascade.
+    ``revert`` and ``revert-layer`` are returned as written; the cascade
+    rolls them back to an earlier origin.
 
     Custom property declarations (``--*``) return ``{name: [component
-    values]}``; their case is preserved. A normal declaration whose value
-    contains ``var()`` is invalid for now because substitution is not
-    implemented.
+    values]}``; their case is preserved. A custom property whose whole value
+    is a CSS-wide keyword returns ``{name: keyword}`` instead, with the
+    keyword lowercased. A normal declaration whose value contains ``var()`` is
+    invalid for now because substitution is not implemented.
     """
     name = _normalize_name(name)
     items = _component_list(value)
     if name.startswith("--"):
+        wide = _is_css_wide(items)
+        if wide is not None:
+            return {name: wide}
         return {name: items}
 
     if _contains_var(items):

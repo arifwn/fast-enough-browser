@@ -9,7 +9,14 @@ query whose value is unknown becomes ``not all`` in effect.
 :func:`parse_media_query_list` accepts a string or component values and
 returns a :class:`MediaQueryList`. Parsing follows the spec's error recovery:
 a query that does not match the grammar becomes ``not all`` on its own, and
-the other entries of the comma list are kept. An empty list matches.
+the other entries of the comma list are kept. An empty list matches, and a
+prelude made only of whitespace (comments are dropped by the tokenizer) is the
+empty list, so ``@media { ... }`` applies.
+
+Conditions nest only up to :data:`MAX_CONDITION_DEPTH` levels, counting one
+level per ``( ... )`` term and per ``not``. A deeper query is invalid and
+becomes ``not all``, which keeps the recursive descent bounded on hostile
+input. This is an implementation limit, like the ones browsers have.
 
 Evaluation reads a single :class:`MediaContext`, supplied by the caller. This
 module never imports the cascade; it depends on the parser, the typed values
@@ -24,6 +31,10 @@ from dataclasses import dataclass
 from . import parser, properties, tokenizer, values
 
 __all__ = ["MediaContext", "MediaQueryList", "parse_media_query_list"]
+
+# How deep conditions may nest. Each ``( ... )`` term and each ``not`` counts
+# one level; deeper input is invalid, as an implementation limit.
+MAX_CONDITION_DEPTH = 32
 
 
 @dataclass(frozen=True, slots=True)
@@ -522,6 +533,9 @@ class MediaQuery:
 
 
 _NOT_ALL = MediaQuery("all", None, negated=True)
+# Sentinel returned by the condition parser when the depth limit is hit. It
+# must not be treated as <general-enclosed>: the whole query is invalid.
+_TOO_DEEP = object()
 
 _RESERVED_TYPES = frozenset({"only", "not", "and", "or", "layer"})
 
@@ -672,12 +686,18 @@ def _parse_feature(raw):
     return _Feature(name, parsed_constraints, text=text)
 
 
-def _parse_in_parens(item):
+def _parse_in_parens(item, depth=0):
+    if depth > MAX_CONDITION_DEPTH:
+        return _TOO_DEEP
     if isinstance(item, parser.SimpleBlock) and item.type == "()":
         feature = _parse_feature(item.content)
         if feature is not None:
             return _Parens(feature)
-        condition = _parse_condition(_significant(item.content), allow_or=True)
+        condition = _parse_condition(
+            _significant(item.content), allow_or=True, depth=depth
+        )
+        if condition is _TOO_DEEP:
+            return _TOO_DEEP
         if condition is not None:
             return _Parens(condition)
         return _GeneralEnclosed(_normalized_source([item]))
@@ -686,17 +706,21 @@ def _parse_in_parens(item):
     return None
 
 
-def _parse_condition(items, allow_or):
+def _parse_condition(items, allow_or, depth=0):
     if not items:
         return None
     if _is_ident(items[0], "not"):
         if len(items) != 2 or not _is_term(items[1]):
             return None
-        term = _parse_in_parens(items[1])
+        term = _parse_in_parens(items[1], depth + 1)
+        if term is _TOO_DEEP:
+            return _TOO_DEEP
         return None if term is None else _Not(term)
     if not _is_term(items[0]):
         return None
-    terms = [_parse_in_parens(items[0])]
+    terms = [_parse_in_parens(items[0], depth + 1)]
+    if terms[0] is _TOO_DEEP:
+        return _TOO_DEEP
     mode = None
     index = 1
     while index < len(items):
@@ -716,7 +740,10 @@ def _parse_condition(items, allow_or):
             return None
         if index + 1 >= len(items) or not _is_term(items[index + 1]):
             return None
-        terms.append(_parse_in_parens(items[index + 1]))
+        term = _parse_in_parens(items[index + 1], depth + 1)
+        if term is _TOO_DEEP:
+            return _TOO_DEEP
+        terms.append(term)
         index += 2
     if mode == "and":
         return _And(terms)
@@ -744,6 +771,8 @@ def _parse_media_query(items):
         if len(items) != 2:
             return None
         term = _parse_in_parens(items[1])
+        if term is _TOO_DEEP:
+            return None
         return MediaQuery(condition=_Not(term)) if term is not None else None
     if _is_ident(first, "only"):
         if len(items) < 2:
@@ -763,6 +792,8 @@ def _parse_media_query(items):
         negated = False
     else:
         condition = _parse_condition(items, allow_or=True)
+        if condition is _TOO_DEEP:
+            return None
         return MediaQuery(condition=condition) if condition is not None else None
     if media_type is None:
         return None
@@ -771,7 +802,7 @@ def _parse_media_query(items):
         if not _is_ident(rest[0], "and"):
             return None
         condition = _parse_condition(rest[1:], allow_or=False)
-        if condition is None:
+        if condition is _TOO_DEEP or condition is None:
             return None
     return MediaQuery(media_type, condition, negated)
 
@@ -804,9 +835,14 @@ def parse_media_query_list(source):
     """Parse a string or component values into a :class:`MediaQueryList`.
 
     Each comma-separated entry is parsed independently. An entry that does
-    not match the grammar is replaced by ``not all``; the rest are kept.
+    not match the grammar is replaced by ``not all``; the rest are kept. A
+    source with no component value other than whitespace is the empty list,
+    which matches.
     """
-    groups = parser.parse_comma_separated_component_values(source)
+    items = parser.parse_component_value_list(source)
+    if not _significant(items):
+        return MediaQueryList(())
+    groups = parser.parse_comma_separated_component_values(items)
     queries = []
     for group in groups:
         query = _parse_media_query(group)

@@ -54,6 +54,31 @@ def test_empty_list_matches_and_not_all_does_not():
     assert matches("not all") is False
 
 
+@pytest.mark.parametrize("source", [" ", "\t\n", "/* a comment */", " /* x */ \n"])
+def test_a_whitespace_only_prelude_is_the_empty_list(source):
+    parsed = parse_media_query_list(source)
+
+    assert parsed.queries == ()
+    assert str(parsed) == ""
+    assert parsed.matches(SCREEN) is True
+
+
+@pytest.mark.parametrize("depth", [1, 31, 32])
+def test_media_conditions_nest_up_to_the_limit(depth):
+    parsed = parse_media_query_list("(" * depth + "width" + ")" * depth)
+
+    assert parsed.queries != ()
+    assert parsed.matches(SCREEN) is True
+
+
+@pytest.mark.parametrize("depth", [33, 1_000, 10_000])
+def test_media_conditions_deeper_than_the_limit_are_invalid(depth):
+    parsed = parse_media_query_list("(" * depth + "width" + ")" * depth)
+
+    assert str(parsed) == "not all"
+    assert parsed.matches(SCREEN) is False
+
+
 @pytest.mark.parametrize(
     ("query", "width", "expected"),
     [
