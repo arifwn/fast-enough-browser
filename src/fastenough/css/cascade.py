@@ -31,11 +31,17 @@ by element identity in plain dicts: ``dom`` elements are hashable by
 identity, and mutating the tree or the stylesheets does not invalidate the
 caches yet (create a new resolver after a mutation).
 
-Simplifications documented in :mod:`fastenough.css.properties`: ``var()``
-substitution is not implemented, ``revert-layer`` behaves like ``revert``
-because there are no cascade layers yet, ``ex`` and ``ch`` are half an em (no
-font metrics yet), and ``currentcolor`` is resolved at computed-value time in
-properties other than ``color``.
+Simplifications documented in :mod:`fastenough.css.properties`: ``revert-layer``
+behaves like ``revert`` because there are no cascade layers yet, ``ex`` and
+``ch`` are half an em (no font metrics yet), and ``currentcolor`` is resolved
+at computed-value time in properties other than ``color``.
+
+``var()`` substitution follows CSS Variables Level 1. A custom property whose
+substitution fails, whose value is in a dependency cycle, or whose result
+would be longer than :data:`~fastenough.css.properties.MAX_SUBSTITUTION_LENGTH`
+is the guaranteed-invalid value, which is represented by leaving it out of the
+computed style. A normal property that is invalid at computed-value time
+behaves as ``unset``; it does not fall back to an earlier declaration.
 """
 
 from __future__ import annotations
@@ -125,6 +131,108 @@ _COMPUTE_ORDER = (
 )
 
 
+class _CustomLookup:
+    """Resolve ``var()`` references against one element's custom properties."""
+
+    __slots__ = ("sizes", "values")
+
+    def __init__(self, values, sizes):
+        self.values = values
+        self.sizes = sizes
+
+    def __call__(self, name):
+        value = self.values.get(name)
+        if value is None:
+            return None
+        size = self.sizes.get(name)
+        if size is None:
+            size = properties.component_size(value)
+            self.sizes[name] = size
+        return value, size
+
+
+_EMPTY_LOOKUP = _CustomLookup({}, {})
+
+
+def _cycle_members(graph):
+    """Return every node in a cycle, using iterative Tarjan SCC.
+
+    ``graph`` maps a custom property name to the names it references. An SCC
+    with more than one node is a cycle, and a self-loop is a cycle of one.
+    """
+    index = {}
+    low = {}
+    on_stack = set()
+    pending = []
+    members = set()
+    counter = 0
+    for root in graph:
+        if root in index:
+            continue
+        index[root] = low[root] = counter
+        counter += 1
+        pending.append(root)
+        on_stack.add(root)
+        frames = [(root, iter(graph[root]))]
+        while frames:
+            node, children = frames[-1]
+            advanced = False
+            for child in children:
+                if child not in graph:
+                    continue
+                if child not in index:
+                    index[child] = low[child] = counter
+                    counter += 1
+                    pending.append(child)
+                    on_stack.add(child)
+                    frames.append((child, iter(graph[child])))
+                    advanced = True
+                    break
+                if child in on_stack and index[child] < low[node]:
+                    low[node] = index[child]
+            if advanced:
+                continue
+            frames.pop()
+            if frames:
+                parent = frames[-1][0]
+                low[parent] = min(low[parent], low[node])
+            if low[node] == index[node]:
+                component = []
+                while True:
+                    member = pending.pop()
+                    on_stack.discard(member)
+                    component.append(member)
+                    if member == node:
+                        break
+                if len(component) > 1 or node in graph[node]:
+                    members.update(component)
+    return members
+
+
+def _dependency_order(graph, cycles):
+    """Return non-cycle nodes with their dependencies before them."""
+    order = []
+    visited = set()
+    for root in graph:
+        if root in visited or root in cycles:
+            continue
+        visited.add(root)
+        frames = [(root, iter(graph[root]))]
+        while frames:
+            node, children = frames[-1]
+            pushed = False
+            for child in children:
+                if child in graph and child not in cycles and child not in visited:
+                    visited.add(child)
+                    frames.append((child, iter(graph[child])))
+                    pushed = True
+                    break
+            if not pushed:
+                frames.pop()
+                order.append(node)
+    return order
+
+
 def _as_stylesheets(value):
     """Normalize a stylesheet argument: one sheet, an iterable, or ``None``."""
     if value is None:
@@ -175,14 +283,15 @@ class ComputedStyle(Mapping):
     lowercase strings, lengths as ``float`` pixels, percentages as
     :class:`~fastenough.css.values.Percentage`, colors as
     :class:`~fastenough.css.values.Color`, and so on. Custom property values
-    stay raw component values; an absent custom property is the
-    guaranteed-invalid value.
+    are component value lists with every ``var()`` substituted; an absent
+    custom property is the guaranteed-invalid value.
     """
 
-    __slots__ = ("_values",)
+    __slots__ = ("_has_custom", "_values")
 
-    def __init__(self, values):
+    def __init__(self, values, has_custom=False):
         self._values = values
+        self._has_custom = has_custom
 
     def __getitem__(self, name):
         return self._values[name]
@@ -468,7 +577,37 @@ class StyleResolver:
         prop = properties.LONGHANDS[name]
         return prop.compute(prop.initial, context)
 
-    def _resolve(self, name, cascaded, context):
+    def _defaulted(self, name, context):
+        """The value used when a property is ``unset``."""
+        prop = properties.LONGHANDS[name]
+        if prop.inherited and context.parent is not None:
+            return context.parent[name]
+        return self._initial(name, context)
+
+    def _substitute_pending(self, pending, lookup, cache):
+        """Substitute and parse one pending value, once per element.
+
+        Shorthands share one :class:`PendingSubstitution` between all their
+        longhands, and this cache makes the work happen only once. ``None``
+        means the value is invalid at computed-value time.
+        """
+        key = id(pending)
+        if key in cache:
+            return cache[key]
+        result = properties.substitute_vars(pending.value, lookup)
+        parsed = None
+        if result is not None:
+            items, _ = result
+            parsed = properties.parse_declaration(pending.property, items)
+            if isinstance(parsed, dict):
+                for value in parsed.values():
+                    if isinstance(value, properties.PendingSubstitution):
+                        parsed = None
+                        break
+        cache[key] = parsed
+        return parsed
+
+    def _resolve(self, name, cascaded, context, lookup=None, pending_cache=None):
         prop = properties.LONGHANDS[name]
         declaration = cascaded.get(name)
         if declaration is None:
@@ -477,18 +616,103 @@ class StyleResolver:
             return self._initial(name, context)
 
         value = declaration.value
+        if isinstance(value, properties.PendingSubstitution):
+            parsed = (
+                None
+                if lookup is None
+                else self._substitute_pending(value, lookup, pending_cache)
+            )
+            if parsed is None:
+                return self._defaulted(name, context)
+            value = parsed.get(name)
+            if value is None or isinstance(value, properties.PendingSubstitution):
+                return self._defaulted(name, context)
+
         if isinstance(value, str) and value in properties.CSS_WIDE_KEYWORDS:
-            if value == "inherit" or (
-                value in ("unset", "revert", "revert-layer") and prop.inherited
-            ):
+            if value == "inherit":
                 if context.parent is not None:
                     return context.parent[name]
                 return self._initial(name, context)
+            if value in ("unset", "revert", "revert-layer"):
+                return self._defaulted(name, context)
             return self._initial(name, context)
         return prop.compute(value, context)
 
+    def _custom_properties(self, cascaded, parent):
+        """Compute the element's custom properties, ``var()`` included.
+
+        Returns ``(values, sizes)``, where ``sizes`` caches each value's
+        component count so a reference can be checked against the
+        substitution limit before it is copied. An omitted name is the
+        guaranteed-invalid value.
+        """
+        values = {}
+        sizes = {}
+        if parent is not None:
+            for name in parent:
+                if name.startswith("--"):
+                    values[name] = parent[name]
+
+        raw = {}
+        for name, declaration in cascaded.items():
+            if not name.startswith("--"):
+                continue
+            value = declaration.value
+            if isinstance(value, str) and value in properties.CSS_WIDE_KEYWORDS:
+                if value == "initial" or parent is None or name not in parent:
+                    values.pop(name, None)
+                    sizes.pop(name, None)
+                # Otherwise the inherited value copied above stays.
+                continue
+            if properties._contains_var(value):
+                # This element's declaration replaces any inherited value, so
+                # a self-reference is a cycle rather than the parent's value.
+                raw[name] = value
+                values.pop(name, None)
+                sizes.pop(name, None)
+            else:
+                values[name] = value
+                sizes.pop(name, None)
+
+        if not raw:
+            return values, sizes
+
+        graph = {}
+        for name, value in raw.items():
+            graph[name] = {
+                reference
+                for reference in properties.var_references(value)
+                if reference in raw
+            }
+
+        cycles = _cycle_members(graph)
+        for name in cycles:
+            values.pop(name, None)
+            sizes.pop(name, None)
+
+        lookup = _CustomLookup(values, sizes)
+        for name in _dependency_order(graph, cycles):
+            result = properties.substitute_vars(raw[name], lookup)
+            if result is None:
+                values.pop(name, None)
+                sizes.pop(name, None)
+            else:
+                value, size = result
+                values[name] = value
+                sizes[name] = size
+        return values, sizes
+
     def _compute_style(self, element, parent, is_root):
         cascaded = self.cascaded_values(element)
+        inherited_custom = parent is not None and parent._has_custom
+        if inherited_custom or any(name.startswith("--") for name in cascaded):
+            custom, custom_sizes = self._custom_properties(cascaded, parent)
+            lookup = _CustomLookup(custom, custom_sizes)
+            pending_cache = {}
+        else:
+            custom = {}
+            lookup = _EMPTY_LOOKUP
+            pending_cache = {}
         context = properties.ComputeContext(
             computed={},
             parent=parent,
@@ -500,33 +724,14 @@ class StyleResolver:
         )
         computed = {}
         for name in _COMPUTE_ORDER:
-            computed[name] = self._resolve(name, cascaded, context)
+            computed[name] = self._resolve(
+                name, cascaded, context, lookup, pending_cache
+            )
             context.computed = computed
-
-        # Custom properties inherit by default and keep their raw values. The
-        # CSS-wide keywords work on them too: ``initial`` is the
-        # guaranteed-invalid value, which is represented by leaving the
-        # property out of the computed style, and the inherit-like keywords
-        # take the parent's value (or nothing at the root).
-        custom = {}
-        if parent is not None:
-            for name in parent:
-                if name.startswith("--"):
-                    custom[name] = parent[name]
-        for name, declaration in cascaded.items():
-            if not name.startswith("--"):
-                continue
-            value = declaration.value
-            if isinstance(value, str) and value in properties.CSS_WIDE_KEYWORDS:
-                if value == "initial" or parent is None or name not in parent:
-                    custom.pop(name, None)
-                # Otherwise the inherited value copied above stays.
-                continue
-            custom[name] = value
 
         ordered = {name: computed[name] for name in properties.LONGHANDS}
         ordered.update(custom)
-        return ComputedStyle(ordered)
+        return ComputedStyle(ordered, bool(custom))
 
     def computed_style(self, element):
         """Return the element's :class:`ComputedStyle`.

@@ -38,8 +38,18 @@ Value representation is intentionally small:
 
 Custom properties (``--*``) are not in the table. :func:`parse_declaration`
 keeps them with their raw component values, and the cascade inherits them.
-``var()`` substitution is not implemented: a normal declaration whose value
-contains a ``var()`` function is treated as invalid.
+A normal declaration whose value contains a well-formed ``var()`` function
+cannot be validated until substitution, so every longhand it covers gets a
+:class:`PendingSubstitution`. A malformed ``var()`` makes the declaration
+invalid at parse time. The token-level substitution walk lives here; the
+cascade owns the dependency graph and the per-element caching.
+
+The syntax check follows the Level 1 grammar browsers use today::
+
+    var( <custom-property-name> [ , <declaration-value>? ]? )
+
+so the first argument is one ident starting with ``--``, and everything after
+the first comma is the fallback.
 """
 
 from __future__ import annotations
@@ -51,9 +61,11 @@ from . import parser, tokenizer, values
 
 __all__ = [
     "LONGHANDS",
+    "MAX_SUBSTITUTION_LENGTH",
     "SHORTHANDS",
     "ComputeContext",
     "LonghandDeclaration",
+    "PendingSubstitution",
     "Property",
     "Shorthand",
     "is_supported",
@@ -61,6 +73,11 @@ __all__ = [
 ]
 
 CSS_WIDE_KEYWORDS = frozenset({"initial", "inherit", "unset", "revert", "revert-layer"})
+
+# The longest component value stream a substitution may produce. Counting
+# tokens, blocks and functions at every depth keeps the billion-laughs chain
+# bounded, while 100,000 components is far above a legitimate 50 KB value.
+MAX_SUBSTITUTION_LENGTH = 100_000
 
 
 def _ascii_lower(value: str) -> str:
@@ -606,6 +623,189 @@ class LonghandDeclaration:
     value: object
     important: bool
     index: int
+
+
+@dataclass(frozen=True, slots=True)
+class PendingSubstitution:
+    """A declaration value that still contains ``var()`` functions.
+
+    ``property`` is the declared name, which may be a shorthand, and ``value``
+    the raw component values. One pending value is shared by every longhand a
+    shorthand expands to; the cascade substitutes and parses it once per
+    element. A sanitizer that wants to reject ``var()`` must look for this
+    type.
+    """
+
+    property: str
+    value: tuple
+
+
+def _var_name(item):
+    """The custom property name of a well-formed ``var()``, or ``None``."""
+    arguments = item.arguments
+    count = len(arguments)
+    index = 0
+    while index < count and arguments[index].type == "whitespace":
+        index += 1
+    if index >= count:
+        return None
+    first = arguments[index]
+    if not isinstance(first, tokenizer.IdentToken):
+        return None
+    name = first.value
+    if not name.startswith("--") or name == "--":
+        return None
+    index += 1
+    while index < count and arguments[index].type == "whitespace":
+        index += 1
+    if index == count:
+        return name
+    if isinstance(arguments[index], tokenizer.CommaToken):
+        return name
+    return None
+
+
+def _split_var(item):
+    """Split a well-formed ``var()`` into ``(name, fallback)``.
+
+    ``fallback`` is ``None`` when there is no comma and a list (possibly
+    empty) otherwise.
+    """
+    arguments = item.arguments
+    count = len(arguments)
+    index = 0
+    while index < count and arguments[index].type == "whitespace":
+        index += 1
+    if index >= count:
+        return None, None
+    name = arguments[index].value
+    index += 1
+    while index < count and arguments[index].type == "whitespace":
+        index += 1
+    if index < count and isinstance(arguments[index], tokenizer.CommaToken):
+        return name, arguments[index + 1 :]
+    return name, None
+
+
+def _valid_var_syntax(items):
+    """Whether every ``var()`` in ``items`` follows the Level 1 grammar.
+
+    Walks the tree with an explicit stack, fallbacks included. Hostile nesting
+    cannot raise ``RecursionError``.
+    """
+    stack = [items]
+    while stack:
+        current = stack.pop()
+        for item in current:
+            if isinstance(item, parser.Function):
+                if _ascii_lower(item.name) == "var" and _var_name(item) is None:
+                    return False
+                stack.append(item.arguments)
+            elif isinstance(item, parser.SimpleBlock):
+                stack.append(item.content)
+    return True
+
+
+def var_references(items):
+    """Return the custom property names ``items`` references with ``var()``.
+
+    References inside fallbacks count too, because the dependency graph is
+    built from every ``var()`` at every depth. Iterative, so nesting is no
+    limit.
+    """
+    names = set()
+    stack = [items]
+    while stack:
+        current = stack.pop()
+        for item in current:
+            if isinstance(item, parser.Function):
+                if _ascii_lower(item.name) == "var":
+                    name = _var_name(item)
+                    if name is not None:
+                        names.add(name)
+                stack.append(item.arguments)
+            elif isinstance(item, parser.SimpleBlock):
+                stack.append(item.content)
+    return names
+
+
+def component_size(items):
+    """Count the component values in ``items``, at every depth.
+
+    A block or function counts as one, plus its contents.
+    """
+    total = 0
+    stack = [items]
+    while stack:
+        current = stack.pop()
+        for item in current:
+            total += 1
+            if isinstance(item, parser.Function):
+                stack.append(item.arguments)
+            elif isinstance(item, parser.SimpleBlock):
+                stack.append(item.content)
+    return total
+
+
+def substitute_vars(items, lookup, limit=MAX_SUBSTITUTION_LENGTH):
+    """Replace every ``var()`` in ``items``, returning ``(values, size)``.
+
+    ``lookup(name)`` returns ``(values, size)`` for a valid custom property or
+    ``None`` for the guaranteed-invalid value. Substitution is token-level:
+    lists and changed blocks are rebuilt, never re-tokenized, and source lists
+    are not mutated. Returns ``None`` when a reference is invalid without a
+    fallback or the result would exceed ``limit``.
+    """
+    output = []
+    total = 0
+    # Frames are [source, position, output list, container description].
+    # A container is None at the top level and inside a spliced fallback, and
+    # otherwise describes the block or function whose contents are being
+    # collected.
+    stack = [[items, 0, output, None]]
+    while stack:
+        frame = stack[-1]
+        source, position, target, container = frame
+        if position >= len(source):
+            stack.pop()
+            if container is not None:
+                if container[0] == "function":
+                    node = parser.Function(container[1], target, container[2])
+                else:
+                    node = parser.SimpleBlock(container[1], target, container[2])
+                stack[-1][2].append(node)
+                total += 1
+                if total > limit:
+                    return None
+            continue
+        frame[1] += 1
+        item = source[position]
+        if isinstance(item, parser.Function) and _ascii_lower(item.name) == "var":
+            name, fallback = _split_var(item)
+            if name is None:
+                return None
+            entry = lookup(name)
+            if entry is not None and total + entry[1] <= limit:
+                values, size = entry
+                target.extend(values)
+                total += size
+            elif fallback is not None:
+                # A missing or over-long reference is the guaranteed-invalid
+                # value, so the fallback applies just as it does for a missing
+                # property.
+                stack.append([fallback, 0, target, None])
+            else:
+                return None
+        elif isinstance(item, parser.Function):
+            stack.append([item.arguments, 0, [], ("function", item.name, item.closed)])
+        elif isinstance(item, parser.SimpleBlock):
+            stack.append([item.content, 0, [], ("block", item.type, item.closed)])
+        else:
+            target.append(item)
+            total += 1
+            if total > limit:
+                return None
+    return output, total
 
 
 _DISPLAY_KEYWORDS = (
@@ -1206,20 +1406,36 @@ def parse_declaration(name, value):
     rolls them back to an earlier origin.
 
     Custom property declarations (``--*``) return ``{name: [component
-    values]}``; their case is preserved. A custom property whose whole value
-    is a CSS-wide keyword returns ``{name: keyword}`` instead, with the
-    keyword lowercased. A normal declaration whose value contains ``var()`` is
-    invalid for now because substitution is not implemented.
+    values]}``; their case is preserved, and leading and trailing whitespace
+    is trimmed whether the input was a string or a list. A custom property
+    whose whole value is a CSS-wide keyword returns ``{name: keyword}``
+    instead, with the keyword lowercased.
+
+    A supported normal property whose value contains a well-formed ``var()``
+    returns one shared :class:`PendingSubstitution` for every longhand it
+    covers. A malformed ``var()`` is invalid at parse time and returns
+    ``None``, for custom properties too.
     """
     name = _normalize_name(name)
     items = _component_list(value)
     if name.startswith("--"):
+        items = _strip(list(items))
+        if _contains_var(items) and not _valid_var_syntax(items):
+            return None
         wide = _is_css_wide(items)
         if wide is not None:
             return {name: wide}
         return {name: items}
 
     if _contains_var(items):
+        if not _valid_var_syntax(items):
+            return None
+        pending = PendingSubstitution(name, tuple(items))
+        shorthand = SHORTHANDS.get(name)
+        if shorthand is not None:
+            return {longhand: pending for longhand in shorthand.longhands}
+        if name in LONGHANDS:
+            return {name: pending}
         return None
 
     wide = _is_css_wide(items)

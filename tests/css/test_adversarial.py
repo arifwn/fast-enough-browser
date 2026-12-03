@@ -274,3 +274,89 @@ def _best_time(operation, runs=5):
     finally:
         gc.enable()
     return best
+
+
+# var() substitution.
+
+
+def _style_of(html, source, selector="p"):
+    document = parse(html)
+    resolver = css.StyleResolver(author=css.parse_stylesheet(source), user_agent=())
+    return resolver.computed_style(document.query_selector(selector))
+
+
+def test_a_10000_deep_custom_property_chain_resolves():
+    declarations = ["--v0: 1"]
+    for index in range(1, DEPTH):
+        declarations.append(f"--v{index}: var(--v{index - 1})")
+    source = "p { " + "; ".join(declarations) + " }"
+
+    style = _style_of("<p>", source)
+
+    assert parser.source_text(style[f"--v{DEPTH - 1}"]) == "1"
+
+
+def test_a_10000_long_cycle_is_invalid():
+    declarations = [
+        f"--v{index}: var(--v{(index + 1) % DEPTH})" for index in range(DEPTH)
+    ]
+    source = "p { " + "; ".join(declarations) + "; color: var(--v0, green) }"
+
+    style = _style_of("<p>", source)
+
+    assert f"--v{DEPTH - 1}" not in style
+    assert style["color"] == properties.parse_declaration("color", "green")["color"]
+
+
+def test_10000_nested_fallbacks():
+    value = "red"
+    for index in reversed(range(DEPTH)):
+        value = f"var(--m{index}, {value})"
+
+    style = _style_of("<p>", "p { color: " + value + " }")
+
+    assert style["color"] == properties.parse_declaration("color", "red")["color"]
+
+
+@pytest.mark.parametrize("wrapper", ["(", "f("])
+def test_var_buried_under_10000_nested_blocks_and_functions(wrapper):
+    closing = ")" * DEPTH
+    nesting = wrapper * DEPTH + "var(--x)" + closing
+
+    style = _style_of("<p>", "p { --x: red; color: " + nesting + " }")
+
+    # The substituted value is nested blocks, which is not a color, so the
+    # declaration is invalid at computed-value time. The point is no recursion.
+    assert style["color"] == properties.parse_declaration("color", "black")["color"]
+
+
+def test_a_50_kb_custom_property_still_substitutes():
+    big = "a " * 25_000 + "a"
+    source = "p { --big: " + big + "; --copy: var(--big) }"
+
+    style = _style_of("<p>", source)
+
+    assert "--copy" in style
+    assert properties.component_size(style["--copy"]) >= 50_000
+
+
+def test_billion_laughs_is_bounded():
+    declarations = ["--p1: lol"]
+    for index in range(2, 31):
+        declarations.append(f"--p{index}: var(--p{index - 1}) var(--p{index - 1})")
+    source = "* { " + "; ".join(declarations) + "; color: var(--p30, green) }"
+    sheet = css.parse_stylesheet(source)
+    document = parse("<p></p>" * 1_000)
+    elements = document.query_selector_all("p")
+
+    def run():
+        resolver = css.StyleResolver(author=sheet, user_agent=())
+        for element in elements:
+            resolver.computed_style(element)
+
+    elapsed = _best_time(run, runs=3)
+
+    style = css.StyleResolver(author=sheet, user_agent=()).computed_style(elements[0])
+    assert "--p30" not in style
+    assert style["color"] == properties.parse_declaration("color", "green")["color"]
+    assert elapsed < 5.0, f"billion laughs took {elapsed:.2f}s"

@@ -355,9 +355,41 @@ def test_css_wide_keywords_must_be_alone():
     assert properties.parse_declaration("margin", "1px inherit") is None
 
 
-def test_var_makes_a_normal_declaration_invalid():
-    assert properties.parse_declaration("color", "var(--x)") is None
-    assert properties.parse_declaration("margin", "calc(var(--x) + 1px)") is None
+def test_var_gives_a_pending_substitution():
+    from fastenough.css.properties import PendingSubstitution
+
+    pending = properties.parse_declaration("color", "var(--x)")
+    assert isinstance(pending["color"], PendingSubstitution)
+    assert pending["color"].property == "color"
+
+    margin = properties.parse_declaration("margin", "var(--m) 0")
+    values = list(margin.values())
+    assert len(values) == 4
+    assert all(value is values[0] for value in values)
+
+    assert properties.parse_declaration("margin", "calc(var(--x) + 1px)") is not None
+    assert properties.parse_declaration("color", "var(--x, red)") is not None
+
+
+@pytest.mark.parametrize("value", ["var(--a,)", "var(--a, red, blue)"])
+def test_valid_var_fallbacks(value):
+    assert properties.parse_declaration("color", value) is not None
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["var(foo)", "var()", "var(--a --b)", "var(1)", "var(--a, var(b))"],
+)
+def test_malformed_var_is_invalid(value):
+    assert properties.parse_declaration("color", value) is None
+
+
+def test_malformed_var_invalidates_a_custom_property():
+    assert properties.parse_declaration("--x", "var(foo)") is None
+
+
+def test_unknown_property_with_var_is_invalid():
+    assert properties.parse_declaration("foo-unknown", "var(--x)") is None
 
 
 def test_custom_properties_keep_raw_values():
