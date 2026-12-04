@@ -6,6 +6,18 @@ selector is invalid or unsupported by the selector engine are dropped, as a
 browser drops them, and counted in ``StyleSheet.dropped_rules`` for tests and
 diagnostics.
 
+Nested rules inside a style rule are kept in :attr:`StyleRule.rules` in source
+order. A nested style rule's prelude is a relative selector list compiled
+against the nearest ancestor style rule's selector, so ``&`` and a leading
+combinator refer to that ancestor. ``@media``, ``@supports`` and ``@layer``
+may nest too, and their blocks are parsed as block contents, so declarations
+inside them become child :class:`NestedDeclarationsRule` objects. Declarations
+after the first nested rule become a nested declarations rule as well, which is
+why a style rule's own ``declarations`` and ``longhands`` are only its leading
+run. A nested declarations rule subclasses :class:`StyleRule` and shares the
+ancestor's selector object, so it matches the same elements with the same
+specificity and the cascade needs no special case.
+
 ``@media`` and ``@supports`` rules become :class:`MediaRule` and
 :class:`SupportsRule` objects holding their compiled child rules, so the
 cascade can evaluate the condition and index the block once per resolver.
@@ -53,6 +65,7 @@ __all__ = [
     "LayerBlockRule",
     "LayerStatementRule",
     "MediaRule",
+    "NestedDeclarationsRule",
     "Origin",
     "StyleRule",
     "StyleSheet",
@@ -110,21 +123,26 @@ class AnonymousLayer:
 class StyleRule:
     """A parsed style rule, ready for the cascade.
 
-     ``selector`` is the compiled :class:`~fastenough.css.selectors.Selector`,
+    ``selector`` is the compiled :class:`~fastenough.css.selectors.Selector`,
     ``selector_text`` the prelude's source text (stripped), ``declarations``
-    the declarations of the block in source order (duplicates included),
-    ``longhands`` the validated, expanded
+    the declarations of the block's leading run in source order (duplicates
+    included), ``longhands`` the validated, expanded
     :class:`~fastenough.css.properties.LonghandDeclaration` objects that the
     cascade uses (unknown properties and invalid values are dropped from this
     list only), ``index`` the rule's position in its containing rule list
     (at-rules and dropped rules count), ``source_order`` its document-order
-    number in the whole sheet, ``parent_rule`` the enclosing conditional or
-    layer rule (:class:`MediaRule`, :class:`SupportsRule` or
-    :class:`LayerBlockRule`) or ``None``, ``layer`` the full cascade layer
-    path (``()`` when unlayered), and ``raw`` the original parser
+    number in the whole sheet, ``parent_rule`` the enclosing style, conditional
+    or layer rule (or ``None``), ``layer`` the full cascade layer path (``()``
+    when unlayered), and ``raw`` the original parser
     :class:`~fastenough.css.parser.QualifiedRule` for serialization.
 
-    Nested rules inside a declaration block are ignored in this version.
+    ``rules`` holds the nested rules of the block in source order: nested
+    :class:`StyleRule` objects (including
+    :class:`NestedDeclarationsRule`), :class:`MediaRule`,
+    :class:`SupportsRule`, :class:`LayerBlockRule`,
+    :class:`LayerStatementRule` objects and raw at-rules. Declarations after
+    the first nested rule become a :class:`NestedDeclarationsRule`, so
+    ``declarations`` only ever holds the leading run.
     """
 
     __slots__ = (
@@ -134,6 +152,7 @@ class StyleRule:
         "longhands",
         "parent_rule",
         "raw",
+        "rules",
         "selector",
         "selector_text",
         "source_order",
@@ -150,6 +169,7 @@ class StyleRule:
         source_order=None,
         parent_rule=None,
         layer=(),
+        rules=None,
     ):
         self.selector = selector
         self.selector_text = selector_text
@@ -160,11 +180,54 @@ class StyleRule:
         self.parent_rule = parent_rule
         self.layer = layer
         self.raw = raw
+        self.rules = [] if rules is None else rules
 
     def __repr__(self):
         return (
             f"StyleRule({self.selector_text!r}, index={self.index},"
             f" source_order={self.source_order})"
+        )
+
+
+class NestedDeclarationsRule(StyleRule):
+    """Declarations that follow a nested rule inside a style rule.
+
+    It is a :class:`StyleRule` so the cascade, ``style_rules()`` and
+    ``matched_rules`` need no special case. Its ``selector`` is the nearest
+    ancestor style rule's selector object (not ``&`` and not ``:is()``), so it
+    matches exactly the same elements with the same specificity per complex
+    selector. ``selector_text`` is that rule's text, ``raw`` is ``None``
+    because there is no source rule, and ``rules`` is empty.
+    """
+
+    __slots__ = ()
+
+    def __init__(
+        self,
+        style_rule,
+        declarations,
+        index,
+        longhands,
+        source_order,
+        parent_rule,
+        layer,
+    ):
+        super().__init__(
+            style_rule.selector,
+            style_rule.selector_text,
+            declarations,
+            index,
+            None,
+            longhands,
+            source_order,
+            parent_rule,
+            layer,
+        )
+
+    def __repr__(self):
+        return (
+            f"NestedDeclarationsRule({len(self.declarations)} declarations,"
+            f" index={self.index}, source_order={self.source_order})"
         )
 
 
@@ -407,6 +470,7 @@ class StyleSheet:
     def style_rules(self):
         """Iterate every style rule in document order, conditionals included.
 
+        Nested rules come after their containing style rule, in source order.
         Rules inside an ``@media``, ``@supports`` or ``@layer`` block are
         yielded whether or not a condition matches; evaluation belongs to the
         resolver. Imported sheets are descended into in place, so their rules
@@ -417,6 +481,7 @@ class StyleSheet:
             rule = stack.pop()
             if isinstance(rule, StyleRule):
                 yield rule
+                stack.extend(reversed(rule.rules))
             elif isinstance(rule, ImportRule):
                 if rule.stylesheet is not None:
                     stack.extend(reversed(rule.stylesheet.rules))
@@ -424,18 +489,42 @@ class StyleSheet:
                 stack.extend(reversed(rule.rules))
 
 
-def _compile_style_rule(raw, index, source_order, parent_rule, layer=()):
-    """Compile one qualified rule, or return ``None`` when its selector fails."""
-    selector_text = parser.source_text(raw.prelude).strip()
-    try:
-        selector = selectors.compile(selector_text)
-    except selectors.SelectorError:
-        return None
-    declarations = [
-        item
-        for item in parser.parse_block_contents(raw.content)
-        if isinstance(item, parser.Declaration)
-    ]
+class _DeclarationRun:
+    """One run of adjacent declarations inside a block-contents list."""
+
+    __slots__ = ("declarations",)
+
+    def __init__(self, declarations):
+        self.declarations = declarations
+
+
+def _group_block_contents(items):
+    """Group ``parse_block_contents`` output into runs and rules.
+
+    Adjacent declarations become one :class:`_DeclarationRun`; a
+    :class:`~fastenough.css.parser.ParseError` is ignored and does not end a
+    run. Every qualified rule and at-rule ends the current run, whether or not
+    it turns out valid, as the spec requires.
+    """
+    groups = []
+    run = []
+    for item in items:
+        if isinstance(item, parser.Declaration):
+            run.append(item)
+        elif isinstance(item, parser.ParseError):
+            continue
+        else:
+            if run:
+                groups.append(_DeclarationRun(tuple(run)))
+                run = []
+            groups.append(item)
+    if run:
+        groups.append(_DeclarationRun(tuple(run)))
+    return groups
+
+
+def _prepare_declarations(declarations):
+    """Lowercase property names and expand declarations into longhands."""
     for declaration in declarations:
         declaration.name = normalize_property_name(declaration.name)
     longhands = []
@@ -452,17 +541,14 @@ def _compile_style_rule(raw, index, source_order, parent_rule, layer=()):
                     position,
                 )
             )
-    return StyleRule(
-        selector,
-        selector_text,
-        declarations,
-        index,
-        raw,
-        tuple(longhands),
-        source_order,
-        parent_rule,
-        layer,
-    )
+    return tuple(longhands)
+
+
+def _block_items(raw, style_rule):
+    """The items of a block: rule list at the top, block contents when nested."""
+    if style_rule is None:
+        return list(parser.parse_rule_list(raw.content))
+    return _group_block_contents(parser.parse_block_contents(raw.content))
 
 
 def _is_media_at_rule(raw):
@@ -817,6 +903,16 @@ def parse_stylesheet(text, origin=Origin.AUTHOR, *, base_url=None, loader=None):
     :class:`LayerStatementRule` because it fixes the layer order. Every other
     at-rule stays raw.
 
+    A qualified rule inside a style rule is a nested style rule: its prelude
+    is compiled with :func:`fastenough.css.selectors.compile_relative` against
+    the nearest ancestor style rule's selector. A nested selector error drops
+    that rule with its contents (which are not parsed) and counts once, while
+    the parent and siblings survive. Inside a style rule, ``@media``,
+    ``@supports`` and ``@layer`` blocks are parsed as block contents, so
+    declarations there become :class:`NestedDeclarationsRule` children.
+    ``@container`` and ``@scope`` stay raw and unindexed, and ``@import`` is
+    invalid inside a style rule and counted.
+
     ``@import`` is resolved against ``base_url`` with
     :func:`urllib.parse.urljoin` when a base URL is given, and its target is
     read through ``loader(url)``. Without a loader nothing is fetched and the
@@ -851,11 +947,13 @@ def parse_stylesheet(text, origin=Origin.AUTHOR, *, base_url=None, loader=None):
         (base_url,) if base_url is not None else (),
     )
     top_level = []
-    stack = [[list(parser.parse_stylesheet(text)), 0, top_level, None, (), root_state]]
+    stack = [
+        [list(parser.parse_stylesheet(text)), 0, top_level, None, (), root_state, None]
+    ]
     root_sheet = None
     while stack:
         frame = stack[-1]
-        raw_rules, position, output, parent, layer, state = frame
+        raw_rules, position, output, parent, layer, state, style_rule = frame
         if position >= len(raw_rules):
             stack.pop()
             if parent is None:
@@ -877,13 +975,56 @@ def parse_stylesheet(text, origin=Origin.AUTHOR, *, base_url=None, loader=None):
         frame[1] += 1
         raw = raw_rules[position]
         if isinstance(raw, parser.QualifiedRule):
-            compiled = _compile_style_rule(raw, position, source_order, parent, layer)
-            source_order += 1
-            if compiled is None:
+            selector_text = parser.source_text(raw.prelude).strip()
+            try:
+                if style_rule is None:
+                    selector = selectors.compile(selector_text)
+                else:
+                    selector = selectors.compile_relative(
+                        selector_text, style_rule.selector
+                    )
+            except selectors.SelectorError:
+                # An invalid nested rule is dropped with its contents; an
+                # invalid top-level rule likewise. The parent survives.
+                source_order += 1
                 state.dropped += 1
-            else:
-                output.append(compiled)
-                state.imports_ended = True
+                continue
+            rule = StyleRule(
+                selector,
+                selector_text,
+                [],
+                position,
+                raw,
+                (),
+                source_order,
+                parent,
+                layer,
+            )
+            source_order += 1
+            output.append(rule)
+            state.imports_ended = True
+            groups = _group_block_contents(parser.parse_block_contents(raw.content))
+            # The leading declaration run belongs to the rule itself; every
+            # later run becomes a nested declarations rule.
+            if groups and isinstance(groups[0], _DeclarationRun):
+                run = groups.pop(0)
+                rule.declarations = list(run.declarations)
+                rule.longhands = _prepare_declarations(rule.declarations)
+            if groups:
+                stack.append([groups, 0, rule.rules, rule, layer, state, rule])
+        elif isinstance(raw, _DeclarationRun):
+            declarations = list(raw.declarations)
+            rule = NestedDeclarationsRule(
+                style_rule,
+                declarations,
+                position,
+                _prepare_declarations(declarations),
+                source_order,
+                parent,
+                layer,
+            )
+            source_order += 1
+            output.append(rule)
         elif _is_media_rule(raw):
             media_text = parser.source_text(raw.prelude).strip()
             rule = MediaRule(
@@ -900,12 +1041,13 @@ def parse_stylesheet(text, origin=Origin.AUTHOR, *, base_url=None, loader=None):
             state.imports_ended = True
             stack.append(
                 [
-                    list(parser.parse_rule_list(raw.content)),
+                    _block_items(raw, style_rule),
                     0,
                     rule.rules,
                     rule,
                     layer,
                     state,
+                    style_rule,
                 ]
             )
         elif _is_supports_rule(raw):
@@ -929,12 +1071,13 @@ def parse_stylesheet(text, origin=Origin.AUTHOR, *, base_url=None, loader=None):
             state.imports_ended = True
             stack.append(
                 [
-                    list(parser.parse_rule_list(raw.content)),
+                    _block_items(raw, style_rule),
                     0,
                     rule.rules,
                     rule,
                     layer,
                     state,
+                    style_rule,
                 ]
             )
         elif _is_layer_at_rule(raw) and raw.content is not None:
@@ -961,12 +1104,13 @@ def parse_stylesheet(text, origin=Origin.AUTHOR, *, base_url=None, loader=None):
             state.imports_ended = True
             stack.append(
                 [
-                    list(parser.parse_rule_list(raw.content)),
+                    _block_items(raw, style_rule),
                     0,
                     rule.rules,
                     rule,
                     path,
                     state,
+                    style_rule,
                 ]
             )
         elif _is_layer_at_rule(raw):
@@ -1089,6 +1233,7 @@ def parse_stylesheet(text, origin=Origin.AUTHOR, *, base_url=None, loader=None):
                     None,
                     imported_layer,
                     child_state,
+                    None,
                 ]
             )
         else:

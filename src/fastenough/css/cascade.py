@@ -570,6 +570,10 @@ class StyleResolver:
         self._index = {}
         self._matched_cache = {}
         self._computed_cache = {}
+        # One memo for inner selector matching, shared for the resolver's
+        # lifetime. A resolver is already invalid after a DOM mutation, so
+        # element identities in the memo cannot go stale under it.
+        self._selector_cache = {}
         # Custom property caches, per resolver so an edited stylesheet or a new
         # media context is never served stale results. Level one is keyed by
         # the element's custom declarations, level two also by the inherited
@@ -693,6 +697,7 @@ class StyleResolver:
                 self._index.setdefault(bucket, []).append(
                     (rule_sheet, origin, order, rule, selector)
                 )
+            stack.extend((child, rule_sheet) for child in reversed(rule.rules))
 
     def layer_order(self, origin=Origin.AUTHOR):
         """The explicit cascade layers of ``origin``, lowest precedence first.
@@ -726,7 +731,7 @@ class StyleResolver:
         """Return the matching rules as (sheet, origin, order, rule, spec)."""
         matches = {}
         for sheet, origin, order, rule, selector in self._candidates(element):
-            if not selector.matches(element):
+            if not selector.matches(element, self._selector_cache):
                 continue
             specificity = selector.specificity
             current = matches.get(id(rule))

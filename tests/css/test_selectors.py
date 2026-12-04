@@ -332,3 +332,138 @@ def test_namespace_prefixes_raise(selector):
 
 def test_split_ascii_whitespace_keeps_non_ascii_spaces():
     assert selectors.split_ascii_whitespace(" a\tb\u00a0c\n") == ["a", "b\u00a0c"]
+
+
+# The nesting selector and relative selectors.
+
+
+def _nesting_tree():
+    leaf = E("p", {"class": "c", "id": "leaf", "title": "&"})
+    inner = E("div", {"class": "b", "id": "inner"}, leaf)
+    outer = E("div", {"class": "a", "id": "outer"}, inner)
+    return FakeDocument(E("html", None, E("body", None, outer)))
+
+
+def _relative_ids(tree, text, parent):
+    return [
+        element.get_attribute("id") or element.local_name
+        for element in selectors.compile_relative(text, parent).select(tree)
+    ]
+
+
+def test_nesting_selector_forms():
+    tree = _nesting_tree()
+    parent = selectors.compile("div")
+
+    assert _relative_ids(tree, "&", parent) == ["outer", "inner"]
+    assert _relative_ids(tree, "& > &", parent) == ["inner"]
+    assert _relative_ids(tree, "> &", parent) == ["inner"]
+    assert _relative_ids(tree, "> p", parent) == ["leaf"]
+    assert _relative_ids(tree, ".c", parent) == ["leaf"]
+    assert _relative_ids(tree, "& .c", parent) == ["leaf"]
+    assert _relative_ids(tree, ":is(&) > p", parent) == ["leaf"]
+    assert _relative_ids(tree, "div&", parent) == ["outer", "inner"]
+    assert _relative_ids(tree, ".b&", parent) == ["inner"]
+    assert _relative_ids(tree, "&&", parent) == ["outer", "inner"]
+    assert _relative_ids(tree, ":not(&)", parent) == ["html", "body", "leaf"]
+
+
+def test_a_leading_combinator_selects_a_relative_relationship():
+    tree = _nesting_tree()
+    parent = selectors.compile("#outer")
+
+    assert _relative_ids(tree, "> div", parent) == ["inner"]
+    assert _relative_ids(tree, "+ div", parent) == []
+    assert _relative_ids(tree, "~ div", parent) == []
+
+
+def test_an_invalid_relative_item_invalidates_the_whole_list():
+    parent = selectors.compile("div")
+
+    with pytest.raises(SelectorError):
+        selectors.compile_relative("& > p, &div", parent)
+
+
+def test_the_ampersand_must_not_start_a_type_position():
+    with pytest.raises(SelectorError):
+        selectors.compile("&div")
+
+    selectors.compile("div&")
+
+
+def test_an_escaped_ampersand_is_an_identifier():
+    (complex_selector,) = selectors.compile(r"\26").selectors
+
+    assert complex_selector.compounds[0].type_name == "&"
+    assert not any(
+        isinstance(item, selectors._Nesting)
+        for item in complex_selector.compounds[0].filters
+    )
+
+
+def test_an_ampersand_in_an_attribute_string_is_not_nesting():
+    (complex_selector,) = selectors.compile('[title="&"]').selectors
+
+    assert not any(
+        isinstance(item, selectors._Nesting)
+        for item in complex_selector.compounds[0].filters
+    )
+
+
+def test_a_top_level_nesting_selector_is_the_root():
+    tree = _nesting_tree()
+    html = tree.root
+
+    assert selectors.compile("&").matches(html)
+    assert not selectors.compile("&").matches(html._children[0])
+    assert [
+        element.local_name for element in selectors.compile("& > body").select(tree)
+    ] == ["body"]
+
+
+def test_nesting_specificity_is_the_parent_list_maximum():
+    parent = selectors.compile("#a, b")
+
+    assert selectors.compile_relative("& c", parent).selectors[0].specificity == (
+        1,
+        0,
+        1,
+    )
+    assert selectors.compile("&").selectors[0].specificity == (0, 0, 0)
+    assert selectors.compile(":where(&)").selectors[0].specificity == (0, 0, 0)
+    assert (
+        selectors.compile_relative("> .bar", parent).selectors[0].specificity
+        == selectors.compile_relative("& > .bar", parent).selectors[0].specificity
+    )
+
+
+def test_rightmost_keys_include_a_single_parent_for_a_bare_nesting_selector():
+    single = selectors.compile("#p .foo")
+    multi = selectors.compile("#p, .foo")
+
+    assert selectors.compile_relative("&", single).selectors[0].rightmost_keys() == (
+        ("class", "foo"),
+    )
+    assert selectors.compile_relative("&", multi).selectors[0].rightmost_keys() == ()
+    assert selectors.compile_relative("div&", single).selectors[0].rightmost_keys() == (
+        ("type", "div"),
+        ("class", "foo"),
+    )
+    assert selectors.compile_relative("&.x", single).selectors[0].rightmost_keys() == (
+        ("class", "x"),
+        ("class", "foo"),
+    )
+
+
+def test_nesting_depth_is_capped():
+    tree = _nesting_tree()
+    parent = None
+    for _ in range(selectors.MAX_NESTING_DEPTH):
+        parent = selectors.compile_relative("&", parent)
+
+    assert parent.selectors[0].depth == selectors.MAX_NESTING_DEPTH
+    assert parent.matches(tree.root)
+    assert not parent.matches(tree.root._children[0])
+
+    with pytest.raises(SelectorError, match="deeper than"):
+        selectors.compile_relative("&", parent)

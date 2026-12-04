@@ -165,17 +165,19 @@ def test_property_names_are_lowercased_except_custom_properties():
     ]
 
 
-def test_nested_rules_are_ignored():
-    (rule,) = [
-        rule
-        for rule in css.parse_stylesheet(
-            "p { color: red; & span { color: blue } margin: 0 }"
-        ).rules
-    ]
+def test_nested_rules_are_kept_and_split_declarations():
+    (rule,) = css.parse_stylesheet(
+        "p { color: red; & span { color: blue } margin: 0 }"
+    ).rules
 
-    assert [declaration.name for declaration in rule.declarations] == [
-        "color",
-        "margin",
+    assert [declaration.name for declaration in rule.declarations] == ["color"]
+    assert [type(child).__name__ for child in rule.rules] == [
+        "StyleRule",
+        "NestedDeclarationsRule",
+    ]
+    assert [declaration.name for declaration in rule.rules[0].declarations] == ["color"]
+    assert [declaration.name for declaration in rule.rules[1].declarations] == [
+        "margin"
     ]
 
 

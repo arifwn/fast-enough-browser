@@ -300,6 +300,39 @@ def test_rule_index_matches_brute_force_over_every_rule():
     ]
 
 
+def test_rule_index_matches_brute_force_with_nested_rules():
+    span = E("span", {"class": "b"})
+    div = E("div", {"id": "target", "class": "a b", "data-x": ""}, span)
+    section = E("section", None, div)
+    body = E("body", None, section)
+    html = E("html", None, body)
+
+    author = sheet(
+        "section {\n"
+        "  color: a;\n"
+        "  & > div { color: b }\n"
+        "  & { color: c }\n"
+        "  .a { color: d }\n"
+        "  @media all { & { color: e } }\n"
+        "}\n"
+        "div, span { & { color: f } }\n"
+        "#target, section { & .b { color: g } }\n"
+    )
+    style_resolver = resolver(author=author)
+    elements = [html, body, section, div, span]
+
+    for element in elements:
+        expected = {
+            id(rule) for rule in author.style_rules() if rule.selector.matches(element)
+        }
+        actual = {
+            id(entry.rule)
+            for entry in style_resolver.matched_rules(element)
+            if entry.rule is not None
+        }
+        assert actual == expected, element
+
+
 def test_custom_property_case_is_preserved_through_the_cascade():
     element = E("p", {"style": "--Foo: inline; COLOR: red"})
 

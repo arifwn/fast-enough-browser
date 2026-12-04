@@ -17,11 +17,38 @@ only up to :data:`MAX_NESTING_DEPTH` levels. A deeper selector raises
 hostile stylesheet cannot crash it. This is an implementation limit, like the
 ones browsers have; it is far past any real-world selector.
 
+The nesting selector ``&`` is a simple selector that may appear anywhere in a
+compound (``&.x``, ``.x&``, ``div&``, ``&&``). A type selector still has to
+come first, so ``&div`` raises ``SelectorError`` while ``div&`` is valid. An
+escaped ``\26`` is an ident and an ``&`` inside an attribute string is not the
+nesting selector. With a parent it matches like ``:is()`` over the parent's
+selector list and takes that list's largest specificity; without a parent
+(a top-level ``&`` or ``compile("&")``) it matches the root element as
+``:scope`` would and has zero specificity, because this engine has no
+``:scope`` yet. ``compile_relative(text, parent)`` parses a
+``<relative-selector-list>``: an item that starts with a combinator gets an
+implicit ``&`` and that combinator, one that contains ``&`` anywhere is used as
+written, and any other item gets an implicit descendant ``&``. The combined
+``&`` and logical pseudo-class depth is capped at :data:`MAX_NESTING_DEPTH`.
+
 Matching is iterative. A complex selector is matched right to left with an
 explicit stack and the usual WebKit/Servo failure statuses, so a chain of
 descendant combinators cannot backtrack exponentially. ``:is()``, ``:where()``
 and ``:not()`` still call back into matching recursively, which the parser's
 depth limit keeps bounded.
+
+Inner complex selectors (the ones inside logical pseudo-classes and behind
+``&``) are memoized per element when they are expensive: a selector with more
+than one compound, or one that itself contains a memoized inner selector. A
+small selector such as ``:is(article, aside)`` is not memoized. The memo is a
+plain ``dict`` owned by one top-level operation: ``Selector.select`` shares one
+across its traversal, ``Selector.matches``/``ComplexSelector.matches`` create
+one per call unless the caller passes one, and the cascade keeps one for its
+lifetime (a resolver is already invalid after a DOM mutation). There is no
+module-level cache, since embedders mutate the DOM between calls. Without this
+memo, nested logical pseudo-classes whose arguments contain combinators take
+time exponential in the nesting depth; CSS Nesting makes such selectors easy to
+write.
 
 ``:heading`` matches HTML ``h1`` to ``h6``. The heading level is the digit of
 the element's tag name. The HTML ``headingoffset`` attribute changes the
@@ -60,6 +87,7 @@ __all__ = [
     "Selector",
     "SelectorError",
     "compile",
+    "compile_relative",
     "split_ascii_whitespace",
 ]
 
@@ -109,23 +137,111 @@ class _Compound:
     type_name_case: str | None = None  # the type name as written, before lowercasing
 
 
+class _Nesting:
+    """The ``&`` nesting selector.
+
+    ``parents`` is the parent rule's tuple of complex selectors, or ``None``
+    when there is no parent (a top-level ``&``, which means ``:scope``).
+    ``specificity`` and ``depth`` are computed once, from the parent list, so
+    repr, equality, hashing and specificity never walk into the parent. The
+    object compares and hashes by identity, which keeps a deeply nested (or
+    shared) parent DAG from expanding structurally.
+    """
+
+    __slots__ = ("depth", "parents", "specificity")
+
+    def __init__(self, parents, specificity, depth):
+        self.parents = parents
+        self.specificity = specificity
+        self.depth = depth
+
+    def __repr__(self):
+        return "&"
+
+
 @dataclass(frozen=True, slots=True)
 class ComplexSelector:
-    """Compound selectors joined by combinators, e.g. ``ul > li.done``."""
+    """Compound selectors joined by combinators, e.g. ``ul > li.done``.
+
+    ``specificity``, ``memoize``, ``depth`` and ``keys`` are filled in by
+    ``__post_init__`` so they are computed once, never walked again on every
+    access (``functools`` cached properties do not work on slotted dataclasses).
+    ``depth`` is the deepest logical pseudo-class or nesting level in the
+    selector, without counting the selectors an ``&`` refers to.
+    """
 
     compounds: tuple[_Compound, ...]
     combinators: tuple[str, ...]  # combinators[i] sits between compounds[i] and [i+1]
+    specificity: tuple[int, int, int] = (0, 0, 0)
+    memoize: bool = False
+    depth: int = 0
+    keys: tuple[tuple[str, str], ...] = ()
 
-    @property
-    def specificity(self) -> tuple[int, int, int]:
+    def __post_init__(self):
         a = b = c = 0
+        memoize = len(self.compounds) > 1
+        depth = 0
         for compound in self.compounds:
             ca, cb, cc = _compound_specificity(compound)
             a, b, c = a + ca, b + cb, c + cc
-        return (a, b, c)
+            nesting_count = 0
+            for item in compound.filters:
+                if isinstance(item, _Nesting):
+                    nesting_count += 1
+                    if item.parents is not None and (
+                        len(item.parents) > 1
+                        or any(parent.memoize for parent in item.parents)
+                    ):
+                        memoize = True
+                elif item[0] in _LOGICAL_FUNCTIONS and any(
+                    selector.memoize for selector in item[1]
+                ):
+                    memoize = True
+            if nesting_count > 1:
+                memoize = True
+            depth = max(depth, _compound_depth(compound))
+        object.__setattr__(self, "specificity", (a, b, c))
+        object.__setattr__(self, "memoize", memoize)
+        object.__setattr__(self, "depth", depth)
+        object.__setattr__(self, "keys", self._compute_keys())
 
-    def matches(self, element) -> bool:
-        return _match_from(self, len(self.compounds) - 1, element)
+    def _compute_keys(self):
+        compound = self.compounds[-1]
+        keys = []
+        for item in compound.filters:
+            if not isinstance(item, _Nesting) and item[0] == "id":
+                keys.append(("id", item[1]))
+        for item in compound.filters:
+            if not isinstance(item, _Nesting) and item[0] == "class":
+                keys.append(("class", item[1]))
+        if compound.type_name not in (None, "*"):
+            keys.append(("type", compound.type_name))
+        for item in compound.filters:
+            if isinstance(item, _Nesting):
+                parents = item.parents
+                if parents is not None and len(parents) == 1:
+                    keys.extend(parents[0].keys)
+                break
+        return tuple(keys)
+
+    def matches(self, element, cache=None) -> bool:
+        """Whether ``element`` matches; ``cache`` is shared across inner matches.
+
+        Passing one ``cache`` dict across many elements is safe: entries are
+        keyed by selector identity and element identity, and hold strong
+        references to both so neither id can be reused while the entry exists.
+        """
+        if cache is None:
+            cache = {}
+        if not self.memoize:
+            return _match_from(self, len(self.compounds) - 1, element, cache)
+        key = (id(self), id(element))
+        entry = cache.get(key)
+        if entry is not None:
+            return entry[0]
+        result = _match_from(self, len(self.compounds) - 1, element, cache)
+        cache[key] = (result, self, element)
+        return result
 
     def rightmost_keys(self) -> tuple[tuple[str, str], ...]:
         """Index keys for the rightmost compound, most selective first.
@@ -137,18 +253,13 @@ class ComplexSelector:
         of ADR 0011. A universal or bare pseudo-class compound returns no
         keys. The cascade indexes a selector under its first key, or in the
         universal bucket when there is none.
+
+        When the rightmost compound contains a bare ``&`` and the parent list
+        has exactly one complex selector, that parent's keys follow the
+        compound's own: ``&`` can only match elements in the parent's
+        rightmost bucket. A multi-selector parent adds nothing.
         """
-        compound = self.compounds[-1]
-        keys = []
-        for item in compound.filters:
-            if item[0] == "id":
-                keys.append(("id", item[1]))
-        for item in compound.filters:
-            if item[0] == "class":
-                keys.append(("class", item[1]))
-        if compound.type_name not in (None, "*"):
-            keys.append(("type", compound.type_name))
-        return tuple(keys)
+        return self.keys
 
 
 class Selector:
@@ -163,24 +274,59 @@ class Selector:
     def __repr__(self):
         return f"<Selector {self.text!r}>"
 
-    def matches(self, element) -> bool:
-        """Return whether ``element`` matches any selector in the list."""
-        return any(selector.matches(element) for selector in self.selectors)
+    def matches(self, element, cache=None) -> bool:
+        """Return whether ``element`` matches any selector in the list.
+
+        ``cache`` is passed to the inner selectors; one dict may be shared
+        across elements of the same tree. Without it, a fresh dict is used.
+        """
+        if cache is None:
+            cache = {}
+        return any(selector.matches(element, cache) for selector in self.selectors)
 
     def select(self, root):
         """Yield matching descendants of ``root`` (not ``root`` itself) in document order."""
+        cache = {}
         stack = list(reversed(list(root.element_children())))
         while stack:
             element = stack.pop()
-            if self.matches(element):
+            if self.matches(element, cache):
                 yield element
             stack.extend(reversed(list(element.element_children())))
 
 
 @functools.lru_cache(maxsize=512)
 def compile(text: str) -> Selector:
-    """Parse a selector list, raising ``SelectorError`` if it is invalid."""
+    """Parse a selector list, raising ``SelectorError`` if it is invalid.
+
+    ``&`` is accepted with the no-parent meaning, like a top-level ``&``:
+    it matches the root element as ``:scope`` does and has zero specificity.
+    """
     return Selector(text, tuple(_Parser(text).parse()))
+
+
+def compile_relative(text: str, parent) -> Selector:
+    """Parse a ``<relative-selector-list>`` against ``parent``.
+
+    ``parent`` is a compiled :class:`Selector` or ``None``. Each item is
+    made absolute: one that starts with a combinator gets an implicit ``&``
+    and that combinator in front, one that contains ``&`` (at any depth) is
+    used as is, and any other item gets an implicit descendant ``&``.
+    ``text`` is kept as written on the result.
+
+    This is not cached: the parent's identity is part of the result. The
+    combined logical pseudo-class and ``&`` depth may not exceed
+    :data:`MAX_NESTING_DEPTH`, or ``SelectorError`` is raised.
+    """
+    parser_ = _Parser(text, parent=parent, relative=True)
+    selectors_ = tuple(parser_.parse())
+    for selector in selectors_:
+        if selector.depth > MAX_NESTING_DEPTH:
+            raise SelectorError(
+                f"logical pseudo-classes and nesting nest deeper than "
+                f"{MAX_NESTING_DEPTH} in {text!r}"
+            )
+    return Selector(text, selectors_)
 
 
 def split_ascii_whitespace(value: str) -> list[str]:
@@ -192,13 +338,39 @@ def split_ascii_whitespace(value: str) -> list[str]:
 
 
 class _Parser:
-    def __init__(self, text: str):
+    def __init__(self, text: str, *, parent=None, relative: bool = False):
         self.text = text
         self.pos = 0
         self.depth = 0
+        self.relative = relative
+        if parent is None:
+            self.parent_selectors = None
+            self.parent_specificity = (0, 0, 0)
+            self.parent_depth = 0
+        else:
+            self.parent_selectors = parent.selectors
+            self.parent_specificity = max(
+                (selector.specificity for selector in parent.selectors),
+                default=(0, 0, 0),
+            )
+            self.parent_depth = max(
+                (selector.depth for selector in parent.selectors), default=0
+            )
+        self.nesting_filter = None
+        self.saw_nesting = False
 
     def parse(self) -> list[ComplexSelector]:
         return self.parse_selector_list(stop="")
+
+    def nesting(self) -> _Nesting:
+        """The shared ``&`` filter for this parse, built on first use."""
+        if self.nesting_filter is None:
+            self.nesting_filter = _Nesting(
+                self.parent_selectors,
+                self.parent_specificity,
+                self.parent_depth + 1,
+            )
+        return self.nesting_filter
 
     def error(self, message: str):
         raise SelectorError(f"{message} at position {self.pos} in {self.text!r}")
@@ -218,7 +390,10 @@ class _Parser:
         selectors = []
         while True:
             self.skip_whitespace()
-            selectors.append(self.parse_complex())
+            if self.relative:
+                selectors.append(self.parse_relative_complex())
+            else:
+                selectors.append(self.parse_complex())
             self.skip_whitespace()
             char = self.peek()
             if char == ",":
@@ -229,6 +404,29 @@ class _Parser:
                 self.error("unexpected end of selector")
             else:
                 self.error(f"unexpected {char!r}")
+
+    def parse_relative_complex(self) -> ComplexSelector:
+        """Parse one item of a relative selector list and make it absolute."""
+        self.saw_nesting = False
+        char = self.peek()
+        if char and char in ">+~":
+            combinator = char
+            self.pos += 1
+            self.skip_whitespace()
+            inner = self.parse_complex()
+            compound = _Compound(None, (self.nesting(),))
+            return ComplexSelector(
+                (compound, *inner.compounds),
+                (combinator, *inner.combinators),
+            )
+        selector = self.parse_complex()
+        if self.saw_nesting:
+            return selector
+        compound = _Compound(None, (self.nesting(),))
+        return ComplexSelector(
+            (compound, *selector.compounds),
+            (" ", *selector.combinators),
+        )
 
     def parse_complex(self) -> ComplexSelector:
         compounds = [self.parse_compound()]
@@ -269,6 +467,10 @@ class _Parser:
                 filters.append(self.parse_attribute())
             elif char == ":":
                 filters.append(self.parse_pseudo())
+            elif char == "&":
+                self.pos += 1
+                filters.append(self.nesting())
+                self.saw_nesting = True
             elif char == "|":
                 self.error("namespaces are not supported")
             else:
@@ -340,12 +542,15 @@ class _Parser:
                     f"logical pseudo-classes nest deeper than {MAX_NESTING_DEPTH}"
                 )
             self.depth += 1
+            outer_relative = self.relative
+            self.relative = False
             try:
-                selectors = self.parse_selector_list(stop=")")
+                selectors_ = self.parse_selector_list(stop=")")
             finally:
+                self.relative = outer_relative
                 self.depth -= 1
             self.pos += 1  # )
-            return (name, tuple(selectors))
+            return (name, tuple(selectors_))
         if name in _NTH_FUNCTIONS:
             a, b = self.parse_nth()
             self.pos += 1  # )
@@ -497,7 +702,7 @@ def _next_candidate(combinator: str, candidate):
     return candidate.previous_element_sibling
 
 
-def _match_from(selector: ComplexSelector, index: int, element) -> bool:
+def _match_from(selector: ComplexSelector, index: int, element, cache) -> bool:
     """Match a complex selector right to left, without recursion.
 
     This is the standard WebKit/Servo backtracking algorithm. Each frame on
@@ -505,13 +710,16 @@ def _match_from(selector: ComplexSelector, index: int, element) -> bool:
     left and the current candidate element further left. A failed compound
     carries a status that says how far to back off, so chains of descendant
     combinators cannot backtrack exponentially.
+
+    ``cache`` is the inner-selector memo; it is only touched by logical
+    pseudo-classes and the nesting selector.
     """
     compounds = selector.compounds
     combinators = selector.combinators
     stack = []
     current = element
     while True:
-        if not _match_compound(compounds[index], current):
+        if not _match_compound(compounds[index], current, cache):
             status = _RESTART_SIBLING
         elif index == 0:
             return True
@@ -583,7 +791,7 @@ def _same_type(first, second) -> bool:
     ) == _element_namespace(second)
 
 
-def _match_compound(compound: _Compound, element) -> bool:
+def _match_compound(compound: _Compound, element, cache) -> bool:
     type_name = compound.type_name
     if type_name not in (None, "*"):
         if _is_html(element):
@@ -591,10 +799,25 @@ def _match_compound(compound: _Compound, element) -> bool:
                 return False
         elif element.local_name != compound.type_name_case:
             return False
-    return all(_match_filter(item, element) for item in compound.filters)
+    for item in compound.filters:
+        if isinstance(item, _Nesting):
+            if not _match_nesting(item, element, cache):
+                return False
+        elif not _match_filter(item, element, cache):
+            return False
+    return True
 
 
-def _match_filter(item: tuple, element) -> bool:
+def _match_nesting(nesting: _Nesting, element, cache) -> bool:
+    """Match ``&``: the parent's selector list, or ``:scope`` without a parent."""
+    parents = nesting.parents
+    if parents is None:
+        # There is no :scope yet, so a top-level & is the root element.
+        return element.parent_element is None
+    return any(selector.matches(element, cache) for selector in parents)
+
+
+def _match_filter(item: tuple, element, cache) -> bool:
     match item:
         case ("id", value):
             return element.get_attribute("id") == value
@@ -631,9 +854,9 @@ def _match_filter(item: tuple, element) -> bool:
             level = _heading_level(element)
             return level is not None and (levels is None or level in levels)
         case ("not", selectors):
-            return not any(selector.matches(element) for selector in selectors)
+            return not any(selector.matches(element, cache) for selector in selectors)
         case ("is" | "where", selectors):
-            return any(selector.matches(element) for selector in selectors)
+            return any(selector.matches(element, cache) for selector in selectors)
     raise AssertionError(f"unknown selector filter {item!r}")
 
 
@@ -696,6 +919,10 @@ def _compound_specificity(compound: _Compound) -> tuple[int, int, int]:
     if compound.type_name not in (None, "*"):
         c += 1
     for item in compound.filters:
+        if isinstance(item, _Nesting):
+            sa, sb, sc = item.specificity
+            a, b, c = a + sa, b + sb, c + sc
+            continue
         kind = item[0]
         if kind == "id":
             a += 1
@@ -705,3 +932,17 @@ def _compound_specificity(compound: _Compound) -> tuple[int, int, int]:
         elif kind != "where":
             b += 1
     return (a, b, c)
+
+
+def _compound_depth(compound: _Compound) -> int:
+    """The deepest logical pseudo-class or nesting level in one compound."""
+    depth = 0
+    for item in compound.filters:
+        if isinstance(item, _Nesting):
+            item_depth = item.depth
+        elif item[0] in _LOGICAL_FUNCTIONS:
+            item_depth = 1 + max((selector.depth for selector in item[1]), default=0)
+        else:
+            continue
+        depth = max(depth, item_depth)
+    return depth

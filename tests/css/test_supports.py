@@ -21,6 +21,7 @@ BLUE = css.properties.parse_declaration("color", "blue")["color"]
         "(--anything: x)",
         "(color: var(--x))",
         "selector(p > a)",
+        "selector(&)",
         "SELECTOR(p)",
         "not (foo: bar)",
         "not (color)",

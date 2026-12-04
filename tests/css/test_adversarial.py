@@ -6,6 +6,7 @@ use 10,000-level nesting, which is far past any real stylesheet.
 """
 
 import gc
+import operator
 import random
 import time
 
@@ -144,9 +145,11 @@ def test_media_prelude_parsing_scales_linearly():
 # Equivalence with the previous recursive matcher.
 
 
-def _reference_match(selector, index, element):
+def _reference_match(selector, index, element, cache=None):
     """The recursive matcher this step replaced, kept as a reference."""
-    if not selectors._match_compound(selector.compounds[index], element):
+    if cache is None:
+        cache = {}
+    if not selectors._match_compound(selector.compounds[index], element, cache):
         return False
     if index == 0:
         return True
@@ -154,20 +157,24 @@ def _reference_match(selector, index, element):
     combinator = selector.combinators[index - 1]
     if combinator == ">":
         parent = element.parent_element
-        return parent is not None and _reference_match(selector, index - 1, parent)
+        return parent is not None and _reference_match(
+            selector, index - 1, parent, cache
+        )
     if combinator == " ":
         ancestor = element.parent_element
         while ancestor is not None:
-            if _reference_match(selector, index - 1, ancestor):
+            if _reference_match(selector, index - 1, ancestor, cache):
                 return True
             ancestor = ancestor.parent_element
         return False
     if combinator == "+":
         sibling = element.previous_element_sibling
-        return sibling is not None and _reference_match(selector, index - 1, sibling)
+        return sibling is not None and _reference_match(
+            selector, index - 1, sibling, cache
+        )
     sibling = element.previous_element_sibling
     while sibling is not None:
-        if _reference_match(selector, index - 1, sibling):
+        if _reference_match(selector, index - 1, sibling, cache):
             return True
         sibling = sibling.previous_element_sibling
     return False
@@ -277,6 +284,272 @@ def test_the_iterative_matcher_agrees_with_the_recursive_reference(seed):
             for node in nodes:
                 expected = _reference_match(complex_selector, index, node)
                 assert complex_selector.matches(node) is expected
+
+
+def _nested_compound(rng, depth):
+    text = _simple(rng)
+    if depth < 3 and rng.random() < 0.3:
+        function = rng.choice(["is", "not", "where"])
+        text += f":{function}({_nested_selector(rng, depth + 1)})"
+    return text
+
+
+def _nested_selector(rng, depth=0):
+    parts = [_nested_compound(rng, depth)]
+    for _ in range(rng.randrange(4)):
+        parts.append(rng.choice([" ", " > ", " + ", " ~ "]))
+        parts.append(_nested_compound(rng, depth))
+    return "".join(parts)
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_nested_logical_selectors_agree_with_the_recursive_reference(seed):
+    rng = random.Random(seed)
+    root = _tree(rng)
+    nodes = list(_walk(root))
+    for _ in range(20):
+        compiled = selectors.compile(_nested_selector(rng))
+        for complex_selector in compiled.selectors:
+            index = len(complex_selector.compounds) - 1
+            for node in nodes:
+                expected = _reference_match(complex_selector, index, node)
+                assert complex_selector.matches(node) is expected
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_a_shared_cache_agrees_with_a_fresh_cache(seed):
+    rng = random.Random(seed)
+    root = _tree(rng)
+    nodes = list(_walk(root))
+    for _ in range(20):
+        compiled = selectors.compile(_nested_selector(rng))
+        shared = {}
+        for complex_selector in compiled.selectors:
+            for node in nodes:
+                fresh = complex_selector.matches(node)
+                assert complex_selector.matches(node, shared) is fresh
+        for node in nodes:
+            assert compiled.matches(node, shared) is compiled.matches(node)
+
+
+def test_a_fresh_call_sees_dom_changes():
+    document = parse("<div class='a'><p></p></div>")
+    paragraph = document.query_selector("p")
+    selector = selectors.compile(":is(.b p)")
+
+    assert selector.matches(paragraph) is False
+    document.query_selector("div").set_attribute("class", "b")
+    assert selector.matches(paragraph) is True
+
+
+def _inner_nesting_case(depth, wrappers):
+    """The bug from CSS Nesting: ``.a { .b { ... } }`` repeated."""
+    tree = parse('<div class="b">' * depth + "</div>" * depth)
+    leaf = tree.query_selector_all("div")[-1]
+    text = ".a .b"
+    for _ in range(wrappers):
+        text = f":is({text}) .b"
+    return tree, leaf, selectors.compile(text).selectors[0]
+
+
+def test_nested_logical_matching_is_not_exponential():
+    _, leaf, selector = _inner_nesting_case(200, 3)
+
+    elapsed = _best_time(lambda: selector.matches(leaf))
+
+    assert elapsed < 0.3, f"k=3, d=200 took {elapsed:.2f}s"
+
+
+def test_nested_logical_matching_at_depth_eight():
+    _, leaf, selector = _inner_nesting_case(200, 8)
+
+    elapsed = _best_time(lambda: selector.matches(leaf))
+
+    assert elapsed < 0.75, f"k=8, d=200 took {elapsed:.2f}s"
+
+
+def test_one_shared_cache_serves_every_element():
+    tree, _, selector = _inner_nesting_case(200, 8)
+    elements = tree.query_selector_all("div")
+
+    def run():
+        cache = {}
+        for element in elements:
+            selector.matches(element, cache)
+
+    elapsed = _best_time(run)
+
+    assert elapsed < 1.0, f"matching {len(elements)} elements took {elapsed:.2f}s"
+
+
+def test_nested_logical_matching_is_polynomial_in_depth():
+    def measure(depth):
+        _, leaf, selector = _inner_nesting_case(depth, 3)
+        return _best_time(lambda: selector.matches(leaf))
+
+    short = measure(50)
+    long = measure(200)
+
+    assert long < short * 24, f"4x the depth took {long / short:.1f}x as long"
+
+
+# The shared-parent DAG that nesting makes easy to build.
+
+
+def _dag_selectors(levels=31):
+    parent = selectors.compile("div")
+    start = time.perf_counter()
+    for _ in range(levels):
+        parent = selectors.compile_relative("& &, & & &, .x", parent)
+    return parent, time.perf_counter() - start
+
+
+def test_a_shared_parent_dag_compiles_quickly():
+    parent, elapsed = _dag_selectors()
+    last = parent.selectors[0]
+
+    assert elapsed < 0.1, f"compiling 31 levels took {elapsed:.3f}s"
+    assert _best_time(lambda: repr(last)) < 0.1
+    assert _best_time(lambda: operator.eq(last, last)) < 0.1
+    assert _best_time(lambda: hash(last)) < 0.1
+    assert _best_time(lambda: last.specificity) < 0.1
+    assert _best_time(lambda: last.rightmost_keys()) < 0.1
+
+
+def _dag_document(elements):
+    return parse("<div>" * 5 + "<div class='x'></div>" * elements + "</div>" * 5)
+
+
+def _match_dag_tree(parent, elements):
+    document = _dag_document(elements)
+    nodes = document.query_selector_all("div")
+
+    def run():
+        cache = {}
+        for node in nodes:
+            for selector in parent.selectors:
+                selector.matches(node, cache)
+
+    return _best_time(run, runs=3)
+
+
+def test_the_shared_parent_dag_matches_in_linear_time():
+    parent, _ = _dag_selectors()
+    small = _match_dag_tree(parent, 250)
+    large = _match_dag_tree(parent, 1_000)
+
+    assert large < 10.0, f"matching 1,000 elements took {large:.2f}s"
+    assert large < small * 10, f"4x the elements took {large / small:.1f}x as long"
+
+
+# Nested rules in the stylesheet.
+
+
+@pytest.mark.parametrize("closed", [True, False], ids=["closed", "unclosed"])
+def test_twenty_thousand_nested_style_rules(closed):
+    depth = 20_000
+    source = ".a {" * depth + "color: red" + ("}" * depth if closed else "")
+
+    def run():
+        sheet = css.parse_stylesheet(source)
+        assert len(list(sheet.style_rules())) == selectors.MAX_NESTING_DEPTH + 1
+
+    assert _best_time(run, runs=1) < 1.0
+
+
+def test_twenty_thousand_nested_media_rules_inside_a_style_rule():
+    depth = 20_000
+    source = ".a {" + "@media all {" * depth + "color: red" + "}" * depth + "}"
+    document = parse('<div class="a"></div>')
+
+    def run():
+        sheet = css.parse_stylesheet(source)
+        resolver = css.StyleResolver(author=sheet, user_agent=())
+        resolver.computed_style(document.query_selector("div"))
+
+    assert _best_time(run, runs=1) < 1.0
+
+
+def _nested_dag_stylesheet(levels=31):
+    inner = "color: black;"
+    for _ in range(levels):
+        inner = "& &, & & &, .x { color: red; " + inner + " }"
+    return "div { color: red; " + inner + " }"
+
+
+def test_the_shared_parent_dag_through_a_stylesheet():
+    source = _nested_dag_stylesheet()
+
+    start = time.perf_counter()
+    sheet = css.parse_stylesheet(source)
+    elapsed = time.perf_counter() - start
+    assert elapsed < 0.5, f"parsing the DAG sheet took {elapsed:.2f}s"
+
+    def resolve(elements):
+        document = parse(
+            "<div>" * 5 + "<div class='x'></div>" * elements + "</div>" * 5
+        )
+        nodes = document.query_selector_all("div")
+
+        def run():
+            resolver = css.StyleResolver(author=sheet, user_agent=())
+            for node in nodes:
+                resolver.computed_style(node)
+
+        return _best_time(run, runs=3)
+
+    small = resolve(250)
+    large = resolve(1_000)
+
+    assert large < 15.0, f"computing 1,000 elements took {large:.2f}s"
+    assert large < small * 10, f"4x the elements took {large / small:.1f}x as long"
+
+
+def test_the_original_bug_through_nesting():
+    depth = 200
+    html = '<div class="a">' + '<div class="b">' * depth + "</div>" * depth + "</div>"
+    document = parse(html)
+    elements = document.query_selector_all("div")
+
+    def run():
+        resolver = css.StyleResolver(
+            author=css.parse_stylesheet(".a { .b { .b { .b { color: red } } } }"),
+            user_agent=(),
+        )
+        for element in elements:
+            resolver.computed_style(element)
+
+    assert _best_time(run, runs=3) < 1.0
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "pre-existing: parse_block_contents calls consume-remnants for each "
+        "non-declaration and rescans the rest of the block, so many sibling "
+        "nested rules are quadratic. parser.py is out of scope (and must not "
+        "change in this step); see the final report."
+    ),
+)
+def test_many_sibling_nested_rules_scale_linearly():
+    def measure(count):
+        source = ".a {" + ".x { color: red }" * count + "}"
+        return _best_time(lambda: css.parse_stylesheet(source), runs=1)
+
+    small = measure(500)
+    large = measure(2_000)
+
+    assert large < small * 10, f"4x the rules took {large / small:.1f}x as long"
+
+
+def test_many_sibling_nested_rules_are_correct():
+    count = 200
+    source = ".a {" + ".x { color: red }" * count + "}"
+    sheet = css.parse_stylesheet(source)
+    (rule,) = sheet.rules
+
+    assert len(rule.rules) == count
+    assert all(child.selector_text == ".x" for child in rule.rules)
 
 
 def _best_time(operation, runs=5):
