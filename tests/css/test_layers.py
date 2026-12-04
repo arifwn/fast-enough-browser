@@ -731,26 +731,64 @@ def test_cascaded_values_agrees_with_a_literal_reference():
 DEPTH = 10_000
 
 
-def test_10000_nested_layer_blocks_parse_index_and_resolve():
-    source = "@layer x {" * DEPTH + "p { color: red }" + "}" * DEPTH
+def test_20000_nested_layer_blocks_are_rejected_quickly():
+    source = "@layer x {" * 20_000 + "p { color: red }" + "}" * 20_000
+    start = time.perf_counter()
     parsed = sheet(source)
-
-    assert parsed.dropped_rules == 0
     style = resolver(user_agent=(), author=parsed)
+    style.cascaded_values(E("p"))
+    elapsed = time.perf_counter() - start
 
-    assert len(style.layer_order()) == DEPTH
-    assert values.serialize_color(style.computed_style(E("p"))["color"]) == RED
+    # The first 32 blocks are kept; the 33rd is dropped with its contents.
+    assert parsed.dropped_rules == 1
+    assert list(parsed.style_rules()) == []
+    assert len(style.layer_order()) == 32
+    assert elapsed < 1.0
 
 
-def test_a_layer_name_with_10000_segments_parses_and_resolves():
+def test_a_layer_name_with_10000_segments_is_rejected_quickly():
     name = ".".join(["a"] * DEPTH)
+    start = time.perf_counter()
+    parsed = sheet(f"@layer {name} {{ p {{ color: red }} }}")
+    resolver(user_agent=(), author=parsed).cascaded_values(E("p"))
+    elapsed = time.perf_counter() - start
+
+    assert parsed.dropped_rules == 1
+    assert parsed.rules == []
+    assert elapsed < 1.0
+
+
+def test_a_layer_path_at_the_depth_limit_is_kept():
+    name = ".".join(["a"] * 32)
     parsed = sheet(f"@layer {name} {{ p {{ color: red }} }}")
 
     assert parsed.dropped_rules == 0
-    style = resolver(user_agent=(), author=parsed)
+    assert len(resolver(user_agent=(), author=parsed).layer_order()) == 32
 
-    assert len(style.layer_order()) == DEPTH
-    assert values.serialize_color(style.computed_style(E("p"))["color"]) == RED
+
+def test_a_layer_path_one_past_the_depth_limit_is_dropped():
+    name = ".".join(["a"] * 33)
+    parsed = sheet(f"@layer {name} {{ p {{ color: red }} }} p {{ color: blue }}")
+
+    assert parsed.dropped_rules == 1
+    assert [rule.selector_text for rule in parsed.style_rules()] == ["p"]
+
+
+def test_a_block_that_would_pass_the_depth_limit_is_dropped():
+    source = "@layer x {" * 33 + "p { color: red }" + "}" * 33 + "p { color: blue }"
+    parsed = sheet(source)
+
+    assert parsed.dropped_rules == 1
+    assert [rule.selector_text for rule in parsed.style_rules()] == ["p"]
+    assert len(resolver(user_agent=(), author=parsed).layer_order()) == 32
+
+
+def test_a_statement_with_a_too_deep_name_is_dropped_as_a_whole():
+    name = ".".join(["a"] * 33)
+    parsed = sheet(f"@layer b, {name}; p {{ color: blue }}")
+
+    assert parsed.dropped_rules == 1
+    assert [type(rule).__name__ for rule in parsed.rules] == ["StyleRule"]
 
 
 def _best_time(operation, runs=3):
@@ -783,6 +821,41 @@ def test_many_layer_statements_scale_roughly_linearly():
     large = _best_time(lambda: _resolve_many_layers(10_000))
 
     assert large < small * 12 + 0.1
+
+
+def _revert_chain_named(count):
+    names = ", ".join(f"l{index}" for index in range(count))
+    rules = " ".join(
+        f"@layer l{index} {{ p {{ margin-top: revert-layer }} }}"
+        for index in range(count)
+    )
+    parsed = sheet(f"@layer {names}; {rules}")
+    return resolver(user_agent=(), author=parsed)
+
+
+def _revert_chain_anonymous(count):
+    rules = " ".join("@layer { p { margin-top: revert-layer } }" for _ in range(count))
+    parsed = sheet(rules)
+    return resolver(user_agent=(), author=parsed)
+
+
+@pytest.mark.parametrize(
+    "build", [_revert_chain_named, _revert_chain_anonymous], ids=["named", "anonymous"]
+)
+def test_a_revert_layer_chain_in_every_layer_scales_roughly_linearly(build):
+    small = _best_time(lambda: build(5000).cascaded_values(E("p")))
+    large = _best_time(lambda: build(20_000).cascaded_values(E("p")))
+
+    assert large < small * 12 + 0.2
+
+
+@pytest.mark.parametrize(
+    "build", [_revert_chain_named, _revert_chain_anonymous], ids=["named", "anonymous"]
+)
+def test_a_revert_layer_chain_across_40000_layers_resolves_quickly(build):
+    style = build(40_000)
+
+    assert _best_time(lambda: style.cascaded_values(E("p")), runs=2) < 1.0
 
 
 def test_one_element_across_10000_layers_resolves():

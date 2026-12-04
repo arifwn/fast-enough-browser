@@ -13,6 +13,12 @@ cascade can evaluate the condition and index the block once per resolver.
 :class:`LayerStatementRule` objects. Other at-rules stay in the rule list as
 their raw parser objects, so nothing is lost when a sheet is serialized later.
 
+``@import`` becomes an :class:`ImportRule`. Its target is read through the
+caller-supplied ``loader``, never by this module, and parsed into its own
+:class:`StyleSheet` with the same explicit stack as nested blocks. An imported
+sheet's rules continue the importing sheet's ``source_order`` at the import's
+position, and its ``owner_rule`` points back at the :class:`ImportRule`.
+
 Every rule carries a ``source_order``: one counter that increases in document
 order (pre-order) across the whole sheet, nested rules included. The cascade
 sorts by it, so a rule inside ``@media`` and a later top-level rule compare
@@ -23,19 +29,26 @@ tuple of name segments and :class:`AnonymousLayer` instances, or ``()`` when
 it is unlayered. Conditional rules do not change the path, so a style rule
 inside ``@layer a { @media print { ... } }`` has ``("a",)``. The resolver
 turns these paths into a per-origin order, because a layer declared inside a
-false condition does not take part in that order.
+false condition does not take part in that order. Paths are capped at
+:data:`MAX_LAYER_DEPTH` segments so hostile nesting cannot make every prefix
+store a quadratic number of names.
 """
 
 from __future__ import annotations
 
+import codecs
 import functools
 from enum import Enum
 from importlib.resources import files
+from urllib.parse import urljoin
 
 from . import media, parser, properties, selectors, supports, tokenizer
 
 __all__ = [
+    "MAX_IMPORTS",
+    "MAX_LAYER_DEPTH",
     "AnonymousLayer",
+    "ImportRule",
     "LayerBlockRule",
     "LayerStatementRule",
     "MediaRule",
@@ -47,6 +60,15 @@ __all__ = [
     "normalize_property_name",
     "parse_stylesheet",
 ]
+
+# A layer path is the enclosing path plus the name's segments, so this bounds
+# both nesting and the number of segments in one name. It follows the nesting
+# limit of the media and selector parsers and keeps hostile input from making
+# every path store a quadratic number of prefixes.
+MAX_LAYER_DEPTH = 32
+
+# The most imported sheets one top-level ``parse_stylesheet`` call parses.
+MAX_IMPORTS = 256
 
 
 class Origin(Enum):
@@ -275,24 +297,99 @@ class LayerStatementRule:
         return f"LayerStatementRule({self.names!r})"
 
 
+class ImportRule:
+    """An ``@import`` rule and, when it was loaded, the imported sheet.
+
+    ``href`` is the URL as written, ``url`` the resolved URL, and ``layer``
+    the full cascade layer path of the imported contents (``None`` when the
+    import is not layered). ``supports`` is the parsed
+    :class:`~fastenough.css.supports.SupportsCondition` or ``None``, with the
+    condition's source text in ``supports_text``; ``media`` is the parsed
+    :class:`~fastenough.css.media.MediaQueryList` and ``media_text`` its source
+    text. ``stylesheet`` is the imported :class:`StyleSheet` or ``None`` when
+    the import was not loaded (no loader, a false ``supports`` condition, a
+    cycle, the import limit, a failed load or an invalid load result).
+    ``load_error`` holds the exception a loader raised for this import, if
+    any. ``index``, ``source_order``, ``parent_rule`` and ``raw`` follow the
+    other rule objects; ``parent_rule`` is always ``None`` because imports are
+    only valid at the top level of a sheet.
+    """
+
+    __slots__ = (
+        "href",
+        "index",
+        "layer",
+        "load_error",
+        "media",
+        "media_text",
+        "parent_rule",
+        "raw",
+        "source_order",
+        "stylesheet",
+        "supports",
+        "supports_text",
+        "url",
+    )
+
+    def __init__(
+        self,
+        href,
+        url,
+        layer,
+        supports,
+        supports_text,
+        media,
+        media_text,
+        stylesheet,
+        load_error,
+        index,
+        source_order,
+        parent_rule,
+        raw,
+    ):
+        self.href = href
+        self.url = url
+        self.layer = layer
+        self.supports = supports
+        self.supports_text = supports_text
+        self.media = media
+        self.media_text = media_text
+        self.stylesheet = stylesheet
+        self.load_error = load_error
+        self.index = index
+        self.source_order = source_order
+        self.parent_rule = parent_rule
+        self.raw = raw
+
+    def __repr__(self):
+        return f"ImportRule({self.url!r})"
+
+
 class StyleSheet:
     """A stylesheet: an origin and its rules in source order.
 
     ``rules`` holds :class:`StyleRule`, :class:`MediaRule`,
     :class:`SupportsRule`, :class:`LayerBlockRule`,
-    :class:`LayerStatementRule` and the raw
+    :class:`LayerStatementRule`, :class:`ImportRule` and the raw
     :class:`~fastenough.css.parser.AtRule` objects, in source order. Rules
     dropped because their selector did not compile, ``@supports`` rules with
-    an invalid condition, and invalid ``@layer`` rules are not in the list;
-    ``dropped_rules`` counts them.
+    an invalid condition, invalid ``@layer`` rules and invalid ``@import``
+    rules are not in the list; ``dropped_rules`` counts them.
+
+    ``url`` is the sheet's base URL: the root's ``base_url`` or an imported
+    sheet's resolved URL, and ``None`` for a sheet parsed without one.
+    ``owner_rule`` is the :class:`ImportRule` that loaded an imported sheet,
+    the CSSOM ``ownerRule``, and ``None`` for a root sheet.
     """
 
-    __slots__ = ("dropped_rules", "origin", "rules")
+    __slots__ = ("dropped_rules", "origin", "owner_rule", "rules", "url")
 
-    def __init__(self, origin, rules, dropped_rules=0):
+    def __init__(self, origin, rules, dropped_rules=0, *, url=None, owner_rule=None):
         self.origin = origin
         self.rules = rules
         self.dropped_rules = dropped_rules
+        self.url = url
+        self.owner_rule = owner_rule
 
     def __repr__(self):
         return (
@@ -305,13 +402,17 @@ class StyleSheet:
 
         Rules inside an ``@media``, ``@supports`` or ``@layer`` block are
         yielded whether or not a condition matches; evaluation belongs to the
-        resolver.
+        resolver. Imported sheets are descended into in place, so their rules
+        appear where the ``@import`` is.
         """
         stack = list(reversed(self.rules))
         while stack:
             rule = stack.pop()
             if isinstance(rule, StyleRule):
                 yield rule
+            elif isinstance(rule, ImportRule):
+                if rule.stylesheet is not None:
+                    stack.extend(reversed(rule.stylesheet.rules))
             elif isinstance(rule, (MediaRule, SupportsRule, LayerBlockRule)):
                 stack.extend(reversed(rule.rules))
 
@@ -389,6 +490,22 @@ def _is_layer_at_rule(raw):
     )
 
 
+def _is_import_at_rule(raw):
+    return (
+        isinstance(raw, parser.AtRule)
+        and raw.name.isascii()
+        and raw.name.lower() == "import"
+    )
+
+
+def _is_charset_at_rule(raw):
+    return (
+        isinstance(raw, parser.AtRule)
+        and raw.name.isascii()
+        and raw.name.lower() == "charset"
+    )
+
+
 _CSS_WIDE_KEYWORDS = frozenset(
     {"initial", "inherit", "unset", "revert", "revert-layer"}
 )
@@ -407,16 +524,20 @@ def _skip_whitespace(components, index):
     return index
 
 
-def _layer_name_at(components, index):
+def _layer_name_at(components, index, max_segments=MAX_LAYER_DEPTH):
     """Parse one ``<layer-name>`` at ``index``.
 
     Returns ``(segments, next_index)`` or ``None`` when the component values
     there are not ``<ident> [ '.' <ident> ]*`` with no intervening
-    whitespace. A CSS-wide keyword segment makes the name invalid.
+    whitespace. A CSS-wide keyword segment makes the name invalid. Once the
+    name has ``max_segments`` segments and another one follows, it returns
+    ``None`` immediately instead of building a longer tuple.
     """
     if index >= len(components) or not isinstance(
         components[index], tokenizer.IdentToken
     ):
+        return None
+    if max_segments < 1:
         return None
     segments = [components[index].value]
     index += 1
@@ -426,6 +547,8 @@ def _layer_name_at(components, index):
         and components[index].value == "."
         and isinstance(components[index + 1], tokenizer.IdentToken)
     ):
+        if len(segments) >= max_segments:
+            return None
         segments.append(components[index + 1].value)
         index += 2
     if any(_is_css_wide_keyword(segment) for segment in segments):
@@ -433,18 +556,19 @@ def _layer_name_at(components, index):
     return tuple(segments), index
 
 
-def _parse_layer_block_name(prelude):
+def _parse_layer_block_name(prelude, max_segments=MAX_LAYER_DEPTH):
     """Parse an ``@layer`` block prelude.
 
     Returns ``(name, valid)``, where ``name`` is ``None`` for an anonymous
     block and a tuple of segments otherwise. A missing name is valid; a name
     followed by anything other than whitespace, such as a comma-separated
-    list, is not.
+    list, is not. ``max_segments`` is how many segments the enclosing path
+    still has room for.
     """
     index = _skip_whitespace(prelude, 0)
     if index >= len(prelude):
         return None, True
-    parsed = _layer_name_at(prelude, index)
+    parsed = _layer_name_at(prelude, index, max_segments)
     if parsed is None:
         return None, False
     name, index = parsed
@@ -454,12 +578,12 @@ def _parse_layer_block_name(prelude):
     return name, True
 
 
-def _parse_layer_statement_names(prelude):
+def _parse_layer_statement_names(prelude, max_segments=MAX_LAYER_DEPTH):
     """Parse the comma-separated names of an ``@layer`` statement."""
     index = _skip_whitespace(prelude, 0)
     names = []
     while True:
-        parsed = _layer_name_at(prelude, index)
+        parsed = _layer_name_at(prelude, index, max_segments)
         if parsed is None:
             return None
         name, index = parsed
@@ -474,7 +598,171 @@ def _parse_layer_statement_names(prelude):
             return None
 
 
-def parse_stylesheet(text, origin=Origin.AUTHOR):
+_INVALID_IMPORT = object()
+
+
+def _import_url_at(components, index):
+    """The URL of an ``@import`` prelude, or ``None`` when it is invalid.
+
+    The three forms are a ``URLToken``, a ``url()`` function whose argument is
+    exactly one string, and a bare string.
+    """
+    if index >= len(components):
+        return None
+    item = components[index]
+    if isinstance(item, (tokenizer.URLToken, tokenizer.StringToken)):
+        return item.value, index + 1
+    if not (
+        isinstance(item, parser.Function)
+        and item.name.isascii()
+        and item.name.lower() == "url"
+    ):
+        return None
+    arguments = item.arguments
+    inner = _skip_whitespace(arguments, 0)
+    if inner >= len(arguments) or not isinstance(
+        arguments[inner], tokenizer.StringToken
+    ):
+        return None
+    value = arguments[inner].value
+    inner = _skip_whitespace(arguments, inner + 1)
+    if inner != len(arguments):
+        return None
+    return value, index + 1
+
+
+def _import_layer_at(components, index, max_segments):
+    """The optional layer of an ``@import`` prelude.
+
+    Returns ``(None, index)`` when no layer is present, ``_INVALID_IMPORT``
+    when it is invalid, and ``(segments, index)`` otherwise. ``segments`` is
+    ``(AnonymousLayer(),)`` for a bare ``layer`` keyword.
+    """
+    if index >= len(components):
+        return None, index
+    item = components[index]
+    if (
+        isinstance(item, tokenizer.IdentToken)
+        and item.value.isascii()
+        and item.value.lower() == "layer"
+    ):
+        return (AnonymousLayer(),), index + 1
+    if not (
+        isinstance(item, parser.Function)
+        and item.name.isascii()
+        and item.name.lower() == "layer"
+    ):
+        return None, index
+    arguments = item.arguments
+    inner = _skip_whitespace(arguments, 0)
+    parsed = _layer_name_at(arguments, inner, max_segments)
+    if parsed is None:
+        return _INVALID_IMPORT
+    name, inner = parsed
+    inner = _skip_whitespace(arguments, inner)
+    if inner != len(arguments):
+        return _INVALID_IMPORT
+    return name, index + 1
+
+
+def _import_supports_at(components, index):
+    """The optional ``supports()`` condition of an ``@import`` prelude.
+
+    Returns ``(None, index)`` when absent, ``_INVALID_IMPORT`` when both the
+    condition and the implied-parentheses declaration form are invalid, and
+    ``((condition, text), index)`` otherwise.
+    """
+    if index >= len(components):
+        return None, index
+    item = components[index]
+    if not (
+        isinstance(item, parser.Function)
+        and item.name.isascii()
+        and item.name.lower() == "supports"
+    ):
+        return None, index
+    text = parser.source_text(item.arguments).strip()
+    condition = supports.parse_supports_condition(item.arguments)
+    if condition is None:
+        condition = supports.parse_supports_condition("(" + text + ")")
+    if condition is None:
+        return _INVALID_IMPORT
+    return (condition, text), index + 1
+
+
+def _parse_import_prelude(prelude, layer, max_segments):
+    """Parse an ``@import`` prelude into its parts, or return ``None``.
+
+    The parts are ``(href, layer_segments, supports, supports_text, media,
+    media_text)``. ``layer_segments`` is ``None`` when the import is not
+    layered; the caller prefixes it with the importing sheet's layer.
+    """
+    index = _skip_whitespace(prelude, 0)
+    parsed = _import_url_at(prelude, index)
+    if parsed is None:
+        return None
+    href, index = parsed
+    index = _skip_whitespace(prelude, index)
+    layer_result = _import_layer_at(prelude, index, max_segments)
+    if layer_result is _INVALID_IMPORT:
+        return None
+    layer_segments, index = layer_result
+    index = _skip_whitespace(prelude, index)
+    parsed = _import_supports_at(prelude, index)
+    if parsed is _INVALID_IMPORT:
+        return None
+    value, index = parsed
+    if value is None:
+        condition = None
+        condition_text = ""
+    else:
+        condition, condition_text = value
+    media_text = parser.source_text(prelude[index:]).strip()
+    media_list = media.parse_media_query_list(prelude[index:])
+    return href, layer_segments, condition, condition_text, media_list, media_text
+
+
+def _decode_stylesheet_bytes(data):
+    """Decode loader bytes with the minimal BOM rule.
+
+    A UTF-8 BOM is stripped and the rest decoded as UTF-8; a UTF-16 LE or BE
+    BOM selects that codec. Anything else is decoded as UTF-8. All decoding
+    replaces malformed input. ``@charset`` and the WHATWG label table are not
+    implemented yet.
+    """
+    if data.startswith(codecs.BOM_UTF8):
+        return data[len(codecs.BOM_UTF8) :].decode("utf-8", errors="replace")
+    if data.startswith(codecs.BOM_UTF16_LE):
+        return data[len(codecs.BOM_UTF16_LE) :].decode("utf-16-le", errors="replace")
+    if data.startswith(codecs.BOM_UTF16_BE):
+        return data[len(codecs.BOM_UTF16_BE) :].decode("utf-16-be", errors="replace")
+    return data.decode("utf-8", errors="replace")
+
+
+class _SheetState:
+    """The per-stylesheet state of one ``parse_stylesheet`` frame."""
+
+    __slots__ = (
+        "base_url",
+        "chain",
+        "dropped",
+        "imports_ended",
+        "imports_started",
+        "owner_rule",
+        "url",
+    )
+
+    def __init__(self, base_url, url, owner_rule, chain):
+        self.base_url = base_url
+        self.url = url
+        self.owner_rule = owner_rule
+        self.chain = chain
+        self.dropped = 0
+        self.imports_started = False
+        self.imports_ended = False
+
+
+def parse_stylesheet(text, origin=Origin.AUTHOR, *, base_url=None, loader=None):
     """Parse ``text`` into a :class:`StyleSheet` for ``origin``.
 
     Each qualified rule's prelude is turned into selector text with
@@ -489,21 +777,54 @@ def parse_stylesheet(text, origin=Origin.AUTHOR):
     walked with one explicit stack, so deep nesting does not recurse. An
     ``@supports`` rule whose condition is invalid is dropped with its
     contents and counted; the same happens to an ``@layer`` rule with an
-    invalid name, including a comma-separated list in a block prelude. A
-    statement ``@media ...;`` or ``@supports ...;`` without a block is
-    invalid CSS and is dropped, but a valid ``@layer a, b;`` statement is kept
-    as a :class:`LayerStatementRule` because it fixes the layer order. Every
-    other at-rule stays raw.
+    invalid name, including a comma-separated list in a block prelude, and to
+    a layer path longer than :data:`MAX_LAYER_DEPTH`. A statement
+    ``@media ...;`` or ``@supports ...;`` without a block is invalid CSS and
+    is dropped, but a valid ``@layer a, b;`` statement is kept as a
+    :class:`LayerStatementRule` because it fixes the layer order. Every other
+    at-rule stays raw.
+
+    ``@import`` is resolved against ``base_url`` with
+    :func:`urllib.parse.urljoin` when a base URL is given, and its target is
+    read through ``loader(url)``. Without a loader nothing is fetched and the
+    :class:`ImportRule` is kept with ``stylesheet`` set to ``None``. The loader
+    is called at most once per resolved URL per call, in document order, and
+    may return ``str``, ``bytes`` or ``None``; an exception it raises is
+    stored on the rule and parsing continues. A false ``supports()`` condition
+    forbids loading. Each loaded sheet is parsed into its own
+    :class:`StyleSheet`, depth-first through the same explicit stack, at most
+    :data:`MAX_IMPORTS` sheets per call, and its rules continue this sheet's
+    ``source_order`` at the import's position. A cycle back to an ancestor URL
+    is not loaded.
     """
-    top_level = []
-    dropped = 0
     source_order = 0
-    stack = [[list(parser.parse_stylesheet(text)), 0, top_level, None, ()]]
+    imports_parsed = 0
+    load_cache = {}
+    root_state = _SheetState(
+        base_url,
+        base_url,
+        None,
+        (base_url,) if base_url is not None else (),
+    )
+    top_level = []
+    stack = [[list(parser.parse_stylesheet(text)), 0, top_level, None, (), root_state]]
+    root_sheet = None
     while stack:
         frame = stack[-1]
-        raw_rules, position, output, parent, layer = frame
+        raw_rules, position, output, parent, layer, state = frame
         if position >= len(raw_rules):
             stack.pop()
+            sheet = StyleSheet(
+                origin,
+                output,
+                state.dropped,
+                url=state.url,
+                owner_rule=state.owner_rule,
+            )
+            if state.owner_rule is None:
+                root_sheet = sheet
+            else:
+                state.owner_rule.stylesheet = sheet
             continue
         frame[1] += 1
         raw = raw_rules[position]
@@ -511,9 +832,10 @@ def parse_stylesheet(text, origin=Origin.AUTHOR):
             compiled = _compile_style_rule(raw, position, source_order, parent, layer)
             source_order += 1
             if compiled is None:
-                dropped += 1
+                state.dropped += 1
             else:
                 output.append(compiled)
+                state.imports_ended = True
         elif _is_media_rule(raw):
             media_text = parser.source_text(raw.prelude).strip()
             rule = MediaRule(
@@ -527,15 +849,23 @@ def parse_stylesheet(text, origin=Origin.AUTHOR):
             )
             source_order += 1
             output.append(rule)
+            state.imports_ended = True
             stack.append(
-                [list(parser.parse_rule_list(raw.content)), 0, rule.rules, rule, layer]
+                [
+                    list(parser.parse_rule_list(raw.content)),
+                    0,
+                    rule.rules,
+                    rule,
+                    layer,
+                    state,
+                ]
             )
         elif _is_supports_rule(raw):
             condition = supports.parse_supports_condition(raw.prelude)
             if condition is None:
                 # An invalid condition drops the rule and everything in it.
                 source_order += 1
-                dropped += 1
+                state.dropped += 1
                 continue
             rule = SupportsRule(
                 condition,
@@ -548,31 +878,56 @@ def parse_stylesheet(text, origin=Origin.AUTHOR):
             )
             source_order += 1
             output.append(rule)
+            state.imports_ended = True
             stack.append(
-                [list(parser.parse_rule_list(raw.content)), 0, rule.rules, rule, layer]
+                [
+                    list(parser.parse_rule_list(raw.content)),
+                    0,
+                    rule.rules,
+                    rule,
+                    layer,
+                    state,
+                ]
             )
         elif _is_layer_at_rule(raw) and raw.content is not None:
-            name, valid = _parse_layer_block_name(raw.prelude)
+            name, valid = _parse_layer_block_name(
+                raw.prelude, MAX_LAYER_DEPTH - len(layer)
+            )
             if not valid:
                 # An invalid name drops the rule and everything in it.
                 source_order += 1
-                dropped += 1
+                state.dropped += 1
                 continue
             if name is None:
                 path = (*layer, AnonymousLayer())
             else:
                 path = layer + name
+            if len(path) > MAX_LAYER_DEPTH:
+                # A path past the limit drops the rule and its contents.
+                source_order += 1
+                state.dropped += 1
+                continue
             rule = LayerBlockRule(name, path, [], position, source_order, parent, raw)
             source_order += 1
             output.append(rule)
+            state.imports_ended = True
             stack.append(
-                [list(parser.parse_rule_list(raw.content)), 0, rule.rules, rule, path]
+                [
+                    list(parser.parse_rule_list(raw.content)),
+                    0,
+                    rule.rules,
+                    rule,
+                    path,
+                    state,
+                ]
             )
         elif _is_layer_at_rule(raw):
-            names = _parse_layer_statement_names(raw.prelude)
+            names = _parse_layer_statement_names(
+                raw.prelude, MAX_LAYER_DEPTH - len(layer)
+            )
             if names is None:
                 source_order += 1
-                dropped += 1
+                state.dropped += 1
                 continue
             rule = LayerStatementRule(
                 names,
@@ -584,6 +939,97 @@ def parse_stylesheet(text, origin=Origin.AUTHOR):
             )
             source_order += 1
             output.append(rule)
+            if state.imports_started:
+                state.imports_ended = True
+        elif _is_import_at_rule(raw):
+            valid = raw.content is None and parent is None and not state.imports_ended
+            parsed = None
+            if valid:
+                parsed = _parse_import_prelude(
+                    raw.prelude, layer, MAX_LAYER_DEPTH - len(layer)
+                )
+            if parsed is None:
+                source_order += 1
+                state.dropped += 1
+                continue
+            href, layer_segments, condition, condition_text, media_list, media_text = (
+                parsed
+            )
+            if layer_segments is None:
+                import_layer = None
+            else:
+                import_layer = layer + layer_segments
+                if len(import_layer) > MAX_LAYER_DEPTH:
+                    source_order += 1
+                    state.dropped += 1
+                    continue
+            if state.base_url is not None:
+                resolved = urljoin(state.base_url, href)
+            else:
+                resolved = href
+            rule = ImportRule(
+                href,
+                resolved,
+                import_layer,
+                condition,
+                condition_text,
+                media_list,
+                media_text,
+                None,
+                None,
+                position,
+                source_order,
+                None,
+                raw,
+            )
+            source_order += 1
+            output.append(rule)
+            state.imports_started = True
+            if loader is None or (condition is not None and not condition.matches):
+                continue
+            if resolved in state.chain or imports_parsed >= MAX_IMPORTS:
+                continue
+            if resolved in load_cache:
+                loaded = load_cache[resolved]
+            else:
+                try:
+                    loaded = loader(resolved)
+                except Exception as error:  # noqa: BLE001 - a load failure is data
+                    loaded = error
+                load_cache[resolved] = loaded
+            if isinstance(loaded, BaseException):
+                rule.load_error = loaded
+                continue
+            if loaded is None:
+                continue
+            if isinstance(loaded, bytes):
+                imported_text = _decode_stylesheet_bytes(loaded)
+            elif isinstance(loaded, str):
+                imported_text = loaded
+            else:
+                rule.load_error = TypeError(
+                    "stylesheet loader returned "
+                    f"{type(loaded).__name__}, not str, bytes or None"
+                )
+                continue
+            imports_parsed += 1
+            imported_layer = import_layer if import_layer is not None else layer
+            child_state = _SheetState(
+                resolved,
+                resolved,
+                rule,
+                (*state.chain, resolved),
+            )
+            stack.append(
+                [
+                    list(parser.parse_stylesheet(imported_text)),
+                    0,
+                    [],
+                    None,
+                    imported_layer,
+                    child_state,
+                ]
+            )
         else:
             # Raw at-rules do not take part in the cascade, but they still
             # advance the document-order counter so ordering stays stable.
@@ -592,7 +1038,9 @@ def parse_stylesheet(text, origin=Origin.AUTHOR):
                 # A statement @media or @supports without a block is invalid.
                 continue
             output.append(raw)
-    return StyleSheet(origin, top_level, dropped)
+            if isinstance(raw, parser.AtRule) and not _is_charset_at_rule(raw):
+                state.imports_ended = True
+    return root_sheet
 
 
 @functools.cache

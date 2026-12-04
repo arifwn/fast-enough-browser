@@ -12,7 +12,10 @@ rule list.
 from . import supports
 from .cascade import ComputedStyle, StyleResolver
 from .stylesheet import (
+    MAX_IMPORTS,
+    MAX_LAYER_DEPTH,
     AnonymousLayer,
+    ImportRule,
     LayerBlockRule,
     LayerStatementRule,
     MediaRule,
@@ -25,8 +28,11 @@ from .stylesheet import (
 )
 
 __all__ = [
+    "MAX_IMPORTS",
+    "MAX_LAYER_DEPTH",
     "AnonymousLayer",
     "ComputedStyle",
+    "ImportRule",
     "LayerBlockRule",
     "LayerStatementRule",
     "MediaRule",

@@ -18,7 +18,10 @@ Implements the cascade sorting order of CSS Cascade 5 for this subset:
 Layer order is computed by the resolver, because layers declared inside a
 false ``@media`` or ``@supports`` do not take part in it. It is per origin and
 global across the sheets of that origin, in sheet order. The resolver exposes
-it through :meth:`StyleResolver.layer_order`.
+it through :meth:`StyleResolver.layer_order`. Imported sheets are indexed in
+place through their ``ImportRule``, so their rules keep the root sheet's
+order; an import whose conditions do not match is skipped entirely and does
+not declare its layer.
 
 :meth:`StyleResolver.cascaded_values` applies the cascade to longhands: the
 property table in :mod:`fastenough.css.properties` validates each source
@@ -61,6 +64,7 @@ from dataclasses import dataclass
 from . import parser, properties, selectors
 from .media import MediaContext
 from .stylesheet import (
+    ImportRule,
     LayerBlockRule,
     LayerStatementRule,
     MediaRule,
@@ -169,6 +173,38 @@ def _best_rules(candidates, origin, *, normal_only=False, below=None):
         if best is None or candidate[0] > best[0]:
             best = candidate
     return best
+
+
+def _best_rules_below(walks, candidates, origin, position):
+    """The best normal rule candidate in a layer below ``position``.
+
+    A property that walks a long ``revert-layer`` chain would otherwise scan
+    every lower bucket at each step. Sorting the origin's normal positions
+    once and walking downward makes the whole chain linear after the sort.
+    The sorted list is built lazily, so properties without ``revert-layer``
+    never pay for it.
+    """
+    state = walks.get(origin)
+    if state is None:
+        value = candidates[_RULES_SLOT[origin]]
+        if not isinstance(value, dict):
+            return None
+        ordered = [
+            (candidate_position, candidate)
+            for candidate_position, candidate in sorted(value.items(), reverse=True)
+            if not candidate[1].important
+        ]
+        state = [ordered, 0]
+        walks[origin] = state
+    ordered, index = state
+    while index < len(ordered) and ordered[index][0] >= position:
+        index += 1
+    state[1] = index
+    if index >= len(ordered):
+        return None
+    candidate = ordered[index][1]
+    state[1] = index + 1
+    return candidate
 
 
 def _best_origin(candidates, origin):
@@ -610,24 +646,44 @@ class StyleResolver:
         return tuple(flattened)
 
     def _index_sheet(self, sheet, origin, order):
-        stack = list(reversed(sheet.rules))
+        """Index one root sheet, descending into matching conditionals.
+
+        ``order`` is the root sheet's position in its origin and stays the
+        same for imported rules, which cascade as if written in place. An
+        imported sheet's rules are visited when its ``@import`` is reached,
+        and its layer is declared even when the sheet did not load.
+        """
+        stack = [(rule, sheet) for rule in reversed(sheet.rules)]
         while stack:
-            rule = stack.pop()
+            rule, rule_sheet = stack.pop()
             if isinstance(rule, MediaRule):
                 if rule.media.matches(self.media):
-                    stack.extend(reversed(rule.rules))
+                    stack.extend((child, rule_sheet) for child in reversed(rule.rules))
                 continue
             if isinstance(rule, SupportsRule):
                 if rule.matches:
-                    stack.extend(reversed(rule.rules))
+                    stack.extend((child, rule_sheet) for child in reversed(rule.rules))
                 continue
             if isinstance(rule, LayerBlockRule):
                 self._declare_layer(origin, rule.layer)
-                stack.extend(reversed(rule.rules))
+                stack.extend((child, rule_sheet) for child in reversed(rule.rules))
                 continue
             if isinstance(rule, LayerStatementRule):
                 for layer in rule.layers:
                     self._declare_layer(origin, layer)
+                continue
+            if isinstance(rule, ImportRule):
+                if rule.supports is not None and not rule.supports.matches:
+                    continue
+                if not rule.media.matches(self.media):
+                    continue
+                if rule.layer is not None:
+                    self._declare_layer(origin, rule.layer)
+                if rule.stylesheet is not None:
+                    stack.extend(
+                        (child, rule.stylesheet)
+                        for child in reversed(rule.stylesheet.rules)
+                    )
                 continue
             if not isinstance(rule, StyleRule):
                 continue
@@ -635,7 +691,7 @@ class StyleResolver:
                 keys = selector.rightmost_keys()
                 bucket = keys[0] if keys else _UNIVERSAL
                 self._index.setdefault(bucket, []).append(
-                    (sheet, origin, order, rule, selector)
+                    (rule_sheet, origin, order, rule, selector)
                 )
 
     def layer_order(self, origin=Origin.AUTHOR):
@@ -965,6 +1021,7 @@ class StyleResolver:
     def _rollback(candidates):
         """Apply ``revert`` and ``revert-layer`` to one property's candidates."""
         origin, candidate = _best_after(candidates)
+        walks = {}
         while candidate is not None:
             _, declaration = candidate
             inline = candidate is candidates[_AUTHOR_INLINE]
@@ -987,9 +1044,7 @@ class StyleResolver:
                     origin, candidate = _best_after(candidates, Origin.AUTHOR)
                 continue
             position = _candidate_layer_position(candidate)
-            candidate = _best_rules(
-                candidates, origin, normal_only=True, below=position
-            )
+            candidate = _best_rules_below(walks, candidates, origin, position)
             if candidate is None:
                 if origin is Origin.USER_AGENT:
                     return declaration
