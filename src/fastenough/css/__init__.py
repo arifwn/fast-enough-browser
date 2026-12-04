@@ -12,6 +12,7 @@ rule list.
 from . import supports
 from .cascade import ComputedStyle, StyleResolver
 from .stylesheet import (
+    IMPORT_REPEAT_ALLOWANCE,
     MAX_IMPORTS,
     MAX_LAYER_DEPTH,
     AnonymousLayer,
@@ -28,6 +29,7 @@ from .stylesheet import (
 )
 
 __all__ = [
+    "IMPORT_REPEAT_ALLOWANCE",
     "MAX_IMPORTS",
     "MAX_LAYER_DEPTH",
     "AnonymousLayer",

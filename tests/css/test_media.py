@@ -274,6 +274,24 @@ def test_only_is_dropped_from_the_normalized_form():
     assert str(parse_media_query_list("only SCREEN")) == "screen"
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("screen,", "screen, not all"),
+        ("screen,,print", "screen, not all, print"),
+        ("(width:600px)", "(width: 600px)"),
+        ("(WIDTH : 600PX)", "(width: 600px)"),
+        ("(width>=600px)", "(width >= 600px)"),
+        ("(400px<width<=800px)", "(400px < width <= 800px)"),
+        ("(min-aspect-ratio:16/9)", "(min-aspect-ratio: 16 / 9)"),
+        ("(aspect-ratio:16)", "(aspect-ratio: 16)"),
+        ("(color)", "(color)"),
+    ],
+)
+def test_serialization_matches_cssom(source, expected):
+    assert str(parse_media_query_list(source)) == expected
+
+
 def test_media_query_list_accepts_component_values():
     from fastenough.css import parser
 

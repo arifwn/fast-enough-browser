@@ -45,6 +45,7 @@ from urllib.parse import urljoin
 from . import media, parser, properties, selectors, supports, tokenizer
 
 __all__ = [
+    "IMPORT_REPEAT_ALLOWANCE",
     "MAX_IMPORTS",
     "MAX_LAYER_DEPTH",
     "AnonymousLayer",
@@ -69,6 +70,11 @@ MAX_LAYER_DEPTH = 32
 
 # The most imported sheets one top-level ``parse_stylesheet`` call parses.
 MAX_IMPORTS = 256
+
+# How many extra characters one top-level ``parse_stylesheet`` call may parse
+# for a URL it already parsed. The first parse of each URL is free; together
+# with the distinct text this bounds repeated parses of the same sheet.
+IMPORT_REPEAT_ALLOWANCE = 262_144
 
 
 class Origin(Enum):
@@ -308,7 +314,8 @@ class ImportRule:
     :class:`~fastenough.css.media.MediaQueryList` and ``media_text`` its source
     text. ``stylesheet`` is the imported :class:`StyleSheet` or ``None`` when
     the import was not loaded (no loader, a false ``supports`` condition, a
-    cycle, the import limit, a failed load or an invalid load result).
+    cycle, the import or repeat limit, a failed load or an invalid load
+    result).
     ``load_error`` holds the exception a loader raised for this import, if
     any. ``index``, ``source_order``, ``parent_rule`` and ``raw`` follow the
     other rule objects; ``parent_rule`` is always ``None`` because imports are
@@ -498,11 +505,37 @@ def _is_import_at_rule(raw):
     )
 
 
-def _is_charset_at_rule(raw):
+# Raw at-rules that end the import section when they appear before an
+# ``@import``. The decision is by name only, not by validating the at-rule's
+# grammar: an unknown at-rule is ignored, so it does not end the section, as
+# browsers do. ``media``, ``supports`` and ``layer`` have their own branches,
+# and ``charset`` and ``supports-condition`` never end the section.
+_IMPORT_ENDING_AT_RULES = frozenset(
+    {
+        "namespace",
+        "font-face",
+        "keyframes",
+        "-webkit-keyframes",
+        "page",
+        "counter-style",
+        "property",
+        "font-feature-values",
+        "font-palette-values",
+        "container",
+        "scope",
+        "starting-style",
+        "view-transition",
+        "position-try",
+    }
+)
+
+
+def _ends_import_section(raw):
+    """Whether a kept raw at-rule ends the import section, by name only."""
     return (
         isinstance(raw, parser.AtRule)
         and raw.name.isascii()
-        and raw.name.lower() == "charset"
+        and raw.name.lower() in _IMPORT_ENDING_AT_RULES
     )
 
 
@@ -796,9 +829,20 @@ def parse_stylesheet(text, origin=Origin.AUTHOR, *, base_url=None, loader=None):
     :data:`MAX_IMPORTS` sheets per call, and its rules continue this sheet's
     ``source_order`` at the import's position. A cycle back to an ancestor URL
     is not loaded.
+
+    A URL's first parse is free, but parsing the same URL again is charged
+    against :data:`IMPORT_REPEAT_ALLOWANCE`: the total repeated text may not
+    exceed the distinct imported text plus that allowance. An occurrence over
+    the budget is skipped exactly like one past :data:`MAX_IMPORTS`: its
+    :class:`ImportRule` stays with ``stylesheet`` and ``load_error`` set to
+    ``None``. Both limits apply, and every parsed occurrence is its own
+    :class:`StyleSheet` with fresh rule objects.
     """
     source_order = 0
     imports_parsed = 0
+    distinct_chars = 0
+    repeat_chars = 0
+    parsed_urls = set()
     load_cache = {}
     root_state = _SheetState(
         base_url,
@@ -814,17 +858,21 @@ def parse_stylesheet(text, origin=Origin.AUTHOR, *, base_url=None, loader=None):
         raw_rules, position, output, parent, layer, state = frame
         if position >= len(raw_rules):
             stack.pop()
-            sheet = StyleSheet(
-                origin,
-                output,
-                state.dropped,
-                url=state.url,
-                owner_rule=state.owner_rule,
-            )
-            if state.owner_rule is None:
-                root_sheet = sheet
-            else:
-                state.owner_rule.stylesheet = sheet
+            if parent is None:
+                # Only the root and imported sheets have no parent rule.
+                # Conditional and layer block frames pop without building a
+                # throwaway sheet for their half-filled output.
+                sheet = StyleSheet(
+                    origin,
+                    output,
+                    state.dropped,
+                    url=state.url,
+                    owner_rule=state.owner_rule,
+                )
+                if state.owner_rule is None:
+                    root_sheet = sheet
+                else:
+                    state.owner_rule.stylesheet = sheet
             continue
         frame[1] += 1
         raw = raw_rules[position]
@@ -1012,6 +1060,16 @@ def parse_stylesheet(text, origin=Origin.AUTHOR, *, base_url=None, loader=None):
                     f"{type(loaded).__name__}, not str, bytes or None"
                 )
                 continue
+            length = len(imported_text)
+            if resolved in parsed_urls:
+                if repeat_chars + length > distinct_chars + IMPORT_REPEAT_ALLOWANCE:
+                    # Over the repeat budget: keep the rule as a skipped load
+                    # and try later occurrences, which may be smaller.
+                    continue
+                repeat_chars += length
+            else:
+                parsed_urls.add(resolved)
+                distinct_chars += length
             imports_parsed += 1
             imported_layer = import_layer if import_layer is not None else layer
             child_state = _SheetState(
@@ -1038,7 +1096,7 @@ def parse_stylesheet(text, origin=Origin.AUTHOR, *, base_url=None, loader=None):
                 # A statement @media or @supports without a block is invalid.
                 continue
             output.append(raw)
-            if isinstance(raw, parser.AtRule) and not _is_charset_at_rule(raw):
+            if _ends_import_section(raw):
                 state.imports_ended = True
     return root_sheet
 

@@ -10,12 +10,15 @@ import pytest
 from fastenough import css
 from fastenough.css import media, parser, values
 from fastenough.css.stylesheet import (
+    IMPORT_REPEAT_ALLOWANCE,
     MAX_IMPORTS,
     MAX_LAYER_DEPTH,
     AnonymousLayer,
     ImportRule,
+    MediaRule,
     Origin,
     StyleRule,
+    StyleSheet,
 )
 
 GREEN = "rgb(0, 128, 0)"
@@ -91,6 +94,25 @@ def resolver(**stylesheets):
 def color(element, **stylesheets):
     style = resolver(**stylesheets).computed_style(element)
     return values.serialize_color(style["color"])
+
+
+def _padded(source, length):
+    """Pad a stylesheet with whitespace to an exact character length."""
+    assert len(source) <= length
+    return source + " " * (length - len(source))
+
+
+def _loaded_import_urls(root):
+    """Every loaded import URL in a sheet tree, depth-first."""
+    urls = []
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        for rule in current.rules:
+            if isinstance(rule, ImportRule) and rule.stylesheet is not None:
+                urls.append(rule.url)
+                stack.append(rule.stylesheet)
+    return urls
 
 
 # Syntax.
@@ -291,6 +313,26 @@ def test_an_import_after_another_import_is_valid():
     assert len(parsed.rules) == 2
 
 
+@pytest.mark.parametrize(
+    "before",
+    ["@foo;", "@foo { }", "@supports-condition --x { (color: red) }"],
+)
+def test_an_unknown_raw_at_rule_before_an_import_keeps_it_valid(before):
+    parsed = sheet(f'{before} @import "x.css";')
+
+    assert parsed.dropped_rules == 0
+    (import_rule,) = [rule for rule in parsed.rules if isinstance(rule, ImportRule)]
+    assert import_rule.href == "x.css"
+
+
+@pytest.mark.parametrize("before", ["@namespace svg url(x);", "@keyframes k { }"])
+def test_a_known_raw_at_rule_before_an_import_ends_the_section(before):
+    parsed = sheet(f'{before} @import "x.css";')
+
+    assert parsed.dropped_rules == 1
+    assert not any(isinstance(rule, ImportRule) for rule in parsed.rules)
+
+
 # Loading.
 
 
@@ -482,6 +524,175 @@ def test_failures_are_cached_for_the_call():
     assert loader.calls == ["a.css"]
     first, second = parsed.rules
     assert first.load_error is second.load_error
+
+
+# Repeat budget and sheet frames.
+
+
+def test_the_repeat_budget_bounds_repeated_parses():
+    text = _padded("p { color: red }", 100_000)
+    loader = Loader({"big.css": text})
+    parsed = sheet('@import "big.css";' * 300, loader=loader)
+
+    loaded = [
+        rule
+        for rule in parsed.rules
+        if isinstance(rule, ImportRule) and rule.stylesheet is not None
+    ]
+    assert len(loader.calls) == 1
+    assert len(loaded) == 4
+
+
+def test_small_repeats_stay_in_their_own_layers():
+    text = _padded("p { color: red }", 2_000)
+    loader = Loader({"a.css": text})
+    parsed = sheet(
+        '@import "a.css" layer(a);@import "a.css" layer(b);@import "a.css" layer(c);',
+        loader=loader,
+    )
+
+    stylesheets = [rule.stylesheet for rule in parsed.rules]
+    assert all(stylesheet is not None for stylesheet in stylesheets)
+    assert [stylesheet.rules[0].layer for stylesheet in stylesheets] == [
+        ("a",),
+        ("b",),
+        ("c",),
+    ]
+    order = resolver(user_agent=(), author=parsed).layer_order(Origin.AUTHOR)
+    assert order == (("a",), ("b",), ("c",))
+
+
+def test_a_repeat_over_the_budget_is_skipped_like_a_failed_load():
+    text = "/*" + "x" * 99_996 + "*/"
+    assert len(text) == 100_000
+    loader = Loader({"big.css": text})
+    parsed = sheet(
+        "".join(f'@import "big.css" layer(x{i});' for i in range(1, 6)),
+        loader=loader,
+    )
+
+    assert parsed.dropped_rules == 0
+    assert [rule.stylesheet is not None for rule in parsed.rules] == [
+        True,
+        True,
+        True,
+        True,
+        False,
+    ]
+    skipped = parsed.rules[-1]
+    assert skipped.load_error is None
+    assert skipped.layer == ("x5",)
+    order = resolver(user_agent=(), author=parsed).layer_order(Origin.AUTHOR)
+    assert order == (("x1",), ("x2",), ("x3",), ("x4",), ("x5",))
+
+
+def test_a_smaller_repeat_still_fits_after_a_big_one_is_rejected():
+    big = "/*" + "x" * 99_996 + "*/"
+    small = _padded("p { color: red }", 1_000)
+    loader = Loader({"big.css": big, "small.css": small})
+    parsed = sheet(
+        '@import "big.css" layer(b1);'
+        '@import "big.css" layer(b2);'
+        '@import "big.css" layer(b3);'
+        '@import "big.css" layer(b4);'
+        '@import "big.css" layer(b5);'
+        '@import "small.css" layer(s1);'
+        '@import "small.css" layer(s2);',
+        loader=loader,
+    )
+
+    big_rules = [rule for rule in parsed.rules if rule.href == "big.css"]
+    small_rules = [rule for rule in parsed.rules if rule.href == "small.css"]
+    assert [rule.stylesheet is not None for rule in big_rules] == [
+        True,
+        True,
+        True,
+        True,
+        False,
+    ]
+    assert [rule.stylesheet is not None for rule in small_rules] == [True, True]
+
+
+def test_the_repeat_budget_is_shared_across_nested_imports():
+    a_text = '@import "b.css";' * 10
+    b_text = _padded('@import "c.css";' * 15, 1_000)
+    c_text = "/*" + "x" * 4_996 + "*/"
+    assert len(c_text) == 5_000
+    texts = {"a.css": a_text, "b.css": b_text, "c.css": c_text}
+    loader = Loader(texts)
+    parsed = sheet('@import "a.css";', loader=loader)
+
+    urls = _loaded_import_urls(parsed)
+    first = set()
+    distinct = 0
+    repeated = 0
+    for url in urls:
+        if url in first:
+            repeated += len(texts[url])
+        else:
+            first.add(url)
+            distinct += len(texts[url])
+    assert repeated > 0
+    assert repeated <= distinct + IMPORT_REPEAT_ALLOWANCE
+    # 1 a, 10 b and 10 * 15 c occurrences; MAX_IMPORTS (256) is not reached,
+    # so the missing ones were rejected by the repeat budget.
+    assert len(urls) < 1 + 10 + 150
+
+
+def test_max_imports_still_bounds_small_repeats():
+    text = "/*" + "x" * 6 + "*/"
+    assert len(text) == 10
+    loader = Loader({"a.css": text})
+    parsed = sheet('@import "a.css";' * 300, loader=loader)
+
+    loaded = [
+        rule
+        for rule in parsed.rules
+        if isinstance(rule, ImportRule) and rule.stylesheet is not None
+    ]
+    assert len(loader.calls) == 1
+    assert len(loaded) == MAX_IMPORTS
+
+
+def test_repeated_occurrences_do_not_share_parsed_objects():
+    loader = Loader({"a.css": "p { color: red }"})
+    parsed = sheet('@import "a.css"; @import "a.css";', loader=loader)
+
+    first, second = parsed.rules
+    assert first.stylesheet is not second.stylesheet
+    first_rule, second_rule = first.stylesheet.rules[0], second.stylesheet.rules[0]
+    assert first_rule is not second_rule
+    assert first_rule.raw is not second_rule.raw
+
+
+def test_an_imported_sheet_holds_its_top_level_rules():
+    loader = Loader({"a.css": "@media print { p { color: red } }"})
+    parsed = sheet('@import "a.css";', loader=loader)
+
+    (import_rule,) = parsed.rules
+    (media_rule,) = import_rule.stylesheet.rules
+    assert isinstance(media_rule, MediaRule)
+    assert len(media_rule.rules) == 1
+
+
+def test_only_sheet_frames_build_a_stylesheet(monkeypatch):
+    constructions = []
+    original = StyleSheet.__init__
+
+    def counting(self, *args, **kwargs):
+        constructions.append(self)
+        original(self, *args, **kwargs)
+
+    monkeypatch.setattr(StyleSheet, "__init__", counting)
+    block = "@media screen { p { color: red } }"
+    imports = (
+        "@supports (display: block) { p { color: red } }"
+        "@layer x { @media print { p { color: red } } }"
+    )
+    loader = Loader({"a.css": block + imports})
+    sheet(f'@import "a.css"; {block} {imports}', loader=loader)
+
+    assert len(constructions) == 2
 
 
 # Cascade.

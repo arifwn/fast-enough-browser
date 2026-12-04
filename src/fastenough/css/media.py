@@ -558,6 +558,33 @@ def _normalized_source(items):
     return " ".join(parser.source_text(items).split()).lower()
 
 
+def _serialize_feature_items(items):
+    """Serialize feature contents with CSSOM's normalized spacing.
+
+    Names and units are lowercased, a plain feature gets one space after its
+    colon, comparison operators get one space on each side, and a ratio slash
+    is spaced too. Numbers keep their written form. Anything that is not a
+    token is serialized from its source text.
+    """
+    parts = []
+    for item in items:
+        if isinstance(item, str):
+            parts.append(f" {item} ")
+        elif isinstance(item, tokenizer.ColonToken):
+            parts.append(": ")
+        elif isinstance(item, tokenizer.DelimToken) and item.value == "/":
+            parts.append(" / ")
+        elif isinstance(item, tokenizer.IdentToken):
+            parts.append(_lower(item.value))
+        elif isinstance(item, tokenizer.DimensionToken):
+            parts.append(f"{item.representation}{_lower(item.unit)}")
+        elif hasattr(item, "source_text"):
+            parts.append(item.source_text)
+        else:
+            parts.append(parser.source_text([item]))
+    return "".join(parts).strip()
+
+
 def _split_operators(items):
     """Drop whitespace and fuse adjacent comparison delimiters.
 
@@ -595,7 +622,7 @@ def _flip(operator):
 def _parse_feature(raw):
     """Parse the inside of a ``( ... )`` block as a feature, or return ``None``."""
     items = _split_operators(raw)
-    text = _normalized_source(raw)
+    text = _serialize_feature_items(items)
     if not items:
         return None
 
@@ -840,11 +867,16 @@ def parse_media_query_list(source):
     which matches.
     """
     items = parser.parse_component_value_list(source)
-    if not _significant(items):
+    significant = _significant(items)
+    if not significant:
         return MediaQueryList(())
     groups = parser.parse_comma_separated_component_values(items)
     queries = []
     for group in groups:
         query = _parse_media_query(group)
         queries.append(_NOT_ALL if query is None else query)
+    if isinstance(significant[-1], tokenizer.CommaToken):
+        # The comma list algorithm drops a trailing empty group; CSSOM
+        # serializes the empty query after it as ``not all``.
+        queries.append(_NOT_ALL)
     return MediaQueryList(queries)

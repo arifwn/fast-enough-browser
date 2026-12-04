@@ -116,6 +116,46 @@ class Declaration:
         return f"Declaration({self.name!r}, {self.value!r}, {self.important!r})"
 
 
+def _repr_component_values(values):
+    """Build the repr of a component value list with an explicit stack.
+
+    Calling ``repr()`` on nested blocks and functions would recurse; this
+    walks the whole tree iteratively, so a deeply nested value cannot raise
+    ``RecursionError``. Shallow output matches ``repr(list)`` exactly.
+    """
+    parts = []
+    stack = []
+
+    def push_sequence(items):
+        stack.append(("text", "]"))
+        for index in range(len(items) - 1, -1, -1):
+            item = items[index]
+            if isinstance(item, SimpleBlock):
+                stack.append(("block", item))
+            elif isinstance(item, Function):
+                stack.append(("function", item))
+            else:
+                stack.append(("text", repr(item)))
+            if index > 0:
+                stack.append(("text", ", "))
+        stack.append(("text", "["))
+
+    push_sequence(values)
+    while stack:
+        kind, value = stack.pop()
+        if kind == "text":
+            parts.append(value)
+        elif kind == "block":
+            parts.append(f"SimpleBlock({value.type!r}, ")
+            stack.append(("text", f", closed={value.closed!r})"))
+            push_sequence(value.content)
+        else:
+            parts.append(f"Function({value.name!r}, ")
+            stack.append(("text", f", closed={value.closed!r})"))
+            push_sequence(value.arguments)
+    return "".join(parts)
+
+
 class SimpleBlock:
     """A ``{}``, ``[]`` or ``()`` block and its component values.
 
@@ -132,7 +172,10 @@ class SimpleBlock:
         self.closed = closed
 
     def __repr__(self):
-        return f"SimpleBlock({self.type!r}, {self.content!r}, closed={self.closed})"
+        return (
+            f"SimpleBlock({self.type!r}, "
+            f"{_repr_component_values(self.content)}, closed={self.closed})"
+        )
 
 
 class Function:
@@ -151,7 +194,10 @@ class Function:
         self.closed = closed
 
     def __repr__(self):
-        return f"Function({self.name!r}, {self.arguments!r}, closed={self.closed})"
+        return (
+            f"Function({self.name!r}, "
+            f"{_repr_component_values(self.arguments)}, closed={self.closed})"
+        )
 
 
 def source_text(component_values):

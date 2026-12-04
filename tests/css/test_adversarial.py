@@ -55,6 +55,25 @@ def test_deep_nesting_survives_every_entry_point(open_text, close_text, closed):
     values.parse_color(nesting)
 
 
+@pytest.mark.parametrize(("open_text", "close_text"), PAIRS)
+def test_repr_of_deep_nesting_does_not_recurse(open_text, close_text):
+    nesting = (open_text * 20_000) + (close_text * 20_000)
+    text = repr(parser.parse_component_value_list(nesting))
+
+    assert text.startswith("[")
+    assert text.endswith("]")
+
+
+def test_repr_of_shallow_values_is_unchanged():
+    value = parser.parse_component_value_list("f(a [b] {c})")
+
+    assert repr(value) == (
+        "[Function('f', [IdentToken('a'), WhitespaceToken(' '), "
+        "SimpleBlock('[]', [IdentToken('b')], closed=True), WhitespaceToken(' '), "
+        "SimpleBlock('{}', [IdentToken('c')], closed=True)], closed=True)]"
+    )
+
+
 @pytest.mark.parametrize("function", ["is", "not", "where"])
 @pytest.mark.parametrize("depth", [33, DEPTH])
 def test_logical_pseudo_classes_deeper_than_the_limit_raise(function, depth):
