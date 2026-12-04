@@ -35,6 +35,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0010](0010-stdlib-terminal-shell.md) | Standard library terminal shell | Accepted |
 | [0011](0011-element-namespaces.md) | Element namespaces | Accepted |
 | [0012](0012-terminal-color-images-and-pixel-mode.md) | Terminal colors, character-cell images and pixel mode | Accepted |
+| [0013](0013-license-mpl-2.md) | License: Mozilla Public License 2.0 | Accepted |
 
 ## Template
 

@@ -76,3 +76,11 @@ ruff format .
 ```
 
 Before opening a pull request, run `pytest`, `ruff check .` and `ruff format --check .`.
+
+## License
+
+fastenough is licensed under the [Mozilla Public License 2.0](LICENSE) (see [ADR 0013](docs/adr/0013-license-mpl-2.md)). You can use it from code under any license, proprietary included. If you distribute a modified version of a fastenough file, that file's source must stay available under MPL-2.0. Release 0.0.1 was published under GPL-3.0-only.
+
+> This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+Bundled third-party material keeps its own license: the user-agent stylesheet `src/fastenough/css/data/default_css/html.css` (BSD 3-Clause, WHATWG) and the test suites under `tests/data/`, each with its own `LICENSE`.
