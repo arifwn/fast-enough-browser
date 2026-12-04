@@ -1052,6 +1052,9 @@ def parse_stylesheet(text, origin=Origin.AUTHOR, *, base_url=None, loader=None):
                 continue
             if isinstance(loaded, bytes):
                 imported_text = _decode_stylesheet_bytes(loaded)
+                # Keep the decoded text so later occurrences of this URL do
+                # not decode the same bytes again.
+                load_cache[resolved] = imported_text
             elif isinstance(loaded, str):
                 imported_text = loaded
             else:

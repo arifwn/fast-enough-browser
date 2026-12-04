@@ -1,5 +1,7 @@
 """Media query parsing, evaluation and serialization."""
 
+import random
+
 import pytest
 
 from fastenough.css.media import MediaContext, parse_media_query_list
@@ -290,6 +292,159 @@ def test_only_is_dropped_from_the_normalized_form():
 )
 def test_serialization_matches_cssom(source, expected):
     assert str(parse_media_query_list(source)) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("(min-width: 600 px)", "(min-width: 600 px)"),
+        ("(width > 1 px)", "(width > 1 px)"),
+        ("(foo: bar baz)", "(foo: bar baz)"),
+        ("(min-width: 1px 2px)", "(min-width: 1px 2px)"),
+        ("(width:   10px    20px)", "(width: 10px 20px)"),
+        ("(width < = 600px)", "(width < = 600px)"),
+        ("(width <= 600px)", "(width <= 600px)"),
+        ("(aspect-ratio: 16/ 9)", "(aspect-ratio: 16 / 9)"),
+        (r"(orientation: a\ b)", r"(orientation: a\ b)"),
+        (r"(\77 idth: 1px)", r"(\77 idth: 1px)"),
+    ],
+)
+def test_serialization_keeps_whitespace_between_value_tokens(source, expected):
+    assert str(parse_media_query_list(source)) == expected
+
+
+@pytest.mark.parametrize("source", ["(min-width: 600 px)", "(width > 1 px)"])
+def test_serialization_does_not_make_an_invalid_query_match(source):
+    media = parse_media_query_list(source)
+
+    assert media.matches(SCREEN) is False
+    assert str(media) == source
+    assert parse_media_query_list(str(media)).matches(SCREEN) is False
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("screen,", "screen, not all"),
+        ("screen, ", "screen, not all"),
+        ("screen , ", "screen, not all"),
+        (",", "not all, not all"),
+        (", ", "not all, not all"),
+        ("screen,,print", "screen, not all, print"),
+        ("a, ,b", "a, not all, b"),
+    ],
+)
+def test_serialization_adds_one_not_all_for_a_trailing_comma(source, expected):
+    assert str(parse_media_query_list(source)) == expected
+
+
+_TYPES = ("screen", "print", "all", "SCREEN", "foo")
+_GENERAL_ENCLOSED = (
+    "(foo bar)",
+    "foo(bar)",
+    "(foo: bar baz)",
+    "(not (hover))",
+    "((width > 0))",
+    "(width < = 600px)",
+)
+_FEATURE_NAMES = (
+    "width",
+    "min-width",
+    "max-width",
+    "WIDTH",
+    "aspect-ratio",
+    "orientation",
+    "hover",
+    "pointer",
+    "color",
+    "foo",
+    r"\77 idth",
+)
+_FEATURE_VALUES = (
+    "600px",
+    "600 px",
+    "600PX",
+    "1e3px",
+    "16/9",
+    "16 / 9",
+    "a b",
+    "calc(1px + 2px)",
+    "hover",
+    r"\77 idth",
+    r"a\ b",
+    '"x y"',
+    "landscape",
+    "10px 20px",
+)
+
+
+def _random_spacing(rng):
+    return rng.choice(("", " ", "  ", "   "))
+
+
+def _random_feature(rng):
+    if rng.random() < 0.15:
+        return rng.choice(_GENERAL_ENCLOSED)
+    name = rng.choice(_FEATURE_NAMES)
+    if rng.random() < 0.2:
+        return f"({name})"
+    value = rng.choice(_FEATURE_VALUES)
+    if rng.random() < 0.4:
+        return f"({name}{_random_spacing(rng)}:{_random_spacing(rng)}{value})"
+    operator = rng.choice(("<", "<=", ">", ">=", "=", "< =", "> ="))
+    if rng.random() < 0.5:
+        return f"({name}{_random_spacing(rng)}{operator}{_random_spacing(rng)}{value})"
+    return f"({value}{_random_spacing(rng)}{operator}{_random_spacing(rng)}{name})"
+
+
+def _random_query(rng):
+    feature = _random_feature(rng)
+    kind = rng.randrange(7)
+    if kind == 0:
+        return rng.choice(_TYPES)
+    if kind == 1:
+        return _random_spacing(rng).join(
+            (rng.choice(("only", "not")), rng.choice(_TYPES))
+        )
+    if kind == 2:
+        return feature
+    if kind == 3:
+        return _random_spacing(rng).join((rng.choice(_TYPES), "and", feature))
+    if kind == 4:
+        return _random_spacing(rng).join((feature, "and", _random_feature(rng)))
+    if kind == 5:
+        return _random_spacing(rng).join((feature, "or", _random_feature(rng)))
+    return _random_spacing(rng).join(("not", feature))
+
+
+def _random_media_query_list(rng):
+    queries = [_random_query(rng) for _ in range(rng.randint(1, 4))]
+    separator = rng.choice((",", ", ", " ,", " , ", ",,", ", ,", ",, ", ", , "))
+    source = separator.join(queries)
+    if rng.random() < 0.3:
+        source = rng.choice((",", ", ", " ,", " , ")) + source
+    if rng.random() < 0.3:
+        source += rng.choice((",", ", ", " , ", " ,"))
+    return source
+
+
+def test_serialization_round_trip_preserves_meaning():
+    rng = random.Random(20261204)
+    contexts = (
+        SCREEN,
+        MediaContext(width=300, height=400),
+        MediaContext(width=800, height=600),
+        MediaContext(media_type="print"),
+        MediaContext(hover="none", pointer="coarse"),
+    )
+    for _ in range(2000):
+        source = _random_media_query_list(rng)
+        media = parse_media_query_list(source)
+        text = str(media)
+        reparsed = parse_media_query_list(text)
+        assert str(reparsed) == text, (source, text)
+        for context in contexts:
+            assert reparsed.matches(context) == media.matches(context), (source, text)
 
 
 def test_media_query_list_accepts_component_values():

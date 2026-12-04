@@ -375,6 +375,27 @@ def test_invalid_utf8_bytes_are_replaced_not_rejected():
     assert len(list(rule.stylesheet.style_rules())) == 1
 
 
+def test_bytes_are_decoded_once_per_url(monkeypatch):
+    from fastenough.css import stylesheet as stylesheet_module
+
+    calls = []
+    original = stylesheet_module._decode_stylesheet_bytes
+
+    def counting_decode(data):
+        calls.append(data)
+        return original(data)
+
+    monkeypatch.setattr(stylesheet_module, "_decode_stylesheet_bytes", counting_decode)
+    loader = Loader({"a.css": b"p { color: red }"})
+    parsed = sheet('@import "a.css"; ' * 5, loader=loader)
+
+    assert loader.calls == ["a.css"]
+    assert len(calls) == 1
+    imports = [rule for rule in parsed.rules if isinstance(rule, ImportRule)]
+    assert len(imports) == 5
+    assert all(rule.stylesheet is not None for rule in imports)
+
+
 def test_a_none_result_keeps_the_rule_without_a_sheet():
     loader = Loader({"a.css": None})
     parsed = sheet('@import "a.css";', loader=loader)

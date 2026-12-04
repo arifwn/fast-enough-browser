@@ -559,30 +559,71 @@ def _normalized_source(items):
 
 
 def _serialize_feature_items(items):
-    """Serialize feature contents with CSSOM's normalized spacing.
+    """Serialize raw feature contents with CSSOM's normalized spacing.
 
-    Names and units are lowercased, a plain feature gets one space after its
-    colon, comparison operators get one space on each side, and a ratio slash
-    is spaced too. Numbers keep their written form. Anything that is not a
+    Whitespace between two value tokens becomes one space; whitespace around
+    a colon, a comparison operator or a ratio slash is absorbed. Names and
+    dimension units are lowercased from their source text, so escapes stay
+    intact, and numbers keep their written form. Anything that is not a
     token is serialized from its source text.
     """
     parts = []
-    for item in items:
-        if isinstance(item, str):
-            parts.append(f" {item} ")
+    index = 0
+    length = len(items)
+    while index < length:
+        item = items[index]
+        if getattr(item, "type", None) == "whitespace":
+            parts.append(("space", ""))
         elif isinstance(item, tokenizer.ColonToken):
-            parts.append(": ")
+            parts.append(("colon", ":"))
+        elif isinstance(item, tokenizer.DelimToken) and item.value in ("<", ">"):
+            operator = item.value
+            following = items[index + 1] if index + 1 < length else None
+            if isinstance(following, tokenizer.DelimToken) and following.value == "=":
+                operator += "="
+                index += 1
+            parts.append(("operator", operator))
+        elif isinstance(item, tokenizer.DelimToken) and item.value == "=":
+            parts.append(("operator", "="))
         elif isinstance(item, tokenizer.DelimToken) and item.value == "/":
-            parts.append(" / ")
+            parts.append(("slash", "/"))
         elif isinstance(item, tokenizer.IdentToken):
-            parts.append(_lower(item.value))
+            parts.append(("value", _lower(item.source_text or item.value)))
         elif isinstance(item, tokenizer.DimensionToken):
-            parts.append(f"{item.representation}{_lower(item.unit)}")
+            if item.source_text.startswith(item.representation):
+                unit = item.source_text[len(item.representation) :]
+            else:
+                unit = item.unit
+            parts.append(("value", f"{item.representation}{_lower(unit)}"))
         elif hasattr(item, "source_text"):
-            parts.append(item.source_text)
+            parts.append(("value", item.source_text))
         else:
-            parts.append(parser.source_text([item]))
-    return "".join(parts).strip()
+            parts.append(("value", parser.source_text([item])))
+        index += 1
+
+    output = []
+    previous_kind = None
+    space_seen = False
+    for kind, text in parts:
+        if kind == "space":
+            space_seen = True
+            continue
+        if previous_kind is None or kind == "colon":
+            separator = ""
+        elif kind in ("operator", "slash") or previous_kind in (
+            "colon",
+            "operator",
+            "slash",
+        ):
+            separator = " "
+        else:
+            separator = " " if space_seen else ""
+        if separator:
+            output.append(separator)
+        output.append(text)
+        previous_kind = kind
+        space_seen = False
+    return "".join(output)
 
 
 def _split_operators(items):
@@ -622,7 +663,7 @@ def _flip(operator):
 def _parse_feature(raw):
     """Parse the inside of a ``( ... )`` block as a feature, or return ``None``."""
     items = _split_operators(raw)
-    text = _serialize_feature_items(items)
+    text = _serialize_feature_items(raw)
     if not items:
         return None
 
@@ -875,8 +916,10 @@ def parse_media_query_list(source):
     for group in groups:
         query = _parse_media_query(group)
         queries.append(_NOT_ALL if query is None else query)
-    if isinstance(significant[-1], tokenizer.CommaToken):
-        # The comma list algorithm drops a trailing empty group; CSSOM
-        # serializes the empty query after it as ``not all``.
+    if isinstance(items[-1], tokenizer.CommaToken):
+        # The comma list algorithm drops an empty trailing group only when the
+        # comma is the very last item, whitespace included; CSSOM serializes
+        # that dropped empty query as ``not all``. A whitespace-only group
+        # after a comma is already in ``queries``.
         queries.append(_NOT_ALL)
     return MediaQueryList(queries)

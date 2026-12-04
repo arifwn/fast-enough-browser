@@ -49,6 +49,14 @@ def test_media_rule_holds_its_compiled_children():
     assert child.source_order == 1
 
 
+def test_media_prelude_trailing_comma_and_space_gives_one_not_all():
+    sheet = css.parse_stylesheet("@media screen, { p { color: red } }")
+    (media_rule,) = sheet.rules
+
+    assert isinstance(media_rule, MediaRule)
+    assert str(media_rule.media) == "screen, not all"
+
+
 def test_nested_media_rules_keep_pre_order_source_numbers():
     sheet = css.parse_stylesheet(
         "a { color: red }"
