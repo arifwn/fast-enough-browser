@@ -182,16 +182,21 @@ class Function:
     """A function and its argument component values.
 
     ``closed`` is false when the input ended before the closing ``)``.
+    ``name_source_text`` is the name exactly as written, escapes included,
+    without the ``(``; it defaults to ``name`` for functions built by hand.
+    :func:`source_text` writes it, because the decoded ``name`` of
+    ``\\28 x(`` is ``(x`` and would not read back as the same function.
     """
 
-    __slots__ = ("arguments", "closed", "name")
+    __slots__ = ("arguments", "closed", "name", "name_source_text")
 
     type = "function-block"
 
-    def __init__(self, name, arguments, closed=True):
+    def __init__(self, name, arguments, closed=True, name_source_text=None):
         self.name = name
         self.arguments = arguments
         self.closed = closed
+        self.name_source_text = name if name_source_text is None else name_source_text
 
     def __repr__(self):
         return (
@@ -228,7 +233,7 @@ def source_text(component_values):
             parts.append(value.type[0])
             stack.append([value.content, 0, value.type[1] if value.closed else None])
         elif isinstance(value, Function):
-            parts.append(value.name)
+            parts.append(value.name_source_text)
             parts.append("(")
             stack.append([value.arguments, 0, ")" if value.closed else None])
         elif isinstance(value, ParseError):
@@ -341,7 +346,9 @@ def _consume_values(stream, stop_type, nested, close_type, container=None):
             continue
         if isinstance(item, FunctionToken):
             stream.consume()
-            function = Function(item.value, [], closed=False)
+            function = Function(
+                item.value, [], closed=False, name_source_text=item.source_text[:-1]
+            )
             current.append(function)
             stack.append((current, ")", function))
             current = function.arguments
@@ -385,7 +392,9 @@ def _consume_one_component_value(stream):
         )
         return block
     if isinstance(item, FunctionToken):
-        function = Function(item.value, [], closed=False)
+        function = Function(
+            item.value, [], closed=False, name_source_text=item.source_text[:-1]
+        )
         function.arguments = _consume_values(stream, None, False, ")", function)
         return function
     return item

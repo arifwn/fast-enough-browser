@@ -447,6 +447,150 @@ def test_serialization_round_trip_preserves_meaning():
             assert reparsed.matches(context) == media.matches(context), (source, text)
 
 
+CONTEXTS = (
+    SCREEN,
+    MediaContext(width=300, height=400),
+    MediaContext(width=800, height=600),
+    MediaContext(media_type="print"),
+    MediaContext(hover="none", pointer="coarse"),
+)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        # Media types keep their escapes: the decoded type "a b" is one
+        # identifier, and "(orientation" is a type, not a feature.
+        (r"screen, not a\ b", r"screen, not a\ b"),
+        (r"\(orientation", r"\(orientation"),
+        (r"\31 0", r"\31 0"),
+        (r"\73 creen", "screen"),
+        # A function named by a no-break space is not a feature in
+        # parentheses; Python's str.split() would have dropped it.
+        ("\u00a0(width)", "\u00a0(width)"),
+        ("not \u00a0(width)", "not \u00a0(width)"),
+        # Strings inside <general-enclosed> keep their case and spacing.
+        ('(FOO "A  B")', '(foo "A  B")'),
+        # An escaped function name keeps its escape.
+        (r"(foo \28 x(a))", r"(foo \28 x(a))"),
+        # Input cut off at the end is closed, as the parser closes it.
+        ("(foo (bar", "(foo (bar))"),
+        ("(foo url(x", "(foo url(x))"),
+        ("(foo 'q", '(foo "q")'),
+        ("(foo a\\", "(foo a\ufffd)"),
+        ("(foo a\\31", "(foo a\\31 )"),
+    ],
+)
+def test_serialization_keeps_escapes_and_closes_cut_off_input(source, expected):
+    media = parse_media_query_list(source)
+    text = str(media)
+
+    assert text == expected
+    reparsed = parse_media_query_list(text)
+    assert str(reparsed) == text
+    for context in CONTEXTS:
+        assert reparsed.matches(context) == media.matches(context)
+
+
+_SOUP = (
+    "screen",
+    "print",
+    "all",
+    "SCREEN",
+    "foo",
+    "only",
+    "not",
+    "and",
+    "or",
+    ",",
+    ", ",
+    " ",
+    "  ",
+    "\t",
+    "\n",
+    "\u00a0",
+    "(",
+    ")",
+    "(width",
+    "(min-width",
+    "(max-width",
+    "(WIDTH",
+    "(height",
+    "(orientation",
+    "(hover",
+    "(aspect-ratio",
+    "(resolution",
+    "(foo",
+    ":",
+    " : ",
+    "<",
+    "<=",
+    ">",
+    ">=",
+    "=",
+    " < = ",
+    "600px",
+    "600 px",
+    "600PX",
+    "1e3px",
+    "16/9",
+    "16 / 9",
+    "a b",
+    "calc(1px + 2px)",
+    "hover",
+    "none",
+    "landscape",
+    "2dppx",
+    "2x",
+    "/",
+    "-",
+    "+",
+    "1",
+    "0",
+    "50%",
+    "#abc",
+    "foo(bar  Baz)",
+    "[a]",
+    "{b}",
+    "%",
+    ";",
+    "!",
+    r"\77 idth",
+    r"a\ b",
+    r"\31 0",
+    r"\7f",
+    r"\0",
+    "\\",
+    "\\\\",
+    '"s  S"',
+    "'q",
+    '"abc',
+    "url(x)",
+    "url(x",
+    "url( a b",
+    "@x",
+    r"#\31 a",
+    "--x",
+    "u+1f",
+    "-.5",
+)
+
+
+def test_serialization_round_trip_of_token_soup():
+    # Unstructured input reaches the corners the grammar-shaped generator
+    # above does not: escapes in type position, no-break spaces, and
+    # strings, URLs, escapes and blocks cut off by the end of the input.
+    rng = random.Random(4)
+    for _ in range(3000):
+        source = "".join(rng.choice(_SOUP) for _ in range(rng.randint(1, 10)))
+        media = parse_media_query_list(source)
+        text = str(media)
+        reparsed = parse_media_query_list(text)
+        assert str(reparsed) == text, (source, text)
+        for context in CONTEXTS:
+            assert reparsed.matches(context) == media.matches(context), (source, text)
+
+
 def test_media_query_list_accepts_component_values():
     from fastenough.css import parser
 

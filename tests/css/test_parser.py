@@ -257,6 +257,8 @@ def test_deeply_nested_blocks_do_not_recurse():
         pytest.param("calc(1px", id="unclosed-function"),
         pytest.param("[](){}", id="empty-blocks"),
         pytest.param("a\\41 b", id="escape"),
+        pytest.param("\\28 x(a) \\66 oo(b)", id="escaped-function-name"),
+        pytest.param("\\28 x(a", id="escaped-unclosed-function"),
         pytest.param("", id="empty"),
     ],
 )
@@ -264,6 +266,21 @@ def test_parser_source_text_round_trips(text):
     values = parser.parse_component_value_list(text)
 
     assert parser.source_text(values) == tokenizer.preprocess(text)
+
+
+def test_function_keeps_its_name_as_written():
+    (function,) = parser.parse_component_value_list("\\28 x(a)")
+
+    assert function.name == "(x"
+    assert function.name_source_text == "\\28 x"
+    assert parser.source_text([function]) == "\\28 x(a)"
+
+
+def test_hand_built_function_writes_its_name():
+    function = parser.Function("calc", [])
+
+    assert function.name_source_text == "calc"
+    assert parser.source_text([function]) == "calc()"
 
 
 def test_no_input_raises():

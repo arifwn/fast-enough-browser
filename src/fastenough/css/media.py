@@ -26,6 +26,7 @@ and the unit factors in :mod:`fastenough.css.properties`.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 
 from . import parser, properties, tokenizer, values
@@ -506,7 +507,7 @@ class MediaQuery:
     def __str__(self):
         if self.media_type is None:
             return str(self.condition)
-        text = self.media_type
+        text = _serialize_identifier(self.media_type)
         if self.condition is not None:
             text = f"{text} and {self.condition}"
         if self.negated:
@@ -554,8 +555,148 @@ def _significant(values):
     return [item for item in values if getattr(item, "type", None) != "whitespace"]
 
 
+def _serialize_identifier(value):
+    """Serialize ``value`` as an identifier, CSSOM's "serialize an identifier".
+
+    A media type is kept decoded for matching, so ``a\\ b`` is the type
+    ``"a b"``; writing it back without escapes would give two identifiers and
+    a different query.
+    """
+    parts = []
+    for index, character in enumerate(value):
+        code = ord(character)
+        leading_digit = "0" <= character <= "9" and (
+            index == 0 or (index == 1 and value[0] == "-")
+        )
+        if code == 0:
+            parts.append("\ufffd")
+        elif 0x1 <= code <= 0x1F or code == 0x7F or leading_digit:
+            parts.append(f"\\{code:x} ")
+        elif index == 0 and character == "-" and len(value) == 1:
+            parts.append("\\-")
+        elif (
+            code >= 0x80
+            or character in "-_"
+            or (character.isascii() and character.isalnum())
+        ):
+            parts.append(character)
+        else:
+            parts.append("\\" + character)
+    return "".join(parts)
+
+
 def _normalized_source(items):
-    return " ".join(parser.source_text(items).split()).lower()
+    """Serialize ``<general-enclosed>`` component values, keeping their meaning.
+
+    A run of whitespace becomes one space, identifiers, function names and
+    dimension units are lowercased from their source text (so escapes stay),
+    and strings and every other token keep their source text. Blocks and
+    functions are always closed, which is what the parser does at the end of
+    the input. The walk uses an explicit stack, so deep nesting is no limit.
+    """
+    parts = []
+    stack = [[items, 0, None]]
+    while stack:
+        frame = stack[-1]
+        values, position, closing = frame
+        if position >= len(values):
+            stack.pop()
+            if closing is not None:
+                parts.append(closing)
+            continue
+        frame[1] += 1
+        value = values[position]
+        if isinstance(value, parser.SimpleBlock):
+            parts.append(value.type[0])
+            stack.append([value.content, 0, value.type[1]])
+        elif isinstance(value, parser.Function):
+            parts.append(_lower(value.name_source_text) + "(")
+            stack.append([value.arguments, 0, ")"])
+        elif getattr(value, "type", None) == "whitespace":
+            parts.append(" ")
+        elif isinstance(value, tokenizer.IdentToken):
+            parts.append(_lower(_token_text(value)))
+        elif isinstance(value, tokenizer.DimensionToken):
+            parts.append(_dimension_text(value))
+        elif isinstance(value, parser.ParseError):
+            continue
+        else:
+            parts.append(_token_text(value))
+    return "".join(parts)
+
+
+def _token_text(token):
+    """A token's source text, safe to write before any other character.
+
+    A ``\\`` delim only exists before a newline or the end of the input; any
+    other character after it (a space or a closing bracket that serialization
+    adds) would turn it into an escape, so it is written with its newline.
+    """
+    if isinstance(token, tokenizer.DelimToken) and token.value == "\\":
+        return "\\\n"
+    if isinstance(token, tokenizer.StringToken):
+        # An unclosed string at the end of the input would swallow the
+        # brackets written after it.
+        return _serialize_string(token.value)
+    if isinstance(token, tokenizer.BadStringToken):
+        # A bad string ended at a newline; a space would continue it.
+        return token.source_text + "\n"
+    if isinstance(token, (tokenizer.URLToken, tokenizer.BadURLToken)):
+        # A URL cut off by the end of the input would take the next ``)``.
+        text = token.source_text
+        if text.endswith(")") and not _ends_with_backslash(text[:-1]):
+            return text
+        return _close_escape(text) + ")"
+    return _close_escape(token.source_text or getattr(token, "value", ""))
+
+
+def _ends_with_backslash(text):
+    """Whether ``text`` ends with a backslash that escapes what follows."""
+    return (len(text) - len(text.rstrip("\\"))) % 2 == 1
+
+
+_OPEN_HEX_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*\\[0-9a-fA-F]{1,6}\Z")
+
+
+def _close_escape(text):
+    """Replace a backslash escape cut off by the end of the input.
+
+    At the end of the input ``\\`` is a valid escape for U+FFFD, but any
+    character written after it would be escaped instead.
+    """
+    if _ends_with_backslash(text):
+        return text[:-1] + "\ufffd"
+    if _OPEN_HEX_ESCAPE.search(text):
+        # A hex escape that ended with the input would absorb a space
+        # written after it, so it gets its own terminating space.
+        return text + " "
+    return text
+
+
+def _serialize_string(value):
+    """CSSOM's "serialize a string", with double quotes."""
+    parts = ['"']
+    for character in value:
+        code = ord(character)
+        if code == 0:
+            parts.append("\ufffd")
+        elif 0x1 <= code <= 0x1F or code == 0x7F:
+            parts.append(f"\\{code:x} ")
+        elif character in '"\\':
+            parts.append("\\" + character)
+        else:
+            parts.append(character)
+    parts.append('"')
+    return "".join(parts)
+
+
+def _dimension_text(token):
+    """A dimension's number as written and its unit lowercased from source."""
+    if token.source_text.startswith(token.representation):
+        unit = token.source_text[len(token.representation) :]
+    else:
+        unit = token.unit
+    return f"{token.representation}{_lower(_close_escape(unit))}"
 
 
 def _serialize_feature_items(items):
@@ -588,17 +729,13 @@ def _serialize_feature_items(items):
         elif isinstance(item, tokenizer.DelimToken) and item.value == "/":
             parts.append(("slash", "/"))
         elif isinstance(item, tokenizer.IdentToken):
-            parts.append(("value", _lower(item.source_text or item.value)))
+            parts.append(("value", _lower(_token_text(item))))
         elif isinstance(item, tokenizer.DimensionToken):
-            if item.source_text.startswith(item.representation):
-                unit = item.source_text[len(item.representation) :]
-            else:
-                unit = item.unit
-            parts.append(("value", f"{item.representation}{_lower(unit)}"))
+            parts.append(("value", _dimension_text(item)))
         elif hasattr(item, "source_text"):
-            parts.append(("value", item.source_text))
+            parts.append(("value", _token_text(item)))
         else:
-            parts.append(("value", parser.source_text([item])))
+            parts.append(("value", _normalized_source([item])))
         index += 1
 
     output = []

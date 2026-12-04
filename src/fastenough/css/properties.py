@@ -773,7 +773,9 @@ def substitute_vars(items, lookup, limit=MAX_SUBSTITUTION_LENGTH):
             stack.pop()
             if container is not None:
                 if container[0] == "function":
-                    node = parser.Function(container[1], target, container[2])
+                    node = parser.Function(
+                        container[1], target, container[2], container[3]
+                    )
                 else:
                     node = parser.SimpleBlock(container[1], target, container[2])
                 stack[-1][2].append(node)
@@ -804,7 +806,14 @@ def substitute_vars(items, lookup, limit=MAX_SUBSTITUTION_LENGTH):
                 target.extend(values)
                 total += size
         elif isinstance(item, parser.Function):
-            stack.append([item.arguments, 0, [], ("function", item.name, item.closed)])
+            stack.append(
+                [
+                    item.arguments,
+                    0,
+                    [],
+                    ("function", item.name, item.closed, item.name_source_text),
+                ]
+            )
         elif isinstance(item, parser.SimpleBlock):
             stack.append([item.content, 0, [], ("block", item.type, item.closed)])
         else:

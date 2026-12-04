@@ -539,3 +539,19 @@ def test_an_over_long_reference_does_not_use_its_fallback():
 
     assert "--two" not in style
     assert style["margin-top"] == 0.0
+
+
+def test_substitution_keeps_escaped_function_names():
+    # The decoded name of \\28 x( is "(x"; a rebuilt function must still
+    # write the escape, or the substituted value reads back differently.
+    items = parser.parse_component_value_list("f(var(--a)) \\28 x(var(--a))")
+    lookup = {"--a": ((_ident("b"),), 1)}.get
+
+    result, _ = properties.substitute_vars(items, lookup)
+
+    assert parser.source_text(result) == "f(b) \\28 x(b)"
+
+
+def _ident(value):
+    (token,) = parser.parse_component_value_list(value)
+    return token
