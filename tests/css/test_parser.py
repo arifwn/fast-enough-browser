@@ -398,3 +398,240 @@ def test_parsing_time_grows_linearly(operation, build, size):
     assert large_time < small_time * 6, (
         f"parsing 4x the input took {large_time / small_time:.1f}x as long"
     )
+
+
+# The speculative early exits must not change what parse_block_contents returns.
+
+
+def _reference_block_contents(input):
+    """Today's algorithm: a declaration attempt without the early exits.
+
+    Mirrors ``parse_block_contents`` but calls ``_consume_declaration``
+    without the speculative mode, so a failed attempt consumes the remnants
+    of a bad declaration up to the stop token, as before the early exits.
+    """
+    stream = parser._normalize(input)
+    result = []
+    while not stream.empty:
+        item = stream.next_token
+        if item.type == "}":
+            break
+        if item.type in ("whitespace", "semicolon"):
+            stream.consume()
+            continue
+        if item.type == "at-keyword":
+            result.append(parser._consume_at_rule(stream, nested=True))
+            continue
+        stream.mark()
+        declaration = parser._consume_declaration(stream, nested=True)
+        if declaration is not None:
+            stream.discard_mark()
+            result.append(declaration)
+            continue
+        stream.restore_mark()
+        rule = parser._consume_qualified_rule(
+            stream, stop_type="semicolon", nested=True
+        )
+        if rule is not None:
+            result.append(rule)
+        elif stream.next_token is not None and stream.next_token.type == "}":
+            break
+        else:
+            result.append(ParseError("invalid"))
+    return result
+
+
+def _dump_component_values(values):
+    """A structural dump: types, names, source text and closed flags."""
+    dumped = []
+    for value in values:
+        if isinstance(value, parser.SimpleBlock):
+            dumped.append(
+                (
+                    "block",
+                    value.type,
+                    value.closed,
+                    _dump_component_values(value.content),
+                )
+            )
+        elif isinstance(value, parser.Function):
+            dumped.append(
+                (
+                    "function",
+                    value.name,
+                    value.closed,
+                    _dump_component_values(value.arguments),
+                )
+            )
+        elif isinstance(value, ParseError):
+            dumped.append(("error", value.kind))
+        else:
+            dumped.append((value.type, parser.source_text([value])))
+    return dumped
+
+
+def _dump_block_contents(items):
+    """A structural dump of declarations, rules and ParseError nodes."""
+    dumped = []
+    for item in items:
+        if isinstance(item, Declaration):
+            dumped.append(
+                (
+                    "declaration",
+                    item.name,
+                    item.important,
+                    _dump_component_values(item.value),
+                )
+            )
+        elif isinstance(item, QualifiedRule):
+            dumped.append(
+                (
+                    "qualified rule",
+                    _dump_component_values(item.prelude),
+                    _dump_component_values(item.content),
+                )
+            )
+        elif isinstance(item, AtRule):
+            dumped.append(
+                (
+                    "at-rule",
+                    item.name,
+                    item.content is None,
+                    _dump_component_values(item.prelude),
+                    None
+                    if item.content is None
+                    else _dump_component_values(item.content),
+                )
+            )
+        else:
+            dumped.append(("error", item.kind))
+    return dumped
+
+
+# Token soup for the randomized inputs: names, custom property names,
+# separators, !important in its spellings (including a non-ASCII lookalike),
+# blocks closed and unclosed, nested blocks, functions, strings, numbers,
+# comments, at-rules, and cut-off text via the trailing slice below.
+_SOUP = [
+    "a",
+    "b",
+    "x",
+    "color",
+    "font",
+    "hover",
+    "important",
+    "IMPORTANT",
+    "\u0131mportant",
+    "--x",
+    "--a",
+    "--",
+    "red",
+    "12",
+    "0.5",
+    "50%",
+    "1px",
+    ":",
+    ";",
+    "!",
+    " ",
+    "\n",
+    ",",
+    "(",
+    ")",
+    "[",
+    "]",
+    "{",
+    "}",
+    "{}",
+    "{x}",
+    "{ }",
+    "{{}}",
+    "{(}",
+    "{[}",
+    "f(",
+    "func(a)",
+    "calc(1 +",
+    "var(--x)",
+    '"s"',
+    "'t'",
+    "/*c*/",
+    "@media",
+    "@x",
+    "@;",
+    "u+1-2",
+    "&",
+    ">",
+    "+",
+    "~",
+    ".",
+    "#",
+    "*",
+    "=",
+]
+_NAMES = ["a", "b", "x", "color", "font", "hover", "important", "--x", "--a", "--"]
+_VALUES = [
+    "red",
+    "12",
+    "1px 2px",
+    "{}",
+    "{x}",
+    "(a)",
+    "[a]",
+    "f(1)",
+    "!",
+    "!important",
+    "!IMPORTANT",
+    "! important",
+    "red !important",
+    "{} !important",
+    "{} {}",
+    "red {}",
+    "{} !",
+    "{} ! junk",
+]
+
+
+def _random_block_text(rng):
+    """Half token soup, half declarations with block values and tails."""
+    if rng.random() < 0.5:
+        text = "".join(rng.choice(_SOUP) for _ in range(rng.randrange(1, 30)))
+    else:
+        text = " ".join(
+            f"{rng.choice(_NAMES)}:{rng.choice(_VALUES)}"
+            for _ in range(rng.randrange(1, 8))
+        )
+        if rng.random() < 0.3:
+            text += rng.choice([";", " !important", "}", "}}"])
+    if rng.random() < 0.3:
+        text = text[: rng.randrange(len(text) + 1)]
+    return text
+
+
+def test_block_contents_early_exits_match_the_old_algorithm():
+    rng = random.Random(20261205)
+    string_mismatches = []
+    content_mismatches = []
+    cases = 0
+
+    while cases < 2400:
+        cases += 1
+        text = _random_block_text(rng)
+        new = _dump_block_contents(parser.parse_block_contents(text))
+        old = _dump_block_contents(_reference_block_contents(text))
+        if new != old:
+            string_mismatches.append(text)
+        rule = parser.parse_rule("x{" + text + "}")
+        if isinstance(rule, ParseError):
+            continue
+        new = _dump_block_contents(parser.parse_block_contents(rule.content))
+        old = _dump_block_contents(_reference_block_contents(rule.content))
+        if new != old:
+            content_mismatches.append(text)
+
+    assert not string_mismatches, (
+        f"{len(string_mismatches)} mismatching strings, first: {string_mismatches[0]!r}"
+    )
+    assert not content_mismatches, (
+        f"{len(content_mismatches)} mismatching contents, "
+        f"first: {content_mismatches[0]!r}"
+    )

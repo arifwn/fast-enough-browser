@@ -467,3 +467,56 @@ def test_nesting_depth_is_capped():
 
     with pytest.raises(SelectorError, match="deeper than"):
         selectors.compile_relative("&", parent)
+
+
+# Only inner selectors go through the match memo.
+
+
+def test_a_top_level_match_never_touches_the_memo():
+    tree = _nesting_tree()
+    body = tree.root._children[0]
+    outer = body._children[0]  # div.a
+    inner = outer._children[0]  # div.b
+    cache = {}
+
+    assert selectors.compile("div .b").matches(inner, cache)
+    assert selectors.compile("div").matches(outer, cache)
+    assert selectors.compile("#outer, div.a").matches(outer, cache)
+    assert cache == {}
+
+
+def test_only_inner_selectors_fill_the_memo():
+    tree = _nesting_tree()
+    leaf = tree.root._children[0]._children[0]._children[0]._children[0]
+    # :is(.a .b) is matched against the ancestors while walking up from
+    # the leaf, and it matches the div.b one, which is what gets memoized.
+    inner_element = leaf.parent_element
+    compound = selectors.compile(":is(.a .b) .c").selectors[0].compounds[0]
+    (inner_selector,) = compound.filters[0][1]
+    cache = {}
+
+    assert selectors.compile(":is(.a .b) .c").matches(leaf, cache)
+
+    assert set(cache) == {(id(inner_selector), id(inner_element))}
+    result, stored_selector, stored_element = cache[
+        (id(inner_selector), id(inner_element))
+    ]
+    assert result is True
+    assert stored_selector is inner_selector
+    assert stored_element is inner_element
+
+
+def test_a_nesting_parent_is_memoized_through_inner_matches():
+    tree = _nesting_tree()
+    inner = tree.root._children[0]._children[0]._children[0]  # body .a > div.b
+    # & (here "body .a") is matched against inner's ancestors while walking
+    # up, and it matches the div.a one, which is what gets memoized.
+    parent = selectors.compile("body .a")
+    assert parent.selectors[0].memoize  # multi-compound, so worth memoizing
+    child = selectors.compile_relative("& .b", parent)
+    cache = {}
+
+    assert child.matches(inner, cache)
+
+    # The top-level match itself is not stored, only the & parent is.
+    assert set(cache) == {(id(parent.selectors[0]), id(inner.parent_element))}

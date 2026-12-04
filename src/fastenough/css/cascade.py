@@ -571,8 +571,10 @@ class StyleResolver:
         self._matched_cache = {}
         self._computed_cache = {}
         # One memo for inner selector matching, shared for the resolver's
-        # lifetime. A resolver is already invalid after a DOM mutation, so
-        # element identities in the memo cannot go stale under it.
+        # lifetime. Only inner selectors (behind :is()-like pseudo-classes
+        # or &) are memoized, so top-level rule matches never add entries.
+        # A resolver is already invalid after a DOM mutation, so element
+        # identities in the memo cannot go stale under it.
         self._selector_cache = {}
         # Custom property caches, per resolver so an edited stylesheet or a new
         # media context is never served stale results. Level one is keyed by

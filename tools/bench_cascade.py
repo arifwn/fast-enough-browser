@@ -8,10 +8,23 @@ computed style, best of five, with a fresh resolver per run so the per-element
 cache starts empty.
 
     .venv/bin/python tools/bench_cascade.py
+
+By default the resolver has no user-agent sheet, matching the numbers in
+``docs/modules/css.md``. Flags:
+
+* ``--user-agent`` includes ``css.default_stylesheet()`` in the resolver,
+  the configuration a real cascade pass uses.
+* ``--memory`` also measures one cascade pass under ``tracemalloc`` and
+  prints its peak memory and the number of inner-selector memo entries.
+  Combine it with ``--user-agent`` for the memory-heavy configuration:
+  only inner selectors are memoized, so the memo should stay small while
+  the peak shows what a cascade pass really allocates.
 """
 
+import argparse
 import importlib.util
 import time
+import tracemalloc
 from pathlib import Path
 
 from fastenough import css
@@ -68,16 +81,35 @@ def elements_in(document):
         stack.extend(reversed(list(element.element_children())))
 
 
-def resolve_all(page, stylesheet):
-    resolver = css.StyleResolver(user_agent=(), author=stylesheet)
+def resolve_all(page, stylesheet, user_agent=()):
+    resolver = css.StyleResolver(user_agent=user_agent, author=stylesheet)
     for element in elements_in(page):
         resolver.cascaded_values(element)
 
 
-def compute_all(page, stylesheet):
-    resolver = css.StyleResolver(user_agent=(), author=stylesheet)
+def compute_all(page, stylesheet, user_agent=()):
+    resolver = css.StyleResolver(user_agent=user_agent, author=stylesheet)
     for element in elements_in(page):
         resolver.computed_style(element)
+
+
+def cascade_memory(page, stylesheet, user_agent=()):
+    """One cascade pass under tracemalloc.
+
+    Returns the peak traced memory of the pass (resolver construction
+    included) and the number of inner-selector memo entries left in the
+    resolver afterwards.
+    """
+    tracemalloc.start()
+    try:
+        resolver = css.StyleResolver(user_agent=user_agent, author=stylesheet)
+        for element in elements_in(page):
+            resolver.cascaded_values(element)
+        peak = tracemalloc.get_traced_memory()[1]
+        memo = len(resolver._selector_cache)
+    finally:
+        tracemalloc.stop()
+    return peak, memo
 
 
 def best_time(operation, runs=RUNS):
@@ -91,22 +123,41 @@ def best_time(operation, runs=RUNS):
     return best
 
 
-def main():
+def main(argv=None):
+    arguments = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    arguments.add_argument(
+        "--user-agent",
+        action="store_true",
+        help="include css.default_stylesheet() in the resolver",
+    )
+    arguments.add_argument(
+        "--memory",
+        action="store_true",
+        help="also print the tracemalloc peak of one cascade pass",
+    )
+    options = arguments.parse_args(argv)
     from fastenough.dom import parse
 
+    user_agent = css.default_stylesheet() if options.user_agent else ()
     html = _load_bench_parse().synthetic_page()
     page = parse(html)
     stylesheet = css.parse_stylesheet(synthetic_author_stylesheet())
     element_count = sum(1 for _ in elements_in(page))
 
-    elapsed = best_time(lambda: resolve_all(page, stylesheet))
-    computed = best_time(lambda: compute_all(page, stylesheet))
+    elapsed = best_time(lambda: resolve_all(page, stylesheet, user_agent))
+    computed = best_time(lambda: compute_all(page, stylesheet, user_agent))
 
     print(f"best of {RUNS} runs")
     print(f"page: {len(html):,} chars, {element_count:,} elements")
     print(f"stylesheet: {len(stylesheet.rules):,} style rules")
+    if options.user_agent:
+        print("user-agent stylesheet: included")
     print(f"cascade all elements: {elapsed * 1000:.1f}ms")
     print(f"computed style for all elements: {computed * 1000:.1f}ms")
+    if options.memory:
+        peak, memo = cascade_memory(page, stylesheet, user_agent)
+        print(f"tracemalloc peak of one cascade pass: {peak / 2**20:.1f} MiB")
+        print(f"inner-selector memo entries: {memo:,}")
 
 
 if __name__ == "__main__":

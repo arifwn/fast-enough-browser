@@ -522,18 +522,39 @@ def test_the_original_bug_through_nesting():
     assert _best_time(run, runs=3) < 1.0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "pre-existing: parse_block_contents calls consume-remnants for each "
-        "non-declaration and rescans the rest of the block, so many sibling "
-        "nested rules are quadratic. parser.py is out of scope (and must not "
-        "change in this step); see the final report."
-    ),
-)
 def test_many_sibling_nested_rules_scale_linearly():
     def measure(count):
         source = ".a {" + ".x { color: red }" * count + "}"
+        return _best_time(lambda: css.parse_stylesheet(source), runs=1)
+
+    small = measure(500)
+    large = measure(2_000)
+
+    assert large < small * 10, f"4x the rules took {large / small:.1f}x as long"
+
+
+def test_many_sibling_hover_rules_scale_linearly():
+    """The same, but the failed declaration attempt reads a value first."""
+
+    def measure(count):
+        source = (
+            ".a {"
+            + "".join(f"div:hover{i} {{ color: red }}" for i in range(count))
+            + "}"
+        )
+        return _best_time(lambda: css.parse_stylesheet(source), runs=1)
+
+    small = measure(500)
+    large = measure(2_000)
+
+    assert large < small * 10, f"4x the rules took {large / small:.1f}x as long"
+
+
+def test_many_sibling_block_value_declarations_scale_linearly():
+    """Invalid declarations whose value starts with a {}-block, not an ident."""
+
+    def measure(count):
+        source = ".a {" + "a:{x} b:{y}" * count + "}"
         return _best_time(lambda: css.parse_stylesheet(source), runs=1)
 
     small = measure(500)

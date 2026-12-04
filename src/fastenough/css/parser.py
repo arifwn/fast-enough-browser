@@ -19,6 +19,13 @@ Two deliberate design points:
   node is appended instead, so callers can see the recovery point. Entry
   points that return one item return a ``ParseError`` for "empty", "invalid"
   or "extra-input" input rather than raising.
+* ``parse_block_contents`` tries each construct as a declaration first and
+  reparses it as a rule on failure, exactly as "consume a block's contents"
+  says. The declaration attempt is speculative: following the spec's
+  implementation note, it stops as soon as the construct cannot be a
+  declaration (not an ident, no colon, or a ``{}`` block where a
+  declaration value cannot have one), because the mark is restored anyway.
+  Without those exits every sibling rule would rescan the rest of the block.
 
 Nested blocks and functions are built with an explicit stack, never by
 recursion, so arbitrary nesting depth cannot overflow the interpreter stack.
@@ -439,27 +446,47 @@ def _looks_like_custom_property(prelude):
     )
 
 
-def _consume_declaration(stream, nested=False):
+def _consume_declaration(stream, nested=False, speculative=False):
     """Consume a declaration.
 
     "5.5.6. Consume a declaration". Returns ``None`` when the input is not a
     declaration; the caller decides whether that is an error.
+
+    With ``speculative`` (used only by the mark/restore call in
+    :func:`parse_block_contents`), a construct that cannot be a declaration
+    is rejected as soon as that is known, without consuming remnants: the
+    caller restores its mark either way. These are the early exits the spec's
+    implementation note for "consume a block's contents" allows: the next
+    token is not an ``<ident-token>``, the token after the name is not a
+    ``<colon-token>``, and, for a non-custom property, a value that cannot
+    pass the ``{}``-block check (see :func:`_value_rejects_declaration`).
+    A custom property is always a declaration, so it keeps today's behavior.
     """
     item = stream.next_token
     if item is not None and isinstance(item, IdentToken):
         stream.consume()
         name = item.value
     else:
+        if speculative:
+            return None
         _consume_remnants_of_bad_declaration(stream, nested)
         return None
 
     stream.discard_whitespace()
     if stream.empty or stream.next_token.type != "colon":
+        if speculative:
+            return None
         _consume_remnants_of_bad_declaration(stream, nested)
         return None
     stream.consume()
 
     stream.discard_whitespace()
+    if speculative and not name.startswith("--"):
+        stream.mark()
+        rejected = _value_rejects_declaration(stream, nested)
+        stream.restore_mark()
+        if rejected:
+            return None
     value = _consume_values(stream, "semicolon", nested, None)
 
     # "If the last two non-<whitespace-token>s in decl's value are a
@@ -496,6 +523,89 @@ def _consume_declaration(stream, nested=False):
             return None
 
     return Declaration(name, value, important)
+
+
+def _value_rejects_declaration(stream, nested):
+    """Walk a declaration value, reporting whether only a rule can have it.
+
+    This is the speculative pre-scan of :func:`_consume_declaration`. It
+    mirrors the top level of :func:`_consume_values` with ``";"`` as the stop
+    token, classifying only the top-level components; the contents of blocks
+    and functions cannot change the verdict, so they are just walked through.
+    A value is rejected as soon as it cannot pass the non-custom-property
+    rule "a top-level ``{}`` block is only allowed as the entire value, with
+    ``!important`` removed first":
+
+    * a ``{}`` block after any other component of the value;
+    * after a ``{}`` block, anything but whitespace, another ``{}`` block,
+      or a ``!`` followed by an ident that ASCII-case-insensitively matches
+      ``important`` and then only whitespace up to the stop token or the
+      end (a trailing ``!`` without the ident is also rejected, because it
+      is not removed and counts as another component).
+
+    Blocks arrive as opening tokens (a string input) or as already-built
+    simple blocks (a rule's ``content``); :func:`_is_curly_block` covers
+    both. The stream is left wherever the walk stopped: the caller saves
+    and restores its position around the scan.
+    """
+    # 0 no {}-block yet, 1 seen one, 2 seen "!" after it, 3 seen the
+    # matching "important" (only whitespace may follow).
+    state = 0
+    seen_other = False
+    stack = []
+    while True:
+        item = stream.next_token
+        if item is None:
+            return state == 2
+        if stack:
+            # Inside a block or function: find where it ends. An
+            # already-built component value is one item, never a level.
+            if isinstance(item, _OPEN_TOKENS):
+                stack.append(_CLOSE_TYPE[item.type])
+            elif isinstance(item, FunctionToken):
+                stack.append(")")
+            elif item.type == stack[-1]:
+                stack.pop()
+            stream.consume()
+            continue
+        if item.type == "semicolon":
+            return state == 2
+        if nested and item.type == "}":
+            return state == 2
+        if _is_curly_block(item):
+            if seen_other or state in (2, 3):
+                return True
+            state = 1
+            if isinstance(item, OpenCurlyToken):
+                stack.append("}")
+        elif item.type == "whitespace":
+            stream.consume()
+            continue
+        elif item.type == "delim" and item.value == "!":
+            if state == 1:
+                state = 2
+            elif state:
+                return True
+            else:
+                seen_other = True
+        elif item.type == "ident" and _ascii_lower(item.value) == "important":
+            if state == 2:
+                state = 3
+            elif state:
+                return True
+            else:
+                seen_other = True
+        else:
+            # Any other component: a function or a () / [] block (as a
+            # token or already built), or a plain token.
+            if state:
+                return True
+            seen_other = True
+            if isinstance(item, _OPEN_TOKENS):
+                stack.append(_CLOSE_TYPE[item.type])
+            elif isinstance(item, FunctionToken):
+                stack.append(")")
+        stream.consume()
 
 
 def _last_non_whitespace(values, end):
@@ -745,7 +855,7 @@ def parse_block_contents(input):
             continue
 
         stream.mark()
-        declaration = _consume_declaration(stream, nested=True)
+        declaration = _consume_declaration(stream, nested=True, speculative=True)
         if declaration is not None:
             stream.discard_mark()
             result.append(declaration)

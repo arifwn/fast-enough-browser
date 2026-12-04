@@ -40,15 +40,18 @@ depth limit keeps bounded.
 Inner complex selectors (the ones inside logical pseudo-classes and behind
 ``&``) are memoized per element when they are expensive: a selector with more
 than one compound, or one that itself contains a memoized inner selector. A
-small selector such as ``:is(article, aside)`` is not memoized. The memo is a
-plain ``dict`` owned by one top-level operation: ``Selector.select`` shares one
-across its traversal, ``Selector.matches``/``ComplexSelector.matches`` create
-one per call unless the caller passes one, and the cascade keeps one for its
-lifetime (a resolver is already invalid after a DOM mutation). There is no
-module-level cache, since embedders mutate the DOM between calls. Without this
-memo, nested logical pseudo-classes whose arguments contain combinators take
-time exponential in the nesting depth; CSS Nesting makes such selectors easy to
-write.
+small selector such as ``:is(article, aside)`` is not memoized. Only inner
+matches go through the memo; a top-level ``matches`` call never stores its own
+result, so a cascade pass does not pay memory for entries it cannot reuse (the
+resolver already caches each element's matched rules). The memo is a plain
+``dict`` owned by one top-level operation: ``Selector.select`` shares one
+across its traversal, ``Selector.matches``/``ComplexSelector.matches`` pass
+the caller's dict to their inner matches (a fresh one when not given), and
+the cascade keeps one for its lifetime (a resolver is already invalid after a
+DOM mutation). There is no module-level cache, since embedders mutate the DOM
+between calls. Without this memo, nested logical pseudo-classes whose
+arguments contain combinators take time exponential in the nesting depth; CSS
+Nesting makes such selectors easy to write.
 
 ``:heading`` matches HTML ``h1`` to ``h6``. The heading level is the digit of
 the element's tag name. The HTML ``headingoffset`` attribute changes the
@@ -227,21 +230,16 @@ class ComplexSelector:
     def matches(self, element, cache=None) -> bool:
         """Whether ``element`` matches; ``cache`` is shared across inner matches.
 
-        Passing one ``cache`` dict across many elements is safe: entries are
+        Only inner selectors (behind ``:is()``-like pseudo-classes or ``&``)
+        consult ``cache``; this selector's own result is never stored, so
+        passing one ``cache`` dict across many elements is safe: entries are
         keyed by selector identity and element identity, and hold strong
-        references to both so neither id can be reused while the entry exists.
+        references to both so neither id can be reused while the entry
+        exists.
         """
         if cache is None:
             cache = {}
-        if not self.memoize:
-            return _match_from(self, len(self.compounds) - 1, element, cache)
-        key = (id(self), id(element))
-        entry = cache.get(key)
-        if entry is not None:
-            return entry[0]
-        result = _match_from(self, len(self.compounds) - 1, element, cache)
-        cache[key] = (result, self, element)
-        return result
+        return _match_from(self, len(self.compounds) - 1, element, cache)
 
     def rightmost_keys(self) -> tuple[tuple[str, str], ...]:
         """Index keys for the rightmost compound, most selective first.
@@ -279,6 +277,8 @@ class Selector:
 
         ``cache`` is passed to the inner selectors; one dict may be shared
         across elements of the same tree. Without it, a fresh dict is used.
+        Only inner selectors (behind ``:is()``-like pseudo-classes or ``&``)
+        are memoized; the list's own result is never stored.
         """
         if cache is None:
             cache = {}
@@ -711,8 +711,8 @@ def _match_from(selector: ComplexSelector, index: int, element, cache) -> bool:
     carries a status that says how far to back off, so chains of descendant
     combinators cannot backtrack exponentially.
 
-    ``cache`` is the inner-selector memo; it is only touched by logical
-    pseudo-classes and the nesting selector.
+    ``cache`` is the inner-selector memo; it is only touched through
+    :func:`_match_inner`, by logical pseudo-classes and the nesting selector.
     """
     compounds = selector.compounds
     combinators = selector.combinators
@@ -808,13 +808,35 @@ def _match_compound(compound: _Compound, element, cache) -> bool:
     return True
 
 
+def _match_inner(selector: ComplexSelector, element, cache) -> bool:
+    """Match a complex selector used as an inner selector, through the memo.
+
+    ``cache`` is the inner-selector memo: its key is ``(id(selector),
+    id(element))`` and its entry holds ``(result, selector, element)`` with
+    strong references, so neither id can be reused while the entry exists.
+    The lookup and store live here and nowhere else: ``matches`` never
+    memoizes its own result, so the cascade can pass its long-lived dict
+    without one entry per rule selector and candidate element (the resolver
+    already caches each element's matched rules).
+    """
+    if not selector.memoize:
+        return _match_from(selector, len(selector.compounds) - 1, element, cache)
+    key = (id(selector), id(element))
+    entry = cache.get(key)
+    if entry is not None:
+        return entry[0]
+    result = _match_from(selector, len(selector.compounds) - 1, element, cache)
+    cache[key] = (result, selector, element)
+    return result
+
+
 def _match_nesting(nesting: _Nesting, element, cache) -> bool:
     """Match ``&``: the parent's selector list, or ``:scope`` without a parent."""
     parents = nesting.parents
     if parents is None:
         # There is no :scope yet, so a top-level & is the root element.
         return element.parent_element is None
-    return any(selector.matches(element, cache) for selector in parents)
+    return any(_match_inner(selector, element, cache) for selector in parents)
 
 
 def _match_filter(item: tuple, element, cache) -> bool:
@@ -854,9 +876,11 @@ def _match_filter(item: tuple, element, cache) -> bool:
             level = _heading_level(element)
             return level is not None and (levels is None or level in levels)
         case ("not", selectors):
-            return not any(selector.matches(element, cache) for selector in selectors)
+            return not any(
+                _match_inner(selector, element, cache) for selector in selectors
+            )
         case ("is" | "where", selectors):
-            return any(selector.matches(element, cache) for selector in selectors)
+            return any(_match_inner(selector, element, cache) for selector in selectors)
     raise AssertionError(f"unknown selector filter {item!r}")
 
 
