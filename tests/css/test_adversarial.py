@@ -1051,3 +1051,115 @@ def test_empty_scales_linearly_over_a_deep_chain():
     large = measure(10_000)
 
     assert large < small * 6, f"4x the depth took {large / small:.1f}x as long"
+
+
+# :has() matching (5d): the left-to-right fill over one shared memo, so an
+# anchor's answer is computed once per (item, element), never per anchor and
+# subtree. The fill is iterative, so deep chains and long sibling lists
+# cannot overflow the stack either.
+
+
+def _deep_ab_chain(count):
+    """A chain of ``count`` divs, class ``a`` near the top, ``b`` at the bottom.
+
+    Every div between the .a and the .b looks at the whole chain below it
+    when the .b is the only candidate, which is the shape that defeats a
+    per-anchor subtree search.
+    """
+    root = dom.Element("div")
+    current = root
+    for index in range(count - 2):
+        child = dom.Element("div", {"class": "a"} if index == 1 else None)
+        current.append(child)
+        current = child
+    current.append(dom.Element("div", {"class": "b"}))
+    return root
+
+
+@pytest.mark.parametrize(
+    ("build", "text"),
+    [
+        pytest.param(
+            lambda n: _deep_chain("div", {}, n, bottom="span"),
+            "div:has(span)",
+            id="descendant-span",
+        ),
+        pytest.param(_deep_ab_chain, "div:has(.a .b)", id="descendant-a-b"),
+    ],
+)
+def test_deep_has_chains_scale_linearly(build, text):
+    def measure(count):
+        root = build(count)
+        selector = selectors.compile(text)
+
+        def run():
+            list(selector.select(root))
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_500)
+    large = measure(10_000)
+
+    assert large < 2.0, f"the 10,000-deep chain took {large:.2f}s"
+    assert large < small * 6, f"4x the depth took {large / small:.1f}x as long"
+
+
+@pytest.mark.parametrize("text", ["li:has(~ .x)", "li:has(+ .x)"])
+def test_sibling_has_over_a_long_list_scales_linearly(text):
+    def measure(count):
+        document = parse(
+            "<ul>" + "<li></li>" * (count - 1) + "<li class='x'></li></ul>"
+        )
+        selector = selectors.compile(text)
+
+        def run():
+            list(selector.select(document))
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_000)
+    large = measure(8_000)
+
+    assert large < small * 6, f"4x the siblings took {large / small:.1f}x as long"
+
+
+def test_has_on_a_balanced_tree_scales_linearly():
+    def build(depth):
+        def node(level):
+            element = dom.Element("div")
+            if level:
+                for _ in range(4):
+                    element.append(node(level - 1))
+            return element
+
+        return node(depth)
+
+    def measure(depth):
+        root = build(depth)
+        selector = selectors.compile("*:has(*)")
+
+        def run():
+            list(selector.select(root))
+
+        return _best_time(run, runs=3)
+
+    small = measure(5)  # 1,365 elements
+    large = measure(6)  # 5,461 elements
+
+    assert large < small * 6, f"4x the elements took {large / small:.1f}x as long"
+
+
+def test_has_over_a_wide_child_list_scales_linearly():
+    def measure(count):
+        document = parse("<ul>" + "<li class='x'></li>" * count + "</ul>")
+        selector = selectors.compile(":has(> .x)")
+
+        def run():
+            list(selector.select(document))
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_000)
+    large = measure(8_000)
+
+    assert large < small * 6, f"4x the children took {large / small:.1f}x as long"

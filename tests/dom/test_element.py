@@ -71,6 +71,29 @@ def test_query_selector_scopes_to_the_element(document):
     assert main.query_selector(":scope") is None
 
 
+def test_has_queries_are_scoped_to_the_element(document):
+    """:has() anchors at the candidate, and :scope keeps the outer root."""
+    main = document.query_selector("#main")
+    body = document.query_selector("body")
+
+    assert document.query_selector(":has(> p)") is main
+    assert body.query_selector(":has(> p)") is main
+    # An element is its own scoping root for matches(), and no element is
+    # its own descendant, so :has(:scope) can never match it.
+    assert main.matches(":has(:scope)") is False
+
+
+def test_has_does_not_look_into_template_contents():
+    document = dom.parse(
+        "<body><template><p>x</p></template><div><p>y</p></div></body>"
+    )
+
+    assert document.query_selector_all("template:has(p)") == []
+    assert [
+        element.tag_name for element in document.query_selector_all("body :has(p)")
+    ] == ["div"]
+
+
 def test_document_query_scope_is_the_root_element(document):
     """A document passes no scope, so :scope means the tree root."""
     html = document.query_selector("html")

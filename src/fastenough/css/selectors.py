@@ -8,7 +8,7 @@ combinators, selector lists, and the pseudo-classes ``:root``, ``:scope``,
 ``:first-of-type``, ``:last-of-type``, ``:only-of-type``, ``:nth-child()``,
 ``:nth-last-child()``, ``:nth-of-type()``, ``:nth-last-of-type()``,
 ``:nth-child(An+B of S)`` and ``:nth-last-child(An+B of S)``, ``:not()``,
-``:is()``, ``:where()``, ``:link``,
+``:is()``, ``:where()``, ``:has()``, ``:link``,
 ``:any-link`` (HTML ``a`` and ``area`` elements with an ``href`` attribute),
 ``:visited`` (never matches, because there is no history), ``:heading`` /
 ``:heading(...)``, the interaction pseudo-classes ``:hover``, ``:active``,
@@ -21,10 +21,11 @@ pseudo-classes ``:enabled``, ``:disabled``, ``:checked``, ``:default``,
 
 Logical pseudo-classes (``:is()``, ``:where()`` and ``:not()``) may nest, but
 only up to :data:`MAX_NESTING_DEPTH` levels, and the ``of S`` list of
-``:nth-child()`` counts one level like them. A deeper selector raises
-``SelectorError``, so the selector parser's recursion stays bounded and a
-hostile stylesheet cannot crash it. This is an implementation limit, like the
-ones browsers have; it is far past any real-world selector.
+``:nth-child()`` and the argument of ``:has()`` count one level like them. A
+deeper selector raises ``SelectorError``, so the selector parser's recursion
+stays bounded and a hostile stylesheet cannot crash it. This is an
+implementation limit, like the ones browsers have; it is far past any
+real-world selector.
 
 The argument of ``:is()`` and ``:where()`` is a ``<forgiving-selector-list>``
 (Selectors 4 §16.1): each item, the text up to the next top-level ``,`` or the
@@ -77,7 +78,9 @@ the cascade keeps one for its lifetime (a resolver is already invalid after a
 DOM mutation). The same dict also carries entries with a string first item,
 which cannot collide with the ``(id, id)`` selector entries: the scoping
 root, ``:nth-*`` position tables per parent (keyed by the ``of S`` tuple as
-well when there is one), and the per-element ancestor-chain answers of
+well when there is one), the per-element answers of a ``:has()`` item
+(``("has", id(item), i, id(element))``, one per combinator level), and the
+per-element ancestor-chain answers of
 ``_states`` (the disabled-fieldset rule, the nearest select, the
 option-disabled boundary and editability), each holding strong references so
 no id can be reused while the entry exists. There is no
@@ -121,6 +124,42 @@ reuse the ``:nth-*`` walk and per-parent tables, keyed by the ``S`` tuple as
 well, and the walk counts every sibling stepped over while the position
 counts only the ones matching ``S``.
 
+``:has()`` takes a ``<relative-selector-list>`` (Selectors 4 §4.5): each
+item is an optional leading ``>``, ``+`` or ``~`` (a missing one means the
+descendant combinator) followed by a complex selector, and the list is
+unforgiving in both parse modes, so any bad item raises and so does
+``:has()`` itself. A ``:has()`` inside a ``:has()`` argument is invalid, a
+syntactic check made while parsing, so it holds through every inner
+``:is()``/``:where()``/``:not()`` and ``of S`` list; a forgiving ``:is()``
+inside ``:has()`` therefore drops an item that contains one, and
+``:has(:is(:has(a)))`` is valid and matches nothing, while the same text
+raises under ``strict=True``. The anchor is implicit: it is neither ``&``
+nor ``:scope``, so those keep their outer meanings inside the argument (an
+``&`` there counts as an ``&`` of the enclosing item, and a rule such as
+``.p { & :has(.x) {} }`` is used as written), and no ``&`` compound is
+prepended. The specificity is that of the most specific item, as for
+``:is()``; the anchor adds nothing, and ``:has()`` contributes no
+rule-index key because its argument is not the subject.
+
+``:has()`` matches left to right from the anchor, which is exact because
+complex-selector matching only asks whether a chain of suitable elements
+exists. For an item's compounds ``C_0..C_(n-1)`` with combinators
+``c_0..c_(n-1)`` (``c_0`` the leading one), ``P_i(F)`` is "``C_i`` matches
+F, and either ``i == n-1`` or ``H_(i+1)(F)``", and ``H_i(E)`` is "an
+element related to E by ``c_i`` satisfies ``P_i``": a child for ``>``, a
+descendant for a space, the next element sibling for ``+`` and a later
+sibling for ``~``. ``E:has(item)`` is ``H_0(E)``, and every ``H_i(E)`` is
+memoized under ``("has", id(item), i, id(E))``, every combinator's and not
+just the recursive ones, so a repeated lookup is O(1) and one memo dict
+costs O(n x elements) per item, instead of the quadratic per-anchor
+subtree search that ``div:has(span)`` over a deep chain or the cascade with
+a bare ``:has(.x)`` rule would otherwise pay. The fill uses an explicit
+stack (dependencies point only at children, next siblings or a higher
+index, so they cannot cycle), so 10,000-deep chains and long sibling
+lists cannot overflow the Python stack; template contents are not
+children, so ``template:has(p)`` is false even when the template's contents
+hold a ``p``.
+
 ``:heading`` matches HTML ``h1`` to ``h6``. The heading level is the digit of
 the element's tag name. The HTML ``headingoffset`` attribute changes the
 exposed heading level but is ignored for now.
@@ -147,8 +186,8 @@ default submit buttons (they need a form owner), and ``:placeholder-shown``
 does not model value sanitization.
 
 Anything else (pseudo-elements, namespaces, other pseudo-classes such as
-``:valid``, ``:indeterminate``, ``:state()``, ``:dir()``, ``:lang()``,
-``:has()`` and the media states) raises
+``:valid``, ``:indeterminate``, ``:state()``, ``:dir()``, ``:lang()`` and
+the media states) raises
 ``SelectorError`` instead of silently matching nothing. A pseudo-class that
 parsed but was always false where a browser would match it would make
 ``@supports selector(...)`` lie, so validity and the other missing models stay
@@ -272,6 +311,30 @@ _LINK_ELEMENTS = frozenset({"a", "area"})
 # HTML heading elements and the heading level each exposes.
 _HEADING_LEVELS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
 _HEADING_INTEGER = re.compile(r"[+-]?[0-9]+")
+# CSS <integer> values are kept in the 32-bit signed range, as browsers do,
+# and the clamp also sidesteps CPython's limit on int-string conversion
+# (4,300 digits by default), whose plain ValueError is not a SelectorError.
+_INT32_MAX = 2**31 - 1
+_INT32_MAX_DIGITS = "2147483647"
+
+
+def _clamped_int(text: str) -> int:
+    """A signed digit string as this engine's integer: clamped to ±(2**31 - 1).
+
+    ``text`` is a regex-validated ``[+-]?digits`` string. The length is
+    compared on the zero-stripped digits, so leading zeros never clamp
+    (``:nth-child(000...01)`` is 1) and an over-long literal clamps without
+    being converted at all.
+    """
+    negative = text[0] == "-"
+    digits = text[1:] if text[0] in "+-" else text
+    digits = digits.lstrip("0")
+    if not digits:
+        return 0
+    if len(digits) > 10 or (len(digits) == 10 and digits > _INT32_MAX_DIGITS):
+        return -_INT32_MAX if negative else _INT32_MAX
+    value = int(digits)
+    return -value if negative else value
 
 
 class SelectorError(ValueError):
@@ -347,8 +410,8 @@ class ComplexSelector:
     ``specificity``, ``memoize``, ``depth`` and ``keys`` are filled in by
     ``__post_init__`` so they are computed once, never walked again on every
     access (``functools`` cached properties do not work on slotted dataclasses).
-    ``depth`` is the deepest logical pseudo-class or nesting level in the
-    selector, without counting the selectors an ``&`` refers to.
+    ``depth`` is the deepest logical pseudo-class, ``:has()`` or nesting level
+    in the selector, without counting the selectors an ``&`` refers to.
     """
 
     compounds: tuple[_Compound, ...]
@@ -378,9 +441,10 @@ class ComplexSelector:
                 elif (
                     item[0] in _LOGICAL_FUNCTIONS
                     and any(selector.memoize for selector in item[1])
-                ) or item[0] == "nth-of":
+                ) or item[0] in ("nth-of", "has"):
                     # An of S filter is expensive to evaluate (sibling walks
-                    # and position tables, recursively through S), so a
+                    # and position tables, recursively through S), and a
+                    # :has() filter runs a memoized relational fill, so a
                     # compound with one is always worth memoizing, even a
                     # single-compound one.
                     memoize = True
@@ -587,6 +651,12 @@ class _Parser:
             self.parent_scoped = any(selector.scoped for selector in parent.selectors)
         self.nesting_filter = None
         self.saw_nesting = False
+        # Set while parsing a :has() argument, where a nested :has() is
+        # invalid (Selectors 4 §4.5). The flag survives through the arguments
+        # of inner :is()/:where()/:not() and ``of S`` lists, and the check is
+        # syntactic only: an & inside :has() never expands its parent to look
+        # for one.
+        self.in_has = False
 
     def parse(self) -> list[ComplexSelector]:
         return self.parse_selector_list(stop="")
@@ -643,27 +713,38 @@ class _Parser:
         """Parse a ``<forgiving-selector-list>`` up to the closing ``)``.
 
         Each item, the text up to the next top-level ``,`` or the ``)``, is
-        parsed on its own; one that fails to parse, or that does not end
-        exactly at that boundary, is dropped, and the remaining items form the
-        list, which may be empty (Selectors 4 §16.1). ``_DepthError`` is
-        re-raised, never forgiven, so the nesting limit keeps bounding the
-        parser. Parser state a failed item may have changed is restored: in
-        particular ``saw_nesting``, so a dropped ``&`` does not decide whether
-        a relative item gets an implicit one.
+        parsed on its own; one that fails to parse, or that parses a valid
+        prefix and then does not end exactly at that boundary, is dropped, and
+        the remaining items form the list, which may be empty (Selectors 4
+        §16.1). ``_DepthError`` is re-raised, never forgiven, so the nesting
+        limit keeps bounding the parser. Parser state a failed or dropped
+        item may have changed is restored: in particular ``saw_nesting``, so a
+        dropped ``&`` does not decide whether a relative item gets an
+        implicit one.
         """
         selectors = []
         while True:
             self.skip_whitespace()
             start = self.pos
             saved_nesting = self.saw_nesting
+            dropped = False
             try:
-                selectors.append(self.parse_complex())
+                selector = self.parse_complex()
+                self.skip_whitespace()
+                if self.peek() not in (",", ")"):
+                    # A valid prefix followed by junk: the item does not end
+                    # at the boundary, so it is dropped like one that failed.
+                    dropped = True
             except _DepthError:
                 raise
             except SelectorError:
+                dropped = True
+            if dropped:
                 self.pos = start
                 self._find_item_end()
                 self.saw_nesting = saved_nesting
+            else:
+                selectors.append(selector)
             self.skip_whitespace()
             char = self.peek()
             if char == ",":
@@ -744,6 +825,39 @@ class _Parser:
             (compound, *selector.compounds),
             (" ", *selector.combinators),
         )
+
+    def parse_has_list(self) -> list[tuple[str, ComplexSelector]]:
+        """Parse the ``<relative-selector-list>`` argument of ``:has()``.
+
+        The list is unforgiving in both parse modes: any bad item raises, and
+        so does a missing one (``:has()``). Each item is an optional leading
+        ``>``, ``+`` or ``~`` (a missing one means the descendant combinator)
+        followed by a complex selector. This is deliberately not
+        :meth:`parse_relative_complex`: the anchor is implicit and no ``&``
+        compound is prepended, and ``saw_nesting`` is left alone, so an ``&``
+        written inside ``:has()`` counts as an ``&`` in the enclosing item
+        and an item that already saw its ``&`` is used as written.
+        """
+        items = []
+        while True:
+            self.skip_whitespace()
+            combinator = " "
+            char = self.peek()
+            if char and char in ">+~":
+                combinator = char
+                self.pos += 1
+                self.skip_whitespace()
+            items.append((combinator, self.parse_complex()))
+            self.skip_whitespace()
+            char = self.peek()
+            if char == ",":
+                self.pos += 1
+            elif char == ")":
+                return items
+            elif char == "":
+                self.error("unexpected end of selector")
+            else:
+                self.error(f"unexpected {char!r}")
 
     def parse_complex(self) -> ComplexSelector:
         compounds = [self.parse_compound()]
@@ -874,6 +988,27 @@ class _Parser:
             return (name, tuple(selectors_))
         if name in _NTH_FUNCTIONS:
             return self.parse_nth(name)
+        if name == "has":
+            if self.in_has:
+                self.error("':has()' is not valid within ':has()'")
+            if self.depth >= MAX_NESTING_DEPTH:
+                self.depth_error(
+                    f"logical pseudo-classes and ':has()' nest deeper than "
+                    f"{MAX_NESTING_DEPTH}"
+                )
+            self.depth += 1
+            outer_relative = self.relative
+            outer_has = self.in_has
+            self.relative = False
+            self.in_has = True
+            try:
+                items = self.parse_has_list()
+            finally:
+                self.relative = outer_relative
+                self.in_has = outer_has
+                self.depth -= 1
+            self.pos += 1  # )
+            return ("has", tuple(items))
         self.error(f"unsupported pseudo-class ':{name}()'")
 
     def parse_heading_levels(self) -> frozenset[int]:
@@ -887,7 +1022,7 @@ class _Parser:
             part = part.strip(_WHITESPACE)
             if _HEADING_INTEGER.fullmatch(part) is None:
                 self.error(f"invalid :heading argument {argument!r}")
-            levels.append(int(part))
+            levels.append(_clamped_int(part))
         return frozenset(levels)
 
     def _at_keyword(self, word: str) -> bool:
@@ -923,12 +1058,12 @@ class _Parser:
         elif match["even"] is not None:
             a, b = 2, 0
         elif match["int"] is not None:
-            a, b = 0, int(match["int"])
+            a, b = 0, _clamped_int(match["int"])
         else:
             a = {"": 1, "+": 1, "-": -1}.get(match["a"])
             if a is None:
-                a = int(match["a"])
-            b = int(match["b"] or 0)
+                a = _clamped_int(match["a"])
+            b = _clamped_int(match["b"] or "0")
             if match["sign"] == "-":
                 b = -b
         if self.is_name_char():
@@ -1259,6 +1394,120 @@ def _match_nesting(nesting: _Nesting, element, cache) -> bool:
     return any(_match_inner(selector, element, cache) for selector in parents)
 
 
+def _match_has(items, element, cache) -> bool:
+    """:has(): whether any relative item holds anchored at ``element``."""
+    return any(_match_has_item(item, element, cache) for item in items)
+
+
+def _match_has_item(item, element, cache) -> bool:
+    """Whether one :has() relative item holds anchored at ``element``.
+
+    An item is ``(leading combinator, selector)``, the selector holding the
+    rest: compounds ``C_0..C_(n-1)``, and for ``i >= 1`` the combinator
+    ``c_i`` between ``C_(i-1)`` and ``C_i`` (``c_0`` is the leading one).
+    Define, for every element:
+
+    * ``P_i(F)``: ``C_i`` matches F, and either ``i == n-1`` or ``H_(i+1)(F)``;
+    * ``H_i(E)``: an element related to E by ``c_i`` satisfies ``P_i``, that
+      is ``any(P_i(C) for C in E's element children)`` for ``>``, the same
+      with ``or H_i(C)`` for a descendant, ``P_i(N)`` for ``+`` and
+      ``P_i(N) or H_i(N)`` for ``~``, N being the next element sibling.
+
+    ``E:has(item)`` is ``H_0(E)``. Matching a complex selector only asks
+    whether a chain of suitable elements exists, so this left-to-right
+    order is exact, and no anchor parameter is needed anywhere: the anchor
+    is not ``&`` and not ``:scope``, so those keep their outer meanings
+    inside the item, and a ``template``'s contents are not its children.
+
+    ``H_i(E)`` is stored under ``("has", id(item), i, id(E))``, every
+    combinator's and not just the recursive ones, with strong references in
+    the entry like every non-selector memo entry. A repeated lookup is then
+    O(1), and one memo dict costs O(n x elements) per item: each
+    ``(i, element)`` pair is computed once, and one computation looks at
+    that element's children or its next sibling only. Trying every element
+    of the anchor's subtree per anchor instead, right to left, would be
+    quadratic whenever every element is a candidate.
+
+    The fill never recurses: ``H_i`` for a descendant or ``~`` depends on
+    the same ``H_i`` further down or to the right, and every ``P_i`` on
+    ``H_(i+1)``, so a recursive fill would overflow the stack on a deep
+    chain or a long sibling list. Frames are ``[index, element, terms]``
+    lists; one with ``terms`` set has been expanded, and its compound
+    matches are kept in ``terms`` rather than run again at compute time.
+    Dependencies point only at children, next siblings or a higher index,
+    so they cannot cycle. (The 5b/5c ``_states`` fills use the same
+    pattern, in the other direction.)
+    """
+    selector = item[1]
+    compounds = selector.compounds
+    last = len(compounds) - 1
+    item_id = id(item)
+    anchor_key = ("has", item_id, 0, id(element))
+    entry = cache.get(anchor_key)
+    if entry is not None:
+        return entry[0]
+    stack = [[0, element, None]]
+    while stack:
+        frame = stack.pop()
+        index, anchor, terms = frame
+        key = ("has", item_id, index, id(anchor))
+        if cache.get(key) is not None:
+            continue  # a duplicate frame: another copy already computed it
+        combinator = item[0] if index == 0 else selector.combinators[index - 1]
+        if terms is None:
+            compound = compounds[index]
+            if combinator in (" ", ">"):
+                targets = list(anchor.element_children())
+            else:
+                sibling = anchor.next_element_sibling
+                targets = [sibling] if sibling is not None else []
+            terms = [
+                (target, _match_compound(compound, target, cache)) for target in targets
+            ]
+            frame[2] = terms
+            missing = []
+            if combinator in (" ", "~"):
+                # The term is P_i(T) or H_i(T), so H_i(T) is needed for every
+                # target, even one whose compound did not match.
+                for target, matched in terms:
+                    if ("has", item_id, index, id(target)) not in cache:
+                        missing.append([index, target, None])
+                    if (
+                        matched
+                        and index < last
+                        and ("has", item_id, index + 1, id(target)) not in cache
+                    ):
+                        missing.append([index + 1, target, None])
+            else:
+                for target, matched in terms:
+                    if (
+                        matched
+                        and index < last
+                        and ("has", item_id, index + 1, id(target)) not in cache
+                    ):
+                        missing.append([index + 1, target, None])
+            if missing:
+                stack.append(frame)
+                stack.extend(missing)
+                continue
+        # Every dependency is in the memo: compute the frame.
+        value = False
+        for target, matched in terms:
+            if matched and (
+                index == last or cache[("has", item_id, index + 1, id(target))][0]
+            ):
+                value = True
+                break
+            if (
+                combinator in (" ", "~")
+                and cache[("has", item_id, index, id(target))][0]
+            ):
+                value = True
+                break
+        cache[key] = (value, anchor, item)
+    return cache[anchor_key][0]
+
+
 def _match_filter(item: tuple, element, cache) -> bool:
     match item:
         case ("id", value):
@@ -1321,8 +1570,8 @@ def _match_filter(item: tuple, element, cache) -> bool:
             )
         case ("is" | "where", selectors):
             return any(_match_inner(selector, element, cache) for selector in selectors)
-        # The 5c filters sit at the end, so the hot filters above keep their
-        # position in the case chain.
+        # The 5c and 5d filters sit at the end, so the hot filters above keep
+        # their position in the case chain.
         case ("nth-of", kind, a, b, selectors_):
             if not _match_of_list(selectors_, element, cache):
                 return False
@@ -1332,6 +1581,8 @@ def _match_filter(item: tuple, element, cache) -> bool:
             return _match_scope(element, cache)
         case ("empty",):
             return _is_empty(element)
+        case ("has", items):
+            return _match_has(items, element, cache)
     raise AssertionError(f"unknown selector filter {item!r}")
 
 
@@ -1558,13 +1809,20 @@ def _compound_specificity(compound: _Compound) -> tuple[int, int, int]:
                 (selector.specificity for selector in item[4]), default=(0, 0, 0)
             )
             a, b, c = a + sa, b + 1 + sb, c + sc
+        elif kind == "has":
+            # :has() takes the specificity of its most specific argument, as
+            # :is() does; the implicit anchor adds nothing.
+            sa, sb, sc = max(
+                (selector.specificity for _, selector in item[1]), default=(0, 0, 0)
+            )
+            a, b, c = a + sa, b + sb, c + sc
         elif kind != "where":
             b += 1
     return (a, b, c)
 
 
 def _compound_depth(compound: _Compound) -> int:
-    """The deepest logical pseudo-class, ``of S`` or nesting level in a compound."""
+    """The deepest logical pseudo-class, ``:has()``, ``of S`` or nesting level."""
     depth = 0
     for item in compound.filters:
         if isinstance(item, _Nesting):
@@ -1573,6 +1831,8 @@ def _compound_depth(compound: _Compound) -> int:
             item_depth = 1 + max((selector.depth for selector in item[1]), default=0)
         elif item[0] == "nth-of":
             item_depth = 1 + max((selector.depth for selector in item[4]), default=0)
+        elif item[0] == "has":
+            item_depth = 1 + max((selector.depth for _, selector in item[1]), default=0)
         else:
             continue
         depth = max(depth, item_depth)
@@ -1583,10 +1843,11 @@ def _compound_scoped(compound: _Compound) -> bool:
     """Whether one compound's result can depend on the scoping root.
 
     Only ``:scope`` and a nesting selector can read the root, directly or
-    through the selectors inside a logical pseudo-class or an ``of S`` list.
-    A selector with no scoped compound matches the same elements under every
-    scoping root, so its top-level ``matches`` can skip the memo dict's
-    scope record, which keeps the cascade's hot path free of the check.
+    through the selectors inside a logical pseudo-class, an ``of S`` list or
+    a ``:has()`` argument. A selector with no scoped compound matches the same
+    elements under every scoping root, so its top-level ``matches`` can skip
+    the memo dict's scope record, which keeps the cascade's hot path free of
+    the check.
     """
     for item in compound.filters:
         if isinstance(item, _Nesting):
@@ -1599,6 +1860,7 @@ def _compound_scoped(compound: _Compound) -> bool:
                 and any(selector.scoped for selector in item[1])
             )
             or (item[0] == "nth-of" and any(selector.scoped for selector in item[4]))
+            or (item[0] == "has" and any(selector.scoped for _, selector in item[1]))
         ):
             return True
     return False

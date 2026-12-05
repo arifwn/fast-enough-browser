@@ -368,3 +368,20 @@ def test_the_user_agent_sheet_hides_closed_popovers():
     assert display("div[popover]") == "none"
     assert display("body > div:not([popover])") == "block"
     assert display("dialog") != "none"
+
+
+def test_a_has_rule_styles_exactly_the_elements_that_match():
+    """``div:has(> p)`` reaches the rule index like any other selector."""
+    body = E(
+        "body",
+        None,
+        E("div", None, E("p")),
+        E("div", None, E("span"), E("p")),
+        E("section", None, E("p")),
+    )
+    div_one, div_two, section = body._children
+    author = sheet("div:has(> p) { color: red }")
+
+    assert color(div_one, author=author) == RED
+    assert color(div_two, author=author) == RED
+    assert color(section, author=author) != RED

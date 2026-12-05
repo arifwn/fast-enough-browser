@@ -204,6 +204,10 @@ def test_select_excludes_root(tree):
         ("li:nth-child(2n of .x)", (0, 2, 1)),
         (":nth-child(2n of #a, .b)", (1, 1, 0)),
         (":where(.x):nth-child(2n of .x)", (0, 2, 0)),
+        (":has(#a, .b)", (1, 0, 0)),
+        ("div:has(> p)", (0, 0, 2)),
+        (":has(.a .b)", (0, 2, 0)),
+        (":not(:has(.a))", (0, 1, 0)),
     ],
 )
 def test_specificity(selector, specificity):
@@ -228,7 +232,6 @@ def test_specificity(selector, specificity):
         ("[a=b x]", "unknown attribute selector flag"),
         ("p::before", "pseudo-elements are not supported"),
         ("p:valid", "unsupported pseudo-class"),
-        ("p:has(a)", "unsupported pseudo-class"),
         ("li:nth-child(2 n)", "invalid :nth argument"),
         ("li:nth-child(2n", r"expected '\)'"),
         (":not(p", "unexpected end"),
@@ -596,6 +599,98 @@ def test_a_dropped_nesting_selector_does_not_decide_implicit_nesting():
     assert selected(explicit, one) == ["b"]
 
 
+# A forgiving item that parses a valid prefix and then hits junk does not
+# end at the item boundary, so it is dropped like one that fails to parse.
+
+
+def _junk_item_tree():
+    return FakeDocument(
+        E(
+            "html",
+            None,
+            E(
+                "body",
+                None,
+                E(
+                    "div",
+                    {"id": "a1", "class": "a"},
+                    E("div", {"id": "b1", "class": "b"}),
+                ),
+                E("x", {"id": "a2", "class": "a"}),
+                E("x", {"id": "x1", "x": "a,b"}),
+                E("div", {"id": "c1", "class": "c"}),
+            ),
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        (":is(.a!, .b)", ":is(.b)"),
+        (":is(.a .b!, .c)", ":is(.c)"),
+        (":is(:is(.a)x, .b)", ":is(.b)"),
+        (':is(.a, [x="a,b"]x, .c)', ":is(.a, .c)"),
+    ],
+)
+def test_forgiving_items_with_junk_after_a_valid_prefix_are_dropped(text, kept):
+    """The kept items alone decide what matches: junk never survives."""
+    document = _junk_item_tree()
+
+    assert ids(document, text) == ids(document, kept)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        ":is(.a!, .b)",
+        ":is(.a .b!, .c)",
+        ":is(:is(.a)x, .b)",
+        ':is(.a, [x="a,b"]x, .c)',
+    ],
+)
+def test_strict_mode_rejects_junk_after_a_valid_prefix(text):
+    with pytest.raises(SelectorError):
+        selectors.compile(text, strict=True)
+
+
+def test_a_forgiving_list_cut_off_after_junk_still_raises():
+    with pytest.raises(SelectorError):
+        selectors.compile(":is(.a!")
+
+
+# Huge <integer> literals clamp to the 32-bit range, as browsers do. CPython
+# refuses to convert a decimal string longer than 4,300 digits, and that
+# plain ValueError used to escape as something other than a SelectorError.
+
+
+def test_huge_nth_arguments_match_like_the_clamped_value(tree):
+    big = "9" * 5_000
+
+    assert ids(tree, f"li:nth-child({big})") == ids(tree, "li:nth-child(2147483647)")
+    assert (
+        ids(tree, f"li:nth-child({big}n+1)")
+        == ids(tree, "li:nth-child(2147483647n+1)")
+        == ["i1"]
+    )
+    assert (
+        ids(tree, f"li:nth-child(-{big})")
+        == ids(tree, "li:nth-child(-2147483647)")
+        == []
+    )
+
+
+def test_leading_zeros_do_not_clamp(tree):
+    assert ids(tree, f"li:nth-child({'0' * 5_000}1)") == ["i1"]
+
+
+def test_huge_heading_levels_clamp_and_match_nothing():
+    document = FakeDocument(E("html", None, E("body", None, E("h1"))))
+
+    assert ids(document, f":heading({'9' * 5_000})") == []
+    assert ids(document, ":heading(2147483647)") == []
+
+
 # :scope, the unparented & and the memo's scope record.
 
 
@@ -884,6 +979,336 @@ def test_nth_pseudo_classes_match_a_brute_force_reference(length):
         assert list(selector.select(document)) == expected
 
 
+# The :has() pseudo-class (Selectors 4 §4.5): parsing, flags and specificity.
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        ":has()",
+        ":has(,a)",
+        ":has(a,)",
+        ":has(:bogus, a)",
+        ":has(>)",
+        ":has(> > a)",
+        ":has(:has(a))",
+        ":has(:not(:has(a)))",
+        ":has(:nth-child(1 of :has(a)))",
+        ":has(::before)",
+        ":has(a",
+    ],
+)
+def test_invalid_has_arguments_raise(text):
+    with pytest.raises(SelectorError):
+        selectors.compile(text)
+
+
+@pytest.mark.parametrize("text", [":has(:is(:has(a)))"])
+def test_strict_mode_has_no_forgiving_escape_for_a_nested_has(text):
+    with pytest.raises(SelectorError):
+        selectors.compile(text, strict=True)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        ":not(:has(a))",
+        ":is(:has(a))",
+        ":nth-child(1 of :has(a))",
+        ":has(a) :has(b)",
+        ".a:has(.b) .c",
+        ":has(> a, + b, ~ c, d)",
+    ],
+)
+def test_has_compiles_in_every_outer_position(text):
+    assert selectors.compile(text).selectors[0].specificity is not None
+
+
+def test_an_ampersand_inside_has_is_valid_even_when_the_parent_has_one():
+    """The no-nesting rule is syntactic only: & is never expanded to look."""
+    parent = selectors.compile(".a:has(b)")
+    compiled = selectors.compile_relative(":has(&)", parent)
+    (selector,) = compiled.selectors
+
+    assert len(selector.compounds) == 1
+    assert selector.compounds[0].filters[0][0] == "has"
+
+
+def test_has_does_not_reset_saw_nesting_in_a_relative_item():
+    """``.p { & :has(.x) {} }`` must be used as written, with one implicit &."""
+    parent = selectors.compile(".p")
+    compiled = selectors.compile_relative("& :has(.x)", parent)
+    (selector,) = compiled.selectors
+
+    # Used as written: the & compound the item already had, then :has(.x).
+    assert len(selector.compounds) == 2
+    assert isinstance(selector.compounds[0].filters[0], selectors._Nesting)
+    assert selector.compounds[1].filters[0][0] == "has"
+
+
+def test_has_counts_one_nesting_level():
+    """:has() adds one level to the :is() depth around it, not to its own.
+
+    A :has() can never sit inside another :has() argument (the no-nesting
+    rule holds through every inner :is()/:not()/of S), so the limit is
+    reached by wrapping :has() in :is() levels.
+    """
+    depth = selectors.MAX_NESTING_DEPTH
+    at_the_limit = ":is(" * (depth - 1) + ":has(a)" + ")" * (depth - 1)
+    compiled = selectors.compile(at_the_limit)
+
+    assert compiled.selectors[0].depth == depth
+
+    # One more level and the :has() check is what fires: a _DepthError,
+    # which a forgiving list never forgives.
+    over = ":is(" * depth + ":has(a)" + ")" * depth
+    with pytest.raises(SelectorError, match="deeper than"):
+        selectors.compile(over)
+
+
+def test_has_never_contributes_rule_index_keys():
+    """The argument is not the subject, so :has adds no rightmost key."""
+    assert selectors.compile("div:has(.x)").selectors[0].keys == (("type", "div"),)
+    assert selectors.compile(":has(.x)").selectors[0].keys == ()
+    assert selectors.compile(":has(#a)").selectors[0].keys == ()
+
+
+# Matching (Phase 5d): the left-to-right, memoized fill.
+
+
+def _has_document():
+    return FakeDocument(
+        E(
+            "html",
+            None,
+            E(
+                "body",
+                None,
+                E("div", {"id": "d"}, E("p", None, E("span"))),
+                E("section", {"id": "s"}, E("p")),
+                E(
+                    "dl",
+                    None,
+                    E("dt", {"id": "d1"}),
+                    E("dt", {"id": "d2"}),
+                    E("dd", {"id": "dd"}),
+                ),
+                E(
+                    "ul",
+                    None,
+                    E("li", {"id": "l1"}),
+                    E("li", {"class": "x"}),
+                    E("li", {"id": "l3"}),
+                ),
+            ),
+        )
+    )
+
+
+def test_has_matches_each_leading_combinator():
+    document = _has_document()
+
+    assert ids(document, "div:has(span)") == ["d"]
+    assert ids(document, "div:has(> span)") == []
+    assert ids(document, "div:has(> p)") == ["d"]
+    assert ids(document, "section:has(> p)") == ["s"]
+    assert ids(document, "dt:has(+ dt)") == ["d1"]
+    assert ids(document, "dt:has(+ dd)") == ["d2"]
+    assert ids(document, "li:has(~ .x)") == ["l1"]
+    assert ids(document, "li:has(+ .x)") == ["l1"]
+    assert ids(document, "body:has(.x)") == ["body"]
+    assert ids(document, "html:has(> body dt ~ dt)") == ["html"]
+    assert ids(document, "ul:has(> li + .x)") == ["ul"]
+    assert ids(document, "ul:has(> .x ~ li)") == ["ul"]
+    assert ids(document, "body:has(> div p)") == ["body"]
+
+
+def test_has_matches_a_selector_list_and_universal_items():
+    document = _has_document()
+
+    assert ids(document, "div:has(p, span)") == ["d"]
+    assert ids(document, "section:has(h1, span)") == []
+    assert ids(document, "*:has(*)") == ["html", "body", "d", "p", "s", "dl", "ul"]
+
+
+def test_has_in_a_non_subject_position():
+    document = FakeDocument(
+        E(
+            "html",
+            None,
+            E(
+                "body",
+                None,
+                E(
+                    "div",
+                    {"class": "a"},
+                    E("div", {"class": "b"}),
+                    E("p", {"id": "inside"}),
+                ),
+                E("p", {"id": "outside"}),
+            ),
+        )
+    )
+
+    assert ids(document, ".a:has(.b) .c") == []
+    assert ids(document, ".a:has(.b) p") == ["inside"]
+    assert ids(document, "body .a:has(.b) > p") == ["inside"]
+
+
+def test_has_inside_not_is_and_of_s():
+    document = _has_document()
+
+    assert ids(document, "section:not(:has(h1))") == ["s"]
+    assert ids(document, "div:not(:has(span))") == []
+    assert ids(document, "div:is(:has(span))") == ["d"]
+    assert ids(document, "body > *:nth-child(1 of :has(p))") == ["d"]
+
+
+def test_scope_inside_has_still_means_the_outer_scoping_root():
+    """WPT has-argument-with-explicit-scope: the anchor is not :scope."""
+    document = _has_document()
+    body = document.root._children[0]
+    div = body._children[0]
+    compiled = selectors.compile(":has(:scope)")
+
+    # An element is its own scoping root for matches(), so it is never its
+    # own descendant: :has(:scope) cannot match.
+    assert compiled.matches(body, scope=body) is False
+    # Scoped to the div, an ancestor of the div does match.
+    assert compiled.matches(body, scope=div) is True
+
+
+def test_has_fills_the_memo_under_its_own_key():
+    element = E("div", None, E("span"))
+    filter_ = selectors.compile("div:has(span)").selectors[0].compounds[0].filters[0]
+    (item,) = filter_[1]
+    cache = {}
+
+    assert selectors.compile("div:has(span)").matches(element, cache) is True
+
+    key = ("has", id(item), 0, id(element))
+    assert key in cache
+    result, stored_element, stored_item = cache[key]
+    assert result is True
+    assert stored_element is element
+    assert stored_item is item
+
+
+def test_a_forgiving_is_drops_the_item_with_a_nested_has():
+    """The nested :has() error is a normal parse error, so :is() forgives it."""
+    compiled = selectors.compile(":is(:has(:has(a)), .x)")
+
+    assert [selector.specificity for selector in compiled.selectors] == [(0, 1, 0)]
+    document = FakeDocument(E("html", None, E("body", None, E("div", {"class": "x"}))))
+    assert (
+        ids(document, ":is(:has(:has(a)), .x)") == ids(document, ":is(.x)") == ["div"]
+    )
+
+
+def test_an_empty_forgiving_is_inside_has_matches_nothing():
+    document = FakeDocument(E("html", None, E("body", None, E("div", {"class": "a"}))))
+
+    assert ids(document, ":has(:is(:has(a)))") == []
+    assert selectors.compile(":has(:is(:has(a)))").selectors[0].specificity == (0, 0, 0)
+
+
+# The brute-force reference: E:has(R) equals ":scope R" anchored at E, tried
+# against every element F with a fresh memo, which is what matches() does
+# without a cache. R never contains :scope or &.
+
+
+def _random_has_tree(rng, limit=50):
+    """A seeded random tree of at most ``limit`` elements."""
+    tags = ("div", "p", "span", "li")
+
+    def build(remaining):
+        remaining[0] -= 1
+        children = []
+        while remaining[0] > 0 and len(children) < 4 and rng.random() < 0.75:
+            children.append(build(remaining))
+        attributes = {}
+        for name in ("a", "b", "c"):
+            if rng.random() < 0.35:
+                attributes["class"] = f"{attributes.get('class', '')} {name}".strip()
+        return E(rng.choice(tags), attributes or None, *children)
+
+    return build([limit])
+
+
+def _walk(element):
+    yield element
+    for child in element.element_children():
+        yield from _walk(child)
+
+
+def _ancestor_chain(element):
+    while element.parent_element is not None:
+        element = element.parent_element
+        yield element
+
+
+# Every leading combinator, chains mixing all four, and :not()/:is()/
+# :nth-child() inside the item.
+_HAS_RELATIVE_POOL = (
+    ".a",
+    "> .a",
+    "+ .a",
+    "~ .a",
+    ".a .b",
+    ".a > .b",
+    ".a + .b",
+    ".a ~ .b",
+    "> .a + .b",
+    "+ .a .b",
+    "~ .a > .b",
+    "> .a ~ .b",
+    ".a .b .c",
+    ".a ~ .b > .c + .a",
+    ":not(.a)",
+    ":is(.a, li)",
+    ":nth-child(2)",
+    ".a :not(.b)",
+    "> :is(.a, li) + .b",
+    "~ .a :nth-child(2n)",
+)
+
+
+def test_has_matches_the_brute_force_reference():
+    rng = random.Random(20261205)
+    trials = 0
+    for _ in range(8):
+        elements = list(_walk(_random_has_tree(rng)))
+        positions = {id(element): index for index, element in enumerate(elements)}
+        for relative in _HAS_RELATIVE_POOL:
+            has_selector = selectors.compile(f":has({relative})")
+            not_selector = selectors.compile(f":not(:has({relative}))")
+            is_selector = selectors.compile(f":is(:has({relative}))")
+            trailing = selectors.compile(f":has({relative}) .a")
+            plain_a = selectors.compile(".a")
+            references = [
+                any(
+                    selectors.compile(f":scope {relative}").matches(f, scope=element)
+                    for f in elements
+                )
+                for element in elements
+            ]
+            for index, element in enumerate(elements):
+                expected = references[index]
+                assert has_selector.matches(element) is expected
+                assert not_selector.matches(element) is (not expected)
+                assert is_selector.matches(element) is expected
+                # A whole selector with :has() out of the subject position:
+                # a .a element with an anchor ancestor.
+                expected_trailing = plain_a.matches(element) and any(
+                    references[positions[id(anchor)]]
+                    for anchor in _ancestor_chain(element)
+                )
+                assert trailing.matches(element) is expected_trailing
+                trials += 4
+
+    assert trials >= 2_000
+
+
 # State pseudo-classes and the pseudo_class_state hook (ADR 0014).
 
 
@@ -1055,7 +1480,6 @@ def test_open_can_be_answered_by_the_hook():
         "p:state(x)",
         "p:dir(ltr)",
         "p:lang(en)",
-        "p:has(a)",
         "p:target-within",
         ":local-link",
         "p:playing",

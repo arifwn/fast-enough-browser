@@ -207,3 +207,13 @@ def test_default_stylesheet_is_cached_and_user_agent():
 
     assert first is second
     assert first.origin is Origin.USER_AGENT
+
+
+def test_a_rule_with_a_huge_nth_integer_parses_without_raising():
+    """CPython refuses 4,300+ digit int() conversion; the selector clamps."""
+    big = "9" * 5_000
+    sheet = css.parse_stylesheet(f"li:nth-child({big}) {{ color: red }}")
+
+    assert sheet.dropped_rules == 0
+    (rule,) = sheet.rules
+    assert rule.selector.matches
