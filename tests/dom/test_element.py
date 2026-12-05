@@ -55,6 +55,44 @@ def test_scoped_query_can_match_ancestors_outside_scope(document):
     assert len(main.query_selector_all("body p")) == 2
 
 
+def test_query_selector_scopes_to_the_element(document):
+    """An element is its own scoping root: :scope and & match it."""
+    main = document.query_selector("#main")
+
+    first = document.query_selector("p")
+    assert main.query_selector(":scope > p") is first
+    assert main.query_selector("& > p") is first
+    assert main.query_selector_all(":scope > p") == document.query_selector_all(
+        "#main > p"
+    )
+    assert main.matches(":scope")
+    assert main.matches("&")
+    # No descendant of the scope is the scope itself.
+    assert main.query_selector(":scope") is None
+
+
+def test_document_query_scope_is_the_root_element(document):
+    """A document passes no scope, so :scope means the tree root."""
+    html = document.query_selector("html")
+
+    assert document.query_selector(":scope") is html
+    assert document.query_selector(":scope > body > #main") is document.query_selector(
+        "#main"
+    )
+
+
+def test_empty_pseudo_class_on_a_dom_tree():
+    """Comments do not count and template contents are not children."""
+    document = dom.parse(
+        "<div><p></p><p> </p><p><!-- c --></p><p>x</p><p><span></span></p>"
+        "<template><b>t</b></template></div>"
+    )
+
+    empty = document.query_selector_all("div > :empty")
+
+    assert [element.tag_name for element in empty] == ["p", "p", "template"]
+
+
 def test_invalid_selector_raises(document):
     with pytest.raises(dom.SelectorError, match="expected an identifier"):
         document.query_selector("p[")

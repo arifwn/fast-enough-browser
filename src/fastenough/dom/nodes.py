@@ -195,13 +195,22 @@ class ParentNode(Node):
     def query_selector(self, selector):
         """Return the first descendant element matching ``selector``, or ``None``.
 
-        Raises ``fastenough.css.selectors.SelectorError`` for an invalid selector.
+        An ``Element`` is its own scoping root: ``:scope`` and a top-level
+        ``&`` match it, so ``query_selector(":scope > p")`` finds its child
+        paragraphs. A ``Document`` or ``DocumentFragment`` passes no scope,
+        and ``:scope`` means the tree root. Raises
+        ``fastenough.css.selectors.SelectorError`` for an invalid selector.
         """
-        return next(selectors.compile(selector).select(self), None)
+        scope = self if isinstance(self, Element) else None
+        return next(selectors.compile(selector).select(self, scope=scope), None)
 
     def query_selector_all(self, selector):
-        """Return every descendant element matching ``selector``, in document order."""
-        return list(selectors.compile(selector).select(self))
+        """Return every descendant element matching ``selector``, in document order.
+
+        The scoping-root rules are those of ``query_selector``.
+        """
+        scope = self if isinstance(self, Element) else None
+        return list(selectors.compile(selector).select(self, scope=scope))
 
     def _insert_node(self, node, reference):
         """Insert a single node without validating it."""
@@ -513,8 +522,12 @@ class Element(ParentNode):
         return self._class_list
 
     def matches(self, selector):
-        """Return whether this element matches ``selector``."""
-        return selectors.compile(selector).matches(self)
+        """Return whether this element matches ``selector``.
+
+        The element is the scoping root: ``:scope`` and a top-level ``&``
+        match it.
+        """
+        return selectors.compile(selector).matches(self, scope=self)
 
     @property
     def inner_html(self):

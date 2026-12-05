@@ -30,6 +30,15 @@ def test_parse_stylesheet_compiles_selectors_and_keeps_order():
     ]
 
 
+def test_a_forgiving_is_selector_is_kept():
+    """Style rules keep the normal list, but :is() items are forgiving."""
+    sheet = css.parse_stylesheet(":is(p, :bogus) { color: red }")
+
+    assert sheet.dropped_rules == 0
+    (rule,) = sheet.style_rules()
+    assert rule.selector_text == ":is(p, :bogus)"
+
+
 def test_media_rule_holds_its_compiled_children():
     sheet = css.parse_stylesheet(
         "@MEDIA screen and (min-width: 600px) { p { color: red } }"

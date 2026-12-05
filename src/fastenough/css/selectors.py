@@ -3,10 +3,12 @@
 Supported: type and universal selectors, ``#id``, ``.class``, attribute selectors
 (``[a]``, ``=``, ``~=``, ``|=``, ``^=``, ``$=``, ``*=``, with the ``i``/``s`` flags),
 the descendant, child (``>``), next-sibling (``+``) and subsequent-sibling (``~``)
-combinators, selector lists, and the pseudo-classes ``:root``, ``:first-child``,
-``:last-child``, ``:only-child``, ``:first-of-type``, ``:last-of-type``,
-``:only-of-type``, ``:nth-child()``, ``:nth-last-child()``, ``:nth-of-type()``,
-``:nth-last-of-type()``, ``:not()``, ``:is()``, ``:where()``, ``:link``,
+combinators, selector lists, and the pseudo-classes ``:root``, ``:scope``,
+``:empty``, ``:first-child``, ``:last-child``, ``:only-child``,
+``:first-of-type``, ``:last-of-type``, ``:only-of-type``, ``:nth-child()``,
+``:nth-last-child()``, ``:nth-of-type()``, ``:nth-last-of-type()``,
+``:nth-child(An+B of S)`` and ``:nth-last-child(An+B of S)``, ``:not()``,
+``:is()``, ``:where()``, ``:link``,
 ``:any-link`` (HTML ``a`` and ``area`` elements with an ``href`` attribute),
 ``:visited`` (never matches, because there is no history), ``:heading`` /
 ``:heading(...)``, the interaction pseudo-classes ``:hover``, ``:active``,
@@ -18,24 +20,42 @@ pseudo-classes ``:enabled``, ``:disabled``, ``:checked``, ``:default``,
 ``:placeholder-shown``.
 
 Logical pseudo-classes (``:is()``, ``:where()`` and ``:not()``) may nest, but
-only up to :data:`MAX_NESTING_DEPTH` levels. A deeper selector raises
+only up to :data:`MAX_NESTING_DEPTH` levels, and the ``of S`` list of
+``:nth-child()`` counts one level like them. A deeper selector raises
 ``SelectorError``, so the selector parser's recursion stays bounded and a
 hostile stylesheet cannot crash it. This is an implementation limit, like the
 ones browsers have; it is far past any real-world selector.
+
+The argument of ``:is()`` and ``:where()`` is a ``<forgiving-selector-list>``
+(Selectors 4 §16.1): each item, the text up to the next top-level ``,`` or the
+closing ``)``, is parsed on its own, and one that fails to parse, or that does
+not end exactly at that boundary, is dropped. ``:is(.a, :bogus)`` therefore
+matches like ``.a``, and a list whose every item was dropped, or that was
+written empty, is valid, matches nothing and has zero specificity, with
+``:is()`` taking its specificity from its kept items only. ``:not()``, the
+``of S`` list, top-level selector lists and ``compile_relative`` lists stay
+unforgiving, and nesting-limit violations are never forgiven. :func:`compile`
+takes ``strict=True`` to parse the forgiving lists unforgivingly instead; the
+``@supports selector()`` condition uses it, because a selector counts as
+supported only when every part of it is accepted, even inside a forgiving
+list.
 
 The nesting selector ``&`` is a simple selector that may appear anywhere in a
 compound (``&.x``, ``.x&``, ``div&``, ``&&``). A type selector still has to
 come first, so ``&div`` raises ``SelectorError`` while ``div&`` is valid. An
 escaped ``\26`` is an ident and an ``&`` inside an attribute string is not the
 nesting selector. With a parent it matches like ``:is()`` over the parent's
-selector list and takes that list's largest specificity; without a parent
-(a top-level ``&`` or ``compile("&")``) it matches the root element as
-``:scope`` would and has zero specificity, because this engine has no
-``:scope`` yet. ``compile_relative(text, parent)`` parses a
+selector list and takes that list's largest specificity; without a parent (a
+top-level ``&`` or ``compile("&")``) it represents the same element as
+``:scope``, as CSS Nesting defines, and keeps zero specificity.
+``compile_relative(text, parent)`` parses a
 ``<relative-selector-list>``: an item that starts with a combinator gets an
 implicit ``&`` and that combinator, one that contains ``&`` anywhere is used as
 written, and any other item gets an implicit descendant ``&``. The combined
 ``&`` and logical pseudo-class depth is capped at :data:`MAX_NESTING_DEPTH`.
+An item dropped from a forgiving list restores the parser state it may have
+changed, so a dropped ``&`` does not decide whether a relative item gets an
+implicit one.
 
 Matching is iterative. A complex selector is matched right to left with an
 explicit stack and the usual WebKit/Servo failure statuses, so a chain of
@@ -55,14 +75,51 @@ across its traversal, ``Selector.matches``/``ComplexSelector.matches`` pass
 the caller's dict to their inner matches (a fresh one when not given), and
 the cascade keeps one for its lifetime (a resolver is already invalid after a
 DOM mutation). The same dict also carries entries with a string first item,
-which cannot collide with the ``(id, id)`` selector entries: ``:nth-*``
-position tables per parent, and the per-element ancestor-chain answers of
-``_states`` (the disabled-fieldset rule and editability), each holding strong
-references so no id can be reused while the entry exists. There is no
+which cannot collide with the ``(id, id)`` selector entries: the scoping
+root, ``:nth-*`` position tables per parent (keyed by the ``of S`` tuple as
+well when there is one), and the per-element ancestor-chain answers of
+``_states`` (the disabled-fieldset rule, the nearest select, the
+option-disabled boundary and editability), each holding strong references so
+no id can be reused while the entry exists. There is no
 module-level cache, since embedders mutate the DOM between calls. Without
 this memo, nested logical pseudo-classes whose arguments contain combinators
 take time exponential in the nesting depth; CSS Nesting makes such selectors
 easy to write.
+
+``:scope`` matches the scoping root: the element passed as ``scope=`` to
+``matches`` or ``select``, by identity, or with no root the element with no
+parent element, as ``:root`` does (Selectors 4: "the root of the tree the
+element is in"). The root is stored in the memo dict under the private
+``("scope",)`` key by the top-level call of a selector that can read it (one
+containing ``:scope`` or a nesting selector), not threaded through every
+match, so inner results that depend on it are memoized normally, but one
+dict must never serve two different roots: a call whose ``scope`` differs
+from the recorded one raises ``ValueError``. A selector that cannot read the
+root skips the record, because its result is the same under every root; the
+cascade's selectors are all like that, so its long-lived dict carries no
+record. ``dom`` passes the element
+itself for ``Element.query_selector``, ``query_selector_all`` and
+``matches``, and no scope for a ``Document`` or ``DocumentFragment``, so
+``div.query_selector(":scope > p")`` and ``div.query_selector("& > p")``
+both find the div's child paragraphs. A virtual scoping root (a document or
+fragment acting as the parent of its top-level elements) is not modeled.
+
+``:empty`` matches an element with no element children and no non-empty
+text, read through the optional ``text_content`` protocol property, which
+missing means empty. Comments do not count, and a ``template`` with contents
+is empty, because its contents are not its children. Selectors 4 also allows
+document white space, but no browser ships that, so an element whose only
+text is white space is not empty here either.
+
+``:nth-child(An+B of S)`` and ``:nth-last-child(An+B of S)`` match an
+element that matches ``S`` and is the An+Bth of its inclusive siblings that
+match ``S``. ``S`` is an unforgiving ``<complex-real-selector-list>``, parsed
+like the argument of ``:is()`` and counting one nesting level; the
+specificity is that of a pseudo-class plus the largest specificity in ``S``,
+and the ``of`` keyword is only valid for these two pseudo-classes. Positions
+reuse the ``:nth-*`` walk and per-parent tables, keyed by the ``S`` tuple as
+well, and the walk counts every sibling stepped over while the position
+counts only the ones matching ``S``.
 
 ``:heading`` matches HTML ``h1`` to ``h6``. The heading level is the digit of
 the element's tag name. The HTML ``headingoffset`` attribute changes the
@@ -91,7 +148,7 @@ does not model value sanitization.
 
 Anything else (pseudo-elements, namespaces, other pseudo-classes such as
 ``:valid``, ``:indeterminate``, ``:state()``, ``:dir()``, ``:lang()``,
-``:scope``, ``:has()``, ``:empty`` and the media states) raises
+``:has()`` and the media states) raises
 ``SelectorError`` instead of silently matching nothing. A pseudo-class that
 parsed but was always false where a browser would match it would make
 ``@supports selector(...)`` lie, so validity and the other missing models stay
@@ -111,7 +168,8 @@ not depend on ``fastenough.dom``:
 - ``pseudo_class_state(name)`` (optional): the state hook described above;
   an element without it is a normal element,
 - ``text_content`` (optional): concatenated text, used by ``:placeholder-shown``
-  on ``textarea`` elements; missing means the default (not shown).
+  on ``textarea`` elements and by ``:empty``; missing means the default (not
+  shown for the former, empty for the latter).
 
 Type selectors and attribute selector names are ASCII case-insensitive against HTML
 elements and case-sensitive against foreign (SVG and MathML) elements. Namespace
@@ -151,19 +209,30 @@ MAX_NESTING_DEPTH = 32
 
 _WHITESPACE = " \t\n\r\f"
 _ASCII_WHITESPACE = re.compile(r"[ \t\n\r\f]+")
+# The An+B microsyntax, matched case-insensitively at the current position.
+# The character after the match must not be a name character (checked by the
+# caller), so "2nof" is a dimension token, not "2n" followed by the "of" of
+# :nth-child(An+B of S).
 _NTH = re.compile(
-    r"(?P<a>[+-]?\d*)n\s*(?:(?P<sign>[+-])\s*(?P<b>\d+))?|(?P<int>[+-]?\d+)",
+    r"(?P<odd>odd)|(?P<even>even)|(?P<a>[+-]?\d*)n"
+    r"(?:[ \t\n\r\f]*(?P<sign>[+-])[ \t\n\r\f]*(?P<b>\d+))?|(?P<int>[+-]?\d+)",
+    re.IGNORECASE,
 )
 _NTH_FUNCTIONS = frozenset(
     {"nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"}
 )
 _LOGICAL_FUNCTIONS = frozenset({"not", "is", "where"})
+# The bracket pairs the forgiving-list item scanner tracks. A closer pops only
+# a matching opener; an unmatched closer is part of the item.
+_BRACKETS = {"(": ")", "[": "]", "{": "}"}
 # Pseudo-classes without arguments, expressed as equivalent filters.
 # ("state", name) pseudo-classes are decided by the element's optional
 # pseudo_class_state hook and default to false (ADR 0014); the rest derive
 # from the tree through _states when the hook is absent or returns None.
 _SIMPLE_PSEUDO_CLASSES = {
     "root": ("root",),
+    "scope": ("scope",),
+    "empty": ("empty",),
     "first-child": ("nth", "nth-child", 0, 1),
     "last-child": ("nth", "nth-last-child", 0, 1),
     "first-of-type": ("nth", "nth-of-type", 0, 1),
@@ -209,6 +278,38 @@ class SelectorError(ValueError):
     """Raised for a selector that is invalid or uses an unsupported feature."""
 
 
+class _DepthError(SelectorError):
+    """A nesting limit violation, which forgiving lists never forgive.
+
+    :func:`compile` raises this when logical pseudo-classes nest past
+    :data:`MAX_NESTING_DEPTH`, so the parser's recursion stays bounded even
+    while a forgiving list is dropping invalid items around it.
+    """
+
+
+class _ParseError(SelectorError):
+    """A parse error whose message names the position lazily.
+
+    The parser raises these instead of plain :class:`SelectorError`; the
+    message, which reprs the whole selector text, is built only when someone
+    reports the error. Forgiving lists drop items by catching parse errors,
+    and formatting that message for every dropped item would make a long
+    list quadratic.
+    """
+
+    def __init__(self, message: str, pos: int, text: str):
+        super().__init__(message)
+        self._parse_message = message
+        self._parse_pos = pos
+        self._parse_text = text
+
+    def __str__(self):
+        return (
+            f"{self._parse_message} at position {self._parse_pos} "
+            f"in {self._parse_text!r}"
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class _Compound:
     type_name: str | None  # None or "*" match any element
@@ -221,18 +322,19 @@ class _Nesting:
 
     ``parents`` is the parent rule's tuple of complex selectors, or ``None``
     when there is no parent (a top-level ``&``, which means ``:scope``).
-    ``specificity`` and ``depth`` are computed once, from the parent list, so
-    repr, equality, hashing and specificity never walk into the parent. The
-    object compares and hashes by identity, which keeps a deeply nested (or
-    shared) parent DAG from expanding structurally.
+    ``specificity``, ``depth`` and ``scoped`` are computed once, from the
+    parent list, so repr, equality, hashing and specificity never walk into
+    the parent. The object compares and hashes by identity, which keeps a
+    deeply nested (or shared) parent DAG from expanding structurally.
     """
 
-    __slots__ = ("depth", "parents", "specificity")
+    __slots__ = ("depth", "parents", "scoped", "specificity")
 
-    def __init__(self, parents, specificity, depth):
+    def __init__(self, parents, specificity, depth, scoped):
         self.parents = parents
         self.specificity = specificity
         self.depth = depth
+        self.scoped = scoped
 
     def __repr__(self):
         return "&"
@@ -255,6 +357,7 @@ class ComplexSelector:
     memoize: bool = False
     depth: int = 0
     keys: tuple[tuple[str, str], ...] = ()
+    scoped: bool = False
 
     def __post_init__(self):
         a = b = c = 0
@@ -272,9 +375,14 @@ class ComplexSelector:
                         or any(parent.memoize for parent in item.parents)
                     ):
                         memoize = True
-                elif item[0] in _LOGICAL_FUNCTIONS and any(
-                    selector.memoize for selector in item[1]
-                ):
+                elif (
+                    item[0] in _LOGICAL_FUNCTIONS
+                    and any(selector.memoize for selector in item[1])
+                ) or item[0] == "nth-of":
+                    # An of S filter is expensive to evaluate (sibling walks
+                    # and position tables, recursively through S), so a
+                    # compound with one is always worth memoizing, even a
+                    # single-compound one.
                     memoize = True
             if nesting_count > 1:
                 memoize = True
@@ -283,6 +391,9 @@ class ComplexSelector:
         object.__setattr__(self, "memoize", memoize)
         object.__setattr__(self, "depth", depth)
         object.__setattr__(self, "keys", self._compute_keys())
+        object.__setattr__(
+            self, "scoped", any(_compound_scoped(c) for c in self.compounds)
+        )
 
     def _compute_keys(self):
         compound = self.compounds[-1]
@@ -303,18 +414,28 @@ class ComplexSelector:
                 break
         return tuple(keys)
 
-    def matches(self, element, cache=None) -> bool:
+    def matches(self, element, cache=None, *, scope=None) -> bool:
         """Whether ``element`` matches; ``cache`` is shared across inner matches.
 
-        Only inner selectors (behind ``:is()``-like pseudo-classes or ``&``)
-        consult ``cache``; this selector's own result is never stored, so
-        passing one ``cache`` dict across many elements is safe: entries are
-        keyed by selector identity and element identity, and hold strong
-        references to both so neither id can be reused while the entry
-        exists.
+        ``scope`` is the scoping root element for ``:scope`` and a top-level
+        ``&``, or ``None`` when there is none (then ``:scope`` matches an
+        element with no parent element, as ``:root`` does). A selector that
+        can read the root stores it in ``cache`` under a private key rather
+        than threading it through every match, so a dict must never serve
+        two different roots: a call whose ``scope`` differs from the one a
+        passed dict already holds raises ``ValueError``. A selector that
+        cannot read the root skips the record, because its result is the
+        same under every root. Only inner selectors (behind ``:is()``-like
+        pseudo-classes or ``&``) consult ``cache``; this selector's own
+        result is never stored, so passing one ``cache`` dict across many
+        elements is safe: entries are keyed by selector identity and element
+        identity, and hold strong references to both so neither id can be
+        reused while the entry exists.
         """
         if cache is None:
             cache = {}
+        if self.scoped:
+            _bind_scope(cache, scope)
         return _match_from(self, len(self.compounds) - 1, element, cache)
 
     def rightmost_keys(self) -> tuple[tuple[str, str], ...]:
@@ -339,46 +460,73 @@ class ComplexSelector:
 class Selector:
     """A compiled selector list. Create one with ``compile()``."""
 
-    __slots__ = ("selectors", "text")
+    __slots__ = ("scoped", "selectors", "text")
 
     def __init__(self, text: str, selectors: tuple[ComplexSelector, ...]):
         self.text = text
         self.selectors = selectors
+        self.scoped = any(selector.scoped for selector in selectors)
 
     def __repr__(self):
         return f"<Selector {self.text!r}>"
 
-    def matches(self, element, cache=None) -> bool:
+    def matches(self, element, cache=None, *, scope=None) -> bool:
         """Return whether ``element`` matches any selector in the list.
 
         ``cache`` is passed to the inner selectors; one dict may be shared
         across elements of the same tree. Without it, a fresh dict is used.
+        ``scope`` is the scoping root for ``:scope`` and a top-level ``&``;
+        a selector that can read the root stores it in ``cache``, so the
+        same dict cannot be reused with a different root (``ValueError``).
         Only inner selectors (behind ``:is()``-like pseudo-classes or ``&``)
         are memoized; the list's own result is never stored.
         """
         if cache is None:
             cache = {}
-        return any(selector.matches(element, cache) for selector in self.selectors)
+        if self.scoped:
+            _bind_scope(cache, scope)
+        return any(
+            _match_from(selector, len(selector.compounds) - 1, element, cache)
+            for selector in self.selectors
+        )
 
-    def select(self, root):
-        """Yield matching descendants of ``root`` (not ``root`` itself) in document order."""
+    def select(self, root, *, scope=None):
+        """Yield matching descendants of ``root`` (not ``root`` itself) in document order.
+
+        ``scope`` is the scoping root element for ``:scope`` and a top-level
+        ``&``, or ``None`` when there is none: ``document.querySelector`` and
+        an element's own queries differ that way. One memo dict serves the
+        whole traversal; a selector that can read the root binds it once.
+        """
         cache = {}
+        if self.scoped:
+            _bind_scope(cache, scope)
         stack = list(reversed(list(root.element_children())))
         while stack:
             element = stack.pop()
-            if self.matches(element, cache):
+            if any(
+                _match_from(selector, len(selector.compounds) - 1, element, cache)
+                for selector in self.selectors
+            ):
                 yield element
             stack.extend(reversed(list(element.element_children())))
 
 
 @functools.lru_cache(maxsize=512)
-def compile(text: str) -> Selector:
+def compile(text: str, *, strict: bool = False) -> Selector:
     """Parse a selector list, raising ``SelectorError`` if it is invalid.
 
-    ``&`` is accepted with the no-parent meaning, like a top-level ``&``:
-    it matches the root element as ``:scope`` does and has zero specificity.
+    The argument of ``:is()`` and ``:where()`` is a
+    ``<forgiving-selector-list>``: an item that fails to parse is dropped and
+    the rest still match, and a list whose every item was dropped (or that was
+    written empty) is valid and matches nothing. With ``strict=True`` those
+    lists are parsed unforgivingly, so any invalid item raises
+    ``SelectorError``; ``@supports selector()`` uses that, because a selector
+    counts as supported only when every part of it is accepted. ``&`` is
+    accepted with the no-parent meaning, like a top-level ``&``: it matches
+    the root element as ``:scope`` does and has zero specificity.
     """
-    return Selector(text, tuple(_Parser(text).parse()))
+    return Selector(text, tuple(_Parser(text, strict=strict).parse()))
 
 
 def compile_relative(text: str, parent) -> Selector:
@@ -414,15 +562,19 @@ def split_ascii_whitespace(value: str) -> list[str]:
 
 
 class _Parser:
-    def __init__(self, text: str, *, parent=None, relative: bool = False):
+    def __init__(
+        self, text: str, *, parent=None, relative: bool = False, strict: bool = False
+    ):
         self.text = text
         self.pos = 0
         self.depth = 0
         self.relative = relative
+        self.strict = strict
         if parent is None:
             self.parent_selectors = None
             self.parent_specificity = (0, 0, 0)
             self.parent_depth = 0
+            self.parent_scoped = True  # a top-level & means :scope
         else:
             self.parent_selectors = parent.selectors
             self.parent_specificity = max(
@@ -432,6 +584,7 @@ class _Parser:
             self.parent_depth = max(
                 (selector.depth for selector in parent.selectors), default=0
             )
+            self.parent_scoped = any(selector.scoped for selector in parent.selectors)
         self.nesting_filter = None
         self.saw_nesting = False
 
@@ -445,11 +598,16 @@ class _Parser:
                 self.parent_selectors,
                 self.parent_specificity,
                 self.parent_depth + 1,
+                self.parent_scoped,
             )
         return self.nesting_filter
 
     def error(self, message: str):
-        raise SelectorError(f"{message} at position {self.pos} in {self.text!r}")
+        raise _ParseError(message, self.pos, self.text)
+
+    def depth_error(self, message: str):
+        """Raise the nesting-limit error, which forgiving lists re-raise."""
+        raise _DepthError(f"{message} at position {self.pos} in {self.text!r}")
 
     def peek(self, offset: int = 0) -> str:
         index = self.pos + offset
@@ -480,6 +638,89 @@ class _Parser:
                 self.error("unexpected end of selector")
             else:
                 self.error(f"unexpected {char!r}")
+
+    def parse_forgiving_list(self) -> list[ComplexSelector]:
+        """Parse a ``<forgiving-selector-list>`` up to the closing ``)``.
+
+        Each item, the text up to the next top-level ``,`` or the ``)``, is
+        parsed on its own; one that fails to parse, or that does not end
+        exactly at that boundary, is dropped, and the remaining items form the
+        list, which may be empty (Selectors 4 §16.1). ``_DepthError`` is
+        re-raised, never forgiven, so the nesting limit keeps bounding the
+        parser. Parser state a failed item may have changed is restored: in
+        particular ``saw_nesting``, so a dropped ``&`` does not decide whether
+        a relative item gets an implicit one.
+        """
+        selectors = []
+        while True:
+            self.skip_whitespace()
+            start = self.pos
+            saved_nesting = self.saw_nesting
+            try:
+                selectors.append(self.parse_complex())
+            except _DepthError:
+                raise
+            except SelectorError:
+                self.pos = start
+                self._find_item_end()
+                self.saw_nesting = saved_nesting
+            self.skip_whitespace()
+            char = self.peek()
+            if char == ",":
+                self.pos += 1
+            elif char == ")":
+                return selectors
+            elif char == "":
+                self.error("unexpected end of selector")
+            else:
+                self.error(f"unexpected {char!r}")
+
+    def _find_item_end(self):
+        """Move ``self.pos`` to the top-level ``,`` or ``)`` ending a bad item.
+
+        Scans forward from ``self.pos`` with a stack for ``()``, ``[]`` and
+        ``{}`` pairs, skipping strings (a quote up to the matching quote, a
+        newline or the end, with ``\\`` escaping the next character) and
+        ``\\`` escapes outside them. Only a ``,`` or ``)`` with an empty stack
+        ends the item; an unmatched ``]`` or ``}`` is part of it, and a ``)``
+        inside an unclosed ``[`` or ``{`` is too, as in CSS tokenization.
+        Reaching the end of the text means the list was never closed, so the
+        whole selector is invalid and ``SelectorError`` is raised. The scan is
+        linear, and nesting levels are capped, so nested forgiving lists
+        re-scan an item at most once per level.
+        """
+        text = self.text
+        length = len(text)
+        index = self.pos
+        stack = []
+        while index < length:
+            char = text[index]
+            if char in ("'", '"'):
+                index += 1
+                while index < length:
+                    inner = text[index]
+                    if inner == "\\":
+                        index += 2
+                    elif inner == char:
+                        index += 1
+                        break
+                    elif inner == "\n":
+                        break
+                    else:
+                        index += 1
+                continue
+            if char == "\\":
+                index += 2
+                continue
+            if char in _BRACKETS:
+                stack.append(char)
+            elif stack and char == _BRACKETS[stack[-1]]:
+                stack.pop()
+            elif not stack and (char == "," or char == ")"):
+                self.pos = index
+                return
+            index += 1
+        self.error("expected ')'")
 
     def parse_relative_complex(self) -> ComplexSelector:
         """Parse one item of a relative selector list and make it absolute."""
@@ -614,23 +855,25 @@ class _Parser:
             return ("heading", levels)
         if name in _LOGICAL_FUNCTIONS:
             if self.depth >= MAX_NESTING_DEPTH:
-                self.error(
-                    f"logical pseudo-classes nest deeper than {MAX_NESTING_DEPTH}"
+                self.depth_error(
+                    f"logical pseudo-classes and 'of' lists nest deeper than "
+                    f"{MAX_NESTING_DEPTH}"
                 )
             self.depth += 1
             outer_relative = self.relative
             self.relative = False
             try:
-                selectors_ = self.parse_selector_list(stop=")")
+                if name in ("is", "where") and not self.strict:
+                    selectors_ = self.parse_forgiving_list()
+                else:
+                    selectors_ = self.parse_selector_list(stop=")")
             finally:
                 self.relative = outer_relative
                 self.depth -= 1
             self.pos += 1  # )
             return (name, tuple(selectors_))
         if name in _NTH_FUNCTIONS:
-            a, b = self.parse_nth()
-            self.pos += 1  # )
-            return ("nth", name, a, b)
+            return self.parse_nth(name)
         self.error(f"unsupported pseudo-class ':{name}()'")
 
     def parse_heading_levels(self) -> frozenset[int]:
@@ -647,29 +890,76 @@ class _Parser:
             levels.append(int(part))
         return frozenset(levels)
 
-    def parse_nth(self) -> tuple[int, int]:
-        end = self.text.find(")", self.pos)
-        if end == -1:
-            self.error("expected ')'")
-        argument = self.text[self.pos : end].strip(_WHITESPACE).lower()
-        self.pos = end
+    def _at_keyword(self, word: str) -> bool:
+        """Whether the input at the position is the ident ``word``.
 
-        if argument == "odd":
-            return (2, 1)
-        if argument == "even":
-            return (2, 0)
-        match = _NTH.fullmatch(argument)
+        The characters must equal ``word`` ASCII-case-insensitively, and the
+        character after them must not be a name character, so ``ofx`` is not
+        the keyword ``of``.
+        """
+        end = self.pos + len(word)
+        if self.text[self.pos : end].lower() != word:
+            return False
+        return not self.is_name_char(len(word))
+
+    def parse_nth(self, name: str) -> tuple:
+        """Parse an ``:nth-*()`` argument: ``An+B``, optionally ``of S``.
+
+        ``An+B`` is matched by a regex anchored at the current position, so
+        ``S`` keeps its case, and the character after it must not be a name
+        character, so ``2nof`` is invalid. ``nth-child`` and ``nth-last-child``
+        then accept optional whitespace and the ident ``of`` (case-insensitive)
+        followed by a ``<complex-real-selector-list>`` up to the closing ``)``;
+        it is not forgiving and counts one level toward
+        :data:`MAX_NESTING_DEPTH`, like the argument of ``:is()``.
+        """
+        self.skip_whitespace()
+        match = _NTH.match(self.text, self.pos)
         if match is None:
-            self.error(f"invalid :nth argument {argument!r}")
-        if match["int"] is not None:
-            return (0, int(match["int"]))
-        a = {"": 1, "+": 1, "-": -1}.get(match["a"])
-        if a is None:
-            a = int(match["a"])
-        b = int(match["b"] or 0)
-        if match["sign"] == "-":
-            b = -b
-        return (a, b)
+            self.error("invalid :nth argument")
+        self.pos = match.end()
+        if match["odd"] is not None:
+            a, b = 2, 1
+        elif match["even"] is not None:
+            a, b = 2, 0
+        elif match["int"] is not None:
+            a, b = 0, int(match["int"])
+        else:
+            a = {"": 1, "+": 1, "-": -1}.get(match["a"])
+            if a is None:
+                a = int(match["a"])
+            b = int(match["b"] or 0)
+            if match["sign"] == "-":
+                b = -b
+        if self.is_name_char():
+            self.error("invalid :nth argument")
+        self.skip_whitespace()
+        if self._at_keyword("of"):
+            if name not in ("nth-child", "nth-last-child"):
+                self.error(f":{name}() has no 'of S' argument")
+            if self.depth >= MAX_NESTING_DEPTH:
+                self.depth_error(
+                    f"logical pseudo-classes and 'of' lists nest deeper than "
+                    f"{MAX_NESTING_DEPTH}"
+                )
+            self.pos += 2  # of
+            self.depth += 1
+            outer_relative = self.relative
+            self.relative = False
+            try:
+                selectors_ = self.parse_selector_list(stop=")")
+            finally:
+                self.relative = outer_relative
+                self.depth -= 1
+            self.pos += 1  # )
+            return ("nth-of", name, a, b, tuple(selectors_))
+        char = self.peek()
+        if char == ")":
+            self.pos += 1
+            return ("nth", name, a, b)
+        if char == "":
+            self.error("expected ')'")
+        self.error("invalid :nth argument")
 
     # Tokens
 
@@ -869,6 +1159,58 @@ def _pseudo_class_state(element, name):
     return hook(name)
 
 
+# The scoping root a memo dict is bound to. The value is a 1-tuple holding a
+# strong reference to the root (or None), like every memo entry, so an absent
+# record is distinguishable from a recorded "no scope".
+_SCOPE_KEY = ("scope",)
+
+
+def _bind_scope(cache, scope):
+    """Record the scoping root a memo dict is used with, once per dict.
+
+    The top-level ``matches``/``select`` call of a selector that can read the
+    root stores it under ``("scope",)``. Inner results that depend on
+    ``:scope`` are memoized in the same dict, so it must never serve two
+    different roots: a call whose ``scope`` differs from the recorded one
+    raises ``ValueError``. A selector that cannot read the root never touches
+    the record, because its result is the same under every root; the
+    cascade's selectors are all like that, so its long-lived dict carries no
+    record and the hot path pays no check.
+    """
+    record = cache.get(_SCOPE_KEY)
+    if record is None:
+        cache[_SCOPE_KEY] = (scope,)
+        return
+    if record[0] is not scope:
+        raise ValueError("a selector memo cannot be reused with a different scope")
+
+
+def _match_scope(element, cache) -> bool:
+    """:scope's rule: the scoping root, or the tree root without one.
+
+    Selectors 4: with no scoping root, ``:scope`` represents the root of the
+    tree the element is in, as ``:root`` does.
+    """
+    record = cache.get(_SCOPE_KEY)
+    if record is not None and record[0] is not None:
+        return element is record[0]
+    return element.parent_element is None
+
+
+def _is_empty(element) -> bool:
+    """:empty's default: no element children and no non-empty text.
+
+    Comments do not count, and a ``template`` with contents is empty, because
+    its contents are not children of the ``template`` element. Selectors 4
+    would also allow document white space, but no browser ships that, so an
+    element whose only text is white space is not empty here.
+    """
+    if next(iter(element.element_children()), None) is not None:
+        return False
+    text = getattr(element, "text_content", None)
+    return text is None or text == ""
+
+
 def _match_compound(compound: _Compound, element, cache) -> bool:
     type_name = compound.type_name
     if type_name not in (None, "*"):
@@ -912,8 +1254,8 @@ def _match_nesting(nesting: _Nesting, element, cache) -> bool:
     """Match ``&``: the parent's selector list, or ``:scope`` without a parent."""
     parents = nesting.parents
     if parents is None:
-        # There is no :scope yet, so a top-level & is the root element.
-        return element.parent_element is None
+        # CSS Nesting: with no parent, & represents the same element as :scope.
+        return _match_scope(element, cache)
     return any(_match_inner(selector, element, cache) for selector in parents)
 
 
@@ -979,6 +1321,17 @@ def _match_filter(item: tuple, element, cache) -> bool:
             )
         case ("is" | "where", selectors):
             return any(_match_inner(selector, element, cache) for selector in selectors)
+        # The 5c filters sit at the end, so the hot filters above keep their
+        # position in the case chain.
+        case ("nth-of", kind, a, b, selectors_):
+            if not _match_of_list(selectors_, element, cache):
+                return False
+            position = _nth_of_position(element, kind, a, b, selectors_, cache)
+            return position is not None and _nth_matches(a, b, position)
+        case ("scope",):
+            return _match_scope(element, cache)
+        case ("empty",):
+            return _is_empty(element)
     raise AssertionError(f"unknown selector filter {item!r}")
 
 
@@ -1099,6 +1452,80 @@ def _build_nth_table(parent, kind):
     return (positions, parent, tuple(children))
 
 
+def _match_of_list(selectors_, element, cache) -> bool:
+    """Whether ``element`` matches one selector of an ``of S`` list."""
+    return any(_match_inner(selector, element, cache) for selector in selectors_)
+
+
+def _nth_of_position(element, kind, a, b, selectors_, cache):
+    """1-based index of ``element`` among the siblings that match ``S``.
+
+    Like :func:`_nth_position`: with ``a <= 0`` the walk stops once the
+    position passes ``b``, and otherwise it gives up after
+    :data:`_NTH_WALK_LIMIT` siblings and reads a position table keyed by the
+    parent and the ``S`` tuple. A table that already exists is read before
+    the walk: ``of S`` positions are recomputed at every level of a nested
+    ``of S`` and for every element of a long sibling list, and walking 32
+    siblings for each would make deep nesting quadratic. The steps count
+    every sibling walked, matching or not; the position counts only the
+    matching ones. Without a parent element the plain walk is kept.
+    """
+    parent = element.parent_element
+    if parent is not None:
+        table = cache.get(("nth-of", kind, id(selectors_), id(parent)))
+        if table is not None:
+            return table[0].get(id(element))
+    from_end = "last" in kind
+    position = 1
+    sibling = (
+        element.next_element_sibling if from_end else element.previous_element_sibling
+    )
+    steps = 0
+    while sibling is not None:
+        if _match_of_list(selectors_, sibling, cache):
+            position += 1
+            if a <= 0 and position > b:
+                return None
+        steps += 1
+        if steps >= _NTH_WALK_LIMIT and parent is not None:
+            return _nth_of_table_position(element, kind, selectors_, parent, cache)
+        sibling = (
+            sibling.next_element_sibling
+            if from_end
+            else sibling.previous_element_sibling
+        )
+    return position
+
+
+def _nth_of_table_position(element, kind, selectors_, parent, cache):
+    """The element's position from the parent's ``of S`` table in ``cache``."""
+    key = ("nth-of", kind, id(selectors_), id(parent))
+    table = cache.get(key)
+    if table is None:
+        table = _build_nth_of_table(parent, kind, selectors_, cache)
+        cache[key] = table
+    return table[0].get(id(element))
+
+
+def _build_nth_of_table(parent, kind, selectors_, cache):
+    """Positions of the children of ``parent`` that match ``S``, as ``kind`` counts them.
+
+    Built in one pass over ``parent.element_children()``, with ``S`` matched
+    through the memo, and reused for every child of that parent under the same
+    ``S``. The entry holds strong references to the parent, the children
+    tuple and the ``S`` tuple, so no id can be reused while it exists.
+    """
+    from_end = "last" in kind
+    children = tuple(parent.element_children())
+    positions = {}
+    position = 0
+    for child in reversed(children) if from_end else children:
+        if _match_of_list(selectors_, child, cache):
+            position += 1
+            positions[id(child)] = position
+    return (positions, parent, children, selectors_)
+
+
 def _nth_matches(a: int, b: int, position: int) -> bool:
     """Whether position == a*n + b for some integer n >= 0."""
     if a == 0:
@@ -1120,22 +1547,58 @@ def _compound_specificity(compound: _Compound) -> tuple[int, int, int]:
         if kind == "id":
             a += 1
         elif kind in ("not", "is"):
-            sa, sb, sc = max(selector.specificity for selector in item[1])
+            # An empty forgiving list is valid and matches nothing; its
+            # specificity is zero, like :where().
+            sa, sb, sc = max(
+                (selector.specificity for selector in item[1]), default=(0, 0, 0)
+            )
             a, b, c = a + sa, b + sb, c + sc
+        elif kind == "nth-of":
+            sa, sb, sc = max(
+                (selector.specificity for selector in item[4]), default=(0, 0, 0)
+            )
+            a, b, c = a + sa, b + 1 + sb, c + sc
         elif kind != "where":
             b += 1
     return (a, b, c)
 
 
 def _compound_depth(compound: _Compound) -> int:
-    """The deepest logical pseudo-class or nesting level in one compound."""
+    """The deepest logical pseudo-class, ``of S`` or nesting level in a compound."""
     depth = 0
     for item in compound.filters:
         if isinstance(item, _Nesting):
             item_depth = item.depth
         elif item[0] in _LOGICAL_FUNCTIONS:
             item_depth = 1 + max((selector.depth for selector in item[1]), default=0)
+        elif item[0] == "nth-of":
+            item_depth = 1 + max((selector.depth for selector in item[4]), default=0)
         else:
             continue
         depth = max(depth, item_depth)
     return depth
+
+
+def _compound_scoped(compound: _Compound) -> bool:
+    """Whether one compound's result can depend on the scoping root.
+
+    Only ``:scope`` and a nesting selector can read the root, directly or
+    through the selectors inside a logical pseudo-class or an ``of S`` list.
+    A selector with no scoped compound matches the same elements under every
+    scoping root, so its top-level ``matches`` can skip the memo dict's
+    scope record, which keeps the cascade's hot path free of the check.
+    """
+    for item in compound.filters:
+        if isinstance(item, _Nesting):
+            if item.scoped:
+                return True
+        elif (
+            item[0] == "scope"
+            or (
+                item[0] in _LOGICAL_FUNCTIONS
+                and any(selector.scoped for selector in item[1])
+            )
+            or (item[0] == "nth-of" and any(selector.scoped for selector in item[4]))
+        ):
+            return True
+    return False

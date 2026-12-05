@@ -248,7 +248,9 @@ def _parse_selector_function(item):
     if any(isinstance(item, tokenizer.CommaToken) for item in item.arguments):
         return _SelectorFunction(text, False)
     try:
-        selectors.compile(text)
+        # Strict: a selector is supported only when every part of it is
+        # accepted, including items a forgiving :is()/:where() would drop.
+        selectors.compile(text, strict=True)
     except selectors.SelectorError:
         return _SelectorFunction(text, False)
     return _SelectorFunction(text, True)

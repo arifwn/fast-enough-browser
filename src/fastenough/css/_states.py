@@ -10,12 +10,15 @@ The element's ``pseudo_class_state(name)`` hook (ADR 0014) is asked first by
 the selector engine; the helpers here run only when the hook is absent or
 returns ``None``.
 
-Where a helper walks the ancestor chain (the disabled-fieldset rule and
-``contenteditable`` inheritance), the result is memoized in the selector
+Where a helper walks the ancestor chain (the disabled-fieldset rule,
+``contenteditable`` inheritance, the nearest disabled ``select`` and the
+concept-option-disabled boundary), the result is memoized in the selector
 cache under a key whose first item is a string, so it cannot collide with the
 memo's ``(id, id)`` entries. Each entry holds the element itself, so its id
 stays valid while the entry exists, and the walk up stops at the first
 memoized ancestor, so a deep subtree is walked once, not once per element.
+The first ``legend`` child of a fieldset is memoized the same way, because
+every child of a disabled fieldset asks for it.
 
 Approximations, documented per function: there is no value model, so
 ``:checked`` reads the ``checked``/``selected`` attributes instead of
@@ -197,15 +200,27 @@ def is_open(element):
 # :disabled and :enabled
 
 
-def _first_legend_child(fieldset):
-    """The fieldset's first child element that is an HTML ``legend``."""
-    for child in fieldset.element_children():
-        if child.local_name == "legend" and is_html(child):
-            return child
-    return None
+def _first_legend_child(fieldset, cache):
+    """The fieldset's first child element that is an HTML ``legend``.
+
+    Memoized under ``("first-legend", id(fieldset))``, because every child
+    whose ``D`` is computed asks for the same fieldset's legend, and without
+    the memo a flat fieldset with many children rescans them once per child.
+    """
+    key = ("first-legend", id(fieldset))
+    cached = cache.get(key)
+    if cached is None:
+        legend = None
+        for child in fieldset.element_children():
+            if child.local_name == "legend" and is_html(child):
+                legend = child
+                break
+        cached = (legend, fieldset)
+        cache[key] = cached
+    return cached[0]
 
 
-def _in_disabled_fieldset(child, parent):
+def _in_disabled_fieldset(child, parent, cache):
     """The parent side of the disabled-fieldset rule for one child.
 
     True when ``parent`` is an HTML fieldset with a ``disabled`` attribute and
@@ -215,7 +230,7 @@ def _in_disabled_fieldset(child, parent):
         return False
     if parent.get_attribute("disabled") is None:
         return False
-    return child is not _first_legend_child(parent)
+    return child is not _first_legend_child(parent, cache)
 
 
 def fieldset_disabled(element, cache):
@@ -236,7 +251,7 @@ def fieldset_disabled(element, cache):
     value = None
     parent = element.parent_element
     while parent is not None:
-        if _in_disabled_fieldset(chain[-1], parent):
+        if _in_disabled_fieldset(chain[-1], parent, cache):
             value = True
             break
         parent_cached = cache.get(("fieldset-disabled", id(parent)))
@@ -261,35 +276,103 @@ def _select_is_disabled(select, cache):
     )
 
 
+def _nearest_select(element, cache):
+    """The nearest HTML ``select`` ancestor, or ``None`` when there is none.
+
+    ``ns(E) = P`` when ``P``, E's parent element, is an HTML select, else
+    ``ns(P)``, and ``None`` with no parent element. Memoized under
+    ``("nearest-select", id(element))``, computed without recursion: the walk
+    up stops at the first memoized ancestor or a select, then fills the chain
+    downward in one pass. Without the memo, a deep chain under a select makes
+    ``:disabled`` quadratic, because every element walks to the select.
+    """
+    key = ("nearest-select", id(element))
+    cached = cache.get(key)
+    if cached is not None:
+        return cached[0]
+    chain = [element]
+    select = None
+    node = element
+    while True:
+        parent = node.parent_element
+        if parent is None:
+            break
+        if is_html(parent) and parent.local_name == "select":
+            select = parent
+            break
+        parent_cached = cache.get(("nearest-select", id(parent)))
+        if parent_cached is not None:
+            select = parent_cached[0]
+            break
+        chain.append(parent)
+        node = parent
+    for node in chain:
+        cache[("nearest-select", id(node))] = (select, node)
+    return select
+
+
 def _nearest_select_is_disabled(element, cache):
     """Whether the nearest ancestor ``select`` is disabled, or there is none."""
-    ancestor = element.parent_element
-    while ancestor is not None:
-        if ancestor.local_name == "select" and is_html(ancestor):
-            return _select_is_disabled(ancestor, cache)
-        ancestor = ancestor.parent_element
-    return False
+    select = _nearest_select(element, cache)
+    return select is not None and _select_is_disabled(select, cache)
 
 
-def _option_is_disabled(element):
+# The ancestors that stop the concept-option-disabled walk, from the HTML
+# Standard's list: select, hr, datalist, option and optgroup ancestors all
+# decide (or end) it.
+_OPTION_BOUNDARY_NAMES = frozenset({"select", "hr", "datalist", "option", "optgroup"})
+
+
+def _option_boundary(element, cache):
+    """The first boundary ancestor of the concept-option-disabled walk.
+
+    ``nb(E) = P`` when ``P``, E's parent element, is an HTML select, hr,
+    datalist, option or optgroup, else ``nb(P)``, and ``None`` with no parent
+    element. Memoized under ``("option-boundary", id(element))``, computed
+    without recursion like ``_nearest_select``, so a deep chain of options
+    stays linear.
+    """
+    key = ("option-boundary", id(element))
+    cached = cache.get(key)
+    if cached is not None:
+        return cached[0]
+    chain = [element]
+    boundary = None
+    node = element
+    while True:
+        parent = node.parent_element
+        if parent is None:
+            break
+        if is_html(parent) and parent.local_name in _OPTION_BOUNDARY_NAMES:
+            boundary = parent
+            break
+        parent_cached = cache.get(("option-boundary", id(parent)))
+        if parent_cached is not None:
+            boundary = parent_cached[0]
+            break
+        chain.append(parent)
+        node = parent
+    for node in chain:
+        cache[("option-boundary", id(node))] = (boundary, node)
+    return boundary
+
+
+def _option_is_disabled(element, cache):
     """The concept-option-disabled steps: the option's own disability.
 
-    The walk stops at the first ``select``, ``hr``, ``datalist`` or ``option``
-    ancestor (a disabled ancestor select is a separate clause of "actually
-    disabled", handled by the caller), and an ``optgroup`` ancestor decides.
+    The walk stops at the first ``select``, ``hr``, ``datalist``, ``option``
+    or ``optgroup`` ancestor, and an ``optgroup`` boundary decides (a disabled
+    ancestor select is a separate clause of "actually disabled", handled by
+    the caller).
     """
     if element.get_attribute("disabled") is not None:
         return True
-    ancestor = element.parent_element
-    while ancestor is not None:
-        if is_html(ancestor):
-            name = ancestor.local_name
-            if name in ("select", "hr", "datalist", "option"):
-                return False
-            if name == "optgroup":
-                return ancestor.get_attribute("disabled") is not None
-        ancestor = ancestor.parent_element
-    return False
+    boundary = _option_boundary(element, cache)
+    return (
+        boundary is not None
+        and boundary.local_name == "optgroup"
+        and boundary.get_attribute("disabled") is not None
+    )
 
 
 def is_actually_disabled(element, cache):
@@ -314,7 +397,7 @@ def is_actually_disabled(element, cache):
             "disabled"
         ) is not None or _nearest_select_is_disabled(element, cache)
     if name == "option":
-        return _option_is_disabled(element) or _nearest_select_is_disabled(
+        return _option_is_disabled(element, cache) or _nearest_select_is_disabled(
             element, cache
         )
     if name == "fieldset":

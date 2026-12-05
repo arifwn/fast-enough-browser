@@ -924,3 +924,130 @@ def test_one_deep_state_walk_does_not_recurse():
     divs = _deep_inherited_chain("div", {"contenteditable": "true"}, 10_000)
 
     assert selectors.compile("div:read-write").matches(_deepest(divs)) is True
+
+
+@pytest.mark.parametrize(
+    ("build", "selector"),
+    [
+        pytest.param(
+            lambda n: "<fieldset disabled>" + "<input>" * n + "</fieldset>",
+            ":disabled",
+            id="fieldset-inputs",
+        ),
+        pytest.param(
+            lambda n: "<select>" + "<div><option>x" * n + "</select>",
+            "option:disabled",
+            id="select-div-option",
+        ),
+        pytest.param(
+            lambda n: "<select>" + "<div><optgroup>" * n + "</select>",
+            "optgroup:enabled",
+            id="select-div-optgroup",
+        ),
+    ],
+)
+def test_form_state_over_long_lists_scales_linearly(build, selector):
+    """The first-legend, nearest-select and option-boundary walks are memoized.
+
+    The parser lets a ``div`` nest inside a ``select``, so repeated
+    ``<div><option>`` pairs form one deep chain. Before the memo, every
+    child of a disabled fieldset rescanned its siblings for a legend, and
+    every option or optgroup walked its whole ancestor chain, so 4x the
+    input cost 16x the time.
+    """
+
+    def measure(count):
+        document = parse(build(count))
+        compiled = selectors.compile(selector)
+
+        def run():
+            list(compiled.select(document))
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_000)
+    large = measure(8_000)
+
+    assert large < small * 6, f"4x the elements took {large / small:.1f}x as long"
+
+
+# Forgiving :is()/:where() lists must stay linear: a dropped item costs one
+# failed parse attempt and one scan to its end, and nesting levels are capped,
+# so an item is re-scanned at most once per level.
+
+
+def test_forgiving_lists_scale_linearly():
+    def measure(items):
+        text = ":is(" + ":bogus, " * items + ".a)"
+        return _best_time(lambda: selectors.compile(text), runs=1)
+
+    small = measure(5_000)
+    large = measure(20_000)
+
+    assert large < small * 6, f"4x the items took {large / small:.1f}x as long"
+
+
+def test_nested_forgiving_lists_scale_linearly():
+    """Every enclosing :is() re-parses the level below it; 32 levels are a constant."""
+
+    def measure(items):
+        text = ":is(" + ":bogus, " * items + ".a)"
+        for _ in range(selectors.MAX_NESTING_DEPTH - 1):
+            text = f":is({text}, .x)"
+        return _best_time(lambda: selectors.compile(text), runs=1)
+
+    small = measure(2_000)
+    large = measure(8_000)
+
+    assert large < small * 6, f"4x the items took {large / small:.1f}x as long"
+
+
+# :nth-child(An+B of S) reuses the position-table machinery per parent and S,
+# and :empty looks at the element itself only.
+
+
+def test_nth_of_s_scales_linearly():
+    def measure(count):
+        document = parse("<ul>" + "<li class='x'></li>" * count + "</ul>")
+        selector = selectors.compile("li:nth-child(2n of .x)")
+
+        def run():
+            list(selector.select(document))
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_000)
+    large = measure(8_000)
+
+    assert large < small * 6, f"4x the siblings took {large / small:.1f}x as long"
+
+
+def test_deeply_nested_nth_of_s_stays_bounded():
+    """32 nested of-S levels over 2,000 siblings, every level matching."""
+    depth = selectors.MAX_NESTING_DEPTH
+    text = ":nth-child(n of " * depth + ".x" + ")" * depth
+    document = parse("<ul>" + "<li class='x'></li>" * 2_000 + "</ul>")
+    selector = selectors.compile(text)
+
+    def run():
+        list(selector.select(document))
+
+    elapsed = _best_time(run, runs=3)
+
+    assert elapsed < 2.0, f"{depth} nested of-S levels took {elapsed:.2f}s"
+
+
+def test_empty_scales_linearly_over_a_deep_chain():
+    def measure(count):
+        root = _deep_chain("div", {}, count)
+        selector = selectors.compile("div:empty")
+
+        def run():
+            list(selector.select(root))
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_500)
+    large = measure(10_000)
+
+    assert large < small * 6, f"4x the depth took {large / small:.1f}x as long"

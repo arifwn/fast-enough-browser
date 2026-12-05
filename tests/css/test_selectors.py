@@ -74,10 +74,10 @@ def tree():
     return FakeDocument(E("html", None, body))
 
 
-def ids(tree, selector):
+def ids(tree, selector, **kwargs):
     return [
         el.get_attribute("id") or el.local_name
-        for el in selectors.compile(selector).select(tree)
+        for el in selectors.compile(selector).select(tree, **kwargs)
     ]
 
 
@@ -198,6 +198,12 @@ def test_select_excludes_root(tree):
         (":heading", (0, 1, 0)),
         (":heading(1, 2)", (0, 1, 0)),
         ("h1:heading(1)", (0, 1, 1)),
+        (":scope", (0, 1, 0)),
+        (":empty", (0, 1, 0)),
+        (":nth-child(2n of .x)", (0, 2, 0)),
+        ("li:nth-child(2n of .x)", (0, 2, 1)),
+        (":nth-child(2n of #a, .b)", (1, 1, 0)),
+        (":where(.x):nth-child(2n of .x)", (0, 2, 0)),
     ],
 )
 def test_specificity(selector, specificity):
@@ -471,6 +477,302 @@ def test_nesting_depth_is_capped():
         selectors.compile_relative("&", parent)
 
 
+# Forgiving :is()/:where() lists (Selectors 4 §16.1) and strict mode.
+
+
+def test_forgiving_lists_drop_invalid_items():
+    document = FakeDocument(E("html", None, E("body", None, E("div", {"class": "a"}))))
+
+    assert ids(document, ":is(.a, :bogus)") == ["div"]
+    assert ids(document, ":where(:bogus, .a)") == ["div"]
+
+
+def test_an_empty_forgiving_list_matches_nothing():
+    element = E("div")
+
+    for text in (":is()", ":where()", ":is(:bogus)", ":where(:bogus, :x(1,2))"):
+        compiled = selectors.compile(text)
+
+        assert compiled.matches(element) is False
+        assert compiled.selectors[0].specificity == (0, 0, 0)
+
+
+def test_forgiving_specificity_comes_from_the_kept_items_only():
+    compiled = selectors.compile(":is(.a, #b:bogus)")
+
+    assert compiled.selectors[0].specificity == (0, 1, 0)
+
+
+@pytest.mark.parametrize(
+    "text", [":not(:bogus)", ":not(.a, :bogus)", "p, :bogus", ":is(.a", ":is(:bogus"]
+)
+def test_unforgiving_lists_still_raise(text):
+    with pytest.raises(SelectorError):
+        selectors.compile(text)
+
+
+def test_forgiving_items_may_contain_commas_and_parens():
+    document = FakeDocument(
+        E(
+            "html",
+            None,
+            E("body", None, E("p", {"title": "a,b)"}), E("div", {"class": "c"})),
+        )
+    )
+
+    assert ids(document, ':is([title="a,b)"], :x(1,2), .c)') == ["p", "div"]
+
+
+def test_forgiving_lists_drop_pseudo_element_items():
+    document = FakeDocument(E("html", None, E("body", None, E("div", {"class": "a"}))))
+
+    assert ids(document, ":is(::before, .a)") == ["div"]
+
+
+def test_a_depth_error_is_never_forgiven():
+    """Every level has a ", .x" item after it, and the depth error still wins."""
+    text = ":is(:bogus, .x)"
+    for _ in range(selectors.MAX_NESTING_DEPTH):
+        text = f":is({text}, .x)"
+
+    with pytest.raises(SelectorError, match="deeper than"):
+        selectors.compile(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        ":is(.a, :bogus)",
+        ":is(:bogus)",
+        ":is()",
+        ":where()",
+        ":is(::before, .a)",
+        ":where(:bogus, .a)",
+    ],
+)
+def test_strict_mode_parses_forgiving_lists_unforgivingly(text):
+    with pytest.raises(SelectorError):
+        selectors.compile(text, strict=True)
+
+
+def test_a_dropped_nesting_selector_does_not_decide_implicit_nesting():
+    """A dropped ``&`` must not make a relative item count as parented."""
+    parent = selectors.compile(".a")
+    one = FakeDocument(
+        E(
+            "html",
+            None,
+            E("body", None, E("div", {"class": "a"}, E("div", {"class": "b"}))),
+        )
+    )
+    two = FakeDocument(
+        E(
+            "html",
+            None,
+            E(
+                "body",
+                None,
+                E(
+                    "div",
+                    {"class": "a"},
+                    E("div", {"class": "a"}, E("div", {"class": "b"})),
+                ),
+            ),
+        )
+    )
+
+    def selected(selector, document):
+        return [element.get_attribute("class") for element in selector.select(document)]
+
+    child = selectors.compile_relative(":is(&:bogus, .a) .b", parent)
+    reference = selectors.compile_relative(":is(.a) .b", parent)
+    explicit = selectors.compile_relative(":is(&) .b", parent)
+
+    # The implicit descendant & is added: .b must descend from a .a that
+    # itself descends from a .a, so the one-level tree matches nothing.
+    assert selected(child, two) == selected(reference, two) == ["b"]
+    assert selected(child, one) == selected(reference, one) == []
+    # An explicit & is used as written, without an implicit one.
+    assert selected(explicit, one) == ["b"]
+
+
+# :scope, the unparented & and the memo's scope record.
+
+
+def test_scope_without_a_scoping_root_is_the_tree_root():
+    tree = _nesting_tree()
+
+    assert ids(tree, ":scope") == ["html"]
+    assert ids(tree, "body :not(:scope)") == ["outer", "inner", "leaf"]
+
+
+def test_scope_matches_the_scoping_root_itself():
+    tree = _nesting_tree()
+    outer = tree.root._children[0]._children[0]  # div.a
+
+    assert selectors.compile(":scope").matches(outer, scope=outer) is True
+    assert selectors.compile(":scope").matches(outer, scope=tree.root) is False
+
+
+def test_scope_in_compound_positions():
+    tree = _nesting_tree()
+    outer = tree.root._children[0]._children[0]  # div.a#outer
+
+    assert ids(outer, ":scope > div", scope=outer) == ["inner"]
+    assert ids(outer, ":is(:scope) div", scope=outer) == ["inner"]
+    assert ids(outer, ":not(:scope)", scope=outer) == ["inner", "leaf"]
+    assert ids(tree, ":is(:scope) div", scope=outer) == ["inner"]
+
+
+def test_an_unparented_nesting_selector_means_scope():
+    tree = _nesting_tree()
+    outer = tree.root._children[0]._children[0]  # div.a
+
+    assert selectors.compile("&").matches(outer, scope=outer) is True
+    assert selectors.compile("&").matches(tree.root, scope=outer) is False
+    assert ids(outer, "& > div", scope=outer) == ["inner"]
+    assert ids(tree, "& > body", scope=tree.root) == ["body"]
+
+
+def test_a_memo_cannot_serve_two_scopes():
+    tree = _nesting_tree()
+    outer = tree.root._children[0]._children[0]
+    inner = outer._children[0]
+    cache = {}
+
+    selectors.compile(":is(:scope) .b").matches(inner, cache, scope=outer)
+
+    with pytest.raises(ValueError, match="different scope"):
+        selectors.compile(":is(:scope) .b").matches(inner, cache, scope=inner)
+    with pytest.raises(ValueError, match="different scope"):
+        # A call without a scope is a different scope too.
+        selectors.compile(":is(:scope) .b").matches(inner, cache)
+
+
+def test_a_top_level_match_with_a_scope_and_a_shared_dict():
+    tree = _nesting_tree()
+    body = tree.root._children[0]
+    outer = body._children[0]  # div.a#outer
+    inner = outer._children[0]  # div.b#inner
+    leaf = inner._children[0]  # p.c#leaf
+    cache = {}
+    selector = selectors.compile(":is(:scope > div) .b")
+
+    assert selector.matches(inner, cache, scope=body) is True
+    assert selector.matches(inner, cache, scope=body) is True
+    assert selector.matches(leaf, cache, scope=body) is False
+
+    # :scope > div is an inner selector; it matched against the div.a while
+    # walking up from .b, and the memo holds that answer plus the scope
+    # record.
+    inner_selector = selector.selectors[0].compounds[0].filters[0][1][0]
+    assert set(cache) == {
+        selectors._SCOPE_KEY,
+        (id(inner_selector), id(outer)),
+    }
+
+
+def test_empty_pseudo_class():
+    class TextElement(FakeElement):
+        """An element whose optional ``text_content`` is under the test's control."""
+
+        def __init__(self, local_name, attributes=None, text="", *children):
+            super().__init__(local_name, attributes, *children)
+            self.text = text
+
+        @property
+        def text_content(self):
+            return self.text
+
+    selector = selectors.compile(":empty")
+
+    # No children: empty, with or without the optional text_content property.
+    assert selector.matches(E("p")) is True
+    assert selector.matches(TextElement("p")) is True
+    assert selector.matches(TextElement("p", None, "")) is True
+    # Text counts, white space included: browsers do not ship the draft's
+    # "document white space is allowed" rule.
+    assert selector.matches(TextElement("p", None, "x")) is False
+    assert selector.matches(TextElement("p", None, " ")) is False
+    # An element child counts, empty or not.
+    assert selector.matches(TextElement("p", None, "", E("b"))) is False
+    assert selector.matches(TextElement("p", None, "", E("b"), E("span"))) is False
+
+
+# :nth-child(An+B of S) and :nth-last-child(An+B of S).
+
+
+def test_nth_of_s_matches_a_brute_force_reference():
+    rng = random.Random(1234)
+    for _ in range(60):
+        length = rng.choice([1, 31, 32, 33, 100])
+        children = []
+        for _ in range(length):
+            classes = [name for name in ("x", "y") if rng.random() < 0.4]
+            attributes = {"class": " ".join(classes)} if classes else {}
+            children.append(E(rng.choice(["li", "span"]), attributes))
+        parent = E("ul", None, *children)
+        document = FakeDocument(E("html", None, parent))
+
+        kind = rng.choice(["nth-child", "nth-last-child"])
+        a = rng.choice([-3, -2, -1, 0, 0, 1, 2, 3])
+        b = rng.choice([-7, -1, 0, 1, 2, 5, 31, 33])
+        selectors_text = rng.choice(
+            [".x", "li", ".x, li", "li:nth-child(2n)", ":not(.x)"]
+        )
+        text = f"ul > *:{kind}({a}n{b:+d} of {selectors_text})"
+
+        matching = [
+            child
+            for child in children
+            if selectors.compile(selectors_text).matches(child)
+        ]
+        expected = [
+            child
+            for child in matching
+            if _reference_matches(a, b, _reference_position(child, matching, kind))
+        ]
+
+        assert list(selectors.compile(text).select(document)) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "li:nth-child(odd of .x)",
+        "li:nth-child(2n+1 of p, .a)",
+        "li:nth-child(-n+3 of :not(.a))",
+        "li:nth-last-child(2n of li)",
+        "li:nth-child(ODD OF .X)",
+    ],
+)
+def test_nth_of_s_parse_cases(text):
+    assert selectors.compile(text).selectors[0].specificity is not None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "li:nth-child(2n of )",
+        "li:nth-child(2nof .a)",
+        "li:nth-child(2n ofx .a)",
+        "li:nth-of-type(1 of p)",
+        "li:nth-last-of-type(1 of p)",
+        "li:nth-child(2n of .a",
+    ],
+)
+def test_invalid_nth_of_s_raises(text):
+    with pytest.raises(SelectorError):
+        selectors.compile(text)
+
+
+def test_nth_of_s_keeps_the_case_of_s():
+    (compiled,) = selectors.compile("li:nth-child(2n of .X)").selectors
+    (inner,) = compiled.compounds[0].filters[0][4]
+
+    assert inner.compounds[0].filters[0] == ("class", "X")
+
+
 # Only inner selectors go through the match memo.
 
 
@@ -484,6 +786,8 @@ def test_a_top_level_match_never_touches_the_memo():
     assert selectors.compile("div .b").matches(inner, cache)
     assert selectors.compile("div").matches(outer, cache)
     assert selectors.compile("#outer, div.a").matches(outer, cache)
+    # No selector result was stored, and none of them can read a scoping
+    # root, so the memo carries no scope record either.
     assert cache == {}
 
 
@@ -751,9 +1055,7 @@ def test_open_can_be_answered_by_the_hook():
         "p:state(x)",
         "p:dir(ltr)",
         "p:lang(en)",
-        ":scope",
         "p:has(a)",
-        "p:empty",
         "p:target-within",
         ":local-link",
         "p:playing",
