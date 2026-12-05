@@ -12,6 +12,11 @@ Types:
   lengths are plain ``float`` pixels (see :mod:`fastenough.css.cascade`).
 - :class:`Percentage` is a percentage; the renderer resolves it against the
   containing block.
+- :class:`Calc` is a math function value (``calc()``, ``min()``, ``max()``,
+  ``clamp()``): an immutable calculation tree plus the property's value
+  range. The private :mod:`fastenough.css._calc` parses, type-checks,
+  simplifies and evaluates it; a computed ``Calc`` that still contains a
+  percentage resolves against a basis through :meth:`Calc.resolve`.
 - :class:`Color` holds sRGB channels as floats in 0-255 and alpha in 0-1.
   Channels stay floats until serialization; the CSSOM serialization rounds
   them (see :func:`serialize_color`).
@@ -20,7 +25,9 @@ Types:
 Supported length units are the absolute units (``px``, ``cm``, ``mm``, ``q``,
 ``in``, ``pt``, ``pc``), the font-relative units (``em``, ``rem``, ``ex``,
 ``ch``) and the viewport units (``vw``, ``vh``, ``vmin``, ``vmax``). Unit
-names are ASCII case-insensitive. A unitless zero is a valid length.
+names are ASCII case-insensitive. A unitless zero is a valid length. Inside
+a math function there is no unitless zero (``calc(0 + 1px)`` is invalid),
+because numbers and lengths have different types there.
 
 Colors cover CSS Color 4's sRGB subset: the named colors and ``transparent``,
 3/4/6/8-digit hex notation, ``rgb()``/``rgba()`` and ``hsl()``/``hsla()``,
@@ -45,6 +52,7 @@ from . import parser as _parser
 from . import tokenizer as _tokens
 
 __all__ = [
+    "Calc",
     "Color",
     "Length",
     "Percentage",
@@ -75,6 +83,54 @@ class Percentage:
 
     def __repr__(self):
         return f"Percentage({self.value})"
+
+
+@dataclass(frozen=True, slots=True)
+class Calc:
+    """A math function value: ``calc()``, ``min()``, ``max()`` or ``clamp()``.
+
+    ``expression`` is an immutable calculation tree built by the private
+    :mod:`fastenough.css._calc`: leaves are :class:`Length` (any unit),
+    :class:`Percentage` or a ``float`` in a specified value, and ``float``
+    pixels plus :class:`Percentage` in a computed one; operators are tuples
+    such as ``("sum", children)``. ``minimum`` and ``maximum`` are the
+    property's value range: a math function is never out of range at parse
+    time, the value is clamped when it resolves (:meth:`resolve`, or the
+    compute step when it resolves fully).
+
+    A specified value keeps the parse tree as written. A computed value is
+    simplified: it is a plain ``float`` when every length unit and (where
+    the property resolves them) every percentage is resolved, a
+    :class:`Percentage` when only a percentage remains, and a computed
+    ``Calc`` only when percentages are still mixed with lengths.
+
+    The class is frozen and every number in the tree is a ``float``, so
+    computed ``Calc`` values hash and compare by value and the cascade's
+    style sharing keeps working with them.
+    """
+
+    expression: tuple
+    minimum: float | None = None
+    maximum: float | None = None
+
+    def resolve(self, basis: float) -> float:
+        """Return the pixel value against a percentage ``basis``.
+
+        The basis is what only layout knows, typically the containing block
+        size. Applies the property's range carried by this value, and the
+        top-level rules (a NaN result becomes 0, infinities clamp to the
+        finite range). Meant for a computed ``Calc``; a specified one holds
+        lengths with units and raises ``TypeError``.
+        """
+        from . import _calc
+
+        return _calc.resolve_calc(self, basis)
+
+    def __repr__(self):
+        return (
+            f"Calc({self.expression!r}, "
+            f"minimum={self.minimum!r}, maximum={self.maximum!r})"
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,26 +186,39 @@ def _significant(values):
 
 
 def parse_number(component_values):
-    """Parse a single ``<number>``; return ``int``/``float`` or ``None``."""
+    """Parse a single ``<number>``; return ``int``/``float`` or ``None``.
+
+    A math function that type-checks as a ``<number>`` returns a
+    :class:`Calc` (with no range; the property table attaches its own).
+    """
     if component_values is None:
         return None
-    values = _strip(list(component_values))
-    if len(values) != 1:
+    values_ = _strip(list(component_values))
+    if len(values_) != 1:
         return None
-    token = values[0]
+    token = values_[0]
     if isinstance(token, _tokens.NumberToken):
         return token.value
+    if isinstance(token, _parser.Function):
+        from . import _calc
+
+        return _calc.parse(token, _calc.NUMBER)
     return None
 
 
 def parse_length(component_values):
-    """Parse a ``<length>``; unitless zero is a length. Return ``Length`` or ``None``."""
+    """Parse a ``<length>``; unitless zero is a length. Return ``Length``,
+    a :class:`Calc` math function, or ``None``."""
     if component_values is None:
         return None
-    values = _strip(list(component_values))
-    if len(values) != 1:
+    values_ = _strip(list(component_values))
+    if len(values_) != 1:
         return None
-    token = values[0]
+    token = values_[0]
+    if isinstance(token, _parser.Function):
+        from . import _calc
+
+        return _calc.parse(token, _calc.LENGTH)
     if isinstance(token, _tokens.DimensionToken):
         unit = _ascii_lower(token.unit)
         if unit in LENGTH_UNITS:
@@ -161,13 +230,18 @@ def parse_length(component_values):
 
 
 def parse_length_percentage(component_values):
-    """Parse a ``<length-percentage>``; return ``Length``, ``Percentage`` or ``None``."""
+    """Parse a ``<length-percentage>``; return ``Length``, ``Percentage``,
+    a :class:`Calc` math function, or ``None``."""
     if component_values is None:
         return None
-    values = _strip(list(component_values))
-    if len(values) == 1 and isinstance(values[0], _tokens.PercentageToken):
-        return Percentage(float(values[0].value))
-    return parse_length(values)
+    values_ = _strip(list(component_values))
+    if len(values_) == 1 and isinstance(values_[0], _tokens.PercentageToken):
+        return Percentage(float(values_[0].value))
+    if len(values_) == 1 and isinstance(values_[0], _parser.Function):
+        from . import _calc
+
+        return _calc.parse(values_[0], _calc.LENGTH_PERCENTAGE)
+    return parse_length(values_)
 
 
 # Named colors from CSS Color 4 section 6.1. Values are generated from the

@@ -460,7 +460,7 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
                 dropped[declaration.name] += 1
 
     assert total == 237
-    assert sum(dropped.values()) == 23
+    assert sum(dropped.values()) == 21
     assert sorted(dropped) == [
         "align-content",
         "appearance",
@@ -473,17 +473,11 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
         "display-outside",
         "field-sizing",
         "justify-self",
-        "max-height",
-        "max-width",
         "object-fit",
         "outline",
         "overflow-clip-margin",
         "text-shadow",
     ]
-    # Everything dropped is an unsupported property, except the two dialog:modal
-    # sizes, whose calc() values the value grammar does not support yet.
-    assert not any(
-        properties.is_supported(name)
-        for name in dropped
-        if name not in ("max-height", "max-width")
-    )
+    # Everything dropped is an unsupported property; the two dialog:modal
+    # sizes parse now that the value grammar knows calc() (step 6a).
+    assert not any(properties.is_supported(name) for name in dropped)

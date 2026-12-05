@@ -33,6 +33,10 @@ BLUE = css.properties.parse_declaration("color", "blue")["color"]
         "((color: green))",
         "(color: green) AND (margin: 0)",
         "(color: green)and (margin: 0)",
+        "(width: calc(1px + 1%))",
+        "(margin: calc(1px + 1em) 0)",
+        "(font-size: clamp(12px, 2vw, 100px))",
+        "(font-weight: calc(1 + 1))",
     ],
 )
 def test_true_conditions(text):
@@ -64,6 +68,9 @@ def test_true_conditions(text):
         "not (color: green)",
         "(color: green) and (foo: bar)",
         "(foo: bar) or (color: nonsense)",
+        "(width: calc(1px + 1))",
+        "(width: calc(1px+2px))",
+        "(border-top-width: calc(1% + 1px))",
     ],
 )
 def test_false_conditions(text):

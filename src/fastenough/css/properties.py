@@ -29,6 +29,12 @@ Value representation is intentionally small:
 - lengths are :class:`~fastenough.css.values.Length` (computed lengths are
   ``float`` pixels) and percentages are
   :class:`~fastenough.css.values.Percentage`;
+- math functions (``calc()``, ``min()``, ``max()``, ``clamp()``) are
+  :class:`~fastenough.css.values.Calc`, parsed and type-checked by the
+  private :mod:`fastenough.css._calc`; a computed value keeps today's type
+  (``float`` pixels or ``Percentage``) whenever it resolves fully, and a
+  computed ``Calc`` carries the property's range for
+  :meth:`~fastenough.css.values.Calc.resolve`;
 - numbers are ``int``/``float``;
 - colors are :class:`~fastenough.css.values.Color`, or the ``"currentcolor"``
   marker;
@@ -58,7 +64,7 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass
 
-from . import parser, tokenizer, values
+from . import _calc, parser, tokenizer, values
 
 __all__ = [
     "LONGHANDS",
@@ -139,6 +145,16 @@ def _length_percentage(allow_auto=False, allow_negative=True, keywords=()):
             if name in allowed:
                 return name
             return None
+        if item is not None:
+            # A math function's range travels with the value instead of
+            # being checked here: it is clamped when the value resolves.
+            calc = _calc.parse(
+                item,
+                _calc.LENGTH_PERCENTAGE,
+                minimum=None if allow_negative else 0.0,
+            )
+            if calc is not None:
+                return calc
         value = values.parse_length_percentage([item] if item is not None else items)
         if value is None:
             return None
@@ -157,6 +173,14 @@ def _length(allow_negative=True, keywords=()):
         if isinstance(item, tokenizer.IdentToken):
             name = _ascii_lower(item.value)
             return name if name in allowed else None
+        if item is not None:
+            calc = _calc.parse(
+                item,
+                _calc.LENGTH,
+                minimum=None if allow_negative else 0.0,
+            )
+            if calc is not None:
+                return calc
         value = values.parse_length([item] if item is not None else items)
         if value is None:
             return None
@@ -237,6 +261,9 @@ def _parse_font_size(items):
         if name in _ABSOLUTE_SIZES or name in ("larger", "smaller"):
             return name
         return None
+    calc = _calc.parse(item, _calc.LENGTH_PERCENTAGE, minimum=0.0)
+    if calc is not None:
+        return calc
     value = values.parse_length_percentage([item])
     if value is None or value.value < 0:
         return None
@@ -254,7 +281,8 @@ def _parse_font_weight(items):
         number = item.value
         if 1 <= number <= 1000:
             return number
-    return None
+        return None
+    return _calc.parse(item, _calc.NUMBER, minimum=1.0, maximum=1000.0)
 
 
 def _parse_line_height(items):
@@ -265,6 +293,12 @@ def _parse_line_height(items):
         return "normal" if _ascii_lower(item.value) == "normal" else None
     if isinstance(item, tokenizer.NumberToken):
         return item.value if item.value >= 0 else None
+    # <number> or <length-percentage>, never a mix of the two: the context
+    # types the percentages against the length resolution and the result's
+    # category picks the branch.
+    calc = _calc.parse(item, _calc.NUMBER_OR_LENGTH_PERCENTAGE, minimum=0.0)
+    if calc is not None:
+        return calc
     value = values.parse_length_percentage([item])
     if value is None or value.value < 0:
         return None
@@ -288,6 +322,10 @@ def _parse_vertical_align(items):
     if isinstance(item, tokenizer.IdentToken):
         name = _ascii_lower(item.value)
         return name if name in keywords else None
+    if item is not None:
+        calc = _calc.parse(item, _calc.LENGTH_PERCENTAGE)
+        if calc is not None:
+            return calc
     return values.parse_length_percentage([item] if item is not None else items)
 
 
@@ -331,6 +369,10 @@ def _parse_border_spacing(items):
         return None
     lengths = []
     for item in components:
+        calc = _calc.parse(item, _calc.LENGTH, minimum=0.0)
+        if calc is not None:
+            lengths.append(calc)
+            continue
         value = values.parse_length([item])
         if value is None or value.value < 0:
             return None
@@ -348,6 +390,10 @@ def _parse_border_width(items):
     if isinstance(item, tokenizer.IdentToken):
         name = _ascii_lower(item.value)
         return name if name in ("thin", "medium", "thick") else None
+    if item is not None:
+        calc = _calc.parse(item, _calc.LENGTH, minimum=0.0)
+        if calc is not None:
+            return calc
     value = values.parse_length([item] if item is not None else items)
     if value is None or value.value < 0:
         return None
@@ -454,6 +500,15 @@ def length_to_pixels(length: values.Length, context: ComputeContext) -> float:
     raise AssertionError(f"unknown length unit {unit!r}")
 
 
+def _length_resolver(context):
+    """Resolve a ``Calc``'s length leaves with this element's rules."""
+
+    def resolve(length):
+        return length_to_pixels(length, context)
+
+    return resolve
+
+
 def _compute_identity(value, context):
     return value
 
@@ -461,12 +516,18 @@ def _compute_identity(value, context):
 def _compute_length(value, context):
     if isinstance(value, values.Length):
         return length_to_pixels(value, context)
+    if isinstance(value, values.Calc):
+        # A length-only context: no percentage can survive, so the value
+        # always resolves to a float.
+        return _calc.compute(value, _length_resolver(context), None)
     return value
 
 
 def _compute_length_percentage(value, context):
     if isinstance(value, values.Length):
         return length_to_pixels(value, context)
+    if isinstance(value, values.Calc):
+        return _calc.compute(value, _length_resolver(context), None)
     return value
 
 
@@ -492,25 +553,36 @@ def _compute_font_size(value, context):
         if value == "smaller":
             return clamp_number(parent_size / 1.2)
         raise AssertionError(f"unknown font-size keyword {value!r}")
+
+    def resolve(length):
+        # Font-relative units in font-size are relative to the parent's size.
+        unit = length.unit
+        if unit == "em":
+            return clamp_number(length.value * parent_size)
+        if unit == "ex":
+            return clamp_number(length.value * parent_size * 0.5)
+        if unit == "ch":
+            return clamp_number(length.value * parent_size * 0.5)
+        if unit == "rem":
+            return clamp_number(length.value * context.root_font_size)
+        return length_to_pixels(length, context)
+
+    if isinstance(value, values.Calc):
+        # Percentages resolve against the parent's font size here, so a
+        # math function always computes to a float.
+        return _calc.compute(value, resolve, parent_size)
     if isinstance(value, values.Percentage):
         return clamp_number(parent_size * value.value / 100.0)
     if isinstance(value, values.Length):
-        # Font-relative units in font-size are relative to the parent's size.
-        unit = value.unit
-        if unit == "em":
-            return clamp_number(value.value * parent_size)
-        if unit == "ex":
-            return clamp_number(value.value * parent_size * 0.5)
-        if unit == "ch":
-            return clamp_number(value.value * parent_size * 0.5)
-        if unit == "rem":
-            return clamp_number(value.value * context.root_font_size)
-        return length_to_pixels(value, context)
+        return resolve(value)
     return clamp_number(float(value))
 
 
 def _compute_font_weight(value, context):
     parent_weight = context.parent["font-weight"] if context.parent is not None else 400
+    if isinstance(value, values.Calc):
+        # A number context: no length leaf can have passed type checking.
+        return _calc.compute(value, None, None)
     if not isinstance(value, str):
         return value
     if value == "normal":
@@ -541,11 +613,21 @@ def _compute_line_height(value, context):
         return clamp_number(context.font_size * value.value / 100.0)
     if isinstance(value, values.Length):
         return length_to_pixels(value, context)
+    if isinstance(value, values.Calc):
+        # Percentages resolve against the element's own font size, so a
+        # math function always computes to a float.
+        return _calc.compute(value, _length_resolver(context), context.font_size)
     return value
 
 
 def _compute_border_spacing(value, context):
-    return tuple(length_to_pixels(length, context) for length in value)
+    resolver = _length_resolver(context)
+    return tuple(
+        length_to_pixels(length, context)
+        if isinstance(length, values.Length)
+        else _calc.compute(length, resolver, None)
+        for length in value
+    )
 
 
 def _compute_border_width(side):
@@ -555,7 +637,9 @@ def _compute_border_width(side):
             return 0.0
         if isinstance(value, str):
             return {"thin": 1.0, "medium": 3.0, "thick": 5.0}[value]
-        return length_to_pixels(value, context)
+        if isinstance(value, values.Length):
+            return length_to_pixels(value, context)
+        return _calc.compute(value, _length_resolver(context), None)
 
     return compute
 

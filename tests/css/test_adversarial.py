@@ -1163,3 +1163,87 @@ def test_has_over_a_wide_child_list_scales_linearly():
     large = measure(8_000)
 
     assert large < small * 6, f"4x the children took {large / small:.1f}x as long"
+
+
+# Math functions: the nesting cap and long flat sums (roadmap step 6a).
+
+
+def test_10000_deep_calc_nesting_is_invalid_quickly():
+    depth = 10_000
+    text = "calc(" * depth + "1px" + ")" * depth
+
+    start = time.perf_counter()
+    assert properties.parse_declaration("width", text) is None
+    elapsed = time.perf_counter() - start
+
+    assert elapsed < 5.0, f"{depth} nested calc() functions took {elapsed:.1f}s"
+
+    # The same shape through the cascade's inline-style path and unclosed.
+    document = parse(f'<p style="width: {text}">')
+    style = css.StyleResolver(user_agent=()).computed_style(
+        document.query_selector("p")
+    )
+    assert style["width"] == "auto"
+
+
+def test_10000_deep_min_nesting_is_invalid_quickly():
+    depth = 10_000
+    text = "min(1px, " * depth + "1px" + ")" * depth
+
+    start = time.perf_counter()
+    assert properties.parse_declaration("width", text) is None
+    elapsed = time.perf_counter() - start
+
+    assert elapsed < 5.0, f"{depth} nested min() functions took {elapsed:.1f}s"
+
+
+def test_deeply_nested_parentheses_inside_one_calc():
+    depth = 10_000
+    text = "calc(" + "(" * depth + "1px" + ")" * depth + ")"
+
+    start = time.perf_counter()
+    assert properties.parse_declaration("width", text) is None
+    elapsed = time.perf_counter() - start
+
+    assert elapsed < 5.0, f"{depth} nested parentheses took {elapsed:.1f}s"
+
+
+def test_a_100000_term_sum_parses_and_computes():
+    count = 100_000
+    text = "calc(1px" + " + 1px" * (count - 1) + ")"
+    result = properties.parse_declaration("width", text)
+
+    assert isinstance(result["width"], values.Calc)
+    context = properties.ComputeContext(
+        computed={},
+        parent=None,
+        root_font_size=16.0,
+        viewport=(800, 600),
+        is_root=False,
+    )
+    assert properties.LONGHANDS["width"].compute(result["width"], context) == float(
+        count
+    )
+
+
+def test_a_long_flat_sum_stays_linear():
+    def measure(count):
+        text = "calc(1px" + " + 1px" * (count - 1) + ")"
+
+        def run():
+            result = properties.parse_declaration("width", text)
+            context = properties.ComputeContext(
+                computed={},
+                parent=None,
+                root_font_size=16.0,
+                viewport=(800, 600),
+                is_root=False,
+            )
+            properties.LONGHANDS["width"].compute(result["width"], context)
+
+        return _best_time(run, runs=3)
+
+    small = measure(25_000)
+    large = measure(100_000)
+
+    assert large < small * 8, f"4x the terms took {large / small:.1f}x as long"

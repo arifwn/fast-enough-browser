@@ -27,9 +27,26 @@ def walk_numbers(value):
         yield value.value
     elif isinstance(value, values.Color):
         yield from (value.r, value.g, value.b, value.alpha)
+    elif isinstance(value, values.Calc):
+        # A computed Calc's leaves are floats and percentages only, and a
+        # specified one holds lengths; both must stay finite too.
+        yield from (
+            bound for bound in (value.minimum, value.maximum) if bound is not None
+        )
+        yield from _walk_calc(value.expression)
     elif isinstance(value, tuple):
         for item in value:
             yield from walk_numbers(item)
+
+
+def _walk_calc(node):
+    if isinstance(node, float):
+        yield node
+    elif isinstance(node, values.Length | values.Percentage):
+        yield node.value
+    elif isinstance(node, tuple):
+        for item in node:
+            yield from _walk_calc(item)
 
 
 def resolve(html, style):
@@ -110,3 +127,56 @@ def test_color_channels_are_always_floats():
 
 def test_float_and_int_colors_compare_equal():
     assert values.Color(0, 0, 0) == values.Color(0.0, 0.0, 0.0)
+
+
+# Math functions (roadmap step 6a): a ComputedStyle never holds inf or nan,
+# nested inside a Calc or not.
+
+
+def test_computed_style_values_stay_finite_through_calc():
+    document, resolver = resolve(
+        '<p style="font-size: calc(1e400px)"><span>x</span></p>',
+        "p span {"
+        " width: calc(1e300em * 1e300 + 1%);"
+        " line-height: calc(200% + 1e300em);"
+        " margin-top: calc(1px / 0);"
+        " font-weight: calc(infinity);"
+        "}",
+    )
+    parent = document.query_selector("p")
+    child = document.query_selector("span")
+
+    for element in (parent, child):
+        style = resolver.computed_style(element)
+        for value in style.values():
+            for number in walk_numbers(value):
+                assert math.isfinite(number)
+
+
+def test_computed_calcs_with_infinity_and_nan_leaves_stay_finite():
+    for sheet in (
+        "p { width: calc(infinity * 1% - 10px) }",
+        "p { width: calc(NaN * 1% + 10px) }",
+        "p { width: calc(infinity * 1px - 100%) }",
+        "p { padding-left: calc(-infinity * 1% + 10px) }",
+    ):
+        document, resolver = resolve("<p>x</p>", sheet)
+        style = resolver.computed_style(document.query_selector("p"))
+        for value in style.values():
+            for number in walk_numbers(value):
+                assert math.isfinite(number)
+        if isinstance(style["width"], values.Calc):
+            assert math.isfinite(style["width"].resolve(200))
+
+
+def test_calc_results_are_finite_after_every_resolve():
+    document, resolver = resolve(
+        "<p>x</p>",
+        "p { width: calc(infinity * 1% - 10px); padding-left: calc(10% - infinity * 1px) }",
+    )
+    style = resolver.computed_style(document.query_selector("p"))
+    for basis in (0.0, 200.0, -200.0, 1e300):
+        for name in ("width", "padding-left"):
+            value = style[name]
+            assert isinstance(value, values.Calc)
+            assert math.isfinite(value.resolve(basis))

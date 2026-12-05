@@ -101,3 +101,40 @@ def test_link_colors_come_from_the_new_link_pseudo_classes():
 
     assert style_resolver.computed_style(linked)["color"] == values.Color(0, 0, 238)
     assert style_resolver.computed_style(plain)["color"] == values.Color(0, 0, 0)
+
+
+def test_a_modal_dialogs_size_computes_to_a_calc():
+    class ModalDialog:
+        """A minimal ``dialog`` whose ``pseudo_class_state`` says it is modal."""
+
+        local_name = "dialog"
+        parent_element = None
+
+        def get_attribute(self, name):
+            return None
+
+        def element_children(self):
+            return iter(())
+
+        @property
+        def previous_element_sibling(self):
+            return None
+
+        @property
+        def next_element_sibling(self):
+            return None
+
+        def pseudo_class_state(self, name):
+            return True if name == "modal" else None
+
+    style = css.StyleResolver().computed_style(ModalDialog())
+
+    # The two dialog:modal size declarations parse now that the value
+    # grammar knows calc() (step 6a): max-width is 100% - 6px - 2em, and
+    # 2em is 32px at the 16px default font size.
+    expected = values.Calc(("sum", (values.Percentage(100.0), -38.0)), minimum=0.0)
+    assert style["max-width"] == expected
+    assert style["max-height"] == expected
+    assert style["max-width"].resolve(200) == 162.0
+    assert style["max-width"].resolve(1000) == 962.0
+    assert style["position"] == "fixed"

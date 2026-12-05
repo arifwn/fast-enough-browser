@@ -216,6 +216,11 @@ def _length_to_pixels(length, context):
 
 
 def _parse_length_value(items):
+    # Math functions are out of scope in media queries for now (roadmap step
+    # 6a lists them as later work): the value parsers accept them since that
+    # step, so reject any function here, pinned by tests/css/test_media.py.
+    if any(isinstance(item, parser.Function) for item in items):
+        return None
     return values.parse_length(list(items))
 
 
