@@ -1666,15 +1666,24 @@ class StyleResolver:
     def _intern_style(self, style):
         """Return the canonical :class:`ComputedStyle` for these values.
 
-        Two styles with equal values (and the same root font size, which
-        the values alone do not determine) are interchangeable: the custom
-        sizes are a function of the values, because every size is the
-        component count of the value it belongs to. Reusing one object
-        gives equal parents one identity, which raises the style cache's
-        hit rate. A style with an unhashable value is returned as is.
+        Two styles with equal values of the same types (and the same root
+        font size, which the values alone do not determine) are
+        interchangeable: the custom sizes are a function of the values,
+        because every size is the component count of the value it belongs
+        to. The key carries each value's type because ``==`` alone merges
+        ``1`` with ``1.0`` (``line-height: 1`` and ``1.0``, an int or float
+        ``font-weight``), which would hand one element the other's type
+        and make the result depend on call order. Reusing one object gives
+        equal parents one identity, which raises the style cache's hit
+        rate. A style with an unhashable value is returned as is.
         """
         try:
-            key = (tuple(style._values.items()), style._root_font_size)
+            key = (
+                tuple(
+                    (name, type(value), value) for name, value in style._values.items()
+                ),
+                style._root_font_size,
+            )
             interned = self._style_intern_cache.get(key)
         except TypeError:
             return style

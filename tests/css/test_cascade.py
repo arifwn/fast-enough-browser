@@ -702,6 +702,10 @@ _INLINE_STYLE_POOL = (
     "display: table-row",
     "color: revert; margin-top: unset",
     "color: inherit",
+    "line-height: 1",
+    "line-height: 1.0",
+    "font-weight: 400",
+    "font-weight: 400.0",
 )
 
 # Declarations for the same test: custom properties with var() and
@@ -796,12 +800,16 @@ def _comparable_cascaded(cascaded):
 
 
 def _comparable_computed(style):
-    """A computed style as a plain dict, custom values serialized."""
+    """A computed style as a plain dict, custom values serialized.
+
+    Each value is paired with its type, because ``==`` alone cannot tell
+    ``1`` from ``1.0`` and style sharing must not swap one for the other.
+    """
     out = {}
     for name, value in style.items():
         if name.startswith("--") and isinstance(value, tuple):
             value = css_parser.source_text(value)
-        out[name] = value
+        out[name] = (type(value), value)
     return out
 
 
@@ -940,3 +948,26 @@ def test_a_has_rule_styles_exactly_the_elements_that_match():
     assert color(div_one, author=author) == RED
     assert color(div_two, author=author) == RED
     assert color(section, author=author) != RED
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_style_sharing_keeps_each_value_type(reverse):
+    """``line-height: 1`` and ``1.0`` compute to ``1`` and ``1.0``, equal
+    under ``==`` but of different types; sharing must not hand one element
+    the other's value, in either call order."""
+    from fastenough.dom import parse
+
+    document = parse(
+        '<p style="line-height: 1"></p><p style="line-height: 1.0"></p>'
+        '<p style="font-weight: 400"></p><p style="font-weight: 400.0"></p>'
+    )
+    paragraphs = document.query_selector_all("p")
+    shared = css.StyleResolver()
+    for paragraph in reversed(paragraphs) if reverse else paragraphs:
+        shared.computed_style(paragraph)
+    for paragraph in paragraphs:
+        expected = css.StyleResolver().computed_style(paragraph)
+        actual = shared.computed_style(paragraph)
+        for name in ("line-height", "font-weight"):
+            assert type(actual[name]) is type(expected[name])
+            assert actual[name] == expected[name]
