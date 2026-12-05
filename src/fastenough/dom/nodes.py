@@ -22,10 +22,13 @@ class HierarchyRequestError(ValueError):
 class Node:
     """Base class of every node in the tree."""
 
-    __slots__ = ("parent",)
+    __slots__ = ("_index", "parent")
 
     def __init__(self):
         self.parent = None
+        # A hint for _sibling: this node's position in its parent's child_nodes,
+        # or stale. 0 is correct for a first child and merely stale otherwise.
+        self._index = 0
 
     @property
     def parent_element(self):
@@ -98,7 +101,19 @@ class Node:
         if self.parent is None:
             return None
         siblings = self.parent.child_nodes
-        index = siblings.index(self) + step
+        index = self._index
+        if index >= len(siblings) or siblings[index] is not self:
+            # The hint is stale (child_nodes is edited directly in places, for
+            # example by the tree builder). Renumber every child in one pass;
+            # a full scan after one insertion then stays linear.
+            for position, node in enumerate(siblings):
+                node._index = position
+            index = self._index
+            if index >= len(siblings) or siblings[index] is not self:
+                # Still no match: the node is not in the list. Fall back to
+                # index() so a broken tree raises as it did before the hint.
+                index = siblings.index(self)
+        index += step
         return siblings[index] if 0 <= index < len(siblings) else None
 
 

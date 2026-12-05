@@ -14,6 +14,7 @@ import pytest
 CORE_MODULES = [
     "fastenough",
     "fastenough.css",
+    "fastenough.css._states",
     "fastenough.css.parser",
     "fastenough.css.selectors",
     "fastenough.css.tokenizer",

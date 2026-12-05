@@ -76,12 +76,18 @@ def test_the_spec_specificity_example():
     assert style["color"] == BLUE
 
 
-def test_hover_is_still_unsupported_so_the_nested_rule_is_dropped():
-    sheet = css.parse_stylesheet(".foo { &:hover { color: blue } }")
+def test_a_nested_state_pseudo_class_rule_is_kept_but_does_not_apply():
+    source = ".foo { color: green; &:hover { color: blue } }"
+    sheet = css.parse_stylesheet(source)
 
-    assert sheet.dropped_rules == 1
+    assert sheet.dropped_rules == 0
     (rule,) = sheet.rules
-    assert rule.rules == []
+    assert [child.selector_text for child in rule.rules] == ["&:hover"]
+
+    # Without a hook (a dom tree) :hover is false, so the rule stays unused.
+    style = _style(source, '<div class="foo"></div>', "div")
+
+    assert style["color"] == GREEN
 
 
 # Spec section 3.3, nesting other at-rules.

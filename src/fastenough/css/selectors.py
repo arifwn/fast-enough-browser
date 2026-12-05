@@ -8,8 +8,14 @@ combinators, selector lists, and the pseudo-classes ``:root``, ``:first-child``,
 ``:only-of-type``, ``:nth-child()``, ``:nth-last-child()``, ``:nth-of-type()``,
 ``:nth-last-of-type()``, ``:not()``, ``:is()``, ``:where()``, ``:link``,
 ``:any-link`` (HTML ``a`` and ``area`` elements with an ``href`` attribute),
-``:visited`` (never matches, because there is no history) and ``:heading`` /
-``:heading(...)``.
+``:visited`` (never matches, because there is no history), ``:heading`` /
+``:heading(...)``, the interaction pseudo-classes ``:hover``, ``:active``,
+``:focus``, ``:focus-visible``, ``:focus-within``, ``:target``,
+``:popover-open``, ``:modal``, ``:fullscreen``, ``:autofill`` (and its alias
+``:-webkit-autofill``), the derived ``:defined``, ``:open``, and the form
+pseudo-classes ``:enabled``, ``:disabled``, ``:checked``, ``:default``,
+``:required``, ``:optional``, ``:read-write``, ``:read-only`` and
+``:placeholder-shown``.
 
 Logical pseudo-classes (``:is()``, ``:where()`` and ``:not()``) may nest, but
 only up to :data:`MAX_NESTING_DEPTH` levels. A deeper selector raises
@@ -48,17 +54,48 @@ resolver already caches each element's matched rules). The memo is a plain
 across its traversal, ``Selector.matches``/``ComplexSelector.matches`` pass
 the caller's dict to their inner matches (a fresh one when not given), and
 the cascade keeps one for its lifetime (a resolver is already invalid after a
-DOM mutation). There is no module-level cache, since embedders mutate the DOM
-between calls. Without this memo, nested logical pseudo-classes whose
-arguments contain combinators take time exponential in the nesting depth; CSS
-Nesting makes such selectors easy to write.
+DOM mutation). The same dict also carries entries with a string first item,
+which cannot collide with the ``(id, id)`` selector entries: ``:nth-*``
+position tables per parent, and the per-element ancestor-chain answers of
+``_states`` (the disabled-fieldset rule and editability), each holding strong
+references so no id can be reused while the entry exists. There is no
+module-level cache, since embedders mutate the DOM between calls. Without
+this memo, nested logical pseudo-classes whose arguments contain combinators
+take time exponential in the nesting depth; CSS Nesting makes such selectors
+easy to write.
 
 ``:heading`` matches HTML ``h1`` to ``h6``. The heading level is the digit of
 the element's tag name. The HTML ``headingoffset`` attribute changes the
 exposed heading level but is ignored for now.
 
-Anything else (pseudo-elements, namespaces, other pseudo-classes) raises
-``SelectorError`` instead of silently matching nothing.
+State pseudo-classes (ADR 0014) ask the element's optional
+``pseudo_class_state(name)`` hook first: ``True`` or ``False`` decides the
+match, and ``None``, or a missing method, means the engine's default applies.
+The interaction pseudo-classes are the hook's alone and default to false;
+``:focus-within`` is never derived from descendants, because that would be a
+subtree walk per element. ``:defined``, ``:open`` and the form pseudo-classes
+default to the HTML Standard's rules, derived from attributes and the
+ancestor chain by the private ``_states`` module. On a ``dom`` tree every
+interaction state is therefore false (there is no focus, hover or popover
+model yet) and every derived state comes from attributes. State is read
+during matching and is not tracked: results freeze into the inner-selector
+memo and the resolver's matched-rules cache, so after a state change an
+embedder needs a new ``select``/``matches`` call, or a new ``StyleResolver``,
+exactly as after a DOM mutation.
+
+The form pseudo-classes are approximations where a value model is missing,
+documented in ``_states``: ``:checked`` reads the ``checked`` and ``selected``
+attributes instead of checkedness and selectedness, ``:default`` cannot find
+default submit buttons (they need a form owner), and ``:placeholder-shown``
+does not model value sanitization.
+
+Anything else (pseudo-elements, namespaces, other pseudo-classes such as
+``:valid``, ``:indeterminate``, ``:state()``, ``:dir()``, ``:lang()``,
+``:scope``, ``:has()``, ``:empty`` and the media states) raises
+``SelectorError`` instead of silently matching nothing. A pseudo-class that
+parsed but was always false where a browser would match it would make
+``@supports selector(...)`` lie, so validity and the other missing models stay
+unsupported until they are really implemented.
 
 Matching works on any object implementing the element protocol, so this module does
 not depend on ``fastenough.dom``:
@@ -70,7 +107,11 @@ not depend on ``fastenough.dom``:
 - ``previous_element_sibling`` / ``next_element_sibling``: element or ``None``,
 - ``get_attribute(name)``: attribute value or ``None``,
 - ``element_children()``: iterable of child elements (also needed on the root passed
-  to ``Selector.select``, which may be a document).
+  to ``Selector.select``, which may be a document),
+- ``pseudo_class_state(name)`` (optional): the state hook described above;
+  an element without it is a normal element,
+- ``text_content`` (optional): concatenated text, used by ``:placeholder-shown``
+  on ``textarea`` elements; missing means the default (not shown).
 
 Type selectors and attribute selector names are ASCII case-insensitive against HTML
 elements and case-sensitive against foreign (SVG and MathML) elements. Namespace
@@ -81,9 +122,19 @@ import functools
 import re
 from dataclasses import dataclass
 
-# The HTML namespace URI from Infra. Copied instead of imported from ``dom``: css
-# must never import dom (ADR 0003).
-_HTML_NAMESPACE = "http://www.w3.org/1999/xhtml"
+# The namespace checks shared with ``_states`` (which copies the HTML
+# namespace URI from Infra instead of importing it from ``dom``: css must
+# never import dom, ADR 0003), and the derived-state defaults behind
+# :defined, :open and the form pseudo-classes.
+from ._states import element_namespace as _element_namespace
+from ._states import (
+    form_state,
+    is_defined,
+    is_open,
+)
+from ._states import (
+    is_html as _is_html,
+)
 
 __all__ = [
     "ComplexSelector",
@@ -108,6 +159,9 @@ _NTH_FUNCTIONS = frozenset(
 )
 _LOGICAL_FUNCTIONS = frozenset({"not", "is", "where"})
 # Pseudo-classes without arguments, expressed as equivalent filters.
+# ("state", name) pseudo-classes are decided by the element's optional
+# pseudo_class_state hook and default to false (ADR 0014); the rest derive
+# from the tree through _states when the hook is absent or returns None.
 _SIMPLE_PSEUDO_CLASSES = {
     "root": ("root",),
     "first-child": ("nth", "nth-child", 0, 1),
@@ -120,6 +174,28 @@ _SIMPLE_PSEUDO_CLASSES = {
     "any-link": ("link",),
     "visited": ("visited",),
     "heading": ("heading", None),
+    "hover": ("state", "hover"),
+    "active": ("state", "active"),
+    "focus": ("state", "focus"),
+    "focus-visible": ("state", "focus-visible"),
+    "focus-within": ("state", "focus-within"),
+    "target": ("state", "target"),
+    "popover-open": ("state", "popover-open"),
+    "modal": ("state", "modal"),
+    "fullscreen": ("state", "fullscreen"),
+    "autofill": ("state", "autofill"),
+    "-webkit-autofill": ("state", "autofill"),
+    "defined": ("defined",),
+    "open": ("open",),
+    "disabled": ("form", "disabled"),
+    "enabled": ("form", "enabled"),
+    "checked": ("form", "checked"),
+    "default": ("form", "default"),
+    "required": ("form", "required"),
+    "optional": ("form", "optional"),
+    "read-write": ("form", "read-write"),
+    "read-only": ("form", "read-only"),
+    "placeholder-shown": ("form", "placeholder-shown"),
 }
 
 # HTML elements that are hyperlinks when they have an href attribute.
@@ -760,19 +836,6 @@ def _match_from(selector: ComplexSelector, index: int, element, cache) -> bool:
             break
 
 
-def _element_namespace(element):
-    """The element's namespace URI; elements without the property are HTML."""
-    try:
-        return element.namespace_uri
-    except AttributeError:
-        return _HTML_NAMESPACE
-
-
-def _is_html(element) -> bool:
-    """Whether ``element`` is an HTML element; a missing namespace means HTML."""
-    return _element_namespace(element) == _HTML_NAMESPACE
-
-
 def _heading_level(element):
     """The element's exposed heading level, or ``None`` when it has none.
 
@@ -789,6 +852,21 @@ def _same_type(first, second) -> bool:
     return first.local_name == second.local_name and _element_namespace(
         first
     ) == _element_namespace(second)
+
+
+def _pseudo_class_state(element, name):
+    """The element's answer from the state hook, or ``None`` for "use the default".
+
+    ``pseudo_class_state`` (ADR 0014) is optional: an element without the
+    method is a normal element, and a ``None`` return means the engine's
+    default applies. State is read during matching and is not tracked, so
+    results freeze into the caches like any other match: after a state change,
+    start a new ``select``/``matches`` call, or a new ``StyleResolver``.
+    """
+    hook = getattr(element, "pseudo_class_state", None)
+    if hook is None:
+        return None
+    return hook(name)
 
 
 def _match_compound(compound: _Compound, element, cache) -> bool:
@@ -850,7 +928,8 @@ def _match_filter(item: tuple, element, cache) -> bool:
             actual = element.get_attribute(name if _is_html(element) else name_case)
             return _match_attribute(actual, operator, value, case_insensitive)
         case ("nth", kind, a, b):
-            return _nth_matches(a, b, _position(element, kind))
+            position = _nth_position(element, kind, a, b, cache)
+            return position is not None and _nth_matches(a, b, position)
         case ("only", "child"):
             return (
                 element.previous_element_sibling is None
@@ -858,8 +937,8 @@ def _match_filter(item: tuple, element, cache) -> bool:
             )
         case ("only", "type"):
             return (
-                _position(element, "nth-of-type") == 1
-                and _position(element, "nth-last-of-type") == 1
+                _nth_position(element, "nth-of-type", 0, 1, cache) == 1
+                and _nth_position(element, "nth-last-of-type", 0, 1, cache) == 1
             )
         case ("root",):
             return element.parent_element is None
@@ -872,6 +951,25 @@ def _match_filter(item: tuple, element, cache) -> bool:
         case ("visited",):
             # There is no browsing history in the engine yet.
             return False
+        case ("state", name):
+            # Interaction state is the host's to answer; the default is false.
+            answer = _pseudo_class_state(element, name)
+            return answer is not None and bool(answer)
+        case ("defined",):
+            answer = _pseudo_class_state(element, "defined")
+            if answer is not None:
+                return bool(answer)
+            return is_defined(element)
+        case ("open",):
+            answer = _pseudo_class_state(element, "open")
+            if answer is not None:
+                return bool(answer)
+            return is_open(element)
+        case ("form", name):
+            answer = _pseudo_class_state(element, name)
+            if answer is not None:
+                return bool(answer)
+            return form_state(name, element, cache)
         case ("heading", levels):
             level = _heading_level(element)
             return level is not None and (levels is None or level in levels)
@@ -911,23 +1009,94 @@ def _match_attribute(actual, operator, value, case_insensitive) -> bool:
     raise AssertionError(f"unknown attribute operator {operator!r}")
 
 
-def _position(element, kind: str) -> int:
-    """1-based index of element among its siblings, as counted by an :nth-* pseudo-class."""
+# How many sibling steps _nth_position walks directly before it switches to a
+# position table. 32 keeps the common cases (first, last, small b) untouched.
+_NTH_WALK_LIMIT = 32
+
+
+def _nth_position(element, kind, a, b, cache):
+    """1-based index of ``element`` among its siblings, as an ``:nth-*``
+    pseudo-class counts it, or ``None`` when the position cannot match.
+
+    ``a`` and ``b`` are the pseudo-class's An+B values. With ``a <= 0`` only
+    positions up to ``b`` can match, so the walk stops as soon as it passes
+    ``b`` (``:first-child`` costs one step). Otherwise the walk gives up after
+    :data:`_NTH_WALK_LIMIT` siblings and, when the element has a parent
+    element, reads a position table from ``cache`` instead of walking the whole
+    list: ``:nth-*`` over one list is then linear, not quadratic. A huge ``b``
+    with ``a <= 0`` (``-n+1000000``) also reaches the table, because the early
+    stop would never trigger. Without a parent element (the root, or children
+    of a fragment) the plain walk is kept.
+    """
     from_end = "last" in kind
     of_type = kind.endswith("of-type")
+    parent = element.parent_element
     position = 1
     sibling = (
         element.next_element_sibling if from_end else element.previous_element_sibling
     )
+    steps = 0
     while sibling is not None:
         if not of_type or _same_type(sibling, element):
             position += 1
+            if a <= 0 and position > b:
+                return None
+        steps += 1
+        if steps >= _NTH_WALK_LIMIT and parent is not None:
+            return _nth_table_position(element, kind, parent, cache)
         sibling = (
             sibling.next_element_sibling
             if from_end
             else sibling.previous_element_sibling
         )
     return position
+
+
+def _nth_table_position(element, kind, parent, cache):
+    """The element's position from the parent's position table in ``cache``."""
+    key = ("nth", kind, id(parent))
+    table = cache.get(key)
+    if table is None:
+        table = _build_nth_table(parent, kind)
+        cache[key] = table
+    return table[0].get(id(element))
+
+
+def _build_nth_table(parent, kind):
+    """Positions of every child element of ``parent``, as ``kind`` counts them.
+
+    The table is built in one pass over ``parent.element_children()`` and is
+    reused for all of that parent's children. The entry holds strong
+    references to the parent and a tuple of the children, so neither id can be
+    reused while the entry is in the cache. The key is a 3-tuple with a
+    string first item, so it cannot collide with the memo's ``(id, id)``
+    selector entries.
+    """
+    from_end = "last" in kind
+    of_type = kind.endswith("of-type")
+    children = list(parent.element_children())
+    positions = {}
+    if of_type:
+        # The -of-type kinds count per expanded name, as _same_type compares.
+        totals = {}
+        for child in children:
+            name = (_element_namespace(child), child.local_name)
+            totals[name] = totals.get(name, 0) + 1
+        seen = {}
+        for child in children:
+            name = (_element_namespace(child), child.local_name)
+            seen[name] = seen.get(name, 0) + 1
+            positions[id(child)] = (
+                totals[name] - seen[name] + 1 if from_end else seen[name]
+            )
+    elif from_end:
+        total = len(children)
+        for index, child in enumerate(children):
+            positions[id(child)] = total - index
+    else:
+        for index, child in enumerate(children):
+            positions[id(child)] = index + 1
+    return (positions, parent, tuple(children))
 
 
 def _nth_matches(a: int, b: int, position: int) -> bool:

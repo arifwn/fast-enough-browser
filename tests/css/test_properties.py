@@ -444,7 +444,7 @@ def test_later_longhand_beats_an_earlier_shorthand():
     assert margin_top("margin-top: 5px; margin: 0") == L(0, "px")
 
 
-def test_the_user_agent_sheet_drops_only_unsupported_properties():
+def test_the_user_agent_sheet_drops_only_unsupported_declarations():
     sheet = css.default_stylesheet()
     dropped = Counter()
     total = 0
@@ -459,8 +459,8 @@ def test_the_user_agent_sheet_drops_only_unsupported_properties():
             ):
                 dropped[declaration.name] += 1
 
-    assert total == 226
-    assert sum(dropped.values()) == 19
+    assert total == 237
+    assert sum(dropped.values()) == 23
     assert sorted(dropped) == [
         "align-content",
         "appearance",
@@ -471,9 +471,19 @@ def test_the_user_agent_sheet_drops_only_unsupported_properties():
         "counter-reset",
         "cursor",
         "display-outside",
+        "field-sizing",
         "justify-self",
+        "max-height",
+        "max-width",
         "object-fit",
+        "outline",
         "overflow-clip-margin",
         "text-shadow",
     ]
-    assert not any(properties.is_supported(name) for name in dropped)
+    # Everything dropped is an unsupported property, except the two dialog:modal
+    # sizes, whose calc() values the value grammar does not support yet.
+    assert not any(
+        properties.is_supported(name)
+        for name in dropped
+        if name not in ("max-height", "max-width")
+    )

@@ -1,5 +1,7 @@
 """Selector engine tests, run against a minimal fake tree to keep css independent of dom."""
 
+import random
+
 import pytest
 
 from fastenough.css import selectors
@@ -219,7 +221,7 @@ def test_specificity(selector, specificity):
         ("[a='b]", "unterminated string"),
         ("[a=b x]", "unknown attribute selector flag"),
         ("p::before", "pseudo-elements are not supported"),
-        ("p:hover", "unsupported pseudo-class"),
+        ("p:valid", "unsupported pseudo-class"),
         ("p:has(a)", "unsupported pseudo-class"),
         ("li:nth-child(2 n)", "invalid :nth argument"),
         ("li:nth-child(2n", r"expected '\)'"),
@@ -520,3 +522,250 @@ def test_a_nesting_parent_is_memoized_through_inner_matches():
 
     # The top-level match itself is not stored, only the & parent is.
     assert set(cache) == {(id(parent.selectors[0]), id(inner.parent_element))}
+
+
+# :nth-* positions, against a brute-force reference. The lengths straddle the
+# 32-sibling walk limit, so some elements take the position-table path.
+
+
+def _namespace(element):
+    return getattr(element, "namespace_uri", "http://www.w3.org/1999/xhtml")
+
+
+def _reference_position(element, siblings, kind):
+    """The position counted by walking the whole sibling list."""
+    if kind.endswith("of-type"):
+        siblings = [
+            child
+            for child in siblings
+            if child.local_name == element.local_name
+            and _namespace(child) == _namespace(element)
+        ]
+    index = siblings.index(element)
+    return len(siblings) - index if "last" in kind else index + 1
+
+
+def _reference_matches(a, b, position):
+    return any(a * n + b == position for n in range(position + abs(b) + 2))
+
+
+@pytest.mark.parametrize("length", [1, 31, 32, 33, 100])
+def test_nth_pseudo_classes_match_a_brute_force_reference(length):
+    rng = random.Random(length)
+    names = ["li", "span", "em"]
+    children = []
+    for _ in range(length):
+        if rng.random() < 0.25:
+            children.append(foreign(rng.choice(names)))
+        else:
+            children.append(E(rng.choice(names)))
+    parent = E("ul", None, *children)
+    document = FakeDocument(E("html", None, parent))
+    siblings = list(parent.element_children())
+
+    for _ in range(60):
+        kind = rng.choice(
+            ["nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"]
+        )
+        a = rng.choice([-3, -2, -1, 0, 0, 1, 2, 3, 7])
+        b = rng.choice([-7, -1, 0, 1, 2, 5, 31, 33, 1000])
+        selector = selectors.compile(f"ul > *:{kind}({a}n{b:+d})")
+
+        expected = [
+            child
+            for child in children
+            if _reference_matches(a, b, _reference_position(child, siblings, kind))
+        ]
+
+        assert list(selector.select(document)) == expected
+
+
+# State pseudo-classes and the pseudo_class_state hook (ADR 0014).
+
+
+class HookedElement(FakeElement):
+    """An element whose ``pseudo_class_state`` answers from a dict.
+
+    A name missing from the dict returns ``None``, the "use the default"
+    answer, like an element without the method.
+    """
+
+    def __init__(self, local_name, attributes=None, *children):
+        super().__init__(local_name, attributes, *children)
+        self.states = {}
+
+    def pseudo_class_state(self, name):
+        return self.states.get(name)
+
+
+INTERACTION_PSEUDO_CLASSES = [
+    "hover",
+    "active",
+    "focus",
+    "focus-visible",
+    "focus-within",
+    "target",
+    "popover-open",
+    "modal",
+    "fullscreen",
+    "autofill",
+]
+
+
+@pytest.mark.parametrize("name", INTERACTION_PSEUDO_CLASSES)
+def test_interaction_pseudo_classes_are_decided_by_the_hook(name):
+    element = HookedElement("div")
+    selector = selectors.compile(f":{name}")
+
+    assert selector.matches(element) is False
+    element.states[name] = True
+    assert selector.matches(element) is True
+    element.states[name] = False
+    assert selector.matches(element) is False
+    del element.states[name]
+    assert selector.matches(element) is False
+
+
+def test_a_missing_hook_means_the_default():
+    document = FakeDocument(E("html", None, E("body", None, E("div"))))
+
+    assert ids(document, ":hover") == []
+    assert ids(document, ":modal") == []
+
+
+def test_webkit_autofill_asks_for_autofill():
+    element = HookedElement("input")
+    selector = selectors.compile("input:-webkit-autofill")
+
+    assert selector.matches(element) is False
+    element.states["autofill"] = True
+    assert selector.matches(element) is True
+    assert selectors.compile(":autofill").matches(element) is True
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        *(
+            f":{name}"
+            for name in [
+                *INTERACTION_PSEUDO_CLASSES,
+                "disabled",
+                "enabled",
+                "checked",
+                "default",
+                "required",
+                "optional",
+                "read-write",
+                "read-only",
+                "placeholder-shown",
+            ]
+        ),
+        ":-webkit-autofill",
+        ":defined",
+        ":open",
+    ],
+)
+def test_state_pseudo_classes_have_pseudo_class_specificity(selector):
+    (compiled,) = selectors.compile(selector).selectors
+
+    assert compiled.specificity == (0, 1, 0)
+
+
+def test_not_hover_matches_everything_without_a_hook():
+    plain, hovered = E("div"), HookedElement("div")
+    hovered.states["hover"] = True
+    document = FakeDocument(E("html", None, E("body", None, plain, hovered)))
+
+    selected = list(selectors.compile(":not(:hover)").select(document))
+
+    assert hovered not in selected
+    assert plain in selected
+
+
+def test_is_with_a_state_pseudo_class():
+    element = HookedElement("div")
+    selector = selectors.compile(":is(:focus, .x)")
+
+    assert selector.matches(element) is False
+    element.states["focus"] = True
+    assert selector.matches(element) is True
+    element.states["focus"] = False
+    assert selector.matches(element) is False
+    assert selector.matches(E("div", {"class": "x"})) is True
+
+
+def test_defined_default_comes_from_the_tree():
+    selector = selectors.compile(":defined")
+
+    assert selector.matches(E("div")) is True
+    assert selector.matches(E("my-element")) is False
+    assert selector.matches(E("font-face")) is True  # a reserved name
+    assert selector.matches(E("button", {"is": "x-y"})) is False
+    assert selector.matches(foreign("my-element")) is True
+    assert selector.matches(E("my-Élement")) is False
+
+
+def test_defined_can_be_overridden_by_the_hook():
+    element = HookedElement("my-element")
+    selector = selectors.compile(":defined")
+
+    assert selector.matches(element) is False
+    element.states["defined"] = True
+    assert selector.matches(element) is True
+    plain = HookedElement("div")
+    plain.states["defined"] = False
+    assert selector.matches(plain) is False
+
+
+def test_open_pseudo_class():
+    selector = selectors.compile(":open")
+
+    assert selector.matches(E("details", {"open": ""})) is True
+    assert selector.matches(E("details")) is False
+    assert selector.matches(E("dialog", {"open": ""})) is True
+    assert selector.matches(E("dialog")) is False
+    assert selector.matches(E("select")) is False
+    assert selector.matches(foreign("details", {"open": ""})) is False
+
+
+def test_open_can_be_answered_by_the_hook():
+    element = HookedElement("select")
+    selector = selectors.compile("select:open")
+
+    assert selector.matches(element) is False
+    element.states["open"] = True
+    assert selector.matches(element) is True
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        "p:valid",
+        "p:invalid",
+        "p:user-valid",
+        "p:user-invalid",
+        "p:in-range",
+        "p:out-of-range",
+        "p:indeterminate",
+        "p:state(x)",
+        "p:dir(ltr)",
+        "p:lang(en)",
+        ":scope",
+        "p:has(a)",
+        "p:empty",
+        "p:target-within",
+        ":local-link",
+        "p:playing",
+        "p:paused",
+        "p:muted",
+        "p:seeking",
+        "p:buffering",
+        "p:stalled",
+        "p:volume-locked",
+        "p:-ms-whatever",
+    ],
+)
+def test_unsupported_state_pseudo_classes_still_raise(selector):
+    with pytest.raises(SelectorError):
+        selectors.compile(selector)

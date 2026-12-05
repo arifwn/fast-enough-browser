@@ -51,9 +51,9 @@
  * - Selector lists that mix selectors the engine supports with ones it does
  *   not are split, so the supported part survives (CSS drops a whole rule when
  *   one selector in its list is invalid). Rules whose selectors are all
- *   unsupported, such as pseudo-elements and :modal or :popover-open, are kept
- *   as they are; the stylesheet loader drops them, as a browser would, and
- *   they start matching when the selector engine grows.
+ *   unsupported, such as the pseudo-element ones, are kept as they are; the
+ *   stylesheet loader drops them, as a browser would, and they start matching
+ *   when the selector engine grows.
  * - @namespace is declared once for the whole sheet instead of before each
  *   section. @media blocks are evaluated against the resolver's media
  *   context; (scripting) is false in this browser, so the noscript rule below

@@ -344,3 +344,27 @@ def test_custom_property_case_is_preserved_through_the_cascade():
     assert cascaded["--Bar"].value[0].value == "rule"
     assert "COLOR" not in cascaded
     assert cascaded["color"].value == values.Color(255, 0, 0)
+
+
+def test_the_user_agent_sheet_hides_closed_popovers():
+    """The popover rule compiles again now that :popover-open is known.
+
+    Run against a dom document with the default user-agent sheet, because the
+    rule lives there.
+    """
+    from fastenough.dom import parse
+
+    document = parse(
+        "<html><body><div popover></div><div></div>"
+        "<dialog popover open></dialog></body></html>"
+    )
+    style_resolver = css.StyleResolver()
+
+    def display(selector):
+        return style_resolver.computed_style(document.query_selector(selector))[
+            "display"
+        ]
+
+    assert display("div[popover]") == "none"
+    assert display("body > div:not([popover])") == "block"
+    assert display("dialog") != "none"

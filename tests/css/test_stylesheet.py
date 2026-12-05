@@ -125,12 +125,13 @@ def test_origin_argument_is_stored():
 def test_dropped_invalid_selectors_are_counted():
     sheet = css.parse_stylesheet(
         "p::before { color: red } p { color: blue } p:hover { color: green }"
+        " p:valid { color: black }"
     )
 
     assert sheet.dropped_rules == 2
     assert [
         rule.selector_text for rule in sheet.rules if isinstance(rule, StyleRule)
-    ] == ["p"]
+    ] == ["p", "p:hover"]
 
 
 def test_declarations_keep_duplicates_and_order():

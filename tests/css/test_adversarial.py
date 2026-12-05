@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from fastenough import css
+from fastenough import css, dom
 from fastenough.css import media, parser, properties, selectors, supports, values
 from fastenough.dom import parse
 
@@ -534,7 +534,28 @@ def test_many_sibling_nested_rules_scale_linearly():
 
 
 def test_many_sibling_hover_rules_scale_linearly():
-    """The same, but the failed declaration attempt reads a value first."""
+    """2,000 real nested selectors with a state pseudo-class, now compiled.
+
+    Before the state pseudo-classes existed this used ``div:hover0`` and
+    friends, which are dropped; the rules here compile and stay indexed.
+    """
+
+    def measure(count):
+        source = (
+            ".a {"
+            + "".join(f"div:hover.x{i} {{ color: red }}" for i in range(count))
+            + "}"
+        )
+        return _best_time(lambda: css.parse_stylesheet(source), runs=1)
+
+    small = measure(500)
+    large = measure(2_000)
+
+    assert large < small * 10, f"4x the rules took {large / small:.1f}x as long"
+
+
+def test_many_sibling_unknown_pseudo_class_rules_scale_linearly():
+    """The old hover shape: a failed declaration attempt reads a value first."""
 
     def measure(count):
         source = (
@@ -737,3 +758,169 @@ def test_selector_with_deep_logical_nesting_is_false():
     assert condition is not None
     assert condition.matches is False
     assert supports.supports(text) is False
+
+
+# Sibling access and :nth-* over one long list, which was cubic before the
+# index hint and the position tables.
+
+
+def _sibling_list(count):
+    return parse("<ul>" + "<li></li>" * count + "</ul>")
+
+
+def _best_select_time(count, text, runs=3):
+    document = _sibling_list(count)
+    selector = selectors.compile(text)
+
+    def run():
+        list(selector.select(document))
+
+    return _best_time(run, runs=runs)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "li:nth-child(2n)",
+        "li:nth-last-of-type(3)",
+        "li:last-child",
+        "li + li",
+        "li ~ li",
+    ],
+)
+def test_sibling_selectors_scale_linearly(text):
+    small = _best_select_time(2_000, text)
+    large = _best_select_time(8_000, text)
+
+    assert large < small * 6, f"4x the siblings took {large / small:.1f}x as long"
+
+
+def test_the_two_rule_sibling_cascade_scales_linearly():
+    def measure(count):
+        document = _sibling_list(count)
+        sheet = css.parse_stylesheet(
+            "li:nth-child(odd) { color: red } li:last-child { color: blue }"
+        )
+        elements = document.query_selector_all("li")
+
+        def run():
+            resolver = css.StyleResolver(author=sheet, user_agent=())
+            for element in elements:
+                resolver.computed_style(element)
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_000)
+    large = measure(8_000)
+
+    assert large < small * 6, f"4x the siblings took {large / small:.1f}x as long"
+
+
+# Deeply nested state derivation (ADR 0014): the disabled-fieldset and
+# contenteditable ancestor walks are memoized and iterative, so 10,000-deep
+# chains stay linear instead of quadratic, and one deep computation walks
+# the chain without recursing.
+
+
+def _deep_chain(name, attributes, depth, bottom=None):
+    """A chain of ``depth`` elements, every one carrying the attributes."""
+    root = dom.Element(name, dict(attributes))
+    current = root
+    for _ in range(depth - 1):
+        child = dom.Element(name, dict(attributes))
+        current.append(child)
+        current = child
+    if bottom is not None:
+        current.append(dom.Element(bottom))
+    return root
+
+
+def _deep_inherited_chain(name, attributes, depth):
+    """The same, but only the outermost element carries the attributes."""
+    root = dom.Element(name, dict(attributes))
+    current = root
+    for _ in range(depth - 1):
+        child = dom.Element(name)
+        current.append(child)
+        current = child
+    return root
+
+
+def _deepest(root):
+    current = root
+    children = list(current.element_children())
+    while children:
+        current = children[0]
+        children = list(current.element_children())
+    return current
+
+
+def test_ten_thousand_deep_disabled_fieldsets_scale_linearly():
+    def measure(count):
+        root = _deep_chain("fieldset", {"disabled": ""}, count, bottom="input")
+        disabled = selectors.compile(":disabled")
+        read_write = selectors.compile(":read-write")
+
+        def run():
+            list(disabled.select(root))
+            list(read_write.select(root))
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_500)
+    large = measure(10_000)
+
+    assert large < 2.0, f"the 10,000-deep chain took {large:.2f}s"
+    assert large < small * 6, f"4x the depth took {large / small:.1f}x as long"
+
+
+def test_a_disabled_fieldset_ancestor_scales_linearly():
+    """The memo adversary: without it every fieldset walks its whole chain."""
+
+    def measure(count):
+        root = _deep_inherited_chain("fieldset", {"disabled": ""}, count)
+        disabled = selectors.compile("fieldset:disabled")
+
+        def run():
+            list(disabled.select(root))
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_500)
+    large = measure(10_000)
+
+    assert large < 2.0, f"the 10,000-deep chain took {large:.2f}s"
+    assert large < small * 6, f"4x the depth took {large / small:.1f}x as long"
+
+
+def test_ten_thousand_deep_editability_scales_linearly():
+    def measure(count):
+        root = _deep_inherited_chain("div", {"contenteditable": "true"}, count)
+        read_write = selectors.compile("div:read-write")
+
+        def run():
+            list(read_write.select(root))
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_500)
+    large = measure(10_000)
+
+    assert large < 2.0, f"the 10,000-deep chain took {large:.2f}s"
+    assert large < small * 6, f"4x the depth took {large / small:.1f}x as long"
+
+
+def test_one_deep_state_walk_does_not_recurse():
+    """One D and one editability computation over 10,000 ancestors, cold cache.
+
+    Only the outermost element carries the state, so the deepest element's
+    answer needs the whole chain, and a recursive walk would overflow the
+    stack long before 10,000.
+    """
+    fieldsets = _deep_inherited_chain("fieldset", {"disabled": ""}, 10_000)
+
+    assert selectors.compile("fieldset:disabled").matches(_deepest(fieldsets)) is True
+
+    divs = _deep_inherited_chain("div", {"contenteditable": "true"}, 10_000)
+
+    assert selectors.compile("div:read-write").matches(_deepest(divs)) is True

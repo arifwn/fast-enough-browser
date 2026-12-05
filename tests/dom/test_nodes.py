@@ -1,3 +1,5 @@
+import random
+
 import pytest
 
 from fastenough import dom
@@ -660,3 +662,127 @@ def test_query_selector_works_on_a_fragment():
         "x",
         "y",
     ]
+
+
+# Sibling access, which reads a per-node index hint into the parent's
+# child_nodes and recovers from a stale hint in one renumbering pass.
+
+
+def _assert_sibling_accessors(parent):
+    """Every child's sibling accessors agree with a plain index lookup."""
+    children = parent.child_nodes
+    for node in children:
+        index = children.index(node)
+        assert node.previous_sibling is (children[index - 1] if index else None)
+        assert node.next_sibling is (
+            children[index + 1] if index + 1 < len(children) else None
+        )
+        previous_element = next(
+            (
+                child
+                for child in reversed(children[:index])
+                if isinstance(child, dom.Element)
+            ),
+            None,
+        )
+        next_element = next(
+            (
+                child
+                for child in children[index + 1 :]
+                if isinstance(child, dom.Element)
+            ),
+            None,
+        )
+        assert node.previous_element_sibling is previous_element
+        assert node.next_element_sibling is next_element
+
+
+def _random_node(document, rng):
+    choice = rng.random()
+    if choice < 0.3:
+        return document.create_text_node("t")
+    if choice < 0.4:
+        return document.create_comment("c")
+    return document.create_element(rng.choice(["div", "span", "p"]))
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_sibling_accessors_survive_random_mutations(document, seed):
+    """Mutations through the public API keep the accessors exact.
+
+    120 rounds per seed, 600 in total, over two parents, with appends,
+    insertions, removals, replacements and moves between the parents.
+    """
+    rng = random.Random(seed)
+    first = document.create_element("div")
+    second = document.create_element("div")
+
+    for _ in range(120):
+        parent = rng.choice([first, second])
+        other = second if parent is first else first
+        choice = rng.randrange(6)
+        if choice == 0:
+            parent.append(_random_node(document, rng))
+        elif choice == 1 and parent.child_nodes:
+            parent.insert_before(
+                _random_node(document, rng), rng.choice(parent.child_nodes)
+            )
+        elif choice == 2 and parent.child_nodes:
+            rng.choice(parent.child_nodes).remove()
+        elif choice == 3 and parent.child_nodes:
+            rng.choice(parent.child_nodes).replace_with(_random_node(document, rng))
+        elif choice == 4 and parent.child_nodes:
+            parent.replace_child(
+                _random_node(document, rng), rng.choice(parent.child_nodes)
+            )
+        else:
+            source = other if other.child_nodes and rng.random() < 0.5 else parent
+            if source.child_nodes:
+                node = rng.choice(source.child_nodes)
+                target = rng.choice([first, second])
+                if target.child_nodes and rng.random() < 0.5:
+                    target.insert_before(node, rng.choice(target.child_nodes))
+                else:
+                    target.append(node)
+        _assert_sibling_accessors(first)
+        _assert_sibling_accessors(second)
+
+
+def test_sibling_accessors_stay_correct_after_direct_child_list_edits(document):
+    """The tree builder edits child_nodes directly; the hint must cope.
+
+    Every mutation below leaves some child's hint stale on purpose, and the
+    first accessor read afterwards renumbers the whole list.
+    """
+    parent = document.create_element("ul")
+    first, text, last = (
+        document.create_element("li"),
+        document.create_text_node("x"),
+        document.create_element("li"),
+    )
+    for node in (first, text, last):
+        node.parent = parent
+        parent.child_nodes.append(node)
+    _assert_sibling_accessors(parent)
+
+    middle = document.create_element("li")
+    middle.parent = parent
+    parent.child_nodes.insert(1, middle)
+    _assert_sibling_accessors(parent)
+
+    del parent.child_nodes[0]
+    first.parent = None
+    _assert_sibling_accessors(parent)
+
+    # A slice assignment and a clear, as the tree builder's fragment moves do.
+    parent.child_nodes[:] = [last, middle, text]
+    _assert_sibling_accessors(parent)
+
+    fragment = document.create_document_fragment()
+    children = parent.child_nodes
+    fragment.child_nodes[:] = children
+    for child in children:
+        child.parent = fragment
+    children.clear()
+    _assert_sibling_accessors(parent)
+    _assert_sibling_accessors(fragment)
