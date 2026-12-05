@@ -1,10 +1,13 @@
 """Cascade tests, run against a minimal fake tree to keep css independent of dom."""
 
+import random
+
 import pytest
 
 from fastenough import css
 from fastenough.css import values
-from fastenough.css.stylesheet import Origin
+from fastenough.css.cascade import MatchedRule
+from fastenough.css.stylesheet import MediaRule, Origin, StyleRule, SupportsRule
 
 SVG_NAMESPACE = "http://www.w3.org/2000/svg"
 
@@ -331,6 +334,348 @@ def test_rule_index_matches_brute_force_with_nested_rules():
             if entry.rule is not None
         }
         assert actual == expected, element
+
+
+class HookElement(FakeElement):
+    """A fake element whose ``pseudo_class_state`` hook answers from a dict.
+
+    A missing name means ``None``, "ask the default", which is false for
+    the interaction states.
+    """
+
+    def __init__(self, local_name, attributes=None, *children):
+        super().__init__(local_name, attributes, *children)
+        self.hook_answers = {}
+
+    def pseudo_class_state(self, name):
+        return self.hook_answers.get(name)
+
+
+def test_the_state_bucket_needs_the_hook():
+    """A rule whose subject is an interaction pseudo-class is only fetched
+    for an element that has the ``pseudo_class_state`` hook."""
+    plain = E("p")
+    hooked = HookElement("p")
+    hooked.hook_answers["hover"] = True
+    hooked_default = HookElement("p")
+    hooked_false = HookElement("p")
+    hooked_false.hook_answers["hover"] = False
+    style_resolver = resolver(author=sheet(":hover { color: red }"))
+
+    assert style_resolver.matched_rules(plain) == []
+    assert [
+        entry.rule.selector_text for entry in style_resolver.matched_rules(hooked)
+    ] == [":hover"]
+    assert style_resolver.matched_rules(hooked_default) == []
+    assert style_resolver.matched_rules(hooked_false) == []
+
+    # A type in front of the state keeps the type key: every p is a
+    # candidate and the match itself rejects the ones without the hook.
+    typed = resolver(author=sheet("p:focus-visible { color: red }"))
+    hooked_focus = HookElement("p")
+    hooked_focus.hook_answers["focus-visible"] = True
+    assert typed.matched_rules(plain) == []
+    assert typed.matched_rules(hooked) == []
+    assert [
+        entry.rule.selector_text for entry in typed.matched_rules(hooked_focus)
+    ] == ["p:focus-visible"]
+
+
+# The cascade ranks, restated so the brute-force reference below does not
+# read them out of the module under test.
+_BRUTE_NORMAL_RANK = {Origin.USER_AGENT: 0, Origin.USER: 10, Origin.AUTHOR: 20}
+_BRUTE_IMPORTANT_RANK = {Origin.AUTHOR: 30, Origin.USER: 40, Origin.USER_AGENT: 50}
+
+_HTML_NAMES = (
+    "body",
+    "div",
+    "p",
+    "ul",
+    "li",
+    "a",
+    "h2",
+    "h3",
+    "table",
+    "td",
+    "section",
+    "span",
+    "dir",
+    "dl",
+    "menu",
+    "ol",
+)
+# Foreign names that share a lowercased form with HTML names, so a type
+# bucket fetches them and the full match must reject them.
+_FOREIGN_NAMES = ("svg", "text", "a", "foreignObject", "h1", "rect")
+_IDS = ("target", "x", "card-1")
+_CLASSES = ("a", "b", "card", "item", "bench-1")
+
+_SELECTOR_POOL = (
+    # :is() type lists, as the subject and as an ancestor.
+    ":is(dir, dl, menu, ol, ul)",
+    ":is(a, area)",
+    ":is(table, td)",
+    ":is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul)",
+    ":is(div, .a)",
+    ":is(*) .a",
+    # :heading, :link and :visited subjects.
+    ":heading",
+    ":heading(2)",
+    ":heading(6, 7, 8, 9)",
+    ":heading(7)",
+    ":link",
+    ":visited",
+    "a:any-link",
+    # Attribute-only subjects, in both spellings.
+    "[hidden]",
+    "[popover]",
+    "[data-bench='2']",
+    "[data-bench]",
+    "[viewBox]",
+    "[viewbox]",
+    "[hidden] p",
+    # State-only subjects, and state elsewhere.
+    ":hover",
+    ":focus-visible",
+    ":autofill",
+    "div:hover p",
+    # Universal subjects.
+    "*",
+    ":not(a)",
+    ":has(p)",
+    # Descendant and sibling combinators over ids, classes and types.
+    "div p",
+    ".card .item",
+    "section > .card",
+    "#target + .item",
+    "li ~ li",
+    ".a > .b + .c .d",
+    ".x ~ .y > .z",
+    "ul .item",
+    "table td",
+    "svg text",
+    "svg > text",
+    "foreignObject [viewBox]",
+    # :not() and :has().
+    "td:not(.item)",
+    "div:has(.item)",
+    "section:has(> p)",
+    "li:not(:last-child)",
+)
+
+_NESTED_POOL = (
+    "section { color: a; & .item { color: b } }",
+    "div { & { color: c } }",
+    ":is(a, area) { & { color: d } }",
+    "[hidden] { & { color: e } }",
+    ":heading(2) { & + p { color: f } }",
+    "svg { & text { color: g } }",
+    "ul { & > :nth-child(2) { color: h } }",
+    ".card { &:hover { color: i } }",
+)
+
+
+def _random_attributes(rng, foreign):
+    """Attributes in the spellings each namespace keeps (ADR 0011)."""
+    attributes = {}
+    if rng.random() < 0.35:
+        attributes["id"] = rng.choice(_IDS)
+    if rng.random() < 0.5:
+        attributes["class"] = " ".join(rng.sample(_CLASSES, rng.randint(1, 3)))
+    # A foreign element keeps the spelling as written, and the matcher
+    # reads it case-sensitively, so [hidden] misses an element that spells
+    # it differently, while [viewBox] and [viewbox] split by spelling.
+    for name, foreign_name, value in (
+        ("hidden", "Hidden", ""),
+        ("popover", "POPOVER", ""),
+        ("data-bench", "Data-Bench", str(rng.randint(0, 3))),
+        ("viewbox", "viewBox", "0 0 10 10"),
+    ):
+        if rng.random() < 0.3:
+            key = foreign_name if foreign and rng.random() < 0.5 else name
+            attributes[key] = value
+    return attributes
+
+
+def _random_tree(rng):
+    """A random fake tree: HTML and SVG elements, ids, classes, attributes
+    in both spellings, and some elements with a state hook."""
+
+    def element(depth):
+        foreign = rng.random() < 0.25
+        name = rng.choice(_FOREIGN_NAMES if foreign else _HTML_NAMES)
+        attributes = _random_attributes(rng, foreign)
+        if rng.random() < 0.3:
+            node = HookElement(name, attributes)
+            for state in ("hover", "focus-visible"):
+                node.hook_answers[state] = rng.choice((None, False, True))
+        else:
+            node = E(name, attributes)
+        if foreign:
+            node.namespace_uri = SVG_NAMESPACE
+        if depth < 3:
+            for _ in range(rng.randint(0, 3)):
+                child = element(depth + 1)
+                child.parent_element = node
+                node._children.append(child)
+        return node
+
+    return element(0)
+
+
+def _random_sheet_texts(rng):
+    """One or two author sheets drawn from the selector pool."""
+    parts = []
+    for _ in range(rng.randint(5, 12)):
+        selectors = ", ".join(
+            rng.choice(_SELECTOR_POOL) for _ in range(rng.randint(1, 2))
+        )
+        important = "!important" if rng.random() < 0.2 else ""
+        parts.append(f"{selectors} {{ color: red {important}; }}")
+    if rng.random() < 0.6:
+        parts.append(rng.choice(_NESTED_POOL))
+    if rng.random() < 0.3:
+        cut = rng.randint(1, max(1, len(parts) - 1))
+        return ["\n".join(parts[:cut]), "\n".join(parts[cut:])]
+    return ["\n".join(parts)]
+
+
+def _brute_force_rules(sheets, media):
+    """``(origin, order, sheet, rule)`` for every rule the resolver indexes.
+
+    The walk mirrors ``StyleResolver._index_sheet``: origins in the order
+    the resolver reads them, pre-order within a sheet, and only matching
+    ``@media``/``@supports`` blocks descended into.
+    """
+    collected = []
+    for origin in (Origin.USER_AGENT, Origin.USER, Origin.AUTHOR):
+        for order, rule_sheet in enumerate(sheets[origin]):
+            stack = [(rule, rule_sheet) for rule in reversed(rule_sheet.rules)]
+            while stack:
+                rule, owner = stack.pop()
+                if isinstance(rule, MediaRule):
+                    if rule.media.matches(media):
+                        stack.extend((child, owner) for child in reversed(rule.rules))
+                    continue
+                if isinstance(rule, SupportsRule):
+                    if rule.matches:
+                        stack.extend((child, owner) for child in reversed(rule.rules))
+                    continue
+                if not isinstance(rule, StyleRule):
+                    continue
+                collected.append((origin, order, owner, rule))
+                stack.extend((child, owner) for child in reversed(rule.rules))
+    return collected
+
+
+def _brute_force_matched_rules(rules, element):
+    """``matched_rules`` computed by hand: match every rule, then sort."""
+    entries = []
+    for origin, order, rule_sheet, rule in rules:
+        specificity = None
+        for selector in rule.selector.selectors:
+            if selector.matches(element) and (
+                specificity is None or selector.specificity > specificity
+            ):
+                specificity = selector.specificity
+        if specificity is None:
+            continue
+        important = any(item.important for item in rule.declarations)
+        rank = (_BRUTE_IMPORTANT_RANK if important else _BRUTE_NORMAL_RANK)[origin]
+        entries.append(
+            (
+                rank,
+                specificity,
+                order,
+                rule.source_order,
+                MatchedRule(
+                    rule_sheet,
+                    rule,
+                    rule.index,
+                    specificity,
+                    tuple(rule.declarations),
+                    origin,
+                    order,
+                    longhands=rule.longhands,
+                    source_order=rule.source_order,
+                ),
+            )
+        )
+    entries.sort(key=lambda entry: entry[:4])
+    return [entry[4] for entry in entries]
+
+
+def _every_element(root):
+    stack = [root]
+    while stack:
+        element = stack.pop()
+        yield element
+        stack.extend(element.element_children())
+
+
+@pytest.mark.parametrize("seed", range(300))
+def test_matched_rules_match_brute_force_over_random_sheets(seed):
+    """The rule index and the brute force agree, in order and content.
+
+    Random trees of HTML and SVG elements (ids, classes, attributes in
+    both spellings, some with a ``pseudo_class_state`` hook) against
+    random author sheets drawn from a pool that covers every ``index_keys``
+    rule, plus the user-agent sheet. The ancestor filter runs inside
+    ``matched_rules``, so this comparison covers it too.
+    """
+    rng = random.Random(seed)
+    root = _random_tree(rng)
+    author = [sheet(text) for text in _random_sheet_texts(rng)]
+    assert all(sheet_.dropped_rules == 0 for sheet_ in author)
+    user_agent = css.default_stylesheet()
+    style_resolver = css.StyleResolver(user_agent=user_agent, author=author)
+    rules = _brute_force_rules(
+        {
+            Origin.USER_AGENT: [user_agent],
+            Origin.USER: [],
+            Origin.AUTHOR: author,
+        },
+        style_resolver.media,
+    )
+    for element in _every_element(root):
+        expected = _brute_force_matched_rules(rules, element)
+        actual = style_resolver.matched_rules(element)
+        assert actual == expected, (
+            f"seed {seed}, element {element.local_name!r} "
+            f"{element.attributes!r}\nauthor sheets:\n"
+            + "\n---\n".join(str(rule) for rule in author.rules)
+        )
+
+
+def test_cascaded_values_do_not_depend_on_call_order():
+    """The ancestor path serves any call order: document, reverse, random,
+    and calls alternating between two documents."""
+    rng = random.Random(1234)
+    root = _random_tree(rng)
+    other_root = _random_tree(rng)
+    author = sheet(_random_sheet_texts(rng)[0])
+    elements = list(_every_element(root))
+    other_elements = list(_every_element(other_root))
+
+    def resolve_all(order):
+        resolver = css.StyleResolver(author=author)
+        return {
+            id(element): dict(resolver.cascaded_values(element)) for element in order
+        }
+
+    forward = resolve_all(elements)
+    assert forward == resolve_all(reversed(elements))
+    shuffled = list(elements)
+    rng.shuffle(shuffled)
+    assert forward == resolve_all(shuffled)
+
+    # Two documents alternating on one resolver: each answer must match
+    # the one-document result for the same element.
+    single_other = resolve_all(other_elements)
+    alternating = css.StyleResolver(author=author)
+    for mine, other in zip(elements, other_elements, strict=False):
+        assert dict(alternating.cascaded_values(mine)) == forward[id(mine)]
+        assert dict(alternating.cascaded_values(other)) == single_other[id(other)]
 
 
 def test_custom_property_case_is_preserved_through_the_cascade():

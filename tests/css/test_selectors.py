@@ -1071,6 +1071,174 @@ def test_has_never_contributes_rule_index_keys():
     assert selectors.compile("div:has(.x)").selectors[0].keys == (("type", "div"),)
     assert selectors.compile(":has(.x)").selectors[0].keys == ()
     assert selectors.compile(":has(#a)").selectors[0].keys == ()
+    assert selectors.compile("div:has(.x)").selectors[0].index_keys == (
+        ("type", "div"),
+    )
+    assert selectors.compile(":has(.x)").selectors[0].index_keys == (("universal",),)
+
+
+@pytest.mark.parametrize(
+    ("selector", "expected"),
+    [
+        # Rule 1: the first id.
+        ("#x", (("id", "x"),)),
+        ("#x.a", (("id", "x"),)),
+        ("#x#y", (("id", "x"),)),
+        ("#x[hidden]:hover", (("id", "x"),)),
+        # Rule 2: the first class.
+        (".a", (("class", "a"),)),
+        ("div.a.b", (("class", "a"),)),
+        (".a:hover", (("class", "a"),)),
+        # Rule 3: the compound's own type name.
+        ("div", (("type", "div"),)),
+        ("DIV", (("type", "div"),)),
+        ("a:hover", (("type", "a"),)),
+        ("input:is([type=reset i])", (("type", "input"),)),
+        # Rule 3: the type names a top-level filter implies.
+        (":link", (("type", "a"), ("type", "area"))),
+        (":any-link", (("type", "a"), ("type", "area"))),
+        (":visited", (("type", "a"), ("type", "area"))),
+        (
+            ":heading",
+            tuple(("type", f"h{level}") for level in range(1, 7)),
+        ),
+        (":heading(2, 4)", (("type", "h2"), ("type", "h4"))),
+        (":heading(6, 7, 8, 9)", (("type", "h6"),)),
+        (
+            ":is(dir, dl, menu, ol, ul)",
+            tuple(("type", name) for name in ("dir", "dl", "menu", "ol", "ul")),
+        ),
+        (":where(a, area)", (("type", "a"), ("type", "area"))),
+        # Several type sources: the first in source order wins.
+        (":link:heading", (("type", "a"), ("type", "area"))),
+        # A type source with no valid name: the compound can never match,
+        # so it is indexed nowhere.
+        (":heading(7)", ()),
+        (":is()", ()),
+        (":where()", ()),
+        # A list that is not only bare type names constrains nothing.
+        (":is(div, .a)", (("universal",),)),
+        (":is(div span)", (("universal",),)),
+        (":is(*)", (("universal",),)),
+        (":not(a)", (("universal",),)),
+        # Rule 4: the first attribute selector's lowercased name.
+        ("[data-x='1']", (("attr", "data-x"),)),
+        ("[popover]:hover", (("attr", "popover"),)),
+        ("[hidden]:not(embed)", (("attr", "hidden"),)),
+        # Rule 5: an interaction state needs the hook.
+        (":focus-visible", (("state",),)),
+        (":autofill", (("state",),)),
+        # Rule 6: universal. The derived states have hook-free defaults,
+        # so they must not produce the state key.
+        ("*", (("universal",),)),
+        (":empty", (("universal",),)),
+        (":disabled", (("universal",),)),
+        (":defined", (("universal",),)),
+    ],
+)
+def test_index_keys_follow_the_first_applicable_rule(selector, expected):
+    compiled = selectors.compile(selector)
+    assert compiled.selectors[0].index_keys == expected
+
+
+def test_index_keys_keep_the_attribute_spelling_for_foreign_probes():
+    """A foreign element's get_attribute is case-sensitive, so the resolver
+    probes the spelling the selector used, not the lowered bucket name."""
+    selector = selectors.compile("[viewBox]").selectors[0]
+
+    assert selector.index_keys == (("attr", "viewbox"),)
+    assert selector.index_attr_case == "viewBox"
+
+
+def test_index_keys_inherit_the_single_parent_of_a_bare_nesting_selector():
+    single = selectors.compile(":is(a, area)")
+    multi = selectors.compile(".a, .b")
+    parent_attr = selectors.compile("[viewBox]")
+
+    # A bare & matches the parent's elements, so it lands in the parent's
+    # buckets, attribute spelling included.
+    assert selectors.compile_relative("&", single).selectors[0].index_keys == (
+        ("type", "a"),
+        ("type", "area"),
+    )
+    inherited = selectors.compile_relative("&", parent_attr).selectors[0]
+    assert inherited.index_keys == (("attr", "viewbox"),)
+    assert inherited.index_attr_case == "viewBox"
+
+    # Rules 1 to 5 use the compound's own filters; several parents, or none,
+    # fall back to universal.
+    assert selectors.compile_relative("&.x", single).selectors[0].index_keys == (
+        ("class", "x"),
+    )
+    assert selectors.compile_relative("div&", single).selectors[0].index_keys == (
+        ("type", "div"),
+    )
+    assert selectors.compile_relative("&", multi).selectors[0].index_keys == (
+        ("universal",),
+    )
+    assert selectors.compile("&").selectors[0].index_keys == (("universal",),)
+
+
+@pytest.mark.parametrize(
+    ("selector", "expected"),
+    [
+        # Only child and descendant compounds are ancestors; a sibling
+        # compound stands beside, not above.
+        (".a > .b + .c .d", (("class", "a"), ("class", "c"))),
+        (".a .b", (("class", "a"),)),
+        (".x ~ .y", ()),
+        (".x + .y", ()),
+        (".x ~ .y > .z", (("class", "y"),)),
+        ("div p", (("type", "div"),)),
+        ("DIV p", (("type", "div"),)),
+        # Everything inside :is()/:not()/:has()/& matches other elements,
+        # so none of it counts; the compound's own name and plain filters do.
+        (":is(.a) .b", ()),
+        (":not(.a) .b", ()),
+        ("div:has(p) .x", (("type", "div"),)),
+        (".a:is(.b) .c", (("class", "a"),)),
+        # ids first, then classes, then types, deduplicated.
+        (
+            ".cls #ident div.c2 span",
+            (
+                ("id", "ident"),
+                ("class", "cls"),
+                ("class", "c2"),
+                ("type", "div"),
+            ),
+        ),
+        (".a .a p", (("class", "a"),)),
+        # No ancestors at all.
+        (".a", ()),
+        ("div .a > .b + .c", (("class", "a"), ("type", "div"))),
+    ],
+)
+def test_ancestor_keys(selector, expected):
+    compiled = selectors.compile(selector)
+    assert compiled.selectors[0].ancestor_keys == expected
+
+
+def test_a_nesting_compound_contributes_no_ancestor_keys():
+    parent = selectors.compile(".p")
+    compiled = selectors.compile_relative("& .b", parent)
+
+    assert compiled.selectors[0].ancestor_keys == ()
+
+
+def test_ancestor_keys_are_capped_at_eight():
+    selector = "#i1 #i2 .c1 .c2 .c3 .c4 .c5 .c6 .c7 .c8 .c9 div p"
+    compiled = selectors.compile(selector)
+
+    assert compiled.selectors[0].ancestor_keys == (
+        ("id", "i1"),
+        ("id", "i2"),
+        ("class", "c1"),
+        ("class", "c2"),
+        ("class", "c3"),
+        ("class", "c4"),
+        ("class", "c5"),
+        ("class", "c6"),
+    )
 
 
 # Matching (Phase 5d): the left-to-right, memoized fill.

@@ -19,6 +19,15 @@ By default the resolver has no user-agent sheet, matching the numbers in
   Combine it with ``--user-agent`` for the memory-heavy configuration:
   only inner selectors are memoized, so the memo should stay small while
   the peak shows what a cascade pass really allocates.
+* ``--stats`` adds one untimed cascade pass that counts, per element, the
+  candidate selectors the rule index offers, how many of those the
+  ancestor filter rejects before matching, and how many match. It mirrors
+  ``StyleResolver._rule_matches`` in ``StatsResolver`` below; keep the two
+  in sync.
+* ``--descendant`` appends about 300 author rules whose subjects are
+  common on the page but whose ancestors never are (``.missing-N p``,
+  ``#absent-N li a``, ``table.none-N td``), the shape real-world sheets
+  are full of and the ancestor filter exists for.
 """
 
 import argparse
@@ -71,6 +80,25 @@ def synthetic_author_stylesheet():
     return "\n".join(parts)
 
 
+def descendant_heavy_rules():
+    """About 300 rules that reach common subject buckets but never match.
+
+    Every subject (``p``, ``a``, ``td``) is common on the page, and every
+    required ancestor (``.missing-N``, ``#absent-N``, ``table.none-N``)
+    is absent, so each rule is a candidate on many elements and fails on
+    its ancestors: the descendant-heavy shape the ancestor filter exists
+    for.
+    """
+    parts = []
+    for index in range(100):
+        parts.append(f".missing-{index} p {{ padding: {index % 5}px; }}")
+    for index in range(100):
+        parts.append(f"#absent-{index} li a {{ color: #0{index % 10}0; }}")
+    for index in range(100):
+        parts.append(f"table.none-{index} td {{ border-color: #00{index % 100:02d}; }}")
+    return "\n".join(parts)
+
+
 def elements_in(document):
     """Every element in the document, including the root, in document order."""
     root = document.document_element
@@ -112,6 +140,67 @@ def cascade_memory(page, stylesheet, user_agent=()):
     return peak, memo
 
 
+class StatsResolver(css.StyleResolver):
+    """A resolver that counts the candidate loop's outcomes.
+
+    ``_rule_matches`` is a copy of ``StyleResolver._rule_matches`` with
+    counters added; when the real one changes, change this copy too, or
+    the ``--stats`` numbers stop describing the code they measure.
+    """
+
+    def __init__(self, *arguments, **keywords):
+        super().__init__(*arguments, **keywords)
+        self.candidate_count = 0
+        self.rejection_count = 0
+        self.match_count = 0
+
+    def _candidates(self, element):
+        for entry in super()._candidates(element):
+            self.candidate_count += 1
+            yield entry
+
+    def _rule_matches(self, element):
+        matches = {}
+        counts = self._ancestor_counts(element) if self._has_ancestor_keys else None
+        for sheet, origin, order, rule, selector, ranks, important in self._candidates(
+            element
+        ):
+            keys = selector.ancestor_keys
+            if keys:
+                present = True
+                for key in keys:
+                    if key not in counts:
+                        present = False
+                        break
+                if not present:
+                    self.rejection_count += 1
+                    continue
+            if not selector.matches(element, self._selector_cache):
+                continue
+            self.match_count += 1
+            specificity = selector.specificity
+            current = matches.get(id(rule))
+            if current is None or specificity > current[4]:
+                matches[id(rule)] = (
+                    sheet,
+                    origin,
+                    order,
+                    rule,
+                    specificity,
+                    ranks,
+                    important,
+                )
+        return matches.values()
+
+
+def cascade_stats(page, stylesheet, user_agent=()):
+    """One untimed cascade pass that counts candidates and matches."""
+    resolver = StatsResolver(user_agent=user_agent, author=stylesheet)
+    for element in elements_in(page):
+        resolver.cascaded_values(element)
+    return resolver
+
+
 def best_time(operation, runs=RUNS):
     best = None
     for _ in range(runs):
@@ -135,13 +224,27 @@ def main(argv=None):
         action="store_true",
         help="also print the tracemalloc peak of one cascade pass",
     )
+    arguments.add_argument(
+        "--stats",
+        action="store_true",
+        help="also print per-element candidate, rejection and match counts",
+    )
+    arguments.add_argument(
+        "--descendant",
+        action="store_true",
+        help="append 300 rules whose subjects are common but whose "
+        "ancestors never match",
+    )
     options = arguments.parse_args(argv)
     from fastenough.dom import parse
 
     user_agent = css.default_stylesheet() if options.user_agent else ()
     html = _load_bench_parse().synthetic_page()
     page = parse(html)
-    stylesheet = css.parse_stylesheet(synthetic_author_stylesheet())
+    author_text = synthetic_author_stylesheet()
+    if options.descendant:
+        author_text += "\n" + descendant_heavy_rules()
+    stylesheet = css.parse_stylesheet(author_text)
     element_count = sum(1 for _ in elements_in(page))
 
     elapsed = best_time(lambda: resolve_all(page, stylesheet, user_agent))
@@ -154,6 +257,14 @@ def main(argv=None):
         print("user-agent stylesheet: included")
     print(f"cascade all elements: {elapsed * 1000:.1f}ms")
     print(f"computed style for all elements: {computed * 1000:.1f}ms")
+    if options.stats:
+        stats = cascade_stats(page, stylesheet, user_agent)
+        print(f"candidates per element: {stats.candidate_count / element_count:.1f}")
+        print(
+            "ancestor filter rejections per element: "
+            f"{stats.rejection_count / element_count:.1f}"
+        )
+        print(f"matches per element: {stats.match_count / element_count:.1f}")
     if options.memory:
         peak, memo = cascade_memory(page, stylesheet, user_agent)
         print(f"tracemalloc peak of one cascade pass: {peak / 2**20:.1f} MiB")

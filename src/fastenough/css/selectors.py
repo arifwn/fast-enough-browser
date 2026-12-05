@@ -311,6 +311,17 @@ _LINK_ELEMENTS = frozenset({"a", "area"})
 # HTML heading elements and the heading level each exposes.
 _HEADING_LEVELS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
 _HEADING_INTEGER = re.compile(r"[+-]?[0-9]+")
+
+# The rule-index bucket for a subject compound that can match any element:
+# a bare universal, a compound of filters the rules behind ``index_keys``
+# cannot narrow (":empty", ":not(a)", ...). ``cascade``'s universal bucket
+# is this same tuple, read through ``ComplexSelector.index_keys``.
+UNIVERSAL_INDEX_KEY = ("universal",)
+
+# The ancestor keys one selector may require. A cap, not a spec limit:
+# dropping keys beyond it only weakens the cascade's ancestor filter,
+# never lies to it.
+_MAX_ANCESTOR_KEYS = 8
 # CSS <integer> values are kept in the 32-bit signed range, as browsers do,
 # and the clamp also sidesteps CPython's limit on int-string conversion
 # (4,300 digits by default), whose plain ValueError is not a SelectorError.
@@ -403,15 +414,36 @@ class _Nesting:
         return "&"
 
 
+def _type_names_from_list(selectors_):
+    """The type names an ``:is()``/``:where()`` list can only match.
+
+    ``None`` when the list is more than bare type selectors (an item with
+    any other filter, a ``*``, or an item with several compounds), because
+    such a list no longer constrains the element's type. An empty list has
+    no names: it is valid and matches nothing.
+    """
+    names = set()
+    for selector in selectors_:
+        if len(selector.compounds) != 1:
+            return None
+        compound = selector.compounds[0]
+        if compound.type_name in (None, "*") or compound.filters:
+            return None
+        names.add(compound.type_name)
+    return names
+
+
 @dataclass(frozen=True, slots=True)
 class ComplexSelector:
     """Compound selectors joined by combinators, e.g. ``ul > li.done``.
 
-    ``specificity``, ``memoize``, ``depth`` and ``keys`` are filled in by
-    ``__post_init__`` so they are computed once, never walked again on every
-    access (``functools`` cached properties do not work on slotted dataclasses).
-    ``depth`` is the deepest logical pseudo-class, ``:has()`` or nesting level
-    in the selector, without counting the selectors an ``&`` refers to.
+    ``specificity``, ``memoize``, ``depth``, ``keys``, ``index_keys``,
+    ``index_attr_case`` and ``ancestor_keys`` are filled in by
+    ``__post_init__`` so they are computed once, never walked again on
+    every access (``functools`` cached properties do not work on slotted
+    dataclasses). ``depth`` is the deepest logical pseudo-class, ``:has()``
+    or nesting level in the selector, without counting the selectors an
+    ``&`` refers to.
     """
 
     compounds: tuple[_Compound, ...]
@@ -421,6 +453,14 @@ class ComplexSelector:
     depth: int = 0
     keys: tuple[tuple[str, str], ...] = ()
     scoped: bool = False
+    # ``index_keys`` are the resolver's rule-index buckets, ``index_attr_case``
+    # the attribute spelling behind an ``("attr", name)`` key (see
+    # ``_compute_index_keys``), and ``ancestor_keys`` the id, class and type
+    # keys the cascade's ancestor filter may require (see
+    # ``_compute_ancestor_keys``).
+    index_keys: tuple[tuple[str, ...], ...] = ()
+    index_attr_case: str | None = None
+    ancestor_keys: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self):
         a = b = c = 0
@@ -455,6 +495,10 @@ class ComplexSelector:
         object.__setattr__(self, "memoize", memoize)
         object.__setattr__(self, "depth", depth)
         object.__setattr__(self, "keys", self._compute_keys())
+        keys, attr_case = self._compute_index_keys()
+        object.__setattr__(self, "index_keys", keys)
+        object.__setattr__(self, "index_attr_case", attr_case)
+        object.__setattr__(self, "ancestor_keys", self._compute_ancestor_keys())
         object.__setattr__(
             self, "scoped", any(_compound_scoped(c) for c in self.compounds)
         )
@@ -476,6 +520,144 @@ class ComplexSelector:
                 if parents is not None and len(parents) == 1:
                     keys.extend(parents[0].keys)
                 break
+        return tuple(keys)
+
+    def _compute_index_keys(self):
+        """The rule-index buckets and attr spelling; see ``index_keys``.
+
+        The subject (rightmost) compound decides, by the first rule that
+        applies:
+
+        1. ``("id", value)`` for its first id filter;
+        2. ``("class", value)`` for its first class filter;
+        3. ``("type", name)`` for its own type name, or, without one, one
+           key per type name its top-level filters can only match:
+           ``:link``/``:visited`` narrow to HTML ``a`` and ``area``,
+           ``:heading``/``:heading(levels)`` to the ``h1`` to ``h6`` whose
+           level is listed, and an ``:is()``/``:where()`` whose every item
+           is one bare type selector to those names. When several of these
+           filters appear, the first in source order wins: every source is
+           a necessary condition, so any one of them is safe, and an
+           intersection is not worth the extra rules. A source whose name
+           set is empty (``:heading(7)``, an ``:is()`` whose items were all
+           dropped) can never match, and neither can the compound.
+        4. ``("attr", name)``, the lowercased name of its first top-level
+           attribute filter; the returned spelling is that filter's
+           case-preserved name, which a foreign element needs because its
+           ``get_attribute`` is case-sensitive.
+        5. ``("state",)`` for its first top-level interaction-state filter,
+           which only an element with a ``pseudo_class_state`` hook can
+           answer; the derived states have hook-free defaults and so never
+           produce this key.
+        6. ``("universal",)`` for anything else, except that a compound
+           whose only key-relevant filter is a nesting selector inherits
+           the keys and spelling of its single parent complex selector:
+           ``&`` matches the parent's elements, so the parent's buckets
+           hold it. No parent, or a list of several parents, is universal.
+
+        Rules 1, 2, 4 and 5 give exactly one key, so a selector never lands
+        in two buckets through them; rule 3 may give several, but an
+        element has exactly one type, so it still fetches such a selector
+        once. An empty result means the compound can never match; the
+        resolver indexes it under no bucket at all, so it is never tried.
+        A ``:has()`` filter contributes nothing, like today: its argument
+        is not the subject.
+        """
+        compound = self.compounds[-1]
+        for item in compound.filters:
+            if not isinstance(item, _Nesting) and item[0] == "id":
+                return (("id", item[1]),), None
+        for item in compound.filters:
+            if not isinstance(item, _Nesting) and item[0] == "class":
+                return (("class", item[1]),), None
+        if compound.type_name not in (None, "*"):
+            return (("type", compound.type_name),), None
+        names = None
+        for item in compound.filters:
+            if isinstance(item, _Nesting):
+                continue
+            kind = item[0]
+            if kind in ("link", "visited"):
+                names = _LINK_ELEMENTS
+                break
+            if kind == "heading":
+                levels = item[1]
+                names = (
+                    frozenset(_HEADING_LEVELS)
+                    if levels is None
+                    else frozenset(
+                        name
+                        for name, level in _HEADING_LEVELS.items()
+                        if level in levels
+                    )
+                )
+                break
+            if kind in ("is", "where"):
+                listed = _type_names_from_list(item[1])
+                if listed is not None:
+                    names = listed
+                    break
+        if names is not None:
+            return tuple(("type", name) for name in sorted(names)), None
+        for item in compound.filters:
+            if not isinstance(item, _Nesting) and item[0] == "attr":
+                return (("attr", item[1]),), item[2]
+        for item in compound.filters:
+            if not isinstance(item, _Nesting) and item[0] == "state":
+                return (("state",),), None
+        for item in compound.filters:
+            if isinstance(item, _Nesting):
+                if item.parents is not None and len(item.parents) == 1:
+                    parent = item.parents[0]
+                    return parent.index_keys, parent.index_attr_case
+                break
+        return (UNIVERSAL_INDEX_KEY,), None
+
+    def _compute_ancestor_keys(self):
+        """The id, class and type keys of the required ancestors.
+
+        Compound ``j`` is an ancestor of the subject exactly when
+        ``combinators[j]`` is the child or the descendant combinator: the
+        element matching it is a parent or ancestor of the element
+        matching compound ``j + 1``, and everything to the right of a
+        sibling combinator shares that ancestor chain, so the relation
+        carries to the subject however the chain continues. A sibling
+        compound never is an ancestor: ``.x ~ .y``'s ``.x`` stands beside
+        ``.y``, not above it.
+
+        Each ancestor compound contributes its own plain ``id`` and
+        ``class`` filters and its lowercased type name; nothing inside
+        ``:is()``, ``:not()``, ``:has()`` or a nesting selector counts,
+        because those test other elements than the ancestor itself. The
+        keys are deduplicated, ids first, then classes, then types (the
+        most selective first, so the cascade's filter rejects on the
+        first lookup), and capped at ``_MAX_ANCESTOR_KEYS``: dropping a
+        key weakens the filter, it can never make it reject a match.
+        """
+        ids = []
+        classes = []
+        types = []
+        for index, combinator in enumerate(self.combinators):
+            if combinator not in (" ", ">"):
+                continue
+            compound = self.compounds[index]
+            if compound.type_name not in (None, "*"):
+                types.append(("type", compound.type_name))
+            for item in compound.filters:
+                if isinstance(item, _Nesting):
+                    continue
+                if item[0] == "id":
+                    ids.append(("id", item[1]))
+                elif item[0] == "class":
+                    classes.append(("class", item[1]))
+        keys = []
+        seen = set()
+        for key in (*ids, *classes, *types):
+            if key not in seen:
+                seen.add(key)
+                keys.append(key)
+                if len(keys) == _MAX_ANCESTOR_KEYS:
+                    break
         return tuple(keys)
 
     def matches(self, element, cache=None, *, scope=None) -> bool:
@@ -510,8 +692,10 @@ class ComplexSelector:
         lowercased form the matcher uses for HTML; foreign elements look up
         the same lowercased form and the full match enforces the case rules
         of ADR 0011. A universal or bare pseudo-class compound returns no
-        keys. The cascade indexes a selector under its first key, or in the
-        universal bucket when there is none.
+        keys. The resolver's rule index uses :attr:`index_keys` instead,
+        which narrows further (attribute and state subjects, the type sets
+        of ``:link``/``:heading()``/type-only ``:is()``); these keys remain
+        because a bare ``&`` extends them with its single parent's keys.
 
         When the rightmost compound contains a bare ``&`` and the parent list
         has exactly one complex selector, that parent's keys follow the
@@ -1348,11 +1532,19 @@ def _is_empty(element) -> bool:
 
 def _match_compound(compound: _Compound, element, cache) -> bool:
     type_name = compound.type_name
-    if type_name not in (None, "*"):
-        if _is_html(element):
+    if type_name is not None and type_name != "*":
+        type_name_case = compound.type_name_case
+        if type_name_case == type_name:
+            # A type name written lowercase needs no namespace check: an
+            # HTML element compares its lowercased local name against it
+            # and a foreign element its case-kept one, and both spellings
+            # are this same text (ADR 0011).
             if element.local_name != type_name:
                 return False
-        elif element.local_name != compound.type_name_case:
+        elif _is_html(element):
+            if element.local_name != type_name:
+                return False
+        elif element.local_name != type_name_case:
             return False
     for item in compound.filters:
         if isinstance(item, _Nesting):

@@ -36,12 +36,29 @@ a :class:`~fastenough.css.properties.LonghandDeclaration`, with ``revert`` and
 its computed value. Computed lengths are ``float`` pixels; percentages stay
 :class:`~fastenough.css.values.Percentage` for the renderer.
 
-Stylesheets are indexed once per resolver. A complex selector is bucketed by
-the id, class or type name of its rightmost compound, so an element only tests
-selectors that can possibly match it. Matches and computed styles are cached
+Stylesheets are indexed once per resolver. A complex selector is indexed
+under every bucket key of its subject compound's ``index_keys`` (the
+selector engine's rules: the id, else the first class, else the type names
+the compound can only match by its own name or through ``:link``,
+``:heading()`` or a type-only ``:is()``, else the first attribute name,
+else ``("state",)`` for an interaction pseudo-class subject, else the
+universal bucket), so an element only tests selectors that can possibly
+match it: every key is a necessary condition for the subject compound.
+An element with the right attribute fetches an attribute bucket through
+one ``get_attribute`` probe per indexed name (the case-preserved spelling
+too on a foreign element), and only an element with a
+``pseudo_class_state`` hook fetches the state bucket, because without
+the hook every interaction state is false. Before matching, a candidate
+whose ``ancestor_keys`` (the plain id, class and type filters of the
+compounds its selector requires on the ancestor chain) has a key with no
+count among the element's ancestors is rejected: the filter is exact, so
+a reject means no element can match. The ancestor counts are maintained
+on a path of the last element's ancestors, amortized O(1) per element in
+document order and at most one depth walk in any other order. Matches
+and computed styles are cached
 by element identity in plain dicts: ``dom`` elements are hashable by
-identity, and mutating the tree or the stylesheets does not invalidate the
-caches yet (create a new resolver after a mutation).
+identity, and mutating the tree or the stylesheets does not invalidate
+the caches yet (create a new resolver after a mutation).
 
 Simplifications documented in :mod:`fastenough.css.properties`: ``revert`` and
 ``revert-layer`` reached through ``var()`` substitution behave as ``unset``,
@@ -62,6 +79,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from . import parser, properties, selectors
+from ._states import is_html
 from .media import MediaContext
 from .stylesheet import (
     ImportRule,
@@ -81,12 +99,19 @@ __all__ = ["ComputedStyle", "MatchedRule", "StyleResolver"]
 # Scaled by ten so the inline-style ranks can sit between the rule tiers.
 _NORMAL_RANK = {Origin.USER_AGENT: 0, Origin.USER: 10, Origin.AUTHOR: 20}
 _IMPORTANT_RANK = {Origin.AUTHOR: 30, Origin.USER: 40, Origin.USER_AGENT: 50}
+# The two ranks as one shared pair per origin, stored in each index entry so
+# the per-element path reads ints instead of hashing the enum.
+_ORIGIN_RANKS = {
+    origin: (_NORMAL_RANK[origin], _IMPORTANT_RANK[origin]) for origin in _NORMAL_RANK
+}
 # Inline style is author origin: above all author rules of the same
 # importance, below the next origin tier.
 _INLINE_NORMAL = 25
 _INLINE_IMPORTANT = 35
 
-_UNIVERSAL = ("universal",)
+# The bucket every element fetches; ``ComplexSelector.index_keys`` emits
+# this same key for a subject compound that can match any element.
+_UNIVERSAL = selectors.UNIVERSAL_INDEX_KEY
 _DEFAULT_USER_AGENT = object()
 
 _BORDER_WIDTHS = tuple(
@@ -395,6 +420,26 @@ def _as_stylesheets(value):
     return list(value)
 
 
+def _element_ancestor_keys(element):
+    """The id, class and type keys one element adds to the filter multiset.
+
+    Built from exactly the reads the matcher makes: ``get_attribute("id")``
+    compared with ``==``, ``split_ascii_whitespace(get_attribute("class")
+    or "")`` and ``local_name.lower()``. A key a selector requires must be
+    missing only when the element cannot match, nothing weaker.
+    """
+    keys = [("type", element.local_name.lower())]
+    element_id = element.get_attribute("id")
+    if element_id is not None:
+        keys.append(("id", element_id))
+    class_value = element.get_attribute("class")
+    if class_value:
+        keys.extend(
+            ("class", value) for value in selectors.split_ascii_whitespace(class_value)
+        )
+    return keys
+
+
 @dataclass(frozen=True, slots=True)
 class MatchedRule:
     """A style rule that matched an element.
@@ -533,6 +578,22 @@ class StyleResolver:
     different viewport or media type therefore needs a new resolver; that
     fits the caching model below.
 
+    The rule index is built at the same time: a complex selector goes under
+    every key of its subject compound's ``index_keys``, and an element is
+    tested only against the buckets whose key it produces, so a candidate
+    selector's subject compound can match. The attribute buckets are
+    probed per element through ``get_attribute`` (the case-preserved
+    spellings the selectors used, on foreign elements, whose
+    ``get_attribute`` is case-sensitive), the state bucket only for an
+    element with a ``pseudo_class_state`` hook, and a selector whose
+    ``index_keys`` is empty (``:heading(7)``, an all-dropped ``:is()``) is
+    indexed nowhere because it can never match. Before a candidate is
+    matched, its ``ancestor_keys``, the plain id, class and type filters
+    of the compounds its selector requires on the ancestor chain, are
+    looked up in a multiset of the element's ancestors' keys (see
+    :meth:`_ancestor_counts`): a key with no count rejects the candidate,
+    exactly, because a match would have put the key there.
+
     The resolver caches matches and computed styles per element in plain
     dicts, using the element's identity hash (``dom`` does not override
     ``__eq__``). DOM or stylesheet mutation invalidation is a later concern:
@@ -568,7 +629,22 @@ class StyleResolver:
         self.media = media
         self.viewport = (media.width, media.height)
         self._index = {}
+        # Attribute names with a bucket, each mapped to the case-preserved
+        # spellings its selectors used, probed per element in _candidates.
+        self._attr_probe = {}
+        # The exact ancestor filter's state: the path of the last element's
+        # ancestors (strong references, so no id is reused while held), the
+        # position of each path element, and the multiset of their keys.
+        # A DOM mutation needs a new resolver, so nothing is invalidated.
+        self._ancestor_path = []
+        self._ancestor_positions = {}
+        self._ancestor_multiset = {}
+        self._has_ancestor_keys = False
         self._matched_cache = {}
+        # One MatchedRule per (rule, specificity, origin, order): the fields
+        # depend on nothing else, and the entry itself holds the rule, so
+        # the id in the key stays valid. Bounded by the index size.
+        self._matched_rule_cache = {}
         self._computed_cache = {}
         # One memo for inner selector matching, shared for the resolver's
         # lifetime. Only inner selectors (behind :is()-like pseudo-classes
@@ -693,12 +769,28 @@ class StyleResolver:
                 continue
             if not isinstance(rule, StyleRule):
                 continue
+            ranks = _ORIGIN_RANKS[origin]
+            # The rule's importance is fixed at parse time, so the
+            # per-element path never walks its declarations for it.
+            important = any(item.important for item in rule.declarations)
             for selector in rule.selector.selectors:
-                keys = selector.rightmost_keys()
-                bucket = keys[0] if keys else _UNIVERSAL
-                self._index.setdefault(bucket, []).append(
-                    (rule_sheet, origin, order, rule, selector)
-                )
+                if selector.ancestor_keys:
+                    self._has_ancestor_keys = True
+                # An ("attr", name) key lowers the attribute name, because
+                # HTML lookups are case-insensitive; a foreign element is
+                # probed with the spelling each selector used instead.
+                case = selector.index_attr_case
+                if case is not None:
+                    name = selector.index_keys[0][1]
+                    cases = self._attr_probe.get(name)
+                    if cases is None:
+                        self._attr_probe[name] = [case]
+                    elif case not in cases:
+                        cases.append(case)
+                for key in selector.index_keys:
+                    self._index.setdefault(key, []).append(
+                        (rule_sheet, origin, order, rule, selector, ranks, important)
+                    )
             stack.extend((child, rule_sheet) for child in reversed(rule.rules))
 
     def layer_order(self, origin=Origin.AUTHOR):
@@ -713,7 +805,18 @@ class StyleResolver:
         return self._layer_order[origin]
 
     def _candidates(self, element):
-        """Yield indexed selectors that can possibly match ``element``."""
+        """Yield indexed selectors that can possibly match ``element``.
+
+        The element's keys mirror the matcher's reads exactly, so that a
+        missing key means "cannot match": ``id`` and ``class`` through
+        ``get_attribute``, the type as the lowercased local name (the full
+        match applies ADR 0011's case rules), one ``get_attribute`` probe
+        per indexed attribute name (the case-preserved spellings too on a
+        foreign element, whose ``get_attribute`` is case-sensitive), and
+        the state bucket only for an element with a
+        ``pseudo_class_state`` hook, because without one an interaction
+        pseudo-class is always false.
+        """
         keys = [_UNIVERSAL]
         element_id = element.get_attribute("id")
         if element_id is not None:
@@ -726,19 +829,98 @@ class StyleResolver:
         # local name finds both HTML names and foreign names written in any
         # case; the full match applies ADR 0011's case rules.
         keys.append(("type", element.local_name.lower()))
+        if self._attr_probe:
+            if is_html(element):
+                for name in self._attr_probe:
+                    if element.get_attribute(name) is not None:
+                        keys.append(("attr", name))
+            else:
+                for name, cases in self._attr_probe.items():
+                    for case in cases:
+                        if element.get_attribute(case) is not None:
+                            keys.append(("attr", name))
+                            break
+        if getattr(element, "pseudo_class_state", None) is not None:
+            keys.append(("state",))
         for key in keys:
             yield from self._index.get(key, ())
 
+    def _ancestor_counts(self, element):
+        """The ancestor-key multiset for ``element``, kept on a path.
+
+        The path stores the last element's ancestors from the root down to
+        its parent, with each element's position in a dict by ``id``. A new
+        element walks up from its parent to the nearest ancestor already on
+        the path (running out of parents ends the walk), the path is popped
+        back to that ancestor while the popped keys' counts are decremented,
+        and the walked chain is pushed while its keys are incremented. In
+        document order, the walk is amortized O(1) per element; any other
+        order, including alternating between documents, costs at most one
+        walk of the element's depth. A count that reaches zero leaves the
+        dict, so "key in counts" is the filter's whole test. Like the
+        selector memo, this state lives in the resolver, so a DOM mutation
+        already requires a new one and nothing is ever invalidated.
+        """
+        counts = self._ancestor_multiset
+        path = self._ancestor_path
+        positions = self._ancestor_positions
+        chain = []
+        node = element.parent_element
+        while node is not None and id(node) not in positions:
+            chain.append(node)
+            node = node.parent_element
+        keep = 0 if node is None else positions[id(node)] + 1
+        while len(path) > keep:
+            popped = path.pop()
+            del positions[id(popped)]
+            for key in _element_ancestor_keys(popped):
+                counts[key] -= 1
+                if not counts[key]:
+                    del counts[key]
+        for node in reversed(chain):
+            path.append(node)
+            positions[id(node)] = len(path) - 1
+            for key in _element_ancestor_keys(node):
+                counts[key] = counts.get(key, 0) + 1
+        return counts
+
     def _rule_matches(self, element):
-        """Return the matching rules as (sheet, origin, order, rule, spec)."""
+        """Return the matching rules as (sheet, origin, order, rule, spec).
+
+        A candidate whose ``ancestor_keys`` has a key with no count among
+        the element's ancestors is dropped before matching: those keys are
+        the plain id, class and type filters of compounds the selector
+        requires on the ancestor chain, so a missing key means the
+        selector cannot match, whatever the other compounds say.
+        """
+        counts = self._ancestor_counts(element) if self._has_ancestor_keys else None
         matches = {}
-        for sheet, origin, order, rule, selector in self._candidates(element):
+        for sheet, origin, order, rule, selector, ranks, important in self._candidates(
+            element
+        ):
+            keys = selector.ancestor_keys
+            if keys:
+                present = True
+                for key in keys:
+                    if key not in counts:
+                        present = False
+                        break
+                if not present:
+                    continue
             if not selector.matches(element, self._selector_cache):
                 continue
             specificity = selector.specificity
             current = matches.get(id(rule))
             if current is None or specificity > current[4]:
-                matches[id(rule)] = (sheet, origin, order, rule, specificity)
+                matches[id(rule)] = (
+                    sheet,
+                    origin,
+                    order,
+                    rule,
+                    specificity,
+                    ranks,
+                    important,
+                )
         return matches.values()
 
     def _inline_declarations(self, element):
@@ -754,12 +936,36 @@ class StyleResolver:
 
     def _compute_matched_rules(self, element):
         entries = []
+        cache = self._matched_rule_cache
         if self._any_layers:
-            for sheet, origin, order, rule, specificity in self._rule_matches(element):
-                important = any(item.important for item in rule.declarations)
-                rank = (_IMPORTANT_RANK if important else _NORMAL_RANK)[origin]
+            for (
+                sheet,
+                origin,
+                order,
+                rule,
+                specificity,
+                ranks,
+                important,
+            ) in self._rule_matches(element):
+                rank = ranks[1] if important else ranks[0]
                 position = self._layer_position[origin][rule.layer]
                 layer_key = -position if important else position
+                key = (id(rule), specificity, origin, order)
+                matched = cache.get(key)
+                if matched is None:
+                    matched = MatchedRule(
+                        sheet,
+                        rule,
+                        rule.index,
+                        specificity,
+                        tuple(rule.declarations),
+                        origin,
+                        order,
+                        longhands=rule.longhands,
+                        source_order=rule.source_order,
+                        layer=rule.layer,
+                    )
+                    cache[key] = matched
                 entries.append(
                     (
                         rank,
@@ -767,43 +973,44 @@ class StyleResolver:
                         specificity,
                         order,
                         rule.source_order,
-                        MatchedRule(
-                            sheet,
-                            rule,
-                            rule.index,
-                            specificity,
-                            tuple(rule.declarations),
-                            origin,
-                            order,
-                            longhands=rule.longhands,
-                            source_order=rule.source_order,
-                            layer=rule.layer,
-                        ),
+                        matched,
                     )
                 )
             entries.sort(key=lambda entry: entry[:5])
             result = [entry[5] for entry in entries]
         else:
-            for sheet, origin, order, rule, specificity in self._rule_matches(element):
-                important = any(item.important for item in rule.declarations)
-                rank = (_IMPORTANT_RANK if important else _NORMAL_RANK)[origin]
+            for (
+                sheet,
+                origin,
+                order,
+                rule,
+                specificity,
+                ranks,
+                important,
+            ) in self._rule_matches(element):
+                rank = ranks[1] if important else ranks[0]
+                key = (id(rule), specificity, origin, order)
+                matched = cache.get(key)
+                if matched is None:
+                    matched = MatchedRule(
+                        sheet,
+                        rule,
+                        rule.index,
+                        specificity,
+                        tuple(rule.declarations),
+                        origin,
+                        order,
+                        longhands=rule.longhands,
+                        source_order=rule.source_order,
+                    )
+                    cache[key] = matched
                 entries.append(
                     (
                         rank,
                         specificity,
                         order,
                         rule.source_order,
-                        MatchedRule(
-                            sheet,
-                            rule,
-                            rule.index,
-                            specificity,
-                            tuple(rule.declarations),
-                            origin,
-                            order,
-                            longhands=rule.longhands,
-                            source_order=rule.source_order,
-                        ),
+                        matched,
                     )
                 )
             entries.sort(key=lambda entry: entry[:4])
@@ -878,13 +1085,14 @@ class StyleResolver:
         for entry in self.matched_rules(element):
             inline = entry.inline
             if inline:
-                origin = Origin.AUTHOR
                 slot = _AUTHOR_INLINE
-                position = None
+                normal_rank = important_rank = None  # the inline ranks are constants
             else:
                 origin = entry.origin
                 slot = _RULES_SLOT[origin]
                 position = self._layer_position[origin][entry.layer]
+                normal_rank = _NORMAL_RANK[origin]
+                important_rank = _IMPORTANT_RANK[origin]
             layered = False if inline else has_layers[origin]
             for declaration in entry.longhands:
                 if inline:
@@ -893,9 +1101,7 @@ class StyleResolver:
                     )
                     layer_key = _INLINE_LAYER_KEY
                 else:
-                    rank = (_IMPORTANT_RANK if declaration.important else _NORMAL_RANK)[
-                        origin
-                    ]
+                    rank = important_rank if declaration.important else normal_rank
                     layer_key = -position if declaration.important else position
                 key = (
                     rank,
@@ -955,10 +1161,10 @@ class StyleResolver:
                 continue
             origin = entry.origin
             slot = _FLAT_SLOT[origin]
+            normal_rank = _NORMAL_RANK[origin]
+            important_rank = _IMPORTANT_RANK[origin]
             for declaration in entry.longhands:
-                rank = (_IMPORTANT_RANK if declaration.important else _NORMAL_RANK)[
-                    origin
-                ]
+                rank = important_rank if declaration.important else normal_rank
                 key = (
                     rank,
                     entry.specificity,
