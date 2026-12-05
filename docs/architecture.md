@@ -125,13 +125,24 @@ Besides the browser, the core modules should support tools built on them as sepa
 | Above-the-fold (critical) CSS generator | `dom`, `css`, `renderer`, optionally `net` | The rules that matched each element, with their position in the source stylesheet, from the cascade; rules serialized back to CSS text, keeping the at-rules that wrap them (`@media`, `@supports`) and those they depend on (`@font-face`, `@keyframes`, custom properties); element border boxes from layout at one or more viewport sizes, to tell which elements fall in the first viewport. |
 | Website thumbnail generator | `net`, `dom`, `css`, `renderer`, optionally `js` | The headless page driver (open question below), `RasterBackend` and the PNG writer at a fixed viewport size, and a good downscaling filter for small thumbnails. Fast enough rasterization for batch use. |
 
+## Async API support (planned)
+
+The core modules should be usable from `asyncio` applications, such as a FastAPI service that sanitizes HTML, inlines CSS or renders thumbnails per request, without blocking the event loop. Nothing is built yet. This section records the plan, so the sync APIs do not design it out; the shared interfaces it adds need an ADR when the work starts.
+
+- **I/O is where async belongs.** `dom` and `css` are CPU-bound pure Python, so an `async def` wrapper alone does not make them faster or less blocking. The calls that wait on I/O are the ones that need a real async form: the `@import` loader in `css.parse_stylesheet`, `net`, and the page driver (see the open question below and [modules/net.md](modules/net.md)).
+- **One core, two drivers.** Where a module does I/O, its core should not call the loader directly. It should return the loads it needs (sans-I/O style), so one implementation serves a sync driver (`loader=` as today) and an async one (an awaitable loader, loads run concurrently), and the two can never disagree on results.
+- **CPU-bound calls off the loop.** For parsing, the cascade and layout, the async surface is a thin layer that runs the sync call in a worker thread (`asyncio.to_thread` or an executor the caller passes), so the event loop keeps serving other requests. Large inputs may also want a cooperative mode that yields between chunks; that is a later measurement.
+- **A thread-safety contract first.** Running work in threads needs each module to state what may be shared. Today `dom.parse` and `dom.parse_fragment` are safe to call concurrently (one builder per call), while a `Document` and a `StyleResolver` hold mutable state and caches and must be used from one thread at a time. That contract should be written down per module and tested before async wrappers ship.
+- **Free-threaded CPython.** On a free-threaded build, the worker threads run in parallel, which makes the contract above a correctness requirement rather than a convenience.
+
 ## Python version policy
 
 The project tracks the latest CPython release (currently 3.15, pinned in `.tool-versions`). The pure Python modules should avoid CPython-only tricks so that they can also run on other interpreters such as PyPy where feasible. That is a goal, not a guarantee, and is not tested yet.
 
 ## Open questions
 
-- Where the page driver lives, and whether it is synchronous or built on `asyncio`.
+- Where the page driver lives, and whether it is synchronous or built on `asyncio`. The answer should fit the async API plan above.
+- The shape of the async API: a separate namespace (for example `fastenough.aio`), `async_` functions next to the sync ones, or only async-aware entry points at the I/O boundaries.
 - Whether `webapi` is its own top-level module or a subpackage (for example `fastenough.js.bindings`). A separate module is preferred because it depends on `dom`, which `js` must not.
 - How text shaping and fonts are handled without native dependencies (see [modules/renderer.md](modules/renderer.md)).
 - When to introduce process isolation for untrusted content.
