@@ -93,6 +93,76 @@ def test_em_and_rem_chains():
     assert inner["margin-left"] == 20.0
 
 
+def _two_rem_documents():
+    """Two documents with different root font sizes, one shared resolver."""
+    first = parse('<html style="font-size:20px"><body><p id=a style="width:1rem">')
+    second = parse('<html style="font-size:2rem"><body><p id=b style="width:1rem">')
+    resolver = css.StyleResolver()
+    return first, second, resolver
+
+
+def test_the_root_font_size_is_per_document():
+    """``rem`` follows each document's root, not the resolver's last root.
+
+    The root's own ``font-size: 2rem`` refers to the initial font size
+    (CSS Values 4), and a descendant's ``rem`` follows its own root.
+    """
+    first, second, resolver = _two_rem_documents()
+
+    assert resolver.computed_style(first.document_element)["font-size"] == 20.0
+    assert resolver.computed_style(second.document_element)["font-size"] == 32.0
+    assert resolver.computed_style(first.query_selector("#a"))["width"] == 20.0
+    assert resolver.computed_style(second.query_selector("#b"))["width"] == 32.0
+
+
+def test_the_root_font_size_is_per_document_in_reverse_order():
+    first, second, resolver = _two_rem_documents()
+
+    assert resolver.computed_style(second.document_element)["font-size"] == 32.0
+    assert resolver.computed_style(first.document_element)["font-size"] == 20.0
+    assert resolver.computed_style(second.query_selector("#b"))["width"] == 32.0
+    assert resolver.computed_style(first.query_selector("#a"))["width"] == 20.0
+
+
+def test_the_root_font_size_survives_alternating_calls():
+    first, second, resolver = _two_rem_documents()
+
+    for _ in range(2):
+        assert resolver.computed_style(first.document_element)["font-size"] == 20.0
+        assert resolver.computed_style(second.document_element)["font-size"] == 32.0
+        assert resolver.computed_style(first.query_selector("#a"))["width"] == 20.0
+        assert resolver.computed_style(second.query_selector("#b"))["width"] == 32.0
+
+
+def test_value_equal_children_keep_their_own_roots():
+    """Children of different roots can have equal computed values; they must
+    still not be treated as one style, or a descendant's ``rem`` would
+    follow the wrong root (the style interner keys on the root font size,
+    which the values alone do not determine)."""
+    first = parse(
+        '<html style="font-size:20px"><body>'
+        '<p style="font-size:16px"><span id=a style="width:1rem">'
+        "</span></p></body></html>"
+    )
+    second = parse(
+        '<html style="font-size:40px"><body>'
+        '<p style="font-size:16px"><span id=b style="width:1rem">'
+        "</span></p></body></html>"
+    )
+    resolver = css.StyleResolver()
+
+    # The two paragraphs compute equal values (their font-size is explicit),
+    # but they live under different roots.
+    first_p = first.query_selector_all("p")[0]
+    second_p = second.query_selector_all("p")[0]
+    assert dict(resolver.computed_style(first_p)) == dict(
+        resolver.computed_style(second_p)
+    )
+
+    assert resolver.computed_style(first.query_selector("#a"))["width"] == 20.0
+    assert resolver.computed_style(second.query_selector("#b"))["width"] == 40.0
+
+
 def test_percentages_stay_percentages_except_font_size_and_line_height():
     style = """
       .box { width: 50%; margin-left: 10%; }

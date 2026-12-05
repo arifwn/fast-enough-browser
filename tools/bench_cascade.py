@@ -23,7 +23,10 @@ By default the resolver has no user-agent sheet, matching the numbers in
   candidate selectors the rule index offers, how many of those the
   ancestor filter rejects before matching, and how many match. It mirrors
   ``StyleResolver._rule_matches`` in ``StatsResolver`` below; keep the two
-  in sync.
+  in sync. It also adds one untimed computed pass over the two sharing
+  caches: the computed-style cache hit rate over all elements, the
+  cascaded-values cache hit rate over the lookups that pass performs
+  (one per computed style), and the entry count of each cache.
 * ``--descendant`` appends about 300 author rules whose subjects are
   common on the page but whose ancestors never are (``.missing-N p``,
   ``#absent-N li a``, ``table.none-N td``), the shape real-world sheets
@@ -201,6 +204,22 @@ def cascade_stats(page, stylesheet, user_agent=()):
     return resolver
 
 
+def sharing_stats(page, stylesheet, user_agent=()):
+    """One untimed computed pass, measuring the two sharing caches.
+
+    The pass visits every element in document order on a fresh resolver,
+    so each element is one ``computed_style`` call whose ancestors are
+    already cached: every element is one computed-style cache lookup,
+    every miss computes one style and so makes one cascaded-values lookup,
+    and each miss adds exactly one entry to its cache. The entry counts
+    therefore are the miss counts.
+    """
+    resolver = css.StyleResolver(user_agent=user_agent, author=stylesheet)
+    for element in elements_in(page):
+        resolver.computed_style(element)
+    return len(resolver._style_cache), len(resolver._cascaded_cache)
+
+
 def best_time(operation, runs=RUNS):
     best = None
     for _ in range(runs):
@@ -265,6 +284,19 @@ def main(argv=None):
             f"{stats.rejection_count / element_count:.1f}"
         )
         print(f"matches per element: {stats.match_count / element_count:.1f}")
+        style_entries, cascaded_entries = sharing_stats(page, stylesheet, user_agent)
+        print(
+            "computed-style cache: "
+            f"{style_entries:,} entries, "
+            f"{100 * (element_count - style_entries) / element_count:.1f}% hits "
+            "of one computed pass"
+        )
+        print(
+            "cascaded-values cache: "
+            f"{cascaded_entries:,} entries, "
+            f"{100 * (style_entries - cascaded_entries) / style_entries:.1f}% hits "
+            f"of the pass's {style_entries:,} lookups"
+        )
     if options.memory:
         peak, memo = cascade_memory(page, stylesheet, user_agent)
         print(f"tracemalloc peak of one cascade pass: {peak / 2**20:.1f} MiB")

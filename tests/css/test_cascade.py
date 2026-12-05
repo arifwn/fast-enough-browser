@@ -5,7 +5,8 @@ import random
 import pytest
 
 from fastenough import css
-from fastenough.css import values
+from fastenough.css import parser as css_parser
+from fastenough.css import properties, values
 from fastenough.css.cascade import MatchedRule
 from fastenough.css.stylesheet import MediaRule, Origin, StyleRule, SupportsRule
 
@@ -649,7 +650,8 @@ def test_matched_rules_match_brute_force_over_random_sheets(seed):
 
 def test_cascaded_values_do_not_depend_on_call_order():
     """The ancestor path serves any call order: document, reverse, random,
-    and calls alternating between two documents."""
+    and calls alternating between two documents; the answers themselves,
+    cascaded and computed, must not notice the order either."""
     rng = random.Random(1234)
     root = _random_tree(rng)
     other_root = _random_tree(rng)
@@ -660,7 +662,11 @@ def test_cascaded_values_do_not_depend_on_call_order():
     def resolve_all(order):
         resolver = css.StyleResolver(author=author)
         return {
-            id(element): dict(resolver.cascaded_values(element)) for element in order
+            id(element): (
+                dict(resolver.cascaded_values(element)),
+                dict(resolver.computed_style(element)),
+            )
+            for element in order
         }
 
     forward = resolve_all(elements)
@@ -674,8 +680,212 @@ def test_cascaded_values_do_not_depend_on_call_order():
     single_other = resolve_all(other_elements)
     alternating = css.StyleResolver(author=author)
     for mine, other in zip(elements, other_elements, strict=False):
-        assert dict(alternating.cascaded_values(mine)) == forward[id(mine)]
-        assert dict(alternating.cascaded_values(other)) == single_other[id(other)]
+        assert dict(alternating.cascaded_values(mine)) == forward[id(mine)][0]
+        assert dict(alternating.computed_style(mine)) == forward[id(mine)][1]
+        assert dict(alternating.cascaded_values(other)) == single_other[id(other)][0]
+        assert dict(alternating.computed_style(other)) == single_other[id(other)][1]
+
+
+# Inline style texts for the computed-style comparison below. Some repeat,
+# so several elements share one text, and some differ, so two elements with
+# the same matched rules can still have different inline styles.
+_INLINE_STYLE_POOL = (
+    "color: red",
+    "color: red",
+    "color: blue",
+    "font-size: 2em",
+    "font-size: 150%",
+    "--main: green; color: var(--main)",
+    "--main: teal; color: var(--main, orange)",
+    "color: var(--gap, purple)",
+    "display: inline",
+    "display: table-row",
+    "color: revert; margin-top: unset",
+    "color: inherit",
+)
+
+# Declarations for the same test: custom properties with var() and
+# fallbacks, inherited properties in em/rem/percentages, every CSS-wide
+# keyword, and display values that blockification changes.
+_CASCADE_DECLARATIONS = (
+    "--main: #a0b1c2",
+    "--main: revert-layer",
+    "--gap: 4px",
+    "--gap: var(--deep, 12px)",
+    "--deep: 1em",
+    "--leading: 1.5",
+    "color: var(--main, red)",
+    "color: var(--absent, blue)",
+    "margin-top: var(--gap)",
+    "margin-top: var(--gap, 10px)",
+    "line-height: var(--leading, 2)",
+    "border-color: var(--main, currentcolor)",
+    "color: green",
+    "color: revert",
+    "color: revert-layer",
+    "color: inherit",
+    "color: unset",
+    "color: initial",
+    "font-size: 2em",
+    "font-size: 150%",
+    "font-size: 1.25rem",
+    "font-size: revert",
+    "font-size: unset",
+    "display: inline",
+    "display: table-row",
+    "display: inline-block",
+    "display: revert-layer",
+    "float: left; display: inline",
+    "position: absolute; display: inline-table",
+)
+
+
+def _add_inline_styles(rng, root):
+    """Give some elements a ``style`` attribute, in place."""
+    for element in _every_element(root):
+        if rng.random() < 0.45:
+            element.attributes["style"] = rng.choice(_INLINE_STYLE_POOL)
+
+
+def _random_cascade_sheet_texts(rng):
+    """One or two author sheets over the selector pool, with ``@layer``
+    blocks and statement rules mixed into unlayered rules."""
+    parts = []
+    for _ in range(rng.randint(6, 12)):
+        selectors = ", ".join(
+            rng.choice(_SELECTOR_POOL) for _ in range(rng.randint(1, 2))
+        )
+        declarations = []
+        for _ in range(rng.randint(1, 3)):
+            declaration = rng.choice(_CASCADE_DECLARATIONS)
+            if rng.random() < 0.2:
+                declaration += " !important"
+            declarations.append(declaration)
+        parts.append(f"{selectors} {{ {'; '.join(declarations)}; }}")
+    if rng.random() < 0.5:
+        parts.insert(0, "@layer base, override;")
+    if rng.random() < 0.7 and len(parts) >= 2:
+        cut = rng.randint(1, len(parts) - 1)
+        block = "\n".join(parts[cut:])
+        del parts[cut:]
+        parts.append(f"@layer base {{\n{block}\n}}")
+    if rng.random() < 0.4:
+        parts.append(rng.choice(_NESTED_POOL))
+    if rng.random() < 0.3:
+        cut = rng.randint(1, max(1, len(parts) - 1))
+        return ["\n".join(parts[:cut]), "\n".join(parts[cut:])]
+    return ["\n".join(parts)]
+
+
+def _comparable_cascaded(cascaded):
+    """Cascaded winners as plain comparable data.
+
+    Inline styles are parsed per resolver, so two resolvers hold different
+    token objects for the same text; tuples of component values are
+    compared through their serialization.
+    """
+    out = {}
+    for name, declaration in cascaded.items():
+        value = declaration.value
+        if isinstance(value, properties.PendingSubstitution):
+            value = ("pending", value.property, css_parser.source_text(value.value))
+        elif name.startswith("--") and isinstance(value, tuple):
+            value = css_parser.source_text(value)
+        out[name] = (declaration.name, value, declaration.important, declaration.index)
+    return out
+
+
+def _comparable_computed(style):
+    """A computed style as a plain dict, custom values serialized."""
+    out = {}
+    for name, value in style.items():
+        if name.startswith("--") and isinstance(value, tuple):
+            value = css_parser.source_text(value)
+        out[name] = value
+    return out
+
+
+@pytest.mark.parametrize("seed", range(200))
+def test_computed_and_cascaded_values_match_fresh_resolvers(seed):
+    """Style sharing is exact: one shared resolver answers what a fresh
+    resolver answers for every single element.
+
+    Random trees of HTML and SVG elements with ids, classes, attributes in
+    both spellings, a state hook and inline ``style`` attributes (some
+    sharing one text, some not), against random author sheets with custom
+    properties, ``var()`` and fallbacks, the CSS-wide keywords, ``@layer``
+    blocks and display values that blockification changes, plus the
+    user-agent sheet. The reference builds a fresh resolver per element:
+    it computes only that element's ancestor chain, where no two elements
+    share a parent, so it never hits the sharing caches. Even seeds query
+    the shared resolver in document order, odd seeds in a shuffled order.
+    """
+    rng = random.Random(seed)
+    root = _random_tree(rng)
+    _add_inline_styles(rng, root)
+    texts = _random_cascade_sheet_texts(rng)
+    author = [sheet(text) for text in texts]
+    assert all(sheet_.dropped_rules == 0 for sheet_ in author)
+    user_agent = css.default_stylesheet()
+    elements = list(_every_element(root))
+
+    shared = css.StyleResolver(user_agent=user_agent, author=author)
+    order = list(elements)
+    if seed % 2:
+        random.Random(seed + 1).shuffle(order)
+    results = {
+        id(element): (
+            _comparable_cascaded(shared.cascaded_values(element)),
+            _comparable_computed(shared.computed_style(element)),
+        )
+        for element in order
+    }
+
+    for element in elements:
+        fresh = css.StyleResolver(user_agent=user_agent, author=author)
+        cascaded, computed = results[id(element)]
+        assert _comparable_cascaded(fresh.cascaded_values(element)) == cascaded, (
+            f"seed {seed}, cascaded, element {element.local_name!r} "
+            f"{element.attributes!r}\nauthor sheets:\n" + "\n---\n".join(texts)
+        )
+        assert _comparable_computed(fresh.computed_style(element)) == computed, (
+            f"seed {seed}, computed, element {element.local_name!r} "
+            f"{element.attributes!r}\nauthor sheets:\n" + "\n---\n".join(texts)
+        )
+
+
+def test_cascaded_values_returns_a_fresh_dict():
+    """Callers may mutate the returned dict; the cache behind it must not
+    notice, neither for the same element nor for one with the same rules."""
+    first = E("p", {"class": "x"})
+    second = E("p", {"class": "x"})
+    style_resolver = resolver(author=sheet(".x { color: red }"))
+
+    winners = style_resolver.cascaded_values(first)
+    winners["color"] = "mutated"
+    winners["margin-top"] = "mutated"
+
+    for element in (first, second):
+        cascaded = style_resolver.cascaded_values(element)
+        assert cascaded["color"].value == values.Color(255, 0, 0)
+        assert "margin-top" not in cascaded
+
+
+def test_identical_siblings_share_one_computed_style_object():
+    """The sharing caches give identical siblings one ComputedStyle object;
+    its values are still what a fresh resolver computes."""
+    children = [E("p", {"class": "x"}) for _ in range(4)]
+    E("html", None, E("body", None, *children))
+    author = sheet("body { color: red } .x { margin-top: 4px }")
+    style_resolver = resolver(author=author)
+
+    styles = [style_resolver.computed_style(child) for child in children]
+    assert styles[0] is styles[1]
+    assert styles[0] is styles[2] is styles[3]
+
+    fresh = resolver(author=author)
+    for child, shared in zip(children, styles, strict=True):
+        assert dict(fresh.computed_style(child)) == dict(shared)
 
 
 def test_custom_property_case_is_preserved_through_the_cascade():

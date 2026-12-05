@@ -55,10 +55,34 @@ count among the element's ancestors is rejected: the filter is exact, so
 a reject means no element can match. The ancestor counts are maintained
 on a path of the last element's ancestors, amortized O(1) per element in
 document order and at most one depth walk in any other order. Matches
-and computed styles are cached
-by element identity in plain dicts: ``dom`` elements are hashable by
-identity, and mutating the tree or the stylesheets does not invalidate
-the caches yet (create a new resolver after a mutation).
+and computed styles are cached by element identity in plain dicts:
+``dom`` elements are hashable by identity, and mutating the tree or the
+stylesheets does not invalidate the caches yet (create a new resolver
+after a mutation).
+
+Two further caches share work between elements whose results must be
+equal. Every element's matched-rule list is summarized by a cascade
+signature, the identities of its non-inline :class:`MatchedRule`
+objects (one cached object per rule, specificity, origin and order, so
+the ids are the list) plus the ``style`` attribute text, the only
+per-element input of the inline pseudo-entry; the signature is computed
+with the matched list and kept in one canonical object per distinct
+signature. ``cascaded_values`` depends on nothing else, so its winners
+are cached per signature. ``computed_style`` depends on the cascaded
+values, the parent's :class:`ComputedStyle`, the element's rootness and
+resolver constants, so it is cached per (signature, parent style
+identity, rootness); a hit skips the cascade and the compute entirely,
+and the resulting object is shared by every element with that key, so a
+child of a shared parent hits too and the sharing cascades down the
+tree. Computed styles whose values are equal are additionally interned
+to one object, which gives equal parents one identity and raises the
+hit rate. The root element's computed ``font-size`` travels inside the
+style (its ``_root_font_size`` slot): a root computes with the initial
+font size and stores its own, every other element copies its parent
+style's stored value, so ``rem`` follows each document's root rather
+than the last root the resolver saw. Every entry of these caches holds
+the objects whose identities its key uses, and a DOM or stylesheet
+mutation still just needs a new resolver.
 
 Simplifications documented in :mod:`fastenough.css.properties`: ``revert`` and
 ``revert-layer`` reached through ``var()`` substitution behave as ``unset``,
@@ -491,15 +515,23 @@ class ComputedStyle(Mapping):
     objects nested inside them are shared between elements and with the
     stylesheet, so mutating one would change every style that uses it. To
     change styles, edit the stylesheet or the DOM and build a new
-    :class:`StyleResolver`.
+    :class:`StyleResolver`. Elements whose inputs are equal (matched rules,
+    parent style, rootness) may share one :class:`ComputedStyle` object,
+    so do not use object identity to tell elements apart.
     """
 
-    __slots__ = ("_custom_sizes", "_has_custom", "_values")
+    __slots__ = ("_custom_sizes", "_has_custom", "_root_font_size", "_values")
 
     def __init__(self, values, has_custom=False, custom_sizes=None):
         self._values = values
         self._has_custom = has_custom
         self._custom_sizes = {} if custom_sizes is None else custom_sizes
+        # Set to the real value by ``StyleResolver._compute_style``: the
+        # root element's computed ``font-size``, which every non-root style
+        # copies from its parent style and which is the reference for
+        # ``rem``. The default is the initial font size, which is also
+        # what a root element computes with.
+        self._root_font_size = 16.0
 
     def __getitem__(self, name):
         return self._values[name]
@@ -596,7 +628,15 @@ class StyleResolver:
 
     The resolver caches matches and computed styles per element in plain
     dicts, using the element's identity hash (``dom`` does not override
-    ``__eq__``). DOM or stylesheet mutation invalidation is a later concern:
+    ``__eq__``). On top of that, two caches share work between elements
+    whose results must be equal: the cascaded winners are cached per
+    cascade signature (the matched-rule list's identities plus the
+    ``style`` attribute text, kept in one canonical object per distinct
+    signature), and the computed style is cached per (signature, parent
+    style identity, rootness), so equal-input elements share one
+    :class:`ComputedStyle` object and equal-valued styles are interned
+    to one object. See the module docstring for why those keys are
+    exact. DOM or stylesheet mutation invalidation is a later concern:
     build a new resolver after changing either.
     """
 
@@ -645,6 +685,31 @@ class StyleResolver:
         # depend on nothing else, and the entry itself holds the rule, so
         # the id in the key stays valid. Bounded by the index size.
         self._matched_rule_cache = {}
+        # Cascaded winners keyed by the cascade signature (the matched
+        # tuple's identities plus the style text): the winners depend only
+        # on the matched-rule list and resolver constants, so elements with
+        # the same signature share one dict. The entry holds the matched
+        # tuple, keeping the ids in the key alive.
+        self._cascaded_cache = {}
+        # One canonical signature object per distinct signature: elements
+        # with equal matched rules and style text share it, so the ids in
+        # it are stored once per distinct matched list, not once per
+        # element. The entry holds the signature and a matched tuple that
+        # produced it, keeping every id in the key alive.
+        self._signature_cache = {}
+        # Computed styles keyed by (cascade signature, parent style
+        # identity, rootness): a hit skips the cascade and the compute
+        # entirely, and the same ComputedStyle object is shared by every
+        # element with that key. The entry holds the matched tuple and the
+        # parent style, keeping every object whose id is in the key alive.
+        self._style_cache = {}
+        # Computed styles interned by (values, root font size): two styles
+        # with equal values are interchangeable (the custom sizes are
+        # derived from the values), so the second reuses the first object
+        # and equal parents gain one identity, which raises the style
+        # cache's hit rate. A style with an unhashable value is not
+        # interned.
+        self._style_intern_cache = {}
         self._computed_cache = {}
         # One memo for inner selector matching, shared for the resolver's
         # lifetime. Only inner selectors (behind :is()-like pseudo-classes
@@ -659,7 +724,6 @@ class StyleResolver:
         self._custom_decl_cache = {}
         self._custom_value_cache = {}
         self._declaration_size_cache = {}
-        self._root_font_size = None
         # Layer order is built while indexing because only matching
         # conditional blocks declare layers. Each origin keeps the children of
         # every layer in first-declaration order, and a set of declared paths.
@@ -923,8 +987,8 @@ class StyleResolver:
                 )
         return matches.values()
 
-    def _inline_declarations(self, element):
-        style = element.get_attribute("style")
+    def _inline_declarations(self, style):
+        """The parsed ``style`` attribute text, already name-normalized."""
         if not style:
             return ()
         declarations = []
@@ -935,6 +999,16 @@ class StyleResolver:
         return tuple(declarations)
 
     def _compute_matched_rules(self, element):
+        """Return ``(matched tuple, cascade signature)`` for ``element``.
+
+        The signature names the matched-rule list without naming the
+        element: the identities of the non-inline :class:`MatchedRule`
+        objects (each is one cached object per rule, specificity, origin
+        and order, so their ids are the list) plus the ``style``
+        attribute text, the only per-element input of the inline
+        pseudo-entry. Two elements with the same signature have equal
+        matched-rule lists, and the sharing caches key on exactly that.
+        """
         entries = []
         cache = self._matched_rule_cache
         if self._any_layers:
@@ -1015,7 +1089,9 @@ class StyleResolver:
                 )
             entries.sort(key=lambda entry: entry[:4])
             result = [entry[4] for entry in entries]
-        inline = self._inline_declarations(element)
+        ids = tuple(id(entry) for entry in result)
+        style = element.get_attribute("style")
+        inline = self._inline_declarations(style)
         if inline:
             validated = _validate_declarations(inline)
             result.append(
@@ -1031,7 +1107,20 @@ class StyleResolver:
                     longhands=validated.longhands,
                 )
             )
-        return tuple(result)
+        signature = (ids, style)
+        canonical = self._signature_cache.get(signature)
+        if canonical is None:
+            self._signature_cache[signature] = (signature, tuple(result))
+            return tuple(result), signature
+        return tuple(result), canonical[0]
+
+    def _matched_with_signature(self, element):
+        """The cached ``(matched tuple, signature)`` pair for ``element``."""
+        cached = self._matched_cache.get(element)
+        if cached is None:
+            cached = self._compute_matched_rules(element)
+            self._matched_cache[element] = cached
+        return cached
 
     def matched_rules(self, element):
         """Every rule that matched ``element``, lowest precedence first.
@@ -1045,11 +1134,8 @@ class StyleResolver:
         The result is cached by element identity, as described in the class
         docstring. It is returned as a new list, so callers may sort it.
         """
-        cached = self._matched_cache.get(element)
-        if cached is None:
-            cached = self._compute_matched_rules(element)
-            self._matched_cache[element] = cached
-        return list(cached)
+        matched, _ = self._matched_with_signature(element)
+        return list(matched)
 
     def cascaded_values(self, element):
         """Return ``{longhand: winning LonghandDeclaration}`` for ``element``.
@@ -1077,12 +1163,31 @@ class StyleResolver:
           importances.
 
         A property that rolls back to nothing is absent.
+
+        The winners depend only on the element's cascade signature (its
+        matched-rule list and ``style`` text) and on resolver constants,
+        so they are cached per signature and shared between elements; the
+        returned dict is a fresh copy either way.
         """
-        if not self._any_layers:
-            return self._cascaded_values_without_layers(element)
+        matched, signature = self._matched_with_signature(element)
+        entry = self._cascaded_cache.get(signature)
+        if entry is None:
+            if self._any_layers:
+                winners = self._cascaded_from_matched(matched)
+            else:
+                winners = self._cascaded_from_matched_without_layers(matched)
+            # The entry holds the matched tuple, keeping every object whose
+            # id is in the signature alive, like the other identity-keyed
+            # caches in this module.
+            entry = (winners, matched)
+            self._cascaded_cache[signature] = entry
+        return dict(entry[0])
+
+    def _cascaded_from_matched(self, matched):
+        """The layered cascade for one matched-rule list."""
         per_property = {}
         has_layers = self._has_layers
-        for entry in self.matched_rules(element):
+        for entry in matched:
             inline = entry.inline
             if inline:
                 slot = _AUTHOR_INLINE
@@ -1136,11 +1241,11 @@ class StyleResolver:
                 winners[name] = winner
         return winners
 
-    def _cascaded_values_without_layers(self, element):
-        """The cascade for a resolver that has no cascade layers."""
+    def _cascaded_from_matched_without_layers(self, matched):
+        """The layer-free cascade for one matched-rule list."""
         per_property = {}
         inline_properties = None
-        for entry in self.matched_rules(element):
+        for entry in matched:
             if entry.inline:
                 if inline_properties is None:
                     inline_properties = {}
@@ -1494,9 +1599,11 @@ class StyleResolver:
         context = properties.ComputeContext(
             computed={},
             parent=parent,
-            root_font_size=16.0
-            if self._root_font_size is None
-            else self._root_font_size,
+            # The root element's own ``rem`` values refer to the initial
+            # font size (CSS Values 4); every other element inherits the
+            # root's computed font size through the parent style, so the
+            # value is per document rather than per resolver.
+            root_font_size=16.0 if is_root else parent._root_font_size,
             viewport=self.viewport,
             is_root=is_root,
         )
@@ -1509,7 +1616,11 @@ class StyleResolver:
 
         ordered = {name: computed[name] for name in properties.LONGHANDS}
         ordered.update(custom)
-        return ComputedStyle(ordered, bool(custom), custom_sizes)
+        style = ComputedStyle(ordered, bool(custom), custom_sizes)
+        style._root_font_size = (
+            ordered["font-size"] if is_root else parent._root_font_size
+        )
+        return style
 
     def computed_style(self, element):
         """Return the element's :class:`ComputedStyle`.
@@ -1518,6 +1629,12 @@ class StyleResolver:
         nearest ancestor with a cached style (or the root) and computes the
         chain from there down iteratively. A 100,000-deep tree therefore does
         not hit ``RecursionError``.
+
+        The result depends only on the element's cascade signature (its
+        matched-rule list and ``style`` text), the parent's
+        :class:`ComputedStyle` and whether the element is a root, so
+        elements with the same three inputs share one style object (see
+        :class:`ComputedStyle`).
         """
         cached = self._computed_cache.get(element)
         if cached is not None:
@@ -1530,11 +1647,38 @@ class StyleResolver:
             current = current.parent_element
         parent = self._computed_cache.get(current) if current is not None else None
 
+        style_cache = self._style_cache
         for node in reversed(chain):
             is_root = node.parent_element is None
-            style = self._compute_style(node, parent, is_root)
-            if is_root:
-                self._root_font_size = style["font-size"]
+            matched, signature = self._matched_with_signature(node)
+            key = (signature, None if parent is None else id(parent), is_root)
+            entry = style_cache.get(key)
+            if entry is None:
+                style = self._compute_style(node, parent, is_root)
+                style = self._intern_style(style)
+                style_cache[key] = (style, matched, parent)
+            else:
+                style = entry[0]
             self._computed_cache[node] = style
             parent = style
         return self._computed_cache[element]
+
+    def _intern_style(self, style):
+        """Return the canonical :class:`ComputedStyle` for these values.
+
+        Two styles with equal values (and the same root font size, which
+        the values alone do not determine) are interchangeable: the custom
+        sizes are a function of the values, because every size is the
+        component count of the value it belongs to. Reusing one object
+        gives equal parents one identity, which raises the style cache's
+        hit rate. A style with an unhashable value is returned as is.
+        """
+        try:
+            key = (tuple(style._values.items()), style._root_font_size)
+            interned = self._style_intern_cache.get(key)
+        except TypeError:
+            return style
+        if interned is None:
+            self._style_intern_cache[key] = style
+            return style
+        return interned
