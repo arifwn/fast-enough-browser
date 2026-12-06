@@ -320,8 +320,12 @@ def test_the_cascade_takes_both_colon_spellings_and_case(spelling):
         ":before ",
         " ::before",
         "::before::after",
-        "",
         "::first-line x",
+        # Only the four CSS 2 pseudo-elements have a one-colon spelling.
+        ":marker",
+        ":placeholder",
+        ":backdrop",
+        ":file-selector-button",
     ],
 )
 def test_a_malformed_or_unsupported_pseudo_element_argument_raises(argument):
@@ -334,6 +338,25 @@ def test_a_malformed_or_unsupported_pseudo_element_argument_raises(argument):
     ):
         with pytest.raises(ValueError, match="pseudo-element"):
             method(resolver())
+
+
+@pytest.mark.parametrize("argument", [None, ""])
+def test_no_pseudo_element_argument_means_the_element(argument):
+    """CSSOM: an empty pseudoElt selects the element itself."""
+    element = E("p")
+    style_resolver = resolver(
+        author=sheet("p { color: red } p::before { color: blue }")
+    )
+
+    assert style_resolver.computed_style(element, argument) is (
+        style_resolver.computed_style(element)
+    )
+    assert style_resolver.matched_rules(element, argument) == (
+        style_resolver.matched_rules(element)
+    )
+    assert style_resolver.cascaded_values(element, argument) == (
+        style_resolver.cascaded_values(element)
+    )
 
 
 def test_the_user_agent_sheet_quotes_and_backdrop():

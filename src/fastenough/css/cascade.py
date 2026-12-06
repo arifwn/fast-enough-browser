@@ -466,13 +466,16 @@ def _as_stylesheets(value):
 def _normalize_pseudo_element(value):
     """CSSOM's ``getComputedStyle`` pseudo-element argument, normalized.
 
-    The argument must be ``"::name"`` or the legacy ``":name"`` spelling of
-    one of the eight pseudo-elements this engine supports (ASCII
-    case-insensitive, as the selector parser reads names); anything else,
-    including a name this engine cannot compute, raises ``ValueError``, the
-    way CSSOM's "parse it as a <pseudo-element-selector>" step fails. The
-    return value is the lowercase name without colons, the form the
-    selector engine stores.
+    The argument must be ``"::name"`` for one of the eight pseudo-elements
+    this engine supports, or the one-colon spelling that only the four CSS 2
+    pseudo-elements have (``":before"``, ``":after"``, ``":first-line"``,
+    ``":first-letter"``), ASCII case-insensitive, as the selector parser
+    reads names. Callers treat ``None`` and ``""`` as the element itself,
+    as CSSOM does. Anything else raises ``ValueError``: CSSOM would quietly
+    use the element for a string without a leading colon and return an empty
+    style for an unknown pseudo-element, but a Python caller is better
+    served by an error. The return value is the lowercase name without
+    colons, the form the selector engine stores.
     """
     if not isinstance(value, str):
         raise TypeError(f"pseudo-element {value!r} must be a string")
@@ -480,6 +483,10 @@ def _normalize_pseudo_element(value):
         name = selectors._ascii_lower(value[2:])
     elif value.startswith(":"):
         name = selectors._ascii_lower(value[1:])
+        if name not in selectors._LEGACY_PSEUDO_ELEMENTS:
+            raise ValueError(
+                f"pseudo-element {value!r} has no one-colon spelling; write '::{name}'"
+            )
     else:
         raise ValueError(
             f"pseudo-element {value!r} must be written with a leading colon"
@@ -1276,7 +1283,7 @@ class StyleResolver:
         """
         name = (
             None
-            if pseudo_element is None
+            if pseudo_element is None or pseudo_element == ""
             else _normalize_pseudo_element(pseudo_element)
         )
         matched, _ = self._matched_with_signature(element, name)
@@ -1321,7 +1328,7 @@ class StyleResolver:
         """
         name = (
             None
-            if pseudo_element is None
+            if pseudo_element is None or pseudo_element == ""
             else _normalize_pseudo_element(pseudo_element)
         )
         return self._cascaded_values_cached(element, name)
@@ -1819,7 +1826,7 @@ class StyleResolver:
         ::first-letter and ::marker are later work, and so is every model
         the restrictions would need.
         """
-        if pseudo_element is not None:
+        if pseudo_element is not None and pseudo_element != "":
             return self._pseudo_computed_style(element, pseudo_element)
         cached = self._computed_cache.get(element)
         if cached is not None:
