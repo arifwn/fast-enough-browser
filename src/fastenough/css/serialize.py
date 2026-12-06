@@ -62,7 +62,9 @@ those modules imports it back.
 
 from __future__ import annotations
 
+import contextvars
 import math
+from urllib.parse import urljoin
 
 from . import _calc, parser, properties, selectors, stylesheet, values
 
@@ -205,6 +207,31 @@ def _pair_key(component):
     return component.type
 
 
+# The URL that relative URLs are resolved against while an imported sheet
+# is being inlined (``serialize_stylesheet(include_imports=True)``), else
+# None. A context variable, so concurrent serializations stay independent.
+_URL_BASE = contextvars.ContextVar("fastenough_css_serialize_url_base", default=None)
+
+# Functions whose string arguments directly inside them are URLs.
+_URL_STRING_FUNCTIONS = frozenset({"url", "src", "image-set", "-webkit-image-set"})
+
+
+def _rebased_url(href, base):
+    """``href`` resolved against ``base``, or unchanged when it is empty or a
+    fragment-only URL (``url(#id)`` names a part of the document itself)."""
+    if not href or href.startswith("#"):
+        return href
+    return urljoin(base, href)
+
+
+def _value_text(items):
+    """A specified value's text: its source text, or, while an imported sheet
+    is inlined, :func:`component_values_text` with its URLs rebased."""
+    if _URL_BASE.get() is None:
+        return parser.source_text(items)
+    return component_values_text(items)
+
+
 def component_values_text(items):
     """Serialize component values, inserting ``/**/`` where CSS Syntax 3
     requires it.
@@ -214,15 +241,22 @@ def component_values_text(items):
     (a computed custom property after ``var()`` substitution) can contain two
     adjacent tokens that would re-tokenize differently; the empty comment
     keeps the round trip. Iterative, so nesting is no limit.
+
+    While an imported sheet is inlined, a relative URL (a ``url(...)``
+    token, or a string directly inside ``url()``, ``src()`` or
+    ``image-set()``) is rewritten against the imported sheet's URL, so it
+    still names the same resource from the importing sheet.
     """
+    base = _URL_BASE.get()
     parts = []
     # Frames are [items, position, closing text, trailing pair key]. The
     # trailing key is the last token written in this frame, or None after a
-    # bracket, a whitespace token or the start.
-    stack = [[list(items), 0, None, None]]
+    # bracket, a whitespace token or the start. A fifth item says whether the
+    # frame's direct string arguments are URLs.
+    stack = [[list(items), 0, None, None, False]]
     while stack:
         frame = stack[-1]
-        items, position, closing, trailing = frame
+        items, position, closing, trailing, url_strings = frame
         if position >= len(items):
             stack.pop()
             if closing is not None:
@@ -245,6 +279,7 @@ def component_values_text(items):
                     0,
                     component.type[1] if component.closed else None,
                     None,
+                    False,
                 ]
             )
         elif isinstance(component, parser.Function):
@@ -252,7 +287,14 @@ def component_values_text(items):
             parts.append("(")
             frame[3] = None
             stack.append(
-                [list(component.arguments), 0, ")" if component.closed else None, None]
+                [
+                    list(component.arguments),
+                    0,
+                    ")" if component.closed else None,
+                    None,
+                    base is not None
+                    and _ascii_lower(component.name) in _URL_STRING_FUNCTIONS,
+                ]
             )
         elif isinstance(component, parser.ParseError):
             continue
@@ -264,7 +306,17 @@ def component_values_text(items):
             key = _pair_key(component)
             if trailing is not None and key in _NEEDS_COMMENT.get(trailing, ()):
                 parts.append("/**/")
-            parts.append(component.source_text)
+            text = component.source_text
+            if base is not None:
+                if component.type == "url":
+                    rebased = _rebased_url(component.value, base)
+                    if rebased != component.value:
+                        text = serialize_url(rebased)
+                elif component.type == "string" and url_strings:
+                    rebased = _rebased_url(component.value, base)
+                    if rebased != component.value:
+                        text = serialize_string(rebased)
+            parts.append(text)
             frame[3] = key
     return "".join(parts)
 
@@ -441,7 +493,7 @@ def _custom_text(value, computed):
         # other, so the comment rule applies.
         return component_values_text(value).strip()
     # A specified value came from one source, so its own text round-trips.
-    return parser.source_text(value).strip()
+    return _value_text(value).strip()
 
 
 def _family_text(family):
@@ -513,7 +565,7 @@ def serialize_specified(name, value):
         raise ValueError(f"unknown property {name!r}")
     if isinstance(value, properties.PendingSubstitution):
         if value.property == name:
-            return parser.source_text(value.value).strip()
+            return _value_text(value.value).strip()
         return ""
     if isinstance(value, values.GenericFamily):
         return serialize_identifier(value.keyword)
@@ -903,7 +955,7 @@ def serialize_shorthand(name, values_by_longhand):
             and parser.source_text(value.value) == parser.source_text(first.value)
             for value in values
         ):
-            return parser.source_text(first.value).strip()
+            return _value_text(first.value).strip()
         return ""
     if any(
         isinstance(value, properties.PendingSubstitution)
@@ -974,7 +1026,7 @@ def _pending_restores(names, reduced, order):
             # Every longhand holds the one pending value: the walk's
             # shorthand form covers it.
             continue
-        text = parser.source_text(value.value).strip()
+        text = _value_text(value.value).strip()
         importance = next(
             holder.important
             for holder in holders
@@ -1176,8 +1228,9 @@ def _visible_children(rules):
     """
     result = []
     for child in rules:
+        # A declaration block serializes to "" exactly when it is empty.
         if isinstance(child, stylesheet.NestedDeclarationsRule) and not (
-            serialize_declaration_block(child.longhands)
+            child.longhands
         ):
             continue
         result.append(child)
@@ -1389,7 +1442,21 @@ def _inlined_import_text(rule):
     imported rules as its items and every later one takes the previous
     block as its single item. With no layer, supports condition or media
     list the rules are already top-level and need no wrap.
+
+    Relative URLs in the imported rules are resolved against the imported
+    sheet's URL (its resolved ``url``, else the ``href`` as written), so
+    ``url(f.woff)`` in ``s/a.css`` becomes ``url("s/f.woff")`` or the
+    absolute URL; fragment-only URLs stay as written.
     """
+    token = _URL_BASE.set(rule.url if rule.url is not None else rule.href)
+    try:
+        return _inlined_import_body(rule)
+    finally:
+        _URL_BASE.reset(token)
+
+
+def _inlined_import_body(rule):
+    """:func:`_inlined_import_text` without the URL context."""
     wraps = []
     if rule.layer is not None:
         if isinstance(rule.layer[0], stylesheet.AnonymousLayer):

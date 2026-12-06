@@ -217,7 +217,7 @@ prefixes such as ``svg|rect`` are not supported.
 
 import functools
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 # The namespace checks shared with ``_states`` (which copies the HTML
 # namespace URI from Infra instead of importing it from ``dom``: css must
@@ -232,6 +232,16 @@ from ._states import (
 from ._states import (
     is_html as _is_html,
 )
+
+# Selectors are ASCII case-insensitive: str.lower() would also fold
+# non-ASCII letters, so ":lin\212A" (KELVIN SIGN) would become ":link".
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _ascii_lower(text: str) -> str:
+    """``text`` with only the ASCII letters lowercased."""
+    return text.translate(_ASCII_LOWER)
+
 
 __all__ = [
     "ComplexSelector",
@@ -395,7 +405,9 @@ class _Compound:
     # ":-webkit-autofill" a state filter) and None for every other filter.
     # Step 7b's serializer reads this; matching, specificity and the rule
     # indexes never do, so it is free on the cascade's hot path.
-    filter_sources: tuple[str | None, ...] = ()
+    # Kept out of equality and hashing: two compounds that differ only in
+    # spelling (":first-child" and ":nth-child(1)") are the same selector.
+    filter_sources: tuple[str | None, ...] = field(default=(), compare=False)
 
 
 class _Nesting:
@@ -1074,7 +1086,7 @@ class _Parser:
             type_name = "*"
         elif self.at_ident():
             type_name_case = self.parse_ident()
-            type_name = type_name_case.lower()
+            type_name = _ascii_lower(type_name_case)
 
         filters = []
         sources = []  # the pseudo-class names as written, aligned with filters
@@ -1113,7 +1125,7 @@ class _Parser:
         self.pos += 1  # [
         self.skip_whitespace()
         name_case = self.parse_ident()
-        name = name_case.lower()
+        name = _ascii_lower(name_case)
         self.skip_whitespace()
         char = self.peek()
         if char == "]":
@@ -1138,7 +1150,7 @@ class _Parser:
         self.skip_whitespace()
         case_insensitive = False
         if self.at_ident():
-            flag = self.parse_ident().lower()
+            flag = _ascii_lower(self.parse_ident())
             if flag not in ("i", "s"):
                 self.error(f"unknown attribute selector flag {flag!r}")
             case_insensitive = flag == "i"
@@ -1162,7 +1174,7 @@ class _Parser:
         if self.peek() == ":":
             self.error("pseudo-elements are not supported")
         written = self.parse_ident()
-        name = written.lower()
+        name = _ascii_lower(written)
 
         if self.peek() != "(":
             if name in _SIMPLE_PSEUDO_CLASSES:
@@ -1240,7 +1252,7 @@ class _Parser:
         the keyword ``of``.
         """
         end = self.pos + len(word)
-        if self.text[self.pos : end].lower() != word:
+        if _ascii_lower(self.text[self.pos : end]) != word:
             return False
         return not self.is_name_char(len(word))
 
@@ -1807,7 +1819,7 @@ def _match_attribute(actual, operator, value, case_insensitive) -> bool:
     if operator is None:
         return True
     if case_insensitive:
-        actual, value = actual.lower(), value.lower()
+        actual, value = _ascii_lower(actual), _ascii_lower(value)
     match operator:
         case "=":
             return actual == value

@@ -418,3 +418,32 @@ def test_every_user_agent_selector_round_trips():
         ]
         for element in elements:
             assert reparsed.matches(element) is rule.selector.matches(element)
+
+
+def test_spellings_of_one_selector_compare_equal():
+    """The written pseudo-class names are kept for serialization only."""
+    assert (
+        selectors.compile("li:first-child").selectors[0]
+        == (selectors.compile("li:nth-child(1)").selectors[0])
+    )
+
+
+# KELVIN SIGN (U+212A) lowercases to "k" under str.lower(), but selectors
+# are ASCII case-insensitive, so it is never the letter k.
+
+
+def test_a_pseudo_class_name_is_ascii_case_insensitive_only():
+    with pytest.raises(selectors.SelectorError):
+        selectors.compile(":lin\\212A")
+
+
+def test_a_type_selector_is_ascii_case_insensitive_only():
+    doc = parse("<kbd>k</kbd>")
+    assert list(selectors.compile("\\212A bd").select(doc)) == []
+    assert len(list(selectors.compile("KBD").select(doc))) == 1
+
+
+def test_the_i_flag_is_ascii_case_insensitive_only():
+    doc = parse("<p data-x=k>k</p>")
+    assert list(selectors.compile('[data-x="\\212A" i]').select(doc)) == []
+    assert len(list(selectors.compile('[data-x="K" i]').select(doc))) == 1

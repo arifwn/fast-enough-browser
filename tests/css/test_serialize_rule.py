@@ -786,3 +786,35 @@ def test_an_empty_import_with_a_layer_declares_it():
     assert text == "@layer gone { }\np { color: rgb(255, 0, 0); }"
     resolver = css.StyleResolver(author=reparsed, user_agent=())
     assert [_layer(path) for path in resolver.layer_order()] == [("gone",)]
+
+
+def test_inlined_imports_rebase_relative_urls():
+    """An inlined sheet's relative URLs are resolved against its own URL, so
+    they name the same resources from the importing sheet."""
+    imported = (
+        '@font-face { font-family: F; src: url(f.woff) format("woff"),'
+        ' local("X"), url("/abs.woff"); }'
+        ' p { --bg: url(i.png) url(#frag) image-set("a.png" 1x, url(b.png) 2x);'
+        " margin: var(--m, url(../x.png)); }"
+    )
+    files = {"http://h/s/a.css": imported}
+    sheet = css.parse_stylesheet(
+        '@import "s/a.css" layer(x);', base_url="http://h/r.css", loader=files.get
+    )
+    text = serialize.serialize_stylesheet(sheet, include_imports=True)
+    assert 'src: url("http://h/s/f.woff") format("woff"),' in text
+    assert 'local("X")' in text
+    assert 'url("http://h/abs.woff")' in text
+    assert 'url("http://h/s/i.png") url(#frag)' in text
+    assert 'image-set("http://h/s/a.png" 1x, url("http://h/s/b.png") 2x)' in text
+    assert 'var(--m, url("http://h/x.png"))' in text
+    # Without a base URL the resolved URL stays relative to the root sheet.
+    sheet = css.parse_stylesheet(
+        '@import "s/a.css";', loader=lambda url: files["http://h/" + url]
+    )
+    text = serialize.serialize_stylesheet(sheet, include_imports=True)
+    assert 'src: url("s/f.woff")' in text
+    assert 'url("s/i.png")' in text
+    # Only inlining rebases: the plain serialization keeps the source text.
+    nested = css.parse_stylesheet(imported)
+    assert "url(f.woff)" in serialize.serialize_stylesheet(nested)
