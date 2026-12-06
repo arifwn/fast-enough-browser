@@ -724,7 +724,17 @@ def compute(calc, resolve_length, percent_basis):
         return _finalize(value, calc.minimum, calc.maximum)
     if kind == "percent":
         # A top-level percentage drops the sign of a zero, as _finalize does.
-        return values.Percentage(_finite(value) + 0.0)
+        value = _finite(value) + 0.0
+        if (calc.minimum is not None and value < calc.minimum) or (
+            calc.maximum is not None and value > calc.maximum
+        ):
+            # Out of the property's range: only the basis can tell the
+            # clamped result, so keep a Calc and let resolve() clamp it
+            # (width: calc(-3%) must not compute to a bare -3%).
+            return values.Calc(
+                values.Percentage(value), minimum=calc.minimum, maximum=calc.maximum
+            )
+        return values.Percentage(value)
     return values.Calc(_sanitize(value), minimum=calc.minimum, maximum=calc.maximum)
 
 

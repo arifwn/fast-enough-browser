@@ -241,10 +241,9 @@ _SYSTEM_FONT_NAMES = frozenset(
     }
 )
 
-# Words an unquoted family name may not spell: the generic family keywords
-# (a sole one is the generic family itself), the CSS-wide keywords and
-# ``default`` (never a <custom-ident>), and the system font names.
-_EXCLUDED_FAMILY_WORDS = CSS_WIDE_KEYWORDS | _SYSTEM_FONT_NAMES | {"default"}
+# Words that are never a <custom-ident>, so never part of an unquoted family
+# name: the CSS-wide keywords and ``default``.
+_CUSTOM_IDENT_EXCLUDED = CSS_WIDE_KEYWORDS | {"default"}
 
 
 def _parse_font_family(items):
@@ -273,13 +272,16 @@ def _parse_font_family(items):
         if len(lowered) == 1 and lowered[0] in _GENERIC_FAMILIES:
             families.append(values.GenericFamily(lowered[0]))
             continue
-        # An unquoted name is a sequence of <custom-ident>s, so a word that
-        # could be misread as a keyword (generic, CSS-wide, ``default`` or a
-        # system font name) makes the name invalid; quote it instead.
-        if any(
-            word in _GENERIC_FAMILIES or word in _EXCLUDED_FAMILY_WORDS
-            for word in lowered
-        ):
+        # An unquoted name is a sequence of <custom-ident>s, so the CSS-wide
+        # keywords and ``default`` are invalid anywhere in it. A generic
+        # family or system font keyword is invalid as the first word
+        # (``cursive serif``, the WPT invalid case), where a browser reads it
+        # as the keyword and then fails on the rest; later in the sequence it
+        # is an ordinary word, as browsers accept it, so common unquoted
+        # names such as ``Segoe UI Emoji`` and ``Noto Sans Math`` stay valid.
+        if lowered[0] in _GENERIC_FAMILIES or lowered[0] in _SYSTEM_FONT_NAMES:
+            return None
+        if any(word in _CUSTOM_IDENT_EXCLUDED for word in lowered):
             return None
         families.append(" ".join(words))
     return tuple(families)

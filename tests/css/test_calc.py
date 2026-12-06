@@ -533,6 +533,26 @@ def test_unclamped_properties_keep_negative_calc_results():
     assert style["text-indent"] == P(-2.0)
 
 
+@pytest.mark.parametrize(
+    "text", ["calc(-3%)", "calc(max(-3%))", "calc(-1% * 3)", "calc(5% - 8%)"]
+)
+def test_an_out_of_range_percentage_keeps_its_range(text):
+    # A percentage-only result below the property's minimum stays a Calc, so
+    # resolve() clamps it; a bare Percentage(-3.0) would lose width's range.
+    _, _, style = computed(f"p {{ width: {text} }}")
+    value = style["width"]
+    assert isinstance(value, values.Calc)
+    assert value.resolve(100) == 0.0
+    assert value.resolve(0) == 0.0
+
+
+def test_an_in_range_percentage_still_computes_to_a_percentage():
+    _, _, style = computed("p { width: calc(10% - 4%) }")
+    assert style["width"] == P(6.0)
+    _, _, style = computed("p { margin-left: calc(-3%) }")
+    assert style["margin-left"] == P(-3.0)
+
+
 # -- Infinity and NaN ----------------------------------------------------------
 
 

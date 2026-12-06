@@ -270,16 +270,19 @@ def _family_text(family):
         return serialize_identifier(family.keyword)
     words = family.split(" ")
     if (
-        words
+        # An empty word means an empty name or a space that is not a single
+        # separator (leading, trailing or doubled), which only a string keeps.
+        all(words)
         and all(serialize_identifier(word) == word for word in words)
+        and _ascii_lower(words[0]) not in properties._GENERIC_FAMILIES
+        and _ascii_lower(words[0]) not in properties._SYSTEM_FONT_NAMES
         and not any(
-            _ascii_lower(word) in properties._GENERIC_FAMILIES
-            or _ascii_lower(word) in properties._EXCLUDED_FAMILY_WORDS
-            for word in words
+            _ascii_lower(word) in properties._CUSTOM_IDENT_EXCLUDED for word in words
         )
     ):
-        # Every word is a plain identifier and none could be misread as a
-        # keyword, so the name reads unquoted.
+        # Every word is a plain identifier and the parser's unquoted-name
+        # rule accepts the sequence (no generic or system keyword first, no
+        # CSS-wide keyword or ``default`` anywhere), so it reads unquoted.
         return family
     return serialize_string(family)
 
@@ -827,7 +830,8 @@ def serialize_declaration_block(longhands, *, computed=False):
     :class:`~fastenough.css.properties.LonghandDeclaration` objects, as
     ``StyleRule.longhands`` and the inline style's longhands hold them.
 
-    Declarations are walked in order, last value and importance winning,
+    Declarations are walked in order, the last one winning unless an earlier
+    one is important and it is not (the cascade's rule inside one block),
     and a shorthand replaces its longhands whenever every longhand is
     present with the same importance and has a form, preferring the
     shorthand that covers more longhands (``border`` over ``border-top``).
@@ -840,6 +844,11 @@ def serialize_declaration_block(longhands, *, computed=False):
     for declaration in longhands:
         if declaration.name not in order:
             order[declaration.name] = len(order)
+        previous = reduced.get(declaration.name)
+        if previous is not None and previous.important and not declaration.important:
+            # An important declaration beats a later normal one in the same
+            # block, as the cascade decides; the block must keep it.
+            continue
         reduced[declaration.name] = declaration
     names = sorted(reduced, key=order.__getitem__)
 

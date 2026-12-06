@@ -70,8 +70,13 @@ def _longhands(text):
 
 
 def _mapping(longhands):
+    """The winner per name inside one block: the last declaration, unless an
+    earlier one is important and it is not (the cascade's rule)."""
     result = {}
     for declaration in longhands:
+        previous = result.get(declaration.name)
+        if previous is not None and previous[1] and not declaration.important:
+            continue
         result[declaration.name] = (declaration.value, declaration.important)
     return result
 
@@ -277,7 +282,7 @@ def test_serialize_shorthand_missing_longhand_raises():
         ("margin: var(--m); margin-top: 1px", "margin: var(--m); margin-top: 1px;"),
         (
             "margin: var(--m) !important; margin-top: 1px",
-            "margin: var(--m) !important; margin-top: 1px;",
+            "margin: var(--m) !important;",
         ),
         (
             "margin: var(--m); margin-top: var(--m2); margin-right: 1px",
@@ -444,3 +449,24 @@ def test_user_agent_sheet_blocks_round_trip():
         assert serialize.serialize_declaration_block(again) == out
         seen += 1
     assert seen > 100
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("margin-top: 1px !important; margin-top: 2px", "margin-top: 1px !important;"),
+        (
+            "margin-top: 1px !important; margin: 2px",
+            (
+                "margin-top: 1px !important; margin-right: 2px; "
+                "margin-bottom: 2px; margin-left: 2px;"
+            ),
+        ),
+        ("color: red; color: blue !important", "color: rgb(0, 0, 255) !important;"),
+        ("--x: a !important; --x: b", "--x: a !important;"),
+    ],
+)
+def test_an_earlier_important_declaration_beats_a_later_normal_one(text, expected):
+    # The cascade keeps the important declaration, so the block must too.
+    longhands = _longhands(text)
+    assert serialize.serialize_declaration_block(longhands) == expected

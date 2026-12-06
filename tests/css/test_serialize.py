@@ -258,6 +258,12 @@ SPECIFIED = [
     ("background-color", "rgba(1, 2, 3, 0.5)", "rgba(1, 2, 3, 0.5)"),
     ("font-family", "'Times New Roman', serif", "Times New Roman, serif"),
     ("font-family", "'21st Century', fantasy", '"21st Century", fantasy'),
+    # A name whose spaces are not single separators keeps its quotes.
+    ("font-family", '""', '""'),
+    ("font-family", "'Times  New'", '"Times  New"'),
+    ("font-family", "' a', 'b '", '" a", "b "'),
+    ("font-family", "Segoe UI Emoji", "Segoe UI Emoji"),
+    ("font-family", "'Emoji One'", '"Emoji One"'),
     ("font-family", '"Serif"', '"Serif"'),
     ("font-family", "system-ui", "system-ui"),
     ("font-size", "200%", "200%"),

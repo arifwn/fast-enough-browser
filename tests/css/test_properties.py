@@ -62,6 +62,10 @@ VALID = [
         ("Times New Roman", values.GenericFamily("serif")),
     ),
     ("font-family", "Arial Black", ("Arial Black",)),
+    # A generic keyword after the first word is an ordinary word.
+    ("font-family", "Segoe UI Emoji", ("Segoe UI Emoji",)),
+    ("font-family", "Noto Sans Math", ("Noto Sans Math",)),
+    ("font-family", "foo serif", ("foo serif",)),
     ("font-family", "MONOSPACE", (values.GenericFamily("monospace"),)),
     ("font-family", '"inherit", "serif"', ("inherit", "serif")),
     (
@@ -153,9 +157,14 @@ INVALID = [
     ("background-color", "none"),
     ("font-family", "serif, 1px"),
     ("font-family", "a, , b"),
-    # An unquoted name cannot spell a keyword (css-fonts-4 section 2.1.1).
+    # An unquoted name cannot start with a generic or system font keyword,
+    # and cannot contain a CSS-wide keyword or `default` anywhere
+    # (css-fonts-4 section 2.1.1, as browsers read it).
     ("font-family", "cursive serif"),
-    ("font-family", "foo serif"),
+    ("font-family", "Emoji One"),
+    ("font-family", "caption Pro"),
+    ("font-family", "Foo inherit"),
+    ("font-family", "Foo default Bar"),
     ("font-family", "FirstName, inherit, LastName"),
     ("font-family", "FirstName, initial, LastName"),
     ("font-family", "FirstName, unset, LastName"),
