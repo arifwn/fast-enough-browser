@@ -668,3 +668,103 @@ def test_random_nested_sheets_match_the_flattened_reference(seed):
             f"{element.get_attribute('class')!r}\nnested:\n{nested_text}\n"
             f"flat:\n{flat_text}"
         )
+
+
+# CSS Nesting section 4: the nesting selector cannot represent a
+# pseudo-element, but a nested declarations rule still shares its
+# ancestor's selector (roadmap step 8a).
+
+
+def _pseudo_style(source, html, selector, pseudo_element):
+    document = parse(html)
+    resolver = css.StyleResolver(author=css.parse_stylesheet(source), user_agent=())
+    return resolver.computed_style(document.query_selector(selector), pseudo_element)
+
+
+def test_a_nested_declarations_rule_applies_to_the_parents_pseudo_element():
+    """``.a::before { color: red }`` wraps no rule, so the declarations are
+    the rule's own and apply to the pseudo-element."""
+    style = _pseudo_style(
+        ".a::before { color: red } .a::before { &:hover { color: blue } }",
+        '<div class="a"></div>',
+        "div",
+        "::before",
+    )
+
+    assert style["color"] == RED
+
+
+def test_a_nested_declarations_rule_under_a_pseudo_element_parent_applies():
+    """Declarations that follow a nested rule under a pseudo-element parent
+    are a NestedDeclarationsRule sharing the parent's selector object, so
+    they apply to the pseudo-element, as CSS Nesting requires."""
+    sheet = css.parse_stylesheet(".a::before { & b { color: blue } color: red }")
+    (rule, _, _) = sheet.style_rules()
+    # The nested rule comes first, the trailing declarations last.
+    declarations = rule.rules[1]
+    assert isinstance(declarations, NestedDeclarationsRule)
+    # The declarations rule shares its ancestor's selector object, so it
+    # is indexed like the pseudo-element rule itself.
+    assert declarations.selector is rule.selector
+    style = _pseudo_style(
+        ".a::before { & b { color: blue } color: red }",
+        '<div class="a"></div>',
+        "div",
+        "::before",
+    )
+
+    assert style["color"] == RED
+
+
+def test_the_nesting_selector_under_a_pseudo_element_parent_matches_nothing():
+    """``&`` cannot represent a pseudo-element (CSS Nesting section 4), so
+    a rule nested under one matches no element and no pseudo-element."""
+    source = ".a::before { &:hover { color: blue } }"
+    document = parse('<div class="a"></div>')
+    resolver = css.StyleResolver(author=css.parse_stylesheet(source), user_agent=())
+
+    assert resolver.matched_rules(document.query_selector("div")) == []
+    # The parent rule .a::before matches (it carries no declarations of its
+    # own); the nested &:hover rule must not appear.
+    entries = resolver.matched_rules(document.query_selector("div"), "::before")
+    assert [entry.rule.selector_text for entry in entries] == [".a::before"]
+    assert resolver.computed_style(document.query_selector("div"))["color"] != BLUE
+    assert (
+        resolver.computed_style(document.query_selector("div"), "::before")["color"]
+        != BLUE
+    )
+
+
+def test_a_mixed_parent_list_nests_only_through_the_element_items():
+    source = ".a, .a::before { & { color: blue } }"
+    document = parse('<div class="a"></div>')
+    resolver = css.StyleResolver(author=css.parse_stylesheet(source), user_agent=())
+
+    assert resolver.computed_style(document.query_selector("div"))["color"] == BLUE
+    # & represents only .a, so the nested rule never enters the
+    # pseudo-element's own cascade. The parent rule matches both paths but
+    # declares nothing itself; the blue the pseudo-element shows is
+    # inherited from the originating element, the only path to it.
+    entries = resolver.matched_rules(document.query_selector("div"), "::before")
+    assert [entry.rule.selector_text for entry in entries] == [".a, .a::before"]
+    assert (
+        resolver.computed_style(document.query_selector("div"), "::before")["color"]
+        == BLUE
+    )
+
+
+def test_a_nested_pseudo_element_is_a_descendant_of_the_parent():
+    """``.a { ::before {} }`` means ``& ::before``: the pseudo-elements of
+    .a's descendants, not .a's own (CSS Nesting section 3)."""
+    document = parse('<div class="a"><span class="b"></span></div>')
+    source = ".a { ::before { color: blue } }"
+    resolver = css.StyleResolver(author=css.parse_stylesheet(source), user_agent=())
+
+    assert (
+        resolver.computed_style(document.query_selector(".a"), "::before")["color"]
+        != BLUE
+    )
+    assert (
+        resolver.computed_style(document.query_selector(".b"), "::before")["color"]
+        == BLUE
+    )

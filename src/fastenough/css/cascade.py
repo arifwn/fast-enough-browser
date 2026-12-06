@@ -89,6 +89,25 @@ Simplifications documented in :mod:`fastenough.css.properties`: ``revert`` and
 ``ex`` and ``ch`` are half an em (no font metrics yet), and ``currentcolor``
 is resolved at computed-value time in properties other than ``color``.
 
+Rules whose selector ends in a pseudo-element are indexed apart, per
+pseudo-element name, so the element path never sees them as candidates: an
+element's own style cannot change because of one, and an element pass pays
+nothing for them. ``matched_rules``, ``cascaded_values`` and
+``computed_style`` take a ``pseudo_element`` argument written as CSSOM's
+``getComputedStyle`` takes it (``"::before"`` or the legacy ``":before"``,
+ASCII case-insensitive; ``ValueError`` for any other name) and resolve that
+pseudo-element of the element: only its own rules take part, never the
+``style`` attribute, and origins, importance, layers, ``revert``,
+``revert-layer``, ``var()`` and ``rem`` work exactly as for an element,
+through the same code. A pseudo-element inherits every inheritable property
+from its originating element's computed style, which the resolver computes
+first (CSS Pseudo 4 §4: tree-abiding pseudo-elements inherit from their
+originating element, and §7.1 lists ``::backdrop`` among them); the two
+sharing caches key on the pseudo-element too, through the cascade signature,
+while computed styles with equal values are still interned to one object.
+Every property is computed for a pseudo-element for now; the restrictions of
+``::first-line``, ``::first-letter`` and ``::marker`` are later work.
+
 ``var()`` substitution follows CSS Variables Level 1. A custom property whose
 substitution fails, whose value is in a dependency cycle, or whose result
 would be longer than :data:`~fastenough.css.properties.MAX_SUBSTITUTION_LENGTH`
@@ -102,7 +121,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from . import parser, properties, selectors
+from . import parser, properties, selectors, values
 from ._states import is_html
 from .media import MediaContext
 from .stylesheet import (
@@ -444,6 +463,32 @@ def _as_stylesheets(value):
     return list(value)
 
 
+def _normalize_pseudo_element(value):
+    """CSSOM's ``getComputedStyle`` pseudo-element argument, normalized.
+
+    The argument must be ``"::name"`` or the legacy ``":name"`` spelling of
+    one of the eight pseudo-elements this engine supports (ASCII
+    case-insensitive, as the selector parser reads names); anything else,
+    including a name this engine cannot compute, raises ``ValueError``, the
+    way CSSOM's "parse it as a <pseudo-element-selector>" step fails. The
+    return value is the lowercase name without colons, the form the
+    selector engine stores.
+    """
+    if not isinstance(value, str):
+        raise TypeError(f"pseudo-element {value!r} must be a string")
+    if value.startswith("::"):
+        name = selectors._ascii_lower(value[2:])
+    elif value.startswith(":"):
+        name = selectors._ascii_lower(value[1:])
+    else:
+        raise ValueError(
+            f"pseudo-element {value!r} must be written with a leading colon"
+        )
+    if name not in selectors._PSEUDO_ELEMENTS:
+        raise ValueError(f"unsupported pseudo-element {value!r}")
+    return name
+
+
 def _element_ancestor_keys(element):
     """The id, class and type keys one element adds to the filter multiset.
 
@@ -520,7 +565,13 @@ class ComputedStyle(Mapping):
     so do not use object identity to tell elements apart.
     """
 
-    __slots__ = ("_custom_sizes", "_has_custom", "_root_font_size", "_values")
+    __slots__ = (
+        "_custom_sizes",
+        "_element_dependent",
+        "_has_custom",
+        "_root_font_size",
+        "_values",
+    )
 
     def __init__(self, values, has_custom=False, custom_sizes=None):
         self._values = values
@@ -532,6 +583,12 @@ class ComputedStyle(Mapping):
         # ``rem``. The default is the initial font size, which is also
         # what a root element computes with.
         self._root_font_size = 16.0
+        # Set by ``StyleResolver._compute_style``: whether a computed value
+        # depends on the element's own attributes (a ``content`` value that
+        # holds or may produce ``attr()``). Such a style is cached per
+        # element only, never in the sharing caches, whose keys do not
+        # name the attributes.
+        self._element_dependent = False
 
     def __getitem__(self, name):
         return self._values[name]
@@ -586,6 +643,24 @@ def _validate_declarations(declarations):
                 )
             )
     return _ValidatedDeclaration(tuple(declarations), tuple(longhands))
+
+
+def _content_depends_on_element(cascaded) -> bool:
+    """Whether the computed ``content`` reads the element's own attributes.
+
+    True when the winning declaration holds an ``attr()`` item or is still
+    pending substitution, where ``var()`` could produce one. Such a style
+    depends on inputs the sharing caches' keys do not name, so the resolver
+    keeps it per element only (CSS Content 3 §1: ``attr()`` computes to the
+    originating element's attribute value).
+    """
+    declaration = cascaded.get("content")
+    if declaration is None:
+        return False
+    value = declaration.value
+    if isinstance(value, tuple):
+        return any(isinstance(item, values.AttrValue) for item in value)
+    return isinstance(value, properties.PendingSubstitution)
 
 
 class StyleResolver:
@@ -669,6 +744,11 @@ class StyleResolver:
         self.media = media
         self.viewport = (media.width, media.height)
         self._index = {}
+        # Rules whose selector ends in a pseudo-element, indexed by the
+        # pseudo-element's lowercase name. The element path never reads
+        # this index, so a pseudo-element rule cannot change an element's
+        # own style, and an element pass pays nothing for it.
+        self._pseudo_index = {}
         # Attribute names with a bucket, each mapped to the case-preserved
         # spellings its selectors used, probed per element in _candidates.
         self._attr_probe = {}
@@ -681,6 +761,10 @@ class StyleResolver:
         self._ancestor_multiset = {}
         self._has_ancestor_keys = False
         self._matched_cache = {}
+        # The same pair for pseudo-element queries, keyed by (element,
+        # name); the keys hold strong references to the elements.
+        self._pseudo_matched_cache = {}
+        self._pseudo_computed_cache = {}
         # One MatchedRule per (rule, specificity, origin, order): the fields
         # depend on nothing else, and the entry itself holds the rule, so
         # the id in the key stays valid. Bounded by the index size.
@@ -840,6 +924,15 @@ class StyleResolver:
             for selector in rule.selector.selectors:
                 if selector.ancestor_keys:
                     self._has_ancestor_keys = True
+                if selector.pseudo_element is not None:
+                    # Indexed per pseudo-element name and never in the
+                    # element buckets: an element's own candidates are
+                    # unchanged. The attribute probe table is not fed,
+                    # because only the element path reads it.
+                    self._pseudo_index.setdefault(selector.pseudo_element, []).append(
+                        (rule_sheet, origin, order, rule, selector, ranks, important)
+                    )
+                    continue
                 # An ("attr", name) key lowers the attribute name, because
                 # HTML lookups are case-insensitive; a foreign element is
                 # probed with the spelling each selector used instead.
@@ -949,7 +1042,23 @@ class StyleResolver:
         return counts
 
     def _rule_matches(self, element):
-        """Return the matching rules as (sheet, origin, order, rule, spec).
+        """Return the matching rules as (sheet, origin, order, rule, spec)."""
+        return self._match_candidates(element, self._candidates(element), None)
+
+    def _pseudo_rule_matches(self, element, name):
+        """The matching rules for one pseudo-element of ``element``.
+
+        The candidates are the entries indexed under ``name``; the ancestor
+        filter applies unchanged, because a pseudo-element selector's
+        ``ancestor_keys`` describe the originating element's ancestors, and
+        the compounds match through
+        :meth:`~fastenough.css.selectors.ComplexSelector.matches` with the
+        pseudo-element keyword.
+        """
+        return self._match_candidates(element, self._pseudo_index.get(name, ()), name)
+
+    def _match_candidates(self, element, candidates, pseudo_element):
+        """The cascade over indexed candidates, with the ancestor filter.
 
         A candidate whose ``ancestor_keys`` has a key with no count among
         the element's ancestors is dropped before matching: those keys are
@@ -959,9 +1068,7 @@ class StyleResolver:
         """
         counts = self._ancestor_counts(element) if self._has_ancestor_keys else None
         matches = {}
-        for sheet, origin, order, rule, selector, ranks, important in self._candidates(
-            element
-        ):
+        for sheet, origin, order, rule, selector, ranks, important in candidates:
             keys = selector.ancestor_keys
             if keys:
                 present = True
@@ -971,7 +1078,12 @@ class StyleResolver:
                         break
                 if not present:
                     continue
-            if not selector.matches(element, self._selector_cache):
+            if pseudo_element is None:
+                if not selector.matches(element, self._selector_cache):
+                    continue
+            elif not selector.matches(
+                element, self._selector_cache, pseudo_element=pseudo_element
+            ):
                 continue
             specificity = selector.specificity
             current = matches.get(id(rule))
@@ -998,7 +1110,7 @@ class StyleResolver:
                 declarations.append(item)
         return tuple(declarations)
 
-    def _compute_matched_rules(self, element):
+    def _compute_matched_rules(self, element, pseudo_element=None):
         """Return ``(matched tuple, cascade signature)`` for ``element``.
 
         The signature names the matched-rule list without naming the
@@ -1008,7 +1120,17 @@ class StyleResolver:
         attribute text, the only per-element input of the inline
         pseudo-entry. Two elements with the same signature have equal
         matched-rule lists, and the sharing caches key on exactly that.
+
+        With ``pseudo_element`` set to a lowercase name, the rules come
+        from that pseudo-element's own index and the ``style`` attribute is
+        never read, because an inline style applies to elements only; the
+        name joins the signature, so the sharing caches never hand one
+        pseudo-element's winners to another (or to the element's own).
         """
+        if pseudo_element is None:
+            rule_matches = self._rule_matches(element)
+        else:
+            rule_matches = self._pseudo_rule_matches(element, pseudo_element)
         entries = []
         cache = self._matched_rule_cache
         if self._any_layers:
@@ -1020,7 +1142,7 @@ class StyleResolver:
                 specificity,
                 ranks,
                 important,
-            ) in self._rule_matches(element):
+            ) in rule_matches:
                 rank = ranks[1] if important else ranks[0]
                 position = self._layer_position[origin][rule.layer]
                 layer_key = -position if important else position
@@ -1061,7 +1183,7 @@ class StyleResolver:
                 specificity,
                 ranks,
                 important,
-            ) in self._rule_matches(element):
+            ) in rule_matches:
                 rank = ranks[1] if important else ranks[0]
                 key = (id(rule), specificity, origin, order)
                 matched = cache.get(key)
@@ -1090,39 +1212,49 @@ class StyleResolver:
             entries.sort(key=lambda entry: entry[:4])
             result = [entry[4] for entry in entries]
         ids = tuple(id(entry) for entry in result)
-        style = element.get_attribute("style")
-        inline = self._inline_declarations(style)
-        if inline:
-            validated = _validate_declarations(inline)
-            result.append(
-                MatchedRule(
-                    None,
-                    None,
-                    0,
-                    (0, 0, 0),
-                    validated.declarations,
-                    Origin.AUTHOR,
-                    0,
-                    inline=True,
-                    longhands=validated.longhands,
+        if pseudo_element is None:
+            style = element.get_attribute("style")
+            inline = self._inline_declarations(style)
+            if inline:
+                validated = _validate_declarations(inline)
+                result.append(
+                    MatchedRule(
+                        None,
+                        None,
+                        0,
+                        (0, 0, 0),
+                        validated.declarations,
+                        Origin.AUTHOR,
+                        0,
+                        inline=True,
+                        longhands=validated.longhands,
+                    )
                 )
-            )
-        signature = (ids, style)
+        else:
+            style = None
+        signature = (ids, style, pseudo_element)
         canonical = self._signature_cache.get(signature)
         if canonical is None:
             self._signature_cache[signature] = (signature, tuple(result))
             return tuple(result), signature
         return tuple(result), canonical[0]
 
-    def _matched_with_signature(self, element):
+    def _matched_with_signature(self, element, pseudo_element=None):
         """The cached ``(matched tuple, signature)`` pair for ``element``."""
-        cached = self._matched_cache.get(element)
+        if pseudo_element is None:
+            cached = self._matched_cache.get(element)
+            if cached is None:
+                cached = self._compute_matched_rules(element)
+                self._matched_cache[element] = cached
+            return cached
+        key = (element, pseudo_element)
+        cached = self._pseudo_matched_cache.get(key)
         if cached is None:
-            cached = self._compute_matched_rules(element)
-            self._matched_cache[element] = cached
+            cached = self._compute_matched_rules(element, pseudo_element)
+            self._pseudo_matched_cache[key] = cached
         return cached
 
-    def matched_rules(self, element):
+    def matched_rules(self, element, pseudo_element=None):
         """Every rule that matched ``element``, lowest precedence first.
 
         The inline ``style`` attribute, when present, is the last entry as a
@@ -1131,13 +1263,26 @@ class StyleResolver:
         its most specific matching complex selector; importance is per
         declaration and does not split a rule into several entries.
 
+        ``pseudo_element`` selects the rules for one pseudo-element of
+        ``element`` instead, written ``"::before"`` or with the legacy
+        ``":before"`` spelling as CSSOM's ``getComputedStyle`` takes it
+        (ASCII case-insensitive; ``ValueError`` for a name this engine does
+        not support, so ``@supports selector()`` does not lie). The inline
+        style is not among them: a ``style`` attribute applies to elements
+        only.
+
         The result is cached by element identity, as described in the class
         docstring. It is returned as a new list, so callers may sort it.
         """
-        matched, _ = self._matched_with_signature(element)
+        name = (
+            None
+            if pseudo_element is None
+            else _normalize_pseudo_element(pseudo_element)
+        )
+        matched, _ = self._matched_with_signature(element, name)
         return list(matched)
 
-    def cascaded_values(self, element):
+    def cascaded_values(self, element, pseudo_element=None):
         """Return ``{longhand: winning LonghandDeclaration}`` for ``element``.
 
         Shorthands are expanded and invalid declarations are dropped before
@@ -1164,12 +1309,31 @@ class StyleResolver:
 
         A property that rolls back to nothing is absent.
 
+        With ``pseudo_element`` (see :meth:`matched_rules`) the winners are
+        decided among that pseudo-element's rules alone, with origins,
+        importance, layers and the rollback keywords working exactly as for
+        an element; the inline style takes no part.
+
         The winners depend only on the element's cascade signature (its
         matched-rule list and ``style`` text) and on resolver constants,
         so they are cached per signature and shared between elements; the
         returned dict is a fresh copy either way.
         """
-        matched, signature = self._matched_with_signature(element)
+        name = (
+            None
+            if pseudo_element is None
+            else _normalize_pseudo_element(pseudo_element)
+        )
+        return self._cascaded_values_cached(element, name)
+
+    def _cascaded_values_cached(self, element, name):
+        """The winning declarations, through the signature cache.
+
+        ``name`` is an already-normalized pseudo-element name or ``None``;
+        the public :meth:`cascaded_values` normalizes its argument, and
+        :meth:`_compute_style` calls this with the name it was given.
+        """
+        matched, signature = self._matched_with_signature(element, name)
         entry = self._cascaded_cache.get(signature)
         if entry is None:
             if self._any_layers:
@@ -1584,8 +1748,8 @@ class StyleResolver:
                 sizes[name] = size
         return values, sizes
 
-    def _compute_style(self, element, parent, is_root):
-        cascaded = self.cascaded_values(element)
+    def _compute_style(self, element, parent, is_root, pseudo_element=None):
+        cascaded = self._cascaded_values_cached(element, pseudo_element)
         inherited_custom = parent is not None and parent._has_custom
         if inherited_custom or any(name.startswith("--") for name in cascaded):
             custom, custom_sizes = self._custom_properties(cascaded, parent)
@@ -1606,6 +1770,11 @@ class StyleResolver:
             root_font_size=16.0 if is_root else parent._root_font_size,
             viewport=self.viewport,
             is_root=is_root,
+            # A pseudo-element computes against its originating element
+            # (``element`` is that element, and ``pseudo_element`` names
+            # the pseudo-element); only ``content`` reads these today.
+            element=element,
+            pseudo_element=pseudo_element,
         )
         computed = {}
         for name in _COMPUTE_ORDER:
@@ -1620,9 +1789,10 @@ class StyleResolver:
         style._root_font_size = (
             ordered["font-size"] if is_root else parent._root_font_size
         )
+        style._element_dependent = _content_depends_on_element(cascaded)
         return style
 
-    def computed_style(self, element):
+    def computed_style(self, element, pseudo_element=None):
         """Return the element's :class:`ComputedStyle`.
 
         The parent's style is needed first, so the resolver walks up to the
@@ -1635,7 +1805,22 @@ class StyleResolver:
         :class:`ComputedStyle` and whether the element is a root, so
         elements with the same three inputs share one style object (see
         :class:`ComputedStyle`).
+
+        With ``pseudo_element`` (written ``"::before"`` or ``":before"``,
+        as CSSOM's ``getComputedStyle`` takes it, ASCII case-insensitive;
+        ``ValueError`` for any other name) the style is that
+        pseudo-element's: only its own rules take part, never the ``style``
+        attribute, and every inheritable property comes from the
+        originating element's computed style, which the resolver computes
+        first (CSS Pseudo 4 §4: tree-abiding pseudo-elements, ::backdrop
+        included, inherit from their originating element). Non-inherited
+        properties take their initial values, as usual. Every property is
+        computed for now: the property restrictions of ::first-line,
+        ::first-letter and ::marker are later work, and so is every model
+        the restrictions would need.
         """
+        if pseudo_element is not None:
+            return self._pseudo_computed_style(element, pseudo_element)
         cached = self._computed_cache.get(element)
         if cached is not None:
             return cached
@@ -1655,13 +1840,47 @@ class StyleResolver:
             entry = style_cache.get(key)
             if entry is None:
                 style = self._compute_style(node, parent, is_root)
-                style = self._intern_style(style)
-                style_cache[key] = (style, matched, parent)
+                if style._element_dependent:
+                    # A computed value reads the element's own attributes
+                    # (content: attr(...)), which the key does not name, so
+                    # only the per-element cache may hold this style.
+                    pass
+                else:
+                    style = self._intern_style(style)
+                    style_cache[key] = (style, matched, parent)
             else:
                 style = entry[0]
             self._computed_cache[node] = style
             parent = style
         return self._computed_cache[element]
+
+    def _pseudo_computed_style(self, element, pseudo_element):
+        """The computed style of one pseudo-element of ``element``."""
+        name = _normalize_pseudo_element(pseudo_element)
+        key = (element, name)
+        cached = self._pseudo_computed_cache.get(key)
+        if cached is not None:
+            return cached
+        # The originating element's computed style is the parent the
+        # pseudo-element inherits from.
+        parent = self.computed_style(element)
+        matched, signature = self._matched_with_signature(element, name)
+        # A pseudo-element is never a root: its ``rem`` values read the
+        # root font size stored in the originating element's style.
+        style_key = (signature, id(parent), False)
+        entry = self._style_cache.get(style_key)
+        if entry is None:
+            style = self._compute_style(element, parent, False, name)
+            if style._element_dependent:
+                # Per-element cache only; see computed_style.
+                pass
+            else:
+                style = self._intern_style(style)
+                self._style_cache[style_key] = (style, matched, parent)
+        else:
+            style = entry[0]
+        self._pseudo_computed_cache[key] = style
+        return style
 
     def _intern_style(self, style):
         """Return the canonical :class:`ComputedStyle` for these values.

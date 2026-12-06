@@ -78,6 +78,21 @@ SELECTOR_CASES = [
     ("a:read-write", "a:read-write"),
     ("a:read-only", "a:read-only"),
     ("a:placeholder-shown", "a:placeholder-shown"),
+    # Pseudo-elements: CSSOM always writes "::" plus the name, so the
+    # legacy spellings come back modernized; the user action pseudo-classes
+    # after one keep their place; an unknown -webkit- name is already
+    # lowercase, as Selectors 4 section 3.9 requires.
+    ("q::before", "q::before"),
+    ("q::BEFORE", "q::before"),
+    ("q:before", "q::before"),
+    (":after", "::after"),
+    ("*::marker", "*::marker"),
+    ("input::file-selector-button:hover", "input::file-selector-button:hover"),
+    ("::file-selector-button:focus-visible", "::file-selector-button:focus-visible"),
+    ("dialog::backdrop", "dialog::backdrop"),
+    ("input::-webkit-Slider-Thumb", "input::-webkit-slider-thumb"),
+    ("li:first-line", "li::first-line"),
+    (".a .b::after", ".a .b::after"),
     ("a:hover", "a:hover"),
     ("a:HOVER", "a:HOVER"),
     ("a:active", "a:active"),
@@ -268,6 +283,22 @@ def _walk(root):
 
 _NTH_FORMS = ("odd", "even", "2n+1", "-n+3", "0n+5", "n", "n+2", "-n", "3", "-1")
 _NTH_FUNCTIONS = ("nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type")
+# Pseudo-elements for the random generator: the eight supported names, a
+# legacy one-colon spelling for the Level 1 and 2 four, a user action
+# pseudo-class that may follow one, and an unknown -webkit- name whose
+# serialization Selectors 4 section 3.9 pins to lowercase.
+_PSEUDO_NAMES = (
+    "before",
+    "after",
+    "marker",
+    "placeholder",
+    "file-selector-button",
+    "backdrop",
+    "first-line",
+    "first-letter",
+)
+_LEGACY_PSEUDO_NAMES = ("before", "after", "first-line", "first-letter")
+_PSEUDO_ELEMENT_STATES = ("hover", "active", "focus", "focus-within", "focus-visible")
 
 
 def _compound(rng, depth=0):
@@ -328,6 +359,16 @@ def _selector(rng):
     for _ in range(rng.randrange(4)):
         parts.append(rng.choice((" ", " > ", " + ", " ~ ")))
         parts.append(_compound(rng))
+    if rng.random() < 0.3:
+        # A pseudo-element ends the last compound (never a middle one),
+        # written with either colon spelling where the legacy one exists,
+        # optionally followed by user action pseudo-classes.
+        if rng.random() < 0.4:
+            parts.append(":" + rng.choice(_LEGACY_PSEUDO_NAMES))
+        else:
+            parts.append("::" + rng.choice(_PSEUDO_NAMES))
+        if rng.random() < 0.4:
+            parts.append(":" + rng.choice(_PSEUDO_ELEMENT_STATES))
     text = "".join(parts)
     if rng.random() < 0.2:
         # A list of two random complex selectors.

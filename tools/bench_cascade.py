@@ -31,6 +31,14 @@ By default the resolver has no user-agent sheet, matching the numbers in
   common on the page but whose ancestors never are (``.missing-N p``,
   ``#absent-N li a``, ``table.none-N td``), the shape real-world sheets
   are full of and the ancestor filter exists for.
+* ``--pseudo`` appends about 100 rules whose subjects are pseudo-elements
+  (``.bench-N::before``, ``p::after``) and also times one
+  ``computed_style(element, "::before")`` pass over every element, the
+  pseudo-element path a renderer's text layout would take. That pass runs
+  on a fresh resolver and so includes computing every originating
+  element's style first; the added rules also change the element-pass
+  numbers, so compare element passes with and without this flag
+  separately.
 """
 
 import argparse
@@ -102,6 +110,23 @@ def descendant_heavy_rules():
     return "\n".join(parts)
 
 
+def pseudo_element_rules():
+    """About 100 rules whose subjects are pseudo-elements, for ``--pseudo``.
+
+    The classed subjects reach the same buckets as the element rules, and
+    the typed ones are indexed under their type, so a ``::before`` pass
+    really matches, cascades and computes for most elements.
+    """
+    parts = []
+    for index in range(60):
+        parts.append(
+            f".bench-{index}::before {{ content: 'n{index}'; color: #10{index % 10}0; }}"
+        )
+    for index in range(40):
+        parts.append(f"{_TYPES[index % len(_TYPES)]}::after {{ content: 'a{index}'; }}")
+    return "\n".join(parts)
+
+
 def elements_in(document):
     """Every element in the document, including the root, in document order."""
     root = document.document_element
@@ -122,6 +147,13 @@ def compute_all(page, stylesheet, user_agent=()):
     resolver = css.StyleResolver(user_agent=user_agent, author=stylesheet)
     for element in elements_in(page):
         resolver.computed_style(element)
+
+
+def compute_all_pseudo(page, stylesheet, user_agent=()):
+    """One ``::before`` computed-style pass over every element."""
+    resolver = css.StyleResolver(user_agent=user_agent, author=stylesheet)
+    for element in elements_in(page):
+        resolver.computed_style(element, "::before")
 
 
 def cascade_memory(page, stylesheet, user_agent=()):
@@ -146,8 +178,9 @@ def cascade_memory(page, stylesheet, user_agent=()):
 class StatsResolver(css.StyleResolver):
     """A resolver that counts the candidate loop's outcomes.
 
-    ``_rule_matches`` is a copy of ``StyleResolver._rule_matches`` with
-    counters added; when the real one changes, change this copy too, or
+    ``_rule_matches`` is a copy of the element path of
+    ``StyleResolver._match_candidates`` with counters added (the pseudo path
+    never enters it); when the real one changes, change this copy too, or
     the ``--stats`` numbers stop describing the code they measure.
     """
 
@@ -254,6 +287,12 @@ def main(argv=None):
         help="append 300 rules whose subjects are common but whose "
         "ancestors never match",
     )
+    arguments.add_argument(
+        "--pseudo",
+        action="store_true",
+        help="append 100 pseudo-element rules and also time one ::before "
+        "computed pass over all elements",
+    )
     options = arguments.parse_args(argv)
     from fastenough.dom import parse
 
@@ -263,6 +302,8 @@ def main(argv=None):
     author_text = synthetic_author_stylesheet()
     if options.descendant:
         author_text += "\n" + descendant_heavy_rules()
+    if options.pseudo:
+        author_text += "\n" + pseudo_element_rules()
     stylesheet = css.parse_stylesheet(author_text)
     element_count = sum(1 for _ in elements_in(page))
 
@@ -274,8 +315,14 @@ def main(argv=None):
     print(f"stylesheet: {len(stylesheet.rules):,} style rules")
     if options.user_agent:
         print("user-agent stylesheet: included")
+    if options.pseudo:
+        pseudo = best_time(lambda: compute_all_pseudo(page, stylesheet, user_agent))
+    else:
+        pseudo = None
     print(f"cascade all elements: {elapsed * 1000:.1f}ms")
     print(f"computed style for all elements: {computed * 1000:.1f}ms")
+    if pseudo is not None:
+        print(f"::before computed style for all elements: {pseudo * 1000:.1f}ms")
     if options.stats:
         stats = cascade_stats(page, stylesheet, user_agent)
         print(f"candidates per element: {stats.candidate_count / element_count:.1f}")

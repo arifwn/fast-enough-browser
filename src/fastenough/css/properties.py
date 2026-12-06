@@ -45,7 +45,15 @@ Value representation is intentionally small:
   quoted or not, is a ``str``;
 - ``text-decoration-line`` is a ``frozenset`` of line keywords (empty for
   ``none``);
-- ``border-spacing`` is a pair of lengths.
+- ``border-spacing`` is a pair of lengths;
+- ``content`` is the keyword ``normal`` or ``none``, or a tuple of items:
+  a ``<string>`` stays a ``str``, an unquoted quote keyword is
+  :class:`~fastenough.css.values.QuoteKeyword` (so ``"open-quote"`` the
+  string and ``open-quote`` the keyword are different values), and
+  ``attr(name)`` is :class:`~fastenough.css.values.AttrValue` until the
+  cascade computes it to the attribute's text;
+- ``quotes`` is the keyword ``none`` or ``auto``, or a tuple of
+  ``(<open string>, <close string>)`` pairs.
 
 Custom properties (``--*``) are not in the table. :func:`parse_declaration`
 keeps them with their raw component values, and the cascade inherits them.
@@ -69,6 +77,7 @@ import sys
 from dataclasses import dataclass
 
 from . import _calc, parser, tokenizer, values
+from ._states import is_html
 
 __all__ = [
     "LONGHANDS",
@@ -417,6 +426,69 @@ def _parse_border_spacing(items):
     return tuple(lengths)
 
 
+# The quote keywords of the content property (CSS Content 3 §1.1).
+_CONTENT_QUOTE_KEYWORDS = frozenset(
+    {"open-quote", "close-quote", "no-open-quote", "no-close-quote"}
+)
+
+
+def _parse_content(items):
+    """Parse ``content`` for this step's grammar, CSS Content 3 §1.
+
+    ``normal | none | [ <string> | open-quote | close-quote | no-open-quote
+    | no-close-quote | attr(<ident>) ]+``. ``counter()``, ``counters()``,
+    images, ``url()`` and the ``/ <alt-text>`` part are later work, so a
+    declaration using one is invalid and drops.
+    """
+    components = _significant(items)
+    if not components:
+        return None
+    if len(components) == 1 and isinstance(components[0], tokenizer.IdentToken):
+        name = _ascii_lower(components[0].value)
+        if name in ("normal", "none"):
+            return name
+    parsed = []
+    for item in components:
+        if isinstance(item, tokenizer.StringToken):
+            parsed.append(item.value)
+        elif isinstance(item, tokenizer.IdentToken):
+            name = _ascii_lower(item.value)
+            if name not in _CONTENT_QUOTE_KEYWORDS:
+                return None
+            parsed.append(values.QuoteKeyword(name))
+        elif isinstance(item, parser.Function) and _ascii_lower(item.name) == "attr":
+            ident = _single(item.arguments)
+            if not isinstance(ident, tokenizer.IdentToken):
+                return None
+            parsed.append(values.AttrValue(ident.value))
+        else:
+            return None
+    return tuple(parsed)
+
+
+def _parse_quotes(items):
+    """Parse ``quotes``: ``none | auto | [ <string> <string> ]+``."""
+    components = _significant(items)
+    if not components:
+        return None
+    if len(components) == 1:
+        item = components[0]
+        if isinstance(item, tokenizer.IdentToken):
+            name = _ascii_lower(item.value)
+            if name in ("none", "auto"):
+                return name
+        return None
+    if len(components) % 2:
+        return None
+    for item in components:
+        if not isinstance(item, tokenizer.StringToken):
+            return None
+    return tuple(
+        (components[index].value, components[index + 1].value)
+        for index in range(0, len(components), 2)
+    )
+
+
 # Longhand parsers, tied to their value shapes.
 
 
@@ -468,6 +540,13 @@ class ComputeContext:
     ``root_font_size`` the root element's computed ``font-size``,
     ``viewport`` the ``(width, height)`` in pixels and ``is_root`` whether the
     element is the root.
+
+    ``element`` is the value being computed for: a real element, or the
+    originating element when the cascade computes a pseudo-element's style,
+    with ``pseudo_element`` its lowercase name (``"before"``) or ``None``.
+    Only ``content`` reads them today, for ``attr()`` and the
+    pseudo-element-dependent computed value of ``normal`` (CSS Content 3
+    §1); every other property computes the same way on a pseudo-element.
     """
 
     computed: dict
@@ -475,6 +554,8 @@ class ComputeContext:
     root_font_size: float
     viewport: tuple[float, float]
     is_root: bool
+    element: object = None
+    pseudo_element: str | None = None
 
     @property
     def font_size(self) -> float:
@@ -662,6 +743,44 @@ def _compute_border_spacing(value, context):
         else _calc.compute(length, resolver, None)
         for length in value
     )
+
+
+def _compute_content(value, context):
+    """Compute ``content`` (CSS Content 3 §1).
+
+    ``normal`` computes to ``none`` on ``::before`` and ``::after`` and to
+    itself everywhere else; ``none`` behaves as ``normal`` on a regular
+    element and stays on a pseudo-element. An ``attr(name)`` item becomes
+    the originating element's attribute value as a string, the empty string
+    when the attribute is missing (the name is lowercased for the lookup on
+    an HTML element, whose attribute names are ASCII case-insensitive, and
+    kept as written on a foreign one).
+
+    A regular element's ``content`` is almost always the initial value
+    ``normal``, so the keyword path is two comparisons.
+    """
+    if not isinstance(value, tuple):
+        if value == "normal":
+            if context.pseudo_element in ("before", "after"):
+                return "none"
+            return "normal"
+        if value == "none" and context.pseudo_element is None:
+            return "normal"
+        return value
+    element = context.element
+    items = []
+    for item in value:
+        if not isinstance(item, values.AttrValue):
+            items.append(item)
+            continue
+        if element is None:
+            # No originating element to read: the attribute is missing.
+            items.append("")
+            continue
+        name = _ascii_lower(item.name) if is_html(element) else item.name
+        attribute = element.get_attribute(name)
+        items.append("" if attribute is None else attribute)
+    return tuple(items)
 
 
 def _compute_border_width(side):
@@ -1256,6 +1375,8 @@ def _build_longhands():
         )
     )
     add(_property("caption-side", True, "top", _keyword_set(*_CAPTION_SIDES)))
+    add(_property("content", False, "normal", _parse_content, _compute_content))
+    add(_property("quotes", True, "auto", _parse_quotes))
 
     return props
 

@@ -368,18 +368,28 @@ def _complex_text(selector):
     parts = []
     last = len(selector.compounds) - 1
     for index, compound in enumerate(selector.compounds):
-        parts.append(_compound_text(compound))
+        # Only the last compound can carry the pseudo-element, and it is
+        # written inside that compound's text, where the parser put it.
+        parts.append(
+            _compound_text(compound, selector.pseudo_element if index == last else None)
+        )
         if index != last:
             combinator = selector.combinators[index]
             parts.append(combinator if combinator == " " else f" {combinator} ")
     return "".join(parts)
 
 
-def _compound_text(compound):
+def _compound_text(compound, pseudo_element=None):
     """CSSOM's "serialize a selector" over one compound, without namespaces.
 
     A type selector keeps its written case (``_Compound.type_name_case``);
-    there are no namespace prefixes here, so a universal is just ``*``.
+    there are no namespace prefixes here, so a universal is just ``*``. The
+    compound's pseudo-element, when it has one, is written as ``::`` plus
+    its name between the originating element's simple selectors and the
+    user action pseudo-classes that follow it (CSSOM: "append '::' followed
+    by the name"; the legacy ``:before`` spelling therefore comes back as
+    ``::before``, and an unknown ``::-webkit-`` name is already lowercase,
+    as Selectors 4 §3.9 requires).
     """
     parts = []
     if compound.type_name == "*":
@@ -390,9 +400,18 @@ def _compound_text(compound):
             serialize_identifier(case if case is not None else compound.type_name)
         )
     sources = compound.filter_sources
+    states = []
     for index, item in enumerate(compound.filters):
         source = sources[index] if index < len(sources) else None
-        parts.append(_filter_text(item, source))
+        if isinstance(item, tuple) and item[0] == "pseudo-state":
+            # A user action pseudo-class after the pseudo-element keeps its
+            # place after it, as written.
+            states.append(_filter_text(item, source))
+        else:
+            parts.append(_filter_text(item, source))
+    if pseudo_element is not None:
+        parts.append("::" + serialize_identifier(pseudo_element))
+    parts.extend(states)
     return "".join(parts)
 
 
@@ -400,6 +419,8 @@ def _pseudo_name(item, source):
     """A pseudo-class's name: as written, else its canonical spelling."""
     if source is not None:
         return source
+    if item[0] == "pseudo-state":
+        return item[1]
     canonical = _CANONICAL_PSEUDO_NAMES.get(item)
     if canonical is not None:
         return canonical
@@ -549,6 +570,33 @@ def _single_value_text(value):
     raise ValueError(f"cannot serialize value {value!r}")
 
 
+def _content_item_text(item):
+    """The text of one ``content`` list item: a string, a quote keyword or
+    an ``attr()``."""
+    if isinstance(item, str):
+        # A <string>.
+        return serialize_string(item)
+    if isinstance(item, values.QuoteKeyword):
+        return item.keyword
+    if isinstance(item, values.AttrValue):
+        return "attr(" + serialize_identifier(item.name) + ")"
+    raise ValueError(f"cannot serialize content item {item!r}")
+
+
+def _content_text(value, *, computed):
+    """The text of a ``content`` list, specified or computed."""
+    if computed and any(isinstance(item, values.AttrValue) for item in value):
+        # The cascade resolves attr() to the attribute's text (the empty
+        # string when missing), so a computed value never holds one.
+        raise ValueError("a computed content value holds no attr()")
+    return " ".join(_content_item_text(item) for item in value)
+
+
+def _quotes_text(value):
+    """The text of a ``quotes`` list: each pair as two strings."""
+    return " ".join(serialize_string(string) for pair in value for string in pair)
+
+
 def serialize_specified(name, value):
     """The CSSOM serialization of one specified value.
 
@@ -578,6 +626,10 @@ def serialize_specified(name, value):
             if value[0] == value[1]:
                 return _single_value_text(value[0])
             return " ".join(_single_value_text(item) for item in value)
+        if name == "content":
+            return _content_text(value, computed=False)
+        if name == "quotes":
+            return _quotes_text(value)
         raise ValueError(f"cannot serialize tuple {value!r} for {name!r}")
     if isinstance(value, frozenset):
         if name != "text-decoration-line":
@@ -624,6 +676,10 @@ def serialize_computed(name, value):
             return " ".join(
                 serialize_computed("border-spacing", item) for item in value
             )
+        if name == "content":
+            return _content_text(value, computed=True)
+        if name == "quotes":
+            return _quotes_text(value)
         raise ValueError(f"cannot serialize tuple {value!r} for {name!r}")
     if isinstance(value, frozenset):
         return serialize_specified(name, value)

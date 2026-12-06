@@ -18,15 +18,18 @@ def test_compiled_and_dropped_rule_counts_are_pinned():
     sheet = css.default_stylesheet()
 
     assert sheet.origin is Origin.USER_AGENT
-    # 142 top-level style rules: the six state-pseudo-class rules
+    # 147 top-level style rules: the six state-pseudo-class rules
     # (dialog:modal, [popover]:not(:popover-open):not(dialog[open]),
     # dialog:popover-open, :any-link:active, :focus-visible, :autofill)
-    # compile now that the selector engine knows the state pseudo-classes.
-    # The five dropped rules are the pseudo-element ones; @media (scripting)
-    # is a MediaRule, and style_rules() sees the one rule inside it.
-    assert len([rule for rule in sheet.rules if isinstance(rule, StyleRule)]) == 142
-    assert len(list(sheet.style_rules())) == 143
-    assert sheet.dropped_rules == 5
+    # compile since the selector engine knows the state pseudo-classes, and
+    # the five pseudo-element rules (dialog::backdrop,
+    # :popover-open::backdrop, q::before, q::after,
+    # ::file-selector-button) since it knows pseudo-elements (step 8a).
+    # @media (scripting) is a MediaRule, and style_rules() sees the one rule
+    # inside it.
+    assert len([rule for rule in sheet.rules if isinstance(rule, StyleRule)]) == 147
+    assert len(list(sheet.style_rules())) == 148
+    assert sheet.dropped_rules == 0
 
 
 def test_display_values_through_the_computed_style():

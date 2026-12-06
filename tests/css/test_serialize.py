@@ -283,6 +283,27 @@ SPECIFIED = [
     ("border-spacing", "2px 4px", "2px 4px"),
     ("border-spacing", "0 0", "0px"),
     ("border-spacing", "calc(2px) calc(2px)", "calc(2px)"),
+    # content: the keywords alone, then a list of strings, quote keywords
+    # (as bare idents) and attr() (roadmap step 8a).
+    ("content", "normal", "normal"),
+    ("content", "none", "none"),
+    ("content", "open-quote", "open-quote"),
+    (
+        "content",
+        '"Note: " attr(data-x) no-close-quote',
+        ('"Note: " attr(data-x) no-close-quote'),
+    ),
+    ("content", '"a" "b"', '"a" "b"'),
+    ("content", 'close-quote "x"', 'close-quote "x"'),
+    # quotes: keywords and pairs of strings, both spellings kept.
+    ("quotes", "auto", "auto"),
+    ("quotes", "none", "none"),
+    ("quotes", "'«' '»'", '"«" "»"'),
+    (
+        "quotes",
+        "'\\2018' '\\2019' '«' '»'",
+        '"' + "\u2018" + '" "' + "\u2019" + '" "' + "\u00ab" + '" "' + "\u00bb" + '"',
+    ),
     ("list-style-type", "lower-roman", "lower-roman"),
     ("list-style-position", "inside", "inside"),
     ("width", "inherit", "inherit"),
@@ -597,6 +618,15 @@ def _computed(sheet, html="<p>x</p>"):
         ("p { max-width: min(50%, 200px) }", "max-width", "min(50%, 200px)"),
         ("p { text-decoration-line: none }", "text-decoration-line", "none"),
         ("p { font-size: 2em }", "font-size", "32px"),
+        # content: a list keeps its strings and quote keywords, and attr()
+        # has become the attribute's text (the empty string when missing).
+        ("p { content: 'x' }", "content", '"x"'),
+        (
+            'p { content: "a" open-quote attr(data-x) }',
+            "content",
+            '"a" open-quote ""',
+        ),
+        ("p { quotes: '«' '»' }", "quotes", '"«" "»"'),
     ],
 )
 def test_serialize_computed(sheet, name, expected):
@@ -676,3 +706,22 @@ def test_deeply_nested_component_values_do_not_recurse():
     nesting = "[" * 10_000 + "]" * 10_000
     items = parser.parse_component_value_list(nesting)
     assert serialize.component_values_text(items) == nesting
+
+
+def test_serialize_computed_content_depends_on_the_pseudo_element():
+    """``normal`` computes to ``none`` on ::before and ::after and stays
+    ``normal`` elsewhere, and the serialization shows both."""
+    document = parse("<p data-x='v'>x</p>")
+    resolver = css.StyleResolver(
+        user_agent=(),
+        author=css.parse_stylesheet(
+            'p::before { content: "a" attr(data-x) } p::marker { quotes: none }'
+        ),
+    )
+    paragraph = document.query_selector("p")
+
+    before = resolver.computed_style(paragraph, "::before")
+    assert serialize.serialize_computed("content", before["content"]) == ('"a" "v"')
+    marker = resolver.computed_style(paragraph, "::marker")
+    assert serialize.serialize_computed("quotes", marker["quotes"]) == "none"
+    assert serialize.serialize_computed("content", marker["content"]) == "normal"

@@ -493,8 +493,8 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
             ):
                 dropped[declaration.name] += 1
 
-    assert total == 237
-    assert sum(dropped.values()) == 21
+    assert total == 245
+    assert sum(dropped.values()) == 23
     assert sorted(dropped) == [
         "align-content",
         "appearance",
@@ -510,8 +510,13 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
         "object-fit",
         "outline",
         "overflow-clip-margin",
+        "pointer-events",
         "text-shadow",
     ]
     # Everything dropped is an unsupported property; the two dialog:modal
-    # sizes parse now that the value grammar knows calc() (step 6a).
+    # sizes parse now that the value grammar knows calc() (step 6a), and
+    # the five pseudo-element rules' declarations count since their
+    # selectors compile (step 8a): content parses on q::before/q::after,
+    # and pointer-events (in :popover-open::backdrop) and align-content
+    # (in ::file-selector-button) drop as unsupported names.
     assert not any(properties.is_supported(name) for name in dropped)

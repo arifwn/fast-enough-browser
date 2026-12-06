@@ -58,12 +58,14 @@ from . import parser as _parser
 from . import tokenizer as _tokens
 
 __all__ = [
+    "AttrValue",
     "Calc",
     "Color",
     "GenericFamily",
     "Length",
     "Number",
     "Percentage",
+    "QuoteKeyword",
     "parse_color",
     "parse_length",
     "parse_length_percentage",
@@ -227,6 +229,38 @@ class GenericFamily:
 
     def __repr__(self):
         return f"GenericFamily({self.keyword!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class QuoteKeyword:
+    """A ``content`` quote keyword: ``open-quote``, ``close-quote``,
+    ``no-open-quote`` or ``no-close-quote``.
+
+    ``content`` stores one of these for each unquoted quote keyword, while a
+    CSS ``<string>`` stays a plain ``str``: ``"open-quote"`` (a string) and
+    ``open-quote`` (the keyword) are different values.
+    """
+
+    keyword: str
+
+    def __repr__(self):
+        return f"QuoteKeyword({self.keyword!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class AttrValue:
+    """The specified form of an ``attr(<ident>)`` item of ``content``.
+
+    ``name`` is the attribute name as written. The cascade computes it to the
+    originating element's attribute value as a plain ``str`` (the empty string
+    when the attribute is missing), lowercased for the lookup on an HTML
+    element, so a computed ``content`` value never holds one.
+    """
+
+    name: str
+
+    def __repr__(self):
+        return f"AttrValue({self.name!r})"
 
 
 # Length units. Conversion factors are applied by the cascade; this table is

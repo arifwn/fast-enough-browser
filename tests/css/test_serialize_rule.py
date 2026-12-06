@@ -351,6 +351,14 @@ _SELECTORS = (
     "p:has(> .a)",
     "p:has(.b)",
     "div:where(.a, #one)",
+    # Pseudo-element subjects (roadmap step 8a), including a list that
+    # mixes an element item with pseudo-element ones.
+    ".a::before",
+    "q::after",
+    "p, p::before, p::after",
+    "::file-selector-button:hover",
+    "li::marker",
+    "div .b::backdrop",
 )
 
 _DECLARATIONS = (
@@ -358,6 +366,12 @@ _DECLARATIONS = (
     "color: green !important",
     "margin: 0",
     "margin: 1px 2px",
+    "content: open-quote",
+    'content: "x" attr(data-x) no-close-quote',
+    "content: normal",
+    "content: none",
+    "quotes: '\u00ab' '\u00bb'",
+    "quotes: auto",
     "margin-top: 3px",
     "padding: 4px",
     "--x: 1",
@@ -577,7 +591,7 @@ def _every_element(root):
         stack.extend(reversed(node._children))
 
 
-def _cascaded_view(resolver, element):
+def _cascaded_view(resolver, element, pseudo_element=None):
     """Names, values (through their serialization) and importance, without
     the index field, which the two parses never share."""
     return {
@@ -585,7 +599,9 @@ def _cascaded_view(resolver, element):
             str(serialize.serialize_specified(name, declaration.value)),
             declaration.important,
         )
-        for name, declaration in resolver.cascaded_values(element).items()
+        for name, declaration in resolver.cascaded_values(
+            element, pseudo_element
+        ).items()
     }
 
 
@@ -599,7 +615,8 @@ def _assert_same_cascade(first, second, media=None):
 
 @pytest.mark.parametrize("seed", range(60))
 def test_a_random_sheet_cascades_identically_after_a_round_trip(seed):
-    """Every element's cascaded values survive serialize + reparse."""
+    """Every element's cascaded values survive serialize + reparse, and so
+    do the values of each element's pseudo-elements."""
     rng = random.Random(seed)
     sheet, reparsed, _ = _round_trip(_sheet_text(rng))
     elements = list(_every_element(_random_tree(rng)))
@@ -608,6 +625,10 @@ def test_a_random_sheet_cascades_identically_after_a_round_trip(seed):
     two = css.StyleResolver(author=reparsed, user_agent=())
     for element in elements:
         assert _cascaded_view(one, element) == _cascaded_view(two, element)
+        for pseudo_element in ("::before", "::after", "::marker", "::backdrop"):
+            assert _cascaded_view(one, element, pseudo_element) == _cascaded_view(
+                two, element, pseudo_element
+            ), f"seed {seed}: {pseudo_element} on {element!r}"
 
 
 # -- Inlining loaded imports ------------------------------------------------------

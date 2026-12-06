@@ -188,6 +188,12 @@ def test_select_excludes_root(tree):
         ("li.a[href]:first-child", (0, 3, 1)),
         ("#x", (1, 0, 0)),
         ("#x li.a", (1, 1, 1)),
+        ("p::before", (0, 0, 2)),
+        (":before", (0, 0, 1)),
+        ("::before", (0, 0, 1)),
+        (".a::after", (0, 1, 1)),
+        ("::file-selector-button:hover", (0, 1, 1)),
+        ("div::first-line", (0, 0, 2)),
         (":not(#x, .a)", (1, 0, 0)),
         (":is(li, .a)", (0, 1, 0)),
         (":where(#x) li", (0, 0, 1)),
@@ -230,7 +236,7 @@ def test_specificity(selector, specificity):
         ("[a=]", "expected an identifier"),
         ("[a='b]", "unterminated string"),
         ("[a=b x]", "unknown attribute selector flag"),
-        ("p::before", "pseudo-elements are not supported"),
+        ("p::selection", "unsupported pseudo-element"),
         ("p:valid", "unsupported pseudo-class"),
         ("li:nth-child(2 n)", "invalid :nth argument"),
         ("li:nth-child(2n", r"expected '\)'"),
@@ -1663,3 +1669,195 @@ def test_open_can_be_answered_by_the_hook():
 def test_unsupported_state_pseudo_classes_still_raise(selector):
     with pytest.raises(SelectorError):
         selectors.compile(selector)
+
+
+# Pseudo-elements (Selectors 4 §3.6, roadmap step 8a).
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("q::before", "before"),
+        ("q:before", "before"),
+        ("::before", "before"),
+        (":before", "before"),
+        ("q::BEFORE", "before"),
+        ("q::Before", "before"),
+        (":BEFORE", "before"),
+        ("q::after", "after"),
+        ("q:after", "after"),
+        ("li::marker", "marker"),
+        ("input::placeholder", "placeholder"),
+        ("::file-selector-button", "file-selector-button"),
+        ("dialog::backdrop", "backdrop"),
+        ("p::first-line", "first-line"),
+        ("p:first-line", "first-line"),
+        ("p::first-letter", "first-letter"),
+        ("p:first-letter", "first-letter"),
+        ("p::First-Letter", "first-letter"),
+    ],
+)
+def test_supported_pseudo_element_spellings_parse(text, name):
+    (item,) = selectors.compile(text).selectors
+
+    assert item.pseudo_element == name
+
+
+def test_a_pseudo_element_never_matches_an_element():
+    """The DOM rule: matches is false and queries find nothing, no error."""
+    document = FakeDocument(E("html", None, E("body", None, E("q"), E("p"))))
+
+    for text in ("q::before", "q:before", "q::BEFORE", "*::before", "::after"):
+        compiled = selectors.compile(text)
+        assert compiled.matches(document.root._children[0]._children[0]) is False
+    assert ids(document, "q::before") == []
+    assert ids(document, "::marker") == []
+    assert ids(document, ":before") == []
+
+
+def test_pseudo_element_matching_tests_the_originating_element():
+    body = E("body", None, E("q", {"class": "x"}), E("p"))
+    FakeDocument(E("html", None, body))
+    q, p = body._children
+
+    before = selectors.compile("q.x::before")
+    assert before.matches(q, pseudo_element="before") is True
+    assert before.matches(p, pseudo_element="before") is False
+    # A selector without a pseudo-element never matches one either.
+    assert selectors.compile("q").matches(q, pseudo_element="before") is False
+    # A name the selector does not hold is false, and so is the element path.
+    assert before.matches(q, pseudo_element="after") is False
+    assert before.matches(q) is False
+    # The compounds left of the pseudo-element match the ancestors.
+    (descendant,) = selectors.compile("body q::before").selectors
+    assert descendant.matches(q, pseudo_element="before") is True
+    assert descendant.matches(p, pseudo_element="before") is False
+
+
+def test_a_user_action_pseudo_class_after_a_pseudo_element_never_matches():
+    class Hovered(FakeElement):
+        def pseudo_class_state(self, name):
+            return name == "hover"
+
+    hovered = Hovered("input", {"type": "file"})
+    compiled = selectors.compile("::file-selector-button:hover")
+    (item,) = compiled.selectors
+
+    # The class describes the pseudo-element's own state, which the
+    # ``pseudo_class_state`` hook cannot report (it answers for the
+    # originating element), so the selector matches nothing for now.
+    assert item.pseudo_element == "file-selector-button"
+    assert item.matches(hovered, pseudo_element="file-selector-button") is False
+    assert compiled.matches(hovered) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "::selection",
+        "::highlight(x)",
+        "::part(x)",
+        "::slotted(x)",
+        "::cue",
+        "::view-transition",
+        "::view-transition-group(x)",
+        "::details-content",
+        "p::before::marker",
+        "p::before::after",
+        "p::before span",
+        "p::before > span",
+        "p::before + span",
+        "p::before ~ span",
+        "::before.b",
+        "::before#x",
+        "::before[href]",
+        "::before&",
+        "::before:is(:hover)",
+        "::before:checked",
+        "::before:has(a)",
+        "p:: before",
+        "p::before()",
+        ":before(x)",
+        ":not(p::before)",
+        ":has(> p::before)",
+        "li:nth-child(1 of ::before)",
+    ],
+)
+def test_invalid_pseudo_element_selectors_raise(text):
+    with pytest.raises(SelectorError):
+        selectors.compile(text)
+
+
+@pytest.mark.parametrize("text", [":is(p::before)", ":where(p::before)"])
+def test_strict_mode_rejects_a_pseudo_element_in_a_forgiving_list(text):
+    with pytest.raises(SelectorError):
+        selectors.compile(text, strict=True)
+
+
+def test_unknown_webkit_pseudo_elements_parse_and_match_nothing():
+    # Selectors 4 §3.9 requires every user agent to accept an unknown
+    # ::-webkit- pseudo-element at parse time, as a web-compat quirk; it
+    # never matches an element, and the serializer writes it lowercase.
+    compiled = selectors.compile("input::-webkit-SLIDER-thumb")
+    (item,) = compiled.selectors
+
+    assert item.pseudo_element == "-webkit-slider-thumb"
+    assert compiled.matches(E("input")) is False
+    assert ids(FakeDocument(E("html", None, E("input"))), "input::-webkit-x") == []
+
+
+def test_a_nested_pseudo_element_without_an_ampersand_is_a_descendant():
+    parent = selectors.compile(".a")
+    nested = selectors.compile_relative("::before", parent)
+    (item,) = nested.selectors
+
+    # CSS Nesting: an item without ``&`` gets an implicit descendant ``&``,
+    # so ``.a { ::before {} }`` styles the pseudo-elements of .a's
+    # descendants, not .a's own.
+    assert item.pseudo_element == "before"
+    assert len(item.compounds) == 2
+    assert item.combinators == (" ",)
+    child = E("div", {"class": "b"})
+    E("div", {"class": "a"}, child)
+    assert item.matches(child, pseudo_element="before") is True
+    assert item.matches(child.parent_element, pseudo_element="before") is False
+
+
+def test_an_ampersand_can_carry_the_parents_pseudo_element():
+    parent = selectors.compile(".a")
+    (item,) = selectors.compile_relative("&::before", parent).selectors
+
+    assert len(item.compounds) == 1
+    assert item.matches(E("div", {"class": "a"}), pseudo_element="before") is True
+
+
+def test_the_nesting_selector_cannot_represent_a_pseudo_element():
+    parent = selectors.compile(".a::before")
+    (item,) = selectors.compile_relative("&:hover", parent).selectors
+
+    # CSS Nesting §4: & only represents the parent items without a
+    # pseudo-element, and here there are none, so the rule matches nothing.
+    assert item.matches(E("div", {"class": "a"})) is False
+    assert item.matches(E("div", {"class": "a"}), pseudo_element="before") is False
+    bare = selectors.compile_relative("&", parent).selectors[0]
+    assert bare.matches(E("div", {"class": "a"})) is False
+
+
+def test_the_nesting_selector_matches_through_the_items_without_one():
+    parent = selectors.compile(".a, .a::before")
+    element = E("div", {"class": "a"})
+    (bare,) = selectors.compile_relative("&", parent).selectors
+
+    assert bare.matches(element) is True
+    (hovered,) = selectors.compile_relative("&:hover", parent).selectors
+    assert hovered.matches(element) is False
+
+
+def test_nesting_specificity_keeps_the_whole_parent_list():
+    parent = selectors.compile(".a, .a::before")
+    (item,) = selectors.compile_relative("&:hover", parent).selectors
+
+    # CSS Nesting §4: & takes the largest specificity among the parent
+    # list's complex selectors, "identical to the behavior of :is()", which
+    # does not drop the pseudo-element items it cannot match through.
+    assert item.specificity == (0, 2, 1)

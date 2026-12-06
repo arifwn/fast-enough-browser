@@ -164,6 +164,38 @@ hold a ``p``.
 the element's tag name. The HTML ``headingoffset`` attribute changes the
 exposed heading level but is ignored for now.
 
+Pseudo-elements (Selectors 4 §3.6) are parsed and never match an element:
+``element.matches("p::before")`` is false and ``querySelectorAll("p::before")``
+is empty, because a pseudo-element is not a node. The supported names are
+``::before``, ``::after``, ``::marker``, ``::placeholder``,
+``::file-selector-button``, ``::backdrop``, ``::first-line`` and
+``::first-letter`` (ASCII case-insensitive), plus the legacy one-colon
+spellings ``:before``, ``:after``, ``:first-line`` and ``:first-letter``,
+which Selectors 4 §3.6.1 requires for its Level 1 and 2 pseudo-elements. A
+pseudo-element ends the last compound of a complex selector and counts like
+a type selector in specificity (§15); it is stored as the selector's
+``pseudo_element`` field, the lowercase name without colons, while
+``index_keys``, ``ancestor_keys`` and ``rightmost_keys`` keep describing the
+originating element. After it only the user action pseudo-classes may
+appear (``::file-selector-button:hover``, §3.6.3); they describe the
+pseudo-element's own state, which the ``pseudo_class_state`` hook cannot
+report, so they never match for now. An unknown ``::-webkit-`` name is
+accepted and matches nothing (§3.9's web-compat quirk, required of every
+user agent), and the serializer writes it lowercase, as that section
+requires. Pseudo-element matching asks instead whether the compounds fit an
+element as the pseudo-element's originating element:
+``compile("q::before").matches(q, pseudo_element="before")``. A
+pseudo-element is invalid inside ``:is()``, ``:where()``, ``:not()``,
+``:has()`` and an ``of S`` list (Selectors 4 §16.3, §4.5), so a forgiving
+list drops such an item and ``strict=True`` raises. Sub-pseudo-elements
+(``::before::marker``), a compound after one (``p::before span``) and every
+other name raise ``SelectorError``, so ``@supports selector(...)`` does not
+lie about what is really implemented. The nesting selector cannot
+represent a pseudo-element (CSS Nesting §4): ``&`` matches only through the
+parent items without one, so ``.a::before { &:hover {} }`` matches nothing,
+while a ``NestedDeclarationsRule`` still applies its ancestor's
+pseudo-element selector to the pseudo-element, as CSS Nesting requires.
+
 State pseudo-classes (ADR 0014) ask the element's optional
 ``pseudo_class_state(name)`` hook first: ``True`` or ``False`` decides the
 match, and ``None``, or a missing method, means the engine's default applies.
@@ -185,9 +217,11 @@ attributes instead of checkedness and selectedness, ``:default`` cannot find
 default submit buttons (they need a form owner), and ``:placeholder-shown``
 does not model value sanitization.
 
-Anything else (pseudo-elements, namespaces, other pseudo-classes such as
-``:valid``, ``:indeterminate``, ``:state()``, ``:dir()``, ``:lang()`` and
-the media states) raises
+Anything else (namespaces, other pseudo-classes such as ``:valid``,
+``:indeterminate``, ``:state()``, ``:dir()``, ``:lang()`` and the media
+states, and every pseudo-element this engine has no model for, such as
+``::selection``, ``::part()``, ``::slotted()``, ``::cue`` and the
+``::view-transition*`` family) raises
 ``SelectorError`` instead of silently matching nothing. A pseudo-class that
 parsed but was always false where a browser would match it would make
 ``@supports selector(...)`` lie, so validity and the other missing models stay
@@ -271,6 +305,30 @@ _NTH_FUNCTIONS = frozenset(
     {"nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"}
 )
 _LOGICAL_FUNCTIONS = frozenset({"not", "is", "where"})
+# The pseudo-elements this engine supports, as the parser stores them:
+# lowercase names without colons. The four legacy one-colon spellings
+# (Selectors 4 §3.6.1) parse to the same pseudo-elements, and the
+# serializer always writes ``::`` plus the name, as CSSOM requires.
+_PSEUDO_ELEMENTS = frozenset(
+    {
+        "before",
+        "after",
+        "marker",
+        "placeholder",
+        "file-selector-button",
+        "backdrop",
+        "first-line",
+        "first-letter",
+    }
+)
+_LEGACY_PSEUDO_ELEMENTS = frozenset({"before", "after", "first-line", "first-letter"})
+# The pseudo-classes a pseudo-element may be followed by (Selectors 4
+# §3.6.3): the user action ones. They describe the pseudo-element's own
+# state, which the ``pseudo_class_state`` hook cannot report (it answers
+# for a real element), so they never match for now.
+_PSEUDO_ELEMENT_STATES = frozenset(
+    {"hover", "active", "focus", "focus-within", "focus-visible"}
+)
 # The bracket pairs the forgiving-list item scanner tracks. A closer pops only
 # a matching opener; an unmatched closer is part of the item.
 _BRACKETS = {"(": ")", "[": "]", "{": "}"}
@@ -415,16 +473,23 @@ class _Nesting:
 
     ``parents`` is the parent rule's tuple of complex selectors, or ``None``
     when there is no parent (a top-level ``&``, which means ``:scope``).
-    ``specificity``, ``depth`` and ``scoped`` are computed once, from the
-    parent list, so repr, equality, hashing and specificity never walk into
-    the parent. The object compares and hashes by identity, which keeps a
-    deeply nested (or shared) parent DAG from expanding structurally.
+    ``match_parents`` holds the parents ``&`` can actually match: CSS
+    Nesting §4 says the nesting selector cannot represent a pseudo-element,
+    so an item with one is left out, and a parent list of pseudo-elements
+    only makes ``&`` match nothing. ``specificity`` and ``depth`` are
+    computed once from the full parent list (the spec's rule is the largest
+    specificity among the parent's complex selectors, "identical to the
+    behavior of :is()"), and ``scoped`` too, so repr, equality, hashing and
+    specificity never walk into the parent. The object compares and hashes
+    by identity, which keeps a deeply nested (or shared) parent DAG from
+    expanding structurally.
     """
 
-    __slots__ = ("depth", "parents", "scoped", "specificity")
+    __slots__ = ("depth", "match_parents", "parents", "scoped", "specificity")
 
-    def __init__(self, parents, specificity, depth, scoped):
+    def __init__(self, parents, match_parents, specificity, depth, scoped):
         self.parents = parents
+        self.match_parents = match_parents
         self.specificity = specificity
         self.depth = depth
         self.scoped = scoped
@@ -463,10 +528,20 @@ class ComplexSelector:
     dataclasses). ``depth`` is the deepest logical pseudo-class, ``:has()``
     or nesting level in the selector, without counting the selectors an
     ``&`` refers to.
+
+    ``pseudo_element`` is the pseudo-element that ends the selector, if
+    any: the lowercase name without colons (``"before"`` for ``::before``
+    and its legacy spelling ``:before``). A complex selector holds at most
+    one, on its last compound, because a pseudo-element is always the
+    subject (Selectors 4 §3.6). ``index_keys``, ``ancestor_keys``,
+    ``keys`` and ``memoize`` keep describing the originating element's
+    compounds, exactly as without one; matching against a real element
+    needs the ``pseudo_element`` keyword of :meth:`matches`.
     """
 
     compounds: tuple[_Compound, ...]
     combinators: tuple[str, ...]  # combinators[i] sits between compounds[i] and [i+1]
+    pseudo_element: str | None = None
     specificity: tuple[int, int, int] = (0, 0, 0)
     memoize: bool = False
     depth: int = 0
@@ -510,6 +585,9 @@ class ComplexSelector:
             if nesting_count > 1:
                 memoize = True
             depth = max(depth, _compound_depth(compound))
+        # A pseudo-element counts like a type selector (Selectors 4 §15).
+        if self.pseudo_element is not None:
+            c += 1
         object.__setattr__(self, "specificity", (a, b, c))
         object.__setattr__(self, "memoize", memoize)
         object.__setattr__(self, "depth", depth)
@@ -679,7 +757,7 @@ class ComplexSelector:
                     break
         return tuple(keys)
 
-    def matches(self, element, cache=None, *, scope=None) -> bool:
+    def matches(self, element, cache=None, *, scope=None, pseudo_element=None) -> bool:
         """Whether ``element`` matches; ``cache`` is shared across inner matches.
 
         ``scope`` is the scoping root element for ``:scope`` and a top-level
@@ -696,7 +774,24 @@ class ComplexSelector:
         elements is safe: entries are keyed by selector identity and element
         identity, and hold strong references to both so neither id can be
         reused while the entry exists.
+
+        A selector with a pseudo-element never matches a real element: the
+        DOM rule, so ``element.matches("p::before")`` is false and
+        ``querySelectorAll("p::before")`` is empty, not an error. Pass the
+        pseudo-element's lowercase name without colons as
+        ``pseudo_element`` (``"before"``) to test the compounds against the
+        originating element instead:
+        ``compile("q::before").matches(q, pseudo_element="before")`` is
+        true. A name the selector does not hold makes the match false.
         """
+        if self.pseudo_element is None:
+            if pseudo_element is not None:
+                return False
+        elif pseudo_element is None:
+            # The DOM rule: an element never matches a pseudo-element.
+            return False
+        elif self.pseudo_element != pseudo_element:
+            return False
         if cache is None:
             cache = {}
         if self.scoped:
@@ -737,7 +832,7 @@ class Selector:
     def __repr__(self):
         return f"<Selector {self.text!r}>"
 
-    def matches(self, element, cache=None, *, scope=None) -> bool:
+    def matches(self, element, cache=None, *, scope=None, pseudo_element=None) -> bool:
         """Return whether ``element`` matches any selector in the list.
 
         ``cache`` is passed to the inner selectors; one dict may be shared
@@ -747,14 +842,27 @@ class Selector:
         same dict cannot be reused with a different root (``ValueError``).
         Only inner selectors (behind ``:is()``-like pseudo-classes or ``&``)
         are memoized; the list's own result is never stored.
+
+        An item with a pseudo-element never matches a real element (the DOM
+        rule). With ``pseudo_element`` set to a lowercase name without
+        colons, only the items holding that pseudo-element are tested
+        against the originating element, as
+        :meth:`ComplexSelector.matches` does.
         """
         if cache is None:
             cache = {}
         if self.scoped:
             _bind_scope(cache, scope)
+        if pseudo_element is None:
+            return any(
+                selector.pseudo_element is None
+                and _match_from(selector, len(selector.compounds) - 1, element, cache)
+                for selector in self.selectors
+            )
         return any(
             _match_from(selector, len(selector.compounds) - 1, element, cache)
             for selector in self.selectors
+            if selector.pseudo_element == pseudo_element
         )
 
     def select(self, root, *, scope=None):
@@ -764,6 +872,9 @@ class Selector:
         ``&``, or ``None`` when there is none: ``document.querySelector`` and
         an element's own queries differ that way. One memo dict serves the
         whole traversal; a selector that can read the root binds it once.
+
+        An item with a pseudo-element is never tested: ``querySelectorAll``
+        finds elements, and a pseudo-element is not one.
         """
         cache = {}
         if self.scoped:
@@ -774,6 +885,7 @@ class Selector:
             if any(
                 _match_from(selector, len(selector.compounds) - 1, element, cache)
                 for selector in self.selectors
+                if selector.pseudo_element is None
             ):
                 yield element
             stack.extend(reversed(list(element.element_children())))
@@ -860,6 +972,12 @@ class _Parser:
         # syntactic only: an & inside :has() never expands its parent to look
         # for one.
         self.in_has = False
+        # Set while parsing a pseudo-class argument (:is(), :where(), :not(),
+        # ``of S`` or :has()), where a pseudo-element is invalid: Selectors 4
+        # keeps pseudo-elements out of :is() and :has(), and a ``of S`` item
+        # is a complex selector for a real element. A forgiving :is()/:where()
+        # list drops an item that raises here; ``strict=True`` re-raises it.
+        self.allow_pseudo_element = True
 
     def parse(self) -> list[ComplexSelector]:
         return self.parse_selector_list(stop="")
@@ -867,8 +985,19 @@ class _Parser:
     def nesting(self) -> _Nesting:
         """The shared ``&`` filter for this parse, built on first use."""
         if self.nesting_filter is None:
+            parents = self.parent_selectors
+            # CSS Nesting §4: & cannot represent a pseudo-element, so the
+            # items with one are left out of the list & matches through.
+            match_parents = (
+                None
+                if parents is None
+                else tuple(
+                    parent for parent in parents if parent.pseudo_element is None
+                )
+            )
             self.nesting_filter = _Nesting(
-                self.parent_selectors,
+                parents,
+                match_parents,
                 self.parent_specificity,
                 self.parent_depth + 1,
                 self.parent_scoped,
@@ -1019,6 +1148,7 @@ class _Parser:
             return ComplexSelector(
                 (compound, *inner.compounds),
                 (combinator, *inner.combinators),
+                inner.pseudo_element,
             )
         selector = self.parse_complex()
         if self.saw_nesting:
@@ -1027,6 +1157,7 @@ class _Parser:
         return ComplexSelector(
             (compound, *selector.compounds),
             (" ", *selector.combinators),
+            selector.pseudo_element,
         )
 
     def parse_has_list(self) -> list[tuple[str, ComplexSelector]]:
@@ -1063,23 +1194,37 @@ class _Parser:
                 self.error(f"unexpected {char!r}")
 
     def parse_complex(self) -> ComplexSelector:
-        compounds = [self.parse_compound()]
+        compound, pseudo_element = self.parse_compound()
+        compounds = [compound]
         combinators = []
         while True:
             had_whitespace = self.skip_whitespace()
             char = self.peek()
             if char and char in ">+~":
+                if pseudo_element is not None:
+                    self.error("a pseudo-element must be the subject")
                 self.pos += 1
                 self.skip_whitespace()
                 combinators.append(char)
             elif had_whitespace and char and char not in ",)":
+                if pseudo_element is not None:
+                    self.error("a pseudo-element must be the subject")
                 combinators.append(" ")
             else:
                 break
-            compounds.append(self.parse_compound())
-        return ComplexSelector(tuple(compounds), tuple(combinators))
+            compound, pseudo_element = self.parse_compound()
+            compounds.append(compound)
+        return ComplexSelector(tuple(compounds), tuple(combinators), pseudo_element)
 
-    def parse_compound(self) -> _Compound:
+    def parse_compound(self) -> tuple[_Compound, str | None]:
+        """Parse one compound and the pseudo-element that ends it, if any.
+
+        The pseudo-element, when the input has one, is returned separately
+        (the compound keeps describing the originating element): a compound
+        selector holds at most one, everything after it must be one of the
+        user action pseudo-classes, and only the last compound of a complex
+        selector may carry it, which :meth:`parse_complex` enforces.
+        """
         type_name = type_name_case = None
         if self.peek() == "*":
             self.pos += 1
@@ -1090,8 +1235,30 @@ class _Parser:
 
         filters = []
         sources = []  # the pseudo-class names as written, aligned with filters
+        pseudo_element = None
         while True:
             char = self.peek()
+            if pseudo_element is not None:
+                # Selectors 4 §3.6.3: after a pseudo-element only the user
+                # action pseudo-classes may follow, and they describe the
+                # pseudo-element's own state, which the state hook cannot
+                # answer for it, so they never match for now. Anything else
+                # ends the compound (``parse_complex`` rejects a selector
+                # that continues past one) or is invalid right here.
+                if char != ":":
+                    if not char or char in ",)>+~" or char in _WHITESPACE:
+                        break
+                    self.error(
+                        "only user-action pseudo-classes may follow a pseudo-element"
+                    )
+                if self.peek(1) == ":":
+                    self.error("a compound cannot hold two pseudo-elements")
+                item, source = self.parse_pseudo()
+                if item[0] != "state" or item[1] not in _PSEUDO_ELEMENT_STATES:
+                    self.error(f"':{source}' cannot follow a pseudo-element")
+                filters.append(("pseudo-state", item[1]))
+                sources.append(source)
+                continue
             if char == "#":
                 self.pos += 1
                 filters.append(("id", self.parse_ident()))
@@ -1104,7 +1271,18 @@ class _Parser:
                 filters.append(self.parse_attribute())
                 sources.append(None)
             elif char == ":":
+                if self.peek(1) == ":":
+                    name = self.parse_pseudo_element_name()
+                    self._check_pseudo_element(name)
+                    pseudo_element = name
+                    continue
                 item, source = self.parse_pseudo()
+                if item[0] == "::":
+                    # The legacy one-colon spelling of the Level 1 and 2
+                    # pseudo-elements (Selectors 4 §3.6.1).
+                    self._check_pseudo_element(item[1])
+                    pseudo_element = item[1]
+                    continue
                 filters.append(item)
                 sources.append(source)
             elif char == "&":
@@ -1117,9 +1295,36 @@ class _Parser:
             else:
                 break
 
-        if type_name is None and not filters:
+        if type_name is None and not filters and pseudo_element is None:
             self.error("expected a selector")
-        return _Compound(type_name, tuple(filters), type_name_case, tuple(sources))
+        return (
+            _Compound(type_name, tuple(filters), type_name_case, tuple(sources)),
+            pseudo_element,
+        )
+
+    def parse_pseudo_element_name(self) -> str:
+        """Parse ``::name`` and return the validated, lowercased name.
+
+        The name is ASCII case-insensitive and no whitespace may sit between
+        the colons or before the name (Selectors 4 §3.6.1), which
+        ``parse_ident`` enforces. An unknown ``::-webkit-`` name is
+        accepted, matching nothing: Selectors 4 §3.9 requires that quirk of
+        every user agent, and the serializer's lowercase name satisfies its
+        serialization rule.
+        """
+        self.pos += 2  # ::
+        name = _ascii_lower(self.parse_ident())
+        if name not in _PSEUDO_ELEMENTS and not name.startswith("-webkit-"):
+            self.error(f"unsupported pseudo-element '::{name}'")
+        return name
+
+    def _check_pseudo_element(self, name: str):
+        """Reject a pseudo-element where one is not allowed to appear."""
+        if not self.allow_pseudo_element:
+            self.error(
+                f"the pseudo-element '::{name}' is not valid inside a "
+                f"pseudo-class argument"
+            )
 
     def parse_attribute(self) -> tuple:
         self.pos += 1  # [
@@ -1169,14 +1374,19 @@ class _Parser:
         becomes an nth filter and ":-webkit-autofill" a state filter. It is
         kept in ``_Compound.filter_sources`` for serialization; matching,
         specificity and the rule indexes read the filter only.
+
+        A legacy one-colon pseudo-element (``:before``, ``:after``,
+        ``:first-line``, ``:first-letter``) is returned as the marker
+        ``("::", name)`` for ``parse_compound`` to record, because it is not
+        a filter of the compound it appears in.
         """
         self.pos += 1  # :
-        if self.peek() == ":":
-            self.error("pseudo-elements are not supported")
         written = self.parse_ident()
         name = _ascii_lower(written)
 
         if self.peek() != "(":
+            if name in _LEGACY_PSEUDO_ELEMENTS:
+                return ("::", name), written
             if name in _SIMPLE_PSEUDO_CLASSES:
                 return _SIMPLE_PSEUDO_CLASSES[name], written
             self.error(f"unsupported pseudo-class ':{name}'")
@@ -1194,7 +1404,11 @@ class _Parser:
                 )
             self.depth += 1
             outer_relative = self.relative
+            outer_pseudo = self.allow_pseudo_element
             self.relative = False
+            # Selectors 4 §16.3: a pseudo-element is not valid within
+            # :is(), :where() or :not(); a forgiving list drops the item.
+            self.allow_pseudo_element = False
             try:
                 if name in ("is", "where") and not self.strict:
                     selectors_ = self.parse_forgiving_list()
@@ -1202,6 +1416,7 @@ class _Parser:
                     selectors_ = self.parse_selector_list(stop=")")
             finally:
                 self.relative = outer_relative
+                self.allow_pseudo_element = outer_pseudo
                 self.depth -= 1
             self.pos += 1  # )
             return (name, tuple(selectors_)), written
@@ -1218,13 +1433,17 @@ class _Parser:
             self.depth += 1
             outer_relative = self.relative
             outer_has = self.in_has
+            outer_pseudo = self.allow_pseudo_element
             self.relative = False
             self.in_has = True
+            # Selectors 4 §4.5: pseudo-elements are not valid within :has().
+            self.allow_pseudo_element = False
             try:
                 items = self.parse_has_list()
             finally:
                 self.relative = outer_relative
                 self.in_has = outer_has
+                self.allow_pseudo_element = outer_pseudo
                 self.depth -= 1
             self.pos += 1  # )
             return ("has", tuple(items)), written
@@ -1299,11 +1518,16 @@ class _Parser:
             self.pos += 2  # of
             self.depth += 1
             outer_relative = self.relative
+            outer_pseudo = self.allow_pseudo_element
             self.relative = False
+            # An ``of S`` item is a complex selector for a real element, so
+            # a pseudo-element is invalid in it, as in :not().
+            self.allow_pseudo_element = False
             try:
                 selectors_ = self.parse_selector_list(stop=")")
             finally:
                 self.relative = outer_relative
+                self.allow_pseudo_element = outer_pseudo
                 self.depth -= 1
             self.pos += 1  # )
             return ("nth-of", name, a, b, tuple(selectors_))
@@ -1613,8 +1837,13 @@ def _match_inner(selector: ComplexSelector, element, cache) -> bool:
 
 
 def _match_nesting(nesting: _Nesting, element, cache) -> bool:
-    """Match ``&``: the parent's selector list, or ``:scope`` without a parent."""
-    parents = nesting.parents
+    """Match ``&``: the parent's selector list, or ``:scope`` without a parent.
+
+    Only the parent items without a pseudo-element are tried, because the
+    nesting selector cannot represent one (CSS Nesting §4); a parent list of
+    pseudo-elements alone therefore matches nothing.
+    """
+    parents = nesting.match_parents
     if parents is None:
         # CSS Nesting: with no parent, & represents the same element as :scope.
         return _match_scope(element, cache)
@@ -1773,6 +2002,14 @@ def _match_filter(item: tuple, element, cache) -> bool:
             # Interaction state is the host's to answer; the default is false.
             answer = _pseudo_class_state(element, name)
             return answer is not None and bool(answer)
+        case ("pseudo-state", name):
+            # A user action pseudo-class after a pseudo-element describes the
+            # pseudo-element's own state (Selectors 4 §3.6.3), which the
+            # ``pseudo_class_state`` hook cannot report: it answers for real
+            # elements. There is no model for it yet, so it never matches;
+            # the pseudo-element and its state are both real to a future
+            # renderer that asks for them.
+            return False
         case ("defined",):
             answer = _pseudo_class_state(element, "defined")
             if answer is not None:

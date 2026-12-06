@@ -102,7 +102,7 @@ def test_statement_media_is_dropped_and_other_at_rules_stay_raw():
 
 def test_dropped_rules_inside_media_are_counted():
     sheet = css.parse_stylesheet(
-        "@media screen { p::before { color: red } p { color: blue } }"
+        "@media screen { p::selection { color: red } p { color: blue } }"
     )
 
     assert sheet.dropped_rules == 1
@@ -133,7 +133,7 @@ def test_origin_argument_is_stored():
 
 def test_dropped_invalid_selectors_are_counted():
     sheet = css.parse_stylesheet(
-        "p::before { color: red } p { color: blue } p:hover { color: green }"
+        "p::selection { color: red } p { color: blue } p:hover { color: green }"
         " p:valid { color: black }"
     )
 

@@ -218,3 +218,16 @@ def test_computed_style_is_not_shared_between_elements(document):
     first.computed_style["color"] = "red"
 
     assert second.computed_style == {}
+
+
+def test_a_pseudo_element_selector_never_matches_or_queries(document):
+    """The DOM rule: a pseudo-element is not a node, so matching it is
+    false and querying for it finds nothing, without raising."""
+    paragraph = document.query_selector("p")
+
+    assert paragraph.matches("p::before") is False
+    assert paragraph.matches("p:first-line") is False
+    assert document.query_selector_all("p::before") == []
+    assert document.query_selector("::backdrop") is None
+    with pytest.raises(dom.SelectorError):
+        document.query_selector_all("p::selection")

@@ -1475,3 +1475,124 @@ def test_selector_serialization_scales_with_logical_depth():
     large = measure(32)
 
     assert large < small * 12, f"4x the depth took {large / small:.1f}x as long"
+
+
+# Pseudo-element selectors (roadmap step 8a): thousands of rules, long
+# mixed lists, and nothing quadratic in the cascade or the serializer.
+
+
+def test_10000_pseudo_element_rules_parse_and_drop_nothing_quickly():
+    count = 10_000
+    parts = [f".c{index}::before {{ color: red }}" for index in range(count)]
+
+    start = time.perf_counter()
+    sheet = css.parse_stylesheet("\n".join(parts))
+    elapsed = time.perf_counter() - start
+
+    assert sheet.dropped_rules == 0
+    assert elapsed < 5.0, f"{count} pseudo-element rules took {elapsed:.1f}s"
+
+
+def test_a_10000_item_forgiving_list_of_pseudo_elements_parses_quickly():
+    count = 10_000
+    text = ":is(" + ", ".join("::before" for _ in range(count)) + ")"
+
+    start = time.perf_counter()
+    compiled = selectors.compile(text)
+    elapsed = time.perf_counter() - start
+
+    # Every item is dropped (a pseudo-element is invalid inside :is()), the
+    # list is valid and matches nothing, and the scan stays linear.
+    assert elapsed < 5.0, f"{count} dropped items took {elapsed:.1f}s"
+    assert compiled.matches(dom.parse("<p>x</p>").query_selector("p")) is False
+
+
+def test_the_element_path_stays_cheap_with_pseudo_element_rules():
+    """The element path never sees the pseudo-element index, so an element
+    pass costs the same whatever the pseudo-element rule count."""
+
+    def measure(count):
+        parts = [f".c{index}::before {{ color: red }}" for index in range(count)]
+        sheet = css.parse_stylesheet("\n".join(parts))
+        document = parse("<p class='c0'>x</p>")
+        element = document.query_selector("p")
+        resolver = css.StyleResolver(user_agent=(), author=sheet)
+
+        def run():
+            resolver.computed_style(element)
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_500)
+    large = measure(10_000)
+
+    assert large < small * 4, (
+        f"4x the pseudo-element rules made the element pass "
+        f"{large / small:.1f}x as long"
+    )
+
+
+def test_one_pseudo_element_query_stays_linear_in_the_rule_count():
+    def measure(count):
+        parts = [f".c{index}::before {{ color: red }}" for index in range(count)]
+        sheet = css.parse_stylesheet("\n".join(parts))
+        document = parse("<p class='c0'>x</p>")
+        element = document.query_selector("p")
+        resolver = css.StyleResolver(user_agent=(), author=sheet)
+
+        def run():
+            resolver.computed_style(element, "::before")
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_500)
+    large = measure(10_000)
+
+    assert large < small * 8, (
+        f"4x the pseudo-element rules made one query {large / small:.1f}x as long"
+    )
+
+
+def test_a_long_mixed_selector_list_serializes_linearly():
+    def measure(count):
+        items = []
+        for index in range(count):
+            items.append(f".c{index}")
+            items.append(f".c{index}::before")
+        text = ", ".join(items) + " { color: red }"
+        (rule,) = css.parse_stylesheet(text).rules
+
+        def run():
+            serialize.serialize_rule(rule)
+
+        return _best_time(run, runs=1)
+
+    small = measure(1_250)
+    large = measure(5_000)
+
+    assert large < small * 8, f"4x the items took {large / small:.1f}x as long"
+
+
+def test_a_long_mixed_selector_list_matches_and_never_matches_elements():
+    count = 10_000
+    items = []
+    for index in range(count):
+        items.append(f".c{index}")
+        items.append(f".c{index}::after")
+    list_text = ", ".join(items)
+    sheet = css.parse_stylesheet(list_text + " { color: red }")
+    assert sheet.dropped_rules == 0
+    (rule,) = sheet.rules
+    document = parse(f"<p class='c{count - 1}'>x</p>")
+    element = document.query_selector("p")
+
+    # The element matches through its class item; the pseudo-element items
+    # never match an element, and the one that fits does as a pseudo-element.
+    assert rule.selector.matches(element) is True
+    assert rule.selector.matches(element, pseudo_element="after") is True
+    assert rule.selector.matches(element, pseudo_element="before") is False
+    # The DOM rule over the pseudo-element items alone: no element is one.
+    assert (
+        document.query_selector_all(", ".join(f".c{i}::after" for i in range(count)))
+        == []
+    )
