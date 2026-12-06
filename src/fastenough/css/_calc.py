@@ -112,6 +112,19 @@ _NUMBER_TYPE = ((), None)
 _LENGTH_TYPE = ((("length", 1),), None)
 _PERCENTAGE_LEAF_TYPE = ((("length", 1),), "length")
 
+# Conversion factors from the absolute length units to the canonical unit
+# for <length> (px). ``properties`` reuses this table when it computes
+# lengths, so the two modules can never disagree on a factor.
+ABSOLUTE_LENGTH_FACTORS = {
+    "px": 1.0,
+    "in": 96.0,
+    "cm": 96.0 / 2.54,
+    "mm": 96.0 / 25.4,
+    "q": 96.0 / 101.6,
+    "pt": 96.0 / 72.0,
+    "pc": 16.0,
+}
+
 # Percentage leaf type per context: None means a percentage is a type
 # failure there (a <length> or <number> context).
 _PERCENTAGE_LEAF = {
@@ -165,6 +178,54 @@ def _multiply_types(left, right):
 
 def _invert_type(node_type):
     return (_merge_exponents((), node_type[0], -1), node_type[1])
+
+
+def _type_of(node):
+    """The result type of a calculation tree node, as ``(exponents, hint)``.
+
+    A parse already computed this bottom up; this recomputes it for a tree
+    that the parser accepted, so it never returns ``None`` for valid input.
+    A percentage leaf is typed against the length resolution, exactly as the
+    ``NUMBER_OR_LENGTH_PERCENTAGE`` context types it.
+    """
+    if isinstance(node, float):
+        return _NUMBER_TYPE
+    if isinstance(node, values.Percentage):
+        return _PERCENTAGE_LEAF_TYPE
+    if isinstance(node, values.Length):
+        return _LENGTH_TYPE
+    kind, payload = node
+    if kind in ("sum", "min", "max", "clamp"):
+        total = None
+        for child in payload:
+            child_type = _type_of(child)
+            total = child_type if total is None else _add_types(total, child_type)
+            if total is None:
+                return None
+        return total
+    if kind == "product":
+        total = _NUMBER_TYPE
+        for child in payload:
+            total = _multiply_types(total, _type_of(child))
+            if total is None:
+                return None
+        return total
+    if kind == "negate":
+        return _type_of(payload)
+    # invert
+    child_type = _type_of(payload)
+    return None if child_type is None else _invert_type(child_type)
+
+
+def number_category(expression):
+    """Whether the calculation's result type is the number category.
+
+    ``line-height`` accepts ``<number>`` and ``<length-percentage>`` without
+    mixing them, and a number-typed calculation (``calc(2)``, but also
+    ``calc(1px / 1px)``) computes to a multiplier rather than pixels.
+    """
+    node_type = _type_of(expression)
+    return node_type is not None and node_type[0] == ()
 
 
 def parse(item, context, *, minimum=None, maximum=None):
@@ -665,3 +726,287 @@ def compute(calc, resolve_length, percent_basis):
         # A top-level percentage drops the sign of a zero, as _finalize does.
         return values.Percentage(_finite(value) + 0.0)
     return values.Calc(_sanitize(value), minimum=calc.minimum, maximum=calc.maximum)
+
+
+# -- Specified-value simplification ---------------------------------------------
+
+
+def _specified_leaf(node):
+    """Convert an absolute length to the canonical ``px``; other leaves stay.
+
+    Font-relative and viewport units have no conversion information at
+    specified-value time, and neither do percentages.
+    """
+    if isinstance(node, values.Length):
+        factor = ABSOLUTE_LENGTH_FACTORS.get(node.unit)
+        if factor is not None and node.unit != "px":
+            return values.Length(node.value * factor, "px")
+    return node
+
+
+def _leaf_parts(node):
+    """``(key, value)`` of a numeric leaf; the key identifies its unit."""
+    if isinstance(node, float):
+        return ("number",), node
+    if isinstance(node, values.Percentage):
+        return ("percent",), node.value
+    return ("dim", node.unit), node.value
+
+
+def _leaf_from(key, value):
+    if key == ("number",):
+        return value
+    if key == ("percent",):
+        return values.Percentage(value)
+    return values.Length(value, key[1])
+
+
+def _canonical_key(node):
+    """The sort key of a simplified child: numbers, then percentages, then
+    dimensions by unit (ASCII case-insensitively, as the draft's "sort a
+    calculation's children" requires), then the remaining nodes as written."""
+    if isinstance(node, float):
+        return (0, "")
+    if isinstance(node, values.Percentage):
+        return (1, "")
+    if isinstance(node, values.Length):
+        return (2, node.unit)
+    return (3, "")
+
+
+def _sort_leaves(children):
+    """Sort numeric leaves canonically, keeping the other nodes in order.
+
+    Applying the sort here (the draft sorts when serializing) makes
+    simplification a fixed point: serializing a simplified tree and
+    simplifying the result gives the same tree again, so round trips
+    compare equal.
+    """
+    return sorted(children, key=_canonical_key)
+
+
+def _sum(children):
+    """Combine same-unit terms of a sum, keeping zero terms (their unit is
+    observable) and leaving one child unwrapped."""
+    totals = {}
+    order = []
+    trees = []
+    for child in children:
+        if isinstance(child, tuple):
+            trees.append(child)
+            continue
+        key, value = _leaf_parts(child)
+        if key in totals:
+            totals[key] = totals[key] + value
+        else:
+            totals[key] = value
+            order.append(key)
+    parts = [_leaf_from(key, totals[key]) for key in order]
+    parts.extend(trees)
+    if len(parts) == 1:
+        return parts[0]
+    return ("sum", tuple(_sort_leaves(parts)))
+
+
+def _negate(node):
+    if isinstance(node, float):
+        return -node
+    if isinstance(node, values.Percentage):
+        return values.Percentage(-node.value)
+    if isinstance(node, values.Length):
+        return values.Length(-node.value, node.unit)
+    kind = node[0]
+    if kind == "negate":
+        return node[1]
+    if kind == "sum":
+        # The draft's Negate rule: negate each grandchild and re-sum.
+        return _sum([_negate(child) for child in node[1]])
+    return ("negate", node)
+
+
+def _invert(node):
+    if isinstance(node, float):
+        return _reciprocal(node)
+    if isinstance(node, tuple) and node[0] == "invert":
+        return node[1]
+    return ("invert", node)
+
+
+def _scale(node, factor):
+    """Multiply one numeric leaf by a number (the distribute rule)."""
+    if isinstance(node, float):
+        return node * factor
+    if isinstance(node, values.Percentage):
+        return values.Percentage(node.value * factor)
+    return values.Length(node.value * factor, node.unit)
+
+
+def _numeric_product(children):
+    """The folded value of a product of numeric leaves and inverted leaves,
+    or ``None`` when the unit algebra leaves no resolvable type (``px * px``,
+    an inverted percentage alone) or a percentage meets another percentage."""
+    total = 1.0
+    powers = {}
+    for child in children:
+        sign = 1
+        if isinstance(child, tuple):
+            if child[0] != "invert":
+                return None
+            inner = child[1]
+            if isinstance(inner, tuple):
+                return None
+            key, value = _leaf_parts(inner)
+            total = total * _reciprocal(value)
+            sign = -1
+        else:
+            key, value = _leaf_parts(child)
+            total = total * value
+        if key[0] == "dim":
+            power = powers.get(key[1], 0) + sign
+        elif key[0] == "percent":
+            power = powers.get("%", 0) + sign
+        else:
+            continue
+        if power == 0:
+            powers.pop(key[1] if key[0] == "dim" else "%")
+        else:
+            powers[key[1] if key[0] == "dim" else "%"] = power
+    if not powers:
+        return total
+    if len(powers) == 1:
+        ((name, power),) = powers.items()
+        if power == 1:
+            if name == "%":
+                return values.Percentage(total)
+            return values.Length(total, name)
+    return None
+
+
+def _product(children):
+    # Fold the numbers into one, as the draft's Product rule says first.
+    numbers = [child for child in children if isinstance(child, float)]
+    if len(numbers) > 1:
+        total = numbers[0]
+        for number in numbers[1:]:
+            total = total * number
+        children = [total] + [
+            child for child in children if not isinstance(child, float)
+        ]
+        if len(children) == 1:
+            return total
+    # A lone number times an all-numeric sum distributes over it.
+    if len(children) == 2:
+        for number, other in (
+            (children[0], children[1]),
+            (children[1], children[0]),
+        ):
+            if (
+                isinstance(number, float)
+                and isinstance(other, tuple)
+                and other[0] == "sum"
+                and all(not isinstance(grandchild, tuple) for grandchild in other[1])
+            ):
+                return _sum([_scale(grandchild, number) for grandchild in other[1]])
+    folded = _numeric_product(children)
+    if folded is not None:
+        return folded
+    if len(children) == 1:
+        return children[0]
+    return ("product", tuple(_sort_leaves(children)))
+
+
+def _min_max(kind, children):
+    """Partially fold a ``min()``/``max()``: same-unit numeric children
+    combine in place, percentages never (a negative basis flips the order)."""
+    groups = {}
+    for child in children:
+        if isinstance(child, (tuple, values.Percentage)):
+            continue
+        key, _ = _leaf_parts(child)
+        groups.setdefault(key, []).append(child)
+    combine = _css_min if kind == "min" else _css_max
+    out = []
+    for child in children:
+        if isinstance(child, (tuple, values.Percentage)):
+            out.append(child)
+            continue
+        members = groups[_leaf_parts(child)[0]]
+        if len(members) == 1:
+            out.append(child)
+            continue
+        if child is not members[0]:
+            # Folded into the first member of its group.
+            continue
+        out.append(
+            _leaf_from(
+                _leaf_parts(child)[0], combine([_leaf_parts(m)[1] for m in members])
+            )
+        )
+    if len(out) == 1:
+        return out[0]
+    return (kind, tuple(out))
+
+
+def _clamp_node(children):
+    """Fold a ``clamp()`` only when all three bounds are numeric leaves of
+    one unit; percentages stay (no basis to order against)."""
+    key = None
+    bounds = []
+    for child in children:
+        if isinstance(child, (tuple, values.Percentage)):
+            return ("clamp", tuple(children))
+        child_key, value = _leaf_parts(child)
+        if key is None:
+            key = child_key
+        elif child_key != key:
+            return ("clamp", tuple(children))
+        bounds.append(value)
+    low, value, high = bounds
+    return _leaf_from(key, _css_max([low, _css_min([value, high])]))
+
+
+def simplify_specified(node):
+    """Simplify a calculation tree as far as specified-value time allows.
+
+    Follows the draft's "simplify a calculation tree" with only the
+    information a specified value has: absolute lengths convert to the
+    canonical ``px``, numbers fold, a lone number distributes over an
+    all-numeric sum, same-unit terms combine (a zero term keeps its unit),
+    and same-unit ``min()``/``max()`` children fold. Percentages never
+    resolve, font-relative and viewport units never convert, and percentages
+    block ``min()``/``max()``/``clamp()``. Infinities and NaN follow IEEE,
+    as at computed-value time; only a top-level result is censored, and that
+    happens when the value resolves, not here.
+
+    Sum and product children are left in the canonical order the draft's
+    "sort a calculation's children" defines, so equal specified values
+    simplify to equal trees and a serialized tree simplifies to itself.
+    """
+    if not isinstance(node, tuple):
+        return _specified_leaf(node)
+    kind, payload = node
+    if kind == "sum":
+        children = []
+        for child in payload:
+            simplified = simplify_specified(child)
+            if isinstance(simplified, tuple) and simplified[0] == "sum":
+                children.extend(simplified[1])
+            else:
+                children.append(simplified)
+        return _sum(children)
+    if kind == "negate":
+        return _negate(simplify_specified(payload))
+    if kind == "invert":
+        return _invert(simplify_specified(payload))
+    if kind == "product":
+        children = []
+        for child in payload:
+            simplified = simplify_specified(child)
+            if isinstance(simplified, tuple) and simplified[0] == "product":
+                children.extend(simplified[1])
+            else:
+                children.append(simplified)
+        return _product(children)
+    if kind in ("min", "max"):
+        return _min_max(kind, [simplify_specified(child) for child in payload])
+    return _clamp_node([simplify_specified(child) for child in payload])

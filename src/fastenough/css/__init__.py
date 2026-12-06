@@ -9,7 +9,7 @@ origin; :func:`fastenough.css.parser.parse_stylesheet` keeps returning the raw p
 rule list.
 """
 
-from . import supports
+from . import serialize, supports
 from .cascade import ComputedStyle, StyleResolver
 from .stylesheet import (
     IMPORT_REPEAT_ALLOWANCE,
@@ -47,5 +47,6 @@ __all__ = [
     "SupportsRule",
     "default_stylesheet",
     "parse_stylesheet",
+    "serialize",
     "supports",
 ]

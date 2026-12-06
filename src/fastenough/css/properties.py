@@ -35,10 +35,14 @@ Value representation is intentionally small:
   (``float`` pixels or ``Percentage``) whenever it resolves fully, and a
   computed ``Calc`` carries the property's range for
   :meth:`~fastenough.css.values.Calc.resolve`;
-- numbers are ``int``/``float``;
+- numbers are ``int``/``float``, except that a computed ``line-height``
+  number is :class:`~fastenough.css.values.Number` (a multiplier each child
+  applies to its own font size, unlike computed pixels);
 - colors are :class:`~fastenough.css.values.Color`, or the ``"currentcolor"``
   marker;
-- ``font-family`` is a tuple of family names;
+- ``font-family`` is a tuple of family names; an unquoted generic keyword is
+  :class:`~fastenough.css.values.GenericFamily` while every family name,
+  quoted or not, is a ``str``;
 - ``text-decoration-line`` is a ``frozenset`` of line keywords (empty for
   ``none``);
 - ``border-spacing`` is a pair of lengths.
@@ -224,6 +228,24 @@ _GENERIC_FAMILIES = frozenset(
     }
 )
 
+# css-fonts-4 section 2.1.3: the <system-font-family-name> keywords are valid
+# only in the ``font`` shorthand, so unquoted they cannot be family names.
+_SYSTEM_FONT_NAMES = frozenset(
+    {
+        "caption",
+        "icon",
+        "menu",
+        "message-box",
+        "small-caption",
+        "status-bar",
+    }
+)
+
+# Words an unquoted family name may not spell: the generic family keywords
+# (a sole one is the generic family itself), the CSS-wide keywords and
+# ``default`` (never a <custom-ident>), and the system font names.
+_EXCLUDED_FAMILY_WORDS = CSS_WIDE_KEYWORDS | _SYSTEM_FONT_NAMES | {"default"}
+
 
 def _parse_font_family(items):
     segments = [[]]
@@ -238,6 +260,8 @@ def _parse_font_family(items):
         if not components:
             return None
         if len(components) == 1 and isinstance(components[0], tokenizer.StringToken):
+            # A quoted string is a family name even when it spells a
+            # keyword: "serif" is a family literally named "serif".
             families.append(components[0].value)
             continue
         words = []
@@ -245,10 +269,19 @@ def _parse_font_family(items):
             if not isinstance(component, tokenizer.IdentToken):
                 return None
             words.append(component.value)
-        name = " ".join(words)
-        if len(words) == 1 and _ascii_lower(name) in _GENERIC_FAMILIES:
-            name = _ascii_lower(name)
-        families.append(name)
+        lowered = [_ascii_lower(word) for word in words]
+        if len(lowered) == 1 and lowered[0] in _GENERIC_FAMILIES:
+            families.append(values.GenericFamily(lowered[0]))
+            continue
+        # An unquoted name is a sequence of <custom-ident>s, so a word that
+        # could be misread as a keyword (generic, CSS-wide, ``default`` or a
+        # system font name) makes the name invalid; quote it instead.
+        if any(
+            word in _GENERIC_FAMILIES or word in _EXCLUDED_FAMILY_WORDS
+            for word in lowered
+        ):
+            return None
+        families.append(" ".join(words))
     return tuple(families)
 
 
@@ -403,15 +436,7 @@ def _parse_border_width(items):
 # Compute functions.
 
 
-_PX_PER_UNIT = {
-    "px": 1.0,
-    "in": 96.0,
-    "cm": 96.0 / 2.54,
-    "mm": 96.0 / 25.4,
-    "q": 96.0 / 101.6,
-    "pt": 96.0 / 72.0,
-    "pc": 16.0,
-}
+_PX_PER_UNIT = dict(_calc.ABSOLUTE_LENGTH_FACTORS)
 
 _MAX_NUMBER = sys.float_info.max
 
@@ -615,8 +640,15 @@ def _compute_line_height(value, context):
         return length_to_pixels(value, context)
     if isinstance(value, values.Calc):
         # Percentages resolve against the element's own font size, so a
-        # math function always computes to a float.
-        return _calc.compute(value, _length_resolver(context), context.font_size)
+        # math function always resolves. A number-typed one (``calc(2)``,
+        # but also ``calc(1px / 1px)``) computes to a multiplier, which a
+        # renderer must tell from pixels.
+        computed = _calc.compute(value, _length_resolver(context), context.font_size)
+        if _calc.number_category(value.expression):
+            return values.Number(computed)
+        return computed
+    if isinstance(value, (int, float)):
+        return values.Number(float(value))
     return value
 
 
@@ -1097,7 +1129,14 @@ def _build_longhands():
         )
     )
 
-    add(_property("font-family", True, ("serif",), _parse_font_family))
+    add(
+        _property(
+            "font-family",
+            True,
+            (values.GenericFamily("serif"),),
+            _parse_font_family,
+        )
+    )
     add(_property("font-size", True, "medium", _parse_font_size, _compute_font_size))
     add(
         _property(

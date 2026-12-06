@@ -403,7 +403,14 @@ def computed(sheet, html="<p>x</p>", viewport=None):
             "line-height",
             31.0,
         ),
-        ("p { line-height: calc(1 + 0.5) }", "line-height", 1.5),
+        ("p { line-height: calc(1 + 0.5) }", "line-height", values.Number(1.5)),
+        # A number-typed calculation is a multiplier, whatever its leaves.
+        ("p { line-height: calc(1px / 1px) }", "line-height", values.Number(1.0)),
+        (
+            "p { line-height: calc(50% / 50%); font-size: 10px }",
+            "line-height",
+            values.Number(1.0),
+        ),
         ("p { width: calc(50%) }", "width", P(50.0)),
         ("p { width: min(50%, 60%) }", "width", None),  # a Calc, see below
         ("p { margin-top: calc(1px + 2%) }", "margin-top", None),
@@ -493,7 +500,7 @@ def test_computed_min_of_two_percentages_stays_a_calc():
         ("p { padding-left: calc(-5px) }", "padding-left", 0.0),
         ("p { width: calc(-10px) }", "width", 0.0),
         ("p { font-size: calc(-5px) }", "font-size", 0.0),
-        ("p { line-height: calc(-5) }", "line-height", 0.0),
+        ("p { line-height: calc(-5) }", "line-height", values.Number(0.0)),
         (
             "p { border-top-width: calc(-5px); border-top-style: solid }",
             "border-top-width",

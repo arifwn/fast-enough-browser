@@ -13,7 +13,15 @@ import time
 import pytest
 
 from fastenough import css, dom
-from fastenough.css import media, parser, properties, selectors, supports, values
+from fastenough.css import (
+    media,
+    parser,
+    properties,
+    selectors,
+    serialize,
+    supports,
+    values,
+)
 from fastenough.dom import parse
 
 DEPTH = 10_000
@@ -1247,3 +1255,110 @@ def test_a_long_flat_sum_stays_linear():
     large = measure(100_000)
 
     assert large < small * 8, f"4x the terms took {large / small:.1f}x as long"
+
+
+# Serialization (roadmap step 7a).
+
+
+def test_a_100000_term_flat_calc_sum_serializes_linearly():
+    def measure(count):
+        text = "calc(1px" + " + 1px" * (count - 1) + ")"
+        value = properties.parse_declaration("width", text)["width"]
+
+        def run():
+            assert serialize.serialize_specified("width", value) == (f"calc({count}px)")
+
+        return _best_time(run, runs=3)
+
+    small = measure(25_000)
+    large = measure(100_000)
+
+    assert large < small * 8, f"4x the terms took {large / small:.1f}x as long"
+
+
+def test_a_100000_component_custom_property_serializes_linearly():
+    def measure(count):
+        items = parser.parse_component_value_list(" 2" * count)
+        value = tuple(items)
+
+        def run():
+            serialize.component_values_text(value)
+
+        return _best_time(run, runs=3)
+
+    small = measure(25_000)
+    large = measure(100_000)
+
+    assert large < small * 8, f"4x the values took {large / small:.1f}x as long"
+
+
+def test_a_10000_family_font_family_list_serializes_linearly():
+    def measure(count):
+        text = "Arial," * (count - 1) + "Arial"
+        value = properties.parse_declaration("font-family", text)["font-family"]
+
+        def run():
+            serialize.serialize_specified("font-family", value)
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_500)
+    large = measure(10_000)
+
+    assert large < small * 8, f"4x the families took {large / small:.1f}x as long"
+
+
+def test_a_32_deep_math_function_serializes():
+    depth = 32
+    text = "calc(" * depth + "1px" + ")" * depth
+    value = properties.parse_declaration("width", text)["width"]
+
+    assert serialize.serialize_specified("width", value) == "calc(1px)"
+
+    deeper = properties.parse_declaration("width", "calc(" * 33 + "1px" + ")" * 33)
+    assert deeper is None
+
+
+def test_deep_component_value_nesting_serializes_without_recursion():
+    for open_text, close_text in PAIRS:
+        nesting = _deep(open_text, close_text, True)
+        items = parser.parse_component_value_list(nesting)
+        assert serialize.component_values_text(items) == nesting
+        unclosed = parser.parse_component_value_list(open_text * DEPTH)
+        assert isinstance(serialize.component_values_text(unclosed), str)
+
+
+def test_a_100000_component_block_serializes_linearly():
+    """A declaration block whose longhands came from many shorthands."""
+
+    def measure(count):
+        text = "p {" + "margin: 1px; " * count + "}"
+        sheet = css.parse_stylesheet(text)
+        (rule,) = sheet.style_rules()
+
+        def run():
+            assert serialize.serialize_declaration_block(rule.longhands) == (
+                "margin: 1px;"
+            )
+
+        return _best_time(run, runs=3)
+
+    small = measure(25_000)
+    large = measure(100_000)
+
+    assert large < small * 8, f"4x the declarations took {large / small:.1f}x as long"
+
+
+def test_serialization_never_prints_unbounded_numbers():
+    """A computed style clamps its values, so no serialization can print
+    ``inf``, ``nan`` or a negative zero."""
+    source = (
+        "p { margin-top: 1e300em; width: calc(infinity% * 1px);"
+        " line-height: calc(1 / 0 * 0px) }"
+    )
+    style = _style_of("<p>x</p>", source)
+    for name in ("margin-top", "width", "line-height"):
+        text = serialize.serialize_computed(name, style[name])
+        assert "inf" not in text
+        assert "nan" not in text
+        assert not text.startswith("-0")

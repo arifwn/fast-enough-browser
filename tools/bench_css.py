@@ -9,9 +9,11 @@ measurement is the best of five runs, for the tokenizer alone and for
     .venv/bin/python tools/bench_css.py
 """
 
+import sys
 import time
 from importlib.resources import files
 
+from fastenough import css as fastenough_css
 from fastenough.css import parser, tokenizer
 
 TARGET = 1_000_000
@@ -63,20 +65,52 @@ def best_time(function, text, runs=RUNS):
     return best
 
 
+def serialize_blocks(text, runs=RUNS):
+    """Time serializing every style rule's declaration block, best of runs.
+
+    The sheet is parsed and the blocks collected first, so only the
+    serialization is measured.
+    """
+    from fastenough.css import serialize
+
+    sheet = fastenough_css.parse_stylesheet(text)
+    blocks = [rule.longhands for rule in sheet.style_rules()]
+    best = None
+    for _ in range(runs):
+        start = time.perf_counter()
+        for block in blocks:
+            serialize.serialize_declaration_block(block)
+        elapsed = time.perf_counter() - start
+        if best is None or elapsed < best:
+            best = elapsed
+    return best, len(blocks)
+
+
 def main():
+    serialize_mode = "--serialize" in sys.argv[1:]
     inputs = [
         ("synthetic", synthetic_stylesheet()),
         ("user-agent", user_agent_stylesheet()),
     ]
     print(f"best of {RUNS} runs")
-    print(f"{'input':<12} {'size':>10} {'tokenize':>10} {'parse':>10}")
+    if serialize_mode:
+        print(
+            f"{'input':<12} {'size':>10} {'tokenize':>10} {'parse':>10}"
+            f" {'serialize':>10} {'blocks':>8}"
+        )
+    else:
+        print(f"{'input':<12} {'size':>10} {'tokenize':>10} {'parse':>10}")
     for name, text in inputs:
         tokenize_time = best_time(tokenizer.tokenize, text)
         parse_time = best_time(parser.parse_stylesheet, text)
-        print(
+        line = (
             f"{name:<12} {len(text):>9,} {tokenize_time * 1000:>8.1f}ms"
             f" {parse_time * 1000:>8.1f}ms"
         )
+        if serialize_mode:
+            serialize_time, count = serialize_blocks(text)
+            line += f" {serialize_time * 1000:>8.1f}ms {count:>8,}"
+        print(line)
 
 
 if __name__ == "__main__":

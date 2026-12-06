@@ -1,0 +1,672 @@
+"""Serialization of values: the CSSOM idioms, numbers, math functions.
+
+Covers ``fastenough.css.serialize`` (roadmap step 7a) at the value level:
+the spec's idiom rules as tables, the WPT ``calc-serialization`` examples,
+round trips for every longhand (hand tables plus a randomized generator),
+idempotence, the user-agent sheet, and the CSS Syntax 3 comment rule for
+computed custom property values.
+"""
+
+import random
+import sys
+
+import pytest
+
+from fastenough import css
+from fastenough.css import _calc, parser, properties, serialize, tokenizer, values
+from fastenough.dom import parse
+
+# -- The CSSOM idioms ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("foobar", "foobar"),
+        ("foo bar", "foo\\ bar"),
+        ("-moz-example", "-moz-example"),
+        ("--x", "--x"),
+        ("9lives", "\\39 lives"),
+        ("-9", "-\\39 "),
+        ("-", "\\-"),
+        ("foo.d", "foo\\.d"),
+        ("a\\b", "a\\\\b"),
+        ("Ünïcödé", "Ünïcödé"),
+        ("with\u0000null", "with\ufffdnull"),
+        ("ctrl\u0001x", "ctrl\\1 x"),
+        ("del\u007f", "del\\7f "),
+        ("1st", "\\31 st"),
+    ],
+)
+def test_serialize_identifier(text, expected):
+    assert serialize.serialize_identifier(text) == expected
+    # The result reads back as one identifier with the same value.
+    tokens = [token for token in tokenizer.tokenize(expected)]
+    assert len(tokens) == 1
+    assert tokens[0].type == "ident"
+    assert tokens[0].value == text.replace("\u0000", "\ufffd")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("simple", '"simple"'),
+        ('he said "hi"', '"he said \\"hi\\""'),
+        ("back\\slash", '"back\\\\slash"'),
+        ("single'quote", '"single\'quote"'),
+        ("tab\tinside", '"tab\\9 inside"'),
+        ("null\u0000end", '"null\ufffdend"'),
+        ("", '""'),
+    ],
+)
+def test_serialize_string(text, expected):
+    assert serialize.serialize_string(text) == expected
+
+
+def test_serialize_url():
+    assert serialize.serialize_url("http://example.com/a b.png") == (
+        'url("http://example.com/a b.png")'
+    )
+
+
+# -- Numbers --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (2.0, "2"),
+        (2, "2"),
+        (1.5, "1.5"),
+        (-2.5, "-2.5"),
+        (0.0, "0"),
+        (-0.0, "0"),
+        (0.1, "0.1"),
+        (400, "400"),
+        (1e30, "1e+30"),
+        (1e21, "1e+21"),
+        (5e-324, "5e-324"),
+        (1e-5, "1e-05"),
+        (sys.float_info.max, "1.7976931348623157e+308"),
+    ],
+)
+def test_serialize_number(value, expected):
+    assert serialize.serialize_number(value) == expected
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+def test_serialize_number_rejects_non_finite(value):
+    with pytest.raises(ValueError, match="CSS number"):
+        serialize.serialize_number(value)
+
+
+@pytest.mark.parametrize("seed", range(300))
+def test_serialize_number_round_trips_random(seed):
+    """The shortest text must tokenize as one number with the same value,
+    including subnormals and both extremes."""
+    rng = random.Random(seed)
+    for _ in range(60):
+        pick = rng.randrange(6)
+        if pick == 0:
+            value = rng.uniform(-1e6, 1e6)
+        elif pick == 1:
+            value = rng.random() * 10 ** rng.randint(-320, -300)
+        elif pick == 2:
+            value = rng.choice(
+                (5e-324, 1e-308, sys.float_info.max, -sys.float_info.max)
+            )
+        elif pick == 3:
+            value = float(rng.randrange(-(10**6), 10**6))
+        elif pick == 4:
+            value = rng.random() ** 10
+        else:
+            value = (rng.random() - 0.5) * 10 ** rng.randint(-20, 20)
+        text = serialize.serialize_number(value)
+        tokens = [token for token in tokenizer.tokenize(text)]
+        assert len(tokens) == 1
+        assert tokens[0].type == "number"
+        assert float(tokens[0].value) == value
+
+
+# -- Math functions: the spec and WPT examples -----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # The draft's examples under "Serialization".
+        ("calc(20px + 30px)", "calc(50px)"),
+        ("calc(20px + 0%)", "calc(0% + 20px)"),
+        ("calc(20px + 2em)", "calc(2em + 20px)"),
+        # WPT css-values/calc-serialization.html.
+        ("calc(10px + 1vmin + 10%)", "calc(10% + 10px + 1vmin)"),
+        ("calc(10px + 1vmin)", "calc(10px + 1vmin)"),
+        ("calc(10px + 1em)", "calc(1em + 10px)"),
+        ("calc(1vmin - 10px)", "calc(-10px + 1vmin)"),
+        ("calc(-10px + 1em)", "calc(1em - 10px)"),
+        ("calc(-10px)", "calc(-10px)"),
+        # WPT css-values/calc-serialization-002.html, "12 additions".
+        ("calc(1vh + 2px + 3%)", "calc(3% + 2px + 1vh)"),
+        ("calc(4px + 1vh)", "calc(4px + 1vh)"),
+        ("calc(5px + 6em + 1vh)", "calc(6em + 5px + 1vh)"),
+        ("calc(-8px + 9em + 1vh)", "calc(9em - 8px + 1vh)"),
+        ("calc(1pc + 1in + 1vh + 10%)", "calc(10% + 112px + 1vh)"),
+        ("calc(25.4q + 1vh + 12%)", "calc(12% + 24px + 1vh)"),
+        ("calc(1em + 1.27cm + 13% + 3em)", "calc(13% + 4em + 48px)"),
+        ("calc(15vw + 16vmin - 17vh)", "calc(-17vh + 16vmin + 15vw)"),
+        ("calc(9pt + calc(9rem + 10px))", "calc(22px + 9rem)"),
+        ("calc(5pt + 5em + 4pt + 3em)", "calc(8em + 12px)"),
+        ("calc(4vmin + 0pt + 3pc)", "calc(48px + 4vmin)"),
+        ("calc(4vmin + 0pt)", "calc(0px + 4vmin)"),
+        # "6 subtractions".
+        ("calc(100% - 100% + 1em)", "calc(0% + 1em)"),
+        ("calc(100% + 1em - 100%)", "calc(0% + 1em)"),
+        ("calc(1vh - 7px)", "calc(-7px + 1vh)"),
+        ("calc(5ex - 9ex)", "calc(-4ex)"),
+        ("calc(-80px + 25.4mm)", "calc(16px)"),
+        # "1 multiplication and division", and the distribute rule.
+        ("calc(2 * (10px + 1rem))", "calc(20px + 2rem)"),
+        ("calc(2 * (10px - 1rem))", "calc(20px - 2rem)"),
+        ("calc((10px + 1rem) / 2)", "calc(5px + 0.5rem)"),
+        (
+            "calc(2 * (min(10px, 20%) + max(1rem, 2%)))",
+            "calc(2 * (min(10px, 20%) + max(1rem, 2%)))",
+        ),
+        (
+            "calc((min(10px, 20%) + max(1rem, 2%)) * 2)",
+            "calc(2 * (min(10px, 20%) + max(1rem, 2%)))",
+        ),
+        ("calc(4 * 3px + 4pc / 8)", "calc(20px)"),
+        ("calc(1vmin - 14%)", "calc(-14% + 1vmin)"),
+    ],
+)
+def test_math_function_spec_examples(text, expected):
+    parsed = properties.parse_declaration("width", text)
+    assert serialize.serialize_specified("width", parsed["width"]) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "expected"),
+    [
+        ("width", "calc(infinity * 1px)", "calc(infinity * 1px)"),
+        ("width", "calc(infinity * 1px + 1px)", "calc(infinity * 1px)"),
+        ("width", "calc(infinity * 1px - infinity * 1px)", "calc(NaN * 1px)"),
+        ("width", "calc(infinity * 1px + 50%)", "calc(50% + infinity * 1px)"),
+        ("font-weight", "calc(0 * infinity)", "calc(NaN)"),
+        ("line-height", "calc(1 / 0)", "calc(infinity)"),
+        ("line-height", "calc(1px / 1px)", "calc(1)"),
+        ("line-height", "min(1.5, 2)", "calc(1.5)"),
+        ("line-height", "calc(2)", "calc(2)"),
+        ("width", "clamp(1px, 50%, 10px)", "clamp(1px, 50%, 10px)"),
+        ("width", "clamp(1px, 2px, 3px)", "calc(2px)"),
+        ("width", "min(1px, 2px)", "calc(1px)"),
+        # Same-unit children fold in place; the percentage blocks the rest.
+        ("width", "min(1px, 50%, 2px)", "min(1px, 50%)"),
+        ("width", "calc(100% - 38px)", "calc(100% - 38px)"),
+        # The percentage sorts first, so it leads with its sign.
+        ("width", "calc(-100% + 38px)", "calc(-100% + 38px)"),
+        ("width", "min(50%, 60%)", "min(50%, 60%)"),
+    ],
+)
+def test_math_function_shapes(name, text, expected):
+    parsed = properties.parse_declaration(name, text)
+    assert serialize.serialize_specified(name, parsed[name]) == expected
+
+
+# -- Specified values ------------------------------------------------------------
+
+
+def _equal_values(first, second):
+    """Round-trip equality: math functions compare after specified-time
+    simplification, pending values through their source text, and colors
+    through their serialization (CSS Color 4 rounds alpha to six decimals,
+    so the round trip is exact up to the serialized form)."""
+    if isinstance(first, values.Calc) and isinstance(second, values.Calc):
+        return _calc.simplify_specified(first.expression) == _calc.simplify_specified(
+            second.expression
+        )
+    if isinstance(first, properties.PendingSubstitution) and isinstance(
+        second, properties.PendingSubstitution
+    ):
+        return first.property == second.property and parser.source_text(
+            first.value
+        ) == parser.source_text(second.value)
+    if isinstance(first, values.Color) and isinstance(second, values.Color):
+        return values.serialize_color(first) == values.serialize_color(second)
+    return first == second
+
+
+def _round_trip(name, value):
+    text = serialize.serialize_specified(name, value)
+    parsed = properties.parse_declaration(name, text)
+    return text, parsed
+
+
+SPECIFIED = [
+    ("display", "inline-block", "inline-block"),
+    ("width", "50%", "50%"),
+    ("width", "min-content", "min-content"),
+    ("margin-top", "-2.5em", "-2.5em"),
+    ("margin-top", "10px", "10px"),
+    ("padding-left", "0", "0px"),
+    ("top", "auto", "auto"),
+    ("height", "calc(1px + 2px)", "calc(3px)"),
+    ("width", "min(50%, 200px)", "min(50%, 200px)"),
+    ("color", "red", "rgb(255, 0, 0)"),
+    ("color", "#abc", "rgb(170, 187, 204)"),
+    ("border-top-color", "currentcolor", "currentcolor"),
+    ("background-color", "rgba(1, 2, 3, 0.5)", "rgba(1, 2, 3, 0.5)"),
+    ("font-family", "'Times New Roman', serif", "Times New Roman, serif"),
+    ("font-family", "'21st Century', fantasy", '"21st Century", fantasy'),
+    ("font-family", '"Serif"', '"Serif"'),
+    ("font-family", "system-ui", "system-ui"),
+    ("font-size", "200%", "200%"),
+    ("font-weight", "bold", "bold"),
+    ("font-weight", "400", "400"),
+    ("font-weight", "min(200, 400.5)", "calc(200)"),
+    ("line-height", "2", "2"),
+    ("line-height", "1.5", "1.5"),
+    ("line-height", "normal", "normal"),
+    (
+        "text-decoration-line",
+        "underline overline line-through",
+        "underline overline line-through",
+    ),
+    ("text-decoration-line", "line-through underline", "underline line-through"),
+    ("text-decoration-line", "none", "none"),
+    ("border-spacing", "2px 4px", "2px 4px"),
+    ("border-spacing", "0 0", "0px"),
+    ("border-spacing", "calc(2px) calc(2px)", "calc(2px)"),
+    ("list-style-type", "lower-roman", "lower-roman"),
+    ("list-style-position", "inside", "inside"),
+    ("width", "inherit", "inherit"),
+    ("margin-top", "unset", "unset"),
+    ("margin-top", "var(--m, 4px)", "var(--m, 4px)"),
+    ("letter-spacing", "calc(2 * (10px + 1rem))", "calc(20px + 2rem)"),
+    ("--x", "red green", "red green"),
+    ("--x", " 12px ", "12px"),
+    ("--x", "inherit", "inherit"),
+]
+
+
+@pytest.mark.parametrize(("name", "text", "expected"), SPECIFIED)
+def test_serialize_specified(name, text, expected):
+    parsed = properties.parse_declaration(name, text)
+    assert serialize.serialize_specified(name, parsed[name]) == expected
+
+
+@pytest.mark.parametrize(("name", "text", "expected"), SPECIFIED)
+def test_specified_round_trip(name, text, expected):
+    if name.startswith("--"):
+        return  # parse_declaration of a custom name is covered below
+    parsed = properties.parse_declaration(name, text)
+    out, again = _round_trip(name, parsed[name])
+    assert again is not None, (name, out)
+    assert _equal_values(parsed[name], again[name]), (name, out)
+
+
+def test_custom_property_round_trip():
+    for text in ("red green", " 12px ", "a{b:c}d", "url(x)y", "inherit"):
+        parsed = properties.parse_declaration("--x", text)
+        out = serialize.serialize_specified("--x", parsed["--x"])
+        again = properties.parse_declaration("--x", out)
+        assert again is not None
+        if isinstance(parsed["--x"], str):
+            assert again["--x"] == parsed["--x"]
+        else:
+            assert parser.source_text(again["--x"]) == parser.source_text(parsed["--x"])
+
+
+def test_shorthand_sourced_pending_serializes_as_empty():
+    parsed = properties.parse_declaration("margin", "var(--m)")
+    for name in parsed:
+        assert serialize.serialize_specified(name, parsed[name]) == ""
+
+
+def test_unknown_property_raises():
+    with pytest.raises(ValueError, match="unknown property"):
+        serialize.serialize_specified("nosuch", "red")
+    with pytest.raises(ValueError, match="unknown property"):
+        serialize.serialize_specified("margin", "1px")
+
+
+# -- The randomized round trip -----------------------------------------------------
+
+
+_UNITS = (
+    "px",
+    "cm",
+    "mm",
+    "q",
+    "in",
+    "pt",
+    "pc",
+    "em",
+    "rem",
+    "ex",
+    "ch",
+    "vw",
+    "vh",
+    "vmin",
+    "vmax",
+)
+_NUMBERS = ("0", "1", "2", "0.5", "1.5", "-1", "-2.5", "10", "3.25", "1000", "12")
+_KEYWORDS = (
+    "auto",
+    "none",
+    "visible",
+    "hidden",
+    "solid",
+    "dotted",
+    "wavy",
+    "underline",
+    "medium",
+    "thin",
+    "thick",
+    "italic",
+    "oblique",
+    "bold",
+    "normal",
+    "separate",
+    "collapse",
+    "outside",
+    "inside",
+    "disc",
+    "circle",
+    "top",
+    "bottom",
+    "baseline",
+    "sub",
+    "super",
+    "middle",
+    "block",
+    "inline",
+    "static",
+    "left",
+    "uppercase",
+    "nowrap",
+    "pre-wrap",
+    "large",
+    "larger",
+    "start",
+    "inherit",
+    "unset",
+    "revert",
+    "revert-layer",
+    "initial",
+)
+_COLORS = (
+    "red",
+    "#abc",
+    "#a0b1c2",
+    "#a0b1c280",
+    "rgb(1, 2, 3)",
+    "rgba(1, 2, 3, 0.5)",
+    "hsl(120 50% 50%)",
+    "currentcolor",
+    "transparent",
+    "CanvasText",
+)
+_FAMILIES = (
+    "Arial",
+    "Times New Roman",
+    "'New Century Schoolbook'",
+    "serif",
+    "sans-serif",
+    '"21st Century"',
+    "system-ui",
+    "'Ahem!'",
+)
+
+
+def _length(rng):
+    return f"{rng.choice(_NUMBERS)}{rng.choice(_UNITS)}"
+
+
+def _percent(rng):
+    return f"{rng.choice(_NUMBERS)}%"
+
+
+def _math_lp(rng):
+    left = f"{rng.choice(_NUMBERS)}{rng.choice(_UNITS)}"
+    right = f"{rng.choice(_NUMBERS)}%"
+    shape = rng.randrange(4)
+    if shape == 0:
+        return f"calc({left} + {right})"
+    if shape == 1:
+        return f"calc({left} * {rng.choice(('2', '0.5'))})"
+    if shape == 2:
+        return f"min({left}, {right})"
+    return f"max({right}, {left})"
+
+
+def _math_number(rng):
+    first, second = rng.choice(_NUMBERS), rng.choice(_NUMBERS)
+    shape = rng.randrange(3)
+    if shape == 0:
+        return f"calc({first} + {second})"
+    if shape == 1:
+        return f"min({first}, {second})"
+    return f"clamp({first}, {second}, {min(first, second)})"
+
+
+def _family(rng):
+    return ", ".join(rng.sample(_FAMILIES, rng.randrange(1, 4)))
+
+
+def _var(rng):
+    return rng.choice(("var(--gap)", "var(--gap, 10px)", "var(--c, red)"))
+
+
+def _custom(rng):
+    return rng.choice(("12px", "red green", "a, b", "1 2 3", "solid"))
+
+
+_CATEGORY_PROBES = (
+    ("length", "10px", _length),
+    ("percentage", "50%", _percent),
+    ("number", "2", lambda rng: rng.choice(_NUMBERS)),
+    ("color", "red", lambda rng: rng.choice(_COLORS)),
+    ("math-lp", "calc(1px + 2%)", _math_lp),
+    ("math-number", "calc(1 + 2)", _math_number),
+    ("var", "var(--gap, 4px)", _var),
+    ("family", "Arial, serif", _family),
+    ("spacing", "1px 2px", lambda rng: f"{_length(rng)} {_length(rng)}"),
+    (
+        "line",
+        "underline",
+        lambda rng: " ".join(
+            rng.sample(("underline", "overline", "line-through"), rng.randrange(1, 4))
+        ),
+    ),
+)
+
+
+def _categories():
+    """The categories that can parse for each longhand, probed once."""
+    table = {}
+    for name in properties.LONGHANDS:
+        found = []
+        for _kind, probe, generate in _CATEGORY_PROBES:
+            if properties.parse_declaration(name, probe) is not None:
+                found.append(generate)
+        keywords = [
+            keyword
+            for keyword in _KEYWORDS
+            if properties.parse_declaration(name, keyword) is not None
+        ]
+        if keywords:
+            found.append(lambda rng, keywords=keywords: rng.choice(keywords))
+        table[name] = found
+    return table
+
+
+_CATEGORIES = _categories()
+
+
+@pytest.mark.parametrize("seed", range(300))
+def test_specified_round_trip_random(seed):
+    """Every longhand round-trips over values built from its grammar
+    pieces: lengths with every unit, percentages, keywords, colors, math
+    functions and ``var()``."""
+    rng = random.Random(seed * 7919 + 13)
+    for name, generators in _CATEGORIES.items():
+        assert generators, name
+        text = rng.choice(generators)(rng)
+        parsed = properties.parse_declaration(name, text)
+        if parsed is None:
+            continue
+        out, again = _round_trip(name, parsed[name])
+        assert again is not None, (name, text, out)
+        assert _equal_values(parsed[name], again[name]), (name, text, out)
+        # Idempotence: serializing the parsed serialization changes nothing.
+        assert serialize.serialize_specified(name, again[name]) == out
+
+
+@pytest.mark.parametrize("seed", range(50))
+def test_custom_property_round_trip_random(seed):
+    rng = random.Random(seed)
+    for _ in range(20):
+        text = _custom(rng)
+        parsed = properties.parse_declaration("--x", text)
+        out = serialize.serialize_specified("--x", parsed["--x"])
+        again = properties.parse_declaration("--x", out)
+        assert parser.source_text(again["--x"]) == parser.source_text(parsed["--x"])
+        assert serialize.serialize_specified("--x", again["--x"]) == out
+
+
+def test_user_agent_sheet_longhands_round_trip():
+    sheet = css.default_stylesheet()
+    seen = 0
+    for rule in sheet.style_rules():
+        for declaration in rule.longhands:
+            text = serialize.serialize_specified(declaration.name, declaration.value)
+            parsed = properties.parse_declaration(declaration.name, text)
+            assert parsed is not None, (declaration.name, text)
+            assert _equal_values(parsed[declaration.name], declaration.value), (
+                declaration.name,
+                text,
+            )
+            assert (
+                serialize.serialize_specified(
+                    declaration.name, parsed[declaration.name]
+                )
+                == text
+            )
+            seen += 1
+    assert seen > 200
+
+
+# -- Computed values ---------------------------------------------------------------
+
+
+def _computed(sheet, html="<p>x</p>"):
+    document = parse(html)
+    resolver = css.StyleResolver(user_agent=(), author=css.parse_stylesheet(sheet))
+    return resolver.computed_style(document.query_selector("p"))
+
+
+@pytest.mark.parametrize(
+    ("sheet", "name", "expected"),
+    [
+        ("p { width: 50% }", "width", "50%"),
+        ("p { width: calc(100% - 38px) }", "width", "calc(100% - 38px)"),
+        ("p { margin-top: 10px }", "margin-top", "10px"),
+        ("p { margin-top: 1e300em }", "margin-top", "1.6e+301px"),
+        ("p { line-height: 1.5 }", "line-height", "1.5"),
+        ("p { line-height: 20px }", "line-height", "20px"),
+        ("p { line-height: 150% }", "line-height", "24px"),
+        ("p { line-height: normal }", "line-height", "normal"),
+        ("p { font-weight: bold }", "font-weight", "700"),
+        ("p { font-weight: 400.5 }", "font-weight", "400.5"),
+        ("p { color: currentcolor }", "color", "rgb(0, 0, 0)"),
+        ("p { font-family: serif }", "font-family", "serif"),
+        (
+            "p { font-family: 'Times New Roman', monospace }",
+            "font-family",
+            "Times New Roman, monospace",
+        ),
+        ("p { border-spacing: 2px 3px }", "border-spacing", "2px 3px"),
+        ("p { border-spacing: 0 }", "border-spacing", "0px"),
+        ("p { max-width: min(50%, 200px) }", "max-width", "min(50%, 200px)"),
+        ("p { text-decoration-line: none }", "text-decoration-line", "none"),
+        ("p { font-size: 2em }", "font-size", "32px"),
+    ],
+)
+def test_serialize_computed(sheet, name, expected):
+    style = _computed(sheet)
+    assert serialize.serialize_computed(name, style[name]) == expected
+
+
+def test_serialize_computed_custom_property_uses_the_comment_rule():
+    style = _computed("p { --a: 4px; --x: var(--a)5 }")
+    assert serialize.serialize_computed("--x", style["--x"]) == "4px/**/5"
+    assert serialize.serialize_computed("--a", style["--a"]) == "4px"
+
+
+def test_serialize_computed_never_prints_unbounded_numbers():
+    style = _computed("p { margin-top: 1e300em; width: calc(infinity% * 1px) }")
+    for name in ("margin-top", "width"):
+        text = serialize.serialize_computed(name, style[name])
+        assert "inf" not in text
+        assert "nan" not in text
+
+
+# -- The CSS Syntax 3 comment rule --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "comment"),
+    [
+        ("foo", "bar", True),
+        ("foo", "12", True),
+        ("foo", "12px", True),
+        ("foo", "12%", True),
+        ("foo", "-", True),
+        ("foo", "-->", True),
+        ("foo", "bar()", True),
+        ("foo", "url(x)", True),
+        ("12", "foo", True),
+        ("12", "12", True),
+        ("12", "%", True),
+        ("12", "-", False),
+        ("-", "-", True),
+        ("-", "12", True),
+        ("#", "x", True),
+        ("@x", "y", True),
+        ("@", "12", False),
+        (".", "5", True),
+        ("+", "5", True),
+        ("/", "*", True),
+        ("12px", "url(x)", True),
+        ("url(x)", "y", False),
+    ],
+)
+def test_component_values_comment_rule(first, second, comment):
+    tokens = [
+        token for token in tokenizer.tokenize(first) if token.type != "whitespace"
+    ] + [token for token in tokenizer.tokenize(second) if token.type != "whitespace"]
+    text = serialize.component_values_text(tokens)
+    assert ("/**/" in text) is comment
+    # The result always re-tokenizes to the same tokens.
+    again = [token for token in tokenizer.tokenize(text) if token.type != "whitespace"]
+    assert [token.source_text for token in again] == [
+        token.source_text for token in tokens
+    ]
+
+
+def test_substituted_tokens_get_the_comment_rule():
+    def lookup(name):
+        assert name == "--a"
+        items = tuple(parser.parse_component_value_list("12px"))
+        return items, len(items)
+
+    items = parser.parse_component_value_list("var(--a)5")
+    substituted, _ = properties.substitute_vars(items, lookup)
+    assert serialize.component_values_text(substituted) == "12px/**/5"
+
+
+def test_deeply_nested_component_values_do_not_recurse():
+    nesting = "[" * 10_000 + "]" * 10_000
+    items = parser.parse_component_value_list(nesting)
+    assert serialize.component_values_text(items) == nesting

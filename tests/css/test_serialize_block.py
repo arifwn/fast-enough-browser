@@ -1,0 +1,446 @@
+"""Serialization of shorthand forms and declaration blocks.
+
+Covers ``serialize_shorthand`` and ``serialize_declaration_block`` (roadmap
+step 7a, phase B): CSSOM's "serialize into a shorthand form" and "serialize
+a CSS declaration block" over ``LonghandDeclaration`` objects, the WPT
+shorthand-serialization expectations, block round trips (hand tables plus a
+randomized generator mixing longhands, shorthands, importance and
+``var()``), and the user-agent sheet.
+"""
+
+import random
+
+import pytest
+
+from fastenough import css
+from fastenough.css import _calc, parser, properties, serialize, values
+from fastenough.css.stylesheet import normalize_property_name
+from fastenough.dom import parse
+
+
+def _is_component_tuple(value):
+    """Whether a tuple value is a custom property's component values
+    (tokens do not compare by value, so they need their source text)."""
+    return isinstance(value, tuple) and any(
+        hasattr(item, "source_text")
+        or isinstance(item, (parser.Function, parser.SimpleBlock))
+        for item in value
+    )
+
+
+def _equal(first, second):
+    """Round-trip equality, as in test_serialize.py: math functions compare
+    after specified-time simplification, pending values through their source
+    text, colors through their serialized form, and custom property tuples
+    through their source text."""
+    if isinstance(first, values.Calc) and isinstance(second, values.Calc):
+        return _calc.simplify_specified(first.expression) == _calc.simplify_specified(
+            second.expression
+        )
+    if isinstance(first, properties.PendingSubstitution) and isinstance(
+        second, properties.PendingSubstitution
+    ):
+        return first.property == second.property and parser.source_text(
+            first.value
+        ) == parser.source_text(second.value)
+    if isinstance(first, values.Color) and isinstance(second, values.Color):
+        return values.serialize_color(first) == values.serialize_color(second)
+    if _is_component_tuple(first) or _is_component_tuple(second):
+        return parser.source_text(first) == parser.source_text(second)
+    return first == second
+
+
+def _longhands(text):
+    """Parse a declaration block the way the stylesheet and the inline style
+    do: normalize names, expand to ``LonghandDeclaration``, drop invalid."""
+    result = []
+    for position, item in enumerate(parser.parse_declaration_list(text)):
+        if not isinstance(item, parser.Declaration):
+            continue
+        parsed = properties.parse_declaration(
+            normalize_property_name(item.name), item.value
+        )
+        if parsed is None:
+            continue
+        for name, value in parsed.items():
+            result.append(
+                properties.LonghandDeclaration(name, value, item.important, position)
+            )
+    return tuple(result)
+
+
+def _mapping(longhands):
+    result = {}
+    for declaration in longhands:
+        result[declaration.name] = (declaration.value, declaration.important)
+    return result
+
+
+def _assert_block_round_trips(text):
+    longhands = _longhands(text)
+    out = serialize.serialize_declaration_block(longhands)
+    again = _longhands(out)
+    first, second = _mapping(longhands), _mapping(again)
+    assert set(first) == set(second), (text, out)
+    for name in first:
+        assert first[name][1] == second[name][1], (text, out, name)
+        assert _equal(first[name][0], second[name][0]), (text, out, name)
+    # The serialization is a fixed point.
+    assert serialize.serialize_declaration_block(again) == out
+    return out
+
+
+# -- Shorthand values -------------------------------------------------------------
+
+
+def _shorthand_values(name, text):
+    parsed = properties.parse_declaration(name, text)
+    assert parsed is not None
+    return parsed
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "expected"),
+    [
+        # Box shorthands collapse to the shortest form that round-trips.
+        ("margin", "1px", "1px"),
+        ("margin", "1px 2px", "1px 2px"),
+        ("margin", "1px 2px 3px", "1px 2px 3px"),
+        ("margin", "1px 2px 3px 4px", "1px 2px 3px 4px"),
+        ("margin", "2px 1px 1px 1px", "2px 1px 1px"),
+        ("padding", "0 0", "0px"),
+        ("inset", "auto", "auto"),
+        ("border-width", "thin 2px", "thin 2px"),
+        ("border-style", "solid", "solid"),
+        ("border-color", "red", "rgb(255, 0, 0)"),
+        # The border shorthand needs four equal sides.
+        ("border", "1px solid black", "1px solid rgb(0, 0, 0)"),
+        ("border", "1px solid red", "1px solid rgb(255, 0, 0)"),
+        ("border", "1px solid", "1px solid"),
+        ("border", "medium none currentcolor", ""),
+        # A side shorthand omits initial components.
+        ("border-top", "1px solid black", "1px solid rgb(0, 0, 0)"),
+        ("border-top", "1px solid currentcolor", "1px solid"),
+        ("border-top", "1px none currentcolor", "1px"),
+        ("border-top", "medium none red", "rgb(255, 0, 0)"),
+        ("border-top", "medium none currentcolor", ""),
+        # overflow collapses when both axes agree.
+        ("overflow", "hidden hidden", "hidden"),
+        ("overflow", "visible hidden", "visible hidden"),
+        # The || grammars omit initial components in grammar order.
+        ("list-style", "square inside", "square inside"),
+        ("list-style", "square outside", "square"),
+        ("list-style", "disc inside", "inside"),
+        ("list-style", "disc outside", ""),
+        ("text-decoration", "underline wavy red", "underline wavy rgb(255, 0, 0)"),
+        ("text-decoration", "underline solid currentcolor", "underline"),
+        ("text-decoration", "none solid red", "rgb(255, 0, 0)"),
+        ("text-decoration", "none solid currentcolor", ""),
+        ("background", "red", "rgb(255, 0, 0)"),
+        ("background", "transparent", "rgba(0, 0, 0, 0)"),
+    ],
+)
+def test_serialize_shorthand(name, text, expected):
+    parsed = _shorthand_values(name, text)
+    assert serialize.serialize_shorthand(name, parsed) == expected
+
+
+def test_serialize_shorthand_keywords():
+    for name in ("margin", "border", "overflow", "list-style", "background"):
+        for keyword in ("initial", "inherit", "unset", "revert", "revert-layer"):
+            parsed = _shorthand_values(name, keyword)
+            assert serialize.serialize_shorthand(name, parsed) == keyword
+
+
+def test_serialize_shorthand_keyword_disagreement_has_no_form():
+    parsed = _shorthand_values("margin", "initial")
+    parsed["margin-top"] = "inherit"
+    assert serialize.serialize_shorthand("margin", parsed) == ""
+
+    parsed = _shorthand_values("margin", "1px")
+    parsed["margin-top"] = "initial"
+    assert serialize.serialize_shorthand("margin", parsed) == ""
+
+
+def test_serialize_shorthand_pending_values():
+    # One pending value shared by every longhand is its source text.
+    parsed = _shorthand_values("margin", "var(--m)")
+    assert serialize.serialize_shorthand("margin", parsed) == "var(--m)"
+    parsed = _shorthand_values("background", "var(--a)")
+    assert serialize.serialize_shorthand("background", parsed) == "var(--a)"
+
+    # A pending value from another shorthand, or mixed with plain values,
+    # has no form.
+    padding_pending = _shorthand_values("padding", "var(--p)")["padding-top"]
+    wrong = {
+        name: padding_pending for name in properties.SHORTHANDS["margin"].longhands
+    }
+    assert serialize.serialize_shorthand("margin", wrong) == ""
+    mixed = _shorthand_values("margin", "var(--m)")
+    mixed["margin-top"] = "1px"
+    assert serialize.serialize_shorthand("margin", mixed) == ""
+
+
+def test_serialize_shorthand_confusable_components_have_no_form():
+    # A list-style type spelled like a position keyword would re-parse as
+    # the position, so the shorthand refuses the form.
+    parsed = _shorthand_values("list-style", "inside")
+    parsed["list-style-type"] = "outside"
+    assert serialize.serialize_shorthand("list-style", parsed) == ""
+
+
+def test_serialize_shorthand_unequal_sides_have_no_border_form():
+    parsed = _shorthand_values("border", "1px solid red")
+    parsed["border-left-color"] = "blue"
+    assert serialize.serialize_shorthand("border", parsed) == ""
+
+
+def test_serialize_shorthand_missing_longhand_raises():
+    with pytest.raises(ValueError, match="needs its longhand"):
+        serialize.serialize_shorthand("margin", {"margin-top": "1px"})
+    with pytest.raises(ValueError, match="unknown shorthand"):
+        serialize.serialize_shorthand("margin-top", {"margin-top": "1px"})
+
+
+# -- Declaration blocks -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("", ""),
+        ("color: red", "color: rgb(255, 0, 0);"),
+        ("margin: 1px", "margin: 1px;"),
+        # WPT shorthand-serialization.html: the collapsed and keyword forms.
+        ("margin: 20px 20px 20px 20px", "margin: 20px;"),
+        ("margin: initial", "margin: initial;"),
+        (
+            (
+                "margin-right: 10px; margin-left: 10px; margin-top: 10px;"
+                " margin-bottom: 10px"
+            ),
+            "margin: 10px;",
+        ),
+        # Mixed importance keeps the longhands, in first-position order.
+        (
+            (
+                "margin-right: 10px; margin-left: 10px; margin-top: 10px;"
+                " margin-bottom: 10px !important"
+            ),
+            (
+                "margin-right: 10px; margin-left: 10px; margin-top: 10px;"
+                " margin-bottom: 10px !important;"
+            ),
+        ),
+        ("margin: 10px !important", "margin: 10px !important;"),
+        # A later declaration wins, at the first occurrence's position.
+        ("margin: 1px; margin: 2px", "margin: 2px;"),
+        ("margin: 1px; color: red; margin: 2px", "margin: 2px; color: rgb(255, 0, 0);"),
+        ("margin: 1px; margin-top: 2px", "margin: 2px 1px 1px;"),
+        # The shorthand prefers the form covering more longhands.
+        (
+            (
+                "border-top-width: 1px; border-top-style: solid;"
+                " border-top-color: currentcolor; border-right-width: 1px;"
+                " border-right-style: solid; border-right-color: currentcolor;"
+                " border-bottom-width: 1px; border-bottom-style: solid;"
+                " border-bottom-color: currentcolor; border-left-width: 1px;"
+                " border-left-style: solid; border-left-color: currentcolor"
+            ),
+            "border: 1px solid;",
+        ),
+        ("border: 1px solid red", "border: 1px solid rgb(255, 0, 0);"),
+        ("border-top: 1px solid", "border-top: 1px solid;"),
+        (
+            (
+                "border-top-width: medium; border-top-style: none;"
+                " border-top-color: currentcolor"
+            ),
+            (
+                "border-top-width: medium; border-top-style: none;"
+                " border-top-color: currentcolor;"
+            ),
+        ),
+        ("overflow: visible hidden", "overflow: visible hidden;"),
+        ("list-style: square inside", "list-style: square inside;"),
+        ("list-style-type: square", "list-style-type: square;"),
+        ("text-decoration: underline", "text-decoration: underline;"),
+        ("background-color: red", "background: rgb(255, 0, 0);"),
+        # Custom properties keep their name case and pass through.
+        ("--X: 1px; color: red", "--X: 1px; color: rgb(255, 0, 0);"),
+        # Pending values: the shorthand form when every longhand shares it.
+        ("margin: var(--m)", "margin: var(--m);"),
+        ("background: var(--a)", "background: var(--a);"),
+        ("margin-top: var(--m-top)", "margin-top: var(--m-top);"),
+        # Mixed pending and plain: the source declaration is restored first,
+        # and the plain longhand overrides it, as in the source.
+        ("margin: var(--m); margin-top: 1px", "margin: var(--m); margin-top: 1px;"),
+        (
+            "margin: var(--m) !important; margin-top: 1px",
+            "margin: var(--m) !important; margin-top: 1px;",
+        ),
+        (
+            "margin: var(--m); margin-top: var(--m2); margin-right: 1px",
+            "margin: var(--m); margin-top: var(--m2); margin-right: 1px;",
+        ),
+        (
+            "margin: var(--m); padding: var(--p); margin-top: 1px",
+            "margin: var(--m); margin-top: 1px; padding: var(--p);",
+        ),
+    ],
+)
+def test_serialize_declaration_block(text, expected):
+    assert serialize.serialize_declaration_block(_longhands(text)) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "color: red",
+        "margin: 1px",
+        "margin: 1px 2px",
+        "margin: 1px 2px 3px 4px",
+        "margin: 1px; margin-top: 2px",
+        "margin: 1px !important",
+        (
+            "margin-top: 1px !important; margin-right: 1px; margin-bottom: 1px;"
+            " margin-left: 1px"
+        ),
+        "margin: initial",
+        (
+            "margin-top: initial !important; margin-right: initial;"
+            " margin-bottom: initial; margin-left: initial"
+        ),
+        "border: 1px solid red",
+        "border-top: thin dashed blue",
+        "border-width: 1px 2px 3px 4px",
+        "overflow: auto",
+        "overflow-x: auto; overflow-y: hidden",
+        "list-style: square inside",
+        "text-decoration: overline dotted blue",
+        "background: teal",
+        "inset: 0 auto",
+        "padding: 0",
+        "--x: 1px 2px; --x: 3px",
+        "margin: var(--m)",
+        "padding: var(--p); padding-top: 2px",
+        "color: var(--c, red) !important",
+    ],
+)
+def test_block_round_trip(text):
+    _assert_block_round_trips(text)
+
+
+def test_empty_value_from_a_shorthand_sourced_pending():
+    # The degenerate CSSOM letter: a pending longhand whose shorthand is not
+    # in the block at all serializes as "name: ;".
+    longhands = _longhands("margin: var(--m)")
+    partial = tuple(
+        declaration for declaration in longhands if declaration.name != "margin-top"
+    )
+    text = serialize.serialize_declaration_block(partial)
+    assert text == ("margin-right: ; margin-bottom: ; margin-left: ;")
+
+
+def test_inline_style_longhands_serialize():
+    document = parse('<p style="margin: 1px 2px; --x: 3px; color: red !important"></p>')
+    resolver = css.StyleResolver(user_agent=())
+    rules = resolver.matched_rules(document.query_selector("p"))
+    inline = rules[-1]
+    assert inline.inline
+    assert serialize.serialize_declaration_block(inline.longhands) == (
+        "margin: 1px 2px; --x: 3px; color: rgb(255, 0, 0) !important;"
+    )
+
+
+# -- The randomized block round trip ---------------------------------------------------
+
+
+_A = (
+    "1px",
+    "2px",
+    "0",
+    "auto",
+    "50%",
+    "none",
+    "hidden",
+    "visible",
+    "red",
+    "calc(1px + 2%)",
+    "medium",
+    "thin",
+    "solid",
+    "underline",
+    "outside",
+    "inside",
+    "wavy",
+)
+_N = ("1", "1.5", "2")
+_POOL = (
+    "margin: {a}",
+    "margin-top: {a}",
+    "margin: {a} {b}",
+    "padding: {a}",
+    "padding-left: {a}",
+    "border: {a} solid red",
+    "border-top: {a} solid",
+    "border-width: {a} {b}",
+    "border-style: {a}",
+    "border-color: {a}",
+    "overflow: {a}",
+    "overflow-x: {a}",
+    "list-style: {a} inside",
+    "list-style-type: {a}",
+    "text-decoration: underline {a}",
+    "background: {a}",
+    "inset: {a} {b}",
+    "color: {a}",
+    "width: {a}",
+    "width: calc(100% - {a})",
+    "font-family: Arial, serif",
+    "line-height: {n}",
+    "font-weight: {n}",
+    "margin: var(--m)",
+    "margin-top: var(--mt, 1px)",
+    "padding: var(--p)",
+    "--x: {a}",
+    "--y: var(--x)",
+)
+
+
+def _random_block(rng):
+    parts = []
+    for _ in range(rng.randrange(1, 7)):
+        template = rng.choice(_POOL)
+        text = template.format(a=rng.choice(_A), b=rng.choice(_A), n=rng.choice(_N))
+        if rng.random() < 0.25:
+            text += " !important"
+        parts.append(text)
+    return "; ".join(parts)
+
+
+@pytest.mark.parametrize("seed", range(300))
+def test_block_round_trip_random(seed):
+    rng = random.Random(seed * 104729 + 7)
+    for _ in range(6):
+        _assert_block_round_trips(_random_block(rng))
+
+
+def test_user_agent_sheet_blocks_round_trip():
+    sheet = css.default_stylesheet()
+    seen = 0
+    for rule in sheet.style_rules():
+        out = serialize.serialize_declaration_block(rule.longhands)
+        again = _longhands(out)
+        first, second = _mapping(rule.longhands), _mapping(again)
+        assert set(first) == set(second), (rule.selector_text, out)
+        for name in first:
+            assert first[name][1] == second[name][1], (rule.selector_text, out, name)
+            assert _equal(first[name][0], second[name][0]), (
+                rule.selector_text,
+                out,
+                name,
+            )
+        assert serialize.serialize_declaration_block(again) == out
+        seen += 1
+    assert seen > 100

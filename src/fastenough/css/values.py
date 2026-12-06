@@ -20,6 +20,12 @@ Types:
 - :class:`Color` holds sRGB channels as floats in 0-255 and alpha in 0-1.
   Channels stay floats until serialization; the CSSOM serialization rounds
   them (see :func:`serialize_color`).
+- :class:`Number` is the computed form of a ``<number>`` where the property
+  also accepts lengths; today that is only ``line-height``. A number is a
+  multiplier each child applies to its own font size, so a renderer must
+  tell it from computed pixels.
+- :class:`GenericFamily` is a generic font family keyword (``serif``,
+  ``sans-serif``, ...); every other family name stays a ``str``.
 - Keywords are lowercase ``str`` and numbers are ``int``/``float``.
 
 Supported length units are the absolute units (``px``, ``cm``, ``mm``, ``q``,
@@ -54,7 +60,9 @@ from . import tokenizer as _tokens
 __all__ = [
     "Calc",
     "Color",
+    "GenericFamily",
     "Length",
+    "Number",
     "Percentage",
     "parse_color",
     "parse_length",
@@ -83,6 +91,23 @@ class Percentage:
 
     def __repr__(self):
         return f"Percentage({self.value})"
+
+
+@dataclass(frozen=True, slots=True)
+class Number:
+    """The computed form of a ``<number>`` where the property also accepts
+    lengths; today that is only ``line-height``.
+
+    A number is a multiplier each child applies to its own font size, while a
+    length is fixed pixels, so a renderer must tell them apart. ``value`` is a
+    ``float`` in every code path, and a number inherits as the number, never
+    as pixels.
+    """
+
+    value: float
+
+    def __repr__(self):
+        return f"Number({self.value})"
 
 
 def _signed_key(node):
@@ -186,6 +211,22 @@ class Color:
 
     def __repr__(self):
         return f"Color({self.r}, {self.g}, {self.b}, alpha={self.alpha})"
+
+
+@dataclass(frozen=True, slots=True)
+class GenericFamily:
+    """A generic font family keyword, such as ``serif`` or ``system-ui``.
+
+    ``font-family`` stores one of these for an unquoted generic keyword (so a
+    serializer writes it bare), while every family name, quoted or not, stays
+    a plain ``str``: ``"serif"`` (a family literally named "serif") and ``serif``
+    (the generic family) are different values.
+    """
+
+    keyword: str
+
+    def __repr__(self):
+        return f"GenericFamily({self.keyword!r})"
 
 
 # Length units. Conversion factors are applied by the cascade; this table is

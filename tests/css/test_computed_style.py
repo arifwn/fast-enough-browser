@@ -184,13 +184,14 @@ def test_line_height_number_is_inherited_as_a_number():
         '<div class="parent"><p class="child">x</p></div>', style
     )
 
-    assert (
-        resolver.computed_style(document.query_selector(".parent"))["line-height"]
-        == 1.5
-    )
-    assert (
-        resolver.computed_style(document.query_selector(".child"))["line-height"] == 1.5
-    )
+    # A number is a multiplier each child applies to its own font size, so
+    # it inherits as values.Number, not as pixels.
+    assert resolver.computed_style(document.query_selector(".parent"))[
+        "line-height"
+    ] == values.Number(1.5)
+    assert resolver.computed_style(document.query_selector(".child"))[
+        "line-height"
+    ] == values.Number(1.5)
 
 
 def test_absolute_and_viewport_lengths_compute_to_pixels():

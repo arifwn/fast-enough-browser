@@ -952,9 +952,12 @@ def test_a_has_rule_styles_exactly_the_elements_that_match():
 
 @pytest.mark.parametrize("reverse", [False, True])
 def test_style_sharing_keeps_each_value_type(reverse):
-    """``line-height: 1`` and ``1.0`` compute to ``1`` and ``1.0``, equal
-    under ``==`` but of different types; sharing must not hand one element
-    the other's value, in either call order."""
+    """``font-weight: 400`` and ``400.0`` compute to ``400`` and ``400.0``,
+    equal under ``==`` but of different types; sharing must not hand one
+    element the other's value, in either call order. ``line-height: 1`` and
+    ``1.0`` used to be the same pair, but since a computed number is
+    ``values.Number`` the two compute to one value, and the test pins that
+    the int-or-float origin of a number is erased."""
     from fastenough.dom import parse
 
     document = parse(
@@ -971,3 +974,6 @@ def test_style_sharing_keeps_each_value_type(reverse):
         for name in ("line-height", "font-weight"):
             assert type(actual[name]) is type(expected[name])
             assert actual[name] == expected[name]
+    leading = [p for p in paragraphs if "line-height" in p.attributes["style"]]
+    assert shared.computed_style(leading[0])["line-height"] == values.Number(1.0)
+    assert shared.computed_style(leading[1])["line-height"] == values.Number(1.0)
