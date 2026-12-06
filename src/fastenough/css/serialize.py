@@ -1,12 +1,14 @@
-"""Turn specified values, computed values and declaration blocks back into CSS text.
+"""Turn values, declaration blocks, selectors, rules and style sheets back
+into CSS text.
 
-This is a public module (roadmap step 7a), following CSSOM's serializing
-idioms ("2.1. Common Serializing Idioms"), CSS Values 4's math-function
-serialization ("10.13") and CSS Syntax 3's round-trip rule ("9.
-Serialization", the empty comment between tokens that would otherwise merge).
-Step 7b will serialize rules, whole style sheets and selectors on top of it.
+This is a public module (roadmap steps 7a and 7b), following CSSOM's
+serializing idioms ("2.1. Common Serializing Idioms") and rule
+serialization ("serialize a CSS rule"), CSS Nesting's absolutization
+("6. CSSOM"), CSS Values 4's math-function serialization ("10.13") and
+CSS Syntax 3's round-trip rule ("9. Serialization", the empty comment
+between tokens that would otherwise merge).
 
-The entry points:
+The value-level entry points (7a):
 
 - :func:`serialize_identifier`, :func:`serialize_string` and
   :func:`serialize_url` are the CSSOM idioms, exact to the spec.
@@ -28,25 +30,41 @@ The entry points:
   serialize into shorthand forms (CSSOM's "serialize a CSS value" through
   "serialize into a shorthand form") and a whole declaration block.
 
-Two documented deviations from the spec text, both matching what browsers
-do: a specified color serializes through :func:`~fastenough.css.values.serialize_color`
+The selector, rule and sheet entry points (7b):
+
+- :func:`serialize_selector` writes a compiled
+  :class:`~fastenough.css.selectors.Selector` or one
+  :class:`~fastenough.css.selectors.ComplexSelector` per CSSOM's
+  "serialize a selector", keeping the pseudo-class names as written and
+  absolutizing a nested rule's relative selector (CSS Nesting's ``cssom``).
+- :func:`serialize_rule` writes one rule of a parsed sheet per CSSOM's
+  "serialize a CSS rule", and :func:`serialize_stylesheet` writes a whole
+  :class:`~fastenough.css.stylesheet.StyleSheet`, optionally inlining
+  loaded imports for the CSS inliner.
+
+Three documented deviations from the spec text: a specified color
+serializes through :func:`~fastenough.css.values.serialize_color`
 (the source form is not kept, and CSSOM routes a declared sRGB value through
 the resolving rules anyway), and every number is written with full
 ``repr`` precision rather than CSSOM's six decimals, because every
-serialization here must parse back to the exact same value. A color's alpha
+serialization here must parse back to the exact same value, and a child
+rule's indent is the spec's fixed two spaces rather than one that grows
+with depth, which is what browsers produce (CSSOM issue 5494) and what
+keeps the text linear in nesting depth. A color's alpha
 is the one place the spec itself rounds (CSS Color 4 "16.1.2" writes six
 decimals), so a color round-trips up to its serialized form, which is the
 most any CSSOM-conformant serializer can promise.
 
 This module may import ``tokenizer``, ``parser``, ``values``,
-``properties`` and ``_calc``; nothing in those modules imports it back.
+``properties``, ``selectors``, ``stylesheet`` and ``_calc``; nothing in
+those modules imports it back.
 """
 
 from __future__ import annotations
 
 import math
 
-from . import _calc, parser, properties, values
+from . import _calc, parser, properties, selectors, stylesheet, values
 
 __all__ = [
     "serialize_computed",
@@ -54,9 +72,12 @@ __all__ = [
     "serialize_identifier",
     "serialize_math_function",
     "serialize_number",
+    "serialize_rule",
+    "serialize_selector",
     "serialize_shorthand",
     "serialize_specified",
     "serialize_string",
+    "serialize_stylesheet",
     "serialize_url",
 ]
 
@@ -246,6 +267,165 @@ def component_values_text(items):
             parts.append(component.source_text)
             frame[3] = key
     return "".join(parts)
+
+
+# -- Selectors -------------------------------------------------------------------
+
+# The first spelling of each no-argument pseudo-class filter, used when a
+# compound records no source name: a hand-built compound, or one of the
+# implicit ``&`` compounds that ``parse_relative_complex`` prepends.
+_CANONICAL_PSEUDO_NAMES = {}
+for _name, _filter in selectors._SIMPLE_PSEUDO_CLASSES.items():
+    _CANONICAL_PSEUDO_NAMES.setdefault(_filter, _name)
+
+
+def serialize_selector(selector):
+    """CSSOM's "serialize a group of selectors" over a compiled selector.
+
+    ``selector`` is a :class:`~fastenough.css.selectors.Selector` (the list
+    is joined with ``, ``) or one
+    :class:`~fastenough.css.selectors.ComplexSelector`. Compounds are
+    written in order with a single space around every combinator (one space
+    for the descendant), identifiers and strings through the CSSOM idioms,
+    ``An+B`` through CSS Syntax 3's rule, and every pseudo-class through the
+    name as written (``_Compound.filter_sources``), so ``:first-child`` and
+    ``:-webkit-autofill`` keep their spellings and a type selector or an
+    attribute name keeps its case.
+
+    A nested rule's selector serializes absolutized, per CSS Nesting's
+    ``cssom``: the implicit ``&`` that ``compile_relative`` inserted is
+    written out, so ``> .foo`` becomes ``& > .foo`` and ``.foo`` becomes
+    ``& .foo``, while a written ``&`` stays ``&``. Items a forgiving
+    ``:is()``/``:where()`` list dropped at parse time are not serialized:
+    Selectors 4 makes them disappear from the selector's meaning, and a
+    browser's ``selectorText`` shows the surviving items only. An
+    ``<An+B>`` spelling is not kept: ``:nth-child(odd)`` serializes as
+    ``:nth-child(2n+1)`` and ``:nth-child(0n+5)`` as ``:nth-child(5)``,
+    which is what the Syntax rule and browsers produce. A ``:heading(...)``
+    argument serializes its levels sorted (the parse keeps a set), and an
+    attribute value always serializes as a string, with the ``s`` flag
+    dropped because CSSOM defines only the ``i`` flag's serialization.
+    """
+    if isinstance(selector, selectors.ComplexSelector):
+        return _complex_text(selector)
+    return ", ".join(_complex_text(item) for item in selector.selectors)
+
+
+def _complex_text(selector):
+    """CSSOM's "serialize a selector": one complex selector."""
+    parts = []
+    last = len(selector.compounds) - 1
+    for index, compound in enumerate(selector.compounds):
+        parts.append(_compound_text(compound))
+        if index != last:
+            combinator = selector.combinators[index]
+            parts.append(combinator if combinator == " " else f" {combinator} ")
+    return "".join(parts)
+
+
+def _compound_text(compound):
+    """CSSOM's "serialize a selector" over one compound, without namespaces.
+
+    A type selector keeps its written case (``_Compound.type_name_case``);
+    there are no namespace prefixes here, so a universal is just ``*``.
+    """
+    parts = []
+    if compound.type_name == "*":
+        parts.append("*")
+    elif compound.type_name is not None:
+        case = compound.type_name_case
+        parts.append(
+            serialize_identifier(case if case is not None else compound.type_name)
+        )
+    sources = compound.filter_sources
+    for index, item in enumerate(compound.filters):
+        source = sources[index] if index < len(sources) else None
+        parts.append(_filter_text(item, source))
+    return "".join(parts)
+
+
+def _pseudo_name(item, source):
+    """A pseudo-class's name: as written, else its canonical spelling."""
+    if source is not None:
+        return source
+    canonical = _CANONICAL_PSEUDO_NAMES.get(item)
+    if canonical is not None:
+        return canonical
+    if item[0] in ("nth", "nth-of"):
+        return item[1]
+    return item[0]
+
+
+def _nth_text(a, b):
+    """CSS Syntax 3's "serialize an <An+B> value"."""
+    if a == 0:
+        return str(b)
+    if a == 1:
+        text = "n"
+    elif a == -1:
+        text = "-n"
+    else:
+        text = f"{a}n"
+    if b > 0:
+        return text + "+" + str(b)
+    if b < 0:
+        return text + str(b)
+    return text
+
+
+def _filter_text(item, source):
+    """CSSOM's "serialize a simple selector" over one filter."""
+    if isinstance(item, selectors._Nesting):
+        return "&"
+    kind = item[0]
+    if kind == "id":
+        return "#" + serialize_identifier(item[1])
+    if kind == "class":
+        return "." + serialize_identifier(item[1])
+    if kind == "attr":
+        # CSSOM: "[" + the name as an identifier + the operator + the value
+        # as a string, " i" when the case-insensitivity flag is present (the
+        # "s" spelling is the default and is not kept).
+        name_case = item[2] if item[2] is not None else item[1]
+        text = "[" + serialize_identifier(name_case)
+        if item[3] is not None:
+            text += item[3] + serialize_string(item[4])
+        if item[5]:
+            text += " i"
+        return text + "]"
+    name = _pseudo_name(item, source)
+    if kind == "nth":
+        # ":first-child" and its kin are argument-less spellings of an nth
+        # filter; a source (or canonical name) that differs from the
+        # filter's own function name takes no argument.
+        if name.lower() != item[1]:
+            return ":" + name
+        return f":{name}({_nth_text(item[2], item[3])})"
+    if kind == "nth-of":
+        return f":{name}({_nth_text(item[2], item[3])} of " + _group_text(item[4]) + ")"
+    if kind in selectors._LOGICAL_FUNCTIONS:
+        return f":{name}({_group_text(item[1])})"
+    if kind == "has":
+        return f":{name}({_has_items_text(item[1])})"
+    if kind == "heading":
+        if item[1] is None:
+            return ":" + name
+        return f":{name}({', '.join(str(level) for level in sorted(item[1]))})"
+    return ":" + name
+
+
+def _group_text(selectors_):
+    """A comma-separated group of complex selectors."""
+    return ", ".join(_complex_text(selector) for selector in selectors_)
+
+
+def _has_items_text(items):
+    """:has() items: a leading ``>``, ``+`` or ``~`` and a space, or nothing
+    for the descendant combinator."""
+    return ", ".join(
+        ("" if combinator == " " else combinator + " ") + _complex_text(selector)
+        for combinator, selector in items
+    )
 
 
 # -- Values ---------------------------------------------------------------------
@@ -899,3 +1079,335 @@ def serialize_declaration_block(longhands, *, computed=False):
     if not parts:
         return ""
     return "; ".join(part[:-1] for part in parts) + ";"
+
+
+# -- Rules and style sheets ------------------------------------------------------
+
+
+def serialize_rule(rule):
+    """CSSOM's "serialize a CSS rule" for every rule of a parsed sheet.
+
+    A style rule is the serialized selector group, ``" {"``, the
+    declaration block (from :attr:`~fastenough.css.stylesheet.StyleRule.longhands`,
+    so unknown properties stay dropped), the nested rules and ``"}"``: on
+    one line when there are no nested rules (``a { color: red; }``,
+    ``a { }``), otherwise the declarations and each child rule on their
+    own lines, as the CSSOM draft and WPT's
+    ``nested-declarations-cssom-whitespace.html`` specify. The two-space
+    indent is the spec's fixed two spaces, not cumulative: a child at any
+    depth has its first line indented once and its own lines relative to
+    itself, which is what browsers produce (CSSOM issue 5494) and what
+    keeps the text linear in nesting depth. A
+    :class:`~fastenough.css.stylesheet.NestedDeclarationsRule` serializes
+    as its declaration block alone (CSS Nesting's ``cssom``), and one with
+    no valid longhands is the empty string, which a parent skips.
+
+    ``@media``, ``@supports`` and ``@layer`` blocks serialize their parsed
+    media, condition and name, the child rules indented like a style
+    rule's, and an empty block as ``name { }`` (the draft's steps would
+    leave a blank line there; the style rule's both-empty case is the
+    model, as in CSS Cascade's ``@layer foo.bar { }`` example). A
+    ``@layer a, b;`` statement joins its names with ``, ``. An ``@import``
+    rule writes the URL, then ``layer`` / ``layer(name)``, ``supports()``
+    and the media list, each through its normalized form. Raw at-rules
+    (``@charset``, ``@font-face``, ``@keyframes``, ``@container``,
+    ``@scope`` and unknown names) keep their source prelude and block
+    through :func:`component_values_text`, framed as
+    ``@name prelude { content }`` or ``@name prelude;``.
+
+    Deeply nested rules serialize through an explicit stack, so nesting
+    depth is no limit, like the parser.
+    """
+    return _rule_text(rule)
+
+
+def serialize_stylesheet(sheet, *, include_imports=False):
+    """Serialize a :class:`~fastenough.css.stylesheet.StyleSheet`.
+
+    The rules are joined by newlines. An :class:`ImportRule` serializes as
+    the ``@import`` rule, never as the imported sheet's contents.
+
+    With ``include_imports=True`` each successfully loaded import is
+    replaced by its sheet's rules, wrapped so the meaning stays the same:
+    ``@layer`` for a layer (anonymous for a bare ``layer``), ``@supports``
+    for a supports condition and ``@media`` for a media list, with the
+    media list outermost so the layer is declared exactly when the
+    original import's media matches, as the resolver indexes it.
+
+    An import is kept as the ``@import`` rule when it did not load (a
+    failed load still declares its layer) or when its sheet itself contains
+    an ``@import`` (loaded or not): an import inside a wrapping block is
+    dropped on reparse, so no wrapping preserves its position. A kept
+    import also pins every import before it, because inlined content would
+    end the import section and drop it on reparse; the imports after the
+    last kept one are the ones inlined, which keeps every rule's position.
+    This is the CSS inliner's main need.
+    """
+    cutoff = _inline_cutoff(sheet.rules) if include_imports else -1
+    parts = []
+    for index, rule in enumerate(sheet.rules):
+        if (
+            include_imports
+            and index > cutoff
+            and isinstance(rule, stylesheet.ImportRule)
+            and rule.stylesheet is not None
+            and not _sheet_has_imports(rule.stylesheet)
+        ):
+            text = _inlined_import_text(rule)
+            if text:
+                parts.append(text)
+            continue
+        text = _rule_text(rule)
+        if text:
+            parts.append(text)
+    return "\n".join(parts)
+
+
+def _layer_path_text(segments):
+    """A layer name: its segments joined with ``.``, each an identifier."""
+    return ".".join(serialize_identifier(segment) for segment in segments)
+
+
+def _visible_children(rules):
+    """The child rules whose serialization is not the empty string.
+
+    CSSOM's group serializations skip a rule that serializes to ``""``,
+    which here is a nested declarations rule with no valid longhands.
+    """
+    result = []
+    for child in rules:
+        if isinstance(child, stylesheet.NestedDeclarationsRule) and not (
+            serialize_declaration_block(child.longhands)
+        ):
+            continue
+        result.append(child)
+    return result
+
+
+def _block_header(rule):
+    """The opening line text of a block at-rule, without the brace."""
+    if isinstance(rule, stylesheet.MediaRule):
+        media = "" if rule.media is None else str(rule.media)
+        # An empty media list is written without a space: "@media {".
+        return ("@media " if media else "@media") + media + " {"
+    if isinstance(rule, stylesheet.SupportsRule):
+        condition = "" if rule.condition is None else str(rule.condition)
+        return ("@supports " if condition else "@supports") + condition + " {"
+    if rule.name is None:
+        return "@layer {"
+    return "@layer " + _layer_path_text(rule.name) + " {"
+
+
+def _start_rule(rule, prefix, lines):
+    """Write one rule's own lines, returning its open group frame or None.
+
+    ``prefix`` applies to the rule's first line only, so a parent indents
+    a child item with two spaces whatever the depth; the child's own
+    lines and closing brace stay relative to the child. That is the
+    browsers' output (CSSOM issue 5494) and it keeps the text linear in
+    nesting depth. A frame is ``[children, next index]``; the caller
+    writes the children and the closing ``}`` line when they run out.
+    Single-line rules return ``None``.
+    """
+    if isinstance(rule, stylesheet.NestedDeclarationsRule):
+        # CSS Nesting's cssom: the nested declarations rule is its
+        # declaration block, with no selector and no braces.
+        text = serialize_declaration_block(rule.longhands)
+        if text:
+            lines.append(prefix + text)
+        return None
+    if isinstance(rule, stylesheet.StyleRule):
+        header = f"{serialize_selector(rule.selector)} {{"
+        decls = serialize_declaration_block(rule.longhands)
+        children = _visible_children(rule.rules)
+        if not children:
+            lines.append(
+                f"{prefix}{header} {decls} }}" if decls else prefix + header + " }"
+            )
+            return None
+        lines.append(prefix + header)
+        if decls:
+            # CSSOM prepends the declarations to the child rules as one item.
+            lines.append("  " + decls)
+        return [children, 0]
+    if isinstance(
+        rule, (stylesheet.MediaRule, stylesheet.SupportsRule, stylesheet.LayerBlockRule)
+    ):
+        children = _visible_children(rule.rules)
+        header = prefix + _block_header(rule)
+        if not children:
+            lines.append(header + " }")
+            return None
+        lines.append(header)
+        return [children, 0]
+    if isinstance(rule, stylesheet.LayerStatementRule):
+        names = ", ".join(_layer_path_text(name) for name in rule.names)
+        lines.append(f"{prefix}@layer {names};")
+        return None
+    if isinstance(rule, stylesheet.ImportRule):
+        lines.append(prefix + _import_text(rule))
+        return None
+    if isinstance(rule, parser.AtRule):
+        lines.append(prefix + _raw_at_rule_text(rule))
+        return None
+    raise TypeError(f"cannot serialize a rule of type {type(rule).__name__}")
+
+
+def _rule_text(rule):
+    """One rule's serialization, nested rules included, iteratively.
+
+    The parser walks deeply nested blocks with an explicit stack; this
+    matches it, so 10,000 nested rules serialize without recursion.
+    """
+    lines = []
+    stack = []
+    current, prefix = rule, ""
+    while True:
+        frame = _start_rule(current, prefix, lines)
+        if frame is None:
+            while True:
+                if not stack:
+                    return "\n".join(lines)
+                top = stack[-1]
+                if top[1] < len(top[0]):
+                    current, prefix = top[0][top[1]], "  "
+                    top[1] += 1
+                    break
+                lines.append("}")
+                stack.pop()
+        else:
+            stack.append(frame)
+            # Descend into the frame's first child.
+            current, prefix = frame[0][0], "  "
+            frame[1] = 1
+
+
+def _supports_argument_text(condition):
+    """The inner text of an import's ``supports()`` condition.
+
+    A declaration term's normalized text is parenthesized and the function
+    already supplies the parentheses, so one pair that wraps the whole
+    text is dropped: ``supports(display: flex)``, not
+    ``supports((display: flex))``. The reparse accepts both; this is the
+    form browsers write.
+    """
+    text = str(condition)
+    if not (text.startswith("(") and text.endswith(")")):
+        return text
+    depth = 0
+    for index, char in enumerate(text):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0 and index != len(text) - 1:
+                # The first group ends before the text does: not one pair.
+                return text
+    return text[1:-1] if depth == 0 else text
+
+
+def _import_text(rule):
+    """An ``@import`` rule: URL, layer, supports condition, media list."""
+    parts = ["@import " + serialize_url(rule.href)]
+    if rule.layer is not None:
+        if isinstance(rule.layer[0], stylesheet.AnonymousLayer):
+            # A bare "layer" keyword: the anonymous layer has no name.
+            parts.append(" layer")
+        else:
+            parts.append(" layer(" + _layer_path_text(rule.layer) + ")")
+    if rule.supports is not None:
+        parts.append(" supports(" + _supports_argument_text(rule.supports) + ")")
+    if rule.media is not None and str(rule.media):
+        # CSSOM writes the media only when the list is not empty.
+        parts.append(" " + str(rule.media))
+    return "".join(parts) + ";"
+
+
+def _raw_at_rule_text(rule):
+    """A raw at-rule in its source form: prelude and block as written."""
+    prelude = component_values_text(rule.prelude).strip()
+    header = "@" + rule.name + (" " + prelude if prelude else "")
+    if rule.content is None:
+        return header + ";"
+    content = component_values_text(rule.content).strip()
+    if not content:
+        return header + " { }"
+    return f"{header} {{ {content} }}"
+
+
+def _sheet_has_imports(sheet):
+    """Whether the sheet contains an ``@import``, loaded or not.
+
+    Imports are only parsed at a sheet's top level, so one scan suffices.
+    An import inside a wrapping block would be dropped on reparse, so an
+    import whose sheet has one stays as the ``@import`` rule.
+    """
+    return any(isinstance(rule, stylesheet.ImportRule) for rule in sheet.rules)
+
+
+def _inline_cutoff(rules):
+    """The index of the last import that must stay an ``@import`` rule.
+
+    Only the imports after it are inlined: their wrapped rules keep their
+    position after every kept import, so the import section stays valid
+    and every rule keeps its source position. An import is kept when it
+    did not load, or when its sheet itself contains an import.
+    """
+    cutoff = -1
+    for index, rule in enumerate(rules):
+        if isinstance(rule, stylesheet.ImportRule) and (
+            rule.stylesheet is None or _sheet_has_imports(rule.stylesheet)
+        ):
+            cutoff = index
+    return cutoff
+
+
+def _wrap_block(header, items):
+    """Wrap a group's child items, already indented, in one block.
+
+    ``items`` is the block's children with each one's first line indented
+    two spaces, or ``""`` when there are none.
+    """
+    if not items:
+        return header + " { }"
+    return header + " {\n" + items + "\n}"
+
+
+def _group_items(rules):
+    """A group's child rules, each one's first line indented two spaces."""
+    items = [text for text in (_rule_text(rule) for rule in rules) if text]
+    return "\n".join("  " + item for item in items)
+
+
+def _inlined_import_text(rule):
+    """A loaded import's contents, wrapped so the meaning stays the same.
+
+    The wraps nest media outermost, supports, then layer, because the
+    resolver indexes an import's layer only when its supports condition
+    and media both match; an ``@layer`` block inside them declares the
+    layer under exactly the same conditions. The first wrap takes the
+    imported rules as its items and every later one takes the previous
+    block as its single item. With no layer, supports condition or media
+    list the rules are already top-level and need no wrap.
+    """
+    wraps = []
+    if rule.layer is not None:
+        if isinstance(rule.layer[0], stylesheet.AnonymousLayer):
+            wraps.append("@layer")
+        else:
+            wraps.append("@layer " + _layer_path_text(rule.layer))
+    if rule.supports is not None:
+        wraps.append("@supports " + str(rule.supports))
+    if rule.media is not None and str(rule.media):
+        wraps.append("@media " + str(rule.media))
+    if not wraps:
+        return "\n".join(
+            text
+            for text in (_rule_text(child) for child in rule.stylesheet.rules)
+            if text
+        )
+    body = _group_items(rule.stylesheet.rules)
+    for index, header in enumerate(wraps):
+        items = body if index == 0 else "  " + body
+        body = _wrap_block(header, items)
+    return body

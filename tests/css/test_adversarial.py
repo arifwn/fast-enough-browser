@@ -1362,3 +1362,116 @@ def test_serialization_never_prints_unbounded_numbers():
         assert "inf" not in text
         assert "nan" not in text
         assert not text.startswith("-0")
+
+
+# Serialization of rules, style sheets and selectors (roadmap step 7b).
+# ``serialize_rule`` walks nested rules with an explicit stack like the
+# parser, and the flat two-space indent keeps the text linear in depth.
+
+
+def test_10000_nested_media_blocks_serialize_linearly():
+    def measure(depth):
+        source = "@media all {" * depth + "p { color: red }" + "}" * depth
+        sheet = css.parse_stylesheet(source)
+
+        def run():
+            serialize.serialize_stylesheet(sheet)
+
+        return _best_time(run, runs=1)
+
+    small = measure(2_500)
+    large = measure(10_000)
+
+    assert large < small * 8, f"4x the depth took {large / small:.1f}x as long"
+
+
+def test_10000_nested_media_blocks_serialize_without_recursion():
+    depth = 10_000
+    source = "@media all {" * depth + "p { color: red }" + "}" * depth
+    sheet = css.parse_stylesheet(source)
+
+    text = serialize.serialize_stylesheet(sheet)
+
+    assert text.count("@media") == depth
+    # The flat indent keeps the text proportional to the depth.
+    assert len(text) < depth * 40
+    # The text parses back and is a fixed point.
+    reparsed = css.parse_stylesheet(text)
+    assert serialize.serialize_stylesheet(reparsed) == text
+
+
+def test_a_10000_deep_style_rule_input_serializes():
+    """The ``&`` depth cap drops nested style rules past 33 levels, so the
+    input is 10,000 rules deep but the surviving chain is shallow; both the
+    parse and the serialization stay linear in the input."""
+    depth = 10_000
+    source = ".a {" * depth + "color: red" + "}" * depth
+    sheet = css.parse_stylesheet(source)
+    assert len(list(sheet.style_rules())) == selectors.MAX_NESTING_DEPTH + 1
+
+    text = serialize.serialize_stylesheet(sheet)
+
+    assert text.count("{") == selectors.MAX_NESTING_DEPTH + 1
+    assert serialize.serialize_stylesheet(css.parse_stylesheet(text)) == text
+
+
+def test_10000_nested_child_rules_serialize_linearly():
+    """A style rule with 10,000 nested children, the width the ``&`` cap
+    does not bound."""
+
+    def measure(count):
+        source = ".a {" + ".x { color: red }" * count + "}"
+        sheet = css.parse_stylesheet(source)
+
+        def run():
+            serialize.serialize_stylesheet(sheet)
+
+        return _best_time(run, runs=1)
+
+    small = measure(2_500)
+    large = measure(10_000)
+
+    assert large < small * 8, f"4x the children took {large / small:.1f}x as long"
+
+
+def test_a_10000_item_selector_list_serializes_linearly():
+    def measure(count):
+        text = ", ".join(f".c{index}" for index in range(count))
+        (rule,) = css.parse_stylesheet(text + " { color: red }").rules
+
+        def run():
+            serialize.serialize_rule(rule)
+
+        return _best_time(run, runs=1)
+
+    small = measure(2_500)
+    large = measure(10_000)
+
+    assert large < small * 8, f"4x the items took {large / small:.1f}x as long"
+
+
+def test_a_selector_at_the_logical_depth_cap_serializes():
+    depth = selectors.MAX_NESTING_DEPTH
+    text = ":is(" * depth + "p" + ")" * depth + " { color: red }"
+    (rule,) = css.parse_stylesheet(text).rules
+
+    out = serialize.serialize_rule(rule)
+
+    assert out == ":is(" * depth + "p" + ")" * depth + (" { color: rgb(255, 0, 0); }")
+    assert serialize.serialize_stylesheet(css.parse_stylesheet(out)) == out
+
+
+def test_selector_serialization_scales_with_logical_depth():
+    def measure(depth):
+        text = ":is(" * depth + "p" + ")" * depth + " { color: red }"
+        (rule,) = css.parse_stylesheet(text).rules
+
+        def run():
+            serialize.serialize_rule(rule)
+
+        return _best_time(run, runs=3)
+
+    small = measure(8)
+    large = measure(32)
+
+    assert large < small * 12, f"4x the depth took {large / small:.1f}x as long"

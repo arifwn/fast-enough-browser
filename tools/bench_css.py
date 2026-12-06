@@ -86,6 +86,26 @@ def serialize_blocks(text, runs=RUNS):
     return best, len(blocks)
 
 
+def serialize_sheet(text, runs=RUNS):
+    """Time serializing a whole parsed sheet back to text, best of runs.
+
+    Selectors, declaration blocks, nested rules and at-rules included
+    (roadmap step 7b). The sheet is parsed first, so only the
+    serialization is measured.
+    """
+    from fastenough.css import serialize
+
+    sheet = fastenough_css.parse_stylesheet(text)
+    best = None
+    for _ in range(runs):
+        start = time.perf_counter()
+        serialize.serialize_stylesheet(sheet)
+        elapsed = time.perf_counter() - start
+        if best is None or elapsed < best:
+            best = elapsed
+    return best, len(sheet.rules)
+
+
 def main():
     serialize_mode = "--serialize" in sys.argv[1:]
     inputs = [
@@ -96,7 +116,7 @@ def main():
     if serialize_mode:
         print(
             f"{'input':<12} {'size':>10} {'tokenize':>10} {'parse':>10}"
-            f" {'serialize':>10} {'blocks':>8}"
+            f" {'blocks':>10} {'sheet':>10} {'rules':>8}"
         )
     else:
         print(f"{'input':<12} {'size':>10} {'tokenize':>10} {'parse':>10}")
@@ -108,8 +128,12 @@ def main():
             f" {parse_time * 1000:>8.1f}ms"
         )
         if serialize_mode:
-            serialize_time, count = serialize_blocks(text)
-            line += f" {serialize_time * 1000:>8.1f}ms {count:>8,}"
+            blocks_time, block_count = serialize_blocks(text)
+            sheet_time, _rule_count = serialize_sheet(text)
+            line += (
+                f" {blocks_time * 1000:>8.1f}ms {sheet_time * 1000:>8.1f}ms"
+                f" {block_count:>8,}"
+            )
         print(line)
 
 

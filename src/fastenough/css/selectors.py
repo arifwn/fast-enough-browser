@@ -389,6 +389,13 @@ class _Compound:
     type_name: str | None  # None or "*" match any element
     filters: tuple
     type_name_case: str | None = None  # the type name as written, before lowercasing
+    # The pseudo-class names as written, one entry per filter, aligned by
+    # index: the written spelling for a pseudo-class filter (whose parse may
+    # normalize it away, ":first-child" becoming an nth filter and
+    # ":-webkit-autofill" a state filter) and None for every other filter.
+    # Step 7b's serializer reads this; matching, specificity and the rule
+    # indexes never do, so it is free on the cascade's hot path.
+    filter_sources: tuple[str | None, ...] = ()
 
 
 class _Nesting:
@@ -1070,21 +1077,28 @@ class _Parser:
             type_name = type_name_case.lower()
 
         filters = []
+        sources = []  # the pseudo-class names as written, aligned with filters
         while True:
             char = self.peek()
             if char == "#":
                 self.pos += 1
                 filters.append(("id", self.parse_ident()))
+                sources.append(None)
             elif char == ".":
                 self.pos += 1
                 filters.append(("class", self.parse_ident()))
+                sources.append(None)
             elif char == "[":
                 filters.append(self.parse_attribute())
+                sources.append(None)
             elif char == ":":
-                filters.append(self.parse_pseudo())
+                item, source = self.parse_pseudo()
+                filters.append(item)
+                sources.append(source)
             elif char == "&":
                 self.pos += 1
                 filters.append(self.nesting())
+                sources.append(None)
                 self.saw_nesting = True
             elif char == "|":
                 self.error("namespaces are not supported")
@@ -1093,7 +1107,7 @@ class _Parser:
 
         if type_name is None and not filters:
             self.error("expected a selector")
-        return _Compound(type_name, tuple(filters), type_name_case)
+        return _Compound(type_name, tuple(filters), type_name_case, tuple(sources))
 
     def parse_attribute(self) -> tuple:
         self.pos += 1  # [
@@ -1135,22 +1149,31 @@ class _Parser:
         self.pos += 1
         return ("attr", name, name_case, operator, value, case_insensitive)
 
-    def parse_pseudo(self) -> tuple:
+    def parse_pseudo(self) -> tuple[tuple, str]:
+        """Parse one pseudo-class: its filter and the name as written.
+
+        The written name is returned separately (``parse_pseudo``'s second
+        item) because the filter often normalizes it away: ":first-child"
+        becomes an nth filter and ":-webkit-autofill" a state filter. It is
+        kept in ``_Compound.filter_sources`` for serialization; matching,
+        specificity and the rule indexes read the filter only.
+        """
         self.pos += 1  # :
         if self.peek() == ":":
             self.error("pseudo-elements are not supported")
-        name = self.parse_ident().lower()
+        written = self.parse_ident()
+        name = written.lower()
 
         if self.peek() != "(":
             if name in _SIMPLE_PSEUDO_CLASSES:
-                return _SIMPLE_PSEUDO_CLASSES[name]
+                return _SIMPLE_PSEUDO_CLASSES[name], written
             self.error(f"unsupported pseudo-class ':{name}'")
 
         self.pos += 1  # (
         if name == "heading":
             levels = self.parse_heading_levels()
             self.pos += 1  # )
-            return ("heading", levels)
+            return ("heading", levels), written
         if name in _LOGICAL_FUNCTIONS:
             if self.depth >= MAX_NESTING_DEPTH:
                 self.depth_error(
@@ -1169,9 +1192,9 @@ class _Parser:
                 self.relative = outer_relative
                 self.depth -= 1
             self.pos += 1  # )
-            return (name, tuple(selectors_))
+            return (name, tuple(selectors_)), written
         if name in _NTH_FUNCTIONS:
-            return self.parse_nth(name)
+            return self.parse_nth(name), written
         if name == "has":
             if self.in_has:
                 self.error("':has()' is not valid within ':has()'")
@@ -1192,7 +1215,7 @@ class _Parser:
                 self.in_has = outer_has
                 self.depth -= 1
             self.pos += 1  # )
-            return ("has", tuple(items))
+            return ("has", tuple(items)), written
         self.error(f"unsupported pseudo-class ':{name}()'")
 
     def parse_heading_levels(self) -> frozenset[int]:
