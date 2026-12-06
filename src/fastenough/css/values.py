@@ -85,7 +85,23 @@ class Percentage:
         return f"Percentage({self.value})"
 
 
-@dataclass(frozen=True, slots=True)
+def _signed_key(node):
+    """A comparison key for a calculation tree that tells ``-0.0`` from
+    ``0.0``: inside a calculation the sign of a zero is observable
+    (``1 / -0`` is negative infinity), while plain ``==`` and ``hash`` treat
+    the two zeros as equal."""
+    if isinstance(node, float):
+        return (node, math.copysign(1.0, node))
+    if isinstance(node, Percentage):
+        return ("%", node.value, math.copysign(1.0, node.value))
+    if isinstance(node, Length):
+        return (node.unit, node.value, math.copysign(1.0, node.value))
+    if isinstance(node, tuple):
+        return tuple(_signed_key(child) for child in node)
+    return node
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class Calc:
     """A math function value: ``calc()``, ``min()``, ``max()`` or ``clamp()``.
 
@@ -106,7 +122,9 @@ class Calc:
 
     The class is frozen and every number in the tree is a ``float``, so
     computed ``Calc`` values hash and compare by value and the cascade's
-    style sharing keeps working with them.
+    style sharing keeps working with them. Equality tells ``-0.0`` from
+    ``0.0`` inside the tree, because the sign of a zero changes what a
+    calculation resolves to.
     """
 
     expression: tuple
@@ -125,6 +143,21 @@ class Calc:
         from . import _calc
 
         return _calc.resolve_calc(self, basis)
+
+    def _key(self):
+        return (_signed_key(self.expression), self.minimum, self.maximum)
+
+    def __eq__(self, other):
+        # Equality and hashing keep the sign of every zero in the tree, so
+        # the cascade's style sharing never merges two values that resolve
+        # differently, such as ``1px * 1px / min(0%, 0px * -1)`` and
+        # ``1px * 1px / min(0%, 0px)``.
+        if not isinstance(other, Calc):
+            return NotImplemented
+        return self._key() == other._key()
+
+    def __hash__(self):
+        return hash(self._key())
 
     def __repr__(self):
         return (

@@ -460,14 +460,22 @@ def _evaluate(node, basis):
 
 def _finalize(value, minimum, maximum):
     """The top-level rules: NaN to zero, then the property's range, then
-    the finite clamp."""
+    the finite clamp.
+
+    A top-level ``-0.0`` becomes ``0.0``: the sign of a zero only matters
+    inside a calculation, and the cascade's style sharing treats equal
+    values of one type as one value, so a kept ``-0.0`` would make
+    ``padding-left: 0`` compute to ``-0.0`` or ``0.0`` depending on which
+    element was computed first. Adding ``0.0`` turns only ``-0.0`` into
+    ``0.0``.
+    """
     if math.isnan(value):
         value = 0.0
     if minimum is not None and value < minimum:
         value = minimum
     if maximum is not None and value > maximum:
         value = maximum
-    return _clamp_finite(value)
+    return _clamp_finite(value) + 0.0
 
 
 def resolve_calc(calc, basis):
@@ -654,5 +662,6 @@ def compute(calc, resolve_length, percent_basis):
     if kind == "number":
         return _finalize(value, calc.minimum, calc.maximum)
     if kind == "percent":
-        return values.Percentage(_finite(value))
+        # A top-level percentage drops the sign of a zero, as _finalize does.
+        return values.Percentage(_finite(value) + 0.0)
     return values.Calc(_sanitize(value), minimum=calc.minimum, maximum=calc.maximum)

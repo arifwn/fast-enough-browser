@@ -626,6 +626,54 @@ def test_computed_calcs_with_equal_values_share_through_interning():
     assert hash(first["width"]) == hash(second["width"])
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("name", "negative_zero", "zero", "expected"),
+    [
+        ("padding-left", "calc(0px * -1)", "0", "0.0"),
+        ("margin-left", "calc(-1 * 0px)", "0px", "0.0"),
+        ("width", "calc(0% * -1)", "0%", "Percentage(0.0)"),
+    ],
+)
+def test_a_top_level_negative_zero_computes_to_zero_in_any_order(
+    name, negative_zero, zero, expected, reverse
+):
+    # Style sharing treats equal values of one type as one value, so a kept
+    # -0.0 would decide the result of a plain zero computed after it.
+    order = [negative_zero, zero][:: -1 if reverse else 1]
+    html = "".join(f'<p style="{name}: {value}"></p>' for value in order)
+    document = parse(html)
+    resolver = css.StyleResolver(user_agent=())
+    for element in document.query_selector_all("p"):
+        value = resolver.computed_style(element)[name]
+        assert repr(value) == expected
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_style_sharing_keeps_the_sign_of_a_zero_inside_a_calc(reverse):
+    negative = "calc(1px * 1px / min(0%, 0px * -1))"
+    positive = "calc(1px * 1px / min(0%, 0px))"
+    order = [negative, positive][:: -1 if reverse else 1]
+    html = "".join(f'<p style="margin-left: {value}"></p>' for value in order)
+    document = parse(html)
+    resolver = css.StyleResolver(user_agent=())
+    results = {}
+    for element, text in zip(document.query_selector_all("p"), order, strict=True):
+        value = resolver.computed_style(element)["margin-left"]
+        assert isinstance(value, values.Calc)
+        results[text] = value.resolve(0)
+    assert results[negative] == -sys.float_info.max
+    assert results[positive] == sys.float_info.max
+
+
+def test_calc_equality_tells_the_zeros_apart():
+    negative = values.Calc(("sum", (values.Percentage(10.0), -0.0)))
+    positive = values.Calc(("sum", (values.Percentage(10.0), 0.0)))
+    assert negative != positive
+    assert negative == values.Calc(("sum", (values.Percentage(10.0), -0.0)))
+    assert hash(negative) == hash(values.Calc(("sum", (values.Percentage(10.0), -0.0))))
+
+
 # -- A randomized comparison against a reference evaluation --------------------
 
 
