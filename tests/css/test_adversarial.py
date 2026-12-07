@@ -1622,3 +1622,43 @@ def test_a_long_mixed_selector_list_matches_and_never_matches_elements():
         document.query_selector_all(", ".join(f".c{i}::after" for i in range(count)))
         == []
     )
+
+
+# -- Roadmap step 9b: huge gradients and background layer lists --------------------
+
+
+def test_a_gradient_with_10000_stops_parses_and_serializes_linearly():
+    def measure(count):
+        stops = ", ".join(
+            f"rgb({index % 256} 0 0) {index % 100}%" for index in range(count)
+        )
+        text = "linear-gradient(" + stops + ")"
+
+        def run():
+            parsed = properties.parse_declaration("background-image", text)
+            serialize.serialize_specified(
+                "background-image", parsed["background-image"]
+            )
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_500)
+    large = measure(10_000)
+
+    assert large < small * 6, f"4x the stops took {large / small:.1f}x as long"
+
+
+def test_a_background_with_10000_layers_parses_and_serializes_linearly():
+    def measure(count):
+        text = ", ".join("url(a) no-repeat" for _ in range(count)) + ", red"
+
+        def run():
+            parsed = properties.parse_declaration("background", text)
+            serialize.serialize_shorthand("background", parsed)
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_500)
+    large = measure(10_000)
+
+    assert large < small * 6, f"4x the layers took {large / small:.1f}x as long"

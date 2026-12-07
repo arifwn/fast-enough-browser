@@ -58,6 +58,24 @@ def _equal(first, second):
         ) == parser.source_text(second.value)
     if isinstance(first, values.Color) and isinstance(second, values.Color):
         return values.serialize_color(first) == values.serialize_color(second)
+    if isinstance(first, values.Position) and isinstance(second, values.Position):
+        return _equal(first.x, second.x) and _equal(first.y, second.y)
+    if isinstance(first, values.ColorStop) and isinstance(second, values.ColorStop):
+        return _equal(first.color, second.color) and _equal(
+            first.positions, second.positions
+        )
+    if isinstance(first, values.ColorHint) and isinstance(second, values.ColorHint):
+        return _equal(first.position, second.position)
+    for kind in (
+        values.LinearGradient,
+        values.RadialGradient,
+        values.ConicGradient,
+    ):
+        if isinstance(first, kind) and isinstance(second, kind):
+            return all(
+                _equal(getattr(first, name), getattr(second, name))
+                for name in kind.__dataclass_fields__
+            )
     if _is_cursor_tuple(first) or _is_cursor_tuple(second):
         return serialize.serialize_specified("cursor", first) == (
             serialize.serialize_specified("cursor", second)
@@ -159,13 +177,36 @@ def _shorthand_values(name, text):
         ("list-style", "square inside", "square inside"),
         ("list-style", "square outside", "square"),
         ("list-style", "disc inside", "inside"),
-        ("list-style", "disc outside", "outside"),
+        ("list-style", "disc outside", "disc"),
         ("text-decoration", "underline wavy red", "underline wavy rgb(255, 0, 0)"),
         ("text-decoration", "underline solid currentcolor", "underline"),
         ("text-decoration", "none solid red", "rgb(255, 0, 0)"),
         ("text-decoration", "none solid currentcolor", "none"),
         ("background", "red", "rgb(255, 0, 0)"),
-        ("background", "transparent", "rgba(0, 0, 0, 0)"),
+        ("background", "transparent", "none"),
+        # Roadmap step 9b: the full background and the list-style image.
+        (
+            "background",
+            "url(a) no-repeat center / cover",
+            'url("a") center center / cover no-repeat',
+        ),
+        (
+            "background",
+            "linear-gradient(red, blue) left top",
+            "linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) left top",
+        ),
+        ("background", "none, none", "none, none"),
+        ("background", "url(a), red", 'url("a"), rgb(255, 0, 0)'),
+        ("background", "center / 50%", "center center / 50%"),
+        ("background", "10px 20px", "10px 20px"),
+        ("background", "fixed", "fixed"),
+        ("background", "repeat-x", "repeat-x"),
+        ("background", "content-box", "content-box"),
+        ("background", "padding-box content-box", "padding-box content-box"),
+        ("list-style", "none disc", "disc"),
+        ("list-style", "none url(a.png)", 'none url("a.png")'),
+        ("list-style", "square url(a.png)", 'square url("a.png")'),
+        ("list-style", "url(a.png)", 'url("a.png")'),
         # Roadmap step 9a: the new shorthands, shortest forms first.
         ("outline", "2px solid red", "2px solid rgb(255, 0, 0)"),
         ("outline", "solid", "solid"),
@@ -284,6 +325,16 @@ def test_serialize_shorthand_confusable_components_have_no_form():
     assert serialize.serialize_shorthand("list-style", parsed) == ""
 
 
+def test_background_layers_of_different_counts_have_no_shorthand():
+    parsed = _shorthand_values("background", "red")
+    parsed["background-image"] = ("none", "none")
+    assert serialize.serialize_shorthand("background", parsed) == ""
+
+    parsed = _shorthand_values("background", "url(a), url(b)")
+    parsed["background-position"] = (values.Position("center", "center"),)
+    assert serialize.serialize_shorthand("background", parsed) == ""
+
+
 def test_serialize_shorthand_unequal_sides_have_no_border_form():
     parsed = _shorthand_values("border", "1px solid red")
     parsed["border-left-color"] = "blue"
@@ -358,7 +409,7 @@ def test_serialize_shorthand_missing_longhand_raises():
         ("list-style: square inside", "list-style: square inside;"),
         ("list-style-type: square", "list-style-type: square;"),
         ("text-decoration: underline", "text-decoration: underline;"),
-        ("background-color: red", "background: rgb(255, 0, 0);"),
+        ("background-color: red", "background-color: rgb(255, 0, 0);"),
         # Custom properties keep their name case and pass through.
         ("--X: 1px; color: red", "--X: 1px; color: rgb(255, 0, 0);"),
         # Pending values: the shorthand form when every longhand shares it.

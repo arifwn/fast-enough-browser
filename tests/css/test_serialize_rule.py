@@ -417,6 +417,17 @@ _DECLARATIONS = (
     "border-radius: 1px 2px / 3px",
     "box-shadow: 1px 2px 3px red",
     "text-shadow: red 1px 2px",
+    # Roadmap step 9b: images, gradients and the full background.
+    "background: url(a) no-repeat center / cover",
+    "background-image: linear-gradient(red, blue)",
+    "background-position: right 10px bottom 2em",
+    "background-size: cover, 50% auto",
+    "background-repeat: repeat-x",
+    "background-clip: text",
+    "list-style: none url(a.png)",
+    "list-style-image: url(b.png)",
+    "object-fit: contain",
+    "object-position: left bottom",
 )
 
 _MEDIA = (
@@ -870,3 +881,26 @@ def test_inlined_imports_rebase_relative_urls():
     # Only inlining rebases: the plain serialization keeps the source text.
     nested = css.parse_stylesheet(imported)
     assert "url(f.woff)" in serialize.serialize_stylesheet(nested)
+
+
+def test_inlined_imports_rebase_a_validated_background_image():
+    """A validated background-image URL is still rebased when its import is
+    inlined: the image value keeps the URL string, and the serializer applies
+    the same base as for raw component values."""
+    files = {"http://h/s/a.css": "p { background-image: url(bg.png) }"}
+    sheet = css.parse_stylesheet(
+        '@import "s/a.css";', base_url="http://h/r.css", loader=files.get
+    )
+    text = serialize.serialize_stylesheet(sheet, include_imports=True)
+    assert text == 'p { background-image: url("http://h/s/bg.png"); }'
+    # Without inlining the URL stays as written.
+    assert 'url("bg.png")' in serialize.serialize_stylesheet(sheet.rules[0].stylesheet)
+
+    # The same through the background shorthand: the round-trip check
+    # compares URLs through their rebased text, so the shorthand survives.
+    files = {"http://h/s/a.css": "p { background: url(bg.png) no-repeat }"}
+    sheet = css.parse_stylesheet(
+        '@import "s/a.css";', base_url="http://h/r.css", loader=files.get
+    )
+    text = serialize.serialize_stylesheet(sheet, include_imports=True)
+    assert text == 'p { background: url("http://h/s/bg.png") no-repeat; }'

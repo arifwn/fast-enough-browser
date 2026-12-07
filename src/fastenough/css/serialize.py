@@ -769,6 +769,202 @@ def _quotes_text(value):
     return " ".join(serialize_string(string) for pair in value for string in pair)
 
 
+# -- Images and positions --------------------------------------------------------
+
+
+def _url_text(url):
+    """A ``url()`` value; an inlined import rebases its relative URL."""
+    base = _URL_BASE.get()
+    href = _rebased_url(url.value, base) if base is not None else url.value
+    return serialize_url(href)
+
+
+def _length_percentage_text(value, computed):
+    """One computed or specified ``<length-percentage>``."""
+    if isinstance(value, values.Length):
+        return serialize_number(value.value) + value.unit
+    if isinstance(value, values.Percentage):
+        return serialize_number(value.value) + "%"
+    if isinstance(value, values.Calc):
+        return serialize_math_function(value, computed=computed)
+    if isinstance(value, float):
+        # A computed length-percentage resolves its lengths to pixels.
+        return serialize_number(value) + "px"
+    raise ValueError(f"cannot serialize length-percentage {value!r}")
+
+
+def _position_axis_text(axis, computed):
+    if isinstance(axis, str):
+        # A specified keyword; a computed axis never holds one.
+        return axis
+    if isinstance(axis, tuple):
+        edge, offset = axis
+        return f"{edge} {_length_percentage_text(offset, computed)}"
+    return _length_percentage_text(axis, computed)
+
+
+def _position_text(position, computed):
+    return (
+        _position_axis_text(position.x, computed)
+        + " "
+        + _position_axis_text(position.y, computed)
+    )
+
+
+def _gradient_stop_position_text(position, *, angular, computed):
+    if angular:
+        if isinstance(position, values.Angle):
+            return serialize_number(position.value) + position.unit
+        if isinstance(position, float):
+            return serialize_number(position) + "deg"
+        return _length_percentage_text(position, computed)
+    return _length_percentage_text(position, computed)
+
+
+def _color_stop_text(stop, *, angular, computed):
+    color = stop.color
+    text = values.serialize_color(color) if color != "currentcolor" else "currentcolor"
+    if stop.positions:
+        text += " " + " ".join(
+            _gradient_stop_position_text(position, angular=angular, computed=computed)
+            for position in stop.positions
+        )
+    return text
+
+
+def _gradient_stops_text(stops, *, angular, computed):
+    parts = []
+    for stop in stops:
+        if isinstance(stop, values.ColorStop):
+            parts.append(_color_stop_text(stop, angular=angular, computed=computed))
+        else:
+            parts.append(
+                _gradient_stop_position_text(
+                    stop.position, angular=angular, computed=computed
+                )
+            )
+    return ", ".join(parts)
+
+
+def _angle_text(value, computed):
+    if isinstance(value, values.Angle):
+        return serialize_number(value.value) + value.unit
+    if isinstance(value, float):
+        return serialize_number(value) + "deg"
+    if isinstance(value, str):
+        return value
+    raise ValueError(f"cannot serialize angle {value!r}")
+
+
+def _bg_size_text(item, computed):
+    """One ``<bg-size>``: the shortest form, the second ``auto`` omitted."""
+    if isinstance(item, str):
+        return item
+    width, height = item
+    if width == "auto" and height == "auto":
+        return "auto"
+    if width == "auto":
+        return "auto " + _length_percentage_text(height, computed)
+    if height == "auto":
+        return _length_percentage_text(width, computed)
+    return (
+        _length_percentage_text(width, computed)
+        + " "
+        + _length_percentage_text(height, computed)
+    )
+
+
+def _gradient_text(gradient, computed):
+    if isinstance(gradient, values.LinearGradient):
+        kind = "linear"
+        parts = []
+        if gradient.direction is not None:
+            parts.append(_angle_text(gradient.direction, computed))
+        repeating = gradient.repeating
+    elif isinstance(gradient, values.RadialGradient):
+        kind = "radial"
+        parts = []
+        if gradient.shape is not None:
+            parts.append(gradient.shape)
+        if gradient.size is not None:
+            if isinstance(gradient.size, str):
+                parts.append(gradient.size)
+            else:
+                parts.append(
+                    " ".join(
+                        _length_percentage_text(item, computed)
+                        for item in gradient.size
+                    )
+                )
+        if gradient.position is not None:
+            parts.append("at " + _position_text(gradient.position, computed))
+        repeating = gradient.repeating
+    elif isinstance(gradient, values.ConicGradient):
+        kind = "conic"
+        parts = []
+        if gradient.angle is not None:
+            parts.append("from " + _angle_text(gradient.angle, computed))
+        if gradient.position is not None:
+            parts.append("at " + _position_text(gradient.position, computed))
+        repeating = gradient.repeating
+    else:
+        raise TypeError(f"cannot serialize gradient {gradient!r}")
+    if gradient.interpolation is not None:
+        parts.append(gradient.interpolation)
+    name = ("repeating-" if repeating else "") + kind + "-gradient"
+    stops = _gradient_stops_text(
+        gradient.stops, angular=kind == "conic", computed=computed
+    )
+    if parts:
+        return f"{name}({' '.join(parts)}, {stops})"
+    return f"{name}({stops})"
+
+
+def _image_text(image, computed):
+    if image == "none":
+        return "none"
+    if isinstance(image, values.URL):
+        return _url_text(image)
+    if isinstance(
+        image,
+        (values.LinearGradient, values.RadialGradient, values.ConicGradient),
+    ):
+        return _gradient_text(image, computed)
+    raise ValueError(f"cannot serialize image {image!r}")
+
+
+def _image_list_text(images, computed):
+    return ", ".join(_image_text(image, computed) for image in images)
+
+
+def _position_list_text(positions, computed):
+    return ", ".join(_position_text(position, computed) for position in positions)
+
+
+def _bg_size_list_text(sizes, computed):
+    return ", ".join(_bg_size_text(size, computed) for size in sizes)
+
+
+def _repeat_text(repeat):
+    """One computed ``<repeat-style>`` pair, in its shortest form."""
+    horizontal, vertical = repeat
+    if horizontal == vertical:
+        return horizontal
+    if (horizontal, vertical) == ("repeat", "no-repeat"):
+        return "repeat-x"
+    if (horizontal, vertical) == ("no-repeat", "repeat"):
+        return "repeat-y"
+    return f"{horizontal} {vertical}"
+
+
+def _repeat_list_text(repeats):
+    return ", ".join(_repeat_text(repeat) for repeat in repeats)
+
+
+def _keyword_list_text(items):
+    return ", ".join(items)
+
+
 def serialize_specified(name, value):
     """The CSSOM serialization of one specified value.
 
@@ -789,6 +985,18 @@ def serialize_specified(name, value):
         return ""
     if isinstance(value, values.GenericFamily):
         return serialize_identifier(value.keyword)
+    if isinstance(value, values.Position):
+        return _position_text(value, computed=False)
+    if isinstance(
+        value,
+        (
+            values.URL,
+            values.LinearGradient,
+            values.RadialGradient,
+            values.ConicGradient,
+        ),
+    ):
+        return _image_text(value, computed=False)
     if isinstance(value, tuple):
         if name == "font-family":
             return ", ".join(_family_text(family) for family in value)
@@ -804,6 +1012,20 @@ def serialize_specified(name, value):
             return _quotes_text(value)
         if name == "cursor":
             return _cursor_text(value)
+        if name == "background-image":
+            return _image_list_text(value, computed=False)
+        if name == "background-position":
+            return _position_list_text(value, computed=False)
+        if name == "background-size":
+            return _bg_size_list_text(value, computed=False)
+        if name == "background-repeat":
+            return _repeat_list_text(value)
+        if name in (
+            "background-attachment",
+            "background-origin",
+            "background-clip",
+        ):
+            return _keyword_list_text(value)
         if name.startswith("border-") and name.endswith("-radius"):
             return _radius_text(name, value, computed=False)
         if name == "box-shadow":
@@ -847,6 +1069,18 @@ def serialize_computed(name, value):
         return serialize_number(value.value) + "%"
     if isinstance(value, values.Calc):
         return serialize_math_function(value, computed=True)
+    if isinstance(value, values.Position):
+        return _position_text(value, computed=True)
+    if isinstance(
+        value,
+        (
+            values.URL,
+            values.LinearGradient,
+            values.RadialGradient,
+            values.ConicGradient,
+        ),
+    ):
+        return _image_text(value, computed=True)
     if isinstance(value, tuple):
         if name == "font-family":
             return ", ".join(_family_text(family) for family in value)
@@ -864,6 +1098,20 @@ def serialize_computed(name, value):
             # cursor computes as specified (only its URLs would become
             # absolute, and this engine resolves no URLs).
             return _cursor_text(value)
+        if name == "background-image":
+            return _image_list_text(value, computed=True)
+        if name == "background-position":
+            return _position_list_text(value, computed=True)
+        if name == "background-size":
+            return _bg_size_list_text(value, computed=True)
+        if name == "background-repeat":
+            return _repeat_list_text(value)
+        if name in (
+            "background-attachment",
+            "background-origin",
+            "background-clip",
+        ):
+            return _keyword_list_text(value)
         if name.startswith("border-") and name.endswith("-radius"):
             return _radius_text(name, value, computed=True)
         if name == "box-shadow":
@@ -1043,14 +1291,38 @@ def serialize_math_function(calc, *, computed=False):
 def _values_match(first, second):
     """Value equality for shorthand decisions: math functions compare after
     specified-time simplification, colors through their serialization, and
-    tuples (a radius corner's pair, a shadow list) element-wise, so a math
-    function inside one element compares through its simplification too."""
+    compound values (a position, a gradient, a radius corner's pair, a shadow
+    list) field-wise, so a math function inside one still compares through
+    its simplification."""
     if isinstance(first, values.Calc) and isinstance(second, values.Calc):
         return _calc.simplify_specified(first.expression) == _calc.simplify_specified(
             second.expression
         )
     if isinstance(first, values.Color) and isinstance(second, values.Color):
         return values.serialize_color(first) == values.serialize_color(second)
+    if isinstance(first, values.URL) and isinstance(second, values.URL):
+        # Compare through the URL text so an inlined import's rebased form
+        # still matches the source value it was built from.
+        return _url_text(first) == _url_text(second)
+    if isinstance(first, values.Position) and isinstance(second, values.Position):
+        return _values_match(first.x, second.x) and _values_match(first.y, second.y)
+    if isinstance(first, values.ColorStop) and isinstance(second, values.ColorStop):
+        return _values_match(first.color, second.color) and _values_match(
+            first.positions, second.positions
+        )
+    if isinstance(first, values.ColorHint) and isinstance(second, values.ColorHint):
+        return _values_match(first.position, second.position)
+    for kind in (
+        values.LinearGradient,
+        values.RadialGradient,
+        values.ConicGradient,
+    ):
+        if isinstance(first, kind) and isinstance(second, kind):
+            fields = kind.__dataclass_fields__
+            return all(
+                _values_match(getattr(first, name), getattr(second, name))
+                for name in fields
+            )
     if isinstance(first, tuple) and isinstance(second, tuple):
         return len(first) == len(second) and all(
             _values_match(one, other) for one, other in zip(first, second, strict=True)
@@ -1142,6 +1414,88 @@ def _omit_initial_text(mapping, names):
     return " ".join(parts)
 
 
+_BACKGROUND_LIST_NAMES = (
+    "background-image",
+    "background-position",
+    "background-size",
+    "background-repeat",
+    "background-attachment",
+    "background-origin",
+    "background-clip",
+)
+_BACKGROUND_INITIAL_POSITION = values.Position(
+    values.Percentage(0.0), values.Percentage(0.0)
+)
+_BACKGROUND_INITIAL_COLOR = values.Color(0, 0, 0, 0)
+
+
+def _list_style_text(mapping):
+    """The ``list-style`` shorthand; a lone ``none`` sets image and type."""
+    type_value = mapping["list-style-type"]
+    image = mapping["list-style-image"]
+    parts = []
+    if type_value != "disc" or image != "none":
+        if type_value == "none":
+            parts.append("none")
+        elif type_value != "disc":
+            parts.append(serialize_specified("list-style-type", type_value))
+        if image != "none":
+            parts.append(_image_text(image, False))
+    position = mapping["list-style-position"]
+    if position != "outside":
+        parts.append(position)
+    return " ".join(parts)
+
+
+def _background_text(mapping):
+    """The ``background`` shorthand: one layer per image, color last.
+
+    Returns ``""`` when the longhands' layer counts differ, the case CSSOM
+    gives no shorthand for, and when the layers produce no valid text.
+    """
+    lists = [mapping[name] for name in _BACKGROUND_LIST_NAMES]
+    counts = {len(items) for items in lists}
+    if len(counts) != 1:
+        return ""
+    count = counts.pop()
+    layers = []
+    for index in range(count):
+        layer = []
+        image = mapping["background-image"][index]
+        if image != "none":
+            layer.append(_image_text(image, False))
+        position = mapping["background-position"][index]
+        size = mapping["background-size"][index]
+        if size != ("auto", "auto"):
+            layer.append(
+                _position_text(position, False) + " / " + _bg_size_text(size, False)
+            )
+        elif position != _BACKGROUND_INITIAL_POSITION:
+            layer.append(_position_text(position, False))
+        repeat = mapping["background-repeat"][index]
+        if repeat != ("repeat", "repeat"):
+            layer.append(_repeat_text(repeat))
+        attachment = mapping["background-attachment"][index]
+        if attachment != "scroll":
+            layer.append(attachment)
+        origin = mapping["background-origin"][index]
+        clip = mapping["background-clip"][index]
+        if origin != "padding-box" or clip != "border-box":
+            if origin == clip:
+                layer.append(origin)
+            else:
+                layer.append(origin)
+                layer.append(clip)
+        if index == count - 1:
+            color = mapping["background-color"]
+            if color != _BACKGROUND_INITIAL_COLOR:
+                layer.append(serialize_specified("background-color", color))
+        if not layer:
+            layer.append("none")
+        layers.append(" ".join(layer))
+    return ", ".join(layers)
+
+
 def _shorthand_text(name, mapping):
     """The candidate shorthand value, before the round-trip check."""
     if name in ("margin", "padding", "inset"):
@@ -1162,16 +1516,14 @@ def _shorthand_text(name, mapping):
             + serialize_specified("overflow-y", second)
         )
     if name == "list-style":
-        return _omit_initial_text(mapping, ("list-style-type", "list-style-position"))
+        return _list_style_text(mapping)
     if name == "text-decoration":
         return _omit_initial_text(
             mapping,
             ("text-decoration-line", "text-decoration-style", "text-decoration-color"),
         )
     if name == "background":
-        # The one tracked component is never omitted: dropping it would
-        # leave no shorthand form at all.
-        return serialize_specified("background-color", mapping["background-color"])
+        return _background_text(mapping)
     if name == "outline":
         return _outline_text(mapping)
     if name == "font":
@@ -1334,7 +1686,8 @@ _ALL_INITIAL_FORMS = {
     "border-left": "none",
     "outline": "none",
     "text-decoration": "none",
-    "list-style": "outside",
+    "list-style": "disc",
+    "background": "none",
     "flex-flow": "row",
 }
 

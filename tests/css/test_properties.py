@@ -13,6 +13,22 @@ P = values.Percentage
 C = values.Color
 
 
+def _background(color, **overrides):
+    """The full ``background`` expansion, every omitted part at its initial."""
+    base = {
+        "background-image": ("none",),
+        "background-position": (values.Position(P(0.0), P(0.0)),),
+        "background-size": (("auto", "auto"),),
+        "background-repeat": (("repeat", "repeat"),),
+        "background-attachment": ("scroll",),
+        "background-origin": ("padding-box",),
+        "background-clip": ("border-box",),
+        "background-color": color,
+    }
+    base.update(overrides)
+    return base
+
+
 VALID = [
     ("display", "block", "block"),
     ("display", "inline-block", "inline-block"),
@@ -421,12 +437,20 @@ def test_invalid_longhand_values(name, text):
         (
             "list-style",
             "square inside",
-            {"list-style-type": "square", "list-style-position": "inside"},
+            {
+                "list-style-type": "square",
+                "list-style-position": "inside",
+                "list-style-image": "none",
+            },
         ),
         (
             "list-style",
             "none",
-            {"list-style-type": "none", "list-style-position": "outside"},
+            {
+                "list-style-type": "none",
+                "list-style-position": "outside",
+                "list-style-image": "none",
+            },
         ),
         (
             "text-decoration",
@@ -446,7 +470,7 @@ def test_invalid_longhand_values(name, text):
                 "text-decoration-color": "currentcolor",
             },
         ),
-        ("background", "red", {"background-color": C(255, 0, 0)}),
+        ("background", "red", _background(C(255, 0, 0))),
     ],
 )
 def test_shorthand_expansion(name, text, expected):
@@ -494,11 +518,9 @@ def test_border_side_shorthand_expands_to_one_side():
         ("border", "1px 2px solid"),
         ("border", "solid dashed"),
         ("border", "notacolor"),
-        ("list-style", "url(x.png)"),
         ("list-style", "disc square"),
         ("text-decoration", "none underline"),
         ("background", "red blue"),
-        ("background", "url(x.png)"),
         ("overflow", "hidden auto scroll"),
     ],
 )
@@ -662,12 +684,12 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
                 dropped[declaration.name] += 1
 
     assert total == 245
-    assert sum(dropped.values()) == 13
+    assert sum(dropped.values()) == 12
     # Step 9a made ten of the 23 previously dropped declarations valid:
     # cursor (line 170), outline (171), the three align-content values
     # (437, 441, 444), the three justify-self values (480, 483, 486),
-    # pointer-events (148) and text-shadow (406). Everything still dropped
-    # is an unsupported property name.
+    # pointer-events (148) and text-shadow (406). Step 9b made object-fit
+    # (491) valid. Everything still dropped is an unsupported property name.
     assert sorted(dropped) == [
         "appearance",
         "contain",
@@ -677,7 +699,6 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
         "counter-reset",
         "display-outside",
         "field-sizing",
-        "object-fit",
         "overflow-clip-margin",
     ]
     assert not any(properties.is_supported(name) for name in dropped)
@@ -1301,3 +1322,334 @@ def test_border_radius_corners_compute():
         P(10),
     )
     assert _computed("border-radius: 4em", "border-bottom-right-radius") == (64.0, 64.0)
+
+
+# -- Roadmap step 9b: images, gradients and the full background --------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "url(a.png)",
+        'url("a.png")',
+        "none",
+        "url(a.png), none, url(b.png)",
+        "linear-gradient(red, blue)",
+        "repeating-linear-gradient(to right, red, blue)",
+        "linear-gradient(45deg, red 10%, blue)",
+        "linear-gradient(0, red, blue)",
+        "linear-gradient(to top left, red, blue)",
+        "linear-gradient(in srgb, red, blue)",
+        "linear-gradient(in oklch longer hue, red, blue)",
+        "linear-gradient(to right in hsl, red, blue)",
+        "radial-gradient(red, blue)",
+        "radial-gradient(circle, red, blue)",
+        "radial-gradient(ellipse closest-side, red, blue)",
+        "radial-gradient(farthest-corner at left top, red, blue)",
+        "radial-gradient(circle 10px at center, red, blue)",
+        "radial-gradient(circle calc(10px + 1em), red, blue)",
+        "radial-gradient(10px 20px, red, blue)",
+        "radial-gradient(ellipse 10% 20%, red, blue)",
+        "repeating-radial-gradient(ellipse 50% 25%, red, blue)",
+        "conic-gradient(red, blue)",
+        "conic-gradient(from 45deg, red, blue)",
+        "conic-gradient(from 0.25turn at right 10px bottom 2em, red, blue)",
+        "conic-gradient(at center, red, blue)",
+        "conic-gradient(red 10%, blue 20%)",
+        "repeating-conic-gradient(red 0deg 30deg, blue 30deg 60deg)",
+        "linear-gradient(red 10% 20%, 30%, blue)",
+        "linear-gradient(red, 50%, blue)",
+        "linear-gradient(red -10%, blue 110%)",
+        "linear-gradient(red, blue 10%)",
+        "linear-gradient(currentcolor, transparent)",
+    ],
+)
+def test_valid_background_images(text):
+    assert properties.parse_declaration("background-image", text) is not None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "linear-gradient()",
+        "linear-gradient(red, blue, )",
+        "linear-gradient(, red, blue)",
+        "linear-gradient(50%, red, blue)",
+        "linear-gradient(red, 10%, 20%, blue)",
+        "linear-gradient(10%, red, blue)",
+        "linear-gradient(to left right, red, blue)",
+        "linear-gradient(to, red, blue)",
+        "linear-gradient(45deg to right, red, blue)",
+        "linear-gradient(in, red, blue)",
+        "linear-gradient(in bogus, red, blue)",
+        "linear-gradient(in srgb longer hue, red, blue)",
+        "linear-gradient(in srgb, red, 10%, 20%, blue)",
+        "linear-gradient(red 0% 10% 20%, blue)",
+        "linear-gradient(red 10px 10deg, blue)",
+        "radial-gradient(circle 10px 20px, red, blue)",
+        "radial-gradient(circle 50%, red, blue)",
+        "radial-gradient(circle calc(10%), red, blue)",
+        "radial-gradient(calc(10%), red, blue)",
+        "radial-gradient(ellipse 10px, red, blue)",
+        "radial-gradient(ellipse 10%, red, blue)",
+        "radial-gradient(circle -10px, red, blue)",
+        "radial-gradient(ellipse 10px -20px, red, blue)",
+        "radial-gradient(10%, red, blue)",
+        "radial-gradient(circle circle, red, blue)",
+        "radial-gradient(at center cover, red, blue)",
+        "radial-gradient(at center circle, red, blue)",
+        "conic-gradient(at center from 45deg, red, blue)",
+        "conic-gradient(from, red, blue)",
+        "conic-gradient(from 10px, red, blue)",
+        "repeating-conic-gradient(red 10px, blue)",
+        "url(a.png), ",
+        "url(a.png), 10px",
+        "image-set(url(a.png) 1x)",
+        "cross-fade(url(a.png), url(b.png), 50%)",
+        "linear-gradient(red, oklch(50% 0.1 200))",
+        "linear-gradient(red, color-mix(in srgb, red, blue))",
+        "-webkit-linear-gradient(red, blue)",
+    ],
+)
+def test_invalid_background_images(text):
+    assert properties.parse_declaration("background-image", text) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("left", values.Position("left", "center")),
+        ("top", values.Position("center", "top")),
+        ("center", values.Position("center", "center")),
+        ("10px", values.Position(L(10, "px"), "center")),
+        ("10px 20px", values.Position(L(10, "px"), L(20, "px"))),
+        ("top left", values.Position("left", "top")),
+        ("left 10px", values.Position("left", L(10, "px"))),
+        ("top 10px", values.Position(L(10, "px"), "top")),
+        (
+            "right 10px bottom 2em",
+            values.Position(("right", L(10, "px")), ("bottom", L(2, "em"))),
+        ),
+        (
+            "left 10px top",
+            values.Position(("left", L(10, "px")), "top"),
+        ),
+        (
+            "center top 10px",
+            values.Position("center", ("top", L(10, "px"))),
+        ),
+        (
+            "right 10% bottom 20%",
+            values.Position(("right", P(10)), ("bottom", P(20))),
+        ),
+    ],
+)
+def test_background_position_forms(text, expected):
+    assert properties.parse_declaration("background-position", text) == {
+        "background-position": (expected,)
+    }
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "left right",
+        "top bottom",
+        "50% left",
+        "left 10px 20px",
+        "left top 10px 20px",
+        "10px 20px 30px",
+        "left 10px right 20px",
+        "center 10px top 20px",
+        "top 10px top 20px",
+        "left / cover",
+    ],
+)
+def test_invalid_background_positions(text):
+    assert properties.parse_declaration("background-position", text) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("auto", (("auto", "auto"),)),
+        ("10px", ((L(10, "px"), "auto"),)),
+        ("10px 20%", ((L(10, "px"), P(20)),)),
+        ("auto 50%", (("auto", P(50)),)),
+        ("cover", ("cover",)),
+        ("contain, cover", ("contain", "cover")),
+    ],
+)
+def test_background_size_forms(text, expected):
+    assert properties.parse_declaration("background-size", text) == {
+        "background-size": expected
+    }
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["10px 20px 30px", "-1px", "-10%", "cover auto", "cover contain", "10"],
+)
+def test_invalid_background_sizes(text):
+    assert properties.parse_declaration("background-size", text) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("repeat", (("repeat", "repeat"),)),
+        ("repeat-x", (("repeat", "no-repeat"),)),
+        ("repeat-y", (("no-repeat", "repeat"),)),
+        ("space round", (("space", "round"),)),
+        (
+            "no-repeat, space round",
+            (("no-repeat", "no-repeat"), ("space", "round")),
+        ),
+    ],
+)
+def test_background_repeat_forms(text, expected):
+    assert properties.parse_declaration("background-repeat", text) == {
+        "background-repeat": expected
+    }
+
+
+@pytest.mark.parametrize(
+    "text", ["repeat repeat repeat", "repeat-x repeat-y", "round-x", "10px"]
+)
+def test_invalid_background_repeats(text):
+    assert properties.parse_declaration("background-repeat", text) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "expected"),
+    [
+        ("background-attachment", "fixed", ("fixed",)),
+        ("background-attachment", "fixed, local", ("fixed", "local")),
+        ("background-origin", "content-box", ("content-box",)),
+        (
+            "background-origin",
+            "border-box, padding-box",
+            ("border-box", "padding-box"),
+        ),
+        ("background-clip", "text", ("text",)),
+        ("background-clip", "border-box, text", ("border-box", "text")),
+        ("object-fit", "cover", "cover"),
+        ("object-fit", "scale-down", "scale-down"),
+        (
+            "list-style-image",
+            "linear-gradient(red, blue)",
+            None,
+        ),
+    ],
+)
+def test_more_background_longhands(name, text, expected):
+    parsed = properties.parse_declaration(name, text)
+    assert parsed is not None
+    if expected is not None:
+        assert parsed[name] == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("background-attachment", "scroll fixed"),
+        ("background-attachment", "auto"),
+        ("background-origin", "text"),
+        ("background-clip", "border-area"),
+        ("background-clip", "text border-area"),
+        ("object-fit", "auto"),
+        ("object-position", "left right"),
+        ("list-style-image", "10px"),
+        ("background-image", "none none"),
+    ],
+)
+def test_more_invalid_background_longhands(name, text):
+    assert properties.parse_declaration(name, text) is None
+
+
+def test_background_shorthand_layers_and_defaults():
+    parsed = properties.parse_declaration(
+        "background",
+        "url(a.png) no-repeat center / cover fixed content-box padding-box,"
+        " linear-gradient(red, blue) right 10px bottom 2em",
+    )
+    assert parsed["background-image"] == (
+        values.URL("a.png"),
+        parsed["background-image"][1],
+    )
+    assert parsed["background-position"] == (
+        values.Position("center", "center"),
+        values.Position(("right", L(10, "px")), ("bottom", L(2, "em"))),
+    )
+    assert parsed["background-size"] == ("cover", ("auto", "auto"))
+    assert parsed["background-repeat"] == (
+        ("no-repeat", "no-repeat"),
+        ("repeat", "repeat"),
+    )
+    assert parsed["background-attachment"] == ("fixed", "scroll")
+    assert parsed["background-origin"] == ("content-box", "padding-box")
+    assert parsed["background-clip"] == ("padding-box", "border-box")
+    assert parsed["background-color"] == C(0, 0, 0, 0)
+
+    # A color only in the last layer.
+    parsed = properties.parse_declaration("background", "url(a), red")
+    assert parsed["background-image"] == (values.URL("a"), "none")
+    assert parsed["background-color"] == C(255, 0, 0)
+
+    # One visual box sets both origin and clip.
+    parsed = properties.parse_declaration("background", "content-box")
+    assert parsed["background-origin"] == ("content-box",)
+    assert parsed["background-clip"] == ("content-box",)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        ", red",
+        "red,",
+        "red, blue",
+        "url(a), red, url(b)",
+        "url(a) url(b)",
+        "center / cover / contain",
+        "center /",
+        "url(a) unknown",
+        "repeat-x repeat-y",
+        "border-box content-box padding-box",
+        "text",
+    ],
+)
+def test_invalid_background_shorthands(text):
+    assert properties.parse_declaration("background", text) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "type_", "image"),
+    [
+        ("none", "none", "none"),
+        ("none disc", "disc", "none"),
+        ("none url(a.png)", "none", values.URL("a.png")),
+        ("square", "square", "none"),
+        ("square url(a.png)", "square", values.URL("a.png")),
+        ("url(a.png)", "disc", values.URL("a.png")),
+    ],
+)
+def test_list_style_none_rule(text, type_, image):
+    parsed = properties.parse_declaration("list-style", text)
+    assert parsed["list-style-type"] == type_
+    assert parsed["list-style-image"] == image
+
+
+def test_list_style_none_with_both_set_is_invalid():
+    assert properties.parse_declaration("list-style", "none disc url(a.png)") is None
+
+
+def test_list_style_image_inherits():
+    parent = ComputeElement()
+    parent.style = "list-style-image: linear-gradient(red, blue)"
+    child = ComputeElement()
+    child.parent_element = parent
+    resolver = css.StyleResolver(user_agent=())
+    style = resolver.computed_style(parent)
+    child_style = resolver.computed_style(child)
+    assert child_style["list-style-image"] == style["list-style-image"]
+    assert isinstance(child_style["list-style-image"], values.LinearGradient)

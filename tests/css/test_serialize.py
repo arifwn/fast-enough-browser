@@ -247,6 +247,24 @@ def _equal_values(first, second):
         ) == parser.source_text(second.value)
     if isinstance(first, values.Color) and isinstance(second, values.Color):
         return values.serialize_color(first) == values.serialize_color(second)
+    if isinstance(first, values.Position) and isinstance(second, values.Position):
+        return _equal_values(first.x, second.x) and _equal_values(first.y, second.y)
+    if isinstance(first, values.ColorStop) and isinstance(second, values.ColorStop):
+        return _equal_values(first.color, second.color) and _equal_values(
+            first.positions, second.positions
+        )
+    if isinstance(first, values.ColorHint) and isinstance(second, values.ColorHint):
+        return _equal_values(first.position, second.position)
+    for kind in (
+        values.LinearGradient,
+        values.RadialGradient,
+        values.ConicGradient,
+    ):
+        if isinstance(first, kind) and isinstance(second, kind):
+            return all(
+                _equal_values(getattr(first, name), getattr(second, name))
+                for name in kind.__dataclass_fields__
+            )
     if _is_cursor_tuple(first) or _is_cursor_tuple(second):
         return serialize.serialize_specified("cursor", first) == (
             serialize.serialize_specified("cursor", second)
@@ -380,6 +398,66 @@ SPECIFIED = [
     ),
     ("text-shadow", "red 1px 2px 3px", "rgb(255, 0, 0) 1px 2px 3px"),
     ("text-shadow", "none", "none"),
+    # Roadmap step 9b: images, gradients and the full background.
+    ("background-image", "url(a.png)", 'url("a.png")'),
+    ("background-image", "none", "none"),
+    (
+        "background-image",
+        "url(a.png), none, url(b.svg)",
+        'url("a.png"), none, url("b.svg")',
+    ),
+    (
+        "background-image",
+        "linear-gradient(to right, red 10%, blue)",
+        "linear-gradient(to right, rgb(255, 0, 0) 10%, rgb(0, 0, 255))",
+    ),
+    (
+        "background-image",
+        "repeating-linear-gradient(to top left, red, 50%, blue)",
+        "repeating-linear-gradient(to left top, rgb(255, 0, 0), 50%, rgb(0, 0, 255))",
+    ),
+    (
+        "background-image",
+        "linear-gradient(in oklch longer hue, red, blue)",
+        "linear-gradient(in oklch longer hue, rgb(255, 0, 0), rgb(0, 0, 255))",
+    ),
+    (
+        "background-image",
+        "radial-gradient(circle 10px at center, red, blue)",
+        "radial-gradient(circle 10px at center center, rgb(255, 0, 0), rgb(0, 0, 255))",
+    ),
+    (
+        "background-image",
+        "radial-gradient(10px 20px, red, blue)",
+        "radial-gradient(10px 20px, rgb(255, 0, 0), rgb(0, 0, 255))",
+    ),
+    (
+        "background-image",
+        "conic-gradient(red 0deg 30deg, blue 30deg 60deg)",
+        "conic-gradient(rgb(255, 0, 0) 0deg 30deg, rgb(0, 0, 255) 30deg 60deg)",
+    ),
+    ("background-position", "left", "left center"),
+    ("background-position", "top left", "left top"),
+    ("background-position", "10px top", "10px top"),
+    ("background-position", "right 10px bottom 2em", "right 10px bottom 2em"),
+    ("background-position", "left 10px top, center", "left 10px top, center center"),
+    ("background-size", "10px", "10px"),
+    ("background-size", "auto 50%", "auto 50%"),
+    ("background-size", "cover, 10px auto", "cover, 10px"),
+    ("background-repeat", "repeat-x", "repeat-x"),
+    ("background-repeat", "repeat-y, no-repeat space", "repeat-y, no-repeat space"),
+    ("background-attachment", "fixed, local", "fixed, local"),
+    ("background-origin", "content-box", "content-box"),
+    ("background-clip", "text", "text"),
+    ("list-style-image", "none", "none"),
+    ("list-style-image", "url(a.png)", 'url("a.png")'),
+    (
+        "list-style-image",
+        "linear-gradient(red, blue)",
+        "linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))",
+    ),
+    ("object-fit", "contain", "contain"),
+    ("object-position", "right 10px bottom 2em", "right 10px bottom 2em"),
     ("--x", "red green", "red green"),
     ("--x", " 12px ", "12px"),
     ("--x", "inherit", "inherit"),
@@ -491,6 +569,22 @@ _KEYWORDS = (
     "revert",
     "revert-layer",
     "initial",
+    # Roadmap step 9b: the background, image and list-style keywords.
+    "cover",
+    "contain",
+    "fill",
+    "scale-down",
+    "repeat",
+    "no-repeat",
+    "space",
+    "round",
+    "scroll",
+    "fixed",
+    "local",
+    "border-box",
+    "padding-box",
+    "content-box",
+    "text",
 )
 _COLORS = (
     "red",
@@ -559,6 +653,27 @@ def _custom(rng):
     return rng.choice(("12px", "red green", "a, b", "1 2 3", "solid"))
 
 
+_IMAGES = (
+    "url(a.png)",
+    'url("b.svg")',
+    "linear-gradient(red, blue)",
+    "repeating-linear-gradient(45deg, red 10%, blue)",
+    "radial-gradient(circle at center, red, blue)",
+    "conic-gradient(from 45deg at right 10px bottom 2em, red 0deg, blue 90deg)",
+)
+_POSITIONS = (
+    "left",
+    "10px 20px",
+    "right 10px bottom 2em",
+    "50% top",
+    "left 10px top",
+)
+_BG_SIZES = ("auto", "cover", "contain", "10px", "auto 50%", "10px 20px")
+_REPEATS = ("repeat", "repeat-x", "repeat-y", "no-repeat space", "space round")
+_BOXES = ("border-box", "padding-box", "content-box")
+_ATTACHMENTS = ("scroll", "fixed", "local")
+
+
 _CATEGORY_PROBES = (
     ("length", "10px", _length),
     ("percentage", "50%", _percent),
@@ -576,6 +691,12 @@ _CATEGORY_PROBES = (
             rng.sample(("underline", "overline", "line-through"), rng.randrange(1, 4))
         ),
     ),
+    ("image", "url(a.png)", lambda rng: rng.choice(_IMAGES)),
+    ("position", "left top", lambda rng: rng.choice(_POSITIONS)),
+    ("bg-size", "cover", lambda rng: rng.choice(_BG_SIZES)),
+    ("repeat", "repeat", lambda rng: rng.choice(_REPEATS)),
+    ("visual-box", "border-box", lambda rng: rng.choice(_BOXES)),
+    ("attachment", "scroll", lambda rng: rng.choice(_ATTACHMENTS)),
 )
 
 
@@ -720,6 +841,62 @@ def _computed(sheet, html="<p>x</p>"):
         ("p { border-top-left-radius: 2em 10% }", "border-top-left-radius", "32px 10%"),
         ("p { border-radius: 4em }", "border-bottom-right-radius", "64px"),
         ("p { text-shadow: red 1px 2px }", "text-shadow", "rgb(255, 0, 0) 1px 2px"),
+        # Roadmap step 9b: images, gradients and the full background.
+        ("p { background-image: url(a.png) }", "background-image", 'url("a.png")'),
+        ("p { background-image: none, url(b) }", "background-image", 'none, url("b")'),
+        (
+            (
+                "p { color: red; background-image:"
+                " linear-gradient(0.25turn, currentcolor 10%, blue 2em) }"
+            ),
+            "background-image",
+            "linear-gradient(90deg, rgb(255, 0, 0) 10%, rgb(0, 0, 255) 32px)",
+        ),
+        (
+            (
+                "p { background-image:"
+                " conic-gradient(from 0.5turn at right 10px bottom 2em, red 90deg,"
+                " blue 50%) }"
+            ),
+            "background-image",
+            (
+                "conic-gradient(from 180deg at calc(100% - 10px)"
+                " calc(100% - 32px), rgb(255, 0, 0) 90deg, rgb(0, 0, 255) 50%)"
+            ),
+        ),
+        (
+            "p { background-position: left top, right 10px bottom 2em, 50% 25% }",
+            "background-position",
+            "0% 0%, calc(100% - 10px) calc(100% - 32px), 50% 25%",
+        ),
+        (
+            "p { background-size: cover, 2em 50%, auto 10% }",
+            "background-size",
+            "cover, 32px 50%, auto 10%",
+        ),
+        (
+            "p { background-repeat: repeat-x, no-repeat space }",
+            "background-repeat",
+            "repeat-x, no-repeat space",
+        ),
+        (
+            "p { background-attachment: fixed, local }",
+            "background-attachment",
+            "fixed, local",
+        ),
+        ("p { background-origin: content-box }", "background-origin", "content-box"),
+        ("p { background-clip: text }", "background-clip", "text"),
+        ("p { object-fit: scale-down }", "object-fit", "scale-down"),
+        (
+            "p { object-position: right 10px bottom 2em }",
+            "object-position",
+            "calc(100% - 10px) calc(100% - 32px)",
+        ),
+        (
+            "p { list-style-image: linear-gradient(red, blue) }",
+            "list-style-image",
+            "linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))",
+        ),
     ],
 )
 def test_serialize_computed(sheet, name, expected):

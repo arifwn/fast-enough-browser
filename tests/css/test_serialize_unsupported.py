@@ -420,3 +420,17 @@ def test_random_junk_settles_after_one_pass(seed):
     )
     once = _sheet_text(_sheet_text("a{" + body + "} b{c:d}"))
     assert _sheet_text(once) == once
+
+
+def test_a_gradient_with_an_unsupported_stop_is_kept_but_dropped_by_default():
+    # An oklch() stop is valid CSS this engine cannot parse, so the whole
+    # gradient is an invalid value: the serializer's default mode drops it
+    # (as a browser's cssText does) and include_unsupported keeps the text.
+    declarations = _declarations(
+        "background-image: linear-gradient(red, oklch(50% 0.1 200))"
+    )
+    assert serialize.serialize_declaration_list(declarations) == ""
+    assert (
+        serialize.serialize_declaration_list(declarations, include_unsupported=True)
+        == "background-image: linear-gradient(red, oklch(50% 0.1 200));"
+    )

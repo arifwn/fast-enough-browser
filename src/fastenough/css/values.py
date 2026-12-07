@@ -24,6 +24,20 @@ Types:
   also accepts lengths; today that is only ``line-height``. A number is a
   multiplier each child applies to its own font size, so a renderer must
   tell it from computed pixels.
+- :class:`Angle` is a specified angle: a number and an angle unit (``deg``,
+  ``grad``, ``rad``, ``turn``). Computed angles are plain ``float`` degrees.
+- :class:`URL` is a ``url()`` resource reference (unquoted ``URLToken`` or
+  quoted ``url("...")`` function).
+- :class:`Position` is a 2D ``<position>`` / ``<bg-position>`` value (two
+  axis components, horizontal then vertical).
+- :class:`ColorStop` and :class:`ColorHint` represent gradient stops (with
+  0-2 positions) and transition hints; :class:`LinearGradient`,
+  :class:`RadialGradient` and :class:`ConicGradient` represent the CSS
+  Images 3/4 gradient functions (including ``repeating-`` forms), with the
+  normalized ``in ...`` interpolation text. :func:`parse_position` accepts
+  the three- and four-value edge-offset forms; :func:`parse_image` accepts
+  ``url()`` and those six gradient functions, rejecting ``image-set()``,
+  ``cross-fade()`` and any stop color the ``<color>`` parser does not know.
 - :class:`GenericFamily` is a generic font family keyword (``serif``,
   ``sans-serif``, ...); every other family name stays a ``str``.
 - Keywords are lowercase ``str`` and numbers are ``int``/``float``.
@@ -58,18 +72,31 @@ from . import parser as _parser
 from . import tokenizer as _tokens
 
 __all__ = [
+    "URL",
+    "Angle",
     "AttrValue",
     "Calc",
     "Color",
+    "ColorHint",
+    "ColorStop",
+    "ConicGradient",
     "GenericFamily",
     "Length",
+    "LinearGradient",
     "Number",
     "Percentage",
+    "Position",
     "QuoteKeyword",
+    "RadialGradient",
+    "angle_to_degrees",
+    "parse_angle",
+    "parse_angle_percentage",
     "parse_color",
+    "parse_image",
     "parse_length",
     "parse_length_percentage",
     "parse_number",
+    "parse_position",
     "serialize_color",
 ]
 
@@ -123,6 +150,8 @@ def _signed_key(node):
         return ("%", node.value, math.copysign(1.0, node.value))
     if isinstance(node, Length):
         return (node.unit, node.value, math.copysign(1.0, node.value))
+    if isinstance(node, Angle):
+        return ("angle", node.unit, node.value, math.copysign(1.0, node.value))
     if isinstance(node, tuple):
         return tuple(_signed_key(child) for child in node)
     return node
@@ -261,6 +290,104 @@ class AttrValue:
 
     def __repr__(self):
         return f"AttrValue({self.name!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class Angle:
+    """A specified angle: ``value`` in ``unit`` (``deg``, ``grad``, ``rad``, ``turn``)."""
+
+    value: float
+    unit: str
+
+    def __repr__(self):
+        return f"Angle({self.value}, {self.unit!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class URL:
+    """A CSS ``url()`` resource reference; ``value`` is the URL string as written."""
+
+    value: str
+
+    def __repr__(self):
+        return f"URL({self.value!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class Position:
+    """A 2D ``<position>`` or ``<bg-position>``: ``(x, y)`` axis components.
+
+    In a specified value each axis is a keyword (``"left"``/``"center"``/``"right"``
+    or ``"top"``/``"center"``/``"bottom"``), a ``<length-percentage>``, or an
+    ``(edge, offset)`` pair from a three- or four-value edge-offset form. In a
+    computed value each axis is a computed ``<length-percentage>`` from the top
+    left origin (``float`` pixels, :class:`Percentage` or :class:`Calc`).
+    """
+
+    x: object
+    y: object
+
+    def __repr__(self):
+        return f"Position({self.x!r}, {self.y!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class ColorStop:
+    """One gradient color stop: ``color`` and 0, 1 or 2 ``positions``."""
+
+    color: Color | str
+    positions: tuple = ()
+
+    def __repr__(self):
+        return f"ColorStop({self.color!r}, {self.positions!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class ColorHint:
+    """A gradient transition hint between two stops: its ``position``."""
+
+    position: object
+
+    def __repr__(self):
+        return f"ColorHint({self.position!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class LinearGradient:
+    """A ``linear-gradient()`` or ``repeating-linear-gradient()`` value.
+
+    ``direction`` is ``None`` for the default ``to bottom``, a canonical
+    ``"to ..."`` string, a specified :class:`Angle` / :class:`Calc`, or a
+    computed ``float`` in degrees.
+    """
+
+    direction: object
+    stops: tuple
+    interpolation: str | None = None
+    repeating: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class RadialGradient:
+    """A ``radial-gradient()`` or ``repeating-radial-gradient()`` value."""
+
+    shape: str
+    size: tuple
+    position: Position | None
+    stops: tuple
+    interpolation: str | None = None
+    repeating: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ConicGradient:
+    """A ``conic-gradient()`` or ``repeating-conic-gradient()`` value."""
+
+    angle: object
+    position: Position | None
+    stops: tuple
+    interpolation: str | None = None
+    repeating: bool = False
 
 
 # Length units. Conversion factors are applied by the cascade; this table is
@@ -801,3 +928,614 @@ def serialize_color(color) -> str:
     if alpha >= 1.0:
         return f"rgb({r}, {g}, {b})"
     return f"rgba({r}, {g}, {b}, {_format_number(alpha)})"
+
+
+# -- Angles, positions and images ------------------------------------------------
+#
+# CSS Values 4's <position> (roadmap step 9b) and CSS Images 3/4's <image>:
+# ``url()`` and the six gradient functions. The value types live above with the
+# other value types; this section holds their parsers.
+
+_POSITION_HORIZONTAL = frozenset({"left", "right"})
+_POSITION_VERTICAL = frozenset({"top", "bottom"})
+
+_RADIAL_EXTENTS = frozenset(
+    {"closest-side", "closest-corner", "farthest-side", "farthest-corner"}
+)
+
+# css-color-4 section 12.1: the color spaces of <color-interpolation-method>.
+_RECTANGULAR_COLOR_SPACES = frozenset(
+    {
+        "srgb",
+        "srgb-linear",
+        "display-p3",
+        "a98-rgb",
+        "prophoto-rgb",
+        "rec2020",
+        "lab",
+        "oklab",
+        "xyz",
+        "xyz-d50",
+        "xyz-d65",
+    }
+)
+_POLAR_COLOR_SPACES = frozenset({"hsl", "hwb", "lch", "oklch"})
+_HUE_INTERPOLATION_METHODS = frozenset(
+    {"shorter", "longer", "increasing", "decreasing"}
+)
+
+# Functions parsed as gradients, and their ``(kind, repeating)`` shape. The
+# legacy ``-webkit-`` spellings are deliberately absent: css-images-4 defines
+# no compatibility requirement for them, and no modern stylesheet needs them.
+_GRADIENT_FUNCTIONS = {
+    "linear-gradient": ("linear", False),
+    "repeating-linear-gradient": ("linear", True),
+    "radial-gradient": ("radial", False),
+    "repeating-radial-gradient": ("radial", True),
+    "conic-gradient": ("conic", False),
+    "repeating-conic-gradient": ("conic", True),
+}
+
+
+def angle_to_degrees(angle: Angle) -> float:
+    """A specified :class:`Angle` in degrees, the computed angle unit."""
+    if angle.unit == "deg":
+        return float(angle.value)
+    if angle.unit == "grad":
+        return float(angle.value) * 0.9
+    if angle.unit == "rad":
+        return math.degrees(float(angle.value))
+    if angle.unit == "turn":
+        return float(angle.value) * 360.0
+    raise AssertionError(f"unknown angle unit {angle.unit!r}")
+
+
+def _angle_token(item):
+    """One specified angle: an angle dimension or a unitless zero."""
+    if isinstance(item, _tokens.DimensionToken):
+        unit = _ascii_lower(item.unit)
+        if unit in ANGLE_UNITS:
+            return Angle(float(item.value), unit)
+    if isinstance(item, _tokens.NumberToken) and item.value == 0:
+        return Angle(0.0, "deg")
+    return None
+
+
+def parse_angle(component_values):
+    """Parse one ``<angle>`` (a unitless zero included); return :class:`Angle`
+    or ``None``. Math functions are not accepted as angles yet."""
+    if component_values is None:
+        return None
+    items = _strip(list(component_values))
+    if len(items) != 1:
+        return None
+    return _angle_token(items[0])
+
+
+def _angle_percentage_token(item):
+    """One ``<angle-percentage>`` or unitless zero, for conic gradient stops."""
+    angle = _angle_token(item)
+    if angle is not None:
+        return angle
+    if isinstance(item, _tokens.PercentageToken):
+        return Percentage(float(item.value))
+    return None
+
+
+def parse_angle_percentage(component_values):
+    """Parse one ``<angle-percentage>`` (a unitless zero included)."""
+    if component_values is None:
+        return None
+    items = _strip(list(component_values))
+    if len(items) != 1:
+        return None
+    return _angle_percentage_token(items[0])
+
+
+def _position_axis(item):
+    """Classify one ``<position>`` component.
+
+    Returns ``("edge", keyword)``, ``("center",)`` or ``("lp", value)``, or
+    ``None``. A keyword that is not a position keyword is not a length either.
+    """
+    if isinstance(item, _tokens.IdentToken):
+        name = _ascii_lower(item.value)
+        if name in _POSITION_HORIZONTAL or name in _POSITION_VERTICAL:
+            return ("edge", name)
+        if name == "center":
+            return ("center",)
+        return None
+    value = parse_length_percentage([item])
+    if value is None:
+        return None
+    return ("lp", value)
+
+
+def _position_single(axis):
+    if axis[0] == "lp":
+        return Position(axis[1], "center")
+    if axis[0] == "center":
+        return Position("center", "center")
+    if axis[1] in _POSITION_HORIZONTAL:
+        return Position(axis[1], "center")
+    return Position("center", axis[1])
+
+
+def _position_pair(first, second):
+    """The two-value form, where a lone length takes the free axis."""
+    if first[0] == "lp" and second[0] == "lp":
+        return Position(first[1], second[1])
+    if first[0] == "lp":
+        if second[0] == "edge" and second[1] in _POSITION_VERTICAL:
+            return Position(first[1], second[1])
+        if second[0] == "center":
+            return Position(first[1], "center")
+        return None
+    if first[0] == "edge":
+        if second[0] == "lp":
+            if first[1] in _POSITION_HORIZONTAL:
+                return Position(first[1], second[1])
+            return Position(second[1], first[1])
+        if second[0] == "edge":
+            first_horizontal = first[1] in _POSITION_HORIZONTAL
+            second_horizontal = second[1] in _POSITION_HORIZONTAL
+            if first_horizontal and not second_horizontal:
+                return Position(first[1], second[1])
+            if second_horizontal and not first_horizontal:
+                return Position(second[1], first[1])
+            return None
+        if second[0] == "center":
+            if first[1] in _POSITION_HORIZONTAL:
+                return Position(first[1], "center")
+            return Position("center", first[1])
+        return None
+    # first is center
+    if second[0] == "lp":
+        return Position("center", second[1])
+    if second[0] == "edge":
+        if second[1] in _POSITION_HORIZONTAL:
+            return Position(second[1], "center")
+        return Position("center", second[1])
+    if second[0] == "center":
+        return Position("center", "center")
+    return None
+
+
+def _position_edge_form(items):
+    """The three- and four-value edge-offset form (Backgrounds 3 section 2.4).
+
+    Two groups, one per axis, each ``center`` or an edge keyword with an
+    optional offset; a length must follow its edge keyword.
+    """
+    groups = []
+    index = 0
+    while index < len(items):
+        axis = _position_axis(items[index])
+        if axis is None:
+            return None
+        if axis[0] == "center":
+            groups.append((None, None))
+            index += 1
+            continue
+        if axis[0] != "edge":
+            return None
+        offset = None
+        if index + 1 < len(items):
+            following = _position_axis(items[index + 1])
+            if following is not None and following[0] == "lp":
+                offset = following[1]
+                index += 1
+        groups.append((axis[1], offset))
+        index += 1
+    if len(groups) != 2:
+        return None
+    horizontal = [group for group in groups if group[0] in _POSITION_HORIZONTAL]
+    vertical = [group for group in groups if group[0] in _POSITION_VERTICAL]
+    centers = [group for group in groups if group[0] is None]
+    if len(horizontal) > 1 or len(vertical) > 1:
+        return None
+    if horizontal:
+        x_group = horizontal[0]
+    elif centers:
+        x_group = centers.pop()
+    else:
+        return None
+    if vertical:
+        y_group = vertical[0]
+    elif centers:
+        y_group = centers.pop()
+    else:
+        return None
+    if centers:
+        return None
+
+    def axis_value(group):
+        if group[0] is None:
+            return "center"
+        if group[1] is None:
+            return group[0]
+        return (group[0], group[1])
+
+    return Position(axis_value(x_group), axis_value(y_group))
+
+
+def _parse_position_prefix(items):
+    """Parse the greediest valid ``<position>`` prefix of ``items``.
+
+    Returns ``(Position, consumed)`` or ``(None, 0)``. Three or more
+    components are only the edge-offset form, as Values 4's greedy parsing
+    requires; a two-component prefix is the two-value form.
+    """
+    for count in range(min(4, len(items)), 0, -1):
+        part = items[:count]
+        if count >= 3:
+            position = _position_edge_form(part)
+        elif count == 2:
+            first = _position_axis(part[0])
+            second = _position_axis(part[1])
+            position = (
+                None
+                if first is None or second is None
+                else _position_pair(first, second)
+            )
+        else:
+            axis = _position_axis(part[0])
+            position = None if axis is None else _position_single(axis)
+        if position is not None:
+            return position, count
+    return None, 0
+
+
+def parse_position(component_values):
+    """Parse a complete ``<position>`` (``<bg-position>`` included).
+
+    Returns a :class:`Position` whose axes are keywords, length-percentages
+    or ``(edge, offset)`` pairs, or ``None``. The shorthand parser uses
+    :func:`_parse_position_prefix` to consume a prefix greedily.
+    """
+    if component_values is None:
+        return None
+    items = _significant(component_values)
+    if not items:
+        return None
+    position, consumed = _parse_position_prefix(items)
+    if position is None or consumed != len(items):
+        return None
+    return position
+
+
+def _gradient_segments(arguments):
+    """Split gradient arguments at top-level commas, dropping whitespace."""
+    segments = [[]]
+    for item in arguments:
+        if getattr(item, "type", None) == "comma":
+            segments.append([])
+        else:
+            segments[-1].append(item)
+    return [_significant(segment) for segment in segments]
+
+
+def _keyword(item):
+    if isinstance(item, _tokens.IdentToken):
+        return _ascii_lower(item.value)
+    return None
+
+
+def _parse_interpolation(items, index):
+    """Parse ``in <color-space> [<hue-interpolation-method>]?``.
+
+    Returns ``(normalized text, next index)`` or ``(None, index)``.
+    """
+    if index + 1 >= len(items):
+        return None, index
+    space = _keyword(items[index + 1])
+    if space not in _RECTANGULAR_COLOR_SPACES and space not in _POLAR_COLOR_SPACES:
+        return None, index
+    text = "in " + space
+    index += 2
+    if space in _POLAR_COLOR_SPACES and index < len(items):
+        method = _keyword(items[index])
+        if method in _HUE_INTERPOLATION_METHODS:
+            if index + 1 >= len(items) or _keyword(items[index + 1]) != "hue":
+                return None, index
+            text += " " + method + " hue"
+            index += 2
+    return text, index
+
+
+def _parse_direction(items):
+    """``to <side-or-corner>``, canonicalized horizontal then vertical."""
+    if len(items) < 2 or len(items) > 3:
+        return None
+    sides = [_keyword(item) for item in items[1:]]
+    if any(side is None for side in sides):
+        return None
+    if any(side not in _POSITION_HORIZONTAL | _POSITION_VERTICAL for side in sides):
+        return None
+    horizontal = [side for side in sides if side in _POSITION_HORIZONTAL]
+    vertical = [side for side in sides if side in _POSITION_VERTICAL]
+    if len(horizontal) > 1 or len(vertical) > 1 or not (horizontal or vertical):
+        return None
+    return "to " + " ".join(horizontal + vertical)
+
+
+def _parse_linear_prelude(items):
+    direction = None
+    interpolation = None
+    index = 0
+    while index < len(items):
+        name = _keyword(items[index])
+        if name == "to" and direction is None:
+            end = index + 1
+            while (
+                end < len(items)
+                and _keyword(items[end]) in _POSITION_HORIZONTAL | _POSITION_VERTICAL
+            ):
+                end += 1
+            direction = _parse_direction(items[index:end])
+            if direction is None:
+                return None
+            index = end
+            continue
+        if name == "in" and interpolation is None:
+            interpolation, index = _parse_interpolation(items, index)
+            if interpolation is None:
+                return None
+            continue
+        if direction is None:
+            angle = _angle_token(items[index])
+            if angle is not None:
+                direction = angle
+                index += 1
+                continue
+        return None
+    return direction, interpolation
+
+
+def _radial_size_value(item, allow_percentage=True):
+    """One explicit radial size: a non-negative length-percentage."""
+    if isinstance(item, _tokens.IdentToken):
+        return None
+    calc = _calc_parse(item, minimum=0.0)
+    if calc is not None:
+        return calc
+    value = parse_length_percentage([item])
+    if value is None or value.value < 0:
+        return None
+    if not allow_percentage and isinstance(value, Percentage):
+        return None
+    return value
+
+
+def _calc_parse(item, *, minimum=None):
+    from . import _calc
+
+    return _calc.parse(item, _calc.LENGTH_PERCENTAGE, minimum=minimum)
+
+
+def _parse_radial_prelude(items):
+    shape = None
+    size = None
+    position = None
+    interpolation = None
+    index = 0
+    while index < len(items):
+        name = _keyword(items[index])
+        if name in ("circle", "ellipse"):
+            if shape is not None or position is not None:
+                return None
+            shape = name
+            index += 1
+            continue
+        if name in _RADIAL_EXTENTS:
+            if size is not None or position is not None:
+                return None
+            size = name
+            index += 1
+            continue
+        if name == "at":
+            if position is not None:
+                return None
+            position, consumed = _parse_position_prefix(items[index + 1 :])
+            if position is None:
+                return None
+            index += 1 + consumed
+            continue
+        if name == "in":
+            if interpolation is not None:
+                return None
+            interpolation, index = _parse_interpolation(items, index)
+            if interpolation is None:
+                return None
+            continue
+        if size is not None or position is not None:
+            return None
+        first = _radial_size_value(items[index])
+        if first is None:
+            return None
+        if index + 1 < len(items):
+            second = _radial_size_value(items[index + 1])
+            if second is not None:
+                size = (first, second)
+                index += 2
+                continue
+        size = (first,)
+        index += 1
+    if not _radial_shape_allows(shape, size):
+        return None
+    return shape, size, position, interpolation
+
+
+def _radial_shape_allows(shape, size):
+    """Check the shape/size combinations CSS Images 3 leaves invalid."""
+    if not isinstance(size, tuple):
+        return True
+    if len(size) == 1:
+        if _length_percentage_has_percentage(size[0]):
+            return False
+        return shape != "ellipse"
+    # Two explicit values: an ellipse only.
+    return shape != "circle"
+
+
+def _length_percentage_has_percentage(value):
+    """Whether a length-percentage value involves a percentage at all."""
+    if isinstance(value, Percentage):
+        return True
+    if isinstance(value, Calc):
+        stack = [value.expression]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, Percentage):
+                return True
+            if isinstance(node, tuple):
+                if node and node[0] in ("sum", "product", "min", "max", "clamp"):
+                    stack.extend(node[1])
+                else:
+                    stack.append(node[1])
+        return False
+    return False
+
+
+def _parse_conic_prelude(items):
+    angle = None
+    position = None
+    interpolation = None
+    index = 0
+    while index < len(items):
+        name = _keyword(items[index])
+        if name == "from":
+            if angle is not None or position is not None or index + 1 >= len(items):
+                return None
+            angle = _angle_token(items[index + 1])
+            if angle is None:
+                return None
+            index += 2
+            continue
+        if name == "at":
+            if position is not None:
+                return None
+            position, consumed = _parse_position_prefix(items[index + 1 :])
+            if position is None:
+                return None
+            index += 1 + consumed
+            continue
+        if name == "in":
+            if interpolation is not None:
+                return None
+            interpolation, index = _parse_interpolation(items, index)
+            if interpolation is None:
+                return None
+            continue
+        return None
+    return angle, position, interpolation
+
+
+def _stop_position(item, angular):
+    if angular:
+        return _angle_percentage_token(item)
+    return parse_length_percentage([item])
+
+
+def _parse_stops(segments, *, angular):
+    """Parse a ``<color-stop-list>``; hints must sit between two stops."""
+    stops = []
+    after_stop = False
+    for segment in segments:
+        color = parse_color([segment[0]])
+        if color is not None:
+            positions = []
+            for item in segment[1:]:
+                position = _stop_position(item, angular)
+                if position is None:
+                    return None
+                positions.append(position)
+            if len(positions) > 2:
+                return None
+            stops.append(ColorStop(color, tuple(positions)))
+            after_stop = True
+            continue
+        if not after_stop or len(segment) != 1:
+            return None
+        position = _stop_position(segment[0], angular)
+        if position is None:
+            return None
+        stops.append(ColorHint(position))
+        after_stop = False
+    if not stops or not isinstance(stops[-1], ColorStop):
+        return None
+    return tuple(stops)
+
+
+def _parse_gradient(function, name):
+    spec = _GRADIENT_FUNCTIONS.get(name)
+    if spec is None or not function.closed:
+        return None
+    kind, repeating = spec
+    segments = _gradient_segments(function.arguments)
+    if not segments or any(not segment for segment in segments):
+        return None
+    prelude = []
+    if parse_color([segments[0][0]]) is None:
+        prelude = segments[0]
+        segments = segments[1:]
+        if not segments:
+            return None
+
+    if kind == "linear":
+        parsed = _parse_linear_prelude(prelude)
+        if parsed is None:
+            return None
+        direction, interpolation = parsed
+        stops = _parse_stops(segments, angular=False)
+        if stops is None:
+            return None
+        return LinearGradient(direction, stops, interpolation, repeating)
+
+    if kind == "radial":
+        parsed = _parse_radial_prelude(prelude)
+        if parsed is None:
+            return None
+        shape, size, position, interpolation = parsed
+        stops = _parse_stops(segments, angular=False)
+        if stops is None:
+            return None
+        return RadialGradient(shape, size, position, stops, interpolation, repeating)
+
+    parsed = _parse_conic_prelude(prelude)
+    if parsed is None:
+        return None
+    angle, position, interpolation = parsed
+    stops = _parse_stops(segments, angular=True)
+    if stops is None:
+        return None
+    return ConicGradient(angle, position, stops, interpolation, repeating)
+
+
+def parse_image(component_values):
+    """Parse one ``<image>``: ``url()`` or a CSS Images 3/4 gradient.
+
+    Returns :class:`URL`, :class:`LinearGradient`, :class:`RadialGradient` or
+    :class:`ConicGradient`, or ``None``. ``image-set()`` and ``cross-fade()``
+    are not supported yet. A stop color this engine cannot parse (``oklch()``,
+    ``color-mix()``) makes the whole value invalid.
+    """
+    if component_values is None:
+        return None
+    items = _significant(component_values)
+    if len(items) != 1:
+        return None
+    item = items[0]
+    if isinstance(item, _tokens.IdentToken):
+        return "none" if _ascii_lower(item.value) == "none" else None
+    if isinstance(item, _tokens.URLToken):
+        return URL(item.value)
+    if isinstance(item, _parser.Function):
+        name = _ascii_lower(item.name)
+        if name == "url":
+            arguments = _strip(item.arguments)
+            if len(arguments) == 1 and isinstance(arguments[0], _tokens.StringToken):
+                return URL(arguments[0].value)
+            return None
+        return _parse_gradient(item, name)
+    return None

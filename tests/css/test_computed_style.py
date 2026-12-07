@@ -483,3 +483,110 @@ def test_deep_tree_does_not_recurse():
 
     assert style["display"] == "inline"
     assert style["font-size"] == 16.0
+
+
+# -- Roadmap step 9b: images, gradients and the full background --------------------
+
+
+def test_computed_gradients_resolve_lengths_colors_and_angles():
+    document, resolver = resolve(
+        "<p class='a'>x</p>",
+        ".a { color: red; background-image:"
+        " linear-gradient(0.25turn, currentcolor 10%, blue 2em); }",
+    )
+    gradient = resolver.computed_style(document.query_selector(".a"))[
+        "background-image"
+    ][0]
+    assert isinstance(gradient, values.LinearGradient)
+    assert gradient.direction == 90.0
+    assert gradient.stops[0].color == values.Color(255, 0, 0)
+    assert gradient.stops[0].positions == (values.Percentage(10),)
+    assert gradient.stops[1].positions == (32.0,)
+
+
+def test_computed_conic_gradient_resolves_angles_and_positions():
+    document, resolver = resolve(
+        "<p class='a'>x</p>",
+        ".a { background-image:"
+        " conic-gradient(from 0.5turn at right 10px bottom 2em,"
+        " red 90deg, blue 50%); }",
+    )
+    gradient = resolver.computed_style(document.query_selector(".a"))[
+        "background-image"
+    ][0]
+    assert isinstance(gradient, values.ConicGradient)
+    assert gradient.angle == 180.0
+    assert gradient.stops[0].positions == (90.0,)
+    assert gradient.stops[1].positions == (values.Percentage(50),)
+    x, y = gradient.position.x, gradient.position.y
+    assert x == values.Calc(("sum", (values.Percentage(100.0), -10.0)))
+    assert y == values.Calc(("sum", (values.Percentage(100.0), -32.0)))
+
+
+def test_computed_radial_gradient_resolves_its_size():
+    document, resolver = resolve(
+        "<p class='a'>x</p>",
+        ".a { background-image:"
+        " radial-gradient(circle 2em at right 10px top, red, blue); }",
+    )
+    gradient = resolver.computed_style(document.query_selector(".a"))[
+        "background-image"
+    ][0]
+    assert isinstance(gradient, values.RadialGradient)
+    assert gradient.shape == "circle"
+    assert gradient.size == (32.0,)
+    assert gradient.position == values.Position(
+        values.Calc(("sum", (values.Percentage(100.0), -10.0))),
+        values.Percentage(0.0),
+    )
+
+
+def test_computed_positions_are_offsets_from_the_top_left():
+    document, resolver = resolve(
+        "<p class='a'>x</p>",
+        ".a { background-position: left top, right 10px bottom 2em, 50% 25%;"
+        " object-position: right 10% bottom 20%; }",
+    )
+    style = resolver.computed_style(document.query_selector(".a"))
+    assert style["background-position"] == (
+        values.Position(values.Percentage(0.0), values.Percentage(0.0)),
+        values.Position(
+            values.Calc(("sum", (values.Percentage(100.0), -10.0))),
+            values.Calc(("sum", (values.Percentage(100.0), -32.0))),
+        ),
+        values.Position(values.Percentage(50.0), values.Percentage(25.0)),
+    )
+    assert style["object-position"] == values.Position(
+        values.Percentage(90.0), values.Percentage(80.0)
+    )
+
+
+def test_computed_background_lists_keep_the_specified_length():
+    document, resolver = resolve(
+        "<p class='a'>x</p>",
+        ".a { background-image: url(a), none;"
+        " background-position: right 10px bottom 2em;"
+        " background-size: cover, 2em 50%, auto 10%; }",
+    )
+    style = resolver.computed_style(document.query_selector(".a"))
+    assert len(style["background-image"]) == 2
+    assert len(style["background-position"]) == 1
+    assert len(style["background-size"]) == 3
+    assert style["background-size"] == (
+        "cover",
+        (32.0, values.Percentage(50.0)),
+        ("auto", values.Percentage(10.0)),
+    )
+
+
+def test_list_style_image_inherits_but_background_image_does_not():
+    document, resolver = resolve(
+        "<div class='parent'><p class='child'>x</p></div>",
+        ".parent { list-style-image: linear-gradient(red, blue);"
+        " background-image: url(a); }",
+    )
+    parent = resolver.computed_style(document.query_selector(".parent"))
+    child = resolver.computed_style(document.query_selector(".child"))
+    assert child["list-style-image"] == parent["list-style-image"]
+    assert isinstance(child["list-style-image"], values.LinearGradient)
+    assert child["background-image"] == ("none",)

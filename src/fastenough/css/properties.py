@@ -58,6 +58,14 @@ Value representation is intentionally small:
   cascade computes it to the attribute's text;
 - ``quotes`` is the keyword ``none`` or ``auto``, or a tuple of
   ``(<open string>, <close string>)`` pairs;
+- since roadmap step 9b: a background image is a layer tuple of ``none``,
+  :class:`~fastenough.css.values.URL` or a gradient, ``background-position``
+  is a layer tuple of :class:`~fastenough.css.values.Position`,
+  ``background-size`` a layer tuple of ``(width, height)`` pairs (or
+  ``cover``/``contain``), ``background-repeat`` a layer tuple of
+  ``(horizontal, vertical)`` keyword pairs, the attachment/origin/clip
+  longhands layer tuples of keywords, ``list-style-image`` is a single
+  image or ``none``, and ``object-position`` a ``Position``;
 - since roadmap step 9a: ``opacity`` is a number or a percentage that
   computes to a clamped number; ``z-index`` and ``order`` are ``auto``
   (where allowed) or ``int`` (a math function rounds to the nearest
@@ -1624,6 +1632,131 @@ def _compute_color(value, context):
     return value
 
 
+def _compute_gradient_stops(stops, context, angular):
+    result = []
+    for stop in stops:
+        if isinstance(stop, values.ColorStop):
+            color = context.color if stop.color == "currentcolor" else stop.color
+            positions = tuple(
+                _compute_gradient_stop_position(position, context, angular)
+                for position in stop.positions
+            )
+            result.append(values.ColorStop(color, positions))
+        else:
+            result.append(
+                values.ColorHint(
+                    _compute_gradient_stop_position(stop.position, context, angular)
+                )
+            )
+    return tuple(result)
+
+
+def _compute_gradient_stop_position(position, context, angular):
+    if angular and isinstance(position, values.Angle):
+        return values.angle_to_degrees(position)
+    return _compute_length_percentage(position, context)
+
+
+def _compute_image(value, context):
+    """Compute one ``<image>``: URLs as written, gradient internals resolved."""
+    if isinstance(value, values.LinearGradient):
+        direction = value.direction
+        if isinstance(direction, values.Angle):
+            direction = values.angle_to_degrees(direction)
+        return values.LinearGradient(
+            direction,
+            _compute_gradient_stops(value.stops, context, False),
+            value.interpolation,
+            value.repeating,
+        )
+    if isinstance(value, values.RadialGradient):
+        size = value.size
+        if isinstance(size, tuple):
+            size = tuple(_compute_length_percentage(item, context) for item in size)
+        position = (
+            None
+            if value.position is None
+            else _compute_position(value.position, context)
+        )
+        return values.RadialGradient(
+            value.shape,
+            size,
+            position,
+            _compute_gradient_stops(value.stops, context, False),
+            value.interpolation,
+            value.repeating,
+        )
+    if isinstance(value, values.ConicGradient):
+        angle = value.angle
+        if isinstance(angle, values.Angle):
+            angle = values.angle_to_degrees(angle)
+        position = (
+            None
+            if value.position is None
+            else _compute_position(value.position, context)
+        )
+        return values.ConicGradient(
+            angle,
+            position,
+            _compute_gradient_stops(value.stops, context, True),
+            value.interpolation,
+            value.repeating,
+        )
+    return value
+
+
+def _compute_image_list(value, context):
+    return tuple(_compute_image(item, context) for item in value)
+
+
+def _compute_position_list(value, context):
+    return tuple(_compute_position(item, context) for item in value)
+
+
+def _compute_background_size(value, context):
+    return tuple(
+        item
+        if isinstance(item, str)
+        else tuple(_compute_length_percentage(part, context) for part in item)
+        for item in value
+    )
+
+
+def _zero_length_percentage(value):
+    if isinstance(value, (int, float)):
+        return value == 0
+    return isinstance(value, values.Percentage) and value.value == 0
+
+
+def _compute_position_axis(axis, context):
+    if isinstance(axis, str):
+        if axis in ("left", "top"):
+            return values.Percentage(0.0)
+        if axis in ("right", "bottom"):
+            return values.Percentage(100.0)
+        return values.Percentage(50.0)
+    if isinstance(axis, tuple):
+        edge, offset = axis
+        computed = _compute_length_percentage(offset, context)
+        if edge in ("left", "top"):
+            return computed
+        if _zero_length_percentage(computed):
+            return values.Percentage(100.0)
+        expression = (
+            computed.expression if isinstance(computed, values.Calc) else computed
+        )
+        calc = values.Calc(("sum", (values.Percentage(100.0), ("negate", expression))))
+        return _calc.compute(calc, _length_resolver(context), None)
+    return _compute_length_percentage(axis, context)
+
+
+def _compute_position(value, context):
+    return values.Position(
+        _compute_position_axis(value.x, context),
+        _compute_position_axis(value.y, context),
+    )
+
+
 def _compute_font_size(value, context):
     parent_size = context.parent["font-size"] if context.parent is not None else 16.0
     if isinstance(value, str):
@@ -2203,6 +2336,7 @@ _WHITE_SPACES = (
     "break-spaces",
 )
 _LIST_STYLE_POSITIONS = ("inside", "outside")
+_OBJECT_FITS = ("fill", "contain", "cover", "none", "scale-down")
 _CAPTION_SIDES = ("top", "bottom")
 _BORDER_COLLAPSES = ("collapse", "separate")
 
@@ -2316,6 +2450,65 @@ def _build_longhands():
             values.Color(0, 0, 0, 0),
             _parse_color_value,
             _compute_color,
+        )
+    )
+    add(
+        _property(
+            "background-image",
+            False,
+            ("none",),
+            _parse_background_image,
+            _compute_image_list,
+        )
+    )
+    add(
+        _property(
+            "background-position",
+            False,
+            (values.Position(values.Percentage(0.0), values.Percentage(0.0)),),
+            _parse_background_position,
+            _compute_position_list,
+        )
+    )
+    add(
+        _property(
+            "background-size",
+            False,
+            (("auto", "auto"),),
+            _parse_background_size,
+            _compute_background_size,
+        )
+    )
+    add(
+        _property(
+            "background-repeat",
+            False,
+            (("repeat", "repeat"),),
+            _parse_background_repeat,
+        )
+    )
+    add(
+        _property(
+            "background-attachment",
+            False,
+            ("scroll",),
+            _parse_background_attachment,
+        )
+    )
+    add(
+        _property(
+            "background-origin",
+            False,
+            ("padding-box",),
+            _parse_background_origin,
+        )
+    )
+    add(
+        _property(
+            "background-clip",
+            False,
+            ("border-box",),
+            _parse_background_clip,
         )
     )
 
@@ -2432,6 +2625,32 @@ def _build_longhands():
         )
     )
     add(
+        _property(
+            "list-style-image",
+            True,
+            "none",
+            _parse_list_style_image,
+            _compute_image,
+        )
+    )
+    add(
+        _property(
+            "object-fit",
+            False,
+            "fill",
+            _keyword_set(*_OBJECT_FITS),
+        )
+    )
+    add(
+        _property(
+            "object-position",
+            False,
+            values.Position(values.Percentage(50.0), values.Percentage(50.0)),
+            _parse_position_value,
+            _compute_position,
+        )
+    )
+    add(
         _property("border-collapse", True, "separate", _keyword_set(*_BORDER_COLLAPSES))
     )
     add(
@@ -2545,9 +2764,6 @@ def _build_longhands():
     return props
 
 
-LONGHANDS = _build_longhands()
-
-
 # Shorthands.
 
 
@@ -2634,31 +2850,58 @@ def _parse_overflow(items):
 
 
 def _parse_list_style(items):
+    """``<'list-style-position'> || <'list-style-image'> || <'list-style-type'>``.
+
+    CSS Lists 3's ambiguity rule: a ``none`` applies to whichever of
+    ``list-style-image`` and ``list-style-type`` the shorthand does not
+    otherwise set, so a lone ``none`` sets both and ``none url(x)`` is type
+    none with the image.
+    """
     components = _significant(items)
     if not components:
         return None
-    type_value = position = _MISSING
-    none_seen = False
+    type_value = position = image = _MISSING
+    none_count = 0
     for component in components:
-        if not isinstance(component, tokenizer.IdentToken):
-            # An image part other than none is out of scope.
-            return None
-        name = _ascii_lower(component.value)
-        if name in _LIST_STYLE_POSITIONS:
-            if position is not _MISSING:
-                return None
-            position = name
-        elif name == "none":
-            none_seen = True
-        else:
+        if isinstance(component, tokenizer.IdentToken):
+            name = _ascii_lower(component.value)
+            if name in _LIST_STYLE_POSITIONS:
+                if position is not _MISSING:
+                    return None
+                position = name
+                continue
+            if name == "none":
+                none_count += 1
+                continue
             if type_value is not _MISSING:
                 return None
             type_value = name
-    if type_value is _MISSING:
-        type_value = "none" if none_seen else "disc"
+            continue
+        image_value = values.parse_image([component])
+        if image_value is None or image_value == "none" or image is not _MISSING:
+            return None
+        image = image_value
+
+    if none_count:
+        unset = int(image is _MISSING) + int(type_value is _MISSING)
+        if none_count == 1:
+            if unset == 0:
+                return None
+            if unset == 2:
+                image = type_value = "none"
+            elif image is _MISSING:
+                image = "none"
+            else:
+                type_value = "none"
+        elif none_count == 2 and unset == 2:
+            image = type_value = "none"
+        else:
+            return None
+
     return {
-        "list-style-type": type_value,
+        "list-style-type": "disc" if type_value is _MISSING else type_value,
         "list-style-position": "outside" if position is _MISSING else position,
+        "list-style-image": "none" if image is _MISSING else image,
     }
 
 
@@ -2699,14 +2942,329 @@ def _parse_text_decoration(items):
     }
 
 
+_BACKGROUND_VISUAL_BOXES = ("border-box", "padding-box", "content-box")
+_BACKGROUND_REPEATS = ("repeat", "space", "round", "no-repeat")
+_BACKGROUND_ATTACHMENTS = ("scroll", "fixed", "local")
+_BACKGROUND_EXTENTS = ("cover", "contain")
+
+
+def _comma_layers(items):
+    """Split a comma-separated list into its non-whitespace segments."""
+    segments = [[]]
+    for item in items:
+        if getattr(item, "type", None) == "comma":
+            segments.append([])
+        else:
+            segments[-1].append(item)
+    return [_significant(segment) for segment in segments]
+
+
+def _parse_background_image(items):
+    layers = []
+    for segment in _comma_layers(items):
+        image = values.parse_image(segment)
+        if image is None:
+            return None
+        layers.append(image)
+    return tuple(layers)
+
+
+def _parse_background_position(items):
+    layers = []
+    for segment in _comma_layers(items):
+        position = values.parse_position(segment)
+        if position is None:
+            return None
+        layers.append(position)
+    return tuple(layers)
+
+
+def _background_size_value(item):
+    if isinstance(item, tokenizer.IdentToken):
+        return "auto" if _ascii_lower(item.value) == "auto" else None
+    calc = _calc.parse(item, _calc.LENGTH_PERCENTAGE, minimum=0.0)
+    if calc is not None:
+        return calc
+    value = values.parse_length_percentage([item])
+    if value is None or value.value < 0:
+        return None
+    return value
+
+
+def _parse_background_size_layer(components):
+    if len(components) == 1:
+        name = (
+            _ascii_lower(components[0].value)
+            if isinstance(components[0], tokenizer.IdentToken)
+            else None
+        )
+        if name in _BACKGROUND_EXTENTS:
+            return name
+    if not 1 <= len(components) <= 2:
+        return None
+    values_ = []
+    for component in components:
+        value = _background_size_value(component)
+        if value is None:
+            return None
+        values_.append(value)
+    if len(values_) == 1:
+        return (values_[0], "auto")
+    return (values_[0], values_[1])
+
+
+def _parse_background_size(items):
+    layers = []
+    for segment in _comma_layers(items):
+        layer = _parse_background_size_layer(segment)
+        if layer is None:
+            return None
+        layers.append(layer)
+    return tuple(layers)
+
+
+def _parse_background_repeat(items):
+    layers = []
+    for segment in _comma_layers(items):
+        if len(segment) == 1 and isinstance(segment[0], tokenizer.IdentToken):
+            name = _ascii_lower(segment[0].value)
+            if name == "repeat-x":
+                layers.append(("repeat", "no-repeat"))
+                continue
+            if name == "repeat-y":
+                layers.append(("no-repeat", "repeat"))
+                continue
+            if name in _BACKGROUND_REPEATS:
+                layers.append((name, name))
+                continue
+            return None
+        if len(segment) != 2:
+            return None
+        keywords = []
+        for component in segment:
+            if not isinstance(component, tokenizer.IdentToken):
+                return None
+            name = _ascii_lower(component.value)
+            if name not in _BACKGROUND_REPEATS:
+                return None
+            keywords.append(name)
+        layers.append((keywords[0], keywords[1]))
+    return tuple(layers)
+
+
+def _parse_background_attachment(items):
+    layers = []
+    for segment in _comma_layers(items):
+        if len(segment) != 1 or not isinstance(segment[0], tokenizer.IdentToken):
+            return None
+        name = _ascii_lower(segment[0].value)
+        if name not in _BACKGROUND_ATTACHMENTS:
+            return None
+        layers.append(name)
+    return tuple(layers)
+
+
+def _background_box_layers(items, allowed):
+    layers = []
+    for segment in _comma_layers(items):
+        if len(segment) != 1 or not isinstance(segment[0], tokenizer.IdentToken):
+            return None
+        name = _ascii_lower(segment[0].value)
+        if name not in allowed:
+            return None
+        layers.append(name)
+    return tuple(layers)
+
+
+def _parse_background_origin(items):
+    return _background_box_layers(items, _BACKGROUND_VISUAL_BOXES)
+
+
+def _parse_background_clip(items):
+    # css-backgrounds-4 adds ``text``; ``border-area`` and the combination
+    # of the two are not implemented.
+    return _background_box_layers(items, (*_BACKGROUND_VISUAL_BOXES, "text"))
+
+
+def _parse_list_style_image(items):
+    return values.parse_image(items)
+
+
+def _parse_position_value(items):
+    return values.parse_position(items)
+
+
+# The initial value of each background longhand, in the shorthand's order.
+_BACKGROUND_INITIAL_VALUES = {
+    "background-image": ("none",),
+    "background-position": (
+        values.Position(values.Percentage(0.0), values.Percentage(0.0)),
+    ),
+    "background-size": (("auto", "auto"),),
+    "background-repeat": (("repeat", "repeat"),),
+    "background-attachment": ("scroll",),
+    "background-origin": ("padding-box",),
+    "background-clip": ("border-box",),
+}
+_BACKGROUND_INITIAL_COLOR = values.Color(0, 0, 0, 0)
+
+
+def _is_slash(component):
+    return isinstance(component, tokenizer.DelimToken) and component.value == "/"
+
+
+def _repeat_prefix(components, index):
+    """One ``<repeat-style>`` starting at ``index``; returns (used, value)."""
+    component = components[index]
+    if not isinstance(component, tokenizer.IdentToken):
+        return 0, None
+    name = _ascii_lower(component.value)
+    if name == "repeat-x":
+        return 1, ("repeat", "no-repeat")
+    if name == "repeat-y":
+        return 1, ("no-repeat", "repeat")
+    if name not in _BACKGROUND_REPEATS:
+        return 0, None
+    if index + 1 < len(components) and isinstance(
+        components[index + 1], tokenizer.IdentToken
+    ):
+        following = _ascii_lower(components[index + 1].value)
+        if following in _BACKGROUND_REPEATS:
+            return 2, (name, following)
+    return 1, (name, name)
+
+
+def _parse_background_layer(components, final):
+    """One ``<bg-layer>`` or ``<final-bg-layer>``; ``None`` when invalid."""
+    image = position = size = repeat = attachment = None
+    boxes = []
+    color = None
+    index = 0
+    count = len(components)
+    while index < count:
+        component = components[index]
+        if image is None:
+            parsed = values.parse_image([component])
+            if parsed is not None:
+                image = parsed
+                index += 1
+                continue
+        if position is None:
+            prefix = None
+            for length in range(min(4, count - index), 0, -1):
+                candidate = values.parse_position(components[index : index + length])
+                if candidate is not None:
+                    prefix = (candidate, length)
+                    break
+            if prefix is not None:
+                position, used = prefix
+                index += used
+                if index < count and _is_slash(components[index]):
+                    index += 1
+                    size_components = []
+                    if index < count:
+                        first = components[index]
+                        name = (
+                            _ascii_lower(first.value)
+                            if isinstance(first, tokenizer.IdentToken)
+                            else None
+                        )
+                        if name in _BACKGROUND_EXTENTS:
+                            size_components.append(first)
+                            index += 1
+                        else:
+                            while (
+                                index < count
+                                and len(size_components) < 2
+                                and _background_size_value(components[index])
+                                is not None
+                            ):
+                                size_components.append(components[index])
+                                index += 1
+                    size = _parse_background_size_layer(size_components)
+                    if size is None:
+                        return None
+                continue
+        if repeat is None:
+            used, value = _repeat_prefix(components, index)
+            if value is not None:
+                repeat = value
+                index += used
+                continue
+        if attachment is None and isinstance(component, tokenizer.IdentToken):
+            name = _ascii_lower(component.value)
+            if name in _BACKGROUND_ATTACHMENTS:
+                attachment = name
+                index += 1
+                continue
+        if len(boxes) < 2 and isinstance(component, tokenizer.IdentToken):
+            name = _ascii_lower(component.value)
+            if name in _BACKGROUND_VISUAL_BOXES:
+                boxes.append(name)
+                index += 1
+                continue
+        if final and color is None:
+            parsed = values.parse_color([component])
+            if parsed is not None:
+                color = parsed
+                index += 1
+                continue
+        return None
+
+    origin = boxes[0] if boxes else "padding-box"
+    clip = boxes[1] if len(boxes) == 2 else (boxes[0] if boxes else "border-box")
+    return {
+        "background-image": "none" if image is None else image,
+        "background-position": position
+        if position is not None
+        else _BACKGROUND_INITIAL_VALUES["background-position"][0],
+        "background-size": size if size is not None else ("auto", "auto"),
+        "background-repeat": repeat if repeat is not None else ("repeat", "repeat"),
+        "background-attachment": attachment if attachment is not None else "scroll",
+        "background-origin": origin,
+        "background-clip": clip,
+        "background-color": color,
+    }
+
+
 def _parse_background(items):
-    components = _significant(items)
-    if len(components) != 1:
-        return None
-    color = values.parse_color(components)
-    if color is None:
-        return None
-    return {"background-color": color}
+    """The ``background`` shorthand (CSS Backgrounds 3 section 2.10).
+
+    ``<bg-layer>#, <final-bg-layer>``: a list of layers, the color only in
+    the last one, one visual box setting origin and clip and two setting
+    them in that order. Every background longhand is reset.
+    """
+    segments = []
+    current = []
+    for item in items:
+        if getattr(item, "type", None) == "comma":
+            segments.append(current)
+            current = []
+        else:
+            current.append(item)
+    segments.append(current)
+    layers = []
+    for segment in segments:
+        components = _significant(segment)
+        if not components:
+            return None
+        layers.append(components)
+    parsed_layers = []
+    for index, components in enumerate(layers):
+        layer = _parse_background_layer(components, index == len(layers) - 1)
+        if layer is None:
+            return None
+        parsed_layers.append(layer)
+
+    result = {}
+    for name in _BACKGROUND_INITIAL_VALUES:
+        result[name] = tuple(layer.pop(name) for layer in parsed_layers)
+    color = parsed_layers[-1].pop("background-color")
+    for layer in parsed_layers[:-1]:
+        if layer.pop("background-color") is not None:
+            return None
+    result["background-color"] = _BACKGROUND_INITIAL_COLOR if color is None else color
+    return result
 
 
 def _is_auto(component):
@@ -2817,7 +3375,7 @@ def _build_shorthands():
     )
     shorthands["list-style"] = Shorthand(
         "list-style",
-        ("list-style-type", "list-style-position"),
+        ("list-style-type", "list-style-position", "list-style-image"),
         _parse_list_style,
     )
     shorthands["text-decoration"] = Shorthand(
@@ -2826,7 +3384,18 @@ def _build_shorthands():
         _parse_text_decoration,
     )
     shorthands["background"] = Shorthand(
-        "background", ("background-color",), _parse_background
+        "background",
+        (
+            "background-image",
+            "background-position",
+            "background-size",
+            "background-repeat",
+            "background-attachment",
+            "background-origin",
+            "background-clip",
+            "background-color",
+        ),
+        _parse_background,
     )
 
     # Roadmap step 9a: the common properties.
@@ -2870,6 +3439,7 @@ def _build_shorthands():
     return shorthands
 
 
+LONGHANDS = _build_longhands()
 SHORTHANDS = _build_shorthands()
 
 

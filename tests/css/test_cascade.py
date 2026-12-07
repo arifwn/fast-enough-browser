@@ -716,6 +716,13 @@ _INLINE_STYLE_POOL = (
     "flex: 1 2 30px",
     "gap: 1px 2em",
     "place-content: center start",
+    # Roadmap step 9b: images, gradients and the full background.
+    "background: url(a) no-repeat center / cover",
+    "background-position: right 10px bottom 2em",
+    "background-size: cover, 50% auto",
+    "list-style: none url(a.png)",
+    "object-fit: contain",
+    "object-position: left bottom",
 )
 
 # Declarations for the same test: custom properties with var() and
@@ -765,6 +772,17 @@ _CASCADE_DECLARATIONS = (
     "box-shadow: 1px 2px inset",
     "text-shadow: red 1px 2px",
     "border-radius: 2px 4px / 1px",
+    # Roadmap step 9b: images, gradients and the full background.
+    "background: url(a) no-repeat center / cover",
+    "background-image: linear-gradient(red, blue)",
+    "background-position: right 10px bottom 2em",
+    "background-size: cover, 50% auto",
+    "background-repeat: repeat-x",
+    "background-clip: text",
+    "list-style: none url(a.png)",
+    "list-style-image: url(b.png)",
+    "object-fit: contain",
+    "object-position: left bottom",
 )
 
 
