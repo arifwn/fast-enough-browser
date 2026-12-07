@@ -1623,12 +1623,16 @@ def _compute_length_percentage(value, context):
 def _compute_own_color(value, context):
     if value == "currentcolor":
         return context.parent_color
+    if isinstance(value, values.ColorMix):
+        return values.resolve_color(value, context.parent_color)
     return value
 
 
 def _compute_color(value, context):
     if value == "currentcolor":
         return context.color
+    if isinstance(value, values.ColorMix):
+        return values.resolve_color(value, context.color)
     return value
 
 
@@ -1636,7 +1640,7 @@ def _compute_gradient_stops(stops, context, angular):
     result = []
     for stop in stops:
         if isinstance(stop, values.ColorStop):
-            color = context.color if stop.color == "currentcolor" else stop.color
+            color = _compute_color(stop.color, context)
             positions = tuple(
                 _compute_gradient_stop_position(position, context, angular)
                 for position in stop.positions
@@ -1663,6 +1667,8 @@ def _compute_image(value, context):
         direction = value.direction
         if isinstance(direction, values.Angle):
             direction = values.angle_to_degrees(direction)
+        elif isinstance(direction, values.Calc):
+            direction = _calc.compute(direction, None, None)
         return values.LinearGradient(
             direction,
             _compute_gradient_stops(value.stops, context, False),
@@ -1690,6 +1696,8 @@ def _compute_image(value, context):
         angle = value.angle
         if isinstance(angle, values.Angle):
             angle = values.angle_to_degrees(angle)
+        elif isinstance(angle, values.Calc):
+            angle = _calc.compute(angle, None, None)
         position = (
             None
             if value.position is None

@@ -742,6 +742,8 @@ _CASCADE_DECLARATIONS = (
     "line-height: var(--leading, 2)",
     "border-color: var(--main, currentcolor)",
     "color: green",
+    "color: lab(40% 10 20)",
+    "color: color-mix(in srgb, red, blue)",
     "color: revert",
     "color: revert-layer",
     "color: inherit",

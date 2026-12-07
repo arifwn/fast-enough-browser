@@ -732,6 +732,8 @@ def _single_value_text(value):
         return serialize_number(value)
     if isinstance(value, values.Color):
         return values.serialize_color(value)
+    if isinstance(value, (values.ColorFunction, values.ColorMix)):
+        return values.serialize_color(value)
     if isinstance(value, values.Calc):
         return serialize_math_function(value)
     if isinstance(value, properties.PendingSubstitution):
@@ -815,6 +817,8 @@ def _gradient_stop_position_text(position, *, angular, computed):
     if angular:
         if isinstance(position, values.Angle):
             return serialize_number(position.value) + position.unit
+        if isinstance(position, values.Calc):
+            return serialize_math_function(position, computed=computed)
         if isinstance(position, float):
             return serialize_number(position) + "deg"
         return _length_percentage_text(position, computed)
@@ -849,6 +853,8 @@ def _gradient_stops_text(stops, *, angular, computed):
 def _angle_text(value, computed):
     if isinstance(value, values.Angle):
         return serialize_number(value.value) + value.unit
+    if isinstance(value, values.Calc):
+        return serialize_math_function(value, computed=computed)
     if isinstance(value, float):
         return serialize_number(value) + "deg"
     if isinstance(value, str):
@@ -1126,6 +1132,8 @@ def serialize_computed(name, value):
         return value
     if isinstance(value, values.Color):
         return values.serialize_color(value)
+    if isinstance(value, (values.ColorFunction, values.ColorMix)):
+        return values.serialize_color(value)
     if isinstance(value, values.GenericFamily):
         return serialize_identifier(value.keyword)
     raise ValueError(f"cannot serialize {value!r} for {name!r}")
@@ -1299,6 +1307,10 @@ def _values_match(first, second):
             second.expression
         )
     if isinstance(first, values.Color) and isinstance(second, values.Color):
+        return values.serialize_color(first) == values.serialize_color(second)
+    if isinstance(first, (values.ColorFunction, values.ColorMix)) and isinstance(
+        second, (values.ColorFunction, values.ColorMix)
+    ):
         return values.serialize_color(first) == values.serialize_color(second)
     if isinstance(first, values.URL) and isinstance(second, values.URL):
         # Compare through the URL text so an inlined import's rebased form

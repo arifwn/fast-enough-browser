@@ -1662,3 +1662,47 @@ def test_a_background_with_10000_layers_parses_and_serializes_linearly():
     large = measure(10_000)
 
     assert large < small * 6, f"4x the layers took {large / small:.1f}x as long"
+
+
+# Roadmap step 9c: modern colors and color-mix().
+
+
+def test_nested_color_mix_is_capped_not_recursion_error():
+    def nested(depth):
+        value = "red"
+        for _ in range(depth):
+            value = f"color-mix(in srgb, {value}, blue)"
+        return value
+
+    for depth in (1, 5, 30):
+        assert properties.parse_declaration("color", nested(depth)) is not None
+    # The cap is MAX_COLOR_FUNCTION_DEPTH (32); deeper input is invalid, never
+    # a RecursionError.
+    assert properties.parse_declaration("color", nested(40)) is None
+    assert properties.parse_declaration("color", nested(DEPTH)) is None
+
+
+def test_a_long_calc_chain_in_a_color_channel_is_iterative():
+    terms = " + ".join(["1"] * DEPTH)
+    declaration = properties.parse_declaration("color", f"rgb(calc({terms}) 0 0)")
+    assert declaration is not None
+    assert declaration["color"] == values.Color(255, 0, 0)
+
+
+def test_ten_thousand_oklch_declarations_scale_linearly():
+    document = parse("<p>x</p>")
+
+    def measure(count):
+        source = "p {" + "color: oklch(50% 0.1 200);" * count + "}"
+
+        def run():
+            resolver = css.StyleResolver(
+                author=css.parse_stylesheet(source), user_agent=()
+            )
+            resolver.computed_style(document.query_selector("p"))
+
+        return _best_time(run, runs=1)
+
+    small = measure(2_500)
+    large = measure(10_000)
+    assert large < small * 10, f"4x the declarations took {large / small:.1f}x as long"

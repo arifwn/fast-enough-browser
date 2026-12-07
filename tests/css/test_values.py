@@ -168,3 +168,400 @@ def test_system_colors_used_by_the_user_agent_sheet():
 )
 def test_serialize_color(color, text):
     assert values.serialize_color(color) == text
+
+
+# -- Step 9c: modern colors, color-mix() and math functions in colors -----------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # hwb() converts to sRGB (the legacy serialization family).
+        ("hwb(150 20% 10%)", values.Color(51, 229.5, 140.25)),
+        ("hwb(0 0% 0%)", values.Color(255, 0, 0)),
+        ("hwb(45 40% 80%)", values.Color(85, 85, 85)),
+        ("hwb(740deg 20% 30%)", values.Color(178.5, 93.5, 51)),
+        # lab()/lch() keep L in 0-100, a/b and C in the 125/150 ranges.
+        ("lab(50% 0 0)", values.ColorFunction("lab", (50, 0, 0))),
+        ("lab(10 20% -20%)", values.ColorFunction("lab", (10, 25, -25))),
+        ("lab(150 0 0)", values.ColorFunction("lab", (100, 0, 0))),
+        ("lab(-5 0 0)", values.ColorFunction("lab", (0, 0, 0))),
+        ("lch(50% 100% 100)", values.ColorFunction("lch", (50, 150, 100))),
+        ("lch(50 -10 100)", values.ColorFunction("lch", (50, 0, 100))),
+        ("lch(50% 10 -30)", values.ColorFunction("lch", (50, 10, -30))),
+        # oklab()/oklch() keep L in 0-1 and a/b and C in the 0.4 range.
+        ("oklab(50% 100% -100%)", values.ColorFunction("oklab", (0.5, 0.4, -0.4))),
+        ("oklab(150% 0 0)", values.ColorFunction("oklab", (1, 0, 0))),
+        (
+            "oklch(50% 100% 0.25turn)",
+            values.ColorFunction("oklch", (0.5, 0.4, 90)),
+        ),
+        ("oklch(50% -0.1 100)", values.ColorFunction("oklch", (0.5, 0, 100))),
+        ("oklch(50 0.1 200)", values.ColorFunction("oklch", (1, 0.1, 200))),
+        # color() keeps its channels unscaled and unclamped.
+        (
+            "color(display-p3 1 0.5 0 / 50%)",
+            values.ColorFunction("display-p3", (1, 0.5, 0), 0.5),
+        ),
+        (
+            "color(xyz-d50 20% 30% 40%)",
+            values.ColorFunction("xyz-d50", (0.2, 0.3, 0.4)),
+        ),
+        (
+            "color(srgb-linear -0.2 1.2 0)",
+            values.ColorFunction("srgb-linear", (-0.2, 1.2, 0)),
+        ),
+        # Missing components stay missing, not zero.
+        (
+            "lab(none none none / none)",
+            values.ColorFunction("lab", (None, None, None), None),
+        ),
+        ("hwb(20 none 30%)", values.ColorFunction("hwb", (20, None, 30))),
+        ("lch(50% none 200)", values.ColorFunction("lch", (50, None, 200))),
+        ("color(srgb none 0 0)", values.ColorFunction("srgb", (None, 0, 0))),
+        # Names and spaces are ASCII case-insensitive.
+        ("LAB(50 0 0)", values.ColorFunction("lab", (50, 0, 0))),
+        ("HWB(0 0% 0%)", values.Color(255, 0, 0)),
+        ("color(SRGB 1 0 0)", values.ColorFunction("srgb", (1, 0, 0))),
+        # Math functions in each numeric channel and in the hue.
+        ("rgb(calc(255 / 2) 0 0)", values.Color(127.5, 0, 0)),
+        ("rgb(calc(100% / 2) 0 0)", values.Color(127.5, 0, 0)),
+        ("hsl(calc(30deg + 10deg) 50% 50%)", values.Color(191.25, 148.75, 63.75)),
+        ("hwb(calc(20 + 10) 20% 10%)", values.Color(229.5, 140.25, 51)),
+        ("lab(calc(50% + 10%) 0 0)", values.ColorFunction("lab", (60, 0, 0))),
+        ("lab(50 calc(10% + 2%) 0)", values.ColorFunction("lab", (50, 15, 0))),
+        (
+            "oklch(50% calc(0.1 * 2) calc(180 + 20))",
+            values.ColorFunction("oklch", (0.5, 0.2, 200)),
+        ),
+        (
+            "color(srgb calc(1 / 2) 0 0 / calc(50%))",
+            values.ColorFunction("srgb", (0.5, 0, 0), 0.5),
+        ),
+        (
+            "oklch(50% 0.1 200 / min(100%, 25%))",
+            values.ColorFunction("oklch", (0.5, 0.1, 200), 0.25),
+        ),
+    ],
+)
+def test_modern_color_forms(text, expected):
+    _assert_color(values.parse_color(parse(text)), expected)
+
+
+def _assert_color(actual, expected, abs=1e-9):
+    assert type(actual) is type(expected)
+    if isinstance(expected, values.Color):
+        assert (
+            actual.r,
+            actual.g,
+            actual.b,
+            actual.alpha,
+        ) == pytest.approx(
+            (expected.r, expected.g, expected.b, expected.alpha), abs=abs
+        )
+    elif isinstance(expected, values.ColorFunction):
+        assert actual.space == expected.space
+        if any(item is None for item in expected.channels):
+            assert actual.channels == expected.channels
+        else:
+            assert actual.channels == pytest.approx(expected.channels, abs=abs)
+        assert actual.alpha == expected.alpha
+    else:  # pragma: no cover - only the two color types are used here
+        assert actual == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # No legacy comma syntax for the new functions.
+        "hwb(0, 0%, 0%)",
+        "lab(50%, 0, 0)",
+        "lch(50%, 10, 200)",
+        "oklab(50%, 0, 0)",
+        "oklch(50%, 0.1, 200)",
+        "color(srgb, 1, 0, 0)",
+        # Wrong arity or a broken alpha separator.
+        "lab(50% 0)",
+        "lab(50% 0 0 0)",
+        "lab(50% 0 0 /)",
+        "color(srgb 1 0)",
+        "color(srgb 1 0 0 0)",
+        "color(srgb 1 0 0 / )",
+        # Unknown or unsupported color spaces.
+        "color(foo 1 0 0)",
+        "color(--custom 1 0 0)",
+        "color(rec2100-pq 1 0 0)",
+        "color()",
+        # Wrong channel types and units.
+        "lab(50% 0 0px)",
+        "lch(50% 10 10px)",
+        "hwb(10px 0% 0%)",
+        "oklch(50% 0.1 200deg 1)",
+        # Maths cannot mix percentages with numbers in a channel.
+        "lab(calc(50% + 10) 0 0)",
+        "color(srgb calc(1 + 1%) 0 0)",
+        # Relative colors are not implemented yet (stretch item 5).
+        "rgb(from red r g b)",
+        "oklch(from red l c h)",
+        # Color 5 functions not implemented yet.
+        "light-dark(red, blue)",
+    ],
+)
+def test_modern_color_forms_reject_invalid(text):
+    assert values.parse_color(parse(text)) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("lab(56.200% 0.000 83.600)", "lab(56.2 0 83.6)"),
+        ("lab(56.200% 0.000 66.88%)", "lab(56.2 0 83.6)"),
+        ("lch(37% 105.0 305.00)", "lch(37 105 305)"),
+        ("lch(56.2% 83.6 357.4 /93%)", "lch(56.2 83.6 357.4 / 0.93)"),
+        ("oklab(54.0% -0.10 -0.02)", "oklab(0.54 -0.1 -0.02)"),
+        # The grammar clamps a number L to its 0-1 range; the spec's
+        # serialization example writes 54.0, which contradicts its own
+        # "values greater than 1.0 are clamped" sentence.
+        ("oklab(0.54 -25% -5%)", "oklab(0.54 -0.1 -0.02)"),
+        ("oklch(0.5 0.1 200 / none)", "oklch(0.5 0.1 200 / none)"),
+        ("color(rec2020 0.400 0.660 0.340)", "color(rec2020 0.4 0.66 0.34)"),
+        (
+            "color(prophoto-rgb 0.2804 0.40283 0.42259/85%)",
+            "color(prophoto-rgb 0.2804 0.40283 0.42259 / 0.85)",
+        ),
+        ("color(srgb none 0 0)", "color(srgb none 0 0)"),
+        ("color(xyz 0.2 0.3 0.4 / none)", "color(xyz 0.2 0.3 0.4 / none)"),
+        ("lab(none none none / none)", "lab(none none none / none)"),
+        ("hwb(740deg 20% 30% / 50%)", "rgba(178.5, 93.5, 51, 0.5)"),
+        ("hwb(20 none 30%)", "hwb(20 none 30%)"),
+        # color-mix(): oklab is the default space and is not written.
+        (
+            "color-mix(in srgb, red, blue)",
+            "color-mix(in srgb, rgb(255, 0, 0), rgb(0, 0, 255))",
+        ),
+        (
+            "color-mix(red, blue)",
+            "color-mix(rgb(255, 0, 0), rgb(0, 0, 255))",
+        ),
+        (
+            "color-mix(in oklab, red, blue)",
+            "color-mix(rgb(255, 0, 0), rgb(0, 0, 255))",
+        ),
+        (
+            "color-mix(in oklch longer hue, red, blue)",
+            "color-mix(in oklch longer hue, rgb(255, 0, 0), rgb(0, 0, 255))",
+        ),
+        (
+            "color-mix(in srgb, red 30%, plum 30%)",
+            "color-mix(in srgb, rgb(255, 0, 0) 30%, rgb(221, 160, 221) 30%)",
+        ),
+        (
+            "color-mix(in srgb, red 80%, blue 80%)",
+            "color-mix(in srgb, rgb(255, 0, 0), rgb(0, 0, 255))",
+        ),
+        (
+            "color-mix(in srgb, red 20%, blue)",
+            "color-mix(in srgb, rgb(255, 0, 0) 20%, rgb(0, 0, 255) 80%)",
+        ),
+    ],
+)
+def test_modern_color_serialization(text, expected):
+    assert values.serialize_color(values.parse_color(parse(text))) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "color-mix()",
+        "color-mix(in srgb)",
+        "color-mix(in srgb,)",
+        "color-mix(, red, blue)",
+        "color-mix(in srgb red, blue)",
+        "color-mix(in bogus, red, blue)",
+        "color-mix(in srgb longer hue, red, blue)",
+        "color-mix(in oklch longer, red, blue)",
+        "color-mix(in oklch sideways hue, red, blue)",
+        "color-mix(in srgb, red 10% 20%, blue)",
+        "color-mix(in srgb, red, )",
+        "color-mix(in srgb, red -10%, blue)",
+        "color-mix(in srgb, red, blue 101% 2%)",
+    ],
+)
+def test_color_mix_rejects_invalid(text):
+    assert values.parse_color(parse(text)) is None
+
+
+_COLOR_SPACES = (
+    "srgb",
+    "srgb-linear",
+    "display-p3",
+    "display-p3-linear",
+    "a98-rgb",
+    "prophoto-rgb",
+    "rec2020",
+    "xyz",
+    "xyz-d50",
+    "xyz-d65",
+)
+
+
+@pytest.mark.parametrize("space", _COLOR_SPACES)
+def test_predefined_spaces_round_trip_through_xyz(space):
+    color = values.Color(12, 200, 99)
+    converted = values.convert_color(color, space)
+    if space == "srgb":
+        assert isinstance(converted, values.Color)
+    else:
+        assert isinstance(converted, values.ColorFunction)
+    back = values.convert_color(converted, "srgb")
+    assert isinstance(back, values.Color)
+    assert (
+        back.r,
+        back.g,
+        back.b,
+    ) == pytest.approx((color.r, color.g, color.b), abs=1e-3)
+
+
+def test_xyz_reference_values_for_red():
+    red = values.Color(255, 0, 0)
+    d65 = values.convert_color(red, "xyz").channels
+    d50 = values.convert_color(red, "xyz-d50").channels
+    assert d65 == pytest.approx((0.4123908, 0.2126390, 0.0193308), abs=1e-6)
+    assert d50 == pytest.approx((0.4360657, 0.2224932, 0.0139237), abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("text", "space", "expected"),
+    [
+        # CSS Color 4's published values, from the color-mix() examples.
+        ("#008080", "lch", (47.9855, 31.6903, 196.4524)),
+        ("#008080", "oklch", (0.5431, 0.0927, 194.7689)),
+        ("#808000", "lch", (52.1496, 56.8124, 99.5746)),
+        ("#808000", "oklch", (0.5807, 0.1266, 109.7692)),
+        ("#ff0000", "lab", (54.2905, 80.8049, 69.8910)),
+        ("#ff0000", "lch", (54.2905, 106.8372, 40.8577)),
+        ("#ff0000", "oklab", (0.6280, 0.2249, 0.1258)),
+        ("#ff0000", "oklch", (0.6280, 0.2577, 29.2339)),
+    ],
+)
+def test_published_conversion_references(text, space, expected):
+    color = values.resolve_color(values.parse_color(parse(text)))
+    converted = values.convert_color(color, space)
+    assert converted.channels == pytest.approx(expected, abs=1e-2)
+
+
+def test_powerless_hue_becomes_missing_on_conversion():
+    white = values.convert_color(values.Color(255, 255, 255), "lch")
+    assert white.channels[1] == pytest.approx(0, abs=1e-6)
+    assert white.channels[2] is None
+    gray = values.convert_color(values.Color(128, 128, 128), "oklch")
+    assert gray.channels[2] is None
+
+
+def _mixed(text):
+    return values.resolve_color(values.parse_color(parse(text)))
+
+
+@pytest.mark.parametrize(
+    ("text", "space", "expected"),
+    [
+        # CSS Color 5's worked examples (§3.3).
+        (
+            "color-mix(in lch, purple, plum)",
+            "lch",
+            (51.5117, 52.2151, 325.8412),
+        ),
+        (
+            "color-mix(in lch, peru 40%, palegoldenrod)",
+            "lch",
+            (79.7256, 40.4480, 84.7710),
+        ),
+        (
+            "color-mix(in lch, teal 65%, olive)",
+            "lch",
+            (49.4429, 40.4830, 162.5452),
+        ),
+        (
+            "color-mix(in oklch, teal 0%, olive 0%)",
+            "oklch",
+            (0.5619, 0.10965, 152.3),
+        ),
+        (
+            "color-mix(in oklab, teal, olive, blue)",
+            "oklab",
+            (0.5253, -0.0550, -0.0720),
+        ),
+    ],
+)
+def test_color_mix_worked_examples(text, space, expected):
+    color = _mixed(text)
+    assert isinstance(color, values.ColorFunction)
+    assert color.space == space
+    assert color.channels == pytest.approx(expected, abs=0.05)
+
+
+def test_color_mix_premultiplies_alpha():
+    color = _mixed(
+        "color-mix(in srgb, rgb(100% 0% 0% / 0.7) 25%, rgb(0% 100% 0% / 0.2))"
+    )
+    assert color.r / 255 == pytest.approx(0.53846, abs=1e-4)
+    assert color.g / 255 == pytest.approx(0.46154, abs=1e-4)
+    assert color.b == 0
+    assert color.alpha == pytest.approx(0.325)
+
+
+def test_color_mix_percentage_normalization_and_alpha_scale():
+    # Both percentages scale to a 50-50 mix; the sum below 100% scales alpha.
+    color = _mixed("color-mix(in lch, purple 30%, plum 30%)")
+    assert color.channels == pytest.approx((51.5117, 52.2151, 325.8412), abs=1e-3)
+    assert color.alpha == pytest.approx(0.6)
+    over = _mixed("color-mix(in srgb, red 80%, blue 80%)")
+    assert over == values.Color(127.5, 0, 127.5)
+    zero = _mixed("color-mix(in lch, purple 0%, plum 0%)")
+    assert zero.alpha == 0
+
+
+@pytest.mark.parametrize(
+    ("method", "expected"),
+    [
+        ("shorter", values.Color(255, 0, 0)),
+        ("longer", values.Color(0, 255, 255)),
+        ("increasing", values.Color(255, 0, 0)),
+        ("decreasing", values.Color(0, 255, 255)),
+    ],
+)
+def test_color_mix_hue_interpolation_methods(method, expected):
+    text = f"color-mix(in hsl {method} hue, hsl(350 100% 50%), hsl(10 100% 50%))"
+    _assert_color(_mixed(text), expected, abs=0.5)
+
+
+def test_color_mix_carries_missing_components():
+    both_missing = _mixed(
+        "color-mix(in oklch, oklch(50% 0.1 none), oklch(70% 0.1 none))"
+    )
+    assert both_missing == values.ColorFunction("oklch", (0.6, 0.1, None))
+    one_missing = _mixed("color-mix(in oklch, oklch(50% 0.1 none), oklch(70% 0.2 200))")
+    assert one_missing.channels == pytest.approx((0.6, 0.15, 200), abs=1e-6)
+    # A bare none in rgb() is still read as zero (the legacy form keeps its
+    # pre-9c behavior); the color() form is what carries missing components.
+    legacy = _mixed(
+        "color-mix(in oklab, rgb(none none none / 50%), rgb(none none none / 50%))"
+    )
+    assert legacy.channels == pytest.approx((0, 0, 0), abs=1e-9)
+
+
+def test_color_mix_carries_all_missing_components_from_color_function():
+    left = values.ColorFunction("srgb", (None, None, None), 0.5)
+    right = values.ColorFunction("srgb", (None, None, None), 0.5)
+    mixed = values.mix_colors(
+        values.ColorMix("oklab", "shorter", ((left, 50.0), (right, 50.0)))
+    )
+    assert mixed == values.ColorFunction("oklab", (None, None, None), 0.5)
+
+
+def test_none_versus_zero_is_distinguishable():
+    zero = values.parse_color(parse("color(srgb 0 0 0)"))
+    missing = values.parse_color(parse("color(srgb none none none)"))
+    assert zero != missing
+    assert zero.channels != missing.channels
+    assert hash(zero) != hash(missing)

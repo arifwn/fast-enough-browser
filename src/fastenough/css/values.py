@@ -20,6 +20,10 @@ Types:
 - :class:`Color` holds sRGB channels as floats in 0-255 and alpha in 0-1.
   Channels stay floats until serialization; the CSSOM serialization rounds
   them (see :func:`serialize_color`).
+- :class:`ColorFunction` holds a color in a non-legacy space as that space's
+  name, three channel values (``None`` for a missing component) and an alpha
+  that may be ``None``; :class:`ColorMix` holds a specified ``color-mix()``
+  until it is resolved.
 - :class:`Number` is the computed form of a ``<number>`` where the property
   also accepts lengths; today that is only ``line-height``. A number is a
   multiplier each child applies to its own font size, so a renderer must
@@ -49,14 +53,21 @@ names are ASCII case-insensitive. A unitless zero is a valid length. Inside
 a math function there is no unitless zero (``calc(0 + 1px)`` is invalid),
 because numbers and lengths have different types there.
 
-Colors cover CSS Color 4's sRGB subset: the named colors and ``transparent``,
-3/4/6/8-digit hex notation, ``rgb()``/``rgba()`` and ``hsl()``/``hsla()``,
-both the legacy comma syntax and the modern space syntax with ``/ alpha``
-(including ``none`` where the spec allows it). ``currentcolor`` parses to the
-keyword string ``"currentcolor"``; the cascade resolves it. System colors are
-fixed light-scheme values (a documented choice, there is no theme support
-yet). Other color spaces (``lab()``, ``hwb()``, ``color()`` and so on) are out
-of scope.
+Colors cover the named colors and ``transparent``, 3/4/6/8-digit hex
+notation, ``rgb()``/``rgba()``, ``hsl()``/``hsla()`` and ``hwb()``, both the
+legacy comma syntax and the modern space syntax with ``/ alpha`` (including
+``none`` where the spec allows it), plus CSS Color 4's ``lab()``, ``lch()``,
+``oklab()``, ``oklch()`` and ``color()`` (the ten predefined spaces) and CSS
+Color 5's ``color-mix()``. Every color stays in its own space: a legacy sRGB
+value is a :class:`Color` (channels 0-255), anything else is a
+:class:`ColorFunction` whose channels use that space's units and whose
+``None`` marks a missing component; a ``color-mix()`` is a
+:class:`ColorMix` until computed-value time. :func:`convert_color` implements
+the CSS Color 4 conversions, :func:`mix_colors` the CSS Color 5 mix, and
+:func:`resolve_color` replaces ``currentcolor`` and mixes. ``currentcolor``
+parses to the keyword string ``"currentcolor"``; the cascade resolves it.
+System colors are fixed light-scheme values (a documented choice, there is no
+theme support yet).
 
 This module must not import ``dom``; it reads the component-value classes from
 :mod:`fastenough.css.parser` and the token classes from
@@ -77,7 +88,9 @@ __all__ = [
     "AttrValue",
     "Calc",
     "Color",
+    "ColorFunction",
     "ColorHint",
+    "ColorMix",
     "ColorStop",
     "ConicGradient",
     "GenericFamily",
@@ -89,6 +102,9 @@ __all__ = [
     "QuoteKeyword",
     "RadialGradient",
     "angle_to_degrees",
+    "convert_color",
+    "is_color",
+    "mix_colors",
     "parse_angle",
     "parse_angle_percentage",
     "parse_color",
@@ -97,6 +113,7 @@ __all__ = [
     "parse_length_percentage",
     "parse_number",
     "parse_position",
+    "resolve_color",
     "serialize_color",
 ]
 
@@ -242,6 +259,64 @@ class Color:
 
     def __repr__(self):
         return f"Color({self.r}, {self.g}, {self.b}, alpha={self.alpha})"
+
+
+@dataclass(frozen=True, slots=True)
+class ColorFunction:
+    """A color kept in a non-legacy color space (step 9c).
+
+    ``space`` is the lowercase function or color-space name: ``"lab"``,
+    ``"lch"``, ``"oklab"``, ``"oklch"``, ``"hwb"``, ``"hsl"`` (only as an
+    interpolation result) or one of ``color()``'s predefined spaces
+    (``"srgb"``, ``"srgb-linear"``, ``"display-p3"``, ``"a98-rgb"``,
+    ``"prophoto-rgb"``, ``"rec2020"``, ``"xyz"``, ``"xyz-d50"``,
+    ``"xyz-d65"``). ``channels`` holds the three channel values in that
+    space's own units after percentage conversion (``lab``: L 0-100, a/b
+    numbers; ``lch``: L 0-100, C, hue degrees; ``oklab``/``oklch``: L 0-1
+    and the other channels; ``color()``: numbers); ``None`` marks a
+    missing component (``none``), which is not the same as zero. ``alpha``
+    is in 0-1, or ``None`` when it is missing.
+
+    Unlike :class:`Color`, this type is never converted at computed-value
+    time: ``lab(...)`` computes to ``lab(...)``, as CSS Color 4 requires.
+    """
+
+    space: str
+    channels: tuple
+    alpha: float | None = 1.0
+
+    def __post_init__(self):
+        object.__setattr__(
+            self,
+            "channels",
+            tuple(None if item is None else float(item) for item in self.channels),
+        )
+        if self.alpha is not None:
+            object.__setattr__(self, "alpha", float(self.alpha))
+
+    def __repr__(self):
+        return f"ColorFunction({self.space!r}, {self.channels!r}, alpha={self.alpha})"
+
+
+@dataclass(frozen=True, slots=True)
+class ColorMix:
+    """The specified value of ``color-mix()`` (CSS Color 5, road map step 9c).
+
+    It cannot be reduced until computed-value time because an argument may be
+    ``currentcolor`` or contain ``var()``. ``space`` is the interpolation
+    space (``"oklab"`` when the ``in`` clause is omitted), ``hue`` one of
+    ``shorter``/``longer``/``increasing``/``decreasing``, and ``items`` a
+    tuple of ``(color, percentage)`` pairs where ``percentage`` is a float in
+    0-100 or ``None`` when omitted. The computed value is a plain
+    :class:`Color` or :class:`ColorFunction`.
+    """
+
+    space: str
+    hue: str
+    items: tuple
+
+    def __repr__(self):
+        return f"ColorMix({self.space!r}, {self.hue!r}, {self.items!r})"
 
 
 @dataclass(frozen=True, slots=True)
@@ -674,16 +749,24 @@ def _alpha(token):
 
 
 def _rgb_channel(token):
-    """Parse an ``rgb()`` channel (number or percentage), clamped to 0-255."""
+    """Parse an ``rgb()`` channel (number, percentage or math function),
+    clamped to 0-255."""
     if isinstance(token, _tokens.NumberToken):
         return _clamp(float(token.value), 0.0, 255.0)
     if isinstance(token, _tokens.PercentageToken):
         return _clamp(float(token.value) * 255.0 / 100.0, 0.0, 255.0)
+    if isinstance(token, _parser.Function):
+        return _math_value(token, 255.0, 0.0, 255.0)
     return None
 
 
 def _is_none(token):
     return isinstance(token, _tokens.IdentToken) and _ascii_lower(token.value) == "none"
+
+
+# A channel token that is not a number, percentage, hue, math function or
+# ``none``, as opposed to ``none`` itself, which is a valid missing component.
+_INVALID = object()
 
 
 def _hue(token):
@@ -764,7 +847,7 @@ def _parse_rgb(function):
             return None
         alpha = 1.0
         if len(components) == 4:
-            alpha = _alpha(components[3])
+            alpha = _alpha_value(components[3])
             if alpha is None:
                 return None
     else:
@@ -772,7 +855,7 @@ def _parse_rgb(function):
         if parsed is None:
             return None
         channels, alpha_token = parsed
-        alpha = 1.0 if alpha_token is None else _alpha(alpha_token)
+        alpha = 1.0 if alpha_token is None else _alpha_value(alpha_token)
         if alpha is None and not _is_none(alpha_token):
             return None
         if alpha is None:
@@ -802,14 +885,14 @@ def _parse_hsl(function):
             return None
         if not isinstance(lightness_token, _tokens.PercentageToken):
             return None
-        hue = _hue(hue_token)
-        if hue is None:
+        hue = _hue_channel(hue_token)
+        if hue is None or hue is _INVALID:
             return None
         saturation = float(saturation_token.value)
         lightness = float(lightness_token.value)
         alpha = 1.0
         if len(components) == 4:
-            alpha = _alpha(components[3])
+            alpha = _alpha_value(components[3])
             if alpha is None:
                 return None
     else:
@@ -821,14 +904,14 @@ def _parse_hsl(function):
         if _is_none(hue_token):
             hue = 0.0
         else:
-            hue = _hue(hue_token)
-        if hue is None:
+            hue = _hue_channel(hue_token)
+        if hue is None or hue is _INVALID:
             return None
         saturation = _hsl_component(saturation_token)
         lightness = _hsl_component(lightness_token)
         if saturation is None or lightness is None:
             return None
-        alpha = 1.0 if alpha_token is None else _alpha(alpha_token)
+        alpha = 1.0 if alpha_token is None else _alpha_value(alpha_token)
         if alpha is None and not _is_none(alpha_token):
             return None
         if alpha is None:
@@ -844,13 +927,16 @@ def _parse_hsl(function):
 
 
 def _hsl_component(token):
-    """Parse a modern HSL saturation/lightness: number or percentage, or none."""
+    """Parse a modern HSL saturation/lightness: number, percentage, math
+    function, or none (read as zero, as before)."""
     if _is_none(token):
         return 0.0
     if isinstance(token, _tokens.NumberToken):
         return float(token.value)
     if isinstance(token, _tokens.PercentageToken):
         return float(token.value)
+    if isinstance(token, _parser.Function):
+        return _math_value(token, 100.0)
     return None
 
 
@@ -869,13 +955,20 @@ def _parse_hex(value):
     return Color(*channels)
 
 
-def parse_color(component_values):
-    """Parse a ``<color>``; return ``Color``, ``"currentcolor"`` or ``None``.
+MAX_COLOR_FUNCTION_DEPTH = 32
+
+
+def parse_color(component_values, _depth=0):
+    """Parse a ``<color>``; return ``Color``, ``ColorFunction``, ``ColorMix``,
+    ``"currentcolor"`` or ``None``.
 
     ``currentcolor`` is returned as the keyword string because it depends on
-    the element's computed ``color``; the cascade resolves it.
+    the element's computed ``color``; the cascade resolves it. Nested color
+    functions (``color-mix()`` arguments) are capped at
+    ``MAX_COLOR_FUNCTION_DEPTH`` levels so a hostile sheet cannot exhaust the
+    Python stack.
     """
-    if component_values is None:
+    if component_values is None or _depth > MAX_COLOR_FUNCTION_DEPTH:
         return None
     values = _strip(list(component_values))
     if len(values) != 1:
@@ -897,7 +990,947 @@ def parse_color(component_values):
             return _parse_rgb(item)
         if name in ("hsl", "hsla"):
             return _parse_hsl(item)
+        if name == "hwb":
+            return _parse_hwb(item)
+        if name in ("lab", "lch", "oklab", "oklch"):
+            return _parse_lab_like(item, name)
+        if name == "color":
+            return _parse_color_function(item)
+        if name == "color-mix":
+            return _parse_color_mix(item, _depth)
     return None
+
+
+# -- CSS Color 4 and 5: modern colors and color-mix() (road map step 9c) --------
+#
+# A non-legacy color is kept in its own space as a ColorFunction. only the
+# legacy sRGB forms (named colors, hex, rgb(), hsl() and hwb()) convert to
+# Color; `color(srgb ...)` stays a ColorFunction, as its serialization differs.
+# The conversions are the CSS Color 4 sample code (section 19), rewritten with
+# the standard library. No gamut mapping happens here: out-of-gamut values are
+# kept, as the spec requires for computed values and interpolation.
+
+# color()'s predefined spaces (CSS Color 4 section 10). Custom @color-profile
+# spaces (`color(--foo ...)`) are not supported and are listed as a gap.
+_COLOR_FUNCTION_SPACES = frozenset(
+    {
+        "srgb",
+        "srgb-linear",
+        "display-p3",
+        "display-p3-linear",
+        "a98-rgb",
+        "prophoto-rgb",
+        "rec2020",
+        "xyz",
+        "xyz-d50",
+        "xyz-d65",
+        "rec2100-pq",
+        "rec2100-hlg",
+        "rec2100-linear",
+    }
+)
+# CSS Color 4 section 10.1's predefined spaces. The rec2100 HDR spaces are
+# listed in the current draft but need absolute luminance and headroom, which
+# this engine has no model for; parse them as invalid and record the gap.
+_COLOR_FUNCTION_SPACES_IMPLEMENTED = frozenset(
+    {
+        "srgb",
+        "srgb-linear",
+        "display-p3",
+        "display-p3-linear",
+        "a98-rgb",
+        "prophoto-rgb",
+        "rec2020",
+        "xyz",
+        "xyz-d50",
+        "xyz-d65",
+    }
+)
+
+_POLAR_SPACES = frozenset({"hsl", "hwb", "lch", "oklch"})
+_RECTANGULAR_SPACES = frozenset(
+    {
+        "srgb",
+        "srgb-linear",
+        "display-p3",
+        "display-p3-linear",
+        "a98-rgb",
+        "prophoto-rgb",
+        "rec2020",
+        "lab",
+        "oklab",
+        "xyz",
+        "xyz-d50",
+        "xyz-d65",
+    }
+)
+_HUE_INDEX = {"hsl": 0, "hwb": 0, "lch": 2, "oklch": 2}
+
+# Analogous component categories (CSS Color 4 section 13.4).
+_COMPONENT_CATEGORIES = {
+    "srgb": ("red", "green", "blue"),
+    "srgb-linear": ("red", "green", "blue"),
+    "display-p3": ("red", "green", "blue"),
+    "display-p3-linear": ("red", "green", "blue"),
+    "a98-rgb": ("red", "green", "blue"),
+    "prophoto-rgb": ("red", "green", "blue"),
+    "rec2020": ("red", "green", "blue"),
+    "xyz": ("red", "green", "blue"),
+    "xyz-d50": ("red", "green", "blue"),
+    "xyz-d65": ("red", "green", "blue"),
+    "lab": ("lightness", "opponent-a", "opponent-b"),
+    "lch": ("lightness", "colorful", "hue"),
+    "oklab": ("lightness", "opponent-a", "opponent-b"),
+    "oklch": ("lightness", "colorful", "hue"),
+    "hsl": ("hue", "colorful", "lightness"),
+    "hwb": ("hue", None, None),
+}
+
+_D50 = (0.3457 / 0.3585, 1.0, (1.0 - 0.3457 - 0.3585) / 0.3585)
+_D65 = (0.3127 / 0.3290, 1.0, (1.0 - 0.3127 - 0.3290) / 0.3290)
+
+_MATRICES = {
+    "srgb_to_xyz": (
+        (506752 / 1228815, 87881 / 245763, 12673 / 70218),
+        (87098 / 409605, 175762 / 245763, 12673 / 175545),
+        (7918 / 409605, 87881 / 737289, 1001167 / 1053270),
+    ),
+    "xyz_to_srgb": (
+        (12831 / 3959, -329 / 214, -1974 / 3959),
+        (-851781 / 878810, 1648619 / 878810, 36519 / 878810),
+        (705 / 12673, -2585 / 12673, 705 / 667),
+    ),
+    "p3_to_xyz": (
+        (608311 / 1250200, 189793 / 714400, 198249 / 1000160),
+        (35783 / 156275, 247089 / 357200, 198249 / 2500400),
+        (0.0, 32229 / 714400, 5220557 / 5000800),
+    ),
+    "xyz_to_p3": (
+        (446124 / 178915, -333277 / 357830, -72051 / 178915),
+        (-14852 / 17905, 63121 / 35810, 423 / 17905),
+        (11844 / 330415, -50337 / 660830, 316169 / 330415),
+    ),
+    "prophoto_to_xyz": (
+        (0.7977666449006423, 0.13518129740053308, 0.0313477341283922),
+        (0.2880748288194013, 0.711835234241873, 0.00008993693872564),
+        (0.0, 0.0, 0.8251046025104602),
+    ),
+    "xyz_to_prophoto": (
+        (1.3457868816471583, -0.25557208737979464, -0.05110186497554526),
+        (-0.5446307051249019, 1.5082477428451468, 0.02052744743642139),
+        (0.0, 0.0, 1.2119675456389452),
+    ),
+    "a98_to_xyz": (
+        (573536 / 994567, 263643 / 1420810, 187206 / 994567),
+        (591459 / 1989134, 6239551 / 9945670, 374412 / 4972835),
+        (53769 / 1989134, 351524 / 4972835, 4929758 / 4972835),
+    ),
+    "xyz_to_a98": (
+        (1829569 / 896150, -506331 / 896150, -308931 / 896150),
+        (-851781 / 878810, 1648619 / 878810, 36519 / 878810),
+        (16779 / 1248040, -147721 / 1248040, 1266979 / 1248040),
+    ),
+    "rec2020_to_xyz": (
+        (63426534 / 99577255, 20160776 / 139408157, 47086771 / 278816314),
+        (26158966 / 99577255, 472592308 / 697040785, 8267143 / 139408157),
+        (0.0, 19567812 / 697040785, 295819943 / 278816314),
+    ),
+    "xyz_to_rec2020": (
+        (30757411 / 17917100, -6372589 / 17917100, -4539589 / 17917100),
+        (-19765991 / 29648200, 47925759 / 29648200, 467509 / 29648200),
+        (792561 / 44930125, -1921689 / 44930125, 42328811 / 44930125),
+    ),
+    "d65_to_d50": (
+        (1.0479297925449969, 0.022946870601609652, -0.05019226628920524),
+        (0.02962780877005599, 0.9904344267538799, -0.017073799063418826),
+        (-0.009243040646204504, 0.015055191490298152, 0.7518742814281371),
+    ),
+    "d50_to_d65": (
+        (0.955473421488075, -0.02309845494876471, 0.06325924320057072),
+        (-0.0283697093338637, 1.0099953980813041, 0.021041441191917323),
+        (0.012314014864481998, -0.020507649298898964, 1.330365926242124),
+    ),
+    "xyz_to_lms": (
+        (0.819022437996703, 0.3619062600528904, -0.1288737815209879),
+        (0.0329836539323885, 0.9292868615863434, 0.0361446663506424),
+        (0.0481771893596242, 0.2642395317527308, 0.6335478284694309),
+    ),
+    "lms_to_xyz": (
+        (1.2268798758459243, -0.5578149944602171, 0.2813910456659647),
+        (-0.0405757452148008, 1.112286803280317, -0.0717110580655164),
+        (-0.0763729366746601, -0.4214933324022432, 1.5869240198367816),
+    ),
+    "lms_to_oklab": (
+        (0.210454268309314, 0.7936177747023054, -0.0040720430116193),
+        (1.9779985324311684, -2.4285922420485799, 0.450593709617411),
+        (0.0259040424655478, 0.7827717124575296, -0.8086757549230774),
+    ),
+    "oklab_to_lms": (
+        (1.0, 0.3963377773761749, 0.2158037573099136),
+        (1.0, -0.1055613458156586, -0.0638541728258133),
+        (1.0, -0.0894841775298119, -1.2914855480194092),
+    ),
+}
+
+
+def _multiply(matrix, vector):
+    return tuple(
+        row[0] * vector[0] + row[1] * vector[1] + row[2] * vector[2] for row in matrix
+    )
+
+
+def _sign(value):
+    return -1.0 if value < 0 else 1.0
+
+
+def _lin_srgb(channels):
+    result = []
+    for value in channels:
+        sign = _sign(value)
+        absolute = abs(value)
+        if absolute <= 0.04045:
+            result.append(value / 12.92)
+        else:
+            result.append(sign * ((absolute + 0.055) / 1.055) ** 2.4)
+    return tuple(result)
+
+
+def _gam_srgb(channels):
+    result = []
+    for value in channels:
+        sign = _sign(value)
+        absolute = abs(value)
+        if absolute > 0.0031308:
+            result.append(sign * (1.055 * absolute ** (1 / 2.4) - 0.055))
+        else:
+            result.append(12.92 * value)
+    return tuple(result)
+
+
+def _lin_a98(channels):
+    return tuple(_sign(v) * abs(v) ** (563 / 256) for v in channels)
+
+
+def _gam_a98(channels):
+    return tuple(_sign(v) * abs(v) ** (256 / 563) for v in channels)
+
+
+def _lin_prophoto(channels):
+    result = []
+    for value in channels:
+        absolute = abs(value)
+        if absolute <= 16 / 512:
+            result.append(value / 16)
+        else:
+            result.append(_sign(value) * absolute**1.8)
+    return tuple(result)
+
+
+def _gam_prophoto(channels):
+    result = []
+    for value in channels:
+        absolute = abs(value)
+        if absolute >= 1 / 512:
+            result.append(_sign(value) * absolute ** (1 / 1.8))
+        else:
+            result.append(16 * value)
+    return tuple(result)
+
+
+def _lin_rec2020(channels):
+    return tuple(_sign(v) * abs(v) ** 2.4 for v in channels)
+
+
+def _gam_rec2020(channels):
+    return tuple(_sign(v) * abs(v) ** (1 / 2.4) for v in channels)
+
+
+def _xyz_to_lab(xyz):
+    epsilon = 216 / 24389
+    kappa = 24389 / 27
+    scaled = [xyz[i] / _D50[i] for i in range(3)]
+    f = [
+        value ** (1 / 3) if value > epsilon else (kappa * value + 16) / 116
+        for value in scaled
+    ]
+    return (116 * f[1] - 16, 500 * (f[0] - f[1]), 200 * (f[1] - f[2]))
+
+
+def _lab_to_xyz(lab):
+    kappa = 24389 / 27
+    epsilon = 216 / 24389
+    lightness = lab[0] / 116
+    a = lab[1] / 500
+    b = lab[2] / 200
+    f1 = lightness + 16 / 116
+    f0 = f1 + a
+    f2 = f1 - b
+    xyz = (
+        f0**3 if f0**3 > epsilon else (lightness + a) * (116 / kappa),
+        ((lab[0] + 16) / 116) ** 3 if lab[0] > kappa * epsilon else lab[0] / kappa,
+        f2**3 if f2**3 > epsilon else (lightness - b) * (116 / kappa),
+    )
+    return tuple(xyz[i] * _D50[i] for i in range(3))
+
+
+def _xyz_to_oklab(xyz):
+    lms = _multiply(_MATRICES["xyz_to_lms"], xyz)
+    return _multiply(_MATRICES["lms_to_oklab"], tuple(v ** (1 / 3) for v in lms))
+
+
+def _oklab_to_xyz(oklab):
+    lms = _multiply(_MATRICES["oklab_to_lms"], oklab)
+    return _multiply(_MATRICES["lms_to_xyz"], tuple(v**3 for v in lms))
+
+
+def _hsl_to_srgb(hue, saturation, lightness):
+    # CSS Color 4's sample code, working in 0-1 rather than 0-100.
+    hue = (hue % 360.0) / 360.0
+    saturation /= 100.0
+    lightness /= 100.0
+
+    def channel(n):
+        k = (n + hue * 12.0) % 12.0
+        amount = saturation * min(lightness, 1 - lightness)
+        return lightness - amount * max(-1.0, min(k - 3.0, 9.0 - k, 1.0))
+
+    return channel(0), channel(8), channel(4)
+
+
+def _srgb_to_hsl(channels):
+    red, green, blue = channels
+    maximum = max(channels)
+    minimum = min(channels)
+    lightness = (maximum + minimum) / 2
+    delta = maximum - minimum
+    if delta == 0:
+        return (0.0, 0.0, lightness)
+    saturation = delta / (1 - abs(2 * lightness - 1))
+    if maximum == red:
+        hue = ((green - blue) / delta) % 6
+    elif maximum == green:
+        hue = (blue - red) / delta + 2
+    else:
+        hue = (red - green) / delta + 4
+    return (hue * 60.0, saturation, lightness)
+
+
+def _hwb_to_srgb(hue, white, black):
+    white /= 100.0
+    black /= 100.0
+    if white + black >= 1:
+        gray = white / (white + black) if white + black else 0.0
+        return gray, gray, gray
+    return tuple(
+        value * (1 - white - black) + white for value in _hsl_to_srgb(hue, 100, 50)
+    )
+
+
+def _srgb_to_hwb(channels):
+    hue, _saturation, _lightness = _srgb_to_hsl(channels)
+    white = min(channels)
+    black = 1 - max(channels)
+    return (hue, white, black)
+
+
+def _to_xyz(channels, space):
+    """Channels in ``space`` to CIE XYZ (D65, or D50 for lab and prophoto)."""
+    if space == "srgb":
+        return _multiply(_MATRICES["srgb_to_xyz"], _lin_srgb(channels))
+    if space == "srgb-linear":
+        return _multiply(_MATRICES["srgb_to_xyz"], channels)
+    if space == "display-p3":
+        return _multiply(_MATRICES["p3_to_xyz"], _lin_srgb(channels))
+    if space == "display-p3-linear":
+        return _multiply(_MATRICES["p3_to_xyz"], channels)
+    if space == "a98-rgb":
+        return _multiply(_MATRICES["a98_to_xyz"], _lin_a98(channels))
+    if space == "prophoto-rgb":
+        return _multiply(_MATRICES["prophoto_to_xyz"], _lin_prophoto(channels))
+    if space == "rec2020":
+        return _multiply(_MATRICES["rec2020_to_xyz"], _lin_rec2020(channels))
+    if space in ("xyz", "xyz-d65"):
+        return tuple(channels)
+    if space == "xyz-d50":
+        return _multiply(_MATRICES["d50_to_d65"], channels)
+    if space == "lab":
+        return _multiply(_MATRICES["d50_to_d65"], _lab_to_xyz(channels))
+    if space == "lch":
+        lab = (
+            channels[0],
+            channels[1] * math.cos(math.radians(channels[2])),
+            channels[1] * math.sin(math.radians(channels[2])),
+        )
+        return _multiply(_MATRICES["d50_to_d65"], _lab_to_xyz(lab))
+    if space == "oklab":
+        return _oklab_to_xyz(channels)
+    if space == "oklch":
+        oklab = (
+            channels[0],
+            channels[1] * math.cos(math.radians(channels[2])),
+            channels[1] * math.sin(math.radians(channels[2])),
+        )
+        return _oklab_to_xyz(oklab)
+    if space == "hsl":
+        return _to_xyz(_hsl_to_srgb(*channels), "srgb")
+    if space == "hwb":
+        return _to_xyz(_hwb_to_srgb(*channels), "srgb")
+    raise AssertionError(f"unknown color space {space!r}")
+
+
+def _from_xyz(xyz, space):
+    """CIE XYZ (D65 / D50 as above) to channels in ``space``."""
+    if space == "srgb":
+        return _gam_srgb(_multiply(_MATRICES["xyz_to_srgb"], xyz))
+    if space == "srgb-linear":
+        return _multiply(_MATRICES["xyz_to_srgb"], xyz)
+    if space == "display-p3":
+        return _gam_srgb(_multiply(_MATRICES["xyz_to_p3"], xyz))
+    if space == "display-p3-linear":
+        return _multiply(_MATRICES["xyz_to_p3"], xyz)
+    if space == "a98-rgb":
+        return _gam_a98(_multiply(_MATRICES["xyz_to_a98"], xyz))
+    if space == "prophoto-rgb":
+        return _gam_prophoto(_multiply(_MATRICES["xyz_to_prophoto"], xyz))
+    if space == "rec2020":
+        return _gam_rec2020(_multiply(_MATRICES["xyz_to_rec2020"], xyz))
+    if space in ("xyz", "xyz-d65"):
+        return tuple(xyz)
+    if space == "xyz-d50":
+        return _multiply(_MATRICES["d65_to_d50"], xyz)
+    if space == "lab":
+        return _xyz_to_lab(_multiply(_MATRICES["d65_to_d50"], xyz))
+    if space == "lch":
+        lightness, a, b = _xyz_to_lab(_multiply(_MATRICES["d65_to_d50"], xyz))
+        chroma = math.hypot(a, b)
+        hue = math.degrees(math.atan2(b, a)) % 360.0
+        if chroma <= 0.0015:
+            return (lightness, 0.0 if 0 < chroma else chroma, None)
+        return (lightness, chroma, hue)
+    if space == "oklab":
+        return _xyz_to_oklab(xyz)
+    if space == "oklch":
+        lightness, a, b = _xyz_to_oklab(xyz)
+        chroma = math.hypot(a, b)
+        hue = math.degrees(math.atan2(b, a)) % 360.0
+        if chroma <= 0.000004:
+            return (lightness, 0.0 if 0 < chroma else chroma, None)
+        return (lightness, chroma, hue)
+    if space == "hsl":
+        hue, saturation, lightness = _srgb_to_hsl(
+            _gam_srgb(_multiply(_MATRICES["xyz_to_srgb"], xyz))
+        )
+        if saturation <= 0.001:
+            return (
+                None,
+                0.0 if saturation > 0 else saturation * 100.0,
+                lightness * 100.0,
+            )
+        return (hue, saturation * 100.0, lightness * 100.0)
+    if space == "hwb":
+        hue, white, black = _srgb_to_hwb(
+            _gam_srgb(_multiply(_MATRICES["xyz_to_srgb"], xyz))
+        )
+        white *= 100.0
+        black *= 100.0
+        if white + black >= 99.999:
+            hue = None
+            if white + black < 100:
+                black = 100.0 - white
+        return (hue, white, black)
+    raise AssertionError(f"unknown color space {space!r}")
+
+
+def _channels_in_space(color, space):
+    """The channels of ``color`` in ``space``, with missing components.
+
+    A color already in ``space`` keeps its channels and missing components as
+    authored (a manually specified powerless component acts normally). A
+    conversion replaces missing components with zero, converts, applies the
+    spec's powerless-hue rule for polar destinations, and re-inserts the
+    analogous missing components (§13.4).
+    """
+    if isinstance(color, Color):
+        srgb = (color.r / 255.0, color.g / 255.0, color.b / 255.0)
+        alpha = color.alpha
+        if space == "srgb":
+            return srgb, alpha
+        channels = _from_xyz(_to_xyz(srgb, "srgb"), space)
+        return channels, alpha
+    assert isinstance(color, ColorFunction)
+    if color.space == space:
+        return tuple(color.channels), color.alpha
+    source = tuple(0.0 if item is None else item for item in color.channels)
+    if color.space in ("lch", "oklch") and color.channels[2] is None:
+        source = (source[0], source[1], 0.0)
+    if color.space in ("hwb", "hsl") and color.channels[0] is None:
+        source = (0.0, source[1], source[2])
+    channels = _from_xyz(_to_xyz(source, color.space), space)
+    channels = _carry_missing(color, space, channels)
+    return channels, color.alpha
+
+
+def _carry_missing(color, space, converted):
+    """Re-insert analogous missing components after a conversion (§13.4)."""
+    if isinstance(color, Color):
+        return converted
+    source_categories = _COMPONENT_CATEGORIES.get(color.space, ())
+    target_categories = _COMPONENT_CATEGORIES.get(space, ())
+    result = list(converted)
+    for target_index, category in enumerate(target_categories):
+        if category is None:
+            continue
+        for source_index, source_category in enumerate(source_categories):
+            if source_category is not None and source_category == category:
+                if color.channels[source_index] is None:
+                    result[target_index] = None
+                break
+    # The components left after removing the individual analogs form one
+    # analogous set: if all of them are missing, all target ones are missing.
+    source_remaining = [
+        (color.channels[index], category)
+        for index, category in enumerate(source_categories)
+        if category is None or category not in target_categories
+    ]
+    target_remaining = [
+        index
+        for index, category in enumerate(target_categories)
+        if category is None or category not in source_categories
+    ]
+    if (
+        any(category is not None for _value, category in source_remaining)
+        and source_remaining
+        and all(value is None for value, _category in source_remaining)
+    ):
+        for index in target_remaining:
+            result[index] = None
+    return tuple(result)
+
+
+def convert_color(color, space):
+    """Convert ``color`` (a :class:`Color` or :class:`ColorFunction`) to
+    ``space``. Returns a :class:`ColorFunction` for non-legacy spaces and a
+    :class:`Color` for the legacy sRGB forms when every component is present.
+    """
+    if space not in _RECTANGULAR_SPACES and space not in _POLAR_SPACES:
+        raise ValueError(f"unknown color space {space!r}")
+    channels, alpha = _channels_in_space(color, space)
+    return _from_space(channels, alpha, space)
+
+
+def _from_space(channels, alpha, space):
+    if space == "srgb":
+        if all(item is not None for item in channels):
+            return Color(
+                channels[0] * 255.0,
+                channels[1] * 255.0,
+                channels[2] * 255.0,
+                alpha if alpha is not None else 1.0,
+            )
+        return ColorFunction("srgb", channels, alpha)
+    if space == "hsl":
+        if all(item is not None for item in channels) and alpha is not None:
+            rgb = _hsl_to_srgb(*channels)
+            return Color(*(item * 255.0 for item in rgb), alpha)
+        return ColorFunction("hsl", channels, alpha)
+    if space == "hwb":
+        if all(item is not None for item in channels) and alpha is not None:
+            rgb = _hwb_to_srgb(*channels)
+            return Color(*(item * 255.0 for item in rgb), alpha)
+        return ColorFunction("hwb", channels, alpha)
+    return ColorFunction(space, channels, alpha)
+
+
+def is_color(value) -> bool:
+    """Whether ``value`` is a color this engine understands."""
+    return isinstance(value, (Color, ColorFunction, ColorMix)) or (
+        value == "currentcolor"
+    )
+
+
+def _hue_interpolation(start, end, method):
+    """The hue endpoints for one interpolation, per CSS Color 4 §13.6."""
+    if method == "shorter":
+        if end - start > 180:
+            start += 360
+        elif end - start < -180:
+            end += 360
+    elif method == "longer":
+        if 0 < end - start < 180:
+            start += 360
+        elif -180 < end - start <= 0:
+            end += 360
+    elif method == "increasing" and end < start:
+        end += 360
+    elif method == "decreasing" and start < end:
+        start += 360
+    return start, end
+
+
+def _normalize_mix(items):
+    """Normalize color-mix() percentages and return ``(items, alpha_mult)``.
+
+    Follows ``normalize mix percentages`` with forced normalization.
+    """
+    specified = [percent for _color, percent in items if percent is not None]
+    specified_sum = min(sum(specified), 100.0) if specified else 0.0
+    omitted = sum(1 for _color, percent in items if percent is None)
+    share = (100.0 - specified_sum) / omitted if omitted else 0.0
+    percentages = [share if percent is None else percent for _color, percent in items]
+    total = sum(percentages)
+    leftover = 100.0 - total if total < 100 else 0.0
+    # color-mix() always sets the forced-normalization flag, so any non-zero
+    # total scales to 100%; the leftover still comes from the unscaled sum, so
+    # ``purple 30%, plum 30%`` mixes 50-50 at alpha 0.6.
+    if total > 0:
+        percentages = [percent * (100.0 / total) for percent in percentages]
+    return percentages, 1.0 - leftover / 100.0
+
+
+def _interpolate(a, b, progress, space, hue_method):
+    """Premultiplied interpolation of two colors already in ``space``.
+
+    ``a`` and ``b`` are ``(channels, alpha)`` pairs; the result is the same
+    shape. Missing components are carried forward or taken from the other
+    operand, and two missing components stay missing.
+    """
+    channels_a, alpha_a = a
+    channels_b, alpha_b = b
+    hue_index = _HUE_INDEX.get(space)
+    channels_a = list(channels_a)
+    channels_b = list(channels_b)
+    for index in range(3):
+        if channels_a[index] is None:
+            channels_a[index] = channels_b[index]
+        elif channels_b[index] is None:
+            channels_b[index] = channels_a[index]
+    if alpha_a is None:
+        alpha_a = alpha_b
+    elif alpha_b is None:
+        alpha_b = alpha_a
+    factor_a = 1.0 if alpha_a is None else alpha_a
+    factor_b = 1.0 if alpha_b is None else alpha_b
+    result = []
+    for index in range(3):
+        if channels_a[index] is None or channels_b[index] is None:
+            result.append(None)
+            continue
+        if hue_index == index:
+            start, end = _hue_interpolation(
+                channels_a[index], channels_b[index], hue_method
+            )
+            result.append((start + (end - start) * progress) % 360.0)
+            continue
+        result.append(
+            channels_a[index] * factor_a * (1 - progress)
+            + channels_b[index] * factor_b * progress
+        )
+    if alpha_a is None and alpha_b is None:
+        alpha = None
+    else:
+        alpha = factor_a * (1 - progress) + factor_b * progress
+    if alpha:
+        result = [None if value is None else value / alpha for value in result]
+    del space
+    return tuple(result), alpha
+
+
+def mix_colors(mix, currentcolor=None):
+    """Resolve a :class:`ColorMix` to a plain color (CSS Color 5 §3.3)."""
+    assert isinstance(mix, ColorMix)
+    items = []
+    for color, percent in mix.items:
+        color = resolve_color(color, currentcolor)
+        if isinstance(color, ColorMix):
+            color = mix_colors(color, currentcolor)
+        items.append((color, percent))
+    percentages, alpha_mult = _normalize_mix(items)
+    prepared = [_channels_in_space(color, mix.space) for color, _percent in items]
+    if len(prepared) == 1:
+        channels, alpha = prepared[0]
+    else:
+        stack = list(zip(prepared, percentages, strict=True))
+        while len(stack) >= 2:
+            (a, percent_a), (b, percent_b) = stack.pop(0), stack.pop(0)
+            combined = percent_a + percent_b
+            progress = percent_b / combined if combined > 0 else 0.5
+            channels, alpha = _interpolate(a, b, progress, mix.space, mix.hue)
+            stack.insert(0, ((channels, alpha), combined))
+        ((channels, alpha), _percent) = stack[0]
+    if alpha is not None:
+        alpha *= alpha_mult
+    return _from_space(channels, alpha, mix.space)
+
+
+def resolve_color(color, currentcolor=None):
+    """The computed form of a specified color.
+
+    ``currentcolor`` becomes the element's computed color, and a
+    :class:`ColorMix` is mixed. Legacy colors and :class:`ColorFunction`
+    values are returned unchanged.
+    """
+    if color == "currentcolor":
+        return currentcolor
+    if isinstance(color, ColorMix):
+        return mix_colors(color, currentcolor)
+    return color
+
+
+# -- Modern color parsing --------------------------------------------------------
+
+
+def _split_modern(arguments, count):
+    """Split space-separated modern color arguments, rejecting commas."""
+    tokens = _significant(arguments)
+    if any(getattr(token, "type", None) == "comma" for token in tokens):
+        return None
+    if len(tokens) == count:
+        return tokens, None
+    if len(tokens) == count + 2:
+        separator = tokens[count]
+        if isinstance(separator, _tokens.DelimToken) and separator.value == "/":
+            return tokens[:count], tokens[count + 1]
+    return None
+
+
+def _math_value(token, reference, minimum=None, maximum=None):
+    """A math function in a color channel; percentages use ``reference``."""
+    from . import _calc
+
+    calc = _calc.parse(token, _calc.NUMBER_OR_PERCENTAGE)
+    if calc is None:
+        return None
+    category = _calc.result_category(calc)
+    if category not in ("number", "percentage"):
+        return None
+    value = _calc.numeric_value(calc)
+    if category == "percentage":
+        value = value * reference / 100.0
+    if minimum is not None and value < minimum:
+        value = minimum
+    if maximum is not None and value > maximum:
+        value = maximum
+    return value
+
+
+def _channel(token, reference, minimum=None, maximum=None):
+    """One color channel: number, percentage or none, percentages scaled."""
+    if _is_none(token):
+        return None
+    if isinstance(token, _tokens.NumberToken):
+        value = float(token.value)
+    elif isinstance(token, _tokens.PercentageToken):
+        value = float(token.value) * reference / 100.0
+    elif isinstance(token, _parser.Function):
+        value = _math_value(token, reference, minimum, maximum)
+        return _INVALID if value is None else value
+    else:
+        return _INVALID
+    if minimum is not None and value < minimum:
+        value = minimum
+    if maximum is not None and value > maximum:
+        value = maximum
+    return value
+
+
+def _hue_channel(token):
+    """A ``<hue>`` channel: angle, number or none (no normalization)."""
+    if _is_none(token):
+        return None
+    value = _hue(token)
+    if value is not None:
+        return value
+    if isinstance(token, _parser.Function):
+        from . import _calc
+
+        calc = _calc.parse(token, _calc.ANGLE)
+        if calc is not None:
+            return _calc.numeric_value(calc)
+        calc = _calc.parse(token, _calc.NUMBER)
+        if calc is not None:
+            return _calc.numeric_value(calc)
+    return _INVALID
+
+
+def _alpha_value(token):
+    """An ``<alpha-value>``: number, percentage, math function or none."""
+    if _is_none(token):
+        return None
+    value = _alpha(token)
+    if value is not None:
+        return value
+    if isinstance(token, _parser.Function):
+        return _math_value(token, 1.0, 0.0, 1.0)
+    return None
+
+
+def _parse_hwb(function):
+    parsed = _split_modern(function.arguments, 3)
+    if parsed is None:
+        return None
+    channels, alpha_token = parsed
+    hue = _hue_channel(channels[0])
+    white = _channel(channels[1], 100.0)
+    black = _channel(channels[2], 100.0)
+    alpha = 1.0 if alpha_token is None else _alpha_value(alpha_token)
+    if _INVALID in (hue, white, black, alpha):
+        return None
+    if alpha is None and not _is_none(alpha_token):
+        return None
+    if hue is None or white is None or black is None or alpha is None:
+        return ColorFunction("hwb", (hue, white, black), alpha)
+    return _from_space((hue, white, black), alpha, "hwb")
+
+
+def _parse_lab_like(function, space):
+    parsed = _split_modern(function.arguments, 3)
+    if parsed is None:
+        return None
+    channels, alpha_token = parsed
+    if space == "lab":
+        first = _channel(channels[0], 100.0, 0.0, 100.0)
+        second = _channel(channels[1], 125.0)
+        third = _channel(channels[2], 125.0)
+    elif space == "lch":
+        first = _channel(channels[0], 100.0, 0.0, 100.0)
+        second = _channel(channels[1], 150.0, 0.0)
+        third = _hue_channel(channels[2])
+    elif space == "oklab":
+        first = _channel(channels[0], 1.0, 0.0, 1.0)
+        second = _channel(channels[1], 0.4)
+        third = _channel(channels[2], 0.4)
+    else:
+        first = _channel(channels[0], 1.0, 0.0, 1.0)
+        second = _channel(channels[1], 0.4, 0.0)
+        third = _hue_channel(channels[2])
+    alpha = 1.0 if alpha_token is None else _alpha_value(alpha_token)
+    if _INVALID in (first, second, third, alpha):
+        return None
+    if alpha is None and not _is_none(alpha_token):
+        return None
+    return ColorFunction(space, (first, second, third), alpha)
+
+
+def _parse_color_function(function):
+    tokens = _significant(function.arguments)
+    if not tokens or any(getattr(token, "type", None) == "comma" for token in tokens):
+        return None
+    if not isinstance(tokens[0], _tokens.IdentToken):
+        return None
+    space = _ascii_lower(tokens[0].value)
+    if space not in _COLOR_FUNCTION_SPACES_IMPLEMENTED:
+        return None
+    rest = tokens[1:]
+    if len(rest) == 3:
+        channels, alpha_token = rest, None
+    elif len(rest) == 5:
+        separator = rest[3]
+        if not (isinstance(separator, _tokens.DelimToken) and separator.value == "/"):
+            return None
+        channels, alpha_token = rest[:3], rest[4]
+    else:
+        return None
+    channels_values = [_channel(token, 1.0) for token in channels]
+    alpha = 1.0 if alpha_token is None else _alpha_value(alpha_token)
+    if any(item is _INVALID for item in channels_values) or alpha is _INVALID:
+        return None
+    if alpha is None and not _is_none(alpha_token):
+        return None
+    return ColorFunction(space, tuple(channels_values), alpha)
+
+
+def _percentage_value(token):
+    """A color-mix() percentage: a bare percentage or a percentage math
+    function, or ``None`` when the token is not one."""
+    if isinstance(token, _tokens.PercentageToken):
+        value = float(token.value)
+        if value < 0:
+            return None
+        return min(value, 100.0)
+    if isinstance(token, _parser.Function):
+        from . import _calc
+
+        name = _ascii_lower(token.name)
+        if name not in _calc.MATH_FUNCTIONS:
+            return None
+        calc = _calc.parse(token, _calc.PERCENTAGE)
+        if calc is None:
+            return None
+        value = _calc.numeric_value(calc)
+        if value < 0:
+            return None
+        return min(value, 100.0)
+    return None
+
+
+def _parse_color_mix(function, depth=0):
+    tokens = _significant(function.arguments)
+    position = 0
+    space = "oklab"
+    hue = "shorter"
+    if (
+        tokens
+        and isinstance(tokens[0], _tokens.IdentToken)
+        and _ascii_lower(tokens[0].value) == "in"
+    ):
+        if len(tokens) < 2 or not isinstance(tokens[1], _tokens.IdentToken):
+            return None
+        space = _ascii_lower(tokens[1].value)
+        if space not in _RECTANGULAR_SPACES and space not in _POLAR_SPACES:
+            return None
+        position = 2
+        if (
+            position < len(tokens)
+            and isinstance(tokens[position], _tokens.IdentToken)
+            and _ascii_lower(tokens[position].value) in _HUE_INTERPOLATION_METHODS
+        ):
+            if space not in _POLAR_SPACES or position + 1 >= len(tokens):
+                return None
+            if not (
+                isinstance(tokens[position + 1], _tokens.IdentToken)
+                and _ascii_lower(tokens[position + 1].value) == "hue"
+            ):
+                return None
+            hue = _ascii_lower(tokens[position].value)
+            position += 2
+        if (
+            position >= len(tokens)
+            or getattr(tokens[position], "type", None) != "comma"
+        ):
+            return None
+        position += 1
+    items = []
+    current = []
+    for token in tokens[position:]:
+        if getattr(token, "type", None) == "comma":
+            if not current:
+                return None
+            items.append(current)
+            current = []
+        else:
+            current.append(token)
+    if not current:
+        return None
+    items.append(current)
+    parsed_items = []
+    for item in items:
+        color = None
+        percent = None
+        for token in item:
+            value = _percentage_value(token)
+            if value is not None:
+                if percent is not None:
+                    return None
+                percent = value
+                continue
+            candidate = parse_color([token], depth + 1)
+            if candidate is None or color is not None:
+                return None
+            color = candidate
+        if color is None:
+            return None
+        parsed_items.append((color, percent))
+    return ColorMix(space, hue, tuple(parsed_items))
 
 
 def _rounded(value: float) -> float:
@@ -911,15 +1944,94 @@ def _format_number(value: float) -> str:
     return f"{value:.6f}".rstrip("0").rstrip(".")
 
 
+def _color_channel_text(value):
+    if value is None:
+        return "none"
+    return _format_number(_rounded(value))
+
+
+def _alpha_text(alpha):
+    """The `` / ...`` suffix of a color function, or the empty string."""
+    if alpha is None:
+        return " / none"
+    if _rounded(alpha) >= 1.0:
+        return ""
+    return " / " + _format_number(_rounded(alpha))
+
+
+def _serialize_color_function(color) -> str:
+    space = color.space
+    channels = color.channels
+    alpha = _alpha_text(color.alpha)
+    if space in ("lab", "lch", "oklab", "oklch"):
+        parts = [_color_channel_text(value) for value in channels]
+        return f"{space}({' '.join(parts)}{alpha})"
+    if space in ("hsl", "hwb"):
+        hue = (
+            "none"
+            if channels[0] is None
+            else _format_number(_rounded(channels[0] % 360.0))
+        )
+        first = (
+            "none"
+            if channels[1] is None
+            else (_format_number(_rounded(channels[1])) + "%")
+        )
+        second = (
+            "none"
+            if channels[2] is None
+            else (_format_number(_rounded(channels[2])) + "%")
+        )
+        return f"{space}({hue} {first} {second}{alpha})"
+    parts = [_color_channel_text(value) for value in channels]
+    return f"color({space} {' '.join(parts)}{alpha})"
+
+
+def _serialize_color_mix(mix) -> str:
+    items = mix.items
+    count = len(items)
+    specified = [percent for _color, percent in items if percent is not None]
+    specified_sum = min(sum(specified), 100.0) if specified else 0.0
+    omitted = count - len(specified)
+    share = (100.0 - specified_sum) / omitted if omitted else 0.0
+    effective = [share if percent is None else percent for _color, percent in items]
+    average = 100.0 / count
+    omit_percentages = all(
+        abs(percent - average) <= 0.0000005 for percent in effective
+    ) or (
+        all(percent == effective[0] for percent in effective) and effective[0] > average
+    )
+    arguments = []
+    for (color, percent), value in zip(items, effective, strict=True):
+        text = serialize_color(color)
+        if not omit_percentages:
+            number = percent if percent is not None else value
+            text += " " + _format_number(_rounded(number)) + "%"
+        arguments.append(text)
+    prefix = ""
+    if mix.space != "oklab":
+        prefix = "in " + mix.space
+        if mix.hue != "shorter":
+            prefix += " " + mix.hue + " hue"
+        prefix += ", "
+    return f"color-mix({prefix}{', '.join(arguments)})"
+
+
 def serialize_color(color) -> str:
     """Serialize a color the way CSSOM serializes an sRGB value.
 
     Integer channels print without a decimal point; alpha 1 uses ``rgb()``,
     any other alpha uses ``rgba()``. The ``"currentcolor"`` marker serializes
-    back to the keyword.
+    back to the keyword. A :class:`ColorFunction` stays in its own space
+    (``lab(56.2 0 83.6)``, ``color(display-p3 0.96 0.76 0.79)``), and a
+    :class:`ColorMix` writes the function form.
     """
     if color == "currentcolor":
         return "currentcolor"
+    if isinstance(color, ColorFunction):
+        return _serialize_color_function(color)
+    if isinstance(color, ColorMix):
+        return _serialize_color_mix(color)
     r, g, b = (
         _format_number(_rounded(_clamp(channel, 0.0, 255.0)))
         for channel in (color.r, color.g, color.b)
@@ -1002,14 +2114,21 @@ def _angle_token(item):
 
 
 def parse_angle(component_values):
-    """Parse one ``<angle>`` (a unitless zero included); return :class:`Angle`
-    or ``None``. Math functions are not accepted as angles yet."""
+    """Parse one ``<angle>`` (a unitless zero included); return :class:`Angle`,
+    a :class:`Calc` for a math function (step 9c) or ``None``."""
     if component_values is None:
         return None
     items = _strip(list(component_values))
     if len(items) != 1:
         return None
-    return _angle_token(items[0])
+    angle = _angle_token(items[0])
+    if angle is not None:
+        return angle
+    if isinstance(items[0], _parser.Function):
+        from . import _calc
+
+        return _calc.parse(items[0], _calc.ANGLE)
+    return None
 
 
 def _angle_percentage_token(item):
@@ -1019,6 +2138,13 @@ def _angle_percentage_token(item):
         return angle
     if isinstance(item, _tokens.PercentageToken):
         return Percentage(float(item.value))
+    if isinstance(item, _parser.Function):
+        from . import _calc
+
+        calc = _calc.parse(item, _calc.ANGLE)
+        if calc is not None:
+            return calc
+        return _calc.parse(item, _calc.PERCENTAGE)
     return None
 
 
@@ -1290,7 +2416,7 @@ def _parse_linear_prelude(items):
                 return None
             continue
         if direction is None:
-            angle = _angle_token(items[index])
+            angle = parse_angle([items[index]])
             if angle is not None:
                 direction = angle
                 index += 1
@@ -1417,7 +2543,7 @@ def _parse_conic_prelude(items):
         if name == "from":
             if angle is not None or position is not None or index + 1 >= len(items):
                 return None
-            angle = _angle_token(items[index + 1])
+            angle = parse_angle([items[index + 1]])
             if angle is None:
                 return None
             index += 2

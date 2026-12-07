@@ -384,6 +384,11 @@ _DECLARATIONS = (
     "line-height: 1.5",
     "font-family: Arial, serif",
     "background-color: rgb(1 2 3)",
+    "color: oklch(50% 0.1 200)",
+    "background-color: color(display-p3 1 0 0 / 50%)",
+    "border-color: color-mix(in oklab, red, blue)",
+    "color: lab(50% 20 -30)",
+    "background-image: linear-gradient(red, oklch(50% 0.1 200))",
     "color: revert-layer",
     "top: 1px",
     # Roadmap step 9a: the common properties, shorthands included.

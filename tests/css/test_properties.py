@@ -611,7 +611,7 @@ def test_unknown_properties_are_invalid():
         ("made-up", "var(--x)", "unknown property"),
         # A known name with a value this engine rejects. The value can still
         # be valid CSS that is newer than this engine.
-        ("color", "oklch(50% 0.1 200)", "invalid value"),
+        ("color", "color(--foo 1 0 0)", "invalid value"),
         ("display", "flexy", "invalid value"),
         ("margin", "1px 2px 3px 4px 5px", "invalid value"),
         # A malformed var() is invalid at parse time, even for a custom
@@ -1406,8 +1406,8 @@ def test_valid_background_images(text):
         "url(a.png), 10px",
         "image-set(url(a.png) 1x)",
         "cross-fade(url(a.png), url(b.png), 50%)",
-        "linear-gradient(red, oklch(50% 0.1 200))",
-        "linear-gradient(red, color-mix(in srgb, red, blue))",
+        "linear-gradient(red, color(--foo 1 0 0))",
+        "linear-gradient(red, rgb(from red r g b))",
         "-webkit-linear-gradient(red, blue)",
     ],
 )

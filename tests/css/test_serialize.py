@@ -423,6 +423,11 @@ SPECIFIED = [
     ),
     (
         "background-image",
+        "linear-gradient(calc(45deg + 10deg), red, blue)",
+        "linear-gradient(calc(55deg), rgb(255, 0, 0), rgb(0, 0, 255))",
+    ),
+    (
+        "background-image",
         "radial-gradient(circle 10px at center, red, blue)",
         "radial-gradient(circle 10px at center center, rgb(255, 0, 0), rgb(0, 0, 255))",
     ),
@@ -597,6 +602,16 @@ _COLORS = (
     "currentcolor",
     "transparent",
     "CanvasText",
+    # Roadmap step 9c: the modern color functions and color-mix().
+    "lab(50% 20 -30)",
+    "lch(50% 40 200)",
+    "oklab(50% -0.1 0.1)",
+    "oklch(50% 0.1 200)",
+    "hwb(120 20% 30%)",
+    "color(display-p3 1 0.5 0 / 0.5)",
+    "color(srgb none 0 0)",
+    "color-mix(in srgb, red, blue)",
+    "color-mix(in oklch longer hue, red, blue)",
 )
 _FAMILIES = (
     "Arial",
@@ -660,6 +675,7 @@ _IMAGES = (
     "repeating-linear-gradient(45deg, red 10%, blue)",
     "radial-gradient(circle at center, red, blue)",
     "conic-gradient(from 45deg at right 10px bottom 2em, red 0deg, blue 90deg)",
+    "linear-gradient(calc(45deg + 10deg), red, blue)",
 )
 _POSITIONS = (
     "left",

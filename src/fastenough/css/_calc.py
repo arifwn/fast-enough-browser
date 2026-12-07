@@ -30,10 +30,13 @@ operand types, so ``calc(1px * 1px / 1px)`` is a valid ``<length>`` and
 ``calc(100% / 1px)`` a valid ``<number>`` (invalid for ``width``, which does
 not accept numbers). A sum's terms must share one type, and a type matches a
 category only through its exponent map: ``{}`` is ``<number>`` and
-``{length: 1}`` is ``<length>``. Only length units are accepted leaves, so
-angle/time expressions such as ``calc(10deg / 10deg)`` are invalid here while
-the draft (and browsers) accept them; no property in the table could use their
-results anyway.
+``{length: 1}`` is ``<length>``. Length and angle dimension leaves are
+accepted (step 9c added ``values.Angle`` for color hues and gradient angles),
+so ``calc(10deg / 10deg)`` is a valid number; time, frequency and resolution
+leaves remain invalid. The contexts decide how a percentage leaf is typed:
+against a length for the layout properties, as a plain percentage for a color
+channel, or as either a number or a percentage for a channel that accepts
+both (the two must never be summed).
 
 The calculation tree (the draft's "parse a calculation") is a tuple per
 operator with the children as a tuple, or a single child for the unary
@@ -104,13 +107,31 @@ LENGTH_PERCENTAGE = 2
 # so its percentages are typed against the length resolution and the result
 # category decides the branch.
 NUMBER_OR_LENGTH_PERCENTAGE = 3
+# A plain <percentage>, with no property type to resolve it against (the
+# color channels of step 9c and the `opacity`/`font-width` gaps of 9a).
+PERCENTAGE = 4
+# A color channel that accepts either <number> or <percentage> but, as the
+# type algebra says, never a sum of the two.
+NUMBER_OR_PERCENTAGE = 5
+# A <hue> position: <angle> leaves (step 9c, also used by gradient angles).
+ANGLE = 6
 
 # A type is (exponents, hint): exponents is a sorted tuple of (dimension,
-# power) pairs with power != 0, and hint is the percent hint or None. Only
-# "length" exists as a dimension today (see the module docstring).
+# power) pairs with power != 0, and hint is the percent hint or None. The
+# dimensions are "length", "percent" and "angle" (see the module docstring).
 _NUMBER_TYPE = ((), None)
 _LENGTH_TYPE = ((("length", 1),), None)
 _PERCENTAGE_LEAF_TYPE = ((("length", 1),), "length")
+_PLAIN_PERCENTAGE_TYPE = ((("percent", 1),), "percent")
+_ANGLE_TYPE = ((("angle", 1),), None)
+
+# Canonical angle unit for a simplified or computed angle calculation.
+ANGLE_FACTORS = {
+    "deg": 1.0,
+    "grad": 0.9,
+    "rad": 180.0 / math.pi,
+    "turn": 360.0,
+}
 
 # Conversion factors from the absolute length units to the canonical unit
 # for <length> (px). ``properties`` reuses this table when it computes
@@ -132,6 +153,9 @@ _PERCENTAGE_LEAF = {
     LENGTH: None,
     LENGTH_PERCENTAGE: _PERCENTAGE_LEAF_TYPE,
     NUMBER_OR_LENGTH_PERCENTAGE: _PERCENTAGE_LEAF_TYPE,
+    PERCENTAGE: _PLAIN_PERCENTAGE_TYPE,
+    NUMBER_OR_PERCENTAGE: _PLAIN_PERCENTAGE_TYPE,
+    ANGLE: None,
 }
 
 
@@ -141,6 +165,12 @@ def _accepts(context, node_type):
         return exponents == ()
     if context == NUMBER_OR_LENGTH_PERCENTAGE:
         return exponents in ((), (("length", 1),))
+    if context == PERCENTAGE:
+        return exponents == (("percent", 1),)
+    if context == NUMBER_OR_PERCENTAGE:
+        return exponents in ((), (("percent", 1),))
+    if context == ANGLE:
+        return exponents == (("angle", 1),)
     return exponents == (("length", 1),)
 
 
@@ -180,25 +210,28 @@ def _invert_type(node_type):
     return (_merge_exponents((), node_type[0], -1), node_type[1])
 
 
-def _type_of(node):
+def _type_of(node, percentage=_PERCENTAGE_LEAF_TYPE):
     """The result type of a calculation tree node, as ``(exponents, hint)``.
 
     A parse already computed this bottom up; this recomputes it for a tree
     that the parser accepted, so it never returns ``None`` for valid input.
-    A percentage leaf is typed against the length resolution, exactly as the
-    ``NUMBER_OR_LENGTH_PERCENTAGE`` context types it.
+    By default a percentage leaf is typed against the length resolution,
+    exactly as the ``NUMBER_OR_LENGTH_PERCENTAGE`` context types it; a plain
+    percentage context passes ``_PLAIN_PERCENTAGE_TYPE``.
     """
     if isinstance(node, float):
         return _NUMBER_TYPE
     if isinstance(node, values.Percentage):
-        return _PERCENTAGE_LEAF_TYPE
+        return percentage
     if isinstance(node, values.Length):
         return _LENGTH_TYPE
+    if isinstance(node, values.Angle):
+        return _ANGLE_TYPE
     kind, payload = node
     if kind in ("sum", "min", "max", "clamp"):
         total = None
         for child in payload:
-            child_type = _type_of(child)
+            child_type = _type_of(child, percentage)
             total = child_type if total is None else _add_types(total, child_type)
             if total is None:
                 return None
@@ -206,14 +239,14 @@ def _type_of(node):
     if kind == "product":
         total = _NUMBER_TYPE
         for child in payload:
-            total = _multiply_types(total, _type_of(child))
+            total = _multiply_types(total, _type_of(child, percentage))
             if total is None:
                 return None
         return total
     if kind == "negate":
-        return _type_of(payload)
+        return _type_of(payload, percentage)
     # invert
-    child_type = _type_of(payload)
+    child_type = _type_of(payload, percentage)
     return None if child_type is None else _invert_type(child_type)
 
 
@@ -226,6 +259,40 @@ def number_category(expression):
     """
     node_type = _type_of(expression)
     return node_type is not None and node_type[0] == ()
+
+
+def result_category(calc):
+    """The value category of a parsed calculation: ``"number"``,
+    ``"percentage"``, ``"length"``, ``"angle"`` or ``None``.
+
+    Step 9c's color channels accept ``<number>`` or ``<percentage>`` but never
+    a sum of the two, so the caller needs the category to convert a
+    percentage against the channel's reference range.
+    """
+    node_type = _type_of(calc.expression, _PLAIN_PERCENTAGE_TYPE)
+    if node_type is None:
+        return None
+    exponents = node_type[0]
+    if exponents == ():
+        return "number"
+    if exponents == (("length", 1),):
+        return "length"
+    if exponents == (("percent", 1),):
+        return "percentage"
+    if exponents == (("angle", 1),):
+        return "angle"
+    return None
+
+
+def numeric_value(calc):
+    """Evaluate a number-, percentage- or angle-typed calculation now.
+
+    Used where no basis exists: a color channel's percentage has a fixed
+    reference range, and an angle resolves to degrees (a percentage leaf
+    reads as its numeric value, i.e. against a basis of 100). The property's
+    range is applied, and a top-level NaN becomes zero.
+    """
+    return _finalize(_evaluate(calc.expression, 100.0), calc.minimum, calc.maximum)
 
 
 def parse(item, context, *, minimum=None, maximum=None):
@@ -406,7 +473,10 @@ def _parse_value(item, context, depth):
         unit = _ascii_lower(item.unit)
         if unit in values.LENGTH_UNITS:
             return values.Length(float(item.value), unit), _LENGTH_TYPE
-        # Other dimensions (angle, time, ...) are not supported leaves.
+        if unit in values.ANGLE_UNITS:
+            return values.Angle(float(item.value), unit), _ANGLE_TYPE
+        # Other dimensions (time, frequency, resolution, ...) are not
+        # supported leaves.
         return None
     if isinstance(item, _tokens.IdentToken):
         constant = _CONSTANTS.get(_ascii_lower(item.value))
@@ -489,6 +559,8 @@ def _evaluate(node, basis):
         return node
     if isinstance(node, values.Percentage):
         return node.value * basis / 100.0
+    if isinstance(node, values.Angle):
+        return values.angle_to_degrees(node)
     try:
         kind, payload = node
     except TypeError, ValueError:
@@ -563,6 +635,8 @@ def _resolve_tree(node, resolve_length, percent_basis):
             # A number-only context: type checking kept length leaves out.
             raise AssertionError("length leaf in a number-only calculation")
         return resolve_length(node)
+    if isinstance(node, values.Angle):
+        return values.angle_to_degrees(node)
     kind, payload = node
     if kind in ("sum", "product", "min", "max", "clamp"):
         return (
@@ -750,6 +824,10 @@ def _specified_leaf(node):
         factor = ABSOLUTE_LENGTH_FACTORS.get(node.unit)
         if factor is not None and node.unit != "px":
             return values.Length(node.value * factor, "px")
+    if isinstance(node, values.Angle):
+        factor = ANGLE_FACTORS.get(node.unit)
+        if factor is not None and node.unit != "deg":
+            return values.Angle(node.value * factor, "deg")
     return node
 
 
@@ -759,6 +837,8 @@ def _leaf_parts(node):
         return ("number",), node
     if isinstance(node, values.Percentage):
         return ("percent",), node.value
+    if isinstance(node, values.Angle):
+        return ("angle", node.unit), node.value
     return ("dim", node.unit), node.value
 
 
@@ -767,6 +847,8 @@ def _leaf_from(key, value):
         return value
     if key == ("percent",):
         return values.Percentage(value)
+    if key[0] == "angle":
+        return values.Angle(value, key[1])
     return values.Length(value, key[1])
 
 
@@ -779,6 +861,8 @@ def _canonical_key(node):
     if isinstance(node, values.Percentage):
         return (1, "")
     if isinstance(node, values.Length):
+        return (2, node.unit)
+    if isinstance(node, values.Angle):
         return (2, node.unit)
     return (3, "")
 
@@ -824,6 +908,8 @@ def _negate(node):
         return values.Percentage(-node.value)
     if isinstance(node, values.Length):
         return values.Length(-node.value, node.unit)
+    if isinstance(node, values.Angle):
+        return values.Angle(-node.value, node.unit)
     kind = node[0]
     if kind == "negate":
         return node[1]
@@ -847,6 +933,8 @@ def _scale(node, factor):
         return node * factor
     if isinstance(node, values.Percentage):
         return values.Percentage(node.value * factor)
+    if isinstance(node, values.Angle):
+        return values.Angle(node.value * factor, node.unit)
     return values.Length(node.value * factor, node.unit)
 
 
@@ -871,15 +959,18 @@ def _numeric_product(children):
             key, value = _leaf_parts(child)
             total = total * value
         if key[0] == "dim":
-            power = powers.get(key[1], 0) + sign
+            name = key[1]
+        elif key[0] == "angle":
+            name = "angle:" + key[1]
         elif key[0] == "percent":
-            power = powers.get("%", 0) + sign
+            name = "%"
         else:
             continue
+        power = powers.get(name, 0) + sign
         if power == 0:
-            powers.pop(key[1] if key[0] == "dim" else "%")
+            powers.pop(name, None)
         else:
-            powers[key[1] if key[0] == "dim" else "%"] = power
+            powers[name] = power
     if not powers:
         return total
     if len(powers) == 1:
@@ -887,6 +978,8 @@ def _numeric_product(children):
         if power == 1:
             if name == "%":
                 return values.Percentage(total)
+            if name.startswith("angle:"):
+                return values.Angle(total, name[len("angle:") :])
             return values.Length(total, name)
     return None
 

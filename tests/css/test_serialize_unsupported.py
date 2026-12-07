@@ -48,7 +48,7 @@ LIST_CASES = [
         "--My-Var: 1px; --Broken: var(--x --y); color: rgb(255, 0, 0);",
     ),
     # An invalid value of a known property is kept as written.
-    ("color: oklch(50% 0.1 200)", "color: oklch(50% 0.1 200);"),
+    ("color: color(--foo 1 0 0)", "color: color(--foo 1 0 0);"),
     ("margin: 1px 2px 3px 4px 5px", "margin: 1px 2px 3px 4px 5px;"),
     # !important survives on kept declarations.
     (
@@ -217,7 +217,7 @@ _POOL = (
     "grid-template-columns: 1fr 1fr",
     "-webkit-box-shadow: 1px 2px",
     "zoom: 2",
-    "color: oklch(50% 0.1 200)",
+    "color: color(--foo 1 0 0)",
     "display: flexy",
     "margin: 1px 2px 3px 4px 5px",
     "width: 1",
@@ -447,14 +447,15 @@ def test_random_junk_settles_after_one_pass(seed):
 
 
 def test_a_gradient_with_an_unsupported_stop_is_kept_but_dropped_by_default():
-    # An oklch() stop is valid CSS this engine cannot parse, so the whole
-    # gradient is an invalid value: the serializer's default mode drops it
-    # (as a browser's cssText does) and include_unsupported keeps the text.
+    # A custom-profile color() stop is valid CSS this engine cannot parse, so
+    # the whole gradient is an invalid value: the serializer's default mode
+    # drops it (as a browser's cssText does) and include_unsupported keeps the
+    # text. An oklch() stop parses now (step 9c).
     declarations = _declarations(
-        "background-image: linear-gradient(red, oklch(50% 0.1 200))"
+        "background-image: linear-gradient(red, color(--foo 1 0 0))"
     )
     assert serialize.serialize_declaration_list(declarations) == ""
     assert (
         serialize.serialize_declaration_list(declarations, include_unsupported=True)
-        == "background-image: linear-gradient(red, oklch(50% 0.1 200));"
+        == "background-image: linear-gradient(red, color(--foo 1 0 0));"
     )

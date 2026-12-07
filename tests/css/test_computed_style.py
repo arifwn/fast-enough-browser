@@ -590,3 +590,96 @@ def test_list_style_image_inherits_but_background_image_does_not():
     assert child["list-style-image"] == parent["list-style-image"]
     assert isinstance(child["list-style-image"], values.LinearGradient)
     assert child["background-image"] == ("none",)
+
+
+# -- Step 9c: modern colors, currentcolor and color-mix() -----------------------
+
+
+def test_non_srgb_color_stays_in_its_space():
+    document, resolver = resolve("<p>x</p>", "p { color: oklch(50% 0.1 200 / 75%) }")
+    style = resolver.computed_style(document.query_selector("p"))
+    assert style["color"] == values.ColorFunction("oklch", (0.5, 0.1, 200), 0.75)
+
+
+def test_non_srgb_color_inherits_into_currentcolor_users():
+    document, resolver = resolve(
+        "<div class='parent'><p class='child'>x</p></div>",
+        ".parent { color: lab(40% 20 -30);"
+        " border-color: currentcolor;"
+        " box-shadow: 0 0 0 currentcolor;"
+        " background-image: linear-gradient(red, currentcolor); }",
+    )
+    parent = resolver.computed_style(document.query_selector(".parent"))
+    color = values.ColorFunction("lab", (40, 20, -30))
+    assert parent["color"] == color
+    assert parent["border-top-color"] == color
+    assert parent["box-shadow"][0][4] == color
+    assert parent["background-image"][0].stops[1].color == color
+
+
+def test_color_mix_resolves_currentcolor_at_compute_time():
+    document, resolver = resolve(
+        "<div class='parent'><p class='child'>x</p></div>",
+        ".parent { color: red }"
+        ".child { color: color-mix(in srgb, currentcolor 50%, blue) }",
+    )
+    child = resolver.computed_style(document.query_selector(".child"))
+    # The color property's currentcolor is the inherited (parent) color.
+    assert child["color"] == values.Color(127.5, 0, 127.5)
+
+
+def test_color_mix_computes_to_its_interpolation_space():
+    document, resolver = resolve(
+        "<p>x</p>", "p { background-color: color-mix(in oklab, red, blue) }"
+    )
+    style = resolver.computed_style(document.query_selector("p"))
+    mixed = style["background-color"]
+    assert isinstance(mixed, values.ColorFunction)
+    assert mixed.space == "oklab"
+    assert mixed.channels[0] == pytest.approx(0.5400, abs=1e-3)
+
+
+def test_modern_color_in_a_gradient_stop_and_a_shadow():
+    document, resolver = resolve(
+        "<p>x</p>",
+        "p { background-image: linear-gradient(red, oklch(50% 0.1 200));"
+        " box-shadow: 1px 2px 3px color(display-p3 1 0 0); }",
+    )
+    style = resolver.computed_style(document.query_selector("p"))
+    assert style["background-image"][0].stops[1].color == values.ColorFunction(
+        "oklch", (0.5, 0.1, 200)
+    )
+    assert style["box-shadow"][0][4] == values.ColorFunction("display-p3", (1, 0, 0))
+
+
+def test_equal_modern_colors_share_a_computed_style():
+    document, resolver = resolve(
+        "<p class='a'>x</p><p class='b'>y</p>",
+        "p { color: lab(50% 20 -30); background-color: color-mix(in srgb, red, blue) }",
+    )
+    first = resolver.computed_style(document.query_selector(".a"))
+    second = resolver.computed_style(document.query_selector(".b"))
+    assert first is second
+
+
+def test_missing_and_zero_channels_do_not_share_a_computed_style():
+    document, resolver = resolve(
+        "<p class='missing'>x</p><p class='zero'>y</p>",
+        ".missing { color: color(srgb none 0 0) }.zero { color: color(srgb 0 0 0) }",
+    )
+    missing = resolver.computed_style(document.query_selector(".missing"))
+    zero = resolver.computed_style(document.query_selector(".zero"))
+    assert missing is not zero
+    assert missing["color"] != zero["color"]
+
+
+def test_gradient_angles_take_math_functions():
+    document, resolver = resolve(
+        "<p>x</p>",
+        "p { background-image:"
+        " linear-gradient(calc(45deg + 10deg), red, blue),"
+        " conic-gradient(from calc(10deg * 2) at center, red, blue); }",
+    )
+    images = resolver.computed_style(document.query_selector("p"))["background-image"]
+    assert images[0].direction == pytest.approx(55)
+    assert images[1].angle == pytest.approx(20)
