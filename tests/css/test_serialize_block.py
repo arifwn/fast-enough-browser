@@ -145,13 +145,13 @@ def _shorthand_values(name, text):
         ("border", "1px solid black", "1px solid rgb(0, 0, 0)"),
         ("border", "1px solid red", "1px solid rgb(255, 0, 0)"),
         ("border", "1px solid", "1px solid"),
-        ("border", "medium none currentcolor", ""),
+        ("border", "medium none currentcolor", "none"),
         # A side shorthand omits initial components.
         ("border-top", "1px solid black", "1px solid rgb(0, 0, 0)"),
         ("border-top", "1px solid currentcolor", "1px solid"),
         ("border-top", "1px none currentcolor", "1px"),
         ("border-top", "medium none red", "rgb(255, 0, 0)"),
-        ("border-top", "medium none currentcolor", ""),
+        ("border-top", "medium none currentcolor", "none"),
         # overflow collapses when both axes agree.
         ("overflow", "hidden hidden", "hidden"),
         ("overflow", "visible hidden", "visible hidden"),
@@ -159,11 +159,11 @@ def _shorthand_values(name, text):
         ("list-style", "square inside", "square inside"),
         ("list-style", "square outside", "square"),
         ("list-style", "disc inside", "inside"),
-        ("list-style", "disc outside", ""),
+        ("list-style", "disc outside", "outside"),
         ("text-decoration", "underline wavy red", "underline wavy rgb(255, 0, 0)"),
         ("text-decoration", "underline solid currentcolor", "underline"),
         ("text-decoration", "none solid red", "rgb(255, 0, 0)"),
-        ("text-decoration", "none solid currentcolor", ""),
+        ("text-decoration", "none solid currentcolor", "none"),
         ("background", "red", "rgb(255, 0, 0)"),
         ("background", "transparent", "rgba(0, 0, 0, 0)"),
         # Roadmap step 9a: the new shorthands, shortest forms first.
@@ -176,7 +176,7 @@ def _shorthand_values(name, text):
         # The color's auto is the initial value, so it is omitted.
         ("outline", "auto solid", "solid"),
         ("outline", "2px dotted", "2px dotted"),
-        ("outline", "medium none auto", ""),
+        ("outline", "medium none auto", "none"),
         ("font", "12px serif", "12px serif"),
         ("font", "12px/1.5 serif", "12px/1.5 serif"),
         (
@@ -196,7 +196,7 @@ def _shorthand_values(name, text):
         ("flex", "2 1 0px", "2"),
         ("flex-flow", "row wrap", "wrap"),
         ("flex-flow", "column nowrap", "column"),
-        ("flex-flow", "row nowrap", ""),
+        ("flex-flow", "row nowrap", "row"),
         ("gap", "1px", "1px"),
         ("gap", "1px 2px", "1px 2px"),
         ("gap", "normal normal", "normal"),
@@ -351,10 +351,8 @@ def test_serialize_shorthand_missing_longhand_raises():
                 "border-top-width: medium; border-top-style: none;"
                 " border-top-color: currentcolor"
             ),
-            (
-                "border-top-width: medium; border-top-style: none;"
-                " border-top-color: currentcolor;"
-            ),
+            # Every component initial: the shorthand still has a form.
+            "border-top: none;",
         ),
         ("overflow: visible hidden", "overflow: visible hidden;"),
         ("list-style: square inside", "list-style: square inside;"),
@@ -386,6 +384,22 @@ def test_serialize_shorthand_missing_longhand_raises():
 )
 def test_serialize_declaration_block(text, expected):
     assert serialize.serialize_declaration_block(_longhands(text)) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("font-stretch: 50%", "font-stretch: 50%;"),
+        ("font-width: condensed", "font-stretch: condensed;"),
+        ("font-width: 50% !important", "font-stretch: 50% !important;"),
+    ],
+)
+def test_font_width_is_written_as_font_stretch(text, expected):
+    # css-fonts-4 calls the property font-width, but only Safari reads that
+    # name yet; every browser reads the legacy alias font-stretch, so the
+    # text keeps it while the cascade and ComputedStyle use font-width.
+    assert serialize.serialize_declaration_block(_longhands(text)) == expected
+    assert set(properties.parse_declaration("font-stretch", "50%")) == {"font-width"}
 
 
 @pytest.mark.parametrize(

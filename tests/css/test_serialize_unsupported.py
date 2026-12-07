@@ -335,3 +335,88 @@ def test_the_user_agent_sheet_keeps_its_unsupported_declarations():
     assert reparsed.dropped_rules == 0
     again = serialize.serialize_stylesheet(reparsed, include_unsupported=True)
     assert again == kept
+
+
+# -- Text that must not leak into what follows (9a review) ------------------------
+
+
+def _sheet_text(text, include_unsupported=True):
+    return serialize.serialize_stylesheet(
+        css.parse_stylesheet(text), include_unsupported=include_unsupported
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        # Names are identifiers: an escaped colon or a leading digit stays
+        # escaped, or the name would read back as another declaration.
+        ("a{f\\:oo: x} b{c:d}", "a { f\\:oo: x; }\nb { c: d; }"),
+        ("a{\\31 x: y} b{c:d}", "a { \\31 x: y; }\nb { c: d; }"),
+        ("a{--a\\:b: x} b{c:d}", "a { --a\\:b: x; }\nb { c: d; }"),
+        ("@m\\:x a; b{c:d}", "@m\\:x a;\nb { c: d; }"),
+        # A construct the input ended inside is closed.
+        ('a{foo: "abc', 'a { foo: "abc"; }'),
+        ("a{foo: f(x", "a { foo: f(x); }"),
+        ("a{foo: [x", "a { foo: [x]; }"),
+        ("a{foo: url(x", 'a { foo: url("x"); }'),
+        ("a{foo: x\\", "a { foo: x�; }"),
+        ('a{--x: "abc', 'a { --x: "abc"; }'),
+        ("a{--x: f(x", "a { --x: f(x); }"),
+        ('@foo "abc', '@foo "abc";'),
+        # A bad string and a lone backslash keep the newline that ended them.
+        ('a{foo: "abc\n; bar: x}', 'a { foo: "abc\n; bar: x; }'),
+        ("a{foo: x \\\n}", "a { foo: x \\\n; }"),
+        # Trimming is by token: an escaped space and a non-ASCII space are
+        # part of the identifier.
+        ("a{foo: a\\ }", "a { foo: a\\ ; }"),
+        ("a{foo: a　}", "a { foo: a　; }"),
+        # A comment between two tokens that would merge is kept as /**/.
+        ("a{--x: a/**/b}", "a { --x: a/**/b; }"),
+        ("a{foo: a/**/1}", "a { foo: a/**/1; }"),
+    ],
+)
+def test_kept_text_reparses_to_itself(source, expected):
+    out = _sheet_text(source)
+    assert out == expected
+    assert _sheet_text(out) == out
+
+
+def test_custom_property_comments_survive_the_default_mode_too():
+    assert _sheet_text("a{--x: a/**/b}", False) == "a { --x: a/**/b; }"
+
+
+@pytest.mark.parametrize("include_unsupported", [False, True])
+def test_invalid_rules_write_nothing(include_unsupported):
+    # The stylesheet keeps a ParseError marker for a stray "}" or a rule the
+    # input ended inside; serializing the sheet skips it instead of raising.
+    assert _sheet_text("a{} b{--c:d} }", include_unsupported) == "a { }\nb { --c: d; }"
+    assert _sheet_text("a{} f(} b{c:d}", include_unsupported) == "a { }"
+
+
+_FUZZ_POOL = [
+    "a", "a\\ ", "1px", "red", "url(x)", "url(y", "'s'", '"s', "f(", "(", "[",
+    ")", "]", ",", "/", "!important", "#x", "-x", "--y", "\\:", "\\31 ",
+    "\\\\", "\\", "@k", ":", "%", "+", ".5e3", "u+12", "<!--", "-->", " ",
+    "margin", "0", "auto", "var(--q)", "calc(1px+2px)", "{", "}",
+]  # fmt: skip
+_FUZZ_NAMES = [
+    "foo", "-webkit-x", "margin", "color", "opacity", "flex", "--c",
+    "outline", "font", "gap", "FOO", "x\\:y", "\\31 x",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("seed", range(300))
+def test_random_junk_settles_after_one_pass(seed):
+    # Reparsing can normalize once (a dropped nested rule merges the blocks
+    # around it, a closed string becomes valid), but the text it writes is
+    # then a fixed point: nothing it wrote swallowed what followed.
+    rng = random.Random(seed)
+    body = ";".join(
+        rng.choice(_FUZZ_NAMES)
+        + ":"
+        + "".join(rng.choice(_FUZZ_POOL) for _ in range(rng.randint(0, 5)))
+        for _ in range(rng.randint(1, 5))
+    )
+    once = _sheet_text(_sheet_text("a{" + body + "} b{c:d}"))
+    assert _sheet_text(once) == once

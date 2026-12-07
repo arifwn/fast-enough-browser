@@ -117,7 +117,7 @@ def serialize_identifier(text):
         elif (
             code <= 0x1F
             or code == 0x7F
-            or (char.isdigit() and (index == 0 or (index == 1 and text[0] == "-")))
+            or ("0" <= char <= "9" and (index == 0 or (index == 1 and text[0] == "-")))
         ):
             out.append(_escaped_code_point(char))
         elif index == 0 and char == "-" and len(text) == 1:
@@ -234,64 +234,151 @@ def _rebased_url(href, base):
     return urljoin(base, href)
 
 
-def _value_text(items):
-    """A specified value's text: its source text, or, while an imported sheet
-    is inlined, :func:`component_values_text` with its URLs rebased."""
-    if _URL_BASE.get() is None:
-        return parser.source_text(items)
-    return component_values_text(items)
+def _value_text(items, *, trim=False):
+    """A specified value's text: :func:`component_values_text`, whose URLs
+    are rebased while an imported sheet is inlined.
+
+    Not ``parser.source_text``: the tokenizer drops comments, so ``a/**/b``
+    holds two adjacent idents that only the comment rule keeps apart."""
+    return component_values_text(items, trim=trim)
 
 
-def component_values_text(items):
+def _trailing_backslashes(text, end):
+    """How many backslashes come right before ``text[end]``."""
+    count = 0
+    while end - count - 1 >= 0 and text[end - count - 1] == "\\":
+        count += 1
+    return count
+
+
+def _closed_by(text, char, start):
+    """Whether ``text`` ends with ``char`` at an index past ``start`` that no
+    backslash escapes."""
+    return (
+        len(text) > start
+        and text[-1] == char
+        and _trailing_backslashes(text, len(text) - 1) % 2 == 0
+    )
+
+
+def _token_text(token):
+    """A token's source text, completed where the input ended inside it.
+
+    The tokenizer accepts an unclosed string or URL, and an escape at the
+    end of the input, when the input ends; written back as they were, they
+    would swallow whatever the serialization puts after them. CSS Syntax 3
+    gives them the values the closed forms have, so those are written."""
+    text = token.source_text
+    kind = token.type
+    if kind == "string":
+        if not _closed_by(text, text[0], 1):
+            return serialize_string(token.value)
+    elif kind == "url":
+        if not _closed_by(text, ")", 0):
+            return serialize_url(token.value)
+    elif kind == "bad-url":
+        if not _closed_by(text, ")", 0):
+            if _trailing_backslashes(text, len(text)) % 2:
+                text = text[:-1]
+            return text + ")"
+    elif (
+        kind not in ("delim", "bad-string", "whitespace")
+        and text.endswith("\\")
+        and _trailing_backslashes(text, len(text)) % 2
+    ):
+        # An escape at the end of the input is U+FFFD.
+        return text[:-1] + "\ufffd"
+    return text
+
+
+def _trimmed(items):
+    """``items`` without leading and trailing whitespace tokens (and the
+    parse-error markers that write nothing)."""
+    start = 0
+    end = len(items)
+    while start < end and (
+        isinstance(items[start], parser.ParseError)
+        or (_is_token(items[start]) and items[start].type == "whitespace")
+    ):
+        start += 1
+    while end > start and (
+        isinstance(items[end - 1], parser.ParseError)
+        or (_is_token(items[end - 1]) and items[end - 1].type == "whitespace")
+    ):
+        end -= 1
+    return items[start:end]
+
+
+def _is_token(component):
+    return not isinstance(component, (parser.SimpleBlock, parser.Function))
+
+
+def component_values_text(items, *, trim=False):
     """Serialize component values, inserting ``/**/`` where CSS Syntax 3
     requires it.
 
     Tokens keep their exact source text, so a value that came from one
-    source round-trips as written. A value assembled from several sources
-    (a computed custom property after ``var()`` substitution) can contain two
-    adjacent tokens that would re-tokenize differently; the empty comment
-    keeps the round trip. Iterative, so nesting is no limit.
+    source round-trips as written. Two adjacent tokens that would
+    re-tokenize differently (a computed custom property after ``var()``
+    substitution, or a source that separated them with a comment, which the
+    tokenizer dropped) get the empty comment between them. Iterative, so
+    nesting is no limit.
+
+    The text is always closed: a block or function the input ended inside
+    gets its closing bracket, an unclosed string or URL its closing
+    character, an escape at the very end its U+FFFD, and a bad string or a
+    lone ``\\`` keeps the newline that ended it, so text written after
+    the value cannot be swallowed by it. ``trim=True`` leaves out leading
+    and trailing whitespace tokens (never the space of an escape, as
+    ``str.strip`` would).
 
     While an imported sheet is inlined, a relative URL (a ``url(...)``
     token, or a string directly inside ``url()``, ``src()`` or
     ``image-set()``) is rewritten against the imported sheet's URL, so it
     still names the same resource from the importing sheet.
     """
+    items = list(items)
+    if trim:
+        items = _trimmed(items)
     base = _URL_BASE.get()
     parts = []
+    # A bad string or a "\\" delim was written and the newline that ended
+    # it in the source is still owed.
+    newline_owed = False
     # Frames are [items, position, closing text, trailing pair key]. The
     # trailing key is the last token written in this frame, or None after a
     # bracket, a whitespace token or the start. A fifth item says whether the
     # frame's direct string arguments are URLs.
-    stack = [[list(items), 0, None, None, False]]
+    stack = [[items, 0, None, None, False]]
     while stack:
         frame = stack[-1]
         items, position, closing, trailing, url_strings = frame
         if position >= len(items):
             stack.pop()
             if closing is not None:
+                if newline_owed:
+                    parts.append("\n")
+                    newline_owed = False
                 parts.append(closing)
                 if stack:
                     stack[-1][3] = None
-            elif stack:
-                # An unclosed block or function leaves its last inner token
-                # adjacent to whatever follows the whole construct.
-                stack[-1][3] = trailing
             continue
         frame[1] += 1
         component = items[position]
+        if isinstance(component, parser.ParseError):
+            continue
+        if newline_owed and not (
+            _is_token(component)
+            and component.type == "whitespace"
+            and component.source_text.startswith("\n")
+        ):
+            parts.append("\n")
+            frame[3] = trailing = None
+        newline_owed = False
         if isinstance(component, parser.SimpleBlock):
             parts.append(component.type[0])
             frame[3] = None
-            stack.append(
-                [
-                    list(component.content),
-                    0,
-                    component.type[1] if component.closed else None,
-                    None,
-                    False,
-                ]
-            )
+            stack.append([list(component.content), 0, component.type[1], None, False])
         elif isinstance(component, parser.Function):
             parts.append(component.name_source_text)
             parts.append("(")
@@ -300,14 +387,12 @@ def component_values_text(items):
                 [
                     list(component.arguments),
                     0,
-                    ")" if component.closed else None,
+                    ")",
                     None,
                     base is not None
                     and _ascii_lower(component.name) in _URL_STRING_FUNCTIONS,
                 ]
             )
-        elif isinstance(component, parser.ParseError):
-            continue
         else:
             if component.type == "whitespace":
                 frame[3] = None
@@ -316,7 +401,7 @@ def component_values_text(items):
             key = _pair_key(component)
             if trailing is not None and key in _NEEDS_COMMENT.get(trailing, ()):
                 parts.append("/**/")
-            text = component.source_text
+            text = _token_text(component)
             if base is not None:
                 if component.type == "url":
                     rebased = _rebased_url(component.value, base)
@@ -328,6 +413,12 @@ def component_values_text(items):
                         text = serialize_string(rebased)
             parts.append(text)
             frame[3] = key
+            if component.type == "bad-string" or (
+                component.type == "delim" and component.value == "\\"
+            ):
+                newline_owed = True
+    if newline_owed:
+        parts.append("\n")
     return "".join(parts)
 
 
@@ -522,9 +613,9 @@ def _custom_text(value, computed):
     if computed:
         # Substitution can place tokens from different sources next to each
         # other, so the comment rule applies.
-        return component_values_text(value).strip()
+        return component_values_text(value, trim=True)
     # A specified value came from one source, so its own text round-trips.
-    return _value_text(value).strip()
+    return _value_text(value, trim=True)
 
 
 def _family_text(family):
@@ -576,7 +667,7 @@ def _cursor_text(value):
     segments, keyword = value
     parts = []
     for items, x, y in segments:
-        text = component_values_text(items).strip()
+        text = component_values_text(items, trim=True)
         if x is not None:
             # A hotspot coordinate is a number or a math function.
             text += f" {_single_value_text(x)} {_single_value_text(y)}"
@@ -694,7 +785,7 @@ def serialize_specified(name, value):
         raise ValueError(f"unknown property {name!r}")
     if isinstance(value, properties.PendingSubstitution):
         if value.property == name:
-            return _value_text(value.value).strip()
+            return _value_text(value.value, trim=True)
         return ""
     if isinstance(value, values.GenericFamily):
         return serialize_identifier(value.keyword)
@@ -1231,6 +1322,23 @@ def _flex_text(mapping):
     )
 
 
+# The text of a shorthand whose components builders omit at their initial
+# values when every one is initial, so nothing would be left: one component
+# written out, the one browsers write (``border: none``, ``outline: none``).
+# The round-trip check below still verifies it.
+_ALL_INITIAL_FORMS = {
+    "border": "none",
+    "border-top": "none",
+    "border-right": "none",
+    "border-bottom": "none",
+    "border-left": "none",
+    "outline": "none",
+    "text-decoration": "none",
+    "list-style": "outside",
+    "flex-flow": "row",
+}
+
+
 def serialize_shorthand(name, values_by_longhand):
     """The CSSOM shorthand value for a mapping holding every longhand of
     ``name``, or ``""`` when there is no shorthand form.
@@ -1263,7 +1371,7 @@ def serialize_shorthand(name, values_by_longhand):
             and parser.source_text(value.value) == parser.source_text(first.value)
             for value in values
         ):
-            return _value_text(first.value).strip()
+            return _value_text(first.value, trim=True)
         return ""
     if any(
         isinstance(value, properties.PendingSubstitution)
@@ -1272,7 +1380,7 @@ def serialize_shorthand(name, values_by_longhand):
     ):
         # A keyword or pending value mixed with plain values.
         return ""
-    text = _shorthand_text(name, mapping)
+    text = _shorthand_text(name, mapping) or _ALL_INITIAL_FORMS.get(name, "")
     if not text:
         return ""
     parsed = properties.parse_declaration(name, text)
@@ -1292,7 +1400,27 @@ def _declaration_text(name, value, important, computed):
         if computed
         else serialize_specified(name, value)
     )
-    return f"{name}: {text}" + (" !important" if important else "") + ";"
+    return (
+        f"{_property_name_text(name)}: {text}"
+        + (" !important" if important else "")
+        + ";"
+    )
+
+
+# Properties written under another name. css-fonts-4 renamed font-stretch to
+# font-width and keeps the old name as a legacy alias, but only Safari reads
+# font-width yet, while every browser reads font-stretch; serialized text is
+# meant to be read by browsers, so it keeps the name they all understand.
+_OUTPUT_NAMES = {"font-width": "font-stretch"}
+
+
+def _property_name_text(name):
+    """A property name as written in a declaration: a supported name as is
+    (``font-width`` as ``font-stretch``), any other name, custom properties
+    included, through :func:`serialize_identifier`."""
+    if name in properties.LONGHANDS or name in properties.SHORTHANDS:
+        return _OUTPUT_NAMES.get(name, name)
+    return serialize_identifier(name)
 
 
 def _pending_restores(names, reduced, order):
@@ -1334,7 +1462,7 @@ def _pending_restores(names, reduced, order):
             # Every longhand holds the one pending value: the walk's
             # shorthand form covers it.
             continue
-        text = _value_text(value.value).strip()
+        text = _value_text(value.value, trim=True)
         importance = next(
             holder.important
             for holder in holders
@@ -1450,9 +1578,9 @@ def serialize_declaration_list(declarations, *, include_unsupported=False):
                 parts.append(text)
         else:
             _, declaration, name = piece
-            value = component_values_text(declaration.value).strip()
+            value = component_values_text(declaration.value, trim=True)
             parts.append(
-                f"{name}: {value}"
+                f"{_property_name_text(name)}: {value}"
                 + (" !important" if declaration.important else "")
                 + ";"
             )
@@ -1641,6 +1769,8 @@ def _visible_children(rules, include_unsupported):
     """
     result = []
     for child in rules:
+        if isinstance(child, parser.ParseError):
+            continue
         # A declaration block serializes to "" exactly when it is empty.
         if isinstance(child, stylesheet.NestedDeclarationsRule) and not (
             child.declarations if include_unsupported else child.longhands
@@ -1737,8 +1867,12 @@ def _rule_text(rule, include_unsupported):
     """One rule's serialization, nested rules included, iteratively.
 
     The parser walks deeply nested blocks with an explicit stack; this
-    matches it, so 10,000 nested rules serialize without recursion.
+    matches it, so 10,000 nested rules serialize without recursion. A
+    ``ParseError`` (an invalid rule the stylesheet keeps as a marker, such
+    as a stray ``}``) writes nothing.
     """
+    if isinstance(rule, parser.ParseError):
+        return ""
     lines = []
     stack = []
     current, prefix = rule, ""
@@ -1805,11 +1939,11 @@ def _import_text(rule):
 
 def _raw_at_rule_text(rule):
     """A raw at-rule in its source form: prelude and block as written."""
-    prelude = component_values_text(rule.prelude).strip()
-    header = "@" + rule.name + (" " + prelude if prelude else "")
+    prelude = component_values_text(rule.prelude, trim=True)
+    header = "@" + serialize_identifier(rule.name) + (" " + prelude if prelude else "")
     if rule.content is None:
         return header + ";"
-    content = component_values_text(rule.content).strip()
+    content = component_values_text(rule.content, trim=True)
     if not content:
         return header + " { }"
     return f"{header} {{ {content} }}"
