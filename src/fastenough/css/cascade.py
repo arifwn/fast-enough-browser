@@ -339,8 +339,12 @@ def _best_rules_flat(candidates, origin, *, normal_only=False):
 
 
 # Properties whose computed value depends on another property computed first.
+# outline-color and outline-width read the computed outline-style (as the
+# border widths read the border styles, and for the same reason: a none or
+# auto outline style zeroes the width, and an auto style keeps the color's
+# auto keyword).
 _FIRST = ("color", "font-size", "font-weight", "line-height")
-_LAST = ("display", *_BORDER_WIDTHS)
+_LAST = ("display", *_BORDER_WIDTHS, "outline-color", "outline-width")
 _COMPUTE_ORDER = (
     _FIRST
     + tuple(

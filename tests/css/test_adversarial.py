@@ -1349,6 +1349,32 @@ def test_a_100000_component_block_serializes_linearly():
     assert large < small * 8, f"4x the declarations took {large / small:.1f}x as long"
 
 
+def test_a_10000_declaration_block_of_unknown_properties_serializes_linearly():
+    """Keeping unsupported declarations (roadmap step 9a) stays linear in
+    the number of declarations and never recurses."""
+
+    def build(count):
+        # Seven distinct unknown names, values with functions included.
+        style = "; ".join(
+            f"bogus-{index % 7}: translate({index % 5}px)" for index in range(count)
+        )
+        rule = css.parse_stylesheet(f"p {{ {style} }}").rules[0]
+        assert len(rule.declarations) == count
+
+        def run():
+            text = serialize.serialize_declaration_list(
+                rule.declarations, include_unsupported=True
+            )
+            assert text.count(";") == count
+
+        return _best_time(run, runs=3)
+
+    small = build(2_500)
+    large = build(10_000)
+
+    assert large < small * 8, f"4x the declarations took {large / small:.1f}x as long"
+
+
 def test_serialization_never_prints_unbounded_numbers():
     """A computed style clamps its values, so no serialization can print
     ``inf``, ``nan`` or a negative zero."""

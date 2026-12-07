@@ -706,6 +706,16 @@ _INLINE_STYLE_POOL = (
     "line-height: 1.0",
     "font-weight: 400",
     "font-weight: 400.0",
+    # Roadmap step 9a: the common properties, shorthands included.
+    "opacity: 50%",
+    "z-index: calc(1 + 1)",
+    "cursor: pointer",
+    "outline: 2px solid red",
+    "font: 12px/1.5 serif",
+    "font: menu",
+    "flex: 1 2 30px",
+    "gap: 1px 2em",
+    "place-content: center start",
 )
 
 # Declarations for the same test: custom properties with var() and
@@ -741,6 +751,20 @@ _CASCADE_DECLARATIONS = (
     "display: revert-layer",
     "float: left; display: inline",
     "position: absolute; display: inline-table",
+    # Roadmap step 9a: the common properties, inherited and not.
+    "opacity: var(--gap, 0.5)",
+    "cursor: pointer",
+    "outline: var(--gap, 1px solid red)",
+    "font: 12px/1.5 serif",
+    "row-gap: var(--gap, 2px)",
+    "z-index: revert-layer",
+    "pointer-events: none",
+    "flex-flow: column wrap",
+    "place-items: center legacy left",
+    # The stretch items.
+    "box-shadow: 1px 2px inset",
+    "text-shadow: red 1px 2px",
+    "border-radius: 2px 4px / 1px",
 )
 
 

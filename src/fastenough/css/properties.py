@@ -7,6 +7,10 @@ This is a public module. It answers two questions that other tools need:
   to longhands, or ``None`` when the declaration is invalid and should be
   dropped.
 
+A third question sits between them: :func:`declaration_status` says *why*
+a declaration does not validate, so a sanitizer can drop and report while the
+serializer (which wants the full text) can keep it.
+
 Only longhands have entries in :data:`LONGHANDS`; each :class:`Property`
 records whether it is inherited, its initial value, a parse function
 (component values to a specified value) and a compute function (specified
@@ -53,7 +57,29 @@ Value representation is intentionally small:
   ``attr(name)`` is :class:`~fastenough.css.values.AttrValue` until the
   cascade computes it to the attribute's text;
 - ``quotes`` is the keyword ``none`` or ``auto``, or a tuple of
-  ``(<open string>, <close string>)`` pairs.
+  ``(<open string>, <close string>)`` pairs;
+- since roadmap step 9a: ``opacity`` is a number or a percentage that
+  computes to a clamped number; ``z-index`` and ``order`` are ``auto``
+  (where allowed) or ``int`` (a math function rounds to the nearest
+  integer, ties towards +infinity); ``cursor`` is the keyword, or
+  ``(sources, keyword)`` with each source ``(<url token>, x, y)`` kept
+  as written; the alignment properties hold one keyword, or two joined
+  by one space in the grammar's fixed order (``"safe center"``, and a
+  ``first baseline`` stored as the equivalent ``baseline``);
+  ``font-width``'s keywords compute to their table percentages;
+  ``row-gap``/``column-gap`` accept the ``<line-width>`` keywords, which
+  compute to 1/3/5 pixels; a ``border-*-radius`` corner is a
+  ``(horizontal, vertical)`` pair of length-percentages, the vertical
+  copied from the horizontal when omitted; a shadow list is the keyword
+  ``none`` or a tuple of items, each holding the two offsets plus the
+  blur (and for ``box-shadow`` the spread, omitted lengths stored as
+  ``0px``), then the color (the ``currentcolor`` marker when omitted)
+  and, for ``box-shadow``, the ``inset`` flag.
+
+Legacy property-name aliases (:data:`PROPERTY_ALIASES`) validate as
+their canonical longhand, which is what the result carries, so
+``font-stretch`` never appears as a cascading longhand (css-fonts-4
+keeps it as a legacy alias of ``font-width``).
 
 Custom properties (``--*``) are not in the table. :func:`parse_declaration`
 keeps them with their raw component values, and the cascade inherits them.
@@ -73,6 +99,7 @@ the first comma is the fallback.
 
 from __future__ import annotations
 
+import math
 import sys
 from dataclasses import dataclass
 
@@ -82,12 +109,14 @@ from ._states import is_html
 __all__ = [
     "LONGHANDS",
     "MAX_SUBSTITUTION_LENGTH",
+    "PROPERTY_ALIASES",
     "SHORTHANDS",
     "ComputeContext",
     "LonghandDeclaration",
     "PendingSubstitution",
     "Property",
     "Shorthand",
+    "declaration_status",
     "is_supported",
     "parse_declaration",
 ]
@@ -255,7 +284,14 @@ _SYSTEM_FONT_NAMES = frozenset(
 _CUSTOM_IDENT_EXCLUDED = CSS_WIDE_KEYWORDS | {"default"}
 
 
-def _parse_font_family(items):
+def _parse_font_family(items, allow_system_font_names=False):
+    """Parse ``<font-family>``.
+
+    The shorthand's family part passes ``allow_system_font_names=True``:
+    css-fonts-4's ``font`` section treats a system font keyword outside
+    the initial position as a family name (``font: large menu`` is a
+    family named "menu"), while the longhand rejects it.
+    """
     segments = [[]]
     for item in items:
         if getattr(item, "type", None) == "comma":
@@ -283,12 +319,16 @@ def _parse_font_family(items):
             continue
         # An unquoted name is a sequence of <custom-ident>s, so the CSS-wide
         # keywords and ``default`` are invalid anywhere in it. A generic
-        # family or system font keyword is invalid as the first word
-        # (``cursive serif``, the WPT invalid case), where a browser reads it
-        # as the keyword and then fails on the rest; later in the sequence it
-        # is an ordinary word, as browsers accept it, so common unquoted
-        # names such as ``Segoe UI Emoji`` and ``Noto Sans Math`` stay valid.
-        if lowered[0] in _GENERIC_FAMILIES or lowered[0] in _SYSTEM_FONT_NAMES:
+        # family is invalid as the first word (``cursive serif``, the WPT
+        # invalid case), where a browser reads it as the keyword and then
+        # fails on the rest; a system font keyword is equally invalid as
+        # the first word, except in the ``font`` shorthand's family part.
+        # Later in the sequence a generic or system word is an ordinary
+        # word, as browsers accept it, so common unquoted names such as
+        # ``Segoe UI Emoji`` and ``Noto Sans Math`` stay valid.
+        if lowered[0] in _GENERIC_FAMILIES or (
+            lowered[0] in _SYSTEM_FONT_NAMES and not allow_system_font_names
+        ):
             return None
         if any(word in _CUSTOM_IDENT_EXCLUDED for word in lowered):
             return None
@@ -505,6 +545,939 @@ def _parse_border_width(items):
     if value is None or value.value < 0:
         return None
     return value
+
+
+# -- Roadmap step 9a: the common properties ---------------------------------------
+
+
+def _parse_number(minimum=None, maximum=None):
+    """A ``<number>`` (with an optional range), math functions included."""
+
+    def parse(items):
+        item = _single(items)
+        if isinstance(item, tokenizer.NumberToken):
+            if minimum is not None and item.value < minimum:
+                return None
+            if maximum is not None and item.value > maximum:
+                return None
+            return item.value
+        if item is not None:
+            return _calc.parse(item, _calc.NUMBER, minimum=minimum, maximum=maximum)
+        return None
+
+    return parse
+
+
+def _parse_integer(items):
+    """An ``<integer>``; a math function is rounded at computed-value time
+    (CSS Values 4: nearest integer, ties in the direction of +infinity)."""
+    item = _single(items)
+    if isinstance(item, tokenizer.NumberToken):
+        return int(item.value) if item.is_integer else None
+    if item is not None:
+        return _calc.parse(item, _calc.NUMBER)
+    return None
+
+
+def _parse_z_index(items):
+    """``auto | <integer>``: the auto keyword plus the integer grammar."""
+    item = _single(items)
+    if isinstance(item, tokenizer.IdentToken):
+        return "auto" if _ascii_lower(item.value) == "auto" else None
+    return _parse_integer(items)
+
+
+def _parse_opacity(items):
+    """``<opacity-value>``: a number or a percentage (CSS Color 4).
+
+    Values outside ``[0, 1]`` are not invalid; they are clamped at
+    computed-value time. A math function is typed as a plain number here,
+    so a percentage inside one is rejected: the type system has no
+    context where a percentage means a number (documented as a gap).
+    """
+    item = _single(items)
+    if isinstance(item, tokenizer.PercentageToken):
+        return values.Percentage(item.value)
+    if isinstance(item, tokenizer.NumberToken):
+        return item.value
+    if item is not None:
+        return _calc.parse(item, _calc.NUMBER, minimum=0.0, maximum=1.0)
+    return None
+
+
+# The pointer-events keyword set of CSS UI 4: the SVG 2 variant of the
+# property (visiblePainted, fill, stroke and friends) is a different
+# grammar for a different element model, and stays unsupported.
+_POINTER_EVENTS = ("auto", "none")
+
+# The <cursor-predefined> keywords of CSS UI 4 section 5.1.1.1.
+_CURSOR_KEYWORDS = (
+    "auto",
+    "default",
+    "none",
+    "context-menu",
+    "help",
+    "pointer",
+    "progress",
+    "wait",
+    "cell",
+    "crosshair",
+    "text",
+    "vertical-text",
+    "alias",
+    "copy",
+    "move",
+    "no-drop",
+    "not-allowed",
+    "grab",
+    "grabbing",
+    "e-resize",
+    "n-resize",
+    "ne-resize",
+    "nw-resize",
+    "s-resize",
+    "se-resize",
+    "sw-resize",
+    "w-resize",
+    "ew-resize",
+    "ns-resize",
+    "nesw-resize",
+    "nwse-resize",
+    "col-resize",
+    "row-resize",
+    "all-scroll",
+    "zoom-in",
+    "zoom-out",
+)
+
+
+def _parse_cursor(items):
+    """``[<cursor-image>,]* <cursor-predefined>`` (CSS UI 4 section 5.1.1).
+
+    A keyword-only value is the keyword string. With images the value is
+    ``(sources, keyword)`` where each source is ``(items, x, y)``: the
+    component values of one ``<cursor-image>`` (a ``url()`` token, as
+    written), plus the hotspot's two ``<number>``s or two ``None``s. The
+    image list is kept as component values so serialization can rebase a
+    relative URL; ``<url-set>`` (a cursor-restricted ``image-set()``) is
+    not supported and stays an invalid value.
+    """
+    segments = [[]]
+    for item in items:
+        if getattr(item, "type", None) == "comma":
+            segments.append([])
+        else:
+            segments[-1].append(item)
+    keyword_parse = _keyword_set(*_CURSOR_KEYWORDS)
+    if len(segments) == 1:
+        return keyword_parse(segments[0])
+    sources = []
+    for segment in segments[:-1]:
+        components = _significant(segment)
+        if len(components) not in (1, 3):
+            return None
+        if not isinstance(components[0], tokenizer.URLToken):
+            return None
+        hotspot = (None, None)
+        if len(components) == 3:
+            coordinates = []
+            for component in components[1:]:
+                if isinstance(component, tokenizer.NumberToken):
+                    coordinates.append(component.value)
+                    continue
+                calc = _calc.parse(component, _calc.NUMBER)
+                if calc is None:
+                    return None
+                coordinates.append(calc)
+            hotspot = (coordinates[0], coordinates[1])
+        sources.append(((components[0],), *hotspot))
+    keyword = keyword_parse(segments[-1])
+    if keyword is None:
+        return None
+    return (tuple(sources), keyword)
+
+
+# ``outline-offset``: ``<length> | inset``. The keyword keeps its name as
+# computed value, as the ED's anti-fingerprinting rule requires.
+
+
+def _parse_outline_offset(items):
+    item = _single(items)
+    if isinstance(item, tokenizer.IdentToken):
+        return "inset" if _ascii_lower(item.value) == "inset" else None
+    if item is not None:
+        calc = _calc.parse(item, _calc.LENGTH)
+        if calc is not None:
+            return calc
+    return values.parse_length([item] if item is not None else items)
+
+
+def _parse_font_width(items):
+    """``font-width``: the nine keywords or a percentage (CSS Fonts 4
+    section 2.3). The keywords compute to their table percentages; a math
+    function is rejected because its percentages are typed against
+    lengths everywhere else, not against plain numbers."""
+    item = _single(items)
+    if isinstance(item, tokenizer.IdentToken):
+        name = _ascii_lower(item.value)
+        return name if name in _FONT_WIDTH_PERCENTAGES else None
+    if isinstance(item, tokenizer.PercentageToken):
+        return values.Percentage(item.value) if item.value >= 0 else None
+    return None
+
+
+def _parse_outline_color(items):
+    """``auto | <color>``: auto plus everything border colors accept."""
+    item = _single(items)
+    if isinstance(item, tokenizer.IdentToken) and _ascii_lower(item.value) == "auto":
+        return "auto"
+    return values.parse_color(items)
+
+
+_FONT_WIDTH_PERCENTAGES = {
+    "ultra-condensed": 50.0,
+    "extra-condensed": 62.5,
+    "condensed": 75.0,
+    "semi-condensed": 87.5,
+    "normal": 100.0,
+    "semi-expanded": 112.5,
+    "expanded": 125.0,
+    "extra-expanded": 150.0,
+    "ultra-expanded": 200.0,
+}
+
+# The <font-variant-css2> subset the font shorthand accepts, and the full
+# css-fonts-4 keyword set of the longhand.
+_FONT_VARIANT_CAPS = (
+    "normal",
+    "small-caps",
+    "all-small-caps",
+    "petite-caps",
+    "all-petite-caps",
+    "unicase",
+    "titling-caps",
+)
+
+# The <font-width-css3> keywords the font shorthand accepts: percentages
+# are not allowed in the shorthand for font-width (CSS Fonts 4 section 2.7).
+_FONT_WIDTH_SHORTHAND_KEYWORDS = frozenset(_FONT_WIDTH_PERCENTAGES)
+
+# The fixed expansion of the <system-font-family-name> keywords. This
+# engine has no operating-system font model, so every keyword expands to
+# the same fixed values, the way system colors are fixed light-scheme
+# values here: 13px system-ui, everything else at its initial value.
+_SYSTEM_FONT_VALUES = {
+    "font-style": "normal",
+    "font-variant-caps": "normal",
+    "font-weight": "normal",
+    "font-width": "normal",
+    "font-size": values.Length(13.0, "px"),
+    "line-height": "normal",
+    "font-family": (values.GenericFamily("system-ui"),),
+}
+
+
+def _parse_font(items):
+    """The ``font`` shorthand (CSS Fonts 4 section 2.7).
+
+    ``[ [ <'font-style'> || <font-variant-css2> || <'font-weight'> ||
+    <font-width-css3> ]? <'font-size'> [ / <'line-height'> ]?
+    <'font-family'># ] | <system-font-family-name>``.
+
+    The four prefix groups may appear once each in any order, and
+    ``normal``, which belongs to all four grammars, fills the first group
+    still unset (so ``normal normal 12px serif`` sets the style and the
+    variant), following the ``||`` grammar rather than rejecting a
+    repeated ``normal`` outright. The system font keywords count only in
+    the initial position and alone; a system keyword in the family
+    position is a family name (the spec's own ``font: large menu``
+    example), so the shorthand's family part allows them where the
+    ``font-family`` longhand does not.
+    """
+    components = _significant(items)
+    if not components:
+        return None
+    if (
+        len(components) == 1
+        and isinstance(components[0], tokenizer.IdentToken)
+        and _ascii_lower(components[0].value) in _SYSTEM_FONT_NAMES
+    ):
+        return dict(_SYSTEM_FONT_VALUES)
+    style = variant = weight = width = _MISSING
+    position = 0
+    while position < len(components):
+        component = components[position]
+        if isinstance(component, tokenizer.IdentToken):
+            name = _ascii_lower(component.value)
+            if name == "normal":
+                # Fills the first unset group of the four.
+                if style is _MISSING:
+                    style = "normal"
+                elif variant is _MISSING:
+                    variant = "normal"
+                elif weight is _MISSING:
+                    weight = "normal"
+                elif width is _MISSING:
+                    width = "normal"
+                else:
+                    break
+                position += 1
+                continue
+            if name in ("italic", "oblique") and style is _MISSING:
+                style = name
+                position += 1
+                continue
+            if name == "small-caps" and variant is _MISSING:
+                variant = name
+                position += 1
+                continue
+            if name in ("bold", "bolder", "lighter") and weight is _MISSING:
+                weight = name
+                position += 1
+                continue
+            if name in _FONT_WIDTH_SHORTHAND_KEYWORDS and width is _MISSING:
+                width = name
+                position += 1
+                continue
+            break
+        if isinstance(component, tokenizer.NumberToken) and weight is _MISSING:
+            if 1 <= component.value <= 1000:
+                weight = component.value
+                position += 1
+                continue
+            # A number that is not a weight must be the font size's
+            # neighborhood; leave it to the size below.
+            break
+        break
+    if position >= len(components):
+        return None
+    size = _parse_font_size([components[position]])
+    if size is None:
+        return None
+    position += 1
+    line_height = _MISSING
+    if position < len(components):
+        slash = components[position]
+        if isinstance(slash, tokenizer.DelimToken) and slash.value == "/":
+            position += 1
+            if position >= len(components):
+                return None
+            line_height = _parse_line_height([components[position]])
+            if line_height is None:
+                return None
+            position += 1
+    if position >= len(components):
+        return None
+    family = _parse_font_family(components[position:], allow_system_font_names=True)
+    if family is None:
+        return None
+    return {
+        "font-style": "normal" if style is _MISSING else style,
+        "font-variant-caps": "normal" if variant is _MISSING else variant,
+        "font-weight": "normal" if weight is _MISSING else weight,
+        "font-width": "normal" if width is _MISSING else width,
+        "font-size": size,
+        "line-height": "normal" if line_height is _MISSING else line_height,
+        "font-family": family,
+    }
+
+
+# Flexbox (CSS Flexbox 1 sections 4 and 7, plus CSS Display 3's order).
+_FLEX_DIRECTIONS = ("row", "row-reverse", "column", "column-reverse")
+_FLEX_WRAPS = ("nowrap", "wrap", "wrap-reverse")
+
+
+def _parse_flex_number(items):
+    return _parse_number(minimum=0.0)(items)
+
+
+def _is_number_component(component):
+    return _parse_flex_number([component]) is not None
+
+
+def _is_zero_number(component):
+    return (
+        isinstance(component, tokenizer.NumberToken)
+        and component.value == 0
+        and component.is_integer
+    )
+
+
+def _parse_flex_basis(items):
+    return _length_percentage(
+        allow_auto=True,
+        allow_negative=False,
+        keywords=("min-content", "max-content", "fit-content", "content"),
+    )(items)
+
+
+def _parse_flex_flow(items):
+    components = _significant(items)
+    if not 1 <= len(components) <= 2:
+        return None
+    direction = wrap = _MISSING
+    for component in components:
+        if not isinstance(component, tokenizer.IdentToken):
+            return None
+        name = _ascii_lower(component.value)
+        if name in _FLEX_DIRECTIONS and direction is _MISSING:
+            direction = name
+        elif name in _FLEX_WRAPS and wrap is _MISSING:
+            wrap = name
+        else:
+            return None
+    return {
+        "flex-direction": "row" if direction is _MISSING else direction,
+        "flex-wrap": "nowrap" if wrap is _MISSING else wrap,
+    }
+
+
+def _parse_flex(items):
+    """The ``flex`` shorthand (CSS Flexbox 1 section 7.1).
+
+    ``none | [ <'flex-grow'> <'flex-shrink'>? || <'flex-basis'> ]``, with
+    omitted components defaulting to ``1 1 0px`` (the spec's prose says
+    the omitted basis is ``0``; browsers compute ``0px``, as the WPT
+    ``flex-one-sets-flex-basis-to-zero-px`` case pins). ``flex: none`` is
+    ``0 0 auto``. A unitless zero right after two flex factors may be the
+    basis (the spec's "precede it by two flex factors" rule), so
+    ``flex: 1 2 0`` sets the basis to ``0px`` while ``flex: 1 2 3`` is
+    invalid.
+    """
+    components = _significant(items)
+    if not components:
+        return None
+    if len(components) == 1:
+        component = components[0]
+        if (
+            isinstance(component, tokenizer.IdentToken)
+            and _ascii_lower(component.value) == "none"
+        ):
+            return {"flex-grow": 0.0, "flex-shrink": 0.0, "flex-basis": "auto"}
+        grow = _parse_flex_number([component])
+        if grow is not None:
+            return {
+                "flex-grow": grow,
+                "flex-shrink": 1.0,
+                "flex-basis": values.Length(0.0, "px"),
+            }
+        basis = _parse_flex_basis([component])
+        if basis is not None:
+            return {"flex-grow": 1.0, "flex-shrink": 1.0, "flex-basis": basis}
+        return None
+    if len(components) == 2:
+        first, second = components
+        if _is_number_component(first):
+            if _is_number_component(second):
+                return {
+                    "flex-grow": _parse_flex_number([first]),
+                    "flex-shrink": _parse_flex_number([second]),
+                    "flex-basis": values.Length(0.0, "px"),
+                }
+            if _is_zero_number(second):
+                return None
+            basis = _parse_flex_basis([second])
+            if basis is not None:
+                grow = _parse_flex_number([first])
+                return {"flex-grow": grow, "flex-shrink": 1.0, "flex-basis": basis}
+            return None
+        if _is_number_component(second) and not _is_zero_number(first):
+            basis = _parse_flex_basis([first])
+            if basis is not None:
+                return {
+                    "flex-grow": _parse_flex_number([second]),
+                    "flex-shrink": 1.0,
+                    "flex-basis": basis,
+                }
+        return None
+    if len(components) != 3:
+        return None
+    first, second, third = components
+    if _is_number_component(first) and _is_number_component(second):
+        # The basis is last: <grow> <shrink> <basis>, where a unitless
+        # zero is allowed as the basis after the two factors.
+        if _is_zero_number(third):
+            basis = values.Length(0.0, "px")
+        elif not _is_number_component(third):
+            basis = _parse_flex_basis([third])
+        else:
+            return None
+        if basis is not None:
+            return {
+                "flex-grow": _parse_flex_number([first]),
+                "flex-shrink": _parse_flex_number([second]),
+                "flex-basis": basis,
+            }
+        return None
+    if (
+        not _is_number_component(first)
+        and not _is_zero_number(first)
+        and _is_number_component(second)
+        and _is_number_component(third)
+    ):
+        # The basis is first: <basis> <grow> <shrink>.
+        basis = _parse_flex_basis([first])
+        if basis is not None:
+            return {
+                "flex-grow": _parse_flex_number([second]),
+                "flex-shrink": _parse_flex_number([third]),
+                "flex-basis": basis,
+            }
+    return None
+
+
+# Box alignment (CSS Box Alignment 3 sections 5 to 8) and the gaps
+# (CSS Gaps 1 section 2).
+_ALIGN_OVERFLOW = ("safe", "unsafe")
+_ALIGN_DISTRIBUTIONS = ("space-between", "space-around", "space-evenly", "stretch")
+_ALIGN_CONTENT_POSITIONS = (
+    "center",
+    "start",
+    "end",
+    "flex-start",
+    "flex-end",
+    "flow-start",
+    "flow-end",
+)
+_ALIGN_SELF_POSITIONS = (
+    "center",
+    "start",
+    "end",
+    "self-start",
+    "self-end",
+    "flex-start",
+    "flex-end",
+    "flow-start",
+    "flow-end",
+)
+_ALIGN_JUSTIFY_SIDES = ("left", "right")
+
+
+def _parse_align_value(items, singles, pairs, unordered):
+    """Match a one- or two-keyword alignment value.
+
+    ``singles`` are the keywords that stand alone; ``pairs`` maps a first
+    word to the words that may follow it in that fixed order (the
+    ``<overflow-position>?`` prefixes); ``unordered`` maps a word to the
+    words it may appear with in either order (the ``&&`` forms:
+    ``first baseline`` and ``legacy left``), and the returned text uses
+    the canonical order. ``first baseline`` is stored as ``baseline``
+    already: the two are equivalent by definition and css-align-3 follows
+    CSSOM in serializing the shorter spelling, so canonicalizing at parse
+    time keeps the round trip exact.
+    """
+    components = _significant(items)
+    if not 1 <= len(components) <= 2:
+        return None
+    words = []
+    for component in components:
+        if not isinstance(component, tokenizer.IdentToken):
+            return None
+        words.append(_ascii_lower(component.value))
+    if len(words) == 1:
+        return words[0] if words[0] in singles else None
+    if words[1] in pairs.get(words[0], ()):
+        return words[0] + " " + words[1]
+    forward = unordered.get(words[0])
+    if forward is not None and words[1] in forward:
+        return _canonical_align_pair(words[0], words[1])
+    reverse = unordered.get(words[1])
+    if reverse is not None and words[0] in reverse:
+        return _canonical_align_pair(words[1], words[0])
+    return None
+
+
+def _canonical_align_pair(first, second):
+    text = first + " " + second
+    return "baseline" if text == "first baseline" else text
+
+
+_ALIGN_BASELINE_UNORDERED = {
+    "first": frozenset({"baseline"}),
+    "last": frozenset({"baseline"}),
+}
+
+
+def _is_baseline_value(value):
+    return value == "baseline" or value in ("first baseline", "last baseline")
+
+
+def _parse_align_content(items):
+    return _parse_align_value(
+        items,
+        frozenset({"normal", "baseline"} | set(_ALIGN_DISTRIBUTIONS))
+        | frozenset(_ALIGN_CONTENT_POSITIONS),
+        {
+            "safe": frozenset(_ALIGN_CONTENT_POSITIONS),
+            "unsafe": frozenset(_ALIGN_CONTENT_POSITIONS),
+        },
+        _ALIGN_BASELINE_UNORDERED,
+    )
+
+
+def _parse_justify_content(items):
+    return _parse_align_value(
+        items,
+        frozenset({"normal"} | set(_ALIGN_DISTRIBUTIONS))
+        | frozenset(_ALIGN_CONTENT_POSITIONS)
+        | frozenset(_ALIGN_JUSTIFY_SIDES),
+        {
+            "safe": frozenset(_ALIGN_CONTENT_POSITIONS + _ALIGN_JUSTIFY_SIDES),
+            "unsafe": frozenset(_ALIGN_CONTENT_POSITIONS + _ALIGN_JUSTIFY_SIDES),
+        },
+        {},
+    )
+
+
+def _parse_align_items(items):
+    return _parse_align_value(
+        items,
+        frozenset({"normal", "stretch", "baseline"}) | frozenset(_ALIGN_SELF_POSITIONS),
+        {
+            "safe": frozenset(_ALIGN_SELF_POSITIONS),
+            "unsafe": frozenset(_ALIGN_SELF_POSITIONS),
+        },
+        _ALIGN_BASELINE_UNORDERED,
+    )
+
+
+def _parse_align_self(items):
+    return _parse_align_value(
+        items,
+        frozenset({"auto", "normal", "stretch", "baseline"})
+        | frozenset(_ALIGN_SELF_POSITIONS),
+        {
+            "safe": frozenset(("normal", *_ALIGN_SELF_POSITIONS)),
+            "unsafe": frozenset(("normal", *_ALIGN_SELF_POSITIONS)),
+        },
+        _ALIGN_BASELINE_UNORDERED,
+    )
+
+
+def _parse_justify_items(items):
+    return _parse_align_value(
+        items,
+        frozenset({"normal", "stretch", "baseline", "legacy"})
+        | frozenset(_ALIGN_SELF_POSITIONS)
+        | frozenset(_ALIGN_JUSTIFY_SIDES),
+        {
+            "safe": frozenset(_ALIGN_SELF_POSITIONS + _ALIGN_JUSTIFY_SIDES),
+            "unsafe": frozenset(_ALIGN_SELF_POSITIONS + _ALIGN_JUSTIFY_SIDES),
+        },
+        {
+            "first": frozenset({"baseline"}),
+            "last": frozenset({"baseline"}),
+            "legacy": frozenset({"left", "right", "center"}),
+        },
+    )
+
+
+def _parse_justify_self(items):
+    return _parse_align_value(
+        items,
+        frozenset({"auto", "normal", "stretch", "baseline"})
+        | frozenset(_ALIGN_SELF_POSITIONS)
+        | frozenset(_ALIGN_JUSTIFY_SIDES),
+        {
+            "safe": frozenset(
+                ("normal", *_ALIGN_SELF_POSITIONS, *_ALIGN_JUSTIFY_SIDES)
+            ),
+            "unsafe": frozenset(
+                ("normal", *_ALIGN_SELF_POSITIONS, *_ALIGN_JUSTIFY_SIDES)
+            ),
+        },
+        _ALIGN_BASELINE_UNORDERED,
+    )
+
+
+def _parse_place(align_parse, justify_parse, default):
+    """``<'align-*'> <'justify-*'>?``: the shared shape of the three
+    ``place-*`` shorthands, with ``default(first)`` deciding what an
+    omitted second value becomes."""
+
+    def parse(items):
+        components = _significant(items)
+        if not 1 <= len(components) <= 4:
+            return None
+        for split in range(1, len(components) + 1):
+            first = align_parse(components[:split])
+            if first is None:
+                continue
+            if split == len(components):
+                return {"a": first, "j": default(first)}
+            second = justify_parse(components[split:])
+            if second is not None:
+                return {"a": first, "j": second}
+        return None
+
+    return parse
+
+
+def _parse_place_content(items):
+    parsed = _parse_place(
+        _parse_align_content,
+        _parse_justify_content,
+        # place-content defaults the second value to the first, except
+        # that a <baseline-position> becomes start for justify-content.
+        lambda first: "start" if _is_baseline_value(first) else first,
+    )(items)
+    if parsed is None:
+        return None
+    return {"align-content": parsed["a"], "justify-content": parsed["j"]}
+
+
+def _parse_place_items(items):
+    parsed = _parse_place(
+        _parse_align_items, _parse_justify_items, lambda first: first
+    )(items)
+    if parsed is None:
+        return None
+    return {"align-items": parsed["a"], "justify-items": parsed["j"]}
+
+
+def _parse_place_self(items):
+    parsed = _parse_place(_parse_align_self, _parse_justify_self, lambda first: first)(
+        items
+    )
+    if parsed is None:
+        return None
+    return {"align-self": parsed["a"], "justify-self": parsed["j"]}
+
+
+def _parse_gap_value(items):
+    """``normal | <length-percentage [0,∞]> | <line-width>`` (CSS Gaps 1)."""
+    item = _single(items)
+    if isinstance(item, tokenizer.IdentToken):
+        name = _ascii_lower(item.value)
+        if name == "normal":
+            return name
+        if name in ("thin", "medium", "thick"):
+            return name
+        return None
+    if item is not None:
+        calc = _calc.parse(item, _calc.LENGTH_PERCENTAGE, minimum=0.0)
+        if calc is not None:
+            return calc
+    value = values.parse_length_percentage([item] if item is not None else items)
+    if value is None or value.value < 0:
+        return None
+    return value
+
+
+def _parse_gap(items):
+    components = _significant(items)
+    if not 1 <= len(components) <= 2:
+        return None
+    first = _parse_gap_value([components[0]])
+    if first is None:
+        return None
+    if len(components) == 1:
+        second = first
+    else:
+        second = _parse_gap_value([components[1]])
+        if second is None:
+            return None
+    return {"row-gap": first, "column-gap": second}
+
+
+# The stretch items of roadmap step 9a: border-radius and the shadows.
+
+_BORDER_RADIUS_CORNERS = (
+    "border-top-left-radius",
+    "border-top-right-radius",
+    "border-bottom-right-radius",
+    "border-bottom-left-radius",
+)
+
+
+def _parse_radius_component(component):
+    calc = _calc.parse(component, _calc.LENGTH_PERCENTAGE, minimum=0.0)
+    if calc is not None:
+        return calc
+    value = values.parse_length_percentage([component])
+    if value is None or value.value < 0:
+        return None
+    return value
+
+
+def _parse_border_radius_corner(items):
+    """``<length-percentage [0,∞]>{1,2}``: a ``(horizontal, vertical)``
+    pair, the vertical copied from the horizontal when omitted."""
+    components = _significant(items)
+    if not 1 <= len(components) <= 2:
+        return None
+    parsed = [_parse_radius_component(component) for component in components]
+    if any(value is None for value in parsed):
+        return None
+    if len(parsed) == 1:
+        parsed.append(parsed[0])
+    return tuple(parsed)
+
+
+def _parse_border_radius(items):
+    """The ``border-radius`` shorthand (CSS Backgrounds 3 section 5.1):
+    one to four horizontal radii, an optional slash and one to four
+    vertical radii, each list expanded to the corners in the top-left,
+    top-right, bottom-right, bottom-left order with the usual omission
+    rules."""
+    components = _significant(items)
+    slash = None
+    for index, component in enumerate(components):
+        if isinstance(component, tokenizer.DelimToken) and component.value == "/":
+            if slash is not None:
+                return None
+            slash = index
+    if slash is None:
+        horizontal = _expand_four(components)
+        vertical = horizontal
+    else:
+        horizontal = _expand_four(components[:slash])
+        vertical = _expand_four(components[slash + 1 :])
+    if not 1 <= len(horizontal) <= 4 or not 1 <= len(vertical) <= 4:
+        return None
+    pairs = []
+    for h_component, v_component in zip(horizontal, vertical, strict=True):
+        h = _parse_radius_component(h_component)
+        v = _parse_radius_component(v_component)
+        if h is None or v is None:
+            return None
+        pairs.append((h, v))
+    return dict(zip(_BORDER_RADIUS_CORNERS, pairs, strict=True))
+
+
+def _parse_shadow_segment(items, *, allow_spread, allow_inset):
+    """One ``<shadow>`` (CSS Backgrounds 3) or text-shadow item.
+
+    The lengths must be contiguous, as the grammar's bracketed term
+    requires (``1px red 2px`` is not a shadow). Stored as a tuple: the
+    two offsets, the blur and (for box-shadow) the spread with omitted
+    lengths as ``0px``, the color (the ``currentcolor`` marker when
+    omitted) and (for box-shadow) the ``inset`` flag.
+    """
+    components = _significant(items)
+    max_lengths = 4 if allow_spread else 3
+    lengths = []
+    color = None
+    inset = False
+    run_closed = False
+    for component in components:
+        # The third length is the blur radius, which cannot be negative.
+        minimum = 0.0 if len(lengths) == 2 else None
+        calc = _calc.parse(component, _calc.LENGTH, minimum=minimum)
+        if calc is not None:
+            if run_closed:
+                return None
+            lengths.append(calc)
+            continue
+        value = values.parse_length([component])
+        if value is not None and (len(lengths) != 2 or value.value >= 0):
+            if run_closed:
+                return None
+            lengths.append(value)
+            continue
+        if (
+            allow_inset
+            and isinstance(component, tokenizer.IdentToken)
+            and _ascii_lower(component.value) == "inset"
+        ):
+            if inset:
+                return None
+            inset = True
+            if lengths:
+                run_closed = True
+            continue
+        if color is None:
+            candidate = values.parse_color([component])
+            if candidate is not None:
+                color = candidate
+                if lengths:
+                    run_closed = True
+                continue
+        return None
+    if not 2 <= len(lengths) <= max_lengths:
+        return None
+    while len(lengths) < max_lengths:
+        lengths.append(values.Length(0.0, "px"))
+    if color is None:
+        color = "currentcolor"
+    if allow_inset:
+        return (*lengths, color, inset)
+    return (*lengths, color)
+
+
+def _parse_shadow_list(allow_spread, allow_inset):
+    """``none | <shadow>#``: the shared shape of box-shadow and
+    text-shadow."""
+
+    def parse(items):
+        components = _significant(items)
+        if not components:
+            return None
+        if (
+            len(components) == 1
+            and isinstance(components[0], tokenizer.IdentToken)
+            and _ascii_lower(components[0].value) == "none"
+        ):
+            return "none"
+        segments = [[]]
+        for item in items:
+            if getattr(item, "type", None) == "comma":
+                segments.append([])
+            else:
+                segments[-1].append(item)
+        shadows = []
+        for segment in segments:
+            shadow = _parse_shadow_segment(
+                segment, allow_spread=allow_spread, allow_inset=allow_inset
+            )
+            if shadow is None:
+                return None
+            shadows.append(shadow)
+        return tuple(shadows)
+
+    return parse
+
+
+def _compute_border_radius_corner(value, context):
+    """A pair of computed <length-percentage> values."""
+    return (
+        _compute_length_percentage(value[0], context),
+        _compute_length_percentage(value[1], context),
+    )
+
+
+def _compute_box_shadow(value, context):
+    if value == "none":
+        return value
+    items = []
+    for x, y, blur, spread, color, inset in value:
+        items.append(
+            (
+                _compute_length(x, context),
+                _compute_length(y, context),
+                _compute_length(blur, context),
+                _compute_length(spread, context),
+                _compute_color(color, context),
+                inset,
+            )
+        )
+    return tuple(items)
+
+
+def _compute_text_shadow(value, context):
+    if value == "none":
+        return value
+    items = []
+    for x, y, blur, color in value:
+        items.append(
+            (
+                _compute_length(x, context),
+                _compute_length(y, context),
+                _compute_length(blur, context),
+                _compute_color(color, context),
+            )
+        )
+    return tuple(items)
 
 
 # Compute functions.
@@ -795,6 +1768,96 @@ def _compute_border_width(side):
         return _calc.compute(value, _length_resolver(context), None)
 
     return compute
+
+
+_WIDTH_KEYWORDS = {"thin": 1.0, "medium": 3.0, "thick": 5.0}
+
+
+def _compute_number(value, context):
+    """A ``<number>`` (or a number-typed math function), as is."""
+    if isinstance(value, values.Calc):
+        return _calc.compute(value, None, None)
+    return value
+
+
+def _compute_integer(value, context):
+    """An ``<integer>``: a math function rounds to the nearest integer,
+    ties in the direction of +infinity (CSS Values 4's rule for an
+    ``<integer>`` position)."""
+    if isinstance(value, values.Calc):
+        number = _calc.compute(value, None, None)
+        return math.floor(number + 0.5)
+    return value
+
+
+def _compute_opacity(value, context):
+    """``<opacity-value>``: a percentage maps to the number it stands for
+    (CSS Color 4: 0% to 0, 100% to 1), and the number is clamped to
+    ``[0, 1]``."""
+    if isinstance(value, values.Percentage):
+        number = value.value / 100.0
+    elif isinstance(value, values.Calc):
+        # The calc's range is the clamp itself.
+        return _calc.compute(value, None, None)
+    else:
+        number = value
+    if number < 0.0:
+        return 0.0
+    if number > 1.0:
+        return 1.0
+    return float(number)
+
+
+def _compute_outline_width(value, context):
+    """``outline-width`` computes as border-width does: the keyword or
+    length to pixels, but zero when the style is ``none`` (the border
+    rule css-ui-4 points at) or ``auto`` (css-ui-4: "the outline-width
+    property is ignored when outline-style is auto", made observable here
+    through the computed value, since there is no renderer yet)."""
+    style = context.computed.get("outline-style", "none")
+    if style in ("none", "auto"):
+        return 0.0
+    if isinstance(value, str):
+        return _WIDTH_KEYWORDS[value]
+    if isinstance(value, values.Length):
+        return length_to_pixels(value, context)
+    return _calc.compute(value, _length_resolver(context), None)
+
+
+def _compute_outline_color(value, context):
+    """``auto`` computes to itself while the style is ``auto`` (it stands
+    for the platform's accent color) and to ``currentColor`` otherwise,
+    as css-ui-4 resolves it (CSS Color 4 section 15)."""
+    if value == "auto":
+        if context.computed.get("outline-style", "none") == "auto":
+            return "auto"
+        return context.color
+    return _compute_color(value, context)
+
+
+def _compute_font_width(value, context):
+    """A keyword computes to its table percentage; a percentage computes
+    to itself (css-fonts-4: "getComputedStyle() always serializes its
+    value as a <percentage>")."""
+    if isinstance(value, str):
+        return values.Percentage(_FONT_WIDTH_PERCENTAGES[value])
+    return value
+
+
+def _compute_gap(value, context):
+    """``normal`` stays a keyword (its used value is 0px here, 1em only
+    for multi-column, and used values do not exist yet); a ``<line-width>``
+    keyword takes the border-width meaning, and lengths compute to
+    pixels."""
+    if isinstance(value, str):
+        if value == "normal":
+            return value
+        return _WIDTH_KEYWORDS[value]
+    if isinstance(value, values.Length):
+        return length_to_pixels(value, context)
+    if isinstance(value, values.Calc):
+        return _calc.compute(value, _length_resolver(context), None)
+    return value
 
 
 _BLOCKIFY = {
@@ -1108,6 +2171,12 @@ _BORDER_STYLES = (
     "inset",
     "outset",
 )
+# The outline styles (CSS UI 4 section 3.3): auto plus the border line
+# styles except hidden, which is not a legal outline style.
+_OUTLINE_STYLES = (
+    "auto",
+    *(style for style in _BORDER_STYLES if style != "hidden"),
+)
 _TEXT_ALIGNS = (
     "start",
     "end",
@@ -1378,6 +2447,101 @@ def _build_longhands():
     add(_property("content", False, "normal", _parse_content, _compute_content))
     add(_property("quotes", True, "auto", _parse_quotes))
 
+    # Roadmap step 9a: the common properties.
+    add(_property("opacity", False, 1.0, _parse_opacity, _compute_opacity))
+    add(_property("z-index", False, "auto", _parse_z_index, _compute_integer))
+    add(_property("pointer-events", True, "auto", _keyword_set(*_POINTER_EVENTS)))
+    add(_property("cursor", True, "auto", _parse_cursor))
+    # outline-style is inserted first: outline-color and outline-width
+    # compute from the computed outline-style.
+    add(_property("outline-style", False, "none", _keyword_set(*_OUTLINE_STYLES)))
+    add(
+        _property(
+            "outline-color", False, "auto", _parse_outline_color, _compute_outline_color
+        )
+    )
+    add(
+        _property(
+            "outline-width",
+            False,
+            "medium",
+            _parse_border_width,
+            _compute_outline_width,
+        )
+    )
+    add(
+        _property(
+            "outline-offset",
+            False,
+            values.Length(0.0, "px"),
+            _parse_outline_offset,
+            _compute_length,
+        )
+    )
+    add(
+        _property(
+            "font-variant-caps",
+            True,
+            "normal",
+            _keyword_set(*_FONT_VARIANT_CAPS),
+        )
+    )
+    add(_property("font-width", True, "normal", _parse_font_width, _compute_font_width))
+
+    add(_property("flex-direction", False, "row", _keyword_set(*_FLEX_DIRECTIONS)))
+    add(_property("flex-wrap", False, "nowrap", _keyword_set(*_FLEX_WRAPS)))
+    add(_property("flex-grow", False, 0.0, _parse_number(minimum=0.0), _compute_number))
+    add(
+        _property(
+            "flex-shrink", False, 1.0, _parse_number(minimum=0.0), _compute_number
+        )
+    )
+    add(
+        _property(
+            "flex-basis", False, "auto", _parse_flex_basis, _compute_length_percentage
+        )
+    )
+    add(_property("order", False, 0, _parse_integer, _compute_integer))
+    add(_property("row-gap", False, "normal", _parse_gap_value, _compute_gap))
+    add(_property("column-gap", False, "normal", _parse_gap_value, _compute_gap))
+
+    add(_property("justify-content", False, "normal", _parse_justify_content))
+    add(_property("align-content", False, "normal", _parse_align_content))
+    add(_property("align-items", False, "normal", _parse_align_items))
+    add(_property("align-self", False, "auto", _parse_align_self))
+    add(_property("justify-items", False, "legacy", _parse_justify_items))
+    add(_property("justify-self", False, "auto", _parse_justify_self))
+
+    # The stretch items of roadmap step 9a.
+    for corner in _BORDER_RADIUS_CORNERS:
+        add(
+            _property(
+                corner,
+                False,
+                (values.Length(0.0, "px"), values.Length(0.0, "px")),
+                _parse_border_radius_corner,
+                _compute_border_radius_corner,
+            )
+        )
+    add(
+        _property(
+            "box-shadow",
+            False,
+            "none",
+            _parse_shadow_list(allow_spread=True, allow_inset=True),
+            _compute_box_shadow,
+        )
+    )
+    add(
+        _property(
+            "text-shadow",
+            True,
+            "none",
+            _parse_shadow_list(allow_spread=False, allow_inset=False),
+            _compute_text_shadow,
+        )
+    )
+
     return props
 
 
@@ -1545,6 +2709,62 @@ def _parse_background(items):
     return {"background-color": color}
 
 
+def _is_auto(component):
+    return (
+        isinstance(component, tokenizer.IdentToken)
+        and _ascii_lower(component.value) == "auto"
+    )
+
+
+def _parse_outline(items):
+    """The ``outline`` shorthand (CSS UI 4 section 3.1).
+
+    ``<'outline-width'> || <'outline-style'> || <'outline-color'>``, with
+    css-ui-4's ambiguous-``auto`` rule: a lone ``auto``, or an ``auto``
+    given with a width but without an explicit style or color, sets both
+    outline-style and outline-color to ``auto``. A second ``auto``
+    explicitly covers the other of the two, so ``outline: auto auto`` is
+    the same as ``outline: auto``; with both a style and a color already
+    given, an ``auto`` has no group left and the declaration is invalid.
+    """
+    components = _significant(items)
+    if not 1 <= len(components) <= 3:
+        return None
+    width = style = color = _MISSING
+    autos = 0
+    for component in components:
+        if _is_auto(component):
+            autos += 1
+            if autos > 2:
+                return None
+            continue
+        value = _parse_border_width([component])
+        if value is not None and width is _MISSING:
+            width = value
+            continue
+        value = _keyword_set(*_OUTLINE_STYLES)([component])
+        if value is not None and style is _MISSING:
+            style = value
+            continue
+        value = _parse_outline_color([component])
+        if value is not None and color is _MISSING:
+            color = value
+            continue
+        return None
+    if autos:
+        if style is not _MISSING and color is not _MISSING:
+            return None
+        if style is _MISSING:
+            style = "auto"
+        if color is _MISSING:
+            color = "auto"
+    return {
+        "outline-width": "medium" if width is _MISSING else width,
+        "outline-style": "none" if style is _MISSING else style,
+        "outline-color": "auto" if color is _MISSING else color,
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class Shorthand:
     """A shorthand: its expanded longhands and a parse function."""
@@ -1608,6 +2828,45 @@ def _build_shorthands():
     shorthands["background"] = Shorthand(
         "background", ("background-color",), _parse_background
     )
+
+    # Roadmap step 9a: the common properties.
+    shorthands["outline"] = Shorthand(
+        "outline",
+        ("outline-width", "outline-style", "outline-color"),
+        _parse_outline,
+    )
+    shorthands["font"] = Shorthand(
+        "font",
+        (
+            "font-style",
+            "font-variant-caps",
+            "font-weight",
+            "font-width",
+            "font-size",
+            "line-height",
+            "font-family",
+        ),
+        _parse_font,
+    )
+    shorthands["flex-flow"] = Shorthand(
+        "flex-flow", ("flex-direction", "flex-wrap"), _parse_flex_flow
+    )
+    shorthands["flex"] = Shorthand(
+        "flex", ("flex-grow", "flex-shrink", "flex-basis"), _parse_flex
+    )
+    shorthands["gap"] = Shorthand("gap", ("row-gap", "column-gap"), _parse_gap)
+    shorthands["place-content"] = Shorthand(
+        "place-content", ("align-content", "justify-content"), _parse_place_content
+    )
+    shorthands["place-items"] = Shorthand(
+        "place-items", ("align-items", "justify-items"), _parse_place_items
+    )
+    shorthands["place-self"] = Shorthand(
+        "place-self", ("align-self", "justify-self"), _parse_place_self
+    )
+    shorthands["border-radius"] = Shorthand(
+        "border-radius", _BORDER_RADIUS_CORNERS, _parse_border_radius
+    )
     return shorthands
 
 
@@ -1616,7 +2875,7 @@ SHORTHANDS = _build_shorthands()
 
 def is_supported(name: str) -> bool:
     """Whether ``name`` (case-insensitive) is a supported property or shorthand."""
-    name = _ascii_lower(name)
+    name = _canonical_name(name)
     return name in LONGHANDS or name in SHORTHANDS
 
 
@@ -1624,6 +2883,20 @@ def _normalize_name(name: str) -> str:
     if name.startswith("--"):
         return name
     return _ascii_lower(name)
+
+
+# Legacy property-name aliases. The current Editor's Draft keeps the old name
+# as a legacy alias of the new property, so a declaration under it expands to
+# the canonical longhand and the cascade only ever sees one name.
+PROPERTY_ALIASES = {
+    "font-stretch": "font-width",
+}
+
+
+def _canonical_name(name: str) -> str:
+    """The canonical table name: lowercased, and a legacy alias resolved."""
+    name = _normalize_name(name)
+    return PROPERTY_ALIASES.get(name, name)
 
 
 def _contains_var(items):
@@ -1675,12 +2948,16 @@ def parse_declaration(name, value):
     CSS-wide keyword returns ``{name: keyword}`` instead, with the keyword
     lowercased.
 
+    A legacy alias name (:data:`PROPERTY_ALIASES`) validates as its canonical
+    property, and the result carries the canonical longhand name, so
+    ``font-stretch`` never appears as a cascading longhand.
+
     A supported normal property whose value contains a well-formed ``var()``
     returns one shared :class:`PendingSubstitution` for every longhand it
     covers. A malformed ``var()`` is invalid at parse time and returns
     ``None``, for custom properties too.
     """
-    name = _normalize_name(name)
+    name = _canonical_name(name)
     items = _component_list(value)
     if name.startswith("--"):
         items = _strip(list(items))
@@ -1723,3 +3000,33 @@ def parse_declaration(name, value):
         return {name: parsed}
 
     return None
+
+
+def declaration_status(name, value):
+    """Why one declaration does not validate, or ``None`` when it does.
+
+    Takes the same arguments as :func:`parse_declaration` and classifies the
+    failure the same way, without changing what ``parse_declaration`` does:
+
+    - ``"unknown property"``: the name is not in the table (nor a custom
+      property, nor a legacy alias);
+    - ``"invalid value"``: the name is known, but this engine rejects the
+      value.
+
+    An ``"invalid value"`` answer does not mean the CSS is wrong: it can be
+    valid CSS that is newer or richer than this engine (``color:
+    oklch(50% 0.1 200)``, a gradient, a ``var()`` whose fallback hides the
+    problem). That is exactly why the serializer can keep such a declaration
+    as written (``serialize_declaration_list`` with
+    ``include_unsupported=True``) while a sanitizer drops and reports it.
+
+    A custom property whose ``var()`` is malformed is an ``"invalid value"``
+    (the name is known); a ``var()`` that is merely well-formed never fails
+    here, because substitution happens later, per element.
+    """
+    name = _canonical_name(name)
+    if parse_declaration(name, value) is not None:
+        return None
+    if name.startswith("--") or name in LONGHANDS or name in SHORTHANDS:
+        return "invalid value"
+    return "unknown property"

@@ -216,11 +216,25 @@ def test_math_function_shapes(name, text, expected):
 # -- Specified values ------------------------------------------------------------
 
 
+def _is_cursor_tuple(value):
+    """Whether a value is ``cursor``'s ``(sources, keyword)`` shape, whose
+    sources hold URL tokens that do not compare by value."""
+    return (
+        isinstance(value, tuple)
+        and len(value) == 2
+        and isinstance(value[0], tuple)
+        and isinstance(value[1], str)
+        and bool(value[0])
+        and all(isinstance(item, tuple) and len(item) == 3 for item in value[0])
+    )
+
+
 def _equal_values(first, second):
     """Round-trip equality: math functions compare after specified-time
     simplification, pending values through their source text, and colors
     through their serialization (CSS Color 4 rounds alpha to six decimals,
-    so the round trip is exact up to the serialized form)."""
+    so the round trip is exact up to the serialized form), and a cursor's
+    image list through its serialized text."""
     if isinstance(first, values.Calc) and isinstance(second, values.Calc):
         return _calc.simplify_specified(first.expression) == _calc.simplify_specified(
             second.expression
@@ -233,6 +247,16 @@ def _equal_values(first, second):
         ) == parser.source_text(second.value)
     if isinstance(first, values.Color) and isinstance(second, values.Color):
         return values.serialize_color(first) == values.serialize_color(second)
+    if _is_cursor_tuple(first) or _is_cursor_tuple(second):
+        return serialize.serialize_specified("cursor", first) == (
+            serialize.serialize_specified("cursor", second)
+        )
+    if isinstance(first, tuple) and isinstance(second, tuple):
+        # Radius pairs and shadow lists: element-wise, so a math function
+        # inside one element still compares through its simplification.
+        return len(first) == len(second) and all(
+            _equal_values(one, other) for one, other in zip(first, second, strict=True)
+        )
     return first == second
 
 
@@ -310,6 +334,52 @@ SPECIFIED = [
     ("margin-top", "unset", "unset"),
     ("margin-top", "var(--m, 4px)", "var(--m, 4px)"),
     ("letter-spacing", "calc(2 * (10px + 1rem))", "calc(20px + 2rem)"),
+    # Roadmap step 9a: the common properties.
+    ("opacity", "0.5", "0.5"),
+    ("opacity", "50%", "50%"),
+    ("opacity", "3", "3"),
+    ("z-index", "auto", "auto"),
+    ("z-index", "5", "5"),
+    ("z-index", "calc(1 + 1)", "calc(2)"),
+    ("order", "-2", "-2"),
+    ("pointer-events", "none", "none"),
+    ("cursor", "pointer", "pointer"),
+    ("cursor", "url(a.png) 2 3, url(b.svg), wait", "url(a.png) 2 3, url(b.svg), wait"),
+    ("outline-style", "auto", "auto"),
+    ("outline-color", "auto", "auto"),
+    ("outline-color", "red", "rgb(255, 0, 0)"),
+    ("outline-width", "thin", "thin"),
+    ("outline-offset", "inset", "inset"),
+    ("font-variant-caps", "small-caps", "small-caps"),
+    ("font-width", "condensed", "condensed"),
+    ("font-width", "50%", "50%"),
+    ("flex-direction", "column-reverse", "column-reverse"),
+    ("flex-wrap", "wrap-reverse", "wrap-reverse"),
+    ("flex-grow", "2", "2"),
+    ("flex-basis", "content", "content"),
+    ("row-gap", "thin", "thin"),
+    ("row-gap", "normal", "normal"),
+    ("justify-content", "space-evenly", "space-evenly"),
+    ("justify-content", "safe center", "safe center"),
+    ("align-content", "baseline first", "baseline"),
+    ("align-content", "first baseline", "baseline"),
+    ("align-content", "last baseline", "last baseline"),
+    ("align-self", "safe normal", "safe normal"),
+    ("justify-items", "left legacy", "legacy left"),
+    ("justify-items", "legacy left", "legacy left"),
+    ("justify-self", "unsafe end", "unsafe end"),
+    # The stretch items.
+    ("border-top-left-radius", "5%", "5%"),
+    ("border-top-left-radius", "55pt 25pt", "55pt 25pt"),
+    ("border-bottom-right-radius", "10px 10px", "10px"),
+    ("box-shadow", "1px 2px", "1px 2px"),
+    (
+        "box-shadow",
+        "inset red 1px 2px 3px -4px, 0 0 5px",
+        ("rgb(255, 0, 0) 1px 2px 3px -4px inset, 0px 0px 5px"),
+    ),
+    ("text-shadow", "red 1px 2px 3px", "rgb(255, 0, 0) 1px 2px 3px"),
+    ("text-shadow", "none", "none"),
     ("--x", "red green", "red green"),
     ("--x", " 12px ", "12px"),
     ("--x", "inherit", "inherit"),
@@ -627,6 +697,29 @@ def _computed(sheet, html="<p>x</p>"):
             '"a" open-quote ""',
         ),
         ("p { quotes: '«' '»' }", "quotes", '"«" "»"'),
+        # Roadmap step 9a: the common properties.
+        ("p { opacity: 50% }", "opacity", "0.5"),
+        ("p { opacity: 3 }", "opacity", "1"),
+        ("p { z-index: 5 }", "z-index", "5"),
+        ("p { z-index: calc(1.5) }", "z-index", "2"),
+        ("p { order: -2 }", "order", "-2"),
+        ("p { cursor: url(a.png) 2 3, pointer }", "cursor", "url(a.png) 2 3, pointer"),
+        ("p { outline: 2px solid red }", "outline-width", "2px"),
+        ("p { outline: 2px none }", "outline-width", "0px"),
+        ("p { outline-offset: 3px }", "outline-offset", "3px"),
+        ("p { font-width: condensed }", "font-width", "75%"),
+        ("p { flex-grow: 2 }", "flex-grow", "2"),
+        ("p { flex: 1 }", "flex-basis", "0px"),
+        ("p { row-gap: thin }", "row-gap", "1px"),
+        ("p { gap: 1px 2em }", "column-gap", "32px"),
+        ("p { align-content: first baseline }", "align-content", "baseline"),
+        ("p { align-content: last baseline }", "align-content", "last baseline"),
+        ("p { justify-items: left legacy }", "justify-items", "legacy left"),
+        # The stretch items.
+        ("p { box-shadow: 1px 2px 1em }", "box-shadow", "rgb(0, 0, 0) 1px 2px 16px"),
+        ("p { border-top-left-radius: 2em 10% }", "border-top-left-radius", "32px 10%"),
+        ("p { border-radius: 4em }", "border-bottom-right-radius", "64px"),
+        ("p { text-shadow: red 1px 2px }", "text-shadow", "rgb(255, 0, 0) 1px 2px"),
     ],
 )
 def test_serialize_computed(sheet, name, expected):

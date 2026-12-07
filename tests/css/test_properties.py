@@ -105,6 +105,87 @@ VALID = [
     ("border-spacing", "2px", (L(2, "px"), L(2, "px"))),
     ("border-spacing", "1px 2em", (L(1, "px"), L(2, "em"))),
     ("caption-side", "bottom", "bottom"),
+    # Roadmap step 9a: the common properties.
+    ("opacity", "0.5", 0.5),
+    ("opacity", "50%", P(50)),
+    ("opacity", "3", 3),  # preserved as specified, clamped when computed
+    ("z-index", "auto", "auto"),
+    ("z-index", "5", 5),
+    ("z-index", "-2", -2),
+    ("pointer-events", "none", "none"),
+    ("pointer-events", "auto", "auto"),
+    ("cursor", "pointer", "pointer"),
+    ("cursor", "zoom-in", "zoom-in"),
+    ("outline-style", "auto", "auto"),
+    ("outline-style", "solid", "solid"),
+    ("outline-color", "auto", "auto"),
+    ("outline-color", "red", C(255, 0, 0)),
+    ("outline-width", "thin", "thin"),
+    ("outline-width", "2px", L(2, "px")),
+    ("outline-offset", "2px", L(2, "px")),
+    ("outline-offset", "inset", "inset"),
+    ("font-variant-caps", "small-caps", "small-caps"),
+    ("font-variant-caps", "titling-caps", "titling-caps"),
+    ("font-width", "condensed", "condensed"),
+    ("font-width", "50%", P(50)),
+    ("flex-direction", "column-reverse", "column-reverse"),
+    ("flex-wrap", "wrap-reverse", "wrap-reverse"),
+    ("flex-grow", "2", 2),
+    ("flex-grow", "0.5", 0.5),
+    ("flex-shrink", "1", 1),
+    ("flex-basis", "auto", "auto"),
+    ("flex-basis", "content", "content"),
+    ("flex-basis", "30%", P(30)),
+    ("order", "2", 2),
+    ("order", "-1", -1),
+    ("row-gap", "normal", "normal"),
+    ("row-gap", "8px", L(8, "px")),
+    ("row-gap", "thin", "thin"),
+    ("column-gap", "10%", P(10)),
+    ("justify-content", "normal", "normal"),
+    ("justify-content", "space-between", "space-between"),
+    ("justify-content", "safe center", "safe center"),
+    ("justify-content", "left", "left"),
+    ("align-content", "unsafe center", "unsafe center"),
+    ("align-content", "baseline", "baseline"),
+    ("align-content", "first baseline", "baseline"),
+    ("align-content", "baseline first", "baseline"),
+    ("align-content", "last baseline", "last baseline"),
+    ("align-items", "normal", "normal"),
+    ("align-items", "stretch", "stretch"),
+    ("align-items", "self-start", "self-start"),
+    ("align-items", "safe self-end", "safe self-end"),
+    ("align-self", "auto", "auto"),
+    ("align-self", "safe normal", "safe normal"),
+    ("justify-items", "legacy", "legacy"),
+    ("justify-items", "legacy left", "legacy left"),
+    ("justify-items", "left legacy", "legacy left"),
+    ("justify-self", "right", "right"),
+    ("justify-self", "unsafe start", "unsafe start"),
+    # The stretch items: border-radius corners and the shadow lists.
+    ("border-top-left-radius", "5%", (P(5), P(5))),
+    (
+        "border-bottom-right-radius",
+        "55pt 25pt",
+        (L(55, "pt"), L(25, "pt")),
+    ),
+    ("box-shadow", "none", "none"),
+    (
+        "box-shadow",
+        "1px 2px",
+        ((L(1, "px"), L(2, "px"), L(0, "px"), L(0, "px"), "currentcolor", False),),
+    ),
+    (
+        "box-shadow",
+        "inset red 1px 2px 3px -4px",
+        ((L(1, "px"), L(2, "px"), L(3, "px"), L(-4, "px"), C(255, 0, 0), True),),
+    ),
+    ("text-shadow", "none", "none"),
+    (
+        "text-shadow",
+        "red 1px 2px 3px",
+        ((L(1, "px"), L(2, "px"), L(3, "px"), C(255, 0, 0)),),
+    ),
 ]
 
 
@@ -201,6 +282,61 @@ INVALID = [
     ("border-spacing", "-1px"),
     ("border-spacing", "1px 2px 3px"),
     ("caption-side", "left"),
+    # Roadmap step 9a: the common properties.
+    ("opacity", "red"),
+    ("opacity", "50px"),
+    ("opacity", "calc(50%)"),
+    ("z-index", "1.5"),
+    ("z-index", "none"),
+    ("pointer-events", "visiblePainted"),  # SVG-only, unsupported
+    ("pointer-events", "fill"),
+    ("cursor", "pointer wait"),
+    ("cursor", "url(a.png) 2, pointer"),
+    ("cursor", "url(a.png), red"),
+    ("cursor", "pointer, url(a.png)"),
+    ("cursor", "src(a.png), auto"),  # <url-set> unsupported
+    ("outline-style", "hidden"),  # not a legal outline style
+    ("outline-color", "1px"),
+    ("outline-width", "-1px"),
+    ("outline-offset", "50%"),
+    ("font-variant-caps", "small-caps normal"),
+    ("font-width", "condenseder"),
+    ("font-width", "calc(50%)"),
+    ("font-width", "-1%"),
+    ("flex-direction", "row-reversed"),
+    ("flex-wrap", "no-wrap"),
+    ("flex-grow", "-1"),
+    ("flex-shrink", "-0.5"),
+    ("flex-basis", "-1px"),
+    ("order", "1.5"),
+    ("row-gap", "-1px"),
+    ("row-gap", "auto"),
+    ("column-gap", "bogus"),
+    ("justify-content", "safe baseline"),  # justify-* take no baseline
+    ("justify-content", "baseline"),
+    ("justify-content", "center safe"),  # fixed order after the overflow
+    ("justify-content", "self-start"),  # not a content position
+    ("align-content", "left"),  # left/right belong to the justify-* side
+    ("align-content", "safe self-start"),
+    ("align-items", "left"),
+    ("align-items", "safe stretch"),  # stretch is not under the overflow
+    ("align-self", "legacy"),
+    ("justify-items", "legacy bogus"),
+    ("justify-items", "left center"),
+    ("justify-self", "flow-start left"),
+    # The stretch items.
+    ("border-top-left-radius", "-1px"),
+    ("border-top-left-radius", "1px 2px 3px"),
+    ("box-shadow", "1px"),
+    ("box-shadow", "1px 2px -3px"),  # a negative blur radius
+    ("box-shadow", "inset"),
+    ("box-shadow", "none, 1px 2px"),
+    ("box-shadow", "1px red 2px"),  # the length term is broken
+    ("box-shadow", "1px 2px 3px 4px 5px"),
+    ("box-shadow", "inset red inset 1px 2px"),
+    ("text-shadow", "1px 2px 3px 4px"),
+    ("text-shadow", "inset 1px 2px"),  # no inset for text
+    ("text-shadow", "1px 2px -3px"),
 ]
 
 
@@ -439,14 +575,46 @@ def test_unknown_properties_are_invalid():
 
 
 @pytest.mark.parametrize(
+    ("name", "value", "status"),
+    [
+        ("color", "red", None),
+        ("margin", "1px 2px", None),
+        ("--x", "anything at all", None),
+        # A well-formed var() is valid at parse time whatever it will find.
+        ("color", "var(--x, blue)", None),
+        ("made-up", "value", "unknown property"),
+        ("TRANSFORM", "rotate(1deg)", "unknown property"),
+        ("-webkit-box-shadow", "1px 2px", "unknown property"),
+        # An unknown name is unknown even when its var() is well formed.
+        ("made-up", "var(--x)", "unknown property"),
+        # A known name with a value this engine rejects. The value can still
+        # be valid CSS that is newer than this engine.
+        ("color", "oklch(50% 0.1 200)", "invalid value"),
+        ("display", "flexy", "invalid value"),
+        ("margin", "1px 2px 3px 4px 5px", "invalid value"),
+        # A malformed var() is invalid at parse time, even for a custom
+        # property, whose name is known.
+        ("color", "var(--x --y)", "invalid value"),
+        ("--x", "var(foo)", "invalid value"),
+    ],
+)
+def test_declaration_status(name, value, status):
+    assert properties.declaration_status(name, value) == status
+    # The status classifies exactly what parse_declaration decides.
+    assert (properties.parse_declaration(name, value) is not None) == (status is None)
+
+
+@pytest.mark.parametrize(
     ("name", "supported"),
     [
         ("display", True),
         ("DISPLAY", True),
         ("margin", True),
         ("border-top-color", True),
+        ("cursor", True),
+        ("font-stretch", True),
         ("--custom", False),
-        ("cursor", False),
+        ("transform", False),
     ],
 )
 def test_is_supported(name, supported):
@@ -494,29 +662,642 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
                 dropped[declaration.name] += 1
 
     assert total == 245
-    assert sum(dropped.values()) == 23
+    assert sum(dropped.values()) == 13
+    # Step 9a made ten of the 23 previously dropped declarations valid:
+    # cursor (line 170), outline (171), the three align-content values
+    # (437, 441, 444), the three justify-self values (480, 483, 486),
+    # pointer-events (148) and text-shadow (406). Everything still dropped
+    # is an unsupported property name.
     assert sorted(dropped) == [
-        "align-content",
         "appearance",
         "contain",
         "contain-intrinsic-size",
         "content-visibility",
         "counter-increment",
         "counter-reset",
-        "cursor",
         "display-outside",
         "field-sizing",
-        "justify-self",
         "object-fit",
-        "outline",
         "overflow-clip-margin",
-        "pointer-events",
-        "text-shadow",
     ]
-    # Everything dropped is an unsupported property; the two dialog:modal
-    # sizes parse now that the value grammar knows calc() (step 6a), and
-    # the five pseudo-element rules' declarations count since their
-    # selectors compile (step 8a): content parses on q::before/q::after,
-    # and pointer-events (in :popover-open::backdrop) and align-content
-    # (in ::file-selector-button) drop as unsupported names.
     assert not any(properties.is_supported(name) for name in dropped)
+
+
+# -- Roadmap step 9a: the common properties ----------------------------------------
+
+
+class ComputeElement:
+    """A bare element, root-less, for computed-value tests."""
+
+    local_name = "p"
+    parent_element = None
+    previous_element_sibling = None
+    next_element_sibling = None
+
+    def __init__(self):
+        self.style = ""
+
+    def get_attribute(self, name):
+        return self.style if name == "style" else None
+
+    def element_children(self):
+        return iter(())
+
+
+def _computed(style, *names):
+    """The computed values of ``names`` for one inline ``style``."""
+    element = ComputeElement()
+    element.style = style
+    resolver = css.StyleResolver(user_agent=())
+    computed = resolver.computed_style(element)
+    return (
+        computed[names[0]]
+        if len(names) == 1
+        else tuple(computed[name] for name in names)
+    )
+
+
+def test_cursor_keeps_images_as_written():
+    parsed = properties.parse_declaration("cursor", "url(a.png) 2 3, pointer")
+    (segments, keyword) = parsed["cursor"]
+
+    assert keyword == "pointer"
+    assert len(segments) == 1
+    items, x, y = segments[0]
+    assert len(items) == 1
+    assert items[0].type == "url"
+    assert items[0].value == "a.png"
+    assert (x, y) == (2, 3)
+
+    parsed = properties.parse_declaration("cursor", "url(a.svg), url(b.png) 1 2, wait")
+    segments, keyword = parsed["cursor"]
+    assert keyword == "wait"
+    assert [(segment[1], segment[2]) for segment in segments] == [(None, None), (1, 2)]
+    assert segments[0][0][0].value == "a.svg"
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("opacity", "calc(0.5 + 0.2)"),
+        ("z-index", "calc(1 + 1)"),
+        ("z-index", "calc(2.5)"),
+        ("order", "calc(1 + 1)"),
+        ("flex-grow", "clamp(0, 2, 4)"),
+        ("flex-shrink", "calc(1 + 1)"),
+        ("flex-basis", "calc(10% + 1px)"),
+        ("row-gap", "calc(1px + 2px)"),
+        ("outline-width", "calc(2px * 3)"),
+        ("outline-offset", "calc(1px + 2em)"),
+    ],
+)
+def test_math_functions_where_the_grammar_takes_a_number_or_length(name, text):
+    assert properties.parse_declaration(name, text) is not None
+
+
+def test_z_index_and_order_round_a_math_function_half_towards_infinity():
+    # 1.5 rounds to 2 and -1.5 to -1 (CSS Values 4's rule).
+    assert _computed("z-index: calc(1.5)", "z-index") == 2
+    assert _computed("z-index: calc(-1.5)", "z-index") == -1
+    assert _computed("order: calc(2.5)", "order") == 3
+    assert _computed("z-index: 7", "z-index") == 7
+    assert _computed("z-index: auto", "z-index") == "auto"
+
+
+def test_opacity_computes_to_a_clamped_number():
+    assert _computed("opacity: 0.5", "opacity") == 0.5
+    assert _computed("opacity: 50%", "opacity") == 0.5
+    assert _computed("opacity: 300%", "opacity") == 1.0
+    assert _computed("opacity: -0.5", "opacity") == 0.0
+    assert _computed("opacity: calc(0.5 + 0.5)", "opacity") == 1.0
+    assert _computed("opacity: 2", "opacity") == 1.0
+
+
+def test_outline_width_computes_to_zero_without_a_visible_style():
+    assert _computed(
+        "outline: 2px solid red", "outline-width", "outline-style", "outline-color"
+    ) == (2.0, "solid", C(255, 0, 0))
+    # css-ui-4: outline-width accepts border-width's values "with the same
+    # meaning", and is ignored when the style is auto.
+    assert _computed("outline: 2px none", "outline-width") == 0.0
+    assert _computed(
+        "outline: 2px auto", "outline-width", "outline-style", "outline-color"
+    ) == (0.0, "auto", "auto")
+    assert _computed("outline: thick dotted", "outline-width") == 5.0
+    # outline-color: auto keeps the keyword with an auto style and resolves
+    # to currentColor otherwise.
+    assert _computed(
+        "outline: solid", "outline-width", "outline-style", "outline-color"
+    ) == (3.0, "solid", C(0, 0, 0))
+    assert _computed(
+        "outline: auto solid", "outline-width", "outline-style", "outline-color"
+    ) == (3.0, "solid", C(0, 0, 0))
+    # outline-offset computes to pixels, and inset keeps its name.
+    assert _computed("outline-offset: 2px", "outline-offset") == 2.0
+    assert _computed("outline-offset: inset", "outline-offset") == "inset"
+
+
+def test_font_width_computes_to_a_percentage():
+    assert _computed("font-width: condensed", "font-width") == P(75)
+    assert _computed("font-width: normal", "font-width") == P(100)
+    assert _computed("font-width: 50%", "font-width") == P(50)
+    # The legacy alias validates and cascades as the same longhand.
+    assert _computed("font-stretch: ultra-expanded", "font-width") == P(200)
+    assert properties.parse_declaration("font-stretch", "condensed") == {
+        "font-width": "condensed"
+    }
+
+
+def test_gap_properties_compute():
+    assert _computed("row-gap: normal", "row-gap") == "normal"
+    assert _computed("row-gap: thin", "row-gap") == 1.0
+    assert _computed("gap: 8px 1em", "row-gap", "column-gap") == (8.0, 16.0)
+    assert _computed("row-gap: 10%", "row-gap") == P(10)
+
+
+def test_flex_factors_compute_as_numbers():
+    assert _computed("flex-grow: 2", "flex-grow") == 2
+    assert _computed("flex-grow: calc(1 + 1)", "flex-grow") == 2.0
+    assert _computed("flex-basis: 10%", "flex-basis") == P(10)
+    assert _computed("flex: 1", "flex-grow", "flex-shrink", "flex-basis") == (
+        1,
+        1.0,
+        0.0,
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "expected"),
+    [
+        # The ambiguous auto: a lone auto, or an auto with a width but no
+        # explicit style or color, sets both outline-style and
+        # outline-color (CSS UI 4 section 3.1).
+        (
+            "outline",
+            "auto",
+            {
+                "outline-width": "medium",
+                "outline-style": "auto",
+                "outline-color": "auto",
+            },
+        ),
+        (
+            "outline",
+            "2px auto",
+            {
+                "outline-width": L(2, "px"),
+                "outline-style": "auto",
+                "outline-color": "auto",
+            },
+        ),
+        (
+            "outline",
+            "auto auto",
+            {
+                "outline-width": "medium",
+                "outline-style": "auto",
+                "outline-color": "auto",
+            },
+        ),
+        # With an explicit style, the auto is the color.
+        (
+            "outline",
+            "auto solid",
+            {
+                "outline-width": "medium",
+                "outline-style": "solid",
+                "outline-color": "auto",
+            },
+        ),
+        (
+            "outline",
+            "solid red",
+            {
+                "outline-width": "medium",
+                "outline-style": "solid",
+                "outline-color": C(255, 0, 0),
+            },
+        ),
+        (
+            "outline",
+            "2px",
+            {
+                "outline-width": L(2, "px"),
+                "outline-style": "none",
+                "outline-color": "auto",
+            },
+        ),
+    ],
+)
+def test_outline_shorthand_expansion(name, text, expected):
+    assert properties.parse_declaration(name, text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A third auto has no group left, and an auto with both an explicit
+        # style and color does not either.
+        "auto auto auto",
+        "auto solid red",
+        "solid red auto",
+        # A fourth component never fits the || grammar.
+        "1px solid red blue",
+    ],
+)
+def test_outline_shorthand_rejects_too_many_components(text):
+    assert properties.parse_declaration("outline", text) is None
+
+
+FONT_INITIAL = {
+    "font-style": "normal",
+    "font-variant-caps": "normal",
+    "font-weight": "normal",
+    "font-width": "normal",
+    "line-height": "normal",
+}
+
+
+def _font_expansion(overrides):
+    result = dict(FONT_INITIAL)
+    result["font-size"] = "medium"
+    result["font-family"] = (values.GenericFamily("serif"),)
+    result.update(overrides)
+    return result
+
+
+@pytest.mark.parametrize(
+    ("text", "overrides"),
+    [
+        # The prefix groups in any order; omitted ones reset to initial.
+        ("12px serif", {"font-size": L(12, "px")}),
+        (
+            "bold italic large Palatino, serif",
+            {
+                "font-style": "italic",
+                "font-weight": "bold",
+                "font-size": "large",
+                "font-family": ("Palatino", values.GenericFamily("serif")),
+            },
+        ),
+        (
+            "normal small-caps 120%/120% fantasy",
+            {
+                "font-variant-caps": "small-caps",
+                "font-size": P(120),
+                "line-height": P(120),
+                "font-family": (values.GenericFamily("fantasy"),),
+            },
+        ),
+        (
+            'condensed oblique 12pt "Helvetica Neue", serif',
+            {
+                "font-style": "oblique",
+                "font-width": "condensed",
+                "font-size": L(12, "pt"),
+                "font-family": ("Helvetica Neue", values.GenericFamily("serif")),
+            },
+        ),
+        (
+            "753 12px sans-serif",
+            {
+                "font-weight": 753,
+                "font-size": L(12, "px"),
+                "font-family": (values.GenericFamily("sans-serif"),),
+            },
+        ),
+        # normal fills the first unset prefix group, so a repeated normal
+        # is accepted by the || grammar and covers style then variant.
+        (
+            "normal normal 12px serif",
+            {"font-size": L(12, "px")},
+        ),
+        (
+            "italic small-caps bold normal 12px serif",
+            {
+                "font-style": "italic",
+                "font-variant-caps": "small-caps",
+                "font-weight": "bold",
+                "font-width": "normal",
+                "font-size": L(12, "px"),
+            },
+        ),
+        # A zero with no unit is the size, not a weight.
+        ("0 serif", {"font-size": L(0, "px")}),
+        # A system font keyword outside the initial position is a family
+        # name (the spec's own "font: large menu" example).
+        (
+            "large menu",
+            {"font-size": "large", "font-family": ("menu",)},
+        ),
+    ],
+)
+def test_font_shorthand_expansion(text, overrides):
+    assert properties.parse_declaration("font", text) == _font_expansion(overrides)
+
+
+def test_font_shorthand_system_keywords_expand_to_fixed_values():
+    # No operating-system font model exists, so each of the six keywords
+    # expands to the same fixed values, documented in properties.py.
+    expected = {
+        "font-style": "normal",
+        "font-variant-caps": "normal",
+        "font-weight": "normal",
+        "font-width": "normal",
+        "font-size": L(13, "px"),
+        "line-height": "normal",
+        "font-family": (values.GenericFamily("system-ui"),),
+    }
+    for keyword in (
+        "caption",
+        "icon",
+        "menu",
+        "message-box",
+        "small-caption",
+        "status-bar",
+    ):
+        assert properties.parse_declaration("font", keyword) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # No size: the shorthand requires one.
+        "serif",
+        "bold serif",
+        # A system keyword is a keyword only alone in the first position.
+        "menu serif",
+        "caption 12px serif",
+        # Percentages are css3-forbidden for font-width in the shorthand.
+        "50% 12px serif",
+        # A width keyword twice, a weight twice.
+        "condensed condensed 12px serif",
+        "bold bold 12px serif",
+        # Two sizes.
+        "12px 14px serif",
+        # The slash without a line height, or a bad one.
+        "12px/ serif",
+        "12px/red serif",
+        # A font-style angle is not supported anywhere yet.
+        "oblique 25deg 12px serif",
+        # A size keyword as the prefix's fifth wheel.
+        "normal large 12px serif",
+    ],
+)
+def test_font_shorthand_invalid_forms(text):
+    assert properties.parse_declaration("font", text) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("none", (0.0, 0.0, "auto")),
+        ("1", (1, 1.0, L(0, "px"))),
+        ("0", (0, 1.0, L(0, "px"))),
+        ("2.5", (2.5, 1.0, L(0, "px"))),
+        ("auto", (1.0, 1.0, "auto")),
+        ("30px", (1.0, 1.0, L(30, "px"))),
+        ("content", (1.0, 1.0, "content")),
+        ("0% ", (1.0, 1.0, P(0))),
+        ("1 2", (1, 2, L(0, "px"))),
+        ("1 auto", (1, 1.0, "auto")),
+        ("auto 1", (1, 1.0, "auto")),
+        ("1 2 30px", (1, 2, L(30, "px"))),
+        ("30px 1 2", (1, 2, L(30, "px"))),
+        # A unitless zero after two flex factors may be the basis.
+        ("1 2 0", (1, 2, L(0, "px"))),
+    ],
+)
+def test_flex_shorthand_expansion(text, expected):
+    grow, shrink, basis = expected
+    assert properties.parse_declaration("flex", text) == {
+        "flex-grow": grow,
+        "flex-shrink": shrink,
+        "flex-basis": basis,
+    }
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1 2 3",  # a bare number is never the basis
+        "1 -2",  # negative factors are invalid
+        "-1",
+        "1 2 3px 4",
+        "none solid",
+        "30px 1 2px",
+        "1 auto auto",
+    ],
+)
+def test_flex_shorthand_invalid_forms(text):
+    assert properties.parse_declaration("flex", text) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("wrap", {"flex-direction": "row", "flex-wrap": "wrap"}),
+        ("column", {"flex-direction": "column", "flex-wrap": "nowrap"}),
+        ("column wrap", {"flex-direction": "column", "flex-wrap": "wrap"}),
+        ("wrap column", {"flex-direction": "column", "flex-wrap": "wrap"}),
+    ],
+)
+def test_flex_flow_shorthand_expansion(text, expected):
+    assert properties.parse_declaration("flex-flow", text) == expected
+
+
+def test_flex_flow_shorthand_rejects_two_of_a_kind():
+    assert properties.parse_declaration("flex-flow", "row column") is None
+    assert properties.parse_declaration("flex-flow", "wrap wrap") is None
+    assert properties.parse_declaration("flex-flow", "row") == {
+        "flex-direction": "row",
+        "flex-wrap": "nowrap",
+    }
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("8px", {"row-gap": L(8, "px"), "column-gap": L(8, "px")}),
+        (
+            "1px 2em",
+            {"row-gap": L(1, "px"), "column-gap": L(2, "em")},
+        ),
+        ("normal", {"row-gap": "normal", "column-gap": "normal"}),
+    ],
+)
+def test_gap_shorthand_expansion(text, expected):
+    assert properties.parse_declaration("gap", text) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "expected"),
+    [
+        # place-content copies the first value, except that a baseline
+        # defaults justify-content to start.
+        (
+            "place-content",
+            "center",
+            {"align-content": "center", "justify-content": "center"},
+        ),
+        (
+            "place-content",
+            "center start",
+            {"align-content": "center", "justify-content": "start"},
+        ),
+        (
+            "place-content",
+            "first baseline",
+            {"align-content": "baseline", "justify-content": "start"},
+        ),
+        (
+            "place-content",
+            "last baseline center",
+            {"align-content": "last baseline", "justify-content": "center"},
+        ),
+        (
+            "place-content",
+            "space-between unsafe end",
+            {"align-content": "space-between", "justify-content": "unsafe end"},
+        ),
+        (
+            "place-items",
+            "center",
+            {"align-items": "center", "justify-items": "center"},
+        ),
+        (
+            "place-items",
+            "safe center legacy left",
+            {"align-items": "safe center", "justify-items": "legacy left"},
+        ),
+        (
+            "place-self",
+            "auto",
+            {"align-self": "auto", "justify-self": "auto"},
+        ),
+        (
+            "place-self",
+            "first baseline",
+            {"align-self": "baseline", "justify-self": "baseline"},
+        ),
+        (
+            "place-self",
+            "baseline left",
+            {"align-self": "baseline", "justify-self": "left"},
+        ),
+    ],
+)
+def test_place_shorthand_expansion(name, text, expected):
+    assert properties.parse_declaration(name, text) == expected
+
+
+def test_place_content_rejects_what_its_parts_reject():
+    assert properties.parse_declaration("place-content", "baseline") == {
+        "align-content": "baseline",
+        "justify-content": "start",
+    }
+    # justify-content takes no baseline, so a plain copy is impossible.
+    assert properties.parse_declaration("place-content", "baseline baseline") is None
+    assert properties.parse_declaration("place-content", "center bogus") is None
+    assert properties.parse_declaration("place-items", "legacy left") is None
+
+
+# -- The stretch items: border-radius and the shadows -------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "4em",
+            {
+                "border-top-left-radius": (L(4, "em"), L(4, "em")),
+                "border-top-right-radius": (L(4, "em"), L(4, "em")),
+                "border-bottom-right-radius": (L(4, "em"), L(4, "em")),
+                "border-bottom-left-radius": (L(4, "em"), L(4, "em")),
+            },
+        ),
+        (
+            "1px 2px",
+            {
+                "border-top-left-radius": (L(1, "px"), L(1, "px")),
+                "border-top-right-radius": (L(2, "px"), L(2, "px")),
+                "border-bottom-right-radius": (L(1, "px"), L(1, "px")),
+                "border-bottom-left-radius": (L(2, "px"), L(2, "px")),
+            },
+        ),
+        (
+            "1px 2px 3px",
+            {
+                "border-top-left-radius": (L(1, "px"), L(1, "px")),
+                "border-top-right-radius": (L(2, "px"), L(2, "px")),
+                "border-bottom-right-radius": (L(3, "px"), L(3, "px")),
+                "border-bottom-left-radius": (L(2, "px"), L(2, "px")),
+            },
+        ),
+        # The spec's own example: values before the slash are horizontal,
+        # values after it vertical, each list expanded on its own.
+        (
+            "2em 1em 4em / 0.5em 3em",
+            {
+                "border-top-left-radius": (L(2, "em"), L(0.5, "em")),
+                "border-top-right-radius": (L(1, "em"), L(3, "em")),
+                "border-bottom-right-radius": (L(4, "em"), L(0.5, "em")),
+                "border-bottom-left-radius": (L(1, "em"), L(3, "em")),
+            },
+        ),
+        (
+            "10% / 5%",
+            {
+                "border-top-left-radius": (P(10), P(5)),
+                "border-top-right-radius": (P(10), P(5)),
+                "border-bottom-right-radius": (P(10), P(5)),
+                "border-bottom-left-radius": (P(10), P(5)),
+            },
+        ),
+    ],
+)
+def test_border_radius_shorthand_expansion(text, expected):
+    assert properties.parse_declaration("border-radius", text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1px 2px 3px 4px 5px",
+        "-1px",
+        "1px / -1px",
+        "1px / 1px / 1px",
+        "/ 1px",
+        "1px /",
+    ],
+)
+def test_border_radius_shorthand_invalid_forms(text):
+    assert properties.parse_declaration("border-radius", text) is None
+
+
+def test_shadows_compute_to_lengths_and_resolved_colors():
+    assert _computed(
+        "box-shadow: 1px 2px 1em",
+        "box-shadow",
+    ) == ((1.0, 2.0, 16.0, 0.0, C(0, 0, 0), False),)
+    assert _computed(
+        "box-shadow: inset red 1px 2px 3px -4px, 0 0 5px",
+        "box-shadow",
+    ) == (
+        (1.0, 2.0, 3.0, -4.0, C(255, 0, 0), True),
+        (0.0, 0.0, 5.0, 0.0, C(0, 0, 0), False),
+    )
+    # text-shadow inherits; box-shadow does not.
+    assert _computed("text-shadow: red 1px 2px", "text-shadow") == (
+        (1.0, 2.0, 0.0, C(255, 0, 0)),
+    )
+    assert _computed("box-shadow: none", "box-shadow") == "none"
+
+
+def test_border_radius_corners_compute():
+    assert _computed("border-top-left-radius: 2em 10%", "border-top-left-radius") == (
+        32.0,
+        P(10),
+    )
+    assert _computed("border-radius: 4em", "border-bottom-right-radius") == (64.0, 64.0)

@@ -29,6 +29,13 @@ The value-level entry points (7a):
 - :func:`serialize_shorthand` and :func:`serialize_declaration_block`
   serialize into shorthand forms (CSSOM's "serialize a CSS value" through
   "serialize into a shorthand form") and a whole declaration block.
+- :func:`serialize_declaration_list` serializes parser ``Declaration``
+  objects in source order (a style rule's ``declarations`` or a parsed
+  ``style`` attribute): with ``include_unsupported=False`` it is the block
+  form of the validated longhands (browsers' ``cssText`` behavior), and
+  with ``include_unsupported=True`` it writes the source order back,
+  keeping every declaration the engine cannot validate, so the
+  critical-CSS extractor and the email CSS inliner lose nothing.
 
 The selector, rule and sheet entry points (7b):
 
@@ -40,7 +47,9 @@ The selector, rule and sheet entry points (7b):
 - :func:`serialize_rule` writes one rule of a parsed sheet per CSSOM's
   "serialize a CSS rule", and :func:`serialize_stylesheet` writes a whole
   :class:`~fastenough.css.stylesheet.StyleSheet`, optionally inlining
-  loaded imports for the CSS inliner.
+  loaded imports for the CSS inliner. Both take
+  ``include_unsupported`` and pass it to
+  :func:`serialize_declaration_list`, inlined imports included.
 
 Three documented deviations from the spec text: a specified color
 serializes through :func:`~fastenough.css.values.serialize_color`
@@ -71,6 +80,7 @@ from . import _calc, parser, properties, selectors, stylesheet, values
 __all__ = [
     "serialize_computed",
     "serialize_declaration_block",
+    "serialize_declaration_list",
     "serialize_identifier",
     "serialize_math_function",
     "serialize_number",
@@ -546,6 +556,77 @@ def _ascii_lower(text):
 
 _TEXT_DECORATION_LINE_ORDER = ("underline", "overline", "line-through")
 
+# Properties whose computed value is a bare number, not pixels: every
+# other int/float in a ComputedStyle is a resolved pixel length.
+_NUMBER_VALUED = frozenset(
+    {
+        "font-weight",
+        "opacity",
+        "z-index",
+        "order",
+        "flex-grow",
+        "flex-shrink",
+    }
+)
+
+
+def _cursor_text(value):
+    """The text of a ``cursor`` value: the images with their hotspots,
+    then the keyword, joined with ``, ``."""
+    segments, keyword = value
+    parts = []
+    for items, x, y in segments:
+        text = component_values_text(items).strip()
+        if x is not None:
+            # A hotspot coordinate is a number or a math function.
+            text += f" {_single_value_text(x)} {_single_value_text(y)}"
+        parts.append(text)
+    parts.append(keyword)
+    return ", ".join(parts)
+
+
+def _radius_text(name, value, computed):
+    """The text of one corner's ``(horizontal, vertical)`` pair: one value
+    when both are equal, two in the horizontal, vertical order."""
+    text = serialize_computed if computed else serialize_specified
+    horizontal, vertical = value
+    if _values_match(horizontal, vertical):
+        return text(name, horizontal)
+    return f"{text(name, horizontal)} {text(name, vertical)}"
+
+
+def _shadow_text(name, value, *, computed, spread):
+    """The text of a shadow list: each item with the color leading and
+    the ``inset`` keyword trailing (the grammar spells ``<color>?`` first
+    and ``inset?`` last), the zero blur omitted unless the spread needs
+    it, and each item's lengths joined with single spaces."""
+    items = []
+    for shadow in value:
+        lengths = shadow[:-2] if spread else shadow[:-1]
+        color = shadow[-2] if spread else shadow[-1]
+        inset = bool(spread and shadow[-1])
+        text = (
+            (lambda item: serialize_computed(name, item))
+            if computed
+            else _single_value_text
+        )
+        zero = 0.0 if computed else values.Length(0.0, "px")
+        parts = []
+        if not _values_match(color, "currentcolor"):
+            parts.append(text(color))
+        parts.append(text(lengths[0]))
+        parts.append(text(lengths[1]))
+        blur = lengths[2]
+        has_spread = spread and not _values_match(lengths[3], zero)
+        if not _values_match(blur, zero) or has_spread:
+            parts.append(text(blur))
+            if has_spread:
+                parts.append(text(lengths[3]))
+        if inset:
+            parts.append("inset")
+        items.append(" ".join(parts))
+    return ", ".join(items)
+
 
 def _single_value_text(value):
     """The text of one non-tuple specified value, by its type."""
@@ -630,6 +711,14 @@ def serialize_specified(name, value):
             return _content_text(value, computed=False)
         if name == "quotes":
             return _quotes_text(value)
+        if name == "cursor":
+            return _cursor_text(value)
+        if name.startswith("border-") and name.endswith("-radius"):
+            return _radius_text(name, value, computed=False)
+        if name == "box-shadow":
+            return _shadow_text(name, value, computed=False, spread=True)
+        if name == "text-shadow":
+            return _shadow_text(name, value, computed=False, spread=False)
         raise ValueError(f"cannot serialize tuple {value!r} for {name!r}")
     if isinstance(value, frozenset):
         if name != "text-decoration-line":
@@ -657,7 +746,7 @@ def serialize_computed(name, value):
     if isinstance(value, bool):
         raise TypeError(f"cannot serialize {value!r} for {name!r}")
     if isinstance(value, (int, float)):
-        if name == "font-weight":
+        if name in _NUMBER_VALUED:
             return serialize_number(value)
         return serialize_number(value) + "px"
     if isinstance(value, values.Length):
@@ -680,6 +769,16 @@ def serialize_computed(name, value):
             return _content_text(value, computed=True)
         if name == "quotes":
             return _quotes_text(value)
+        if name == "cursor":
+            # cursor computes as specified (only its URLs would become
+            # absolute, and this engine resolves no URLs).
+            return _cursor_text(value)
+        if name.startswith("border-") and name.endswith("-radius"):
+            return _radius_text(name, value, computed=True)
+        if name == "box-shadow":
+            return _shadow_text(name, value, computed=True, spread=True)
+        if name == "text-shadow":
+            return _shadow_text(name, value, computed=True, spread=False)
         raise ValueError(f"cannot serialize tuple {value!r} for {name!r}")
     if isinstance(value, frozenset):
         return serialize_specified(name, value)
@@ -852,13 +951,19 @@ def serialize_math_function(calc, *, computed=False):
 
 def _values_match(first, second):
     """Value equality for shorthand decisions: math functions compare after
-    specified-time simplification, colors through their serialization."""
+    specified-time simplification, colors through their serialization, and
+    tuples (a radius corner's pair, a shadow list) element-wise, so a math
+    function inside one element compares through its simplification too."""
     if isinstance(first, values.Calc) and isinstance(second, values.Calc):
         return _calc.simplify_specified(first.expression) == _calc.simplify_specified(
             second.expression
         )
     if isinstance(first, values.Color) and isinstance(second, values.Color):
         return values.serialize_color(first) == values.serialize_color(second)
+    if isinstance(first, tuple) and isinstance(second, tuple):
+        return len(first) == len(second) and all(
+            _values_match(one, other) for one, other in zip(first, second, strict=True)
+        )
     return first == second
 
 
@@ -976,7 +1081,154 @@ def _shorthand_text(name, mapping):
         # The one tracked component is never omitted: dropping it would
         # leave no shorthand form at all.
         return serialize_specified("background-color", mapping["background-color"])
+    if name == "outline":
+        return _outline_text(mapping)
+    if name == "font":
+        return _font_text(mapping)
+    if name == "flex-flow":
+        return _omit_initial_text(mapping, ("flex-direction", "flex-wrap"))
+    if name == "flex":
+        return _flex_text(mapping)
+    if name == "border-radius":
+        return _border_radius_text(mapping)
+    if name == "gap":
+        first, second = mapping["row-gap"], mapping["column-gap"]
+        if _values_match(first, second):
+            return serialize_specified("row-gap", first)
+        return (
+            serialize_specified("row-gap", first)
+            + " "
+            + serialize_specified("column-gap", second)
+        )
+    if name == "place-content":
+        first = mapping["align-content"]
+        second = mapping["justify-content"]
+        text = serialize_specified("align-content", first)
+        # An omitted second value is the first, except that a
+        # <baseline-position> defaults justify-content to start.
+        default = (
+            "start"
+            if first in ("baseline", "first baseline", "last baseline")
+            else first
+        )
+        if _values_match(second, default):
+            return text
+        return text + " " + serialize_specified("justify-content", second)
+    if name in ("place-items", "place-self"):
+        align, justify = properties.SHORTHANDS[name].longhands
+        first = mapping[align]
+        second = mapping[justify]
+        text = serialize_specified(align, first)
+        if _values_match(second, first):
+            return text
+        return text + " " + serialize_specified(justify, second)
     raise AssertionError(f"unknown shorthand {name!r}")
+
+
+def _corner_collapse_text(name, corners):
+    """One to four corner values: the shortest form that re-expands to
+    the same four, as the box shorthands collapse their sides."""
+    texts = [serialize_specified(name, corner) for corner in corners]
+    if all(_values_match(corner, corners[0]) for corner in corners[1:]):
+        return texts[0]
+    if _values_match(corners[0], corners[2]) and _values_match(corners[1], corners[3]):
+        return f"{texts[0]} {texts[1]}"
+    if _values_match(corners[1], corners[3]):
+        return f"{texts[0]} {texts[1]} {texts[2]}"
+    return " ".join(texts)
+
+
+def _border_radius_text(mapping):
+    """The ``border-radius`` shorthand: the horizontal radii collapsed
+    one to four, and the vertical radii after a slash only when some
+    corner's pair is not square."""
+    horizontals = [mapping[name][0] for name in _RADIUS_CORNER_NAMES]
+    verticals = [mapping[name][1] for name in _RADIUS_CORNER_NAMES]
+    if all(
+        _values_match(vertical, horizontal)
+        for vertical, horizontal in zip(verticals, horizontals, strict=True)
+    ):
+        return _corner_collapse_text("border-top-left-radius", horizontals)
+    horizontal_text = _corner_collapse_text("border-top-left-radius", horizontals)
+    vertical_text = _corner_collapse_text("border-top-left-radius", verticals)
+    return f"{horizontal_text} / {vertical_text}"
+
+
+_RADIUS_CORNER_NAMES = properties.SHORTHANDS["border-radius"].longhands
+
+
+def _outline_text(mapping):
+    """The ``outline`` shorthand: width, style and color with the initial
+    components omitted; a style and color both ``auto`` collapse into the
+    single ``auto`` the shorthand's ambiguous rule reads back the same."""
+    parts = []
+    width = mapping["outline-width"]
+    if not _values_match(width, properties.LONGHANDS["outline-width"].initial):
+        parts.append(serialize_specified("outline-width", width))
+    style = mapping["outline-style"]
+    color = mapping["outline-color"]
+    if style == "auto" and color == "auto":
+        parts.append("auto")
+    else:
+        if not _values_match(style, properties.LONGHANDS["outline-style"].initial):
+            parts.append(serialize_specified("outline-style", style))
+        if not _values_match(color, properties.LONGHANDS["outline-color"].initial):
+            parts.append(serialize_specified("outline-color", color))
+    return " ".join(parts)
+
+
+def _font_text(mapping):
+    """The ``font`` shorthand: the prefix keywords that are not at their
+    initial value (CSSOM's shortest form; the shorthand resets the rest),
+    then the size with ``/`` the line height when it is not ``normal``,
+    then the family. A system-font expansion has no keyword form here:
+    the fixed values are written out instead, which round-trips to the
+    same longhands."""
+    parts = []
+    for name in ("font-style", "font-variant-caps", "font-weight", "font-width"):
+        value = mapping[name]
+        if _values_match(value, properties.LONGHANDS[name].initial):
+            continue
+        parts.append(serialize_specified(name, value))
+    size_text = serialize_specified("font-size", mapping["font-size"])
+    line_height = mapping["line-height"]
+    if not _values_match(line_height, properties.LONGHANDS["line-height"].initial):
+        size_text += "/" + serialize_specified("line-height", line_height)
+    parts.append(size_text)
+    parts.append(serialize_specified("font-family", mapping["font-family"]))
+    return " ".join(parts)
+
+
+def _flex_text(mapping):
+    """The ``flex`` shorthand, shortest form first: ``none``, then the
+    one-value forms whose omitted parts the grammar fills in, then the
+    two- and three-value forms."""
+    grow = mapping["flex-grow"]
+    shrink = mapping["flex-shrink"]
+    basis = mapping["flex-basis"]
+    if (
+        _values_match(grow, 0.0)
+        and _values_match(shrink, 0.0)
+        and _values_match(basis, "auto")
+    ):
+        return "none"
+    if _values_match(shrink, 1.0) and _values_match(basis, values.Length(0.0, "px")):
+        return serialize_specified("flex-grow", grow)
+    if _values_match(grow, 1.0) and _values_match(shrink, 1.0):
+        return serialize_specified("flex-basis", basis)
+    if _values_match(shrink, 1.0):
+        return (
+            serialize_specified("flex-grow", grow)
+            + " "
+            + serialize_specified("flex-basis", basis)
+        )
+    return " ".join(
+        (
+            serialize_specified("flex-grow", grow),
+            serialize_specified("flex-shrink", shrink),
+            serialize_specified("flex-basis", basis),
+        )
+    )
 
 
 def serialize_shorthand(name, values_by_longhand):
@@ -1113,6 +1365,102 @@ def _pending_restores(names, reduced, order):
     return parts, covered | emitted
 
 
+def _declaration_runs(validated):
+    """Split validated source declarations into (run, unsupported) pieces.
+
+    ``validated`` is a list of ``(declaration, name, parsed)`` triples in
+    source order. Yields ``("run", longhands)`` for each maximal run of
+    consecutive validated declarations (already as
+    :class:`~fastenough.css.properties.LonghandDeclaration` objects, with the
+    source position as index) and ``("raw", declaration, name)`` for each
+    declaration between them that did not validate.
+    """
+    run = []
+    for position, (declaration, name, parsed) in enumerate(validated):
+        if parsed is None:
+            if run:
+                yield "run", run
+                run = []
+            yield "raw", declaration, name
+            continue
+        for longhand, value in parsed.items():
+            run.append(
+                properties.LonghandDeclaration(
+                    longhand, value, declaration.important, position
+                )
+            )
+    if run:
+        yield "run", run
+
+
+def serialize_declaration_list(declarations, *, include_unsupported=False):
+    """Serialize parser ``Declaration`` objects, in source order.
+
+    ``declarations`` are as ``StyleRule.declarations`` or a parsed ``style``
+    attribute holds them (anything that is not a ``Declaration`` is dropped:
+    parser-level junk never became one and cannot be kept). They are
+    validated the way the stylesheet validates them, names lowercased for
+    non-custom properties, custom properties kept as written.
+
+    With ``include_unsupported=False`` the result is exactly
+    :func:`serialize_declaration_block` over the validated longhands, which
+    is what browsers' ``cssText`` writes: every declaration the engine
+    cannot validate is dropped.
+
+    With ``include_unsupported=True`` the source order is written back
+    instead: each maximal run of consecutive validated declarations goes
+    through ``serialize_declaration_block`` (so shorthand folding still
+    happens inside a run), and each unsupported declaration in between is
+    written as ``name: value;`` with ``!important`` when it had it, its value
+    through :func:`component_values_text` and trimmed, so a relative
+    ``url()`` is rebased while an import is inlined. A declaration is never
+    moved across an unsupported one: order matters when the engine cannot
+    know how two properties interact (``background: red; background-image:
+    url(x)``), and the written order is the order the cascade will re-read.
+    Unsupported names are written lowercased (property names are ASCII
+    case-insensitive); custom properties keep their case, as now.
+    """
+    validated = []
+    for declaration in declarations:
+        if not isinstance(declaration, parser.Declaration):
+            continue
+        name = declaration.name
+        if not name.startswith("--"):
+            name = _ascii_lower(name)
+        parsed = properties.parse_declaration(name, declaration.value)
+        validated.append((declaration, name, parsed))
+    if not include_unsupported:
+        longhands = []
+        for position, (declaration, _, parsed) in enumerate(validated):
+            if parsed is None:
+                continue
+            for longhand, value in parsed.items():
+                longhands.append(
+                    properties.LonghandDeclaration(
+                        longhand, value, declaration.important, position
+                    )
+                )
+        return serialize_declaration_block(longhands)
+
+    parts = []
+    for piece in _declaration_runs(validated):
+        if piece[0] == "run":
+            text = serialize_declaration_block(piece[1])
+            if text:
+                parts.append(text)
+        else:
+            _, declaration, name = piece
+            value = component_values_text(declaration.value).strip()
+            parts.append(
+                f"{name}: {value}"
+                + (" !important" if declaration.important else "")
+                + ";"
+            )
+    if not parts:
+        return ""
+    return "; ".join(part[:-1] for part in parts) + ";"
+
+
 def serialize_declaration_block(longhands, *, computed=False):
     """CSSOM's "serialize a CSS declaration block" over
     :class:`~fastenough.css.properties.LonghandDeclaration` objects, as
@@ -1192,12 +1540,15 @@ def serialize_declaration_block(longhands, *, computed=False):
 # -- Rules and style sheets ------------------------------------------------------
 
 
-def serialize_rule(rule):
+def serialize_rule(rule, *, include_unsupported=False):
     """CSSOM's "serialize a CSS rule" for every rule of a parsed sheet.
 
     A style rule is the serialized selector group, ``" {"``, the
-    declaration block (from :attr:`~fastenough.css.stylesheet.StyleRule.longhands`,
-    so unknown properties stay dropped), the nested rules and ``"}"``: on
+    declaration block (from :attr:`~fastenough.css.stylesheet.StyleRule.longhands`
+    by default, and through :func:`serialize_declaration_list` with
+    ``include_unsupported=True``, so unknown properties stay dropped in
+    the default, as a browser's ``cssText`` drops them), the nested rules
+    and ``"}"``: on
     one line when there are no nested rules (``a { color: red; }``,
     ``a { }``), otherwise the declarations and each child rule on their
     own lines, as the CSSOM draft and WPT's
@@ -1208,7 +1559,7 @@ def serialize_rule(rule):
     keeps the text linear in nesting depth. A
     :class:`~fastenough.css.stylesheet.NestedDeclarationsRule` serializes
     as its declaration block alone (CSS Nesting's ``cssom``), and one with
-    no valid longhands is the empty string, which a parent skips.
+    nothing to write is the empty string, which a parent skips.
 
     ``@media``, ``@supports`` and ``@layer`` blocks serialize their parsed
     media, condition and name, the child rules indented like a style
@@ -1226,10 +1577,10 @@ def serialize_rule(rule):
     Deeply nested rules serialize through an explicit stack, so nesting
     depth is no limit, like the parser.
     """
-    return _rule_text(rule)
+    return _rule_text(rule, include_unsupported)
 
 
-def serialize_stylesheet(sheet, *, include_imports=False):
+def serialize_stylesheet(sheet, *, include_imports=False, include_unsupported=False):
     """Serialize a :class:`~fastenough.css.stylesheet.StyleSheet`.
 
     The rules are joined by newlines. An :class:`ImportRule` serializes as
@@ -1250,6 +1601,9 @@ def serialize_stylesheet(sheet, *, include_imports=False):
     end the import section and drop it on reparse; the imports after the
     last kept one are the ones inlined, which keeps every rule's position.
     This is the CSS inliner's main need.
+
+    ``include_unsupported`` is :func:`serialize_declaration_list`'s flag,
+    honored by the inlined imports too.
     """
     cutoff = _inline_cutoff(sheet.rules) if include_imports else -1
     parts = []
@@ -1261,11 +1615,11 @@ def serialize_stylesheet(sheet, *, include_imports=False):
             and rule.stylesheet is not None
             and not _sheet_has_imports(rule.stylesheet)
         ):
-            text = _inlined_import_text(rule)
+            text = _inlined_import_text(rule, include_unsupported)
             if text:
                 parts.append(text)
             continue
-        text = _rule_text(rule)
+        text = _rule_text(rule, include_unsupported)
         if text:
             parts.append(text)
     return "\n".join(parts)
@@ -1276,17 +1630,20 @@ def _layer_path_text(segments):
     return ".".join(serialize_identifier(segment) for segment in segments)
 
 
-def _visible_children(rules):
+def _visible_children(rules, include_unsupported):
     """The child rules whose serialization is not the empty string.
 
     CSSOM's group serializations skip a rule that serializes to ``""``,
-    which here is a nested declarations rule with no valid longhands.
+    which here is a nested declarations rule with nothing to write: no
+    valid longhands (the default), or with the unsupported kept, no
+    declarations at all (an empty run never becomes a rule, but a rule
+    built by hand or by a later change can be empty).
     """
     result = []
     for child in rules:
         # A declaration block serializes to "" exactly when it is empty.
         if isinstance(child, stylesheet.NestedDeclarationsRule) and not (
-            child.longhands
+            child.declarations if include_unsupported else child.longhands
         ):
             continue
         result.append(child)
@@ -1307,7 +1664,21 @@ def _block_header(rule):
     return "@layer " + _layer_path_text(rule.name) + " {"
 
 
-def _start_rule(rule, prefix, lines):
+def _rule_declarations_text(rule, include_unsupported):
+    """One rule's declaration block text.
+
+    The default mode uses the rule's precomputed ``longhands`` (built at
+    parse time), which is the same output ``serialize_declaration_list``
+    validates without the re-validation cost. With the flag the raw
+    ``declarations`` are revalidated, because the unvalidated ones between
+    them decide the runs.
+    """
+    if not include_unsupported:
+        return serialize_declaration_block(rule.longhands)
+    return serialize_declaration_list(rule.declarations, include_unsupported=True)
+
+
+def _start_rule(rule, prefix, lines, include_unsupported):
     """Write one rule's own lines, returning its open group frame or None.
 
     ``prefix`` applies to the rule's first line only, so a parent indents
@@ -1321,14 +1692,14 @@ def _start_rule(rule, prefix, lines):
     if isinstance(rule, stylesheet.NestedDeclarationsRule):
         # CSS Nesting's cssom: the nested declarations rule is its
         # declaration block, with no selector and no braces.
-        text = serialize_declaration_block(rule.longhands)
+        text = _rule_declarations_text(rule, include_unsupported)
         if text:
             lines.append(prefix + text)
         return None
     if isinstance(rule, stylesheet.StyleRule):
         header = f"{serialize_selector(rule.selector)} {{"
-        decls = serialize_declaration_block(rule.longhands)
-        children = _visible_children(rule.rules)
+        decls = _rule_declarations_text(rule, include_unsupported)
+        children = _visible_children(rule.rules, include_unsupported)
         if not children:
             lines.append(
                 f"{prefix}{header} {decls} }}" if decls else prefix + header + " }"
@@ -1342,7 +1713,7 @@ def _start_rule(rule, prefix, lines):
     if isinstance(
         rule, (stylesheet.MediaRule, stylesheet.SupportsRule, stylesheet.LayerBlockRule)
     ):
-        children = _visible_children(rule.rules)
+        children = _visible_children(rule.rules, include_unsupported)
         header = prefix + _block_header(rule)
         if not children:
             lines.append(header + " }")
@@ -1362,7 +1733,7 @@ def _start_rule(rule, prefix, lines):
     raise TypeError(f"cannot serialize a rule of type {type(rule).__name__}")
 
 
-def _rule_text(rule):
+def _rule_text(rule, include_unsupported):
     """One rule's serialization, nested rules included, iteratively.
 
     The parser walks deeply nested blocks with an explicit stack; this
@@ -1372,7 +1743,7 @@ def _rule_text(rule):
     stack = []
     current, prefix = rule, ""
     while True:
-        frame = _start_rule(current, prefix, lines)
+        frame = _start_rule(current, prefix, lines, include_unsupported)
         if frame is None:
             while True:
                 if not stack:
@@ -1482,13 +1853,17 @@ def _wrap_block(header, items):
     return header + " {\n" + items + "\n}"
 
 
-def _group_items(rules):
+def _group_items(rules, include_unsupported):
     """A group's child rules, each one's first line indented two spaces."""
-    items = [text for text in (_rule_text(rule) for rule in rules) if text]
+    items = [
+        text
+        for text in (_rule_text(rule, include_unsupported) for rule in rules)
+        if text
+    ]
     return "\n".join("  " + item for item in items)
 
 
-def _inlined_import_text(rule):
+def _inlined_import_text(rule, include_unsupported):
     """A loaded import's contents, wrapped so the meaning stays the same.
 
     The wraps nest media outermost, supports, then layer, because the
@@ -1506,12 +1881,12 @@ def _inlined_import_text(rule):
     """
     token = _URL_BASE.set(rule.url if rule.url is not None else rule.href)
     try:
-        return _inlined_import_body(rule)
+        return _inlined_import_body(rule, include_unsupported)
     finally:
         _URL_BASE.reset(token)
 
 
-def _inlined_import_body(rule):
+def _inlined_import_body(rule, include_unsupported):
     """:func:`_inlined_import_text` without the URL context."""
     wraps = []
     if rule.layer is not None:
@@ -1526,10 +1901,13 @@ def _inlined_import_body(rule):
     if not wraps:
         return "\n".join(
             text
-            for text in (_rule_text(child) for child in rule.stylesheet.rules)
+            for text in (
+                _rule_text(child, include_unsupported)
+                for child in rule.stylesheet.rules
+            )
             if text
         )
-    body = _group_items(rule.stylesheet.rules)
+    body = _group_items(rule.stylesheet.rules, include_unsupported)
     for index, header in enumerate(wraps):
         items = body if index == 0 else "  " + body
         body = _wrap_block(header, items)

@@ -333,6 +333,96 @@ def test_border_width_keywords_compute_to_pixels():
     assert style["border-bottom-width"] == 5.0
 
 
+# -- Roadmap step 9a: the common properties -----------------------------------------
+
+
+def test_opacity_clamps_and_does_not_inherit():
+    document, resolver = resolve(
+        '<div class="parent" style="opacity: 1.5">x<span>y</span></div>', ""
+    )
+
+    assert resolver.computed_style(document.query_selector(".parent"))["opacity"] == 1.0
+    # opacity is not inherited; the span takes its initial value.
+    assert resolver.computed_style(document.query_selector("span"))["opacity"] == 1.0
+
+
+def test_cursor_and_pointer_events_inherit():
+    document, resolver = resolve(
+        '<p style="cursor: wait; pointer-events: none"><span>x</span></p>', ""
+    )
+
+    assert resolver.computed_style(document.query_selector("span"))["cursor"] == "wait"
+    assert (
+        resolver.computed_style(document.query_selector("span"))["pointer-events"]
+        == "none"
+    )
+
+
+def test_the_font_shorthand_resets_line_height():
+    style = ".outer { line-height: 3 } .inner { font: 12px serif }"
+    document, resolver = resolve(
+        '<div class="outer"><p class="inner">x</p></div>', style
+    )
+
+    # The font shorthand resets line-height to normal even though the
+    # longhand inherits.
+    assert resolver.computed_style(document.query_selector(".inner"))[
+        "line-height"
+    ] == ("normal")
+    assert (
+        resolver.computed_style(document.query_selector(".inner"))["font-size"] == 12.0
+    )
+
+
+def test_font_width_computes_to_a_percentage_and_inherits():
+    document, resolver = resolve(
+        '<p style="font-width: condensed"><span>x</span></p>', ""
+    )
+
+    assert resolver.computed_style(document.query_selector("p"))[
+        "font-width"
+    ] == values.Percentage(75)
+    assert resolver.computed_style(document.query_selector("span"))[
+        "font-width"
+    ] == values.Percentage(75)
+
+
+def test_outline_and_gap_compute():
+    style = """
+      .x { outline: 4px solid red; gap: 2px 3px }
+      .y { outline: auto; row-gap: thin }
+    """
+    document, resolver = resolve('<div class="x">a</div><p class="y">b</p>', style)
+    x = resolver.computed_style(document.query_selector(".x"))
+    y = resolver.computed_style(document.query_selector(".y"))
+
+    assert x["outline-width"] == 4.0
+    assert x["outline-color"] == values.Color(255, 0, 0)
+    assert (x["row-gap"], x["column-gap"]) == (2.0, 3.0)
+    # outline: auto keeps the color keyword and zeroes the width.
+    assert y["outline-style"] == "auto"
+    assert y["outline-color"] == "auto"
+    assert y["outline-width"] == 0.0
+    assert y["row-gap"] == 1.0
+
+
+def test_flex_and_alignment_compute_as_specified():
+    style = ".x { flex: 1 2 30px; place-items: center; order: 2 }"
+    document, resolver = resolve('<div class="x">x</div>', style)
+    style = resolver.computed_style(document.query_selector(".x"))
+
+    assert (style["flex-grow"], style["flex-shrink"]) == (1, 2)
+    assert style["flex-basis"] == 30.0
+    assert style["order"] == 2
+    assert style["align-items"] == "center"
+    assert style["justify-items"] == "center"
+
+
+def test_z_index_math_function_rounds_half_towards_infinity():
+    document, resolver = resolve('<p style="z-index: calc(1.5)">x</p>', "")
+    assert resolver.computed_style(document.query_selector("p"))["z-index"] == 2
+
+
 def test_css_wide_keywords():
     style = """
       .parent { color: red; margin-top: 5px }

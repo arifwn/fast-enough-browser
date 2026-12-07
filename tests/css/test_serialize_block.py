@@ -28,11 +28,24 @@ def _is_component_tuple(value):
     )
 
 
+def _is_cursor_tuple(value):
+    """Whether a value is ``cursor``'s ``(sources, keyword)`` shape, whose
+    sources hold URL tokens that do not compare by value."""
+    return (
+        isinstance(value, tuple)
+        and len(value) == 2
+        and isinstance(value[0], tuple)
+        and isinstance(value[1], str)
+        and bool(value[0])
+        and all(isinstance(item, tuple) and len(item) == 3 for item in value[0])
+    )
+
+
 def _equal(first, second):
     """Round-trip equality, as in test_serialize.py: math functions compare
     after specified-time simplification, pending values through their source
-    text, colors through their serialized form, and custom property tuples
-    through their source text."""
+    text, colors through their serialized form, custom property tuples and
+    cursor images through their source text."""
     if isinstance(first, values.Calc) and isinstance(second, values.Calc):
         return _calc.simplify_specified(first.expression) == _calc.simplify_specified(
             second.expression
@@ -45,8 +58,18 @@ def _equal(first, second):
         ) == parser.source_text(second.value)
     if isinstance(first, values.Color) and isinstance(second, values.Color):
         return values.serialize_color(first) == values.serialize_color(second)
+    if _is_cursor_tuple(first) or _is_cursor_tuple(second):
+        return serialize.serialize_specified("cursor", first) == (
+            serialize.serialize_specified("cursor", second)
+        )
     if _is_component_tuple(first) or _is_component_tuple(second):
         return parser.source_text(first) == parser.source_text(second)
+    if isinstance(first, tuple) and isinstance(second, tuple):
+        # Radius pairs and shadow lists: element-wise, so a math function
+        # inside one element still compares through its simplification.
+        return len(first) == len(second) and all(
+            _equal(one, other) for one, other in zip(first, second, strict=True)
+        )
     return first == second
 
 
@@ -143,6 +166,58 @@ def _shorthand_values(name, text):
         ("text-decoration", "none solid currentcolor", ""),
         ("background", "red", "rgb(255, 0, 0)"),
         ("background", "transparent", "rgba(0, 0, 0, 0)"),
+        # Roadmap step 9a: the new shorthands, shortest forms first.
+        ("outline", "2px solid red", "2px solid rgb(255, 0, 0)"),
+        ("outline", "solid", "solid"),
+        ("outline", "auto", "auto"),
+        ("outline", "2px auto", "2px auto"),
+        # A style and color both auto collapse into one auto.
+        ("outline", "auto auto", "auto"),
+        # The color's auto is the initial value, so it is omitted.
+        ("outline", "auto solid", "solid"),
+        ("outline", "2px dotted", "2px dotted"),
+        ("outline", "medium none auto", ""),
+        ("font", "12px serif", "12px serif"),
+        ("font", "12px/1.5 serif", "12px/1.5 serif"),
+        (
+            "font",
+            "bold italic large Palatino, serif",
+            "italic bold large Palatino, serif",
+        ),
+        ("font", "normal small-caps 120%/120% fantasy", "small-caps 120%/120% fantasy"),
+        # A system font expansion writes its fixed values.
+        ("font", "menu", "13px system-ui"),
+        ("font", "caption", "13px system-ui"),
+        ("flex", "1", "1"),
+        ("flex", "none", "none"),
+        ("flex", "auto", "auto"),
+        ("flex", "0 1 auto", "0 auto"),
+        ("flex", "1 2 30px", "1 2 30px"),
+        ("flex", "2 1 0px", "2"),
+        ("flex-flow", "row wrap", "wrap"),
+        ("flex-flow", "column nowrap", "column"),
+        ("flex-flow", "row nowrap", ""),
+        ("gap", "1px", "1px"),
+        ("gap", "1px 2px", "1px 2px"),
+        ("gap", "normal normal", "normal"),
+        ("place-content", "center", "center"),
+        ("place-content", "center start", "center start"),
+        # The align side serializes "first baseline" as "baseline", and the
+        # omitted justify side defaults to start.
+        ("place-content", "first baseline", "baseline"),
+        ("place-content", "last baseline center", "last baseline center"),
+        ("place-items", "center", "center"),
+        ("place-items", "safe center legacy left", "safe center legacy left"),
+        ("place-self", "auto", "auto"),
+        ("place-self", "first baseline", "baseline"),
+        ("place-self", "baseline left", "baseline left"),
+        # The stretch items.
+        ("border-radius", "4em", "4em"),
+        ("border-radius", "1px 2px 1px 2px", "1px 2px"),
+        ("border-radius", "1px 2px 3px 4px", "1px 2px 3px 4px"),
+        ("border-radius", "2em 1em 4em / 0.5em 3em", "2em 1em 4em / 0.5em 3em"),
+        ("border-radius", "10% / 5%", "10% / 5%"),
+        ("border-radius", "5px 5px 5px 5px / 2px", "5px / 2px"),
     ],
 )
 def test_serialize_shorthand(name, text, expected):
@@ -151,7 +226,22 @@ def test_serialize_shorthand(name, text, expected):
 
 
 def test_serialize_shorthand_keywords():
-    for name in ("margin", "border", "overflow", "list-style", "background"):
+    for name in (
+        "margin",
+        "border",
+        "overflow",
+        "list-style",
+        "background",
+        "outline",
+        "font",
+        "flex",
+        "flex-flow",
+        "gap",
+        "place-content",
+        "place-items",
+        "place-self",
+        "border-radius",
+    ):
         for keyword in ("initial", "inherit", "unset", "revert", "revert-layer"):
             parsed = _shorthand_values(name, keyword)
             assert serialize.serialize_shorthand(name, parsed) == keyword
@@ -330,6 +420,29 @@ def test_serialize_declaration_block(text, expected):
         "margin: var(--m)",
         "padding: var(--p); padding-top: 2px",
         "color: var(--c, red) !important",
+        # Roadmap step 9a: the new shorthands and longhands.
+        "outline: 2px solid red",
+        "outline: auto",
+        "outline-width: 2px; outline-style: solid; outline-color: red",
+        "font: 12px/1.5 Arial, serif",
+        "font: bold small-caps 12px/1.5 serif",
+        "font: menu",
+        "font: 12px serif; font-weight: bold",
+        "flex: 1",
+        "flex: 1 2 30px",
+        "flex-flow: column wrap",
+        "gap: 1px 2em",
+        "place-content: center start",
+        "place-items: center legacy left",
+        "place-self: first baseline",
+        "z-index: 3",
+        "opacity: 0.5",
+        "cursor: url(a.png) 2 3, pointer",
+        # The stretch items.
+        "border-radius: 2em 1em 4em / 0.5em 3em",
+        "border-top-left-radius: 5px 10%",
+        "box-shadow: inset 1px 2px 3px red, 0 0 5px",
+        "text-shadow: red 1px 2px",
     ],
 )
 def test_block_round_trip(text):
@@ -379,6 +492,12 @@ _A = (
     "outside",
     "inside",
     "wavy",
+    # Roadmap step 9a: alignment and flex keywords that fit many slots.
+    "center",
+    "start",
+    "normal",
+    "dotted",
+    "auto",
 )
 _N = ("1", "1.5", "2")
 _POOL = (
@@ -410,6 +529,49 @@ _POOL = (
     "padding: var(--p)",
     "--x: {a}",
     "--y: var(--x)",
+    # Roadmap step 9a.
+    "outline: {a} solid red",
+    "outline-width: {a}",
+    "outline-style: {a}",
+    "outline-offset: {a}",
+    "outline: auto",
+    "font: 12px/1.5 Arial, serif",
+    "font: bold small-caps 12px/1.5 serif",
+    "font: {n} 12px serif",
+    "font-width: {a}",
+    "font-variant-caps: small-caps",
+    "flex: {n}",
+    "flex: {n} 2 30px",
+    "flex: {a}",
+    "flex-grow: {n}",
+    "flex-shrink: {n}",
+    "flex-basis: {a}",
+    "flex-flow: column {a}",
+    "flex-direction: {a}",
+    "order: {n}",
+    "gap: {a} {b}",
+    "row-gap: {a}",
+    "column-gap: {a}",
+    "justify-content: {a}",
+    "align-content: {a}",
+    "align-items: {a}",
+    "align-self: {a}",
+    "justify-items: {a}",
+    "justify-self: {a}",
+    "place-content: center {a}",
+    "place-items: {a} center",
+    "place-self: {a} start",
+    "z-index: {n}",
+    "opacity: {n}",
+    "pointer-events: {a}",
+    "cursor: {a}",
+    # The stretch items.
+    "border-radius: {a} {b}",
+    "border-radius: {a} {b} / {a} {b}",
+    "border-top-left-radius: {a} {b}",
+    "box-shadow: {a} {b} inset",
+    "box-shadow: red {a} {b}",
+    "text-shadow: red {a} {b}",
 )
 
 
