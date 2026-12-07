@@ -1481,7 +1481,9 @@ def _background_text(mapping):
         origin = mapping["background-origin"][index]
         clip = mapping["background-clip"][index]
         if origin != "padding-box" or clip != "border-box":
-            if origin == clip:
+            if clip == "text" and origin == "border-box":
+                layer.append("text")
+            elif origin == clip:
                 layer.append(origin)
             else:
                 layer.append(origin)

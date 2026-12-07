@@ -527,7 +527,7 @@ def test_computed_radial_gradient_resolves_its_size():
     document, resolver = resolve(
         "<p class='a'>x</p>",
         ".a { background-image:"
-        " radial-gradient(circle 2em at right 10px top, red, blue); }",
+        " radial-gradient(circle 2em at right 10px top 0%, red, blue); }",
     )
     gradient = resolver.computed_style(document.query_selector(".a"))[
         "background-image"

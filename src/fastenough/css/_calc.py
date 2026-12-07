@@ -234,11 +234,12 @@ def parse(item, context, *, minimum=None, maximum=None):
     ``item`` is a single component value (typically the one item of a
     declaration value). Returns a specified
     :class:`~fastenough.css.values.Calc` carrying the property's
-    ``minimum``/``maximum`` range, or ``None`` when the input is not a closed
-    math function of the four, has invalid syntax, nests past
+    ``minimum``/``maximum`` range, or ``None`` when the input is not a
+    math function of the four (one cut off at the end of input counts as
+    closed, as CSS Syntax closes it), has invalid syntax, nests past
     ``MAX_CALC_DEPTH``, or its type does not match ``context``.
     """
-    if not isinstance(item, _parser.Function) or not item.closed:
+    if not isinstance(item, _parser.Function):
         return None
     name = _ascii_lower(item.name)
     if name not in MATH_FUNCTIONS:
@@ -413,14 +414,12 @@ def _parse_value(item, context, depth):
             return float(constant), _NUMBER_TYPE
         return None
     if isinstance(item, _parser.SimpleBlock):
-        if item.type != "()" or not item.closed:
+        if item.type != "()":
             return None
         if depth + 1 > MAX_CALC_DEPTH:
             return None
         return _parse_sum(item.content, context, depth + 1)
     if isinstance(item, _parser.Function):
-        if not item.closed:
-            return None
         name = _ascii_lower(item.name)
         if name not in MATH_FUNCTIONS or depth + 1 > MAX_CALC_DEPTH:
             return None

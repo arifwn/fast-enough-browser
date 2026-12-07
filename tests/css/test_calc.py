@@ -102,10 +102,6 @@ def test_valid_math_function_syntax(text):
         "calc(1px 2px)",
         "calc(foo(1px))",
         "calc(1px + foo)",
-        "calc((1px",
-        "calc(1px",
-        "min(1px, 2px",
-        "clamp((1px), (2px), (3px)",
         # A bare - before a paren or a function is not a <calc-value>.
         "calc(-(1px))",
         "calc(1px * -(2px))",
@@ -114,6 +110,16 @@ def test_valid_math_function_syntax(text):
 )
 def test_invalid_math_function_syntax(text):
     assert declared("width", text) is None
+
+
+@pytest.mark.parametrize(
+    "text", ["calc((1px", "calc(1px", "min(1px, 2px", "clamp((1px), (2px), (3px)"]
+)
+def test_math_functions_cut_off_at_the_end_of_input_are_closed(text):
+    # CSS Syntax closes a function or block the input ends inside, as
+    # browsers do, and the serializer writes it closed, so rejecting it
+    # broke the serializer's one-pass fixed point (9b review).
+    assert declared("width", text) is not None
 
 
 @pytest.mark.parametrize("text", ["min(1px)", "min(1px, 2px)", "min(1px, 2px, 3px)"])

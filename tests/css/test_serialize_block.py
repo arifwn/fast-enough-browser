@@ -203,6 +203,10 @@ def _shorthand_values(name, text):
         ("background", "repeat-x", "repeat-x"),
         ("background", "content-box", "content-box"),
         ("background", "padding-box content-box", "padding-box content-box"),
+        # Backgrounds 4's clip-only value, with and without an origin.
+        ("background", "text", "text"),
+        ("background", "border-box text", "text"),
+        ("background", "text padding-box", "padding-box text"),
         ("list-style", "none disc", "disc"),
         ("list-style", "none url(a.png)", 'none url("a.png")'),
         ("list-style", "square url(a.png)", 'square url("a.png")'),

@@ -1073,9 +1073,11 @@ def _position_pair(first, second):
         return None
     if first[0] == "edge":
         if second[0] == "lp":
+            # Only a horizontal keyword may come first: ``top 10px`` is
+            # invalid, as ``10px left`` is.
             if first[1] in _POSITION_HORIZONTAL:
                 return Position(first[1], second[1])
-            return Position(second[1], first[1])
+            return None
         if second[0] == "edge":
             first_horizontal = first[1] in _POSITION_HORIZONTAL
             second_horizontal = second[1] in _POSITION_HORIZONTAL
@@ -1159,14 +1161,18 @@ def _position_edge_form(items):
     return Position(axis_value(x_group), axis_value(y_group))
 
 
-def _parse_position_prefix(items):
+def _parse_position_prefix(items, *, background=False):
     """Parse the greediest valid ``<position>`` prefix of ``items``.
 
     Returns ``(Position, consumed)`` or ``(None, 0)``. Three or more
     components are only the edge-offset form, as Values 4's greedy parsing
-    requires; a two-component prefix is the two-value form.
+    requires; a two-component prefix is the two-value form. The three-value
+    form is ``<bg-position>`` only (``background=True``): Values 4 disallows
+    it in ``<position>``, so ``object-position`` and gradients reject it.
     """
     for count in range(min(4, len(items)), 0, -1):
+        if count == 3 and not background:
+            continue
         part = items[:count]
         if count >= 3:
             position = _position_edge_form(part)
@@ -1186,8 +1192,9 @@ def _parse_position_prefix(items):
     return None, 0
 
 
-def parse_position(component_values):
-    """Parse a complete ``<position>`` (``<bg-position>`` included).
+def parse_position(component_values, *, background=False):
+    """Parse a complete ``<position>``, or ``<bg-position>`` (which adds the
+    three-value form) with ``background=True``.
 
     Returns a :class:`Position` whose axes are keywords, length-percentages
     or ``(edge, offset)`` pairs, or ``None``. The shorthand parser uses
@@ -1198,7 +1205,7 @@ def parse_position(component_values):
     items = _significant(component_values)
     if not items:
         return None
-    position, consumed = _parse_position_prefix(items)
+    position, consumed = _parse_position_prefix(items, background=background)
     if position is None or consumed != len(items):
         return None
     return position
@@ -1344,8 +1351,11 @@ def _parse_radial_prelude(items):
         if name == "in":
             if interpolation is not None:
                 return None
+            started = shape is not None or size is not None or position is not None
             interpolation, index = _parse_interpolation(items, index)
-            if interpolation is None:
+            # The method goes before or after the whole shape, size and
+            # position group, never inside it.
+            if interpolation is None or (started and index < len(items)):
                 return None
             continue
         if size is not None or position is not None:
@@ -1423,8 +1433,10 @@ def _parse_conic_prelude(items):
         if name == "in":
             if interpolation is not None:
                 return None
+            started = angle is not None or position is not None
             interpolation, index = _parse_interpolation(items, index)
-            if interpolation is None:
+            # Before or after the whole ``from``/``at`` group, never inside.
+            if interpolation is None or (started and index < len(items)):
                 return None
             continue
         return None
@@ -1469,7 +1481,9 @@ def _parse_stops(segments, *, angular):
 
 def _parse_gradient(function, name):
     spec = _GRADIENT_FUNCTIONS.get(name)
-    if spec is None or not function.closed:
+    # An unclosed function (cut off at the end of input) is closed by the
+    # parser's rules, as browsers accept it.
+    if spec is None:
         return None
     kind, repeating = spec
     segments = _gradient_segments(function.arguments)

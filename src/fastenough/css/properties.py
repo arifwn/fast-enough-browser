@@ -2972,7 +2972,7 @@ def _parse_background_image(items):
 def _parse_background_position(items):
     layers = []
     for segment in _comma_layers(items):
-        position = values.parse_position(segment)
+        position = values.parse_position(segment, background=True)
         if position is None:
             return None
         layers.append(position)
@@ -3138,6 +3138,7 @@ def _parse_background_layer(components, final):
     """One ``<bg-layer>`` or ``<final-bg-layer>``; ``None`` when invalid."""
     image = position = size = repeat = attachment = None
     boxes = []
+    clip_only = False
     color = None
     index = 0
     count = len(components)
@@ -3152,7 +3153,9 @@ def _parse_background_layer(components, final):
         if position is None:
             prefix = None
             for length in range(min(4, count - index), 0, -1):
-                candidate = values.parse_position(components[index : index + length])
+                candidate = values.parse_position(
+                    components[index : index + length], background=True
+                )
                 if candidate is not None:
                     prefix = (candidate, length)
                     break
@@ -3197,10 +3200,14 @@ def _parse_background_layer(components, final):
                 attachment = name
                 index += 1
                 continue
-        if len(boxes) < 2 and isinstance(component, tokenizer.IdentToken):
+        if isinstance(component, tokenizer.IdentToken):
             name = _ascii_lower(component.value)
-            if name in _BACKGROUND_VISUAL_BOXES:
+            if name in _BACKGROUND_VISUAL_BOXES and len(boxes) + clip_only < 2:
                 boxes.append(name)
+                index += 1
+                continue
+            if name == "text" and not clip_only and len(boxes) < 2:
+                clip_only = True
                 index += 1
                 continue
         if final and color is None:
@@ -3211,8 +3218,14 @@ def _parse_background_layer(components, final):
                 continue
         return None
 
-    origin = boxes[0] if boxes else "padding-box"
-    clip = boxes[1] if len(boxes) == 2 else (boxes[0] if boxes else "border-box")
+    if clip_only:
+        # Backgrounds 4: a value only background-clip takes sets the clip,
+        # and the origin to border-box unless a <visual-box> sets it.
+        origin = boxes[0] if boxes else "border-box"
+        clip = "text"
+    else:
+        origin = boxes[0] if boxes else "padding-box"
+        clip = boxes[1] if len(boxes) == 2 else (boxes[0] if boxes else "border-box")
     return {
         "background-image": "none" if image is None else image,
         "background-position": position
@@ -3232,7 +3245,9 @@ def _parse_background(items):
 
     ``<bg-layer>#, <final-bg-layer>``: a list of layers, the color only in
     the last one, one visual box setting origin and clip and two setting
-    them in that order. Every background longhand is reset.
+    them in that order (Backgrounds 4 adds ``text``, which sets the clip and,
+    with no visual box, the origin to border-box). Every background longhand
+    is reset.
     """
     segments = []
     current = []

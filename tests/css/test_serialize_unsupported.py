@@ -406,6 +406,30 @@ _FUZZ_NAMES = [
 ]  # fmt: skip
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a{background-image: linear-gradient(red, blue",
+        "a{background: conic-gradient(from 1turn, red, blue",
+        "a{width: calc(1px + 2px",
+        "a{width: min(1px, calc(2px",
+        "a{background-image: url('x'",
+    ],
+)
+@pytest.mark.parametrize("include_unsupported", [False, True])
+def test_input_cut_off_at_the_end_settles_after_one_pass(text, include_unsupported):
+    # The serializer writes a function the input ended inside closed, so
+    # the parser must accept it unclosed too (9b review).
+    first = serialize.serialize_stylesheet(
+        css.parse_stylesheet(text), include_unsupported=include_unsupported
+    )
+    second = serialize.serialize_stylesheet(
+        css.parse_stylesheet(first), include_unsupported=include_unsupported
+    )
+    assert first == second
+    assert first != "a { }"
+
+
 @pytest.mark.parametrize("seed", range(300))
 def test_random_junk_settles_after_one_pass(seed):
     # Reparsing can normalize once (a dropped nested rule merges the blocks

@@ -1425,7 +1425,6 @@ def test_invalid_background_images(text):
         ("10px 20px", values.Position(L(10, "px"), L(20, "px"))),
         ("top left", values.Position("left", "top")),
         ("left 10px", values.Position("left", L(10, "px"))),
-        ("top 10px", values.Position(L(10, "px"), "top")),
         (
             "right 10px bottom 2em",
             values.Position(("right", L(10, "px")), ("bottom", L(2, "em"))),
@@ -1463,10 +1462,100 @@ def test_background_position_forms(text, expected):
         "center 10px top 20px",
         "top 10px top 20px",
         "left / cover",
+        # Two values put the horizontal one first, as ``10px left`` shows.
+        "top 10px",
+        "bottom 10%",
+        "10px left",
     ],
 )
 def test_invalid_background_positions(text):
     assert properties.parse_declaration("background-position", text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "object-position: left top 10px",
+        "object-position: left 10px top",
+        "object-position: center top 10px",
+        "background-image: radial-gradient(at left top 10px, red, blue)",
+        "background-image: conic-gradient(at left 10px top, red, blue)",
+    ],
+)
+def test_the_three_value_position_is_for_backgrounds_only(text):
+    # Values 4 section 8.3 disallows it generically; ``<bg-position>``
+    # (the longhand and the shorthand) keeps it.
+    name, _, value = text.partition(": ")
+    assert properties.parse_declaration(name, value) is None
+
+
+def test_four_value_positions_work_outside_backgrounds():
+    assert properties.parse_declaration("object-position", "right 10px bottom 5px") == {
+        "object-position": values.Position(
+            ("right", L(10, "px")), ("bottom", L(5, "px"))
+        )
+    }
+    background = properties.parse_declaration("background", "left top 10px / 5px")
+    assert background["background-position"] == (
+        values.Position("left", ("top", L(10, "px"))),
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "valid"),
+    [
+        ("radial-gradient(in srgb circle at left, red, blue)", True),
+        ("radial-gradient(circle at left in srgb, red, blue)", True),
+        ("radial-gradient(circle in srgb at left, red, blue)", False),
+        ("radial-gradient(circle in srgb 10px, red, blue)", False),
+        ("conic-gradient(in srgb from 10deg at left, red, blue)", True),
+        ("conic-gradient(from 10deg at left in srgb, red, blue)", True),
+        ("conic-gradient(from 10deg in srgb at left, red, blue)", False),
+    ],
+)
+def test_the_interpolation_method_sits_outside_the_prelude_group(text, valid):
+    result = properties.parse_declaration("background-image", text)
+    assert (result is not None) is valid
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("background-image", "linear-gradient(red, blue"),
+        ("background-image", "conic-gradient(from 1turn, red, blue"),
+        ("width", "calc(1px + 2px"),
+        ("width", "calc((1px + 2px"),
+        ("width", "min(1px, calc(2px"),
+    ],
+)
+def test_functions_cut_off_at_the_end_of_input_are_closed(name, text):
+    # CSS Syntax closes them, as browsers do; rejecting them broke the
+    # serializer's one-pass fixed point, which writes them closed.
+    assert properties.parse_declaration(name, text) is not None
+
+
+@pytest.mark.parametrize(
+    ("text", "origin", "clip"),
+    [
+        ("text", "border-box", "text"),
+        ("url(x.png) text", "border-box", "text"),
+        ("padding-box text", "padding-box", "text"),
+        ("text content-box", "content-box", "text"),
+    ],
+)
+def test_the_background_shorthand_takes_a_clip_only_value(text, origin, clip):
+    # Backgrounds 4 section 2.12: a value only background-clip takes sets
+    # the clip, and the origin to border-box unless a visual box sets it.
+    result = properties.parse_declaration("background", text)
+    assert result["background-origin"] == (origin,)
+    assert result["background-clip"] == (clip,)
+
+
+@pytest.mark.parametrize(
+    "text", ["text text", "padding-box content-box text", "text border-box padding-box"]
+)
+def test_invalid_clip_only_backgrounds(text):
+    assert properties.parse_declaration("background", text) is None
 
 
 @pytest.mark.parametrize(
@@ -1615,7 +1704,6 @@ def test_background_shorthand_layers_and_defaults():
         "url(a) unknown",
         "repeat-x repeat-y",
         "border-box content-box padding-box",
-        "text",
     ],
 )
 def test_invalid_background_shorthands(text):
