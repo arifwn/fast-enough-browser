@@ -1706,3 +1706,16 @@ def test_ten_thousand_oklch_declarations_scale_linearly():
     small = measure(2_500)
     large = measure(10_000)
     assert large < small * 10, f"4x the declarations took {large / small:.1f}x as long"
+
+
+def test_a_wide_color_mix_scales_linearly():
+    # The item stack once popped from the front of a list, which made a mix of
+    # n colors quadratic.
+    def measure(count):
+        text = "color-mix(in oklch, " + ", ".join(["red", "blue"] * (count // 2)) + ")"
+        mix = values.parse_color(parser.parse_component_value_list(text))
+        return _best_time(lambda: values.resolve_color(mix), runs=3)
+
+    small = measure(10_000)
+    large = measure(40_000)
+    assert large < small * 6, f"4x the colors took {large / small:.1f}x as long"

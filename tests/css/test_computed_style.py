@@ -624,8 +624,9 @@ def test_color_mix_resolves_currentcolor_at_compute_time():
         ".child { color: color-mix(in srgb, currentcolor 50%, blue) }",
     )
     child = resolver.computed_style(document.query_selector(".child"))
-    # The color property's currentcolor is the inherited (parent) color.
-    assert child["color"] == values.Color(127.5, 0, 127.5)
+    # The color property's currentcolor is the inherited (parent) color, and
+    # a mix in srgb computes to color(srgb ...) (CSS Color 5 §11.1).
+    assert child["color"] == values.ColorFunction("srgb", (0.5, 0, 0.5))
 
 
 def test_color_mix_computes_to_its_interpolation_space():

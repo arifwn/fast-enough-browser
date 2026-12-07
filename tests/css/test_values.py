@@ -504,9 +504,8 @@ def test_color_mix_premultiplies_alpha():
     color = _mixed(
         "color-mix(in srgb, rgb(100% 0% 0% / 0.7) 25%, rgb(0% 100% 0% / 0.2))"
     )
-    assert color.r / 255 == pytest.approx(0.53846, abs=1e-4)
-    assert color.g / 255 == pytest.approx(0.46154, abs=1e-4)
-    assert color.b == 0
+    assert color.space == "srgb"
+    assert color.channels == pytest.approx((0.53846, 0.46154, 0), abs=1e-4)
     assert color.alpha == pytest.approx(0.325)
 
 
@@ -516,7 +515,7 @@ def test_color_mix_percentage_normalization_and_alpha_scale():
     assert color.channels == pytest.approx((51.5117, 52.2151, 325.8412), abs=1e-3)
     assert color.alpha == pytest.approx(0.6)
     over = _mixed("color-mix(in srgb, red 80%, blue 80%)")
-    assert over == values.Color(127.5, 0, 127.5)
+    assert over == values.ColorFunction("srgb", (0.5, 0, 0.5))
     zero = _mixed("color-mix(in lch, purple 0%, plum 0%)")
     assert zero.alpha == 0
 
@@ -524,15 +523,91 @@ def test_color_mix_percentage_normalization_and_alpha_scale():
 @pytest.mark.parametrize(
     ("method", "expected"),
     [
-        ("shorter", values.Color(255, 0, 0)),
-        ("longer", values.Color(0, 255, 255)),
-        ("increasing", values.Color(255, 0, 0)),
-        ("decreasing", values.Color(0, 255, 255)),
+        ("shorter", values.ColorFunction("srgb", (1, 0, 0))),
+        ("longer", values.ColorFunction("srgb", (0, 1, 1))),
+        ("increasing", values.ColorFunction("srgb", (1, 0, 0))),
+        ("decreasing", values.ColorFunction("srgb", (0, 1, 1))),
     ],
 )
 def test_color_mix_hue_interpolation_methods(method, expected):
     text = f"color-mix(in hsl {method} hue, hsl(350 100% 50%), hsl(10 100% 50%))"
-    _assert_color(_mixed(text), expected, abs=0.5)
+    _assert_color(_mixed(text), expected, abs=0.002)
+
+
+@pytest.mark.parametrize("space", ["oklch", "lch", "hsl", "hwb"])
+def test_color_mix_does_not_premultiply_the_hue(space):
+    # Only the non-hue channels are premultiplied, so mixing a translucent
+    # color with itself keeps its hue (it once came out as hue / alpha).
+    color = {
+        "oklch": "oklch(0.6 0.1 100 / 0.5)",
+        "lch": "lch(60 30 100 / 0.5)",
+        "hsl": "hsl(120 50% 50% / 0.5)",
+        "hwb": "hwb(120 20% 30% / 0.5)",
+    }[space]
+    mixed = _mixed(f"color-mix(in {space}, {color} 30%, {color})")
+    same = values.resolve_color(values.parse_color(parse(color)))
+    expected = values.convert_color(same, "srgb")
+    if space in ("oklch", "lch"):
+        assert mixed == values.ColorFunction(space, same.channels, 0.5)
+    else:
+        assert mixed.space == "srgb"
+        assert (*mixed.channels, mixed.alpha) == pytest.approx(
+            (expected.r / 255, expected.g / 255, expected.b / 255, 0.5), abs=1e-9
+        )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # CSS Color 5 §11.1: the result of a mix is never a legacy rgb() color.
+        (
+            "color-mix(in srgb, peru 40%, palegoldenrod)",
+            "color(srgb 0.881569 0.75451 0.498824)",
+        ),
+        ("color-mix(in srgb, red, blue)", "color(srgb 0.5 0 0.5)"),
+        ("color-mix(in srgb, red)", "color(srgb 1 0 0)"),
+        ("color-mix(in hsl, red, blue)", "color(srgb 1 0 1)"),
+        ("color-mix(in hwb, red, blue)", "color(srgb 1 0 1)"),
+        # An hsl or hwb result with a missing component keeps its function
+        # (hwb's missing hue carries to hsl's, its analog).
+        (
+            "color-mix(in hsl, hwb(none 20% 30%), hwb(none 20% 30%))",
+            "hsl(none 55.555556% 45%)",
+        ),
+        (
+            "color-mix(in xyz, color(xyz 0 0 0), color(xyz 1 1 1))",
+            "color(xyz-d65 0.5 0.5 0.5)",
+        ),
+        # Out-of-gamut results are kept, not clamped to sRGB.
+        (
+            "color-mix(in srgb, color(srgb 1.5 -0.5 0), color(srgb 1.5 -0.5 0))",
+            "color(srgb 1.5 -0.5 0)",
+        ),
+    ],
+)
+def test_color_mix_result_forms(text, expected):
+    assert values.serialize_color(_mixed(text)) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("color-mix(in srgb, red calc(-10%), blue)", (0.0, None)),
+        ("color-mix(in srgb, red calc(150%), blue)", (100.0, None)),
+        ("color-mix(in srgb, red max(20%, 30%), blue)", (30.0, None)),
+    ],
+)
+def test_color_mix_math_percentages_clamp(text, expected):
+    mix = values.parse_color(parse(text))
+    assert tuple(percent for _color, percent in mix.items) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["color-mix(in srgb, red 101%, blue)", "color-mix(in srgb, red -1%, blue)"],
+)
+def test_color_mix_literal_percentages_outside_the_range_are_invalid(text):
+    assert values.parse_color(parse(text)) is None
 
 
 def test_color_mix_carries_missing_components():

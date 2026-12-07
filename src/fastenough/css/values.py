@@ -1630,7 +1630,11 @@ def _interpolate(a, b, progress, space, hue_method):
     else:
         alpha = factor_a * (1 - progress) + factor_b * progress
     if alpha:
-        result = [None if value is None else value / alpha for value in result]
+        # Un-premultiply; the hue was never premultiplied (CSS Color 4 §13.3).
+        result = [
+            value if value is None or index == hue_index else value / alpha
+            for index, value in enumerate(result)
+        ]
     del space
     return tuple(result), alpha
 
@@ -1649,17 +1653,38 @@ def mix_colors(mix, currentcolor=None):
     if len(prepared) == 1:
         channels, alpha = prepared[0]
     else:
+        # The item stack, with the first item on top (the end of the list),
+        # so each pop and push is O(1) and a wide mix stays linear.
         stack = list(zip(prepared, percentages, strict=True))
+        stack.reverse()
         while len(stack) >= 2:
-            (a, percent_a), (b, percent_b) = stack.pop(0), stack.pop(0)
+            (a, percent_a), (b, percent_b) = stack.pop(), stack.pop()
             combined = percent_a + percent_b
             progress = percent_b / combined if combined > 0 else 0.5
             channels, alpha = _interpolate(a, b, progress, mix.space, mix.hue)
-            stack.insert(0, ((channels, alpha), combined))
+            stack.append(((channels, alpha), combined))
         ((channels, alpha), _percent) = stack[0]
     if alpha is not None:
         alpha *= alpha_mult
-    return _from_space(channels, alpha, mix.space)
+    return _mix_result(channels, alpha, mix.space)
+
+
+def _mix_result(channels, alpha, space):
+    """The color a mix in ``space`` produces (CSS Color 5 §11.1's table).
+
+    A mix never yields a legacy :class:`Color`: srgb, hsl and hwb results are
+    ``color(srgb ...)``, unless an hsl or hwb result has a missing component
+    or alpha, which keeps its own function so ``none`` survives. ``xyz`` is
+    written as its ``xyz-d65`` alias. Out-of-gamut channels are kept.
+    """
+    if space in ("hsl", "hwb"):
+        if all(item is not None for item in channels) and alpha is not None:
+            convert = _hsl_to_srgb if space == "hsl" else _hwb_to_srgb
+            return ColorFunction("srgb", convert(*channels), alpha)
+        return ColorFunction(space, channels, alpha)
+    if space == "xyz":
+        space = "xyz-d65"
+    return ColorFunction(space, channels, alpha)
 
 
 def resolve_color(color, currentcolor=None):
@@ -1840,13 +1865,17 @@ def _parse_color_function(function):
 
 
 def _percentage_value(token):
-    """A color-mix() percentage: a bare percentage or a percentage math
-    function, or ``None`` when the token is not one."""
+    """A color-mix() ``<percentage [0,100]>``: a bare percentage or a
+    percentage math function, or ``None`` when the token is not one.
+
+    A literal outside 0-100% is invalid, while a math function's result is
+    clamped into the range, as CSS Values 4 does for range-restricted values.
+    """
     if isinstance(token, _tokens.PercentageToken):
         value = float(token.value)
-        if value < 0:
+        if not 0.0 <= value <= 100.0:
             return None
-        return min(value, 100.0)
+        return value
     if isinstance(token, _parser.Function):
         from . import _calc
 
@@ -1856,10 +1885,7 @@ def _percentage_value(token):
         calc = _calc.parse(token, _calc.PERCENTAGE)
         if calc is None:
             return None
-        value = _calc.numeric_value(calc)
-        if value < 0:
-            return None
-        return min(value, 100.0)
+        return _clamp(_calc.numeric_value(calc), 0.0, 100.0)
     return None
 
 
