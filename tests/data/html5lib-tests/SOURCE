@@ -4,7 +4,7 @@ html5lib-tests
 Upstream: https://github.com/html5lib/html5lib-tests
 Commit:   9329e64694e7835d0dcff9811e22856ef6ad16f9
 Vendored: 2026-12-01
-Copied:   LICENSE, tree-construction/ (including scripted/), tokenizer/
+Copied:   LICENSE, tree-construction/ (including scripted/), tokenizer/, encoding/
 
 This is the last commit on the default branch that still contains
 tree-construction/. The next commit (224991e, "Tree construction tests have

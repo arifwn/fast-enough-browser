@@ -24,6 +24,8 @@ handling so far.
 
 import re
 
+from fastenough.utils.encoding import decode_with_bom, get_encoding
+
 from ..elements import (
     PLAINTEXT_ELEMENTS,
     RAWTEXT_ELEMENTS,
@@ -48,6 +50,7 @@ from ..nodes import (
     Text,
     _create_element,
 )
+from .encoding import extract_charset_from_meta, sniff_encoding
 from .tokenizer import (
     Character,
     Doctype,
@@ -447,6 +450,48 @@ def parse(html):
     return builder.document
 
 
+def parse_bytes(
+    data,
+    *,
+    transport_encoding=None,
+    default_encoding="windows-1252",
+):
+    """Sniff the encoding of ``data`` and parse it into a ``Document``.
+
+    Follows HTML Standard §13.2.3: BOM sniffing (certain),
+    ``transport_encoding`` (certain), prescan of the first 1024 bytes
+    (tentative), and ``default_encoding`` (tentative). If a ``<meta>``
+    declaration encountered while confidence is tentative declares a
+    different encoding, the input is decoded and parsed once more with that
+    encoding as certain. Optional frameset-parent and autodetection steps
+    are not implemented.
+    """
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise TypeError(
+            f"expected bytes, bytearray, or memoryview, not {type(data).__name__}"
+        )
+    encoding, confidence = sniff_encoding(
+        data,
+        transport_encoding=transport_encoding,
+        default_encoding=default_encoding,
+    )
+    text = decode_with_bom(data, encoding)
+    if confidence == "tentative":
+        builder = _TreeBuilder(tentative_encoding=encoding)
+        try:
+            builder.run(Tokenizer(text))
+        except _ChangeEncoding as change:
+            encoding = change.encoding
+            text = decode_with_bom(data, encoding)
+            builder = _TreeBuilder()
+            builder.run(Tokenizer(text))
+    else:
+        builder = _TreeBuilder()
+        builder.run(Tokenizer(text))
+    builder.document.character_set = encoding
+    return builder.document
+
+
 def parse_fragment(html, context="body"):
     """Parse ``html`` as a fragment in ``context`` and return a ``DocumentFragment``.
 
@@ -613,11 +658,20 @@ def _doctype_mode(token):
     return "no-quirks"
 
 
+class _ChangeEncoding(Exception):
+    """Internal signal to re-parse tentatively decoded bytes."""
+
+    def __init__(self, encoding):
+        super().__init__(encoding)
+        self.encoding = encoding
+
+
 class _TreeBuilder:
     """One run of the tree construction stage. Create a new one per parse."""
 
-    def __init__(self, fragment_context=None):
+    def __init__(self, fragment_context=None, *, tentative_encoding=None):
         self.document = Document()
+        self._tentative_encoding = tentative_encoding
         self.stack = []
         # Identity set of the elements on the stack, so "reconstruct the
         # active formatting elements" can tell whether an entry is still open
@@ -1611,6 +1665,8 @@ class _TreeBuilder:
                 return self._in_body(token)
             if name in ("base", "basefont", "bgsound", "link", "meta"):
                 self._insert_void_element(token)
+                if name == "meta" and self._tentative_encoding is not None:
+                    self._check_meta_encoding(token)
                 return False
             if name == "title":
                 self._generic_text_element(token, State.RCDATA)
@@ -1656,6 +1712,33 @@ class _TreeBuilder:
         self._pop()
         self.insertion_mode = self._after_head
         return True
+
+    def _check_meta_encoding(self, token):
+        """Handle HTML §13.2.6.4.4 meta encoding check when tentative."""
+        attrs = token.attributes
+        if "charset" in attrs:
+            enc = get_encoding(attrs["charset"])
+        elif "http-equiv" in attrs and "content" in attrs:
+            http_equiv = attrs["http-equiv"]
+            if http_equiv.isascii() and http_equiv.lower() == "content-type":
+                enc = extract_charset_from_meta(attrs["content"])
+            else:
+                return
+        else:
+            return
+        if enc is None:
+            return
+        if self._tentative_encoding in ("UTF-16BE", "UTF-16LE"):
+            self._tentative_encoding = None
+            return
+        if enc in ("UTF-16BE", "UTF-16LE"):
+            enc = "UTF-8"
+        elif enc == "x-user-defined":
+            enc = "windows-1252"
+        if enc == self._tentative_encoding:
+            self._tentative_encoding = None
+            return
+        raise _ChangeEncoding(enc)
 
     # 13.2.6.4.5 The "in head noscript" insertion mode
 

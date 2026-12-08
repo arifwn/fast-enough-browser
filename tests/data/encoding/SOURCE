@@ -1,0 +1,9 @@
+WHATWG Encoding Standard single-byte indexes
+=============================================
+
+Upstream: https://encoding.spec.whatwg.org/
+Files:    index-<name>.txt (27 single-byte index files)
+Fetched:  2026-12-09
+License:  CC0 1.0 Universal (WHATWG Encoding Standard)
+
+ISO-8859-8-I shares index-iso-8859-8.txt per the Encoding Standard.

@@ -3,7 +3,7 @@
 from fastenough.css.selectors import SelectorError
 
 from .attributes import ClassList
-from .html.treebuilder import parse, parse_fragment
+from .html.treebuilder import parse, parse_bytes, parse_fragment
 from .namespaces import (
     HTML_NAMESPACE,
     MATHML_NAMESPACE,
@@ -47,5 +47,6 @@ __all__ = [
     "TemplateElement",
     "Text",
     "parse",
+    "parse_bytes",
     "parse_fragment",
 ]

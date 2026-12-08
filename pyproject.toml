@@ -50,6 +50,7 @@ dev = [{include-group = "test"}, {include-group = "lint"}]
 [tool.pytest]
 minversion = "9.0"
 testpaths = ["tests"]
+norecursedirs = ["tests/data"]
 addopts = ["-ra", "--import-mode=importlib"]
 strict = true
 filterwarnings = ["error"]

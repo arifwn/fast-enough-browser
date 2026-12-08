@@ -55,36 +55,3 @@ one_declaration-16
 one_declaration-17
 one_declaration-18
 one_declaration-19
-
-# Byte stream decoding (deferred). "Parse a stylesheet" from bytes needs the
-# WHATWG Encoding label table (encodings such as ISO-8859-2 and the @charset
-# sniffing rules), which the standard library does not provide. The roadmap in
-# docs/modules/css.md carries this as deferred work.
-stylesheet_bytes-0
-stylesheet_bytes-1
-stylesheet_bytes-2
-stylesheet_bytes-3
-stylesheet_bytes-4
-stylesheet_bytes-5
-stylesheet_bytes-6
-stylesheet_bytes-7
-stylesheet_bytes-8
-stylesheet_bytes-9
-stylesheet_bytes-10
-stylesheet_bytes-11
-stylesheet_bytes-12
-stylesheet_bytes-13
-stylesheet_bytes-14
-stylesheet_bytes-15
-stylesheet_bytes-16
-stylesheet_bytes-17
-stylesheet_bytes-18
-stylesheet_bytes-19
-stylesheet_bytes-20
-stylesheet_bytes-21
-stylesheet_bytes-22
-stylesheet_bytes-23
-stylesheet_bytes-24
-stylesheet_bytes-25
-stylesheet_bytes-26
-stylesheet_bytes-27

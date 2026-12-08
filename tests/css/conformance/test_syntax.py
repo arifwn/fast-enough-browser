@@ -7,9 +7,10 @@ each group in that file names the spec difference or deferred feature behind
 it.
 
 Only the files that test CSS Syntax Level 3 are run. ``An+B.json`` belongs to
-the selector engine and ``color_*.json`` to the cascade (roadmap step 3), and
-``stylesheet_bytes.json`` is deferred because byte stream decoding needs the
-WHATWG Encoding label table (see docs/modules/css.md).
+the selector engine and ``color_*.json`` to the cascade (roadmap step 3).
+``stylesheet_bytes.json`` is decoded via
+:func:`fastenough.css.stylesheet._decode_stylesheet_bytes` and parsed with
+:func:`fastenough.css.parser.parse_stylesheet`.
 """
 
 import importlib.util
@@ -19,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from fastenough.css import parser
+from fastenough.css.stylesheet import _decode_stylesheet_bytes
 
 pytestmark = pytest.mark.conformance
 
@@ -96,8 +98,16 @@ def _case_param(case):
 def test_syntax(case):
     stem, _index, input, expected = case
     entry_point = ENTRY_POINTS[stem]
-    if entry_point is None:
-        pytest.fail("byte stream decoding is deferred; see the expected-failures file")
+    if stem == "stylesheet_bytes":
+        raw = input["css_bytes"].encode("latin-1")
+        text, enc = _decode_stylesheet_bytes(
+            raw,
+            protocol_encoding=input.get("protocol_encoding"),
+            environment_encoding=input.get("environment_encoding"),
+        )
+        actual = [to_json(parser.parse_stylesheet(text)), enc.lower()]
+        assert actual == expected
+        return
 
     actual = to_json(entry_point(input))
 

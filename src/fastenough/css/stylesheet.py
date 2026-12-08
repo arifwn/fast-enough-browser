@@ -48,11 +48,12 @@ store a quadratic number of names.
 
 from __future__ import annotations
 
-import codecs
 import functools
 from enum import Enum
 from importlib.resources import files
 from urllib.parse import urljoin
+
+from fastenough.utils.encoding import bom_sniff, decode, get_encoding
 
 from . import media, parser, properties, selectors, supports, tokenizer
 
@@ -1023,21 +1024,56 @@ def _parse_import_prelude(prelude, layer, max_segments):
     return href, layer_segments, condition, condition_text, media_list, media_text
 
 
-def _decode_stylesheet_bytes(data):
-    """Decode loader bytes with the minimal BOM rule.
+_CHARSET_PREFIX = b'@charset "'
+_CHARSET_PRESCAN_LIMIT = 1024
 
-    A UTF-8 BOM is stripped and the rest decoded as UTF-8; a UTF-16 LE or BE
-    BOM selects that codec. Anything else is decoded as UTF-8. All decoding
-    replaces malformed input. ``@charset`` and the WHATWG label table are not
-    implemented yet.
+
+def _sniff_charset_at_rule(data):
+    """Return the encoding named by an exact ``@charset "...";`` prefix, or ``None``."""
+    buf = bytes(data[:_CHARSET_PRESCAN_LIMIT])
+    if not buf.startswith(_CHARSET_PREFIX):
+        return None
+    end = buf.find(b'"', len(_CHARSET_PREFIX))
+    if end == -1 or end + 1 >= len(buf) or buf[end + 1] != 0x3B:  # ';'
+        return None
+    label_bytes = buf[len(_CHARSET_PREFIX) : end]
+    if not all(b < 0x80 for b in label_bytes):
+        return None
+    encoding = get_encoding(label_bytes.decode("ascii"))
+    if encoding in ("UTF-16BE", "UTF-16LE"):
+        return "UTF-8"
+    return encoding
+
+
+def _decode_stylesheet_bytes(
+    data,
+    *,
+    protocol_encoding=None,
+    environment_encoding=None,
+):
+    """Decode stylesheet bytes per CSS Syntax Level 3 §3.2.
+
+    Returns ``(text, encoding)`` where ``encoding`` is the canonical WHATWG
+    encoding name actually used to decode ``data``.
     """
-    if data.startswith(codecs.BOM_UTF8):
-        return data[len(codecs.BOM_UTF8) :].decode("utf-8", errors="replace")
-    if data.startswith(codecs.BOM_UTF16_LE):
-        return data[len(codecs.BOM_UTF16_LE) :].decode("utf-16-le", errors="replace")
-    if data.startswith(codecs.BOM_UTF16_BE):
-        return data[len(codecs.BOM_UTF16_BE) :].decode("utf-16-be", errors="replace")
-    return data.decode("utf-8", errors="replace")
+    bom = bom_sniff(data)
+    if bom is not None:
+        offset = 3 if bom == "UTF-8" else 2
+        payload = (
+            memoryview(data)[offset:] if not isinstance(data, bytes) else data[offset:]
+        )
+        return decode(payload, bom), bom
+
+    fallback = None
+    if protocol_encoding is not None:
+        fallback = get_encoding(protocol_encoding)
+    if fallback is None:
+        fallback = _sniff_charset_at_rule(data)
+    if fallback is None and environment_encoding is not None:
+        fallback = get_encoding(environment_encoding)
+    if fallback is None:
+        fallback = "UTF-8"
+    return decode(data, fallback), fallback
 
 
 class _SheetState:
@@ -1047,23 +1083,33 @@ class _SheetState:
         "base_url",
         "chain",
         "dropped",
+        "encoding",
         "imports_ended",
         "imports_started",
         "owner_rule",
         "url",
     )
 
-    def __init__(self, base_url, url, owner_rule, chain):
+    def __init__(self, base_url, url, owner_rule, chain, encoding="UTF-8"):
         self.base_url = base_url
         self.url = url
         self.owner_rule = owner_rule
         self.chain = chain
+        self.encoding = encoding
         self.dropped = 0
         self.imports_started = False
         self.imports_ended = False
 
 
-def parse_stylesheet(text, origin=Origin.AUTHOR, *, base_url=None, loader=None):
+def parse_stylesheet(
+    text,
+    origin=Origin.AUTHOR,
+    *,
+    base_url=None,
+    loader=None,
+    protocol_encoding=None,
+    environment_encoding=None,
+):
     """Parse ``text`` into a :class:`StyleSheet` for ``origin``.
 
     Each qualified rule's prelude is turned into selector text with
@@ -1100,9 +1146,12 @@ def parse_stylesheet(text, origin=Origin.AUTHOR, *, base_url=None, loader=None):
     read through ``loader(url)``. Without a loader nothing is fetched and the
     :class:`ImportRule` is kept with ``stylesheet`` set to ``None``. The loader
     is called at most once per resolved URL per call, in document order, and
-    may return ``str``, ``bytes`` or ``None``; an exception it raises is
-    stored on the rule and parsing continues. A false ``supports()`` condition
-    forbids loading. Each loaded sheet is parsed into its own
+    may return ``str``, ``bytes``, ``(bytes, protocol_encoding)`` or ``None``;
+    an exception it raises is stored on the rule and parsing continues. Bytes
+    are decoded per CSS Syntax 3 §3.2 using the sheet's ``protocol_encoding``,
+    ``@charset``, and ``environment_encoding`` (for ``@import``, the importing
+    sheet's encoding). A false ``supports()`` condition forbids loading. Each
+    loaded sheet is parsed into its own
     :class:`StyleSheet`, depth-first through the same explicit stack, at most
     :data:`MAX_IMPORTS` sheets per call, and its rules continue this sheet's
     ``source_order`` at the import's position. A cycle back to an ancestor URL
@@ -1116,17 +1165,36 @@ def parse_stylesheet(text, origin=Origin.AUTHOR, *, base_url=None, loader=None):
     ``None``. Both limits apply, and every parsed occurrence is its own
     :class:`StyleSheet` with fresh rule objects.
     """
+    if isinstance(text, str):
+        root_encoding = (
+            get_encoding(environment_encoding)
+            if environment_encoding is not None
+            else None
+        ) or "UTF-8"
+    elif isinstance(text, (bytes, bytearray, memoryview)):
+        text, root_encoding = _decode_stylesheet_bytes(
+            text,
+            protocol_encoding=protocol_encoding,
+            environment_encoding=environment_encoding,
+        )
+    else:
+        raise TypeError(
+            f"stylesheet source must be str or bytes, not {type(text).__name__}"
+        )
+
     source_order = 0
     imports_parsed = 0
     distinct_chars = 0
     repeat_chars = 0
     parsed_urls = set()
     load_cache = {}
+    decoded_cache = {}
     root_state = _SheetState(
         base_url,
         base_url,
         None,
         (base_url,) if base_url is not None else (),
+        root_encoding,
     )
     top_level = []
     stack = [
@@ -1392,17 +1460,39 @@ def parse_stylesheet(text, origin=Origin.AUTHOR, *, base_url=None, loader=None):
                 continue
             if loaded is None:
                 continue
-            if isinstance(loaded, bytes):
-                imported_text = _decode_stylesheet_bytes(loaded)
-                # Keep the decoded text so later occurrences of this URL do
-                # not decode the same bytes again.
-                load_cache[resolved] = imported_text
+            if isinstance(loaded, (bytes, bytearray, memoryview)):
+                cache_key = (resolved, state.encoding)
+                cached = decoded_cache.get(cache_key)
+                if cached is None:
+                    cached = _decode_stylesheet_bytes(
+                        loaded, environment_encoding=state.encoding
+                    )
+                    decoded_cache[cache_key] = cached
+                imported_text, child_encoding = cached
+            elif (
+                isinstance(loaded, tuple)
+                and len(loaded) == 2
+                and isinstance(loaded[0], (bytes, bytearray, memoryview))
+                and (loaded[1] is None or isinstance(loaded[1], str))
+            ):
+                cache_key = (resolved, state.encoding)
+                cached = decoded_cache.get(cache_key)
+                if cached is None:
+                    cached = _decode_stylesheet_bytes(
+                        loaded[0],
+                        protocol_encoding=loaded[1],
+                        environment_encoding=state.encoding,
+                    )
+                    decoded_cache[cache_key] = cached
+                imported_text, child_encoding = cached
             elif isinstance(loaded, str):
                 imported_text = loaded
+                child_encoding = state.encoding
             else:
                 rule.load_error = TypeError(
                     "stylesheet loader returned "
-                    f"{type(loaded).__name__}, not str, bytes or None"
+                    f"{type(loaded).__name__}, not str, bytes, "
+                    "(bytes, protocol_encoding) or None"
                 )
                 continue
             length = len(imported_text)
@@ -1422,6 +1512,7 @@ def parse_stylesheet(text, origin=Origin.AUTHOR, *, base_url=None, loader=None):
                 resolved,
                 rule,
                 (*state.chain, resolved),
+                child_encoding,
             )
             stack.append(
                 [

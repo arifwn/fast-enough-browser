@@ -381,9 +381,9 @@ def test_bytes_are_decoded_once_per_url(monkeypatch):
     calls = []
     original = stylesheet_module._decode_stylesheet_bytes
 
-    def counting_decode(data):
-        calls.append(data)
-        return original(data)
+    def counting_decode(*args, **kwargs):
+        calls.append(args[0])
+        return original(*args, **kwargs)
 
     monkeypatch.setattr(stylesheet_module, "_decode_stylesheet_bytes", counting_decode)
     loader = Loader({"a.css": b"p { color: red }"})
