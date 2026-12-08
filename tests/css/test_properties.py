@@ -2193,6 +2193,8 @@ def test_transition_shorthand_ambiguity(text, prop, duration, timing, delay, beh
         "opacity 1s ease ease",
         "opacity 1s ease linear 1s",
         "none none",
+        # Both negative: neither can be the duration.
+        "-1s -2s",
     ],
 )
 def test_invalid_transition_shorthands(text):
@@ -2291,6 +2293,29 @@ def test_webkit_transition_animation_aliases(alias, canonical):
         assert set(parsed) == set(properties.SHORTHANDS[canonical].longhands)
     else:
         assert set(parsed) == {canonical}
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "duration", "delay"),
+    [
+        # The duration is <time [0,inf]>, so a negative time is the delay.
+        ("transition", "-1s", "0s", "-1s"),
+        ("transition", "-1s 2s", "2s", "-1s"),
+        ("transition", "opacity 1s -1s", "1s", "-1s"),
+        ("animation", "-1s", "auto", "-1s"),
+        ("animation", "slide -1s 2s", "2s", "-1s"),
+        # A math function fits the duration's range by clamping.
+        ("transition", "calc(-1s)", "calc(-1s)", "0s"),
+        ("animation", "calc(-1s) 1s", "calc(-1s)", "1s"),
+    ],
+)
+def test_shorthand_negative_times_are_delays(name, text, duration, delay):
+    parsed = properties.parse_declaration(name, text)
+    duration_name, delay_name = f"{name}-duration", f"{name}-delay"
+    expected_duration = properties.parse_declaration(duration_name, duration)
+    expected_delay = properties.parse_declaration(delay_name, delay)
+    assert parsed[duration_name] == expected_duration[duration_name]
+    assert parsed[delay_name] == expected_delay[delay_name]
 
 
 def test_animation_shorthand_auto_duration_takes_the_first_time_as_the_delay():

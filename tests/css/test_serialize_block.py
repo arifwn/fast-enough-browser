@@ -293,6 +293,14 @@ def _shorthand_values(name, text):
         ("animation", "normal normal", "normal normal"),
         ("animation", "1s infinite", "1s infinite"),
         ("animation", '"none"', 'none "none"'),
+        # An all-default item in a list still writes a word.
+        ("transition", "all, opacity", "all, opacity"),
+        ("transition", "0s, 1s", "all, 1s"),
+        ("animation", "none, slide", "none, slide"),
+        ("animation", "auto, 2", "none, 2"),
+        # A negative time is the delay, so the duration is written first.
+        ("transition", "-1s", "0s -1s"),
+        ("animation", "-1s slide", "auto -1s slide"),
     ],
 )
 def test_serialize_shorthand(name, text, expected):
@@ -725,6 +733,74 @@ def test_block_round_trip_random(seed):
     rng = random.Random(seed * 104729 + 7)
     for _ in range(6):
         _assert_block_round_trips(_random_block(rng))
+
+
+_TIMES = ("1s", "-1s", "0s", "200ms", "-0s", "calc(-1s)", "calc(1s + 1ms)")
+_EASINGS = (
+    "ease",
+    "linear",
+    "ease-in",
+    "step-start",
+    "step-end",
+    "steps(3)",
+    "steps(2, jump-none)",
+    "cubic-bezier(0, 1, 1, 0)",
+    "linear(0, 0.5 50%, 1)",
+)
+_TRANSITION_WORDS = (
+    "all",
+    "none",
+    "opacity",
+    "normal",
+    "allow-discrete",
+    "Foo",
+    "linear",
+    "step-end",
+)
+_ANIMATION_WORDS = (
+    "none",
+    "slide",
+    '"none"',
+    '"ease"',
+    '"auto"',
+    "infinite",
+    "Infinite",
+    "2",
+    "0.5",
+    "calc(2 * 1.5)",
+    "auto",
+    "normal",
+    "reverse",
+    "alternate",
+    "forwards",
+    "backwards",
+    "both",
+    "paused",
+    "running",
+)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_transition_and_animation_shorthands_round_trip_random(seed):
+    # Words that fit several longhands, negative times and all-default
+    # items in lists are where the shorthand forms go wrong.
+    rng = random.Random(seed * 7919 + 3)
+    checked = 0
+    for _ in range(200):
+        name = rng.choice(("transition", "animation"))
+        words = _TIMES + _EASINGS
+        words += _TRANSITION_WORDS if name == "transition" else _ANIMATION_WORDS
+        items = [
+            " ".join(rng.choice(words) for _ in range(rng.randint(1, 4)))
+            for _ in range(rng.choice((1, 1, 2)))
+        ]
+        text = f"{name}: {', '.join(items)}"
+        if not _longhands(text):
+            continue
+        out = _assert_block_round_trips(text)
+        assert out.startswith(name + ":"), (text, out)
+        checked += 1
+    assert checked > 20
 
 
 def test_user_agent_sheet_blocks_round_trip():

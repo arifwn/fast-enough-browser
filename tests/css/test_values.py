@@ -688,6 +688,11 @@ def test_parse_time_rejects(text):
             "linear(0, 0.25 25% 75%, 1)",
             values.LinearEasing(((0.0, None), (0.25, 25.0), (0.25, 75.0), (1.0, None))),
         ),
+        # && allows the percentages before the number.
+        (
+            "linear(25% 75% 0.5)",
+            values.LinearEasing(((0.5, 25.0), (0.5, 75.0))),
+        ),
         # A non-monotonic input progress value is canonicalized now.
         (
             "linear(0 20%, 0.5 10%, 1)",
@@ -715,6 +720,8 @@ def test_parse_easing_function(text, expected):
         "linear()",
         "linear(0 10% 20% 30%)",
         "linear(50%)",
+        # <number> && <percentage>{0,2}: the percentages are one run.
+        "linear(50% 0.5 60%)",
     ],
 )
 def test_parse_easing_function_rejects(text):

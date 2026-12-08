@@ -1909,7 +1909,8 @@ def _transition_text(mapping):
             parts.append(behavior)
         elif prop_lower in ("normal", "allow-discrete"):
             parts.append("normal")
-        if prop != "all":
+        if prop != "all" or not parts:
+            # An all-default item still needs a word in a list.
             parts.append(serialize_identifier(prop))
         layers.append(" ".join(parts))
     return ", ".join(layers)
@@ -1980,6 +1981,9 @@ def _animation_text(mapping):
             parts.append("running")
         if name is not None:
             parts.append(_keyframes_name_text(name))
+        elif not parts:
+            # An all-default item still needs a word in a list.
+            parts.append("none")
         layers.append(" ".join(parts))
     return ", ".join(layers)
 

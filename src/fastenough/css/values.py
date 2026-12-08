@@ -2438,14 +2438,18 @@ def _parse_linear(function):
     for segment in segments:
         output = None
         inputs = []
+        # <number> && <percentage>{0,2}: the percentages are one run, so a
+        # percentage after a number that followed percentages is invalid.
+        closed = False
         for item in segment:
             if output is None:
                 value = _easing_number(item)
                 if value is not None:
                     output = value
+                    closed = bool(inputs)
                     continue
             value = _easing_percentage(item)
-            if value is None or len(inputs) == 2:
+            if value is None or len(inputs) == 2 or closed:
                 return None
             inputs.append(value)
         if output is None:

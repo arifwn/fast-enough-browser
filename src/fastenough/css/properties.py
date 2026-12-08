@@ -2771,26 +2771,48 @@ def _parse_animation_duration(items):
     return tuple(result)
 
 
+def _shorthand_time(component, duration_free, delay_free):
+    """Place one ``<time>`` of a ``transition`` or ``animation`` item.
+
+    Returns ``None`` when ``component`` is not a time, ``_MISSING`` when it
+    is one with no free slot, else ``("duration", value)`` or
+    ``("delay", value)``. The duration grammar is ``<time [0,inf]>``, so the
+    first time goes there only when it fits: a negative literal can only be
+    the delay (``transition: -1s`` delays by one second, as in browsers),
+    while a math function is parsed with the duration's range and clamped,
+    exactly as the longhand stores it.
+    """
+    time = _parse_time_component(component)
+    if time is None:
+        return None
+    if duration_free:
+        duration = _parse_time_component(component, minimum=0.0)
+        if duration is not None:
+            return ("duration", duration)
+    if delay_free:
+        return ("delay", time)
+    return _MISSING
+
+
 def _parse_single_transition(segment, total_segments):
     """One ``<single-transition>`` (CSS Transitions 2 section 2.6).
 
-    The first time is the duration and the second the delay; an ident that
+    The first time is the duration and the second the delay, except that a
+    negative time cannot be a duration (see :func:`_shorthand_time`); an ident that
     matches an easing keyword is the timing function while that is unset,
     then a property name, so ``transition: ease 1s`` is the timing function
     with the default property list.
     """
     prop = duration = timing = delay = behavior = _MISSING
-    times = 0
     for component in segment:
-        time = _parse_time_component(component)
-        if time is not None:
-            if times == 0:
-                duration = time
-            elif times == 1:
-                delay = time
-            else:
+        slot = _shorthand_time(component, duration is _MISSING, delay is _MISSING)
+        if slot is not None:
+            if slot is _MISSING:
                 return None
-            times += 1
+            if slot[0] == "duration":
+                duration = slot[1]
+            else:
+                delay = slot[1]
             continue
         easing = values.parse_easing_function(component)
         if easing is not None:
@@ -2861,17 +2883,15 @@ def _parse_single_animation(segment):
     """
     name = duration = timing = delay = iteration = _MISSING
     direction = fill = play = _MISSING
-    times = 0
     for component in segment:
-        time = _parse_time_component(component)
-        if time is not None:
-            if times == 0 and duration is _MISSING:
-                duration = time
-            elif times <= 1 and delay is _MISSING:
-                delay = time
-            else:
+        slot = _shorthand_time(component, duration is _MISSING, delay is _MISSING)
+        if slot is not None:
+            if slot is _MISSING:
                 return None
-            times += 1
+            if slot[0] == "duration":
+                duration = slot[1]
+            else:
+                delay = slot[1]
             continue
         if isinstance(component, tokenizer.IdentToken):
             word = _ascii_lower(component.value)
