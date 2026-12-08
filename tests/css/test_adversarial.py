@@ -1719,3 +1719,55 @@ def test_a_wide_color_mix_scales_linearly():
     small = measure(10_000)
     large = measure(40_000)
     assert large < small * 6, f"4x the colors took {large / small:.1f}x as long"
+
+
+# -- Roadmap step 9d: huge transform and will-change lists ---------------------------
+
+
+def test_a_transform_with_10000_functions_parses_computes_and_serializes_linearly():
+    def measure(count):
+        text = " ".join(
+            f"translateX({index % 100}px) rotate({index % 360}deg)"
+            for index in range(count)
+        )
+        sheet = css.parse_stylesheet("p { transform: " + text + " }")
+        document = parse("<p>x</p>")
+
+        def run():
+            resolver = css.StyleResolver(user_agent=(), author=sheet)
+            style = resolver.computed_style(document.query_selector("p"))
+            serialize.serialize_computed("transform", style["transform"])
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_500)
+    large = measure(10_000)
+
+    assert large < small * 6, f"4x the functions took {large / small:.1f}x as long"
+
+
+def test_a_will_change_with_10000_idents_parses_computes_and_serializes_linearly():
+    def measure(count):
+        text = ", ".join(f"prop{index}" for index in range(count))
+        sheet = css.parse_stylesheet("p { will-change: " + text + " }")
+        document = parse("<p>x</p>")
+
+        def run():
+            resolver = css.StyleResolver(user_agent=(), author=sheet)
+            style = resolver.computed_style(document.query_selector("p"))
+            serialize.serialize_computed("will-change", style["will-change"])
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_500)
+    large = measure(10_000)
+
+    assert large < small * 6, f"4x the idents took {large / small:.1f}x as long"
+
+
+def test_deep_math_inside_a_transform_argument_is_capped_not_a_recursion_error():
+    depth = 40
+    text = "translateX(" + "calc(" * depth + "1px" + ")" * depth + ")"
+    assert properties.parse_declaration("transform", text) is None
+    text = "translateX(" + "calc(" * 32 + "1px" + ")" * 32 + ")"
+    assert properties.parse_declaration("transform", text) is not None

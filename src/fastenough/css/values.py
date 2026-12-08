@@ -101,6 +101,7 @@ __all__ = [
     "Position",
     "QuoteKeyword",
     "RadialGradient",
+    "TransformFunction",
     "angle_to_degrees",
     "convert_color",
     "is_color",
@@ -113,6 +114,9 @@ __all__ = [
     "parse_length_percentage",
     "parse_number",
     "parse_position",
+    "parse_transform_function",
+    "parse_transform_list",
+    "parse_transform_origin",
     "resolve_color",
     "serialize_color",
 ]
@@ -376,6 +380,26 @@ class Angle:
 
     def __repr__(self):
         return f"Angle({self.value}, {self.unit!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class TransformFunction:
+    """One ``<transform-function>``: its lowercase ``name`` and its
+    ``arguments`` in grammar order.
+
+    Arguments keep their specified types (``float`` numbers, :class:`Length`,
+    :class:`Percentage`, :class:`Angle`, :class:`Calc`, or the keyword
+    ``"none"`` for ``perspective(none)``). The computed form resolves relative
+    lengths to pixels and angles to degrees, but keeps each function as
+    written; folding a list into one matrix needs the reference box and is a
+    layout step this engine does not have.
+    """
+
+    name: str
+    arguments: tuple
+
+    def __repr__(self):
+        return f"TransformFunction({self.name!r}, {self.arguments!r})"
 
 
 @dataclass(frozen=True, slots=True)
@@ -2167,10 +2191,9 @@ def _angle_percentage_token(item):
     if isinstance(item, _parser.Function):
         from . import _calc
 
-        calc = _calc.parse(item, _calc.ANGLE)
-        if calc is not None:
-            return calc
-        return _calc.parse(item, _calc.PERCENTAGE)
+        # An <angle-percentage> types a percentage against an angle, so a
+        # math function may mix the two: ``calc(50% + 10deg)`` is valid.
+        return _calc.parse(item, _calc.ANGLE_PERCENTAGE)
     return None
 
 
@@ -2182,6 +2205,188 @@ def parse_angle_percentage(component_values):
     if len(items) != 1:
         return None
     return _angle_percentage_token(items[0])
+
+
+# -- Transform functions (CSS Transforms 1 and 2, roadmap step 9d) ---------------
+
+# name -> (minimum arguments, maximum arguments, argument kinds). The kinds
+# drive parsing and computed-value serialization.
+_TRANSFORM_FUNCTIONS = {
+    "matrix": (6, 6, ("number",) * 6),
+    "matrix3d": (16, 16, ("number",) * 16),
+    "translate": (1, 2, ("length-percentage", "length-percentage")),
+    "translatex": (1, 1, ("length-percentage",)),
+    "translatey": (1, 1, ("length-percentage",)),
+    "translate3d": (3, 3, ("length-percentage", "length-percentage", "length")),
+    "translatez": (1, 1, ("length",)),
+    "scale": (1, 2, ("number-or-percentage", "number-or-percentage")),
+    "scalex": (1, 1, ("number-or-percentage",)),
+    "scaley": (1, 1, ("number-or-percentage",)),
+    "scale3d": (
+        3,
+        3,
+        ("number-or-percentage",) * 3,
+    ),
+    "scalez": (1, 1, ("number-or-percentage",)),
+    "rotate": (1, 1, ("angle",)),
+    "rotate3d": (4, 4, ("number", "number", "number", "angle")),
+    "rotatex": (1, 1, ("angle",)),
+    "rotatey": (1, 1, ("angle",)),
+    "rotatez": (1, 1, ("angle",)),
+    "skew": (1, 2, ("angle", "angle")),
+    "skewx": (1, 1, ("angle",)),
+    "skewy": (1, 1, ("angle",)),
+    "perspective": (1, 1, ("perspective",)),
+}
+
+
+def _split_arguments(items):
+    """Split a function's arguments on top-level commas; no empty segment."""
+    segments = [[]]
+    for item in items:
+        kind = getattr(item, "type", None)
+        if kind == "comma":
+            segments.append([])
+        elif kind != "whitespace":
+            segments[-1].append(item)
+    if any(not segment for segment in segments):
+        return None
+    return [segment[0] if len(segment) == 1 else None for segment in segments]
+
+
+def _transform_number(item):
+    if isinstance(item, _tokens.NumberToken):
+        return float(item.value)
+    if isinstance(item, _parser.Function):
+        from . import _calc
+
+        return _calc.parse(item, _calc.NUMBER)
+    return None
+
+
+def _transform_angle(item):
+    angle = _angle_token(item)
+    if angle is not None:
+        return angle
+    if isinstance(item, _parser.Function):
+        from . import _calc
+
+        return _calc.parse(item, _calc.ANGLE)
+    return None
+
+
+def _transform_length(item, minimum=None):
+    if isinstance(item, _parser.Function):
+        from . import _calc
+
+        return _calc.parse(item, _calc.LENGTH, minimum=minimum)
+    value = parse_length([item])
+    if value is None or (minimum is not None and value.value < minimum):
+        return None
+    return value
+
+
+def _transform_length_percentage(item, minimum=None):
+    if isinstance(item, _parser.Function):
+        from . import _calc
+
+        return _calc.parse(item, _calc.LENGTH_PERCENTAGE, minimum=minimum)
+    value = parse_length_percentage([item])
+    if value is None or (minimum is not None and value.value < minimum):
+        return None
+    return value
+
+
+def _transform_number_or_percentage(item):
+    if isinstance(item, _tokens.PercentageToken):
+        return Percentage(float(item.value))
+    if isinstance(item, _tokens.NumberToken):
+        return float(item.value)
+    if isinstance(item, _parser.Function):
+        from . import _calc
+
+        return _calc.parse(item, _calc.NUMBER_OR_PERCENTAGE)
+    return None
+
+
+_TRANSFORM_ARGUMENT_PARSERS = {
+    "number": _transform_number,
+    "angle": _transform_angle,
+    "length": _transform_length,
+    "length-percentage": _transform_length_percentage,
+    "number-or-percentage": _transform_number_or_percentage,
+    # perspective() takes a non-negative length or the keyword none.
+    "perspective": lambda item: (
+        "none"
+        if isinstance(item, _tokens.IdentToken) and _ascii_lower(item.value) == "none"
+        else _transform_length(item, minimum=0.0)
+    ),
+}
+
+
+def transform_argument_kind(name, index):
+    """The grammar kind of one ``<transform-function>`` argument.
+
+    Returns one of ``"number"``, ``"angle"``, ``"length"``,
+    ``"length-percentage"``, ``"number-or-percentage"`` or ``"perspective"``,
+    or ``None`` when the name or index is not a known function argument.
+    Serialization uses it to know whether a computed ``float`` is a plain
+    number, pixels or degrees.
+    """
+    spec = _TRANSFORM_FUNCTIONS.get(name)
+    if spec is None or index >= len(spec[2]):
+        return None
+    return spec[2][index]
+
+
+def parse_transform_function(component):
+    """Parse one ``<transform-function>`` of CSS Transforms 1 or 2.
+
+    Function names and their commas are grammar, not whitespace: every
+    function takes its arguments comma-separated, an optional argument may
+    be omitted only where the grammar says so, and math functions work in
+    every numeric argument. Returns :class:`TransformFunction` or ``None``.
+    """
+    if not isinstance(component, _parser.Function):
+        return None
+    name = _ascii_lower(component.name)
+    spec = _TRANSFORM_FUNCTIONS.get(name)
+    if spec is None:
+        return None
+    minimum, maximum, kinds = spec
+    arguments = _split_arguments(component.arguments)
+    if arguments is None or not minimum <= len(arguments) <= maximum:
+        return None
+    parsed = []
+    for index, item in enumerate(arguments):
+        if item is None:
+            return None
+        kind = kinds[index]
+        parser = _TRANSFORM_ARGUMENT_PARSERS[kind]
+        value = parser(item)
+        if value is None:
+            return None
+        parsed.append(value)
+    return TransformFunction(name, tuple(parsed))
+
+
+def parse_transform_list(component_values):
+    """Parse ``none | <transform-list>``: ``"none"`` or a tuple of
+    :class:`TransformFunction` in source order."""
+    if component_values is None:
+        return None
+    items = _significant(component_values)
+    if not items:
+        return None
+    if len(items) == 1 and isinstance(items[0], _tokens.IdentToken):
+        return "none" if _ascii_lower(items[0].value) == "none" else None
+    functions = []
+    for item in items:
+        function = parse_transform_function(item)
+        if function is None:
+            return None
+        functions.append(function)
+    return tuple(functions)
 
 
 def _position_axis(item):
@@ -2361,6 +2566,40 @@ def parse_position(component_values, *, background=False):
     if position is None or consumed != len(items):
         return None
     return position
+
+
+def parse_transform_origin(component_values):
+    """Parse ``transform-origin``: a two-axis :class:`Position` and a Z
+    :class:`Length` (the default ``0px``).
+
+    The two- and three-value forms share the ``<position>`` grammar, except
+    that a third component is always a plain ``<length>`` (never a
+    percentage or the three-value edge-offset form). Returns
+    ``(Position, Length-or-Calc)`` or ``None``.
+    """
+    if component_values is None:
+        return None
+    items = _significant(component_values)
+    if not items or len(items) > 3:
+        return None
+    if len(items) == 3:
+        # The third component is always a plain <length>; the first two are
+        # the one- or two-value <position> form, never an edge-offset form.
+        position, consumed = _parse_position_prefix(items[:2], background=False)
+        if position is None or consumed != 2:
+            return None
+        z = parse_length([items[2]])
+        if isinstance(items[2], _parser.Function):
+            from . import _calc
+
+            z = _calc.parse(items[2], _calc.LENGTH)
+        if z is None:
+            return None
+        return position, z
+    position, consumed = _parse_position_prefix(items, background=False)
+    if position is None or consumed != len(items):
+        return None
+    return position, Length(0.0, "px")
 
 
 def _gradient_segments(arguments):
@@ -2570,6 +2809,13 @@ def _parse_conic_prelude(items):
             if angle is not None or position is not None or index + 1 >= len(items):
                 return None
             angle = parse_angle([items[index + 1]])
+            if angle is None and isinstance(items[index + 1], _parser.Function):
+                # A math function may mix a percentage with an angle (step
+                # 9d's angle-percentage context); a literal percentage is
+                # still not an angle.
+                from . import _calc
+
+                angle = _calc.parse(items[index + 1], _calc.ANGLE_PERCENTAGE)
             if angle is None:
                 return None
             index += 2

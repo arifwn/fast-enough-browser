@@ -115,6 +115,10 @@ PERCENTAGE = 4
 NUMBER_OR_PERCENTAGE = 5
 # A <hue> position: <angle> leaves (step 9c, also used by gradient angles).
 ANGLE = 6
+# An <angle-percentage> (step 9d: conic gradient stops and `from` angles):
+# a percentage is typed against an angle, the way the length-percentage
+# contexts type one against a length.
+ANGLE_PERCENTAGE = 7
 
 # A type is (exponents, hint): exponents is a sorted tuple of (dimension,
 # power) pairs with power != 0, and hint is the percent hint or None. The
@@ -124,6 +128,7 @@ _LENGTH_TYPE = ((("length", 1),), None)
 _PERCENTAGE_LEAF_TYPE = ((("length", 1),), "length")
 _PLAIN_PERCENTAGE_TYPE = ((("percent", 1),), "percent")
 _ANGLE_TYPE = ((("angle", 1),), None)
+_ANGLE_PERCENTAGE_LEAF_TYPE = ((("angle", 1),), "angle")
 
 # Canonical angle unit for a simplified or computed angle calculation.
 ANGLE_FACTORS = {
@@ -156,6 +161,7 @@ _PERCENTAGE_LEAF = {
     PERCENTAGE: _PLAIN_PERCENTAGE_TYPE,
     NUMBER_OR_PERCENTAGE: _PLAIN_PERCENTAGE_TYPE,
     ANGLE: None,
+    ANGLE_PERCENTAGE: _ANGLE_PERCENTAGE_LEAF_TYPE,
 }
 
 
@@ -170,6 +176,8 @@ def _accepts(context, node_type):
     if context == NUMBER_OR_PERCENTAGE:
         return exponents in ((), (("percent", 1),))
     if context == ANGLE:
+        return exponents == (("angle", 1),)
+    if context == ANGLE_PERCENTAGE:
         return exponents == (("angle", 1),)
     return exponents == (("length", 1),)
 

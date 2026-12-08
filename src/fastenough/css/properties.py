@@ -1658,6 +1658,16 @@ def _compute_gradient_stops(stops, context, angular):
 def _compute_gradient_stop_position(position, context, angular):
     if angular and isinstance(position, values.Angle):
         return values.angle_to_degrees(position)
+    if angular and isinstance(position, values.Calc):
+        # A conic stop's <angle-percentage> resolves a percentage against a
+        # full turn. A calculation that is only a percentage stays a
+        # Percentage, the same computed form a literal ``50%`` has; a mixed
+        # angle-percentage cannot stay a percentage, so it resolves to
+        # degrees here (``calc(50% + 10deg)`` -> ``190deg``).
+        computed = _calc.compute(position, _length_resolver(context), None)
+        if isinstance(computed, values.Percentage):
+            return computed
+        return _calc.compute(position, None, 360.0)
     return _compute_length_percentage(position, context)
 
 
@@ -1697,7 +1707,9 @@ def _compute_image(value, context):
         if isinstance(angle, values.Angle):
             angle = values.angle_to_degrees(angle)
         elif isinstance(angle, values.Calc):
-            angle = _calc.compute(angle, None, None)
+            # A ``from`` math function may mix a percentage with an angle;
+            # a percentage is a fraction of the full turn.
+            angle = _calc.compute(angle, None, 360.0)
         position = (
             None
             if value.position is None
@@ -2031,6 +2043,556 @@ def _compute_display(value, context):
     if context.is_root or out_of_flow or floating:
         return _BLOCKIFY[value]
     return value
+
+
+# -- Roadmap step 9d: transforms and the common missing properties ----------------
+
+
+def _parse_transform(items):
+    return values.parse_transform_list(items)
+
+
+def _parse_transform_origin(items):
+    return values.parse_transform_origin(items)
+
+
+def _parse_perspective(items):
+    item = _single(items)
+    if isinstance(item, tokenizer.IdentToken):
+        return "none" if _ascii_lower(item.value) == "none" else None
+    if item is not None:
+        calc = _calc.parse(item, _calc.LENGTH, minimum=0.0)
+        if calc is not None:
+            return calc
+    value = values.parse_length([item] if item is not None else items)
+    if value is None or value.value < 0:
+        return None
+    return value
+
+
+def _parse_translate(items):
+    """``none | <length-percentage> [<length-percentage> <length>?]?``."""
+    components = _significant(items)
+    if len(components) == 1 and isinstance(components[0], tokenizer.IdentToken):
+        return "none" if _ascii_lower(components[0].value) == "none" else None
+    if not 1 <= len(components) <= 3:
+        return None
+    values_ = []
+    for index, component in enumerate(components):
+        if index == 2:
+            value = values.parse_length([component])
+            if isinstance(component, parser.Function):
+                value = _calc.parse(component, _calc.LENGTH)
+        else:
+            value = values.parse_length_percentage([component])
+            if isinstance(component, parser.Function):
+                value = _calc.parse(component, _calc.LENGTH_PERCENTAGE)
+        if value is None:
+            return None
+        values_.append(value)
+    while len(values_) < 3:
+        values_.append(values.Length(0.0, "px"))
+    return tuple(values_)
+
+
+def _parse_axis_numbers(components):
+    """Three ``<number>`` axis components, or ``None``."""
+    if len(components) != 3:
+        return None
+    axis = []
+    for component in components:
+        if isinstance(component, tokenizer.NumberToken):
+            axis.append(float(component.value))
+        elif isinstance(component, parser.Function):
+            calc = _calc.parse(component, _calc.NUMBER)
+            if calc is None:
+                return None
+            axis.append(calc)
+        else:
+            return None
+    return tuple(axis)
+
+
+def _parse_rotate(items):
+    """``none | <angle> | [ x | y | z | <number>{3} ] && <angle>``."""
+    components = _significant(items)
+    if len(components) == 1 and isinstance(components[0], tokenizer.IdentToken):
+        return "none" if _ascii_lower(components[0].value) == "none" else None
+    if not components:
+        return None
+
+    def axis_keyword(component):
+        if isinstance(component, tokenizer.IdentToken):
+            name = _ascii_lower(component.value)
+            if name in ("x", "y", "z"):
+                return {
+                    "x": (1.0, 0.0, 0.0),
+                    "y": (0.0, 1.0, 0.0),
+                    "z": (0.0, 0.0, 1.0),
+                }[name]
+        return None
+
+    def angle(component):
+        return values.parse_angle([component])
+
+    def canonical(axis, value):
+        # A positive multiple of a principal axis is the same rotation as the
+        # unit vector, and serializes as the bare angle or an axis keyword.
+        if all(isinstance(item, float) for item in axis):
+            x, y, z = axis
+            if x == 0 and y == 0 and z > 0:
+                axis = (0.0, 0.0, 1.0)
+            elif y == 0 and z == 0 and x > 0:
+                axis = (1.0, 0.0, 0.0)
+            elif x == 0 and z == 0 and y > 0:
+                axis = (0.0, 1.0, 0.0)
+        return axis, value
+
+    if len(components) == 1:
+        value = angle(components[0])
+        return None if value is None else canonical((0.0, 0.0, 1.0), value)
+
+    if len(components) == 2:
+        first_axis = axis_keyword(components[0])
+        if first_axis is not None:
+            value = angle(components[1])
+            return None if value is None else canonical(first_axis, value)
+        second_axis = axis_keyword(components[1])
+        if second_axis is not None:
+            value = angle(components[0])
+            return None if value is None else canonical(second_axis, value)
+        return None
+
+    if len(components) == 4:
+        # The numbers may come before or after the angle (``&&``).
+        axis = _parse_axis_numbers(components[:3])
+        value = angle(components[3])
+        if axis is not None and value is not None:
+            return canonical(axis, value)
+        value = angle(components[0])
+        axis = _parse_axis_numbers(components[1:])
+        if axis is not None and value is not None:
+            return canonical(axis, value)
+    return None
+
+
+def _parse_scale(items):
+    """``none | [<number> | <percentage>]{1,3}`` with the spec's defaults."""
+    components = _significant(items)
+    if len(components) == 1 and isinstance(components[0], tokenizer.IdentToken):
+        return "none" if _ascii_lower(components[0].value) == "none" else None
+    if not 1 <= len(components) <= 3:
+        return None
+    numbers = []
+    for component in components:
+        if isinstance(component, tokenizer.NumberToken):
+            numbers.append(float(component.value))
+        elif isinstance(component, tokenizer.PercentageToken):
+            numbers.append(values.Percentage(float(component.value)))
+        elif isinstance(component, parser.Function):
+            value = _calc.parse(component, _calc.NUMBER_OR_PERCENTAGE)
+            if value is None:
+                return None
+            numbers.append(value)
+        else:
+            return None
+    if len(numbers) == 1:
+        numbers.append(numbers[0])
+    if len(numbers) == 2:
+        numbers.append(1.0)
+    return tuple(numbers)
+
+
+def _parse_ratio(items):
+    """``<ratio>``: a non-negative number, optionally ``/`` a second one."""
+    components = _significant(items)
+    if not 1 <= len(components) <= 3:
+        return None
+    first = _parse_number(minimum=0.0)([components[0]])
+    if first is None:
+        return None
+    if len(components) == 1:
+        return first, 1.0
+    if (
+        len(components) != 3
+        or not isinstance(components[1], tokenizer.DelimToken)
+        or components[1].value != "/"
+    ):
+        return None
+    second = _parse_number(minimum=0.0)([components[2]])
+    if second is None:
+        return None
+    return first, second
+
+
+def _parse_aspect_ratio(items):
+    """``auto || <ratio>``; the value keeps ``auto`` and the two numbers."""
+    components = _significant(items)
+    if not components:
+        return None
+    if len(components) == 1 and isinstance(components[0], tokenizer.IdentToken):
+        return "auto" if _ascii_lower(components[0].value) == "auto" else None
+    is_auto = False
+    if isinstance(components[0], tokenizer.IdentToken):
+        if _ascii_lower(components[0].value) != "auto":
+            return None
+        is_auto = True
+        components = components[1:]
+    elif isinstance(components[-1], tokenizer.IdentToken):
+        if _ascii_lower(components[-1].value) != "auto":
+            return None
+        is_auto = True
+        components = components[:-1]
+    ratio = _parse_ratio(components)
+    if ratio is None:
+        return None
+    return (is_auto, ratio[0], ratio[1])
+
+
+def _parse_caret_color(items):
+    """``auto | <color> [auto | <color>]?`` (css-ui-4)."""
+    components = _significant(items)
+    if (
+        len(components) == 1
+        and isinstance(components[0], tokenizer.IdentToken)
+        and _ascii_lower(components[0].value) == "auto"
+    ):
+        return "auto"
+    if not 1 <= len(components) <= 2:
+        return None
+    parts = []
+    for index, component in enumerate(components):
+        if isinstance(component, tokenizer.IdentToken) and (
+            _ascii_lower(component.value) == "auto"
+        ):
+            # Only the second component may be ``auto``; a lone ``auto`` was
+            # handled above (the grammar's first alternative takes no pair).
+            if index == 0:
+                return None
+            parts.append("auto")
+            continue
+        color = values.parse_color([component])
+        if color is None:
+            return None
+        parts.append(color)
+    return tuple(parts)
+
+
+def _parse_auto_color(items):
+    item = _single(items)
+    if isinstance(item, tokenizer.IdentToken) and (_ascii_lower(item.value) == "auto"):
+        return "auto"
+    return values.parse_color([item] if item is not None else items)
+
+
+def _parse_text_overflow(items):
+    """``[clip | ellipsis | <string> | fade | <fade()>]{1,2}``."""
+    components = _significant(items)
+    if not 1 <= len(components) <= 2:
+        return None
+    parsed = []
+    for component in components:
+        if isinstance(component, tokenizer.IdentToken):
+            name = _ascii_lower(component.value)
+            if name not in ("clip", "ellipsis", "fade"):
+                return None
+            parsed.append(name)
+            continue
+        if isinstance(component, tokenizer.StringToken):
+            parsed.append(("string", component.value))
+            continue
+        if isinstance(component, parser.Function):
+            if _ascii_lower(component.name) != "fade":
+                return None
+            arguments = _significant(component.arguments)
+            if len(arguments) > 1:
+                return None
+            distance = (
+                None
+                if not arguments
+                else values.parse_length_percentage([arguments[0]])
+            )
+            if arguments and distance is None:
+                return None
+            parsed.append(("fade", distance))
+            continue
+        return None
+    return tuple(parsed)
+
+
+def _parse_touch_action(items):
+    """``auto | none | [[pan-x|pan-left|pan-right] || [pan-y|pan-up|pan-down]] | manipulation``."""
+    components = _significant(items)
+    horizontal = frozenset({"pan-x", "pan-left", "pan-right"})
+    vertical = frozenset({"pan-y", "pan-up", "pan-down"})
+    if len(components) == 1 and isinstance(components[0], tokenizer.IdentToken):
+        name = _ascii_lower(components[0].value)
+        if name in ("auto", "none", "manipulation") or name in horizontal | vertical:
+            return name
+        return None
+    if len(components) != 2 or not all(
+        isinstance(component, tokenizer.IdentToken) for component in components
+    ):
+        return None
+    names = [_ascii_lower(component.value) for component in components]
+    xs = [name for name in names if name in horizontal]
+    ys = [name for name in names if name in vertical]
+    if len(xs) != 1 or len(ys) != 1:
+        return None
+    return f"{xs[0]} {ys[0]}"
+
+
+_WILL_CHANGE_KEYWORDS = frozenset({"scroll-position", "contents"})
+_WILL_CHANGE_EXCLUDED = (
+    CSS_WIDE_KEYWORDS
+    | {"default", "will-change", "none", "all", "auto"}
+    | _WILL_CHANGE_KEYWORDS
+)
+
+
+def _parse_will_change(items):
+    """``auto | <animateable-feature>#``."""
+    components = _significant(items)
+    if (
+        len(components) == 1
+        and isinstance(components[0], tokenizer.IdentToken)
+        and _ascii_lower(components[0].value) == "auto"
+    ):
+        return "auto"
+    features = []
+    for segment in _comma_layers(items):
+        if len(segment) != 1 or not isinstance(segment[0], tokenizer.IdentToken):
+            return None
+        word = segment[0].value
+        lowered = _ascii_lower(word)
+        if lowered in _WILL_CHANGE_KEYWORDS:
+            features.append(lowered)
+            continue
+        if lowered in _WILL_CHANGE_EXCLUDED:
+            return None
+        features.append(word)
+    if not features:
+        return None
+    return tuple(features)
+
+
+_APPEARANCE_KEYWORDS = (
+    "none",
+    "auto",
+    "base",
+    "base-select",
+    "searchfield",
+    "textarea",
+    "checkbox",
+    "radio",
+    "menulist",
+    "listbox",
+    "meter",
+    "progress-bar",
+    "button",
+    "textfield",
+    "menulist-button",
+)
+
+
+_WORD_BREAKS = (
+    "normal",
+    "break-all",
+    "keep-all",
+    "manual",
+    "auto-phrase",
+    "break-word",
+)
+_OVERFLOW_WRAPS = ("normal", "break-word", "anywhere")
+_HYPHENS = ("none", "manual", "auto")
+_DIRECTIONS = ("ltr", "rtl")
+_UNICODE_BIDIS = (
+    "normal",
+    "embed",
+    "isolate",
+    "bidi-override",
+    "isolate-override",
+    "plaintext",
+)
+_WRITING_MODES = (
+    "horizontal-tb",
+    "vertical-rl",
+    "vertical-lr",
+    "sideways-rl",
+    "sideways-lr",
+)
+_USER_SELECTS = ("auto", "text", "none", "contain", "all")
+_RESIZES = ("none", "both", "horizontal", "vertical", "block", "inline")
+_TABLE_LAYOUTS = ("auto", "fixed")
+_EMPTY_CELLS = ("show", "hide")
+_ISOLATIONS = ("auto", "isolate")
+_BLEND_MODES = (
+    "normal",
+    "darken",
+    "multiply",
+    "color-burn",
+    "lighten",
+    "screen",
+    "color-dodge",
+    "overlay",
+    "soft-light",
+    "hard-light",
+    "difference",
+    "exclusion",
+    "hue",
+    "saturation",
+    "color",
+    "luminosity",
+    "plus-lighter",
+)
+_TRANSFORM_BOXES = ("content-box", "border-box", "fill-box", "stroke-box", "view-box")
+_TRANSFORM_STYLES = ("flat", "preserve-3d")
+_BACKFACE_VISIBILITIES = ("visible", "hidden")
+
+
+def _parse_tab_size(items):
+    """``<number [0,∞]> | <length [0,∞]>``; a number stays a number."""
+    item = _single(items)
+    if isinstance(item, tokenizer.NumberToken):
+        if item.value < 0:
+            return None
+        return values.Number(float(item.value))
+    if item is not None:
+        calc = _calc.parse(item, _calc.NUMBER, minimum=0.0)
+        if calc is not None:
+            return calc
+        calc = _calc.parse(item, _calc.LENGTH, minimum=0.0)
+        if calc is not None:
+            return calc
+    value = values.parse_length([item] if item is not None else items)
+    if value is None or value.value < 0:
+        return None
+    return value
+
+
+def _compute_tab_size(value, context):
+    """A number computes as a number (``values.Number``), a length to px."""
+    if isinstance(value, values.Length):
+        return length_to_pixels(value, context)
+    if isinstance(value, values.Calc):
+        if _calc.number_category(value.expression):
+            return values.Number(_calc.compute(value, None, None))
+        return _calc.compute(value, _length_resolver(context), None)
+    return value
+
+
+def _compute_transform_function(function, context):
+    arguments = tuple(
+        _compute_transform_argument(argument, context)
+        for argument in function.arguments
+    )
+    return values.TransformFunction(function.name, arguments)
+
+
+def _compute_transform_argument(argument, context):
+    # A number calc may still hold a length leaf (``calc(1px / 1px)``), so
+    # every math function goes through the element's length resolver.
+    if isinstance(argument, values.Length):
+        return length_to_pixels(argument, context)
+    if isinstance(argument, values.Angle):
+        return values.angle_to_degrees(argument)
+    if isinstance(argument, values.Calc):
+        return _calc.compute(argument, _length_resolver(context), None)
+    return argument
+
+
+def _compute_transform(value, context):
+    if value == "none":
+        return value
+    return tuple(_compute_transform_function(function, context) for function in value)
+
+
+def _compute_transform_origin(value, context):
+    position, z = value
+    return _compute_position(position, context), _compute_length(z, context)
+
+
+def _compute_translate(value, context):
+    if value == "none":
+        return value
+    x = _compute_length_percentage(value[0], context)
+    y = _compute_length_percentage(value[1], context)
+    z = _compute_length(value[2], context)
+    return x, y, z
+
+
+def _compute_rotate(value, context):
+    if value == "none":
+        return value
+    axis, angle = value
+    axis = tuple(
+        _calc.compute(item, None, None)
+        if isinstance(item, values.Calc)
+        else float(item)
+        for item in axis
+    )
+    if isinstance(angle, values.Angle):
+        angle = values.angle_to_degrees(angle)
+    elif isinstance(angle, values.Calc):
+        angle = _calc.compute(angle, None, None)
+    return axis, angle
+
+
+def _compute_scale_number(value, context):
+    if isinstance(value, values.Percentage):
+        return value.value / 100.0
+    if isinstance(value, values.Calc):
+        computed = _calc.compute(value, None, None)
+        if isinstance(computed, values.Percentage):
+            return computed.value / 100.0
+        return float(computed)
+    return float(value)
+
+
+def _compute_scale(value, context):
+    if value == "none":
+        return value
+    return tuple(_compute_scale_number(item, context) for item in value)
+
+
+def _compute_aspect_ratio(value, context):
+    if value == "auto":
+        return value
+    is_auto, first, second = value
+    return (
+        is_auto,
+        _compute_scale_number(first, context),
+        _compute_scale_number(second, context),
+    )
+
+
+def _compute_caret_color(value, context):
+    if value == "auto":
+        return value
+    return tuple(
+        "auto" if item == "auto" else _compute_color(item, context) for item in value
+    )
+
+
+def _compute_text_overflow(value, context):
+    result = []
+    for item in value:
+        if isinstance(item, tuple):
+            kind, distance = item
+            if kind == "string":
+                result.append(item)
+            else:
+                result.append(
+                    (
+                        kind,
+                        None
+                        if distance is None
+                        else _compute_length_percentage(distance, context),
+                    )
+                )
+        else:
+            result.append(item)
+    return tuple(result)
 
 
 # Longhand definitions. Initial values are specified values; the cascade
@@ -2769,6 +3331,80 @@ def _build_longhands():
         )
     )
 
+    # Roadmap step 9d: transforms.
+    add(_property("transform", False, "none", _parse_transform, _compute_transform))
+    add(
+        _property(
+            "transform-origin",
+            False,
+            (
+                values.Position(values.Percentage(50.0), values.Percentage(50.0)),
+                values.Length(0.0, "px"),
+            ),
+            _parse_transform_origin,
+            _compute_transform_origin,
+        )
+    )
+    add(_property("transform-box", False, "view-box", _keyword_set(*_TRANSFORM_BOXES)))
+    add(_property("transform-style", False, "flat", _keyword_set(*_TRANSFORM_STYLES)))
+    add(
+        _property(
+            "backface-visibility",
+            False,
+            "visible",
+            _keyword_set(*_BACKFACE_VISIBILITIES),
+        )
+    )
+    add(_property("perspective", False, "none", _parse_perspective, _compute_length))
+    add(
+        _property(
+            "perspective-origin",
+            False,
+            values.Position(values.Percentage(50.0), values.Percentage(50.0)),
+            _parse_position_value,
+            _compute_position,
+        )
+    )
+    add(_property("translate", False, "none", _parse_translate, _compute_translate))
+    add(_property("rotate", False, "none", _parse_rotate, _compute_rotate))
+    add(_property("scale", False, "none", _parse_scale, _compute_scale))
+
+    # Roadmap step 9d: the remaining common missing properties.
+    add(_property("word-break", True, "normal", _keyword_set(*_WORD_BREAKS)))
+    add(_property("overflow-wrap", True, "normal", _keyword_set(*_OVERFLOW_WRAPS)))
+    add(_property("hyphens", True, "manual", _keyword_set(*_HYPHENS)))
+    add(
+        _property(
+            "tab-size", True, values.Number(8.0), _parse_tab_size, _compute_tab_size
+        )
+    )
+    add(
+        _property(
+            "text-overflow", False, "clip", _parse_text_overflow, _compute_text_overflow
+        )
+    )
+    add(_property("direction", True, "ltr", _keyword_set(*_DIRECTIONS)))
+    add(_property("unicode-bidi", False, "normal", _keyword_set(*_UNICODE_BIDIS)))
+    add(_property("writing-mode", True, "horizontal-tb", _keyword_set(*_WRITING_MODES)))
+    add(_property("user-select", False, "auto", _keyword_set(*_USER_SELECTS)))
+    add(_property("resize", False, "none", _keyword_set(*_RESIZES)))
+    add(
+        _property("caret-color", True, "auto", _parse_caret_color, _compute_caret_color)
+    )
+    add(_property("accent-color", True, "auto", _parse_auto_color, _compute_color))
+    add(_property("appearance", False, "none", _keyword_set(*_APPEARANCE_KEYWORDS)))
+    add(_property("touch-action", False, "auto", _parse_touch_action))
+    add(_property("table-layout", False, "auto", _keyword_set(*_TABLE_LAYOUTS)))
+    add(_property("empty-cells", True, "show", _keyword_set(*_EMPTY_CELLS)))
+    add(_property("isolation", False, "auto", _keyword_set(*_ISOLATIONS)))
+    add(_property("mix-blend-mode", False, "normal", _keyword_set(*_BLEND_MODES)))
+    add(
+        _property(
+            "aspect-ratio", False, "auto", _parse_aspect_ratio, _compute_aspect_ratio
+        )
+    )
+    add(_property("will-change", False, "auto", _parse_will_change))
+
     return props
 
 
@@ -3483,6 +4119,11 @@ def _normalize_name(name: str) -> str:
 # the canonical longhand and the cascade only ever sees one name.
 PROPERTY_ALIASES = {
     "font-stretch": "font-width",
+    # css-text-4 keeps ``word-wrap`` as a legacy name of ``overflow-wrap``,
+    # and css-ui-4 requires the two ``-webkit-`` legacy spellings.
+    "word-wrap": "overflow-wrap",
+    "-webkit-appearance": "appearance",
+    "-webkit-user-select": "user-select",
 }
 
 

@@ -249,6 +249,12 @@ def _equal_values(first, second):
         return values.serialize_color(first) == values.serialize_color(second)
     if isinstance(first, values.Position) and isinstance(second, values.Position):
         return _equal_values(first.x, second.x) and _equal_values(first.y, second.y)
+    if isinstance(first, values.TransformFunction) and isinstance(
+        second, values.TransformFunction
+    ):
+        return first.name == second.name and _equal_values(
+            first.arguments, second.arguments
+        )
     if isinstance(first, values.ColorStop) and isinstance(second, values.ColorStop):
         return _equal_values(first.color, second.color) and _equal_values(
             first.positions, second.positions
@@ -463,6 +469,63 @@ SPECIFIED = [
     ),
     ("object-fit", "contain", "contain"),
     ("object-position", "right 10px bottom 2em", "right 10px bottom 2em"),
+    # Roadmap step 9d: transforms and the remaining common properties.
+    ("transform", "none", "none"),
+    (
+        "transform",
+        "TRANSLATEX(1px) rotate(0.5turn) scale(2, 50%)",
+        "translatex(1px) rotate(0.5turn) scale(2, 50%)",
+    ),
+    (
+        "transform",
+        "translate3d(1px, 2%, 3px) rotate3d(1, 2, 3, 30deg)",
+        "translate3d(1px, 2%, 3px) rotate3d(1, 2, 3, 30deg)",
+    ),
+    ("transform", "perspective(none)", "perspective(none)"),
+    ("transform-origin", "left", "left center"),
+    ("transform-origin", "right top 2em", "right top 2em"),
+    ("transform-origin", "50% 25% 5px", "50% 25% 5px"),
+    ("transform-box", "content-box", "content-box"),
+    ("transform-style", "preserve-3d", "preserve-3d"),
+    ("backface-visibility", "hidden", "hidden"),
+    ("perspective", "none", "none"),
+    ("perspective", "1000px", "1000px"),
+    ("perspective-origin", "right 10px bottom 2em", "right 10px bottom 2em"),
+    ("translate", "10px", "10px"),
+    ("translate", "10% 20px", "10% 20px"),
+    ("translate", "10px 20px 5px", "10px 20px 5px"),
+    ("rotate", "z 30deg", "30deg"),
+    ("rotate", "x 45deg", "x 45deg"),
+    ("rotate", "1 2 3 0.5turn", "1 2 3 0.5turn"),
+    ("scale", "2", "2"),
+    ("scale", "50%", "50%"),
+    ("scale", "1 2", "1 2"),
+    ("scale", "1 2 3", "1 2 3"),
+    ("word-break", "break-word", "break-word"),
+    ("overflow-wrap", "anywhere", "anywhere"),
+    ("hyphens", "auto", "auto"),
+    ("tab-size", "3", "3"),
+    ("tab-size", "2em", "2em"),
+    ("text-overflow", "clip", "clip"),
+    ("text-overflow", "'...' ellipsis", '"..." ellipsis'),
+    ("text-overflow", "fade(10px) fade", "fade(10px) fade"),
+    ("direction", "rtl", "rtl"),
+    ("unicode-bidi", "isolate-override", "isolate-override"),
+    ("writing-mode", "vertical-rl", "vertical-rl"),
+    ("user-select", "contain", "contain"),
+    ("resize", "block", "block"),
+    ("caret-color", "auto", "auto"),
+    ("caret-color", "red auto", "rgb(255, 0, 0) auto"),
+    ("accent-color", "transparent", "rgba(0, 0, 0, 0)"),
+    ("appearance", "base-select", "base-select"),
+    ("touch-action", "pan-y pan-left", "pan-left pan-y"),
+    ("table-layout", "fixed", "fixed"),
+    ("empty-cells", "hide", "hide"),
+    ("isolation", "isolate", "isolate"),
+    ("mix-blend-mode", "plus-lighter", "plus-lighter"),
+    ("aspect-ratio", "16/9", "16 / 9"),
+    ("aspect-ratio", "auto 4/3", "auto 4 / 3"),
+    ("will-change", "scroll-position, transform", "scroll-position, transform"),
     ("--x", "red green", "red green"),
     ("--x", " 12px ", "12px"),
     ("--x", "inherit", "inherit"),
@@ -690,6 +753,44 @@ _BOXES = ("border-box", "padding-box", "content-box")
 _ATTACHMENTS = ("scroll", "fixed", "local")
 
 
+_TRANSFORMS = (
+    "translateX(1px)",
+    "translate(10px, 20%)",
+    "translate3d(1px, 2%, 3px)",
+    "scale(2, 50%)",
+    "scale3d(1, 2, 3)",
+    "rotate(30deg)",
+    "rotate3d(1, 2, 3, 0.5turn)",
+    "skew(10deg, 20deg)",
+    "matrix(1, 0, 0, 1, 10, 20)",
+    "matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)",
+    "perspective(100px)",
+    "translateX(calc(1px + 2%)) rotate(calc(10deg + 5deg))",
+    "translateX(1px) translateY(2px) scale(3)",
+)
+_TRANSFORM_ORIGINS = (
+    "left",
+    "10px 20px",
+    "center bottom",
+    "right top 2em",
+    "50% 25% 5px",
+)
+_TRANSLATES = ("10px", "10% 20px", "10px 20px 5px", "calc(1px + 2%)")
+_ROTATES = ("30deg", "x 45deg", "0 0 1 0.5turn", "1 1 0 30deg")
+_SCALES = ("2", "50%", "1 2", "1 2 3", "50% 2")
+_ASPECT_RATIOS = ("auto", "16/9", "auto 4/3", "4/3 auto", "calc(16/9)")
+_TEXT_OVERFLOWS = (
+    "clip",
+    "ellipsis",
+    "clip ellipsis",
+    "'...'",
+    "fade",
+    "fade(10px) '...'",
+)
+_WILL_CHANGES = ("auto", "transform", "scroll-position, contents", "transform, opacity")
+_TAB_SIZES = ("3", "0", "2em", "calc(1 + 2)", "calc(2em * 2)")
+
+
 _CATEGORY_PROBES = (
     ("length", "10px", _length),
     ("percentage", "50%", _percent),
@@ -713,6 +814,27 @@ _CATEGORY_PROBES = (
     ("repeat", "repeat", lambda rng: rng.choice(_REPEATS)),
     ("visual-box", "border-box", lambda rng: rng.choice(_BOXES)),
     ("attachment", "scroll", lambda rng: rng.choice(_ATTACHMENTS)),
+    # Roadmap step 9d: transforms and the remaining common properties.
+    ("transform", "translateX(1px)", lambda rng: rng.choice(_TRANSFORMS)),
+    (
+        "transform-origin",
+        "10px 20px",
+        lambda rng: rng.choice(_TRANSFORM_ORIGINS),
+    ),
+    ("translate", "10px", lambda rng: rng.choice(_TRANSLATES)),
+    ("rotate", "30deg", lambda rng: rng.choice(_ROTATES)),
+    ("scale", "2", lambda rng: rng.choice(_SCALES)),
+    ("aspect-ratio", "16/9", lambda rng: rng.choice(_ASPECT_RATIOS)),
+    ("text-overflow", "ellipsis", lambda rng: rng.choice(_TEXT_OVERFLOWS)),
+    ("will-change", "transform", lambda rng: rng.choice(_WILL_CHANGES)),
+    ("tab-size", "2", lambda rng: rng.choice(_TAB_SIZES)),
+    (
+        "touch-action",
+        "pan-x pan-y",
+        lambda rng: rng.choice(
+            ("auto", "none", "pan-x", "pan-left pan-y", "manipulation")
+        ),
+    ),
 )
 
 
@@ -912,6 +1034,58 @@ def _computed(sheet, html="<p>x</p>"):
             "p { list-style-image: linear-gradient(red, blue) }",
             "list-style-image",
             "linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))",
+        ),
+        # Roadmap step 9d: transforms and the remaining common properties.
+        (
+            "p { transform: translateX(2em) rotate(0.5turn) scale(2, 50%) }",
+            "transform",
+            "translatex(32px) rotate(180deg) scale(2, 50%)",
+        ),
+        (
+            "p { transform: matrix(calc(1 + 1), 0, 0, 1, 2, 0) }",
+            "transform",
+            "matrix(2, 0, 0, 1, 2, 0)",
+        ),
+        (
+            "p { transform-origin: left top 5px }",
+            "transform-origin",
+            "0% 0% 5px",
+        ),
+        (
+            "p { perspective-origin: right 10px bottom 2em }",
+            "perspective-origin",
+            "calc(100% - 10px) calc(100% - 32px)",
+        ),
+        ("p { perspective: 2em }", "perspective", "32px"),
+        ("p { translate: 10% 2em 5px }", "translate", "10% 32px 5px"),
+        ("p { rotate: 0 0 2 0.5turn }", "rotate", "180deg"),
+        ("p { scale: 50% 2 3 }", "scale", "0.5 2 3"),
+        ("p { tab-size: 3 }", "tab-size", "3"),
+        ("p { tab-size: 2em }", "tab-size", "32px"),
+        (
+            "p { text-overflow: fade(2em) ellipsis }",
+            "text-overflow",
+            "fade(32px) ellipsis",
+        ),
+        (
+            "p { caret-color: red auto; color: blue }",
+            "caret-color",
+            "rgb(255, 0, 0) auto",
+        ),
+        (
+            "p { accent-color: currentcolor; color: blue }",
+            "accent-color",
+            "rgb(0, 0, 255)",
+        ),
+        ("p { aspect-ratio: auto 4/3 }", "aspect-ratio", "auto 4 / 3"),
+        ("p { touch-action: pan-y pan-left }", "touch-action", "pan-left pan-y"),
+        (
+            (
+                "p { background-image: conic-gradient(red calc(50% + 10deg),"
+                " blue calc(50%)) }"
+            ),
+            "background-image",
+            ("conic-gradient(rgb(255, 0, 0) 190deg, rgb(0, 0, 255) 50%)"),
         ),
     ],
 )

@@ -723,6 +723,23 @@ _INLINE_STYLE_POOL = (
     "list-style: none url(a.png)",
     "object-fit: contain",
     "object-position: left bottom",
+    # Roadmap step 9d: transforms and the remaining common properties.
+    "transform: translateX(2em) rotate(30deg)",
+    "transform: none",
+    "transform-origin: left top 5px",
+    "perspective: 100px",
+    "translate: 10% 2em",
+    "rotate: 0 0 1 45deg",
+    "scale: 50% 2",
+    "tab-size: 3",
+    "tab-size: 2em",
+    "text-overflow: fade(2em) ellipsis",
+    "caret-color: red auto",
+    "accent-color: currentcolor",
+    "appearance: auto",
+    "touch-action: pan-left pan-y",
+    "aspect-ratio: auto 16/9",
+    "will-change: transform, opacity",
 )
 
 # Declarations for the same test: custom properties with var() and
@@ -785,6 +802,28 @@ _CASCADE_DECLARATIONS = (
     "list-style-image: url(b.png)",
     "object-fit: contain",
     "object-position: left bottom",
+    # Roadmap step 9d: transforms and the remaining common properties.
+    "transform: translateX(2em) rotate(30deg)",
+    "transform-origin: left top 5px",
+    "perspective: 100px",
+    "perspective-origin: right 10px bottom 2em",
+    "translate: var(--gap, 10px) 20%",
+    "rotate: 0 0 1 45deg",
+    "scale: 50% var(--gap, 2)",
+    "word-break: break-all",
+    "overflow-wrap: anywhere",
+    "hyphens: auto",
+    "tab-size: calc(1 + 2)",
+    "tab-size: 2em",
+    "text-overflow: fade(2em) ellipsis",
+    "direction: rtl",
+    "writing-mode: vertical-rl",
+    "caret-color: var(--main, red) auto",
+    "accent-color: red",
+    "appearance: none",
+    "touch-action: pan-left pan-y",
+    "aspect-ratio: auto 16/9",
+    "will-change: transform, opacity",
 )
 
 

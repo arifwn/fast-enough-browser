@@ -719,6 +719,162 @@ def _shadow_text(name, value, *, computed, spread):
     return ", ".join(items)
 
 
+def _transform_argument_text(argument, kind, computed):
+    if isinstance(argument, values.Calc):
+        return serialize_math_function(argument, computed=computed)
+    if isinstance(argument, values.Length):
+        return serialize_number(argument.value) + argument.unit
+    if isinstance(argument, values.Angle):
+        return serialize_number(argument.value) + argument.unit
+    if isinstance(argument, values.Percentage):
+        return serialize_number(argument.value) + "%"
+    if isinstance(argument, str):
+        return argument
+    if isinstance(argument, float):
+        if not computed:
+            return serialize_number(argument)
+        if kind == "angle":
+            return serialize_number(argument) + "deg"
+        if kind in ("length", "length-percentage", "perspective"):
+            return serialize_number(argument) + "px"
+        return serialize_number(argument)
+    raise ValueError(f"cannot serialize transform argument {argument!r}")
+
+
+def _transform_function_text(function, computed):
+    parts = []
+    for index, argument in enumerate(function.arguments):
+        kind = values.transform_argument_kind(function.name, index)
+        parts.append(_transform_argument_text(argument, kind, computed))
+    return f"{function.name}({', '.join(parts)})"
+
+
+def _transform_text(value, computed):
+    return " ".join(_transform_function_text(function, computed) for function in value)
+
+
+def _transform_origin_text(value, computed):
+    position, z = value
+    text = _position_text(position, computed)
+    if computed:
+        if z != 0:
+            text += " " + serialize_number(z) + "px"
+    elif not (isinstance(z, values.Length) and z.unit == "px" and z.value == 0):
+        text += " " + _single_value_text(z)
+    return text
+
+
+def _zero_length_percentage(value):
+    if isinstance(value, (int, float)):
+        return value == 0
+    if isinstance(value, values.Length):
+        # Only the default ``0px`` is omitted; ``0ch`` stays as written, so
+        # specified serialization reparses to the same value.
+        return value.unit == "px" and value.value == 0
+    return False
+
+
+def _translate_text(value, computed):
+    x, y, z = value
+    text = _length_percentage_text(x, computed)
+    y_zero = _zero_length_percentage(y)
+    z_zero = _zero_length_percentage(z)
+    if not z_zero:
+        return (
+            text
+            + " "
+            + _length_percentage_text(y, computed)
+            + " "
+            + _length_percentage_text(z, computed)
+        )
+    if not y_zero:
+        return text + " " + _length_percentage_text(y, computed)
+    return text
+
+
+def _number_text(value, computed):
+    if isinstance(value, values.Calc):
+        return serialize_math_function(value, computed=computed)
+    if isinstance(value, values.Percentage):
+        return serialize_number(value.value) + "%"
+    return serialize_number(value)
+
+
+def _rotate_text(value, computed):
+    axis, angle = value
+    angle_text = _angle_text(angle, computed)
+    x, y, z = axis
+    if isinstance(x, float) and isinstance(y, float) and isinstance(z, float):
+        if x == 0 and y == 0:
+            return angle_text
+        if y == 0 and z == 0:
+            return "x " + angle_text
+        if x == 0 and z == 0:
+            return "y " + angle_text
+    return (
+        _number_text(x, computed)
+        + " "
+        + _number_text(y, computed)
+        + " "
+        + _number_text(z, computed)
+        + " "
+        + angle_text
+    )
+
+
+def _scale_text(value, computed):
+    first, second, third = value
+    first_text = _number_text(first, computed)
+    second_text = _number_text(second, computed)
+    third_text = _number_text(third, computed)
+    if _values_match(third, 1.0):
+        if _values_match(first, second):
+            return first_text
+        return first_text + " " + second_text
+    return first_text + " " + second_text + " " + third_text
+
+
+def _aspect_ratio_text(value, computed):
+    is_auto, first, second = value
+    ratio = _number_text(first, computed) + " / " + _number_text(second, computed)
+    return "auto " + ratio if is_auto else ratio
+
+
+def _caret_color_text(value, computed):
+    if value == "auto":
+        return "auto"
+    text = serialize_computed if computed else serialize_specified
+    return " ".join(
+        "auto" if item == "auto" else text("caret-color", item) for item in value
+    )
+
+
+def _text_overflow_text(value, computed):
+    parts = []
+    for item in value:
+        if isinstance(item, tuple):
+            kind, payload = item
+            if kind == "string":
+                parts.append(serialize_string(payload))
+            elif payload is None:
+                parts.append("fade()")
+            else:
+                parts.append("fade(" + _length_percentage_text(payload, computed) + ")")
+        else:
+            parts.append(item)
+    return " ".join(parts)
+
+
+def _will_change_text(value):
+    parts = []
+    for item in value:
+        if item in ("scroll-position", "contents"):
+            parts.append(item)
+        else:
+            parts.append(serialize_identifier(item))
+    return ", ".join(parts)
+
+
 def _single_value_text(value):
     """The text of one non-tuple specified value, by its type."""
     if isinstance(value, str):
@@ -728,6 +884,8 @@ def _single_value_text(value):
         return serialize_number(value.value) + value.unit
     if isinstance(value, values.Percentage):
         return serialize_number(value.value) + "%"
+    if isinstance(value, values.Number):
+        return serialize_number(value.value)
     if isinstance(value, (int, float)):
         return serialize_number(value)
     if isinstance(value, values.Color):
@@ -1004,6 +1162,24 @@ def serialize_specified(name, value):
     ):
         return _image_text(value, computed=False)
     if isinstance(value, tuple):
+        if name == "transform":
+            return _transform_text(value, computed=False)
+        if name == "transform-origin":
+            return _transform_origin_text(value, computed=False)
+        if name == "translate":
+            return _translate_text(value, computed=False)
+        if name == "rotate":
+            return _rotate_text(value, computed=False)
+        if name == "scale":
+            return _scale_text(value, computed=False)
+        if name == "aspect-ratio":
+            return _aspect_ratio_text(value, computed=False)
+        if name == "caret-color":
+            return _caret_color_text(value, computed=False)
+        if name == "text-overflow":
+            return _text_overflow_text(value, computed=False)
+        if name == "will-change":
+            return _will_change_text(value)
         if name == "font-family":
             return ", ".join(_family_text(family) for family in value)
         if name == "border-spacing":
@@ -1088,6 +1264,24 @@ def serialize_computed(name, value):
     ):
         return _image_text(value, computed=True)
     if isinstance(value, tuple):
+        if name == "transform":
+            return _transform_text(value, computed=True)
+        if name == "transform-origin":
+            return _transform_origin_text(value, computed=True)
+        if name == "translate":
+            return _translate_text(value, computed=True)
+        if name == "rotate":
+            return _rotate_text(value, computed=True)
+        if name == "scale":
+            return _scale_text(value, computed=True)
+        if name == "aspect-ratio":
+            return _aspect_ratio_text(value, computed=True)
+        if name == "caret-color":
+            return _caret_color_text(value, computed=True)
+        if name == "text-overflow":
+            return _text_overflow_text(value, computed=True)
+        if name == "will-change":
+            return _will_change_text(value)
         if name == "font-family":
             return ", ".join(_family_text(family) for family in value)
         if name == "border-spacing":
@@ -1318,6 +1512,12 @@ def _values_match(first, second):
         return _url_text(first) == _url_text(second)
     if isinstance(first, values.Position) and isinstance(second, values.Position):
         return _values_match(first.x, second.x) and _values_match(first.y, second.y)
+    if isinstance(first, values.TransformFunction) and isinstance(
+        second, values.TransformFunction
+    ):
+        return first.name == second.name and _values_match(
+            first.arguments, second.arguments
+        )
     if isinstance(first, values.ColorStop) and isinstance(second, values.ColorStop):
         return _values_match(first.color, second.color) and _values_match(
             first.positions, second.positions

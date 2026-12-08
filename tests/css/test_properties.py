@@ -202,6 +202,100 @@ VALID = [
         "red 1px 2px 3px",
         ((L(1, "px"), L(2, "px"), L(3, "px"), C(255, 0, 0)),),
     ),
+    # Roadmap step 9d: transforms.
+    ("transform", "none", "none"),
+    (
+        "transform",
+        "translate(10px, 20%) rotate(0.5turn)",
+        (
+            values.TransformFunction("translate", (L(10, "px"), P(20))),
+            values.TransformFunction("rotate", (values.Angle(0.5, "turn"),)),
+        ),
+    ),
+    (
+        "transform",
+        "MATRIX3D(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1)",
+        (
+            values.TransformFunction(
+                "matrix3d",
+                (
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                ),
+            ),
+        ),
+    ),
+    (
+        "transform-origin",
+        "left top",
+        (values.Position("left", "top"), L(0, "px")),
+    ),
+    (
+        "transform-origin",
+        "10px 20% 5em",
+        (values.Position(L(10, "px"), P(20)), L(5, "em")),
+    ),
+    ("transform-box", "content-box", "content-box"),
+    ("transform-style", "preserve-3d", "preserve-3d"),
+    ("backface-visibility", "hidden", "hidden"),
+    ("perspective", "none", "none"),
+    ("perspective", "1000px", L(1000, "px")),
+    (
+        "perspective-origin",
+        "right 10px bottom 2em",
+        values.Position(("right", L(10, "px")), ("bottom", L(2, "em"))),
+    ),
+    ("translate", "10px", (L(10, "px"), L(0, "px"), L(0, "px"))),
+    ("translate", "10% 20px 5px", (P(10), L(20, "px"), L(5, "px"))),
+    (
+        "rotate",
+        "z 30deg",
+        ((0.0, 0.0, 1.0), values.Angle(30, "deg")),
+    ),
+    ("rotate", "1 2 3 30deg", ((1.0, 2.0, 3.0), values.Angle(30, "deg"))),
+    ("scale", "2", (2.0, 2.0, 1.0)),
+    ("scale", "50% 2", (P(50), 2.0, 1.0)),
+    ("scale", "1 2 3", (1.0, 2.0, 3.0)),
+    # Roadmap step 9d: the remaining common properties.
+    ("word-break", "break-word", "break-word"),
+    ("overflow-wrap", "anywhere", "anywhere"),
+    ("hyphens", "auto", "auto"),
+    ("tab-size", "3", values.Number(3.0)),
+    ("tab-size", "2em", L(2, "em")),
+    ("text-overflow", "clip", ("clip",)),
+    ("text-overflow", "fade(10px) '...'", (("fade", L(10, "px")), ("string", "..."))),
+    ("direction", "rtl", "rtl"),
+    ("unicode-bidi", "isolate-override", "isolate-override"),
+    ("writing-mode", "vertical-rl", "vertical-rl"),
+    ("user-select", "contain", "contain"),
+    ("resize", "block", "block"),
+    ("caret-color", "auto", "auto"),
+    ("caret-color", "red auto", (C(255, 0, 0), "auto")),
+    ("accent-color", "transparent", C(0, 0, 0, 0)),
+    ("appearance", "base-select", "base-select"),
+    ("touch-action", "pan-left pan-y", "pan-left pan-y"),
+    ("table-layout", "fixed", "fixed"),
+    ("empty-cells", "hide", "hide"),
+    ("isolation", "isolate", "isolate"),
+    ("mix-blend-mode", "plus-lighter", "plus-lighter"),
+    ("aspect-ratio", "16/9", (False, 16, 9)),
+    ("aspect-ratio", "auto 16/9", (True, 16, 9)),
+    ("will-change", "auto", "auto"),
+    ("will-change", "scroll-position, transform", ("scroll-position", "transform")),
 ]
 
 
@@ -353,6 +447,58 @@ INVALID = [
     ("text-shadow", "1px 2px 3px 4px"),
     ("text-shadow", "inset 1px 2px"),  # no inset for text
     ("text-shadow", "1px 2px -3px"),
+    # Roadmap step 9d: transforms.
+    ("transform", "none rotate(1deg)"),
+    ("transform", "rotate(1deg), scale(2)"),
+    ("transform", "translate(10px 20px)"),  # the grammar has a comma
+    ("transform", "translate(10px, 20px, 30px)"),
+    ("transform", "translateZ(10%)"),  # lengths only
+    ("transform", "perspective(-1px)"),
+    ("transform", "rotate(1)"),  # a unitless non-zero angle
+    ("transform", "scale()"),
+    ("transform", "bogus(1)"),
+    ("transform-origin", "left top 10%"),  # the third value is a length
+    ("transform-origin", "right 10px bottom"),  # not a two-value position
+    ("transform-origin", "right 10px bottom 2em"),  # no edge-offset form
+    ("perspective", "-1px"),
+    ("perspective", "10%"),
+    ("translate", "10px 20px 30%"),
+    ("translate", "none 10px"),
+    ("rotate", "1 2 30deg"),  # a three-number axis needs all three
+    ("rotate", "30deg x y"),
+    ("scale", "none 2"),
+    ("scale", "1 2 3 4"),
+    # Roadmap step 9d: the remaining common properties.
+    ("word-break", "break"),
+    ("overflow-wrap", "break-all"),
+    ("hyphens", "none auto"),
+    ("tab-size", "-1"),
+    ("tab-size", "10%"),
+    ("text-overflow", "clip ellipsis fade"),
+    ("text-overflow", "bogus"),
+    ("text-overflow", "fade(1px 2px)"),
+    ("direction", "auto"),
+    ("unicode-bidi", "bidi"),
+    ("writing-mode", "horizontal"),
+    ("user-select", "all text"),
+    ("resize", "auto"),
+    ("caret-color", "auto red"),
+    ("caret-color", "red blue green"),
+    ("accent-color", "red blue"),
+    ("appearance", "search"),
+    ("touch-action", "pan-x pan-left"),
+    ("touch-action", "auto pan-x"),
+    ("table-layout", "auto fixed"),
+    ("empty-cells", "none"),
+    ("isolation", "auto isolate"),
+    ("mix-blend-mode", "scroll"),
+    ("aspect-ratio", "auto auto"),
+    ("aspect-ratio", "-1/2"),
+    ("aspect-ratio", "16/"),
+    ("will-change", "auto, transform"),
+    ("will-change", "none"),
+    ("will-change", "all"),
+    ("background-image", "conic-gradient(from 50%, red, blue)"),
 ]
 
 
@@ -605,7 +751,7 @@ def test_unknown_properties_are_invalid():
         # A well-formed var() is valid at parse time whatever it will find.
         ("color", "var(--x, blue)", None),
         ("made-up", "value", "unknown property"),
-        ("TRANSFORM", "rotate(1deg)", "unknown property"),
+        ("FILTER", "blur(1deg)", "unknown property"),
         ("-webkit-box-shadow", "1px 2px", "unknown property"),
         # An unknown name is unknown even when its var() is well formed.
         ("made-up", "var(--x)", "unknown property"),
@@ -636,7 +782,7 @@ def test_declaration_status(name, value, status):
         ("cursor", True),
         ("font-stretch", True),
         ("--custom", False),
-        ("transform", False),
+        ("filter", False),
     ],
 )
 def test_is_supported(name, supported):
@@ -684,14 +830,14 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
                 dropped[declaration.name] += 1
 
     assert total == 245
-    assert sum(dropped.values()) == 12
+    assert sum(dropped.values()) == 10
     # Step 9a made ten of the 23 previously dropped declarations valid:
     # cursor (line 170), outline (171), the three align-content values
     # (437, 441, 444), the three justify-self values (480, 483, 486),
     # pointer-events (148) and text-shadow (406). Step 9b made object-fit
-    # (491) valid. Everything still dropped is an unsupported property name.
+    # (491) valid, and step 9d made both appearance declarations (407, 429)
+    # valid. Everything still dropped is an unsupported property name.
     assert sorted(dropped) == [
-        "appearance",
         "contain",
         "contain-intrinsic-size",
         "content-visibility",
@@ -1741,3 +1887,172 @@ def test_list_style_image_inherits():
     child_style = resolver.computed_style(child)
     assert child_style["list-style-image"] == style["list-style-image"]
     assert isinstance(child_style["list-style-image"], values.LinearGradient)
+
+
+# -- Roadmap step 9d: transforms and the common missing properties -----------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "matrix(1,0,0,1,0,0)",
+        "matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)",
+        "translate(10px)",
+        "translate(10px, 20%)",
+        "translateX(1em)",
+        "translateY(2vw)",
+        "translate3d(1px, 2%, 3px)",
+        "translateZ(4px)",
+        "scale(2)",
+        "scale(2, 50%)",
+        "scaleX(2)",
+        "scaleY(50%)",
+        "scale3d(1, 2, 3)",
+        "scaleZ(2)",
+        "rotate(30deg)",
+        "rotate(0)",
+        "rotate3d(1, 2, 3, 30deg)",
+        "rotateX(30deg)",
+        "rotateY(30deg)",
+        "rotateZ(30deg)",
+        "skew(10deg)",
+        "skew(10deg, 20deg)",
+        "skewX(10deg)",
+        "skewY(10deg)",
+        "perspective(10px)",
+        "perspective(none)",
+        "translateX(calc(1px + 2px))",
+        "rotate(calc(10deg + 5deg))",
+        "scale(calc(1 + 1))",
+        "perspective(calc(10px * 2))",
+    ],
+)
+def test_every_transform_function_parses(text):
+    parsed = properties.parse_declaration("transform", text)
+    assert parsed is not None
+    (function,) = parsed["transform"]
+    assert function.name in text.lower()
+
+
+def test_transform_function_names_are_ascii_case_insensitive():
+    parsed = properties.parse_declaration("transform", "TRANSLATEX(1PX) RotateX(2DEG)")
+    assert [function.name for function in parsed["transform"]] == [
+        "translatex",
+        "rotatex",
+    ]
+
+
+def test_transform_origin_computes_its_position_and_z():
+    parent = ComputeElement()
+    parent.style = "transform-origin: right 10px 5px"
+    style = css.StyleResolver(user_agent=()).computed_style(parent)
+    position, z = style["transform-origin"]
+    assert position == values.Position(values.Percentage(100.0), 10.0)
+    assert z == 5.0
+
+
+def test_translate_scale_and_rotate_compute():
+    parent = ComputeElement()
+    parent.style = "translate: 10% 2em 5px; scale: 50% 2; rotate: 0 0 2 0.5turn"
+    style = css.StyleResolver(user_agent=()).computed_style(parent)
+    assert style["translate"] == (P(10), 32.0, 5.0)
+    assert style["scale"] == (0.5, 2.0, 1.0)
+    assert style["rotate"] == ((0.0, 0.0, 1.0), 180.0)
+
+
+def test_tab_size_keeps_numbers_and_lengths_apart():
+    parent = ComputeElement()
+    parent.style = "tab-size: 3"
+    style = css.StyleResolver(user_agent=()).computed_style(parent)
+    assert style["tab-size"] == values.Number(3.0)
+    parent.style = "tab-size: 2em"
+    style = css.StyleResolver(user_agent=()).computed_style(parent)
+    assert style["tab-size"] == 32.0
+
+
+def test_text_overflow_fade_lengths_compute():
+    parent = ComputeElement()
+    parent.style = "text-overflow: fade(2em) ellipsis"
+    style = css.StyleResolver(user_agent=()).computed_style(parent)
+    assert style["text-overflow"] == (("fade", 32.0), "ellipsis")
+
+
+def test_new_computed_values_are_hashable_and_compare_by_value():
+    style_text = (
+        "transform: translateX(2em) rotate(30deg);"
+        " transform-origin: left top 5px; translate: 10% 2em;"
+        " rotate: 0 0 1 45deg; scale: 50% 2; aspect-ratio: auto 16/9;"
+        " text-overflow: fade(2em) ellipsis; caret-color: red auto;"
+        " tab-size: 3; will-change: transform, opacity"
+    )
+    first = ComputeElement()
+    first.style = style_text
+    second = ComputeElement()
+    second.style = style_text
+    resolver = css.StyleResolver(user_agent=())
+    one = resolver.computed_style(first)
+    other = resolver.computed_style(second)
+    for name in (
+        "transform",
+        "transform-origin",
+        "translate",
+        "rotate",
+        "scale",
+        "aspect-ratio",
+        "text-overflow",
+        "caret-color",
+        "tab-size",
+        "will-change",
+    ):
+        assert one[name] == other[name]
+        hash(one[name])
+
+
+def test_new_inherited_properties_inherit():
+    parent = ComputeElement()
+    parent.style = (
+        "word-break: break-all; overflow-wrap: anywhere; hyphens: auto;"
+        " tab-size: 2em; direction: rtl; writing-mode: vertical-rl;"
+        " empty-cells: hide; caret-color: red auto; accent-color: blue"
+    )
+    child = ComputeElement()
+    child.parent_element = parent
+    resolver = css.StyleResolver(user_agent=())
+    parent_style = resolver.computed_style(parent)
+    child_style = resolver.computed_style(child)
+    for name in (
+        "word-break",
+        "overflow-wrap",
+        "hyphens",
+        "tab-size",
+        "direction",
+        "writing-mode",
+        "empty-cells",
+        "caret-color",
+        "accent-color",
+    ):
+        assert child_style[name] == parent_style[name]
+    # Not inherited, as the specs say.
+    assert child_style["unicode-bidi"] == "normal"
+    assert child_style["appearance"] == "none"
+
+
+def test_conic_angle_percentage_math_resolves_to_degrees():
+    parent = ComputeElement()
+    parent.style = (
+        "background-image:"
+        " conic-gradient(from calc(25% + 10deg), red calc(50% + 10deg),"
+        " blue calc(50%))"
+    )
+    style = css.StyleResolver(user_agent=()).computed_style(parent)
+    (gradient,) = style["background-image"]
+    assert gradient.angle == 100.0
+    assert gradient.stops[0].positions == (190.0,)
+    # A purely percentage stop keeps the Percentage form of step 9b.
+    assert gradient.stops[1].positions == (P(50),)
+    text = css.serialize.serialize_computed(
+        "background-image", style["background-image"]
+    )
+    assert text == (
+        "conic-gradient(from 100deg, rgb(255, 0, 0) 190deg, rgb(0, 0, 255) 50%)"
+    )
