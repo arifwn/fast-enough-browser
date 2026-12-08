@@ -1178,3 +1178,222 @@ def test_keyframes_returns_none_for_an_unknown_or_absent_name():
     assert resolver.keyframes("slide") is not None
     assert resolver.keyframes("missing") is None
     assert resolver.keyframes(None) is None
+
+
+def _reference_logical_cascade(resolver, element, writing_mode, direction):
+    """Brute-force reference: map logical->physical first, then cascade/rollback."""
+    from fastenough.css import cascade as cascade_mod
+
+    l2p = properties.LOGICAL_TO_PHYSICAL[(writing_mode, direction)]
+    matched = resolver.matched_rules(element)
+    per_phys = {}
+    for entry in matched:
+        inline = entry.inline
+        if not inline:
+            origin = entry.origin
+            position = resolver._layer_position[origin][entry.layer]
+        for decl in entry.longhands:
+            target = l2p.get(decl.name, decl.name)
+            if inline:
+                rank = (
+                    cascade_mod._INLINE_IMPORTANT
+                    if decl.important
+                    else cascade_mod._INLINE_NORMAL
+                )
+                layer_key = cascade_mod._INLINE_LAYER_KEY
+            else:
+                rank = (
+                    cascade_mod._IMPORTANT_RANK[origin]
+                    if decl.important
+                    else cascade_mod._NORMAL_RANK[origin]
+                )
+                layer_key = -position if decl.important else position
+            key = (
+                rank,
+                layer_key,
+                entry.specificity,
+                entry.sheet_order,
+                entry.source_order,
+                decl.index,
+            )
+            per_phys.setdefault(target, []).append(
+                (
+                    key,
+                    decl,
+                    inline,
+                    None if inline else origin,
+                    None if inline else position,
+                )
+            )
+
+    winners = {}
+    for phys, items in per_phys.items():
+        # Sort highest precedence first and simulate revert / revert-layer.
+        ordered = sorted(items, key=lambda item: item[0], reverse=True)
+        min_origin_rank = None
+        min_layer_by_origin = {}
+        winner = None
+        for _key, decl, inline, origin, position in ordered:
+            if min_origin_rank is not None:
+                o_rank = cascade_mod._REVERT_ORDER.index(
+                    Origin.AUTHOR if inline else origin
+                )
+                if o_rank < min_origin_rank:
+                    continue
+            eff_origin = Origin.AUTHOR if inline else origin
+            if eff_origin in min_layer_by_origin:
+                limit = min_layer_by_origin[eff_origin]
+                if inline:
+                    if limit is None:
+                        continue
+                else:
+                    if limit == "rules_only":
+                        pass
+                    elif limit is None or decl.important or position >= limit:
+                        continue
+            val = decl.value
+            if val == "revert":
+                if eff_origin is Origin.USER_AGENT:
+                    winner = decl
+                    break
+                min_origin_rank = cascade_mod._REVERT_ORDER.index(eff_origin) + 1
+                continue
+            if val == "revert-layer":
+                if inline:
+                    if decl.important:
+                        # Important inline revert-layer drops inline only.
+                        min_layer_by_origin[Origin.AUTHOR] = "rules_only"
+                    else:
+                        # Normal inline revert-layer drops inline, allows all normal rules.
+                        min_layer_by_origin[Origin.AUTHOR] = float("inf")
+                    continue
+                has_lower = any(
+                    not d.important and p < position
+                    for _, d, inl, orig, p in ordered
+                    if not inl and orig is origin
+                )
+                if not has_lower:
+                    if origin is Origin.USER_AGENT:
+                        winner = decl
+                        break
+                    min_origin_rank = cascade_mod._REVERT_ORDER.index(origin) + 1
+                    continue
+                min_origin_rank = max(
+                    min_origin_rank or 0,
+                    cascade_mod._REVERT_ORDER.index(origin),
+                )
+                min_layer_by_origin[origin] = position
+                continue
+            winner = decl
+            break
+        if winner is not None:
+            winners[phys] = winner
+    return winners
+
+
+def test_logical_cascade_fuzz_matches_bruteforce_reference():
+    import random
+
+    modes = (
+        "horizontal-tb",
+        "vertical-rl",
+        "vertical-lr",
+        "sideways-rl",
+        "sideways-lr",
+    )
+    dirs = ("ltr", "rtl")
+    selectors = ("*", "p", ".x", "div > p.x", "#t")
+    decls_pool = (
+        ("margin-top", ("1px", "2px", "3px", "revert", "revert-layer")),
+        ("margin-right", ("4px", "5px", "revert", "revert-layer")),
+        ("margin-bottom", ("6px", "7px", "revert", "revert-layer")),
+        ("margin-left", ("8px", "9px", "revert", "revert-layer")),
+        ("margin-block-start", ("10px", "11px", "revert", "revert-layer")),
+        ("margin-block-end", ("12px", "13px", "revert", "revert-layer")),
+        ("margin-inline-start", ("14px", "15px", "revert", "revert-layer")),
+        ("margin-inline-end", ("16px", "17px", "revert", "revert-layer")),
+        ("margin-inline", ("20px 21px", "22px")),
+        ("width", ("30px", "40px", "revert")),
+        ("inline-size", ("50px", "60px", "revert-layer")),
+        ("border-top-style", ("solid", "none", "dotted")),
+        ("border-block-start-style", ("solid", "none", "dashed")),
+        ("border-top-width", ("2px", "4px")),
+        ("border-block-start-width", ("6px", "8px")),
+    )
+
+    def make_decl(rng):
+        prop, vals = rng.choice(decls_pool)
+        val = rng.choice(vals)
+        imp = " !important" if rng.random() < 0.25 else ""
+        return f"{prop}: {val}{imp};"
+
+    def make_sheet(rng, origin, use_layers):
+        lines = []
+        for _ in range(rng.randint(1, 5)):
+            sel = rng.choice(selectors)
+            body = " ".join(make_decl(rng) for _ in range(rng.randint(1, 4)))
+            rule = f"{sel} {{ {body} }}"
+            if use_layers and rng.random() < 0.7:
+                layer = rng.choice(("a", "b", "a.sub"))
+                lines.append(f"@layer {layer} {{ {rule} }}")
+            else:
+                lines.append(rule)
+        return css.parse_stylesheet("\n".join(lines), origin=origin)
+
+    for seed in range(200):
+        rng = random.Random(seed)
+        wm = rng.choice(modes)
+        d = rng.choice(dirs)
+        use_layers = rng.random() < 0.6
+
+        parent = E("div", {"class": "p"})
+        child = E("p", {"id": "t", "class": "x"}, parent)
+        if rng.random() < 0.4:
+            child.attributes["style"] = " ".join(
+                make_decl(rng) for _ in range(rng.randint(1, 3))
+            )
+
+        mode_sheet = css.parse_stylesheet(
+            f"p {{ writing-mode: {wm}; direction: {d}; }}", origin=Origin.AUTHOR
+        )
+        ua = make_sheet(rng, Origin.USER_AGENT, use_layers)
+        user = make_sheet(rng, Origin.USER, use_layers)
+        author = [make_sheet(rng, Origin.AUTHOR, use_layers), mode_sheet]
+        resolver = css.StyleResolver(user_agent=ua, user=user, author=author)
+        style = resolver.computed_style(child)
+
+        ref_winners = _reference_logical_cascade(resolver, child, wm, d)
+        l2p = properties.LOGICAL_TO_PHYSICAL[(wm, d)]
+        context = properties.ComputeContext(
+            computed=dict(style),
+            parent=resolver.computed_style(parent),
+            root_font_size=16.0,
+            viewport=(800.0, 600.0),
+            is_root=False,
+        )
+        for phys in (
+            "margin-top",
+            "margin-right",
+            "margin-bottom",
+            "margin-left",
+            "width",
+            "height",
+            "border-top-style",
+            "border-right-style",
+            "border-bottom-style",
+            "border-left-style",
+            "border-top-width",
+            "border-right-width",
+            "border-bottom-width",
+            "border-left-width",
+        ):
+            winner = ref_winners.get(phys)
+            if winner is None or winner.value in ("revert", "revert-layer", "unset"):
+                expected = properties.LONGHANDS[phys].compute(
+                    properties.LONGHANDS[phys].initial, context
+                )
+            else:
+                expected = properties.LONGHANDS[phys].compute(winner.value, context)
+            assert style[phys] == expected, (seed, wm, d, phys, style[phys], expected)
+        for logical_name, phys_name in l2p.items():
+            assert style[logical_name] == style[phys_name], (seed, logical_name)

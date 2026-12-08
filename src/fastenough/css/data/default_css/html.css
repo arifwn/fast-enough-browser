@@ -41,11 +41,6 @@
  *
  * Deviations from the spec text:
  *
- * - Logical properties are written as physical properties for horizontal-tb,
- *   left-to-right text: margin-block-start becomes margin-top, margin-block-end
- *   margin-bottom, margin-inline-start margin-left, margin-inline-end
- *   margin-right, and the same for padding, border and inset. Writing modes
- *   are later work.
  * - Rules the spec marks "in quirks mode" are omitted: the cascade has no
  *   document mode yet.
  * - Selector lists that mix selectors the engine supports with ones it does
@@ -93,10 +88,9 @@ header, hr, legend, listing, main, p, plaintext, pre, search, xmp {
   display: block;
 }
 blockquote, figure, listing, p, plaintext, pre, xmp {
-  margin-top: 1em;
-  margin-bottom: 1em;
+  margin-block: 1em;
 }
-blockquote, figure { margin-left: 40px; margin-right: 40px; }
+blockquote, figure { margin-inline: 40px; }
 address { font-style: italic; }
 listing, plaintext, pre, xmp {
   font-family: monospace; white-space: pre;
@@ -104,7 +98,7 @@ listing, plaintext, pre, xmp {
 dialog:not([open]) { display: none; }
 dialog {
   position: absolute;
-  left: 0; right: 0;
+  inset-inline-start: 0; inset-inline-end: 0;
   width: fit-content;
   height: fit-content;
   margin: auto;
@@ -116,8 +110,7 @@ dialog {
 dialog:modal {
   position: fixed;
   overflow: auto;
-  top: 0;
-  bottom: 0;
+  inset-block: 0;
   max-width: calc(100% - 6px - 2em);
   max-height: calc(100% - 6px - 2em);
 }
@@ -188,30 +181,27 @@ article, aside, hgroup, nav, section {
   display: block;
 }
 :heading { font-weight: bold; }
-:heading(1) { margin-top: 0.67em; margin-bottom: 0.67em; font-size: 2.00em; }
-:heading(2) { margin-top: 0.83em; margin-bottom: 0.83em; font-size: 1.50em; }
-:heading(3) { margin-top: 1.00em; margin-bottom: 1.00em; font-size: 1.17em; }
-:heading(4) { margin-top: 1.33em; margin-bottom: 1.33em; font-size: 1.00em; }
-:heading(5) { margin-top: 1.67em; margin-bottom: 1.67em; font-size: 0.83em; }
+:heading(1) { margin-block: 0.67em; font-size: 2.00em; }
+:heading(2) { margin-block: 0.83em; font-size: 1.50em; }
+:heading(3) { margin-block: 1.00em; font-size: 1.17em; }
+:heading(4) { margin-block: 1.33em; font-size: 1.00em; }
+:heading(5) { margin-block: 1.67em; font-size: 0.83em; }
 :heading(6, 7, 8, 9) {
   font-size: 0.67em;
-  margin-top: 2.33em;
-  margin-bottom: 2.33em;
+  margin-block: 2.33em;
 }
 
 /* 15.3.7 Lists */
 dir, dd, dl, dt, menu, ol, ul { display: block; }
 li { display: list-item; text-align: match-parent; }
 dir, dl, menu, ol, ul {
-  margin-top: 1em;
-  margin-bottom: 1em;
+  margin-block: 1em;
 }
 :is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul) {
-  margin-top: 0;
-  margin-bottom: 0;
+  margin-block: 0;
 }
-dd { margin-left: 40px; }
-dir, menu, ol, ul { padding-left: 40px; }
+dd { margin-inline-start: 40px; }
+dir, menu, ol, ul { padding-inline-start: 40px; }
 ol, ul, menu { counter-reset: list-item; }
 ol { list-style-type: decimal; }
 dir, menu, ul {
@@ -279,7 +269,7 @@ table[rules=all i] > tfoot > tr > td, table[rules=all i] > tfoot > tr > th {
 }
 table[align=left i] { float: left; }
 table[align=right i] { float: right; }
-table[align=center i] { margin-left: auto; margin-right: auto; }
+table[align=center i] { margin-inline: auto; }
 thead[align=absmiddle i], tbody[align=absmiddle i], tfoot[align=absmiddle i],
 tr[align=absmiddle i], td[align=absmiddle i], th[align=absmiddle i] {
   text-align: center;
@@ -359,10 +349,8 @@ table[rules=cols i] > thead > tr > td, table[rules=cols i] > thead > tr > th,
 table[rules=cols i] > tbody > tr > td, table[rules=cols i] > tbody > tr > th,
 table[rules=cols i] > tfoot > tr > td, table[rules=cols i] > tfoot > tr > th {
   border-width: 1px;
-  border-top-style: none;
-  border-bottom-style: none;
-  border-left-style: solid;
-  border-right-style: solid;
+  border-block-style: none;
+  border-inline-style: solid;
 }
 table[rules=all i] > tr > td, table[rules=all i] > tr > th,
 table[rules=all i] > thead > tr > td, table[rules=all i] > thead > tr > th,
@@ -372,25 +360,19 @@ table[rules=all i] > tfoot > tr > td, table[rules=all i] > tfoot > tr > th {
   border-style: solid;
 }
 table[rules=groups i] > colgroup {
-  border-left-width: 1px;
-  border-right-width: 1px;
-  border-left-style: solid;
-  border-right-style: solid;
+  border-inline-width: 1px;
+  border-inline-style: solid;
 }
 table[rules=groups i] > thead,
 table[rules=groups i] > tbody,
 table[rules=groups i] > tfoot {
-  border-top-width: 1px;
-  border-bottom-width: 1px;
-  border-top-style: solid;
-  border-bottom-style: solid;
+  border-block-width: 1px;
+  border-block-style: solid;
 }
 table[rules=rows i] > tr, table[rules=rows i] > thead > tr,
 table[rules=rows i] > tbody > tr, table[rules=rows i] > tfoot > tr {
-  border-top-width: 1px;
-  border-bottom-width: 1px;
-  border-top-style: solid;
-  border-bottom-style: solid;
+  border-block-width: 1px;
+  border-block-style: solid;
 }
 :is(table, thead, tbody, tfoot, tr) > form { display: none !important; }
 
@@ -449,10 +431,8 @@ hr {
   color: gray;
   border-style: inset;
   border-width: 1px;
-  margin-top: 0.5em;
-  margin-bottom: 0.5em;
-  margin-left: auto;
-  margin-right: auto;
+  margin-block: 0.5em;
+  margin-inline: auto;
   overflow: hidden;
 }
 hr[align=left i] { margin-left: 0; margin-right: auto; }
@@ -463,18 +443,14 @@ hr[color], hr[noshade] { border-style: solid; }
 /* 15.3.12 The fieldset and legend elements */
 fieldset {
   display: block;
-  margin-left: 2px;
-  margin-right: 2px;
+  margin-inline: 2px;
   border: groove 2px ThreeDFace;
-  padding-top: 0.35em;
-  padding-bottom: 0.625em;
-  padding-left: 0.75em;
-  padding-right: 0.75em;
-  min-width: min-content;
+  padding-block: 0.35em 0.625em;
+  padding-inline: 0.75em;
+  min-inline-size: min-content;
 }
 legend {
-  padding-left: 2px;
-  padding-right: 2px;
+  padding-inline: 2px;
 }
 legend[align=left i] {
   justify-self: left;

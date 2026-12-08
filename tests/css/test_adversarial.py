@@ -1948,3 +1948,64 @@ def test_large_grid_template_ascii_art_is_linear():
     small = measure(2_500)
     large = measure(10_000)
     assert large < small * 6, f"4x the template rows took {large / small:.1f}x as long"
+
+
+def test_alternating_logical_and_physical_declarations_are_linear():
+    def build(n):
+        decls = []
+        for i in range(n):
+            if i % 2 == 0:
+                decls.append(f"margin-top: {i}px")
+            else:
+                decls.append(f"margin-block-start: {i}px")
+        return "; ".join(decls)
+
+    def measure(n):
+        source = f"p {{ {build(n)} }}"
+
+        def run():
+            sheet = css.parse_stylesheet(source)
+            (rule,) = sheet.style_rules()
+            serialize.serialize_declaration_block(rule.longhands)
+            doc = parse("<!DOCTYPE html><html><body><p></p></body></html>")
+            css.StyleResolver(user_agent=(), author=sheet).computed_style(
+                doc.query_selector("p")
+            )
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_500)
+    large = measure(10_000)
+    assert large < small * 6, f"4x declarations took {large / small:.1f}x as long"
+
+
+def test_deep_alternating_direction_tree_is_linear():
+    def measure(depth):
+        open_tags = []
+        for i in range(depth):
+            cls = "l" if i % 2 == 0 else "r"
+            open_tags.append(f'<div class="{cls}">')
+        html = (
+            "<!DOCTYPE html><html><body>"
+            + "".join(open_tags)
+            + "</div>" * depth
+            + "</body></html>"
+        )
+        sheet = css.parse_stylesheet(
+            ".l { direction: ltr; margin-inline-start: 4px; } "
+            ".r { direction: rtl; margin-inline-start: 4px; }"
+        )
+
+        def run():
+            doc = parse(html)
+            node = doc.query_selector("body")
+            while node.children:
+                node = node.children[0]
+            style = css.StyleResolver(user_agent=(), author=sheet).computed_style(node)
+            assert style["margin-right"] == 4.0
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_500)
+    large = measure(10_000)
+    assert large < small * 6, f"4x tree depth took {large / small:.1f}x as long"

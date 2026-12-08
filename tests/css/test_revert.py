@@ -372,3 +372,24 @@ def test_cascaded_values_agrees_with_a_literal_reference():
         }
 
         assert actual == expected, f"seed {seed}"
+
+
+def test_revert_across_logical_and_physical_pair():
+    ua = sheet("p { margin-left: 10px; }", origin=Origin.USER_AGENT)
+    author = sheet(
+        "p { margin-left: 50px; margin-inline-start: revert; }",
+        origin=Origin.AUTHOR,
+    )
+    rtl = sheet("p { direction: rtl; }", origin=Origin.AUTHOR)
+    el = E("p")
+
+    ltr_style = resolver(user_agent=ua, author=author).computed_style(el)
+    assert ltr_style["margin-left"] == 10.0
+    assert ltr_style["margin-inline-start"] == 10.0
+
+    # In RTL, margin-inline-start maps to margin-right, so reverting it does
+    # not revert margin-left.
+    rtl_style = resolver(user_agent=ua, author=(author, rtl)).computed_style(el)
+    assert rtl_style["margin-left"] == 50.0
+    assert rtl_style["margin-right"] == 0.0
+    assert rtl_style["margin-inline-start"] == 0.0

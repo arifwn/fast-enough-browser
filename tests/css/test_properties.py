@@ -836,14 +836,17 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
             ):
                 dropped[declaration.name] += 1
 
-    assert total == 245
+    assert total == 219
     assert sum(dropped.values()) == 10
     # Step 9a made ten of the 23 previously dropped declarations valid:
     # cursor (line 170), outline (171), the three align-content values
     # (437, 441, 444), the three justify-self values (480, 483, 486),
     # pointer-events (148) and text-shadow (406). Step 9b made object-fit
     # (491) valid, and step 9d made both appearance declarations (407, 429)
-    # valid. Everything still dropped is an unsupported property name.
+    # valid. Step 9g restored the HTML Standard's logical declarations,
+    # collapsing 26 two-declaration physical pairs into 1-declaration
+    # logical shorthands (245 -> 219). Everything still dropped is an
+    # unsupported property name.
     assert sorted(dropped) == [
         "contain",
         "contain-intrinsic-size",
@@ -2527,3 +2530,116 @@ def test_grid_shorthands_and_legacy_aliases():
     assert properties.parse_declaration("grid-column-gap", "20px") == {
         "column-gap": L(20.0, "px"),
     }
+
+
+def test_logical_properties_and_shorthands_parse():
+    # Logical keyword values for float, clear, caption-side, text-align, resize.
+    for prop, kw in (
+        ("float", "inline-start"),
+        ("float", "inline-end"),
+        ("clear", "inline-start"),
+        ("clear", "inline-end"),
+        ("caption-side", "inline-start"),
+        ("caption-side", "inline-end"),
+        ("text-align", "start"),
+        ("text-align", "end"),
+        ("resize", "block"),
+        ("resize", "inline"),
+    ):
+        assert properties.parse_declaration(prop, kw) == {prop: kw}
+
+    # Sizing longhands.
+    for prop in ("inline-size", "block-size", "min-inline-size", "min-block-size"):
+        assert properties.parse_declaration(prop, "10px") == {prop: L(10.0, "px")}
+        assert properties.parse_declaration(prop, "auto") == {prop: "auto"}
+        assert properties.parse_declaration(prop, "fit-content") == {
+            prop: "fit-content"
+        }
+        assert properties.parse_declaration(prop, "-5px") is None
+
+    for prop in ("max-inline-size", "max-block-size"):
+        assert properties.parse_declaration(prop, "none") == {prop: "none"}
+        assert properties.parse_declaration(prop, "50%") == {
+            prop: values.Percentage(50.0)
+        }
+        assert properties.parse_declaration(prop, "auto") is None
+
+    # Margin, padding, inset longhands & shorthands.
+    for prefix, valid, invalid in (
+        ("margin", "auto", "solid"),
+        ("padding", "10px", "-5px"),
+        ("inset", "auto", "solid"),
+    ):
+        for side in ("block-start", "block-end", "inline-start", "inline-end"):
+            prop = f"{prefix}-{side}"
+            expected = valid if valid == "auto" else L(10.0, "px")
+            assert properties.parse_declaration(prop, valid) == {prop: expected}
+            assert properties.parse_declaration(prop, invalid) is None
+
+        for axis in ("block", "inline"):
+            sh = f"{prefix}-{axis}"
+            s, e = f"{prefix}-{axis}-start", f"{prefix}-{axis}-end"
+            assert properties.parse_declaration(sh, "10px") == {
+                s: L(10.0, "px"),
+                e: L(10.0, "px"),
+            }
+            assert properties.parse_declaration(sh, "10px 20px") == {
+                s: L(10.0, "px"),
+                e: L(20.0, "px"),
+            }
+            assert properties.parse_declaration(sh, "10px 20px 30px") is None
+
+    # Logical border longhands & shorthands.
+    for axis in ("block", "inline"):
+        assert properties.parse_declaration(f"border-{axis}-width", "thin 4px") == {
+            f"border-{axis}-start-width": "thin",
+            f"border-{axis}-end-width": L(4.0, "px"),
+        }
+        assert properties.parse_declaration(f"border-{axis}-style", "solid dotted") == {
+            f"border-{axis}-start-style": "solid",
+            f"border-{axis}-end-style": "dotted",
+        }
+        assert properties.parse_declaration(f"border-{axis}-color", "red blue") == {
+            f"border-{axis}-start-color": values.Color(255.0, 0.0, 0.0, 1.0),
+            f"border-{axis}-end-color": values.Color(0.0, 0.0, 255.0, 1.0),
+        }
+        assert (
+            properties.parse_declaration(f"border-{axis}-width", "1px 2px 3px") is None
+        )
+
+        assert properties.parse_declaration(f"border-{axis}", "2px solid red") == {
+            f"border-{axis}-start-width": L(2.0, "px"),
+            f"border-{axis}-start-style": "solid",
+            f"border-{axis}-start-color": values.Color(255.0, 0.0, 0.0, 1.0),
+            f"border-{axis}-end-width": L(2.0, "px"),
+            f"border-{axis}-end-style": "solid",
+            f"border-{axis}-end-color": values.Color(255.0, 0.0, 0.0, 1.0),
+        }
+
+    for side in ("block-start", "block-end", "inline-start", "inline-end"):
+        assert properties.parse_declaration(f"border-{side}", "solid") == {
+            f"border-{side}-width": "medium",
+            f"border-{side}-style": "solid",
+            f"border-{side}-color": "currentcolor",
+        }
+
+    # Logical border-radius corners.
+    for corner in (
+        "border-start-start-radius",
+        "border-start-end-radius",
+        "border-end-start-radius",
+        "border-end-end-radius",
+    ):
+        assert properties.parse_declaration(corner, "5px 10%") == {
+            corner: (L(5.0, "px"), values.Percentage(10.0))
+        }
+        assert properties.parse_declaration(corner, "-1px") is None
+
+    # Physical shorthands do not expand to logical longhands, and the
+    # unshipped §4.7 `logical` keyword is rejected.
+    assert "margin-inline-start" not in properties.parse_declaration("margin", "1px")
+    assert "border-inline-start-color" not in properties.parse_declaration(
+        "border", "1px solid red"
+    )
+    assert properties.parse_declaration("margin", "logical 1px") is None
+    assert properties.parse_declaration("padding", "logical 1px 2px") is None

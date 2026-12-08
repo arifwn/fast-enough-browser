@@ -1863,6 +1863,32 @@ def _shorthand_candidates(longhand):
     return tuple(candidates)
 
 
+_SHORTHAND_CANDIDATES = {
+    name: _shorthand_candidates(name) for name in properties.LONGHANDS
+}
+
+
+def _shorthand_other_groups(shorthand):
+    """Deduplicated ``(group, not is_logical)`` keys for CSSOM's intermixed check."""
+    groups = []
+    seen = set()
+    for longhand in shorthand.longhands:
+        entry = properties.LOGICAL_GROUP.get(longhand)
+        if entry is None:
+            continue
+        other = (entry[0], not entry[1])
+        if other not in seen:
+            seen.add(other)
+            groups.append(other)
+    return tuple(groups)
+
+
+_SHORTHAND_OTHER_GROUPS = {
+    name: _shorthand_other_groups(shorthand)
+    for name, shorthand in properties.SHORTHANDS.items()
+}
+
+
 def _box_text(shorthand, mapping):
     """The four-sided collapse: one, two, three or four values, whichever
     shortest form parses back to the same four."""
@@ -1907,6 +1933,44 @@ def _border_text(mapping):
             if not _values_match(mapping[f"border-{side}-{suffix}"], first):
                 return ""
     return _border_side_text(mapping, "top")
+
+
+def _border_axis_text(mapping, axis):
+    """The ``border-block`` or ``border-inline`` shorthand: both sides equal."""
+    start = f"{axis}-start"
+    end = f"{axis}-end"
+    for suffix in ("width", "style", "color"):
+        if not _values_match(
+            mapping[f"border-{start}-{suffix}"], mapping[f"border-{end}-{suffix}"]
+        ):
+            return ""
+    return _border_side_text(mapping, start)
+
+
+_PAIR_SHORTHANDS = frozenset(
+    {
+        "margin-block",
+        "margin-inline",
+        "padding-block",
+        "padding-inline",
+        "inset-block",
+        "inset-inline",
+        "border-block-width",
+        "border-inline-width",
+        "border-block-style",
+        "border-inline-style",
+        "border-block-color",
+        "border-inline-color",
+    }
+)
+_LOGICAL_BORDER_SIDES = frozenset(
+    {
+        "border-block-start",
+        "border-block-end",
+        "border-inline-start",
+        "border-inline-end",
+    }
+)
 
 
 def _omit_initial_text(mapping, names):
@@ -2164,6 +2228,20 @@ def _shorthand_text(name, mapping):
         return _border_text(mapping)
     if name in ("border-top", "border-right", "border-bottom", "border-left"):
         return _border_side_text(mapping, name[len("border-") :])
+    if name in _PAIR_SHORTHANDS:
+        first_name, second_name = properties.SHORTHANDS[name].longhands
+        first, second = mapping[first_name], mapping[second_name]
+        if _values_match(first, second):
+            return serialize_specified(first_name, first)
+        return (
+            serialize_specified(first_name, first)
+            + " "
+            + serialize_specified(second_name, second)
+        )
+    if name in _LOGICAL_BORDER_SIDES:
+        return _border_side_text(mapping, name[len("border-") :])
+    if name in ("border-block", "border-inline"):
+        return _border_axis_text(mapping, name[len("border-") :])
     if name == "overflow":
         first, second = mapping["overflow-x"], mapping["overflow-y"]
         if _values_match(first, second):
@@ -2487,6 +2565,12 @@ _ALL_INITIAL_FORMS = {
     "border-right": "none",
     "border-bottom": "none",
     "border-left": "none",
+    "border-block": "none",
+    "border-inline": "none",
+    "border-block-start": "none",
+    "border-block-end": "none",
+    "border-inline-start": "none",
+    "border-inline-end": "none",
     "outline": "none",
     "text-decoration": "none",
     "list-style": "disc",
@@ -2768,16 +2852,39 @@ def serialize_declaration_block(longhands, *, computed=False):
     """
     order = {}
     reduced = {}
-    for declaration in longhands:
-        if declaration.name not in order:
-            order[declaration.name] = len(order)
-        previous = reduced.get(declaration.name)
+    last_seen_logic = {}
+    has_logical = False
+    for seq, declaration in enumerate(longhands):
+        dname = declaration.name
+        group_entry = properties.LOGICAL_GROUP.get(dname)
+        previous = reduced.get(dname)
         if previous is not None and previous.important and not declaration.important:
             # An important declaration beats a later normal one in the same
             # block, as the cascade decides; the block must keep it.
             continue
-        reduced[declaration.name] = declaration
+        if dname not in order:
+            order[dname] = seq
+        elif group_entry is not None:
+            # If an opposite-logic declaration of the same logical property
+            # group appeared after the earlier position, move this declaration
+            # to the later position so re-parsing preserves the cascade winner.
+            group, is_logical = group_entry
+            if last_seen_logic.get((group, not is_logical), -1) > order[dname]:
+                order[dname] = seq
+        reduced[dname] = declaration
+        if group_entry is not None:
+            last_seen_logic[group_entry] = seq
+            if group_entry[1]:
+                has_logical = True
     names = sorted(reduced, key=order.__getitem__)
+
+    if has_logical:
+        pos = {n: i for i, n in enumerate(names)}
+        pos_by_group_logic = {}
+        for i, n in enumerate(names):
+            group_entry = properties.LOGICAL_GROUP.get(n)
+            if group_entry is not None:
+                pos_by_group_logic.setdefault(group_entry, []).append(i)
 
     restores, covered = _pending_restores(names, reduced, order)
     parts = list(restores)
@@ -2788,7 +2895,7 @@ def serialize_declaration_block(longhands, *, computed=False):
         declaration = reduced[name]
         if not name.startswith("--"):
             emitted = False
-            for shorthand in _shorthand_candidates(name):
+            for shorthand in _SHORTHAND_CANDIDATES[name]:
                 needed = properties.SHORTHANDS[shorthand].longhands
                 if any(
                     longhand not in reduced
@@ -2800,6 +2907,18 @@ def serialize_declaration_block(longhands, *, computed=False):
                 used = [reduced[longhand] for longhand in needed]
                 if len({entry.important for entry in used}) > 1:
                     continue
+                if has_logical:
+                    other_groups = _SHORTHAND_OTHER_GROUPS[shorthand]
+                    if other_groups:
+                        positions = [pos[longhand] for longhand in needed]
+                        lo = min(positions)
+                        hi = max(positions)
+                        if any(
+                            lo < other_pos < hi
+                            for gk in other_groups
+                            for other_pos in pos_by_group_logic.get(gk, ())
+                        ):
+                            continue
                 value = serialize_shorthand(
                     shorthand,
                     {

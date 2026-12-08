@@ -867,3 +867,28 @@ def test_one_element_across_10000_layers_resolves():
     style = resolver(user_agent=(), author=parsed).computed_style(E("p"))
 
     assert style["margin-top"] == float(DEPTH - 1)
+
+
+def test_revert_layer_across_logical_and_physical_pair():
+    # CSS Cascade 5 §7.3.5 example: block-size: revert-layer reverts height
+    # in the same layer and rolls back to layer one.
+    parsed = sheet(
+        """
+        @layer one {
+            p { height: 100px; margin-left: 12px; }
+        }
+        @layer two {
+            p {
+                height: 200px;
+                block-size: revert-layer;
+                margin-inline-start: 30px;
+                margin-left: revert-layer;
+            }
+        }
+        """
+    )
+    style = resolver(user_agent=(), author=parsed).computed_style(E("p"))
+    assert style["height"] == 100.0
+    assert style["block-size"] == 100.0
+    assert style["margin-left"] == 12.0
+    assert style["margin-inline-start"] == 12.0

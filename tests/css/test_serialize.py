@@ -718,6 +718,8 @@ _KEYWORDS = (
     "large",
     "larger",
     "start",
+    "inline-start",
+    "inline-end",
     "inherit",
     "unset",
     "revert",

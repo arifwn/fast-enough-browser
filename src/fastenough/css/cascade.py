@@ -339,22 +339,73 @@ def _best_rules_flat(candidates, origin, *, normal_only=False):
     return candidate
 
 
+def _merge_layered_candidates(cand_a, cand_b):
+    merged = [None, None, None, None]
+    for slot in range(4):
+        a = cand_a[slot]
+        b = cand_b[slot]
+        if a is None:
+            merged[slot] = b
+        elif b is None:
+            merged[slot] = a
+        elif slot == _AUTHOR_INLINE or not isinstance(a, dict):
+            merged[slot] = a if a[0] > b[0] else b
+        else:
+            out = dict(a)
+            for pos, cand in b.items():
+                cur = out.get(pos)
+                if cur is None or cand[0] > cur[0]:
+                    out[pos] = cand
+            merged[slot] = out
+    return merged
+
+
+def _merge_flat_candidates(cand_a, inline_a, cand_b, inline_b):
+    merged = [None, None, None]
+    for slot in range(3):
+        a = cand_a[slot]
+        b = cand_b[slot]
+        if a is None:
+            merged[slot] = b
+        elif b is None:
+            merged[slot] = a
+        else:
+            merged[slot] = a if a[0] > b[0] else b
+    if inline_a is None:
+        merged_inline = inline_b
+    elif inline_b is None:
+        merged_inline = inline_a
+    else:
+        merged_inline = inline_a if inline_a[0] > inline_b[0] else inline_b
+    return merged, merged_inline
+
+
 # Properties whose computed value depends on another property computed first.
 # outline-color and outline-width read the computed outline-style (as the
 # border widths read the border styles, and for the same reason: a none or
 # auto outline style zeroes the width, and an auto style keeps the color's
-# auto keyword).
-_FIRST = ("color", "font-size", "font-weight", "line-height")
+# auto keyword). writing-mode and direction are computed before logical
+# properties are paired with their physical counterparts.
+_FIRST = (
+    "color",
+    "font-size",
+    "font-weight",
+    "line-height",
+    "writing-mode",
+    "direction",
+)
 _LAST = ("display", *_BORDER_WIDTHS, "outline-color", "outline-width")
-_COMPUTE_ORDER = (
-    _FIRST
-    + tuple(
+_REST = (
+    tuple(
         name
         for name in properties.LONGHANDS
-        if name not in _FIRST and name not in _LAST
+        if name not in _FIRST
+        and name not in _LAST
+        and name not in properties.LOGICAL_LONGHANDS
     )
     + _LAST
 )
+_COMPUTE_ORDER = _FIRST + _REST
 
 
 class _CustomLookup:
@@ -1372,6 +1423,10 @@ class StyleResolver:
 
         A property that rolls back to nothing is absent.
 
+        Each property is reported under its own declared longhand name; logical
+        and physical pairs are resolved later in :meth:`computed_style`, once
+        ``writing-mode`` and ``direction`` are known.
+
         With ``pseudo_element`` (see :meth:`matched_rules`) the winners are
         decided among that pseudo-element's rules alone, with origins,
         importance, layers and the rollback keywords working exactly as for
@@ -1389,26 +1444,32 @@ class StyleResolver:
         )
         return self._cascaded_values_cached(element, name)
 
+    def _cascaded_entry(self, element, name):
+        """Return ``(winners, matched, logical_info)`` from the signature cache."""
+        matched, signature = self._matched_with_signature(element, name)
+        entry = self._cascaded_cache.get(signature)
+        if entry is None:
+            if self._any_layers:
+                winners, logical_info = self._cascaded_from_matched(matched)
+            else:
+                winners, logical_info = self._cascaded_from_matched_without_layers(
+                    matched
+                )
+            # The entry holds the matched tuple, keeping every object whose
+            # id is in the signature alive, like the other identity-keyed
+            # caches in this module.
+            entry = (winners, matched, logical_info)
+            self._cascaded_cache[signature] = entry
+        return entry
+
     def _cascaded_values_cached(self, element, name):
         """The winning declarations, through the signature cache.
 
         ``name`` is an already-normalized pseudo-element name or ``None``;
         the public :meth:`cascaded_values` normalizes its argument, and
-        :meth:`_compute_style` calls this with the name it was given.
+        :meth:`_compute_style` calls :meth:`_cascaded_entry` directly.
         """
-        matched, signature = self._matched_with_signature(element, name)
-        entry = self._cascaded_cache.get(signature)
-        if entry is None:
-            if self._any_layers:
-                winners = self._cascaded_from_matched(matched)
-            else:
-                winners = self._cascaded_from_matched_without_layers(matched)
-            # The entry holds the matched tuple, keeping every object whose
-            # id is in the signature alive, like the other identity-keyed
-            # caches in this module.
-            entry = (winners, matched)
-            self._cascaded_cache[signature] = entry
-        return dict(entry[0])
+        return dict(self._cascaded_entry(element, name)[0])
 
     def _cascaded_from_matched(self, matched):
         """The layered cascade for one matched-rule list."""
@@ -1466,7 +1527,20 @@ class StyleResolver:
             winner = self._rollback(candidates)
             if winner is not None:
                 winners[name] = winner
-        return winners
+        if not any(name in properties.LOGICAL_LONGHANDS for name in per_property):
+            return winners, None
+        logical_groups = {
+            properties.LOGICAL_GROUP[name][0]
+            for name in per_property
+            if name in properties.LOGICAL_LONGHANDS
+        }
+        logical_info = {
+            name: candidates
+            for name, candidates in per_property.items()
+            if (group := properties.LOGICAL_GROUP.get(name)) is not None
+            and group[0] in logical_groups
+        }
+        return winners, logical_info
 
     def _cascaded_from_matched_without_layers(self, matched):
         """The layer-free cascade for one matched-rule list."""
@@ -1518,7 +1592,20 @@ class StyleResolver:
                 winner = self._rollback_without_layers(candidates, None)
                 if winner is not None:
                     winners[name] = winner
-            return winners
+            if not any(name in properties.LOGICAL_LONGHANDS for name in per_property):
+                return winners, None
+            logical_groups = {
+                properties.LOGICAL_GROUP[name][0]
+                for name in per_property
+                if name in properties.LOGICAL_LONGHANDS
+            }
+            logical_info = {
+                name: (candidates, None)
+                for name, candidates in per_property.items()
+                if (group := properties.LOGICAL_GROUP.get(name)) is not None
+                and group[0] in logical_groups
+            }
+            return winners, logical_info
         names = set(per_property)
         names.update(inline_properties)
         for name in names:
@@ -1529,7 +1616,23 @@ class StyleResolver:
             winner = self._rollback_without_layers(candidates, inline)
             if winner is not None:
                 winners[name] = winner
-        return winners
+        if not any(name in properties.LOGICAL_LONGHANDS for name in names):
+            return winners, None
+        logical_groups = {
+            properties.LOGICAL_GROUP[name][0]
+            for name in names
+            if name in properties.LOGICAL_LONGHANDS
+        }
+        empty = (None, None, None)
+        logical_info = {}
+        for name in names:
+            group = properties.LOGICAL_GROUP.get(name)
+            if group is not None and group[0] in logical_groups:
+                logical_info[name] = (
+                    per_property.get(name, empty),
+                    inline_properties.get(name),
+                )
+        return winners, logical_info
 
     @staticmethod
     def _rollback_without_layers(candidates, inline):
@@ -1647,14 +1750,14 @@ class StyleResolver:
             )
             if parsed is None:
                 return self._defaulted(name, context)
-            value = parsed.get(name)
+            value = parsed.get(declaration.name)
             if value is None or isinstance(value, properties.PendingSubstitution):
                 return self._defaulted(name, context)
 
         if isinstance(value, str) and value in properties.CSS_WIDE_KEYWORDS:
             if value == "inherit":
                 if context.parent is not None:
-                    return context.parent[name]
+                    return context.parent[declaration.name]
                 return self._initial(name, context)
             if value in ("unset", "revert", "revert-layer"):
                 return self._defaulted(name, context)
@@ -1812,7 +1915,7 @@ class StyleResolver:
         return values, sizes
 
     def _compute_style(self, element, parent, is_root, pseudo_element=None):
-        cascaded = self._cascaded_values_cached(element, pseudo_element)
+        cascaded, _, logical_info = self._cascaded_entry(element, pseudo_element)
         inherited_custom = parent is not None and parent._has_custom
         if inherited_custom or any(name.startswith("--") for name in cascaded):
             custom, custom_sizes = self._custom_properties(cascaded, parent)
@@ -1840,11 +1943,48 @@ class StyleResolver:
             pseudo_element=pseudo_element,
         )
         computed = {}
-        for name in _COMPUTE_ORDER:
+        for name in _FIRST:
             computed[name] = self._resolve(
                 name, cascaded, context, lookup, pending_cache
             )
             context.computed = computed
+
+        l2p = properties.LOGICAL_TO_PHYSICAL[
+            (computed["writing-mode"], computed["direction"])
+        ]
+        if logical_info is None:
+            effective_cascaded = cascaded
+        else:
+            effective_cascaded = dict(cascaded)
+            for logical_name, logical_data in logical_info.items():
+                if logical_name not in properties.LOGICAL_LONGHANDS:
+                    continue
+                physical_name = l2p[logical_name]
+                physical_data = logical_info.get(physical_name)
+                if physical_data is None:
+                    winner = cascaded.get(logical_name)
+                elif self._any_layers:
+                    winner = self._rollback(
+                        _merge_layered_candidates(logical_data, physical_data)
+                    )
+                else:
+                    merged_cands, merged_inline = _merge_flat_candidates(
+                        *logical_data, *physical_data
+                    )
+                    winner = self._rollback_without_layers(merged_cands, merged_inline)
+                if winner is None:
+                    effective_cascaded.pop(physical_name, None)
+                else:
+                    effective_cascaded[physical_name] = winner
+
+        for name in _REST:
+            computed[name] = self._resolve(
+                name, effective_cascaded, context, lookup, pending_cache
+            )
+            context.computed = computed
+
+        for logical_name, physical_name in l2p.items():
+            computed[logical_name] = computed[physical_name]
 
         ordered = {name: computed[name] for name in properties.LONGHANDS}
         ordered.update(custom)

@@ -756,6 +756,24 @@ _POOL = (
     "grid-template: 'a a' {a} / 1fr 2fr",
     "grid: auto-flow dense {a} / 100px",
     "grid-gap: {a} {b}",
+    # Roadmap step 9g: logical shorthands.
+    "margin-block: {a}",
+    "margin-block: {a} {b}",
+    "margin-inline: {a} {b}",
+    "margin-inline-start: {a}",
+    "padding-block: {a} {b}",
+    "padding-inline: {a}",
+    "padding-inline-end: {a}",
+    "inset-block: {a} {b}",
+    "inset-inline: {a}",
+    "inset-inline-start: {a}",
+    "border-block: {a} solid {a}",
+    "border-inline: solid",
+    "border-block-start: {a} solid",
+    "border-inline-end: {a} dotted red",
+    "border-block-width: {a} {b}",
+    "border-inline-style: {a} solid",
+    "border-block-color: red {a}",
 )
 
 
@@ -1013,3 +1031,122 @@ def test_grid_shorthands_round_trip_random(seed):
         assert out.startswith(kind + ":") or kind in out, (text, out)
         checked += 1
     assert checked > 20
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Two-value logical shorthands collapse when start == end.
+        ("margin-block: 1px 1px", "margin-block: 1px;"),
+        ("margin-block: 1px 2px", "margin-block: 1px 2px;"),
+        ("margin-inline: 10px 10px", "margin-inline: 10px;"),
+        ("padding-block: 1em 2em", "padding-block: 1em 2em;"),
+        ("padding-inline: 0 0", "padding-inline: 0px;"),
+        ("inset-block: auto 0", "inset-block: auto 0px;"),
+        ("inset-inline: 5px 5px", "inset-inline: 5px;"),
+        ("border-block-width: thin 2px", "border-block-width: thin 2px;"),
+        ("border-inline-width: 3px 3px", "border-inline-width: 3px;"),
+        ("border-block-style: solid dotted", "border-block-style: solid dotted;"),
+        ("border-inline-style: solid solid", "border-inline-style: solid;"),
+        (
+            "border-block-color: red blue",
+            "border-block-color: rgb(255, 0, 0) rgb(0, 0, 255);",
+        ),
+        ("border-inline-color: red red", "border-inline-color: rgb(255, 0, 0);"),
+        # Logical border side and axis shorthands.
+        (
+            "border-block-start: 1px solid red",
+            "border-block-start: 1px solid rgb(255, 0, 0);",
+        ),
+        ("border-block-start: medium none currentcolor", "border-block-start: none;"),
+        ("border-block: 1px solid red", "border-block: 1px solid rgb(255, 0, 0);"),
+        ("border-inline: medium none currentcolor", "border-inline: none;"),
+        # CSSOM intermixed-properties rule: an intermixed declaration of the
+        # same logical property group with different mapping logic blocks folding.
+        (
+            "margin-top: 1px; margin-block-start: 2px; margin-right: 1px; margin-bottom: 1px; margin-left: 1px",
+            "margin-top: 1px; margin-block-start: 2px; margin-right: 1px; margin-bottom: 1px; margin-left: 1px;",
+        ),
+        (
+            "margin-block-start: 1px; margin-top: 2px; margin-block-end: 1px",
+            "margin-block-start: 1px; margin-top: 2px; margin-block-end: 1px;",
+        ),
+        # Duplicate after an intervening opposite-logic declaration moves after it.
+        (
+            "margin-top: 1px; margin-block-start: 2px; margin-top: 3px",
+            "margin-block-start: 2px; margin-top: 3px;",
+        ),
+        # Unintermixed opposite-logic declaration outside the span still folds.
+        (
+            "margin-block-start: 2px; margin-top: 1px; margin-right: 1px; margin-bottom: 1px; margin-left: 1px",
+            "margin-block-start: 2px; margin: 1px;",
+        ),
+    ],
+)
+def test_logical_declaration_blocks_and_intermixed_rule(text, expected):
+    assert serialize.serialize_declaration_block(_longhands(text)) == expected
+
+
+def test_logical_shorthands_round_trip_random():
+    rng = random.Random(20260907)
+    lengths = ("0", "1px", "2em", "10%", "auto")
+    pad_lengths = ("0", "1px", "2em", "10%")
+    widths = ("thin", "medium", "thick", "0", "2px")
+    styles = ("none", "solid", "dotted", "dashed")
+    colors = ("currentcolor", "red", "blue", "rgb(1, 2, 3)")
+    shorthands = (
+        "margin-block",
+        "margin-inline",
+        "padding-block",
+        "padding-inline",
+        "inset-block",
+        "inset-inline",
+        "border-block-width",
+        "border-inline-width",
+        "border-block-style",
+        "border-inline-style",
+        "border-block-color",
+        "border-inline-color",
+        "border-block-start",
+        "border-block-end",
+        "border-inline-start",
+        "border-inline-end",
+        "border-block",
+        "border-inline",
+    )
+    checked = 0
+    for _ in range(300):
+        kind = rng.choice(shorthands)
+        if kind.startswith(("margin-", "inset-")):
+            vals = [rng.choice(lengths) for _ in range(rng.randint(1, 2))]
+            text = f"{kind}: {' '.join(vals)}"
+        elif kind.startswith("padding-"):
+            vals = [rng.choice(pad_lengths) for _ in range(rng.randint(1, 2))]
+            text = f"{kind}: {' '.join(vals)}"
+        elif kind.endswith("-width"):
+            vals = [rng.choice(widths) for _ in range(rng.randint(1, 2))]
+            text = f"{kind}: {' '.join(vals)}"
+        elif kind.endswith("-style"):
+            vals = [rng.choice(styles) for _ in range(rng.randint(1, 2))]
+            text = f"{kind}: {' '.join(vals)}"
+        elif kind.endswith("-color"):
+            vals = [rng.choice(colors) for _ in range(rng.randint(1, 2))]
+            text = f"{kind}: {' '.join(vals)}"
+        else:
+            parts = []
+            if rng.random() < 0.7:
+                parts.append(rng.choice(widths))
+            if rng.random() < 0.7:
+                parts.append(rng.choice(styles))
+            if rng.random() < 0.7:
+                parts.append(rng.choice(colors))
+            if not parts:
+                parts.append(rng.choice(styles))
+            rng.shuffle(parts)
+            text = f"{kind}: {' '.join(parts)}"
+        if not _longhands(text):
+            continue
+        out = _assert_block_round_trips(text)
+        assert out.startswith(kind + ":"), (text, out)
+        checked += 1
+    assert checked > 100

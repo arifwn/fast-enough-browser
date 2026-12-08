@@ -115,6 +115,9 @@ from . import _calc, parser, tokenizer, values
 from ._states import is_html
 
 __all__ = [
+    "LOGICAL_GROUP",
+    "LOGICAL_LONGHANDS",
+    "LOGICAL_TO_PHYSICAL",
     "LONGHANDS",
     "MAX_SUBSTITUTION_LENGTH",
     "PROPERTY_ALIASES",
@@ -3258,8 +3261,8 @@ _DISPLAY_KEYWORDS = (
 )
 
 _POSITIONS = ("static", "relative", "absolute", "fixed", "sticky")
-_FLOATS = ("none", "left", "right")
-_CLEARS = ("none", "left", "right", "both")
+_FLOATS = ("none", "left", "right", "inline-start", "inline-end")
+_CLEARS = ("none", "left", "right", "both", "inline-start", "inline-end")
 _VISIBILITIES = ("visible", "hidden", "collapse")
 _BOX_SIZINGS = ("content-box", "border-box")
 _OVERFLOWS = ("visible", "hidden", "clip", "scroll", "auto")
@@ -3308,7 +3311,7 @@ _WHITE_SPACES = (
 )
 _LIST_STYLE_POSITIONS = ("inside", "outside")
 _OBJECT_FITS = ("fill", "contain", "cover", "none", "scale-down")
-_CAPTION_SIDES = ("top", "bottom")
+_CAPTION_SIDES = ("top", "bottom", "inline-start", "inline-end")
 _BORDER_COLLAPSES = ("collapse", "separate")
 
 
@@ -4524,6 +4527,92 @@ def _build_longhands():
         )
     )
 
+    # Roadmap step 9g: logical properties (CSS Logical Properties 1).
+    add(_property("inline-size", False, "auto", size, _compute_length_percentage))
+    add(_property("block-size", False, "auto", size, _compute_length_percentage))
+    add(_property("min-inline-size", False, "auto", size, _compute_length_percentage))
+    add(_property("min-block-size", False, "auto", size, _compute_length_percentage))
+    add(
+        _property(
+            "max-inline-size", False, "none", max_size, _compute_length_percentage
+        )
+    )
+    add(
+        _property("max-block-size", False, "none", max_size, _compute_length_percentage)
+    )
+
+    logical_sides = ("block-start", "block-end", "inline-start", "inline-end")
+    for side in logical_sides:
+        add(
+            _property(
+                f"margin-{side}",
+                False,
+                values.Length(0.0, "px"),
+                margin,
+                _compute_length_percentage,
+            )
+        )
+        add(
+            _property(
+                f"padding-{side}",
+                False,
+                values.Length(0.0, "px"),
+                padding,
+                _compute_length_percentage,
+            )
+        )
+        add(
+            _property(
+                f"inset-{side}",
+                False,
+                "auto",
+                offset,
+                _compute_length_percentage,
+            )
+        )
+        add(
+            _property(
+                f"border-{side}-width",
+                False,
+                "medium",
+                _parse_border_width,
+                _compute_border_width(side),
+            )
+        )
+        add(
+            _property(
+                f"border-{side}-style",
+                False,
+                "none",
+                _keyword_set(*_BORDER_STYLES),
+            )
+        )
+        add(
+            _property(
+                f"border-{side}-color",
+                False,
+                "currentcolor",
+                _parse_color_value,
+                _compute_color,
+            )
+        )
+
+    for corner in (
+        "border-start-start-radius",
+        "border-start-end-radius",
+        "border-end-start-radius",
+        "border-end-end-radius",
+    ):
+        add(
+            _property(
+                corner,
+                False,
+                (values.Length(0.0, "px"), values.Length(0.0, "px")),
+                _parse_border_radius_corner,
+                _compute_border_radius_corner,
+            )
+        )
+
     return props
 
 
@@ -4552,6 +4641,27 @@ def _box_shorthand(names, parse_one):
                 return None
             parsed.append(value)
         return dict(zip(names, _expand_four(parsed), strict=True))
+
+    return parse
+
+
+def _pair_shorthand(names, parse_one):
+    """One or two values expanding to ``(start, end)`` logical longhands."""
+
+    def parse(items):
+        components = _significant(items)
+        if not 1 <= len(components) <= 2:
+            return None
+        first = parse_one([components[0]])
+        if first is None:
+            return None
+        if len(components) == 1:
+            second = first
+        else:
+            second = parse_one([components[1]])
+            if second is None:
+                return None
+        return {names[0]: first, names[1]: second}
 
     return parse
 
@@ -5274,6 +5384,47 @@ def _build_shorthands():
         ),
         _parse_grid,
     )
+
+    # Roadmap step 9g: logical shorthands (CSS Logical Properties 1).
+    for prefix, item_parser in (
+        ("margin", _length_percentage(allow_auto=True)),
+        ("padding", _length_percentage(allow_negative=False)),
+        ("inset", _length_percentage(allow_auto=True)),
+    ):
+        for axis in ("block", "inline"):
+            shorthand_name = f"{prefix}-{axis}"
+            pair = (f"{prefix}-{axis}-start", f"{prefix}-{axis}-end")
+            shorthands[shorthand_name] = Shorthand(
+                shorthand_name, pair, _pair_shorthand(pair, item_parser)
+            )
+
+    for suffix, item_parser in (
+        ("width", _parse_border_width),
+        ("style", _keyword_set(*_BORDER_STYLES)),
+        ("color", _parse_color_value),
+    ):
+        for axis in ("block", "inline"):
+            shorthand_name = f"border-{axis}-{suffix}"
+            pair = (f"border-{axis}-start-{suffix}", f"border-{axis}-end-{suffix}")
+            shorthands[shorthand_name] = Shorthand(
+                shorthand_name, pair, _pair_shorthand(pair, item_parser)
+            )
+
+    for name, sides in (
+        ("border-block", ("block-start", "block-end")),
+        ("border-inline", ("inline-start", "inline-end")),
+        ("border-block-start", ("block-start",)),
+        ("border-block-end", ("block-end",)),
+        ("border-inline-start", ("inline-start",)),
+        ("border-inline-end", ("inline-end",)),
+    ):
+        names = []
+        for side in sides:
+            names.extend(
+                (f"border-{side}-width", f"border-{side}-style", f"border-{side}-color")
+            )
+        shorthands[name] = Shorthand(name, tuple(names), _border_shorthand(sides))
+
     return shorthands
 
 
@@ -5520,6 +5671,101 @@ def _parse_grid(items):
 
 LONGHANDS = _build_longhands()
 SHORTHANDS = _build_shorthands()
+
+
+def _build_logical_metadata():
+    """Logical property groups and Writing Modes 4 §6.4 mapping tables."""
+    group = {
+        "width": ("size", False),
+        "height": ("size", False),
+        "inline-size": ("size", True),
+        "block-size": ("size", True),
+        "min-width": ("min-size", False),
+        "min-height": ("min-size", False),
+        "min-inline-size": ("min-size", True),
+        "min-block-size": ("min-size", True),
+        "max-width": ("max-size", False),
+        "max-height": ("max-size", False),
+        "max-inline-size": ("max-size", True),
+        "max-block-size": ("max-size", True),
+    }
+    phys_sides = ("top", "right", "bottom", "left")
+    log_sides = ("block-start", "block-end", "inline-start", "inline-end")
+    for side in phys_sides:
+        group[f"margin-{side}"] = ("margin", False)
+        group[f"padding-{side}"] = ("padding", False)
+        group[side] = ("inset", False)
+        group[f"border-{side}-width"] = ("border-width", False)
+        group[f"border-{side}-style"] = ("border-style", False)
+        group[f"border-{side}-color"] = ("border-color", False)
+    for side in log_sides:
+        group[f"margin-{side}"] = ("margin", True)
+        group[f"padding-{side}"] = ("padding", True)
+        group[f"inset-{side}"] = ("inset", True)
+        group[f"border-{side}-width"] = ("border-width", True)
+        group[f"border-{side}-style"] = ("border-style", True)
+        group[f"border-{side}-color"] = ("border-color", True)
+    for corner in _BORDER_RADIUS_CORNERS:
+        group[corner] = ("border-radius", False)
+    for corner in (
+        "border-start-start-radius",
+        "border-start-end-radius",
+        "border-end-start-radius",
+        "border-end-end-radius",
+    ):
+        group[corner] = ("border-radius", True)
+
+    # Writing Modes 4 §6.4: (writing-mode, direction) ->
+    # (inline_dim, block_dim, block_start, block_end, inline_start, inline_end)
+    axis_table = {
+        ("horizontal-tb", "ltr"): ("width", "height", "top", "bottom", "left", "right"),
+        ("horizontal-tb", "rtl"): ("width", "height", "top", "bottom", "right", "left"),
+        ("vertical-rl", "ltr"): ("height", "width", "right", "left", "top", "bottom"),
+        ("vertical-rl", "rtl"): ("height", "width", "right", "left", "bottom", "top"),
+        ("sideways-rl", "ltr"): ("height", "width", "right", "left", "top", "bottom"),
+        ("sideways-rl", "rtl"): ("height", "width", "right", "left", "bottom", "top"),
+        ("vertical-lr", "ltr"): ("height", "width", "left", "right", "top", "bottom"),
+        ("vertical-lr", "rtl"): ("height", "width", "left", "right", "bottom", "top"),
+        ("sideways-lr", "ltr"): ("height", "width", "left", "right", "bottom", "top"),
+        ("sideways-lr", "rtl"): ("height", "width", "left", "right", "top", "bottom"),
+    }
+
+    to_physical = {}
+    for key, (inline_dim, block_dim, bs, be, is_, ie) in axis_table.items():
+        mapping = {
+            "inline-size": inline_dim,
+            "block-size": block_dim,
+            "min-inline-size": f"min-{inline_dim}",
+            "min-block-size": f"min-{block_dim}",
+            "max-inline-size": f"max-{inline_dim}",
+            "max-block-size": f"max-{block_dim}",
+        }
+        side_map = {
+            "block-start": bs,
+            "block-end": be,
+            "inline-start": is_,
+            "inline-end": ie,
+        }
+        for log_side, phys_side in side_map.items():
+            mapping[f"margin-{log_side}"] = f"margin-{phys_side}"
+            mapping[f"padding-{log_side}"] = f"padding-{phys_side}"
+            mapping[f"inset-{log_side}"] = phys_side
+            mapping[f"border-{log_side}-width"] = f"border-{phys_side}-width"
+            mapping[f"border-{log_side}-style"] = f"border-{phys_side}-style"
+            mapping[f"border-{log_side}-color"] = f"border-{phys_side}-color"
+
+        for b_key, b_phys in (("start", bs), ("end", be)):
+            for i_key, i_phys in (("start", is_), ("end", ie)):
+                v = b_phys if b_phys in ("top", "bottom") else i_phys
+                h = i_phys if i_phys in ("left", "right") else b_phys
+                mapping[f"border-{b_key}-{i_key}-radius"] = f"border-{v}-{h}-radius"
+
+        to_physical[key] = mapping
+
+    return group, frozenset(n for n, (_, l) in group.items() if l), to_physical
+
+
+LOGICAL_GROUP, LOGICAL_LONGHANDS, LOGICAL_TO_PHYSICAL = _build_logical_metadata()
 
 
 def is_supported(name: str) -> bool:

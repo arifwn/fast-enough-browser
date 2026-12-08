@@ -808,3 +808,195 @@ def test_grid_computed_values_and_sharing():
     assert hash(cols) == hash(other["grid-template-columns"])
     assert hash(rows) == hash(other["grid-template-rows"])
     assert hash(one["grid-row-start"]) == hash(values.GridLine(False, 1, None))
+
+
+@pytest.mark.parametrize(
+    ("writing_mode", "direction", "bs", "be", "is_", "ie", "inline_dim", "block_dim"),
+    [
+        ("horizontal-tb", "ltr", "top", "bottom", "left", "right", "width", "height"),
+        ("horizontal-tb", "rtl", "top", "bottom", "right", "left", "width", "height"),
+        ("vertical-rl", "ltr", "right", "left", "top", "bottom", "height", "width"),
+        ("vertical-rl", "rtl", "right", "left", "bottom", "top", "height", "width"),
+        ("sideways-rl", "ltr", "right", "left", "top", "bottom", "height", "width"),
+        ("sideways-rl", "rtl", "right", "left", "bottom", "top", "height", "width"),
+        ("vertical-lr", "ltr", "left", "right", "top", "bottom", "height", "width"),
+        ("vertical-lr", "rtl", "left", "right", "bottom", "top", "height", "width"),
+        ("sideways-lr", "ltr", "left", "right", "bottom", "top", "height", "width"),
+        ("sideways-lr", "rtl", "left", "right", "top", "bottom", "height", "width"),
+    ],
+)
+def test_logical_mapping_across_all_writing_modes(
+    writing_mode, direction, bs, be, is_, ie, inline_dim, block_dim
+):
+    document = parse("<!DOCTYPE html><html><body><div></div></body></html>")
+    sheet = css.parse_stylesheet(
+        f"""
+        div {{
+            writing-mode: {writing_mode};
+            direction: {direction};
+            inline-size: 11px;
+            block-size: 22px;
+            min-inline-size: 3px;
+            min-block-size: 4px;
+            max-inline-size: 55px;
+            max-block-size: 66px;
+            margin-block-start: 1px;
+            margin-block-end: 2px;
+            margin-inline-start: 3px;
+            margin-inline-end: 4px;
+            padding-block-start: 5px;
+            padding-block-end: 6px;
+            padding-inline-start: 7px;
+            padding-inline-end: 8px;
+            inset-block-start: 9px;
+            inset-block-end: 10px;
+            inset-inline-start: 11px;
+            inset-inline-end: 12px;
+            border-block-start: 1px solid red;
+            border-block-end: 2px dashed blue;
+            border-inline-start: 3px dotted green;
+            border-inline-end: 4px double black;
+            border-start-start-radius: 1px;
+            border-start-end-radius: 2px;
+            border-end-start-radius: 3px;
+            border-end-end-radius: 4px;
+        }}
+        """
+    )
+    style = css.StyleResolver(user_agent=(), author=sheet).computed_style(
+        document.query_selector("div")
+    )
+    assert style[inline_dim] == 11.0
+    assert style["inline-size"] == 11.0
+    assert style[block_dim] == 22.0
+    assert style["block-size"] == 22.0
+    assert style[f"min-{inline_dim}"] == 3.0
+    assert style[f"min-{block_dim}"] == 4.0
+    assert style[f"max-{inline_dim}"] == 55.0
+    assert style[f"max-{block_dim}"] == 66.0
+
+    assert style[f"margin-{bs}"] == 1.0
+    assert style[f"margin-{be}"] == 2.0
+    assert style[f"margin-{is_}"] == 3.0
+    assert style[f"margin-{ie}"] == 4.0
+    assert style["margin-inline-start"] == 3.0
+
+    assert style[f"padding-{bs}"] == 5.0
+    assert style[f"padding-{be}"] == 6.0
+    assert style[f"padding-{is_}"] == 7.0
+    assert style[f"padding-{ie}"] == 8.0
+
+    assert style[bs] == 9.0
+    assert style[be] == 10.0
+    assert style[is_] == 11.0
+    assert style[ie] == 12.0
+
+    assert style[f"border-{bs}-width"] == 1.0
+    assert style[f"border-{be}-style"] == "dashed"
+    assert style[f"border-{is_}-color"] == values.Color(0.0, 128.0, 0.0, 1.0)
+    assert style[f"border-{ie}-width"] == 4.0
+    assert style["border-inline-start-width"] == 3.0
+
+    l2p = css.properties.LOGICAL_TO_PHYSICAL[(writing_mode, direction)]
+    assert style[l2p["border-start-start-radius"]] == (1.0, 1.0)
+    assert style[l2p["border-start-end-radius"]] == (2.0, 2.0)
+    assert style[l2p["border-end-start-radius"]] == (3.0, 3.0)
+    assert style[l2p["border-end-end-radius"]] == (4.0, 4.0)
+
+
+def test_logical_and_physical_cascade_order_and_inherit():
+    document = parse(
+        "<!DOCTYPE html><html><body>"
+        '<div class="ltr"><p class="p"></p></div>'
+        '<div class="rtl"><p class="p"></p></div>'
+        "</body></html>"
+    )
+    sheet = css.parse_stylesheet(
+        """
+        div.ltr { direction: ltr; margin-inline-start: 15px; }
+        div.rtl { direction: rtl; margin-inline-start: 15px; }
+        p.p {
+            margin-inline-start: 1px;
+            margin-left: 2px;
+            margin-inline-end: 3px;
+        }
+        """
+    )
+    resolver = css.StyleResolver(user_agent=(), author=sheet)
+    ltr_p, rtl_p = document.query_selector_all("p")
+    ltr_style = resolver.computed_style(ltr_p)
+    rtl_style = resolver.computed_style(rtl_p)
+
+    # LTR: margin-inline-start -> margin-left, beaten by later margin-left: 2px.
+    assert ltr_style["margin-left"] == 2.0
+    assert ltr_style["margin-inline-start"] == 2.0
+    assert ltr_style["margin-right"] == 3.0
+    assert ltr_style["margin-inline-end"] == 3.0
+
+    # RTL: margin-inline-end -> margin-left, beats earlier margin-left: 2px.
+    assert rtl_style["margin-left"] == 3.0
+    assert rtl_style["margin-inline-end"] == 3.0
+    assert rtl_style["margin-right"] == 1.0
+    assert rtl_style["margin-inline-start"] == 1.0
+    # Elements with identical rules but different inherited direction do not share.
+    assert ltr_style is not rtl_style
+
+
+def test_logical_inherit_reads_parents_logical_property():
+    document = parse(
+        "<!DOCTYPE html><html><body>"
+        '<div class="parent"><p class="child"></p></div>'
+        "</body></html>"
+    )
+    sheet = css.parse_stylesheet(
+        """
+        .parent { direction: ltr; margin-inline-start: 20px; margin-right: 99px; }
+        .child { direction: rtl; margin-inline-start: inherit; }
+        """
+    )
+    resolver = css.StyleResolver(user_agent=(), author=sheet)
+    child = resolver.computed_style(document.query_selector(".child"))
+    # Child is rtl so margin-inline-start maps to margin-right, but `inherit`
+    # inherits the parent's margin-inline-start (20px), not parent's margin-right.
+    assert child["margin-inline-start"] == 20.0
+    assert child["margin-right"] == 20.0
+
+
+def test_logical_var_and_border_width_zeroing():
+    document = parse("<!DOCTYPE html><html><body><div></div></body></html>")
+    sheet = css.parse_stylesheet(
+        """
+        div {
+            --m: 12px 24px;
+            --dir: rtl;
+            direction: var(--dir);
+            margin-inline: var(--m);
+            border-inline-start-width: 5px;
+            border-right-style: solid;
+            border-inline-end-width: 5px;
+            border-inline-end-style: none;
+        }
+        """
+    )
+    style = css.StyleResolver(user_agent=(), author=sheet).computed_style(
+        document.query_selector("div")
+    )
+    assert style["margin-right"] == 12.0
+    assert style["margin-left"] == 24.0
+    # border-right-style: solid + border-inline-start-width (rtl -> right): 5px.
+    assert style["border-right-width"] == 5.0
+    assert style["border-inline-start-width"] == 5.0
+    # border-inline-end-style: none zeroes border-left-width.
+    assert style["border-left-width"] == 0.0
+    assert style["border-inline-end-width"] == 0.0
+
+
+def test_user_agent_rtl_list_gets_right_padding():
+    document = parse("<!DOCTYPE html><html><body><ul><li>x</li></ul></body></html>")
+    sheet = css.parse_stylesheet("ul { direction: rtl; }")
+    style = css.StyleResolver(author=sheet).computed_style(
+        document.query_selector("ul")
+    )
+    assert style["padding-right"] == 40.0
+    assert style["padding-left"] == 0.0
+    assert style["padding-inline-start"] == 40.0
