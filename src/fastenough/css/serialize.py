@@ -1276,16 +1276,8 @@ def serialize_specified(name, value):
         return ""
     if isinstance(value, values.GenericFamily):
         return serialize_identifier(value.keyword)
-    if isinstance(value, values.Flex):
-        return serialize_number(value.value) + "fr"
-    if isinstance(value, values.GridTrackList):
-        return _track_list_text(value, computed=False)
-    if isinstance(value, values.GridSubgrid):
-        return _subgrid_text(value, computed=False)
-    if isinstance(value, values.GridLine):
-        return _grid_line_text(value, computed=False)
-    if isinstance(value, (values.TrackMinMax, values.TrackFitContent)):
-        return _track_size_text(value, computed=False)
+    if isinstance(value, _GRID_VALUE_TYPES):
+        return _grid_value_text(value, computed=False)
     if isinstance(value, values.Position):
         return _position_text(value, computed=False)
     if isinstance(
@@ -1394,16 +1386,8 @@ def serialize_computed(name, value):
         return serialize_number(value.value) + "%"
     if isinstance(value, values.Calc):
         return serialize_math_function(value, computed=True)
-    if isinstance(value, values.Flex):
-        return serialize_number(value.value) + "fr"
-    if isinstance(value, values.GridTrackList):
-        return _track_list_text(value, computed=True)
-    if isinstance(value, values.GridSubgrid):
-        return _subgrid_text(value, computed=True)
-    if isinstance(value, values.GridLine):
-        return _grid_line_text(value, computed=True)
-    if isinstance(value, (values.TrackMinMax, values.TrackFitContent)):
-        return _track_size_text(value, computed=True)
+    if isinstance(value, _GRID_VALUE_TYPES):
+        return _grid_value_text(value, computed=True)
     if isinstance(value, values.Position):
         return _position_text(value, computed=True)
     if isinstance(
@@ -1583,6 +1567,28 @@ def _negated(node):
     return values.Length(-node.value, node.unit)
 
 
+_GRID_VALUE_TYPES = (
+    values.Flex,
+    values.GridTrackList,
+    values.GridSubgrid,
+    values.GridLine,
+    values.TrackMinMax,
+    values.TrackFitContent,
+)
+
+
+def _grid_value_text(value, computed):
+    """One top-level grid value (step 9f), behind a single type check so the
+    other properties' serialization pays one ``isinstance`` for all six."""
+    if isinstance(value, values.GridTrackList):
+        return _track_list_text(value, computed)
+    if isinstance(value, values.GridSubgrid):
+        return _subgrid_text(value, computed)
+    if isinstance(value, values.GridLine):
+        return _grid_line_text(value, computed)
+    return _track_size_text(value, computed)
+
+
 def _track_breadth_text(value, computed):
     if isinstance(value, str):
         return value
@@ -1759,12 +1765,43 @@ def serialize_math_function(calc, *, computed=False):
 # -- Shorthands and declaration blocks ------------------------------------------
 
 
+# Values compared by plain equality in ``_values_match``: a math function,
+# color or compound value is never one of these, so nothing else can match.
+_PLAIN_VALUE_TYPES = frozenset({str, int, float, bool, type(None)})
+# Compound values compared field by field, so a math function inside one
+# still compares through its simplification.
+_FIELDWISE_KINDS = frozenset(
+    {
+        values.LinearGradient,
+        values.RadialGradient,
+        values.ConicGradient,
+        values.TrackMinMax,
+        values.TrackFitContent,
+        values.TrackRepeat,
+        values.GridTrackList,
+        values.GridSubgrid,
+        values.GridLine,
+    }
+)
+
+
 def _values_match(first, second):
     """Value equality for shorthand decisions: math functions compare after
     specified-time simplification, colors through their serialization, and
     compound values (a position, a gradient, a radius corner's pair, a shadow
     list) field-wise, so a math function inside one still compares through
     its simplification."""
+    kind = type(first)
+    if kind in _PLAIN_VALUE_TYPES:
+        return first == second
+    if kind in _FIELDWISE_KINDS:
+        # Exact types: these frozen dataclasses are never subclassed.
+        if type(second) is not kind:
+            return False
+        return all(
+            _values_match(getattr(first, name), getattr(second, name))
+            for name in kind.__dataclass_fields__
+        )
     if isinstance(first, values.Calc) and isinstance(second, values.Calc):
         return _calc.simplify_specified(first.expression) == _calc.simplify_specified(
             second.expression
@@ -1793,23 +1830,6 @@ def _values_match(first, second):
         )
     if isinstance(first, values.ColorHint) and isinstance(second, values.ColorHint):
         return _values_match(first.position, second.position)
-    for kind in (
-        values.LinearGradient,
-        values.RadialGradient,
-        values.ConicGradient,
-        values.TrackMinMax,
-        values.TrackFitContent,
-        values.TrackRepeat,
-        values.GridTrackList,
-        values.GridSubgrid,
-        values.GridLine,
-    ):
-        if isinstance(first, kind) and isinstance(second, kind):
-            fields = kind.__dataclass_fields__
-            return all(
-                _values_match(getattr(first, name), getattr(second, name))
-                for name in fields
-            )
     if isinstance(first, tuple) and isinstance(second, tuple):
         return len(first) == len(second) and all(
             _values_match(one, other) for one, other in zip(first, second, strict=True)
