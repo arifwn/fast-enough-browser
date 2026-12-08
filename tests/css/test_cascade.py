@@ -841,6 +841,19 @@ _CASCADE_DECLARATIONS = (
     "animation-fill-mode: forwards",
     "animation-play-state: paused",
     "animation-composition: add",
+    # Roadmap step 9f: grid layout.
+    "grid-template-columns: [a] 100px repeat(2, 1fr) [b]",
+    "grid-template-rows: subgrid [x] repeat(auto-fill, [y])",
+    "grid-template-areas: 'a a' 'b .'",
+    "grid-auto-columns: minmax(10px, 1fr) fit-content(50%)",
+    "grid-auto-rows: 20px",
+    "grid-auto-flow: column dense",
+    "grid-row: 1 / span 2",
+    "grid-column: main",
+    "grid-area: 1 / main / span 2 / main",
+    "grid-template: 'a a' 50px / 1fr 2fr",
+    "grid: auto-flow dense 1fr / 100px",
+    "grid-gap: 10px 20px",
 )
 
 

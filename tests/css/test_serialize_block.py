@@ -70,6 +70,12 @@ def _equal(first, second):
         values.LinearGradient,
         values.RadialGradient,
         values.ConicGradient,
+        values.TrackMinMax,
+        values.TrackFitContent,
+        values.TrackRepeat,
+        values.GridTrackList,
+        values.GridSubgrid,
+        values.GridLine,
     ):
         if isinstance(first, kind) and isinstance(second, kind):
             return all(
@@ -301,6 +307,29 @@ def _shorthand_values(name, text):
         # A negative time is the delay, so the duration is written first.
         ("transition", "-1s", "0s -1s"),
         ("animation", "-1s slide", "auto -1s slide"),
+        # Roadmap step 9f: grid shorthands.
+        ("grid-row", "auto", "auto"),
+        ("grid-row", "1 / auto", "1"),
+        ("grid-row", "foo / foo", "foo"),
+        ("grid-row", "foo / auto", "foo / auto"),
+        ("grid-column", "1 / span 2", "1 / span 2"),
+        ("grid-area", "foo / foo / foo / foo", "foo"),
+        ("grid-area", "1 / auto / auto / auto", "1"),
+        ("grid-area", "1 / foo / auto / foo", "1 / foo"),
+        ("grid-area", "1 / 2 / 3 / auto", "1 / 2 / 3"),
+        ("grid-area", "1 / 2 / 3 / 4", "1 / 2 / 3 / 4"),
+        ("grid-template", "none", "none"),
+        ("grid-template", "1fr / 2fr", "1fr / 2fr"),
+        (
+            "grid-template",
+            '[top] "a a" 50px "b ." [bot] / 1fr 2fr',
+            '[top] "a a" 50px "b ." [bot] / 1fr 2fr',
+        ),
+        ("grid-template", '"a" auto', '"a"'),
+        ("grid", "none", "none"),
+        ("grid", "auto-flow / 100px", "none / 100px"),
+        ("grid", "auto-flow dense 1fr / 100px", "auto-flow dense 1fr / 100px"),
+        ("grid", "100px / dense auto-flow 1fr", "100px / auto-flow dense 1fr"),
     ],
 )
 def test_serialize_shorthand(name, text, expected):
@@ -714,6 +743,19 @@ _POOL = (
     "aspect-ratio: 16/9",
     "aspect-ratio: auto 4/3",
     "will-change: transform, opacity",
+    # Roadmap step 9f: grid layout.
+    "grid-template-columns: [a] {a} repeat(2, 1fr)",
+    "grid-template-rows: subgrid [x]",
+    "grid-template-areas: 'a a' 'b .'",
+    "grid-auto-columns: {a} 1fr",
+    "grid-auto-rows: minmax({a}, 1fr)",
+    "grid-auto-flow: column dense",
+    "grid-row: 1 / span 2",
+    "grid-column: main",
+    "grid-area: 1 / main / span 2 / main",
+    "grid-template: 'a a' {a} / 1fr 2fr",
+    "grid: auto-flow dense {a} / 100px",
+    "grid-gap: {a} {b}",
 )
 
 
@@ -842,3 +884,132 @@ def test_an_earlier_important_declaration_beats_a_later_normal_one(text, expecte
     # The cascade keeps the important declaration, so the block must too.
     longhands = _longhands(text)
     assert serialize.serialize_declaration_block(longhands) == expected
+
+
+def test_grid_shorthands_unexpressible_return_empty():
+    # Mismatched areas and repeat() rows cannot serialize as grid-template.
+    mapping = {
+        "grid-template-rows": properties.parse_declaration(
+            "grid-template-rows", "repeat(2, 1fr)"
+        )["grid-template-rows"],
+        "grid-template-columns": "none",
+        "grid-template-areas": ("a", "b"),
+    }
+    assert serialize.serialize_shorthand("grid-template", mapping) == ""
+
+    # Areas + non-initial auto-flow cannot serialize as grid.
+    grid_mapping = {
+        **mapping,
+        "grid-auto-rows": ("auto",),
+        "grid-auto-columns": ("auto",),
+        "grid-auto-flow": "dense",
+    }
+    assert serialize.serialize_shorthand("grid", grid_mapping) == ""
+
+
+_GRID_LINE_TOKENS = (
+    "auto",
+    "1",
+    "-1",
+    "2",
+    "0",
+    "span",
+    "header",
+    "main",
+    "calc(1 + 1)",
+)
+_TRACK_SIZES = (
+    "auto",
+    "min-content",
+    "max-content",
+    "10px",
+    "50%",
+    "1fr",
+    "0fr",
+    "minmax(10px, 1fr)",
+    "fit-content(20px)",
+    "repeat(2, 1fr)",
+    "repeat(auto-fill, 10px)",
+)
+_LINE_NAMES = ("", "[a]", "[a b]", "[]")
+_AREA_STRINGS = ('"a a"', '"b ."', '"a b"')
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_grid_shorthands_round_trip_random(seed):
+    rng = random.Random(seed * 7919 + 17)
+    checked = 0
+    for _ in range(150):
+        kind = rng.choice(
+            ("grid-row", "grid-column", "grid-area", "grid-template", "grid")
+        )
+        if kind in ("grid-row", "grid-column"):
+            n_parts = rng.randint(1, 2)
+            parts = [
+                " ".join(
+                    rng.choice(_GRID_LINE_TOKENS) for _ in range(rng.randint(1, 3))
+                )
+                for _ in range(n_parts)
+            ]
+            text = f"{kind}: {' / '.join(parts)}"
+        elif kind == "grid-area":
+            n_parts = rng.randint(1, 4)
+            parts = [
+                " ".join(
+                    rng.choice(_GRID_LINE_TOKENS) for _ in range(rng.randint(1, 3))
+                )
+                for _ in range(n_parts)
+            ]
+            text = f"grid-area: {' / '.join(parts)}"
+        elif kind == "grid-template":
+            form = rng.randint(0, 2)
+            if form == 0:
+                text = "grid-template: none"
+            elif form == 1:
+                left = " ".join(
+                    rng.choice(_TRACK_SIZES) for _ in range(rng.randint(1, 2))
+                )
+                right = " ".join(
+                    rng.choice(_TRACK_SIZES) for _ in range(rng.randint(1, 2))
+                )
+                text = f"grid-template: {left} / {right}"
+            else:
+                rows = []
+                for _ in range(rng.randint(1, 2)):
+                    row_parts = [
+                        rng.choice(_LINE_NAMES),
+                        rng.choice(_AREA_STRINGS),
+                        rng.choice(("", "10px", "1fr", "auto")),
+                        rng.choice(_LINE_NAMES),
+                    ]
+                    rows.append(" ".join(p for p in row_parts if p))
+                text = "grid-template: " + " ".join(rows)
+                if rng.random() < 0.5:
+                    cols = " ".join(
+                        rng.choice(("10px", "1fr", "auto")) for _ in range(2)
+                    )
+                    text += " / " + cols
+        else:
+            form = rng.randint(0, 2)
+            if form == 0:
+                text = "grid: none"
+            elif form == 1:
+                af = rng.choice(("auto-flow", "auto-flow dense", "dense auto-flow"))
+                extra = rng.choice(("", "10px", "1fr 2fr"))
+                cols = " ".join(
+                    rng.choice(_TRACK_SIZES) for _ in range(rng.randint(1, 2))
+                )
+                text = f"grid: {af} {extra} / {cols}"
+            else:
+                rows = " ".join(
+                    rng.choice(_TRACK_SIZES) for _ in range(rng.randint(1, 2))
+                )
+                af = rng.choice(("auto-flow", "auto-flow dense", "dense auto-flow"))
+                extra = rng.choice(("", "10px", "1fr"))
+                text = f"grid: {rows} / {af} {extra}"
+        if not _longhands(text):
+            continue
+        out = _assert_block_round_trips(text)
+        assert out.startswith(kind + ":") or kind in out, (text, out)
+        checked += 1
+    assert checked > 20

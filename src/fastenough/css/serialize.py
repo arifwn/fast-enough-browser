@@ -1009,6 +1009,8 @@ def _single_value_text(value):
         return serialize_number(value.value) + "%"
     if isinstance(value, values.Time):
         return serialize_number(value.value) + value.unit
+    if isinstance(value, values.Flex):
+        return serialize_number(value.value) + "fr"
     if isinstance(value, values.Number):
         return serialize_number(value.value)
     if isinstance(value, (int, float)):
@@ -1274,6 +1276,16 @@ def serialize_specified(name, value):
         return ""
     if isinstance(value, values.GenericFamily):
         return serialize_identifier(value.keyword)
+    if isinstance(value, values.Flex):
+        return serialize_number(value.value) + "fr"
+    if isinstance(value, values.GridTrackList):
+        return _track_list_text(value, computed=False)
+    if isinstance(value, values.GridSubgrid):
+        return _subgrid_text(value, computed=False)
+    if isinstance(value, values.GridLine):
+        return _grid_line_text(value, computed=False)
+    if isinstance(value, (values.TrackMinMax, values.TrackFitContent)):
+        return _track_size_text(value, computed=False)
     if isinstance(value, values.Position):
         return _position_text(value, computed=False)
     if isinstance(
@@ -1341,6 +1353,10 @@ def serialize_specified(name, value):
             return _shadow_text(name, value, computed=False, spread=True)
         if name == "text-shadow":
             return _shadow_text(name, value, computed=False, spread=False)
+        if name == "grid-template-areas":
+            return " ".join(serialize_string(row) for row in value)
+        if name in ("grid-auto-columns", "grid-auto-rows"):
+            return " ".join(_track_size_text(item, computed=False) for item in value)
         raise ValueError(f"cannot serialize tuple {value!r} for {name!r}")
     if isinstance(value, frozenset):
         if name != "text-decoration-line":
@@ -1378,6 +1394,16 @@ def serialize_computed(name, value):
         return serialize_number(value.value) + "%"
     if isinstance(value, values.Calc):
         return serialize_math_function(value, computed=True)
+    if isinstance(value, values.Flex):
+        return serialize_number(value.value) + "fr"
+    if isinstance(value, values.GridTrackList):
+        return _track_list_text(value, computed=True)
+    if isinstance(value, values.GridSubgrid):
+        return _subgrid_text(value, computed=True)
+    if isinstance(value, values.GridLine):
+        return _grid_line_text(value, computed=True)
+    if isinstance(value, (values.TrackMinMax, values.TrackFitContent)):
+        return _track_size_text(value, computed=True)
     if isinstance(value, values.Position):
         return _position_text(value, computed=True)
     if isinstance(
@@ -1447,6 +1473,10 @@ def serialize_computed(name, value):
             return _shadow_text(name, value, computed=True, spread=True)
         if name == "text-shadow":
             return _shadow_text(name, value, computed=True, spread=False)
+        if name == "grid-template-areas":
+            return " ".join(serialize_string(row) for row in value)
+        if name in ("grid-auto-columns", "grid-auto-rows"):
+            return " ".join(_track_size_text(item, computed=True) for item in value)
         raise ValueError(f"cannot serialize tuple {value!r} for {name!r}")
     if isinstance(value, frozenset):
         return serialize_specified(name, value)
@@ -1499,6 +1529,10 @@ def _leaf_text(node, computed):
         if not math.isfinite(node.value):
             return _keyword_text(node.value, "%")
         return serialize_number(node.value) + "%"
+    if isinstance(node, values.Flex):
+        if not math.isfinite(node.value):
+            return _keyword_text(node.value, "fr")
+        return serialize_number(node.value) + "fr"
     if not math.isfinite(node.value):
         return _keyword_text(node.value, node.unit)
     return serialize_number(node.value) + node.unit
@@ -1522,7 +1556,15 @@ def _sort_calc_children(children, computed):
         else:
             dimensions.append(child)
     dimensions.sort(
-        key=lambda item: item.unit if isinstance(item, values.Length) else "px"
+        key=lambda item: (
+            "fr"
+            if isinstance(item, values.Flex)
+            else (
+                item.unit
+                if isinstance(item, (values.Length, values.Angle, values.Time))
+                else "px"
+            )
+        )
     )
     return numbers + percentages + dimensions + rest
 
@@ -1532,7 +1574,105 @@ def _negated(node):
         return -node
     if isinstance(node, values.Percentage):
         return values.Percentage(-node.value)
+    if isinstance(node, values.Flex):
+        return values.Flex(-node.value)
+    if isinstance(node, values.Angle):
+        return values.Angle(-node.value, node.unit)
+    if isinstance(node, values.Time):
+        return values.Time(-node.value, node.unit)
     return values.Length(-node.value, node.unit)
+
+
+def _track_breadth_text(value, computed):
+    if isinstance(value, str):
+        return value
+    if isinstance(value, float):
+        return serialize_number(value) + "px"
+    if isinstance(value, values.Length):
+        return serialize_number(value.value) + value.unit
+    if isinstance(value, values.Percentage):
+        return serialize_number(value.value) + "%"
+    if isinstance(value, values.Flex):
+        return serialize_number(value.value) + "fr"
+    if isinstance(value, values.Calc):
+        return serialize_math_function(value, computed=computed)
+    raise ValueError(f"cannot serialize track breadth {value!r}")
+
+
+def _track_size_text(value, computed):
+    if isinstance(value, values.TrackMinMax):
+        return (
+            f"minmax({_track_breadth_text(value.min, computed)}, "
+            f"{_track_breadth_text(value.max, computed)})"
+        )
+    if isinstance(value, values.TrackFitContent):
+        return f"fit-content({_track_breadth_text(value.limit, computed)})"
+    return _track_breadth_text(value, computed)
+
+
+def _line_names_text(names):
+    if not names:
+        return "[]"
+    return "[" + " ".join(serialize_identifier(name) for name in names) + "]"
+
+
+def _repeat_count_text(count, computed):
+    if isinstance(count, str):
+        return count
+    if isinstance(count, values.Calc):
+        return serialize_math_function(count, computed=computed)
+    return str(count)
+
+
+def _track_repeat_text(repeat, computed):
+    count_text = _repeat_count_text(repeat.count, computed)
+    if isinstance(repeat.tracks, values.GridTrackList):
+        body = _track_list_text(repeat.tracks, computed)
+    else:
+        body = " ".join(_line_names_text(names) for names in repeat.tracks)
+    return f"repeat({count_text}, {body})"
+
+
+def _track_list_text(track_list, computed):
+    parts = []
+    for names, track in zip(track_list.line_names[:-1], track_list.tracks, strict=True):
+        if names:
+            parts.append(_line_names_text(names))
+        if isinstance(track, values.TrackRepeat):
+            parts.append(_track_repeat_text(track, computed))
+        else:
+            parts.append(_track_size_text(track, computed))
+    if track_list.line_names[-1]:
+        parts.append(_line_names_text(track_list.line_names[-1]))
+    return " ".join(parts)
+
+
+def _subgrid_text(subgrid, computed):
+    if not subgrid.line_names:
+        return "subgrid"
+    parts = ["subgrid"]
+    for entry in subgrid.line_names:
+        if isinstance(entry, values.TrackRepeat):
+            parts.append(_track_repeat_text(entry, computed))
+        else:
+            parts.append(_line_names_text(entry))
+    return " ".join(parts)
+
+
+def _grid_line_text(line, computed):
+    if line == "auto":
+        return "auto"
+    parts = []
+    if line.span:
+        parts.append("span")
+    if line.integer is not None:
+        if isinstance(line.integer, values.Calc):
+            parts.append(serialize_math_function(line.integer, computed=computed))
+        else:
+            parts.append(str(line.integer))
+    if line.ident is not None:
+        parts.append(serialize_identifier(line.ident))
+    return " ".join(parts)
 
 
 def _calc_child_text(node, computed):
@@ -1657,6 +1797,12 @@ def _values_match(first, second):
         values.LinearGradient,
         values.RadialGradient,
         values.ConicGradient,
+        values.TrackMinMax,
+        values.TrackFitContent,
+        values.TrackRepeat,
+        values.GridTrackList,
+        values.GridSubgrid,
+        values.GridLine,
     ):
         if isinstance(first, kind) and isinstance(second, kind):
             fields = kind.__dataclass_fields__
@@ -2061,7 +2207,148 @@ def _shorthand_text(name, mapping):
         if _values_match(second, first):
             return text
         return text + " " + serialize_specified(justify, second)
+    if name in ("grid-row", "grid-column"):
+        start_name, end_name = properties.SHORTHANDS[name].longhands
+        start = mapping[start_name]
+        end = mapping[end_name]
+        default_end = start if _is_custom_ident_grid_line(start) else "auto"
+        if _values_match(end, default_end):
+            return serialize_specified(start_name, start)
+        return (
+            serialize_specified(start_name, start)
+            + " / "
+            + serialize_specified(end_name, end)
+        )
+    if name == "grid-area":
+        return _grid_area_text(mapping)
+    if name == "grid-template":
+        return _grid_template_text(mapping)
+    if name == "grid":
+        return _grid_text(mapping)
     raise AssertionError(f"unknown shorthand {name!r}")
+
+
+def _is_custom_ident_grid_line(value):
+    return (
+        isinstance(value, values.GridLine)
+        and not value.span
+        and value.integer is None
+        and value.ident is not None
+    )
+
+
+def _grid_area_text(mapping):
+    rs = mapping["grid-row-start"]
+    cs = mapping["grid-column-start"]
+    re = mapping["grid-row-end"]
+    ce = mapping["grid-column-end"]
+    default_ce = cs if _is_custom_ident_grid_line(cs) else "auto"
+    default_re = rs if _is_custom_ident_grid_line(rs) else "auto"
+    default_cs = rs if _is_custom_ident_grid_line(rs) else "auto"
+    rs_text = serialize_specified("grid-row-start", rs)
+    if _values_match(ce, default_ce):
+        if _values_match(re, default_re):
+            if _values_match(cs, default_cs):
+                return rs_text
+            return rs_text + " / " + serialize_specified("grid-column-start", cs)
+        return (
+            rs_text
+            + " / "
+            + serialize_specified("grid-column-start", cs)
+            + " / "
+            + serialize_specified("grid-row-end", re)
+        )
+    return (
+        rs_text
+        + " / "
+        + serialize_specified("grid-column-start", cs)
+        + " / "
+        + serialize_specified("grid-row-end", re)
+        + " / "
+        + serialize_specified("grid-column-end", ce)
+    )
+
+
+def _grid_template_text(mapping):
+    rows = mapping["grid-template-rows"]
+    cols = mapping["grid-template-columns"]
+    areas = mapping["grid-template-areas"]
+    if areas == "none":
+        if rows == "none" and cols == "none":
+            return "none"
+        return (
+            serialize_specified("grid-template-rows", rows)
+            + " / "
+            + serialize_specified("grid-template-columns", cols)
+        )
+    if not isinstance(rows, values.GridTrackList):
+        return ""
+    if len(rows.tracks) != len(areas):
+        return ""
+    if any(isinstance(track, values.TrackRepeat) for track in rows.tracks):
+        return ""
+    if cols != "none" and (
+        not isinstance(cols, values.GridTrackList)
+        or any(isinstance(track, values.TrackRepeat) for track in cols.tracks)
+    ):
+        return ""
+    parts = []
+    for names, track, row_str in zip(
+        rows.line_names[:-1], rows.tracks, areas, strict=True
+    ):
+        if names:
+            parts.append(_line_names_text(names))
+        parts.append(serialize_string(row_str))
+        if track != "auto":
+            parts.append(_track_size_text(track, computed=False))
+    if rows.line_names[-1]:
+        parts.append(_line_names_text(rows.line_names[-1]))
+    if cols != "none":
+        parts.append("/")
+        parts.append(_track_list_text(cols, computed=False))
+    return " ".join(parts)
+
+
+def _grid_text(mapping):
+    rows = mapping["grid-template-rows"]
+    cols = mapping["grid-template-columns"]
+    areas = mapping["grid-template-areas"]
+    auto_rows = mapping["grid-auto-rows"]
+    auto_cols = mapping["grid-auto-columns"]
+    auto_flow = mapping["grid-auto-flow"]
+    if (
+        _values_match(auto_rows, ("auto",))
+        and _values_match(auto_cols, ("auto",))
+        and auto_flow == "row"
+    ):
+        return _grid_template_text(mapping)
+    if areas != "none":
+        return ""
+    if (
+        auto_flow in ("row", "dense")
+        and rows == "none"
+        and _values_match(auto_cols, ("auto",))
+    ):
+        left = ["auto-flow"]
+        if auto_flow == "dense":
+            left.append("dense")
+        if not _values_match(auto_rows, ("auto",)):
+            left.append(serialize_specified("grid-auto-rows", auto_rows))
+        return (
+            " ".join(left) + " / " + serialize_specified("grid-template-columns", cols)
+        )
+    if (
+        auto_flow in ("column", "column dense")
+        and cols == "none"
+        and _values_match(auto_rows, ("auto",))
+    ):
+        right = ["auto-flow"]
+        if auto_flow == "column dense":
+            right.append("dense")
+        if not _values_match(auto_cols, ("auto",)):
+            right.append(serialize_specified("grid-auto-columns", auto_cols))
+        return serialize_specified("grid-template-rows", rows) + " / " + " ".join(right)
+    return ""
 
 
 def _corner_collapse_text(name, corners):
@@ -2187,6 +2474,11 @@ _ALL_INITIAL_FORMS = {
     "flex-flow": "row",
     "transition": "all",
     "animation": "none",
+    "grid-row": "auto",
+    "grid-column": "auto",
+    "grid-area": "auto",
+    "grid-template": "none",
+    "grid": "none",
 }
 
 

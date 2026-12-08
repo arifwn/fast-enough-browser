@@ -1876,3 +1876,75 @@ def test_deep_math_inside_a_time_is_capped_not_a_recursion_error():
     assert properties.parse_declaration("transition-duration", text) is None
     text = "calc(" * 32 + "1s" + ")" * 32
     assert properties.parse_declaration("transition-duration", text) is not None
+
+
+def test_large_grid_track_list_is_linear():
+    def measure(count):
+        tracks = " ".join(f"{i + 1}px" for i in range(count))
+        source = "p { grid-template-columns: " + tracks + " }"
+
+        def run():
+            sheet = css.parse_stylesheet(source)
+            (rule,) = sheet.style_rules()
+            value = rule.longhands[0].value
+            serialize.serialize_specified("grid-template-columns", value)
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_500)
+    large = measure(10_000)
+    assert large < small * 6, f"4x the tracks took {large / small:.1f}x as long"
+
+
+def test_large_grid_repeat_is_linear():
+    def measure(count):
+        tracks = " ".join(f"{i + 1}px" for i in range(count))
+        source = "p { grid-template-columns: repeat(4, " + tracks + ") }"
+
+        def run():
+            sheet = css.parse_stylesheet(source)
+            (rule,) = sheet.style_rules()
+            value = rule.longhands[0].value
+            serialize.serialize_specified("grid-template-columns", value)
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_500)
+    large = measure(10_000)
+    assert large < small * 6, f"4x the repeat tracks took {large / small:.1f}x as long"
+
+
+def test_large_grid_template_areas_is_linear():
+    def measure(rows):
+        row = '"' + " ".join(f"c{i}" for i in range(100)) + '"'
+        source = "p { grid-template-areas: " + " ".join([row] * rows) + " }"
+
+        def run():
+            sheet = css.parse_stylesheet(source)
+            (rule,) = sheet.style_rules()
+            value = rule.longhands[0].value
+            serialize.serialize_specified("grid-template-areas", value)
+
+        return _best_time(run, runs=3)
+
+    small = measure(250)
+    large = measure(1_000)
+    assert large < small * 6, f"4x the area rows took {large / small:.1f}x as long"
+
+
+def test_large_grid_template_ascii_art_is_linear():
+    def measure(rows):
+        body = " ".join(f'"r{i}" 10px' for i in range(rows))
+        source = "p { grid-template: " + body + " / 100px }"
+
+        def run():
+            sheet = css.parse_stylesheet(source)
+            (rule,) = sheet.style_rules()
+            for lh in rule.longhands:
+                serialize.serialize_specified(lh.name, lh.value)
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_500)
+    large = measure(10_000)
+    assert large < small * 6, f"4x the template rows took {large / small:.1f}x as long"

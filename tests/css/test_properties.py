@@ -2323,3 +2323,207 @@ def test_animation_shorthand_auto_duration_takes_the_first_time_as_the_delay():
     assert parsed["animation-duration"] == ("auto",)
     assert parsed["animation-delay"] == (T(1.0, "s"),)
     assert properties.parse_declaration("animation", "auto 1s 2s") is None
+
+
+# -- Roadmap step 9f: grid layout --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("grid-template-columns", "none"),
+        ("grid-template-columns", "1fr 2fr"),
+        ("grid-template-columns", "100px 50% auto min-content max-content"),
+        ("grid-template-columns", "[a b] 1fr [c] 2fr [d]"),
+        ("grid-template-columns", "[] 10px []"),
+        ("grid-template-columns", "minmax(100px, 1fr) fit-content(50%)"),
+        ("grid-template-columns", "minmax(min-content, max-content)"),
+        ("grid-template-columns", "calc(1fr + 2fr) calc(10px + 5%)"),
+        ("grid-template-columns", "repeat(3, [a] 1fr [b])"),
+        ("grid-template-columns", "repeat(calc(1 + 2), 50px)"),
+        ("grid-template-columns", "repeat(auto-fill, 100px) 50px"),
+        ("grid-template-columns", "repeat(auto-fit, minmax(100px, 1fr))"),
+        (
+            "grid-template-columns",
+            "repeat(auto-fill, minmax(auto, 100px)) repeat(2, 50px)",
+        ),
+        ("grid-template-columns", "subgrid"),
+        ("grid-template-columns", "subgrid [] [a] [b c]"),
+        ("grid-template-columns", "subgrid repeat(2, [a] [b]) repeat(auto-fill, [c])"),
+        ("grid-template-rows", "0 0px 0fr"),
+        ("grid-template-areas", "none"),
+        ("grid-template-areas", '"head head" "nav main" "foot ...."'),
+        ("grid-template-areas", '"1st 2nd"'),
+        ("grid-auto-columns", "auto"),
+        ("grid-auto-columns", "100px 1fr minmax(10px, auto) fit-content(20px)"),
+        ("grid-auto-rows", "min-content max-content"),
+        ("grid-auto-flow", "row"),
+        ("grid-auto-flow", "column"),
+        ("grid-auto-flow", "dense"),
+        ("grid-auto-flow", "row dense"),
+        ("grid-auto-flow", "dense row"),
+        ("grid-auto-flow", "column dense"),
+        ("grid-auto-flow", "dense column"),
+        ("grid-row-start", "auto"),
+        ("grid-row-start", "header"),
+        ("grid-row-start", "1"),
+        ("grid-row-start", "-2"),
+        ("grid-row-start", "2 header"),
+        ("grid-row-start", "header -1"),
+        ("grid-row-start", "span 2"),
+        ("grid-row-start", "2 span"),
+        ("grid-row-start", "span header"),
+        ("grid-row-start", "header span"),
+        ("grid-row-start", "span 2 header"),
+        ("grid-row-start", "span header 2"),
+        ("grid-row-start", "2 header span"),
+        ("grid-row-start", "header 2 span"),
+        ("grid-row-start", "calc(1 + 1)"),
+        ("grid-row-start", "span calc(1 + 1) header"),
+    ],
+)
+def test_grid_longhands_valid(name, value):
+    parsed = properties.parse_declaration(name, value)
+    assert parsed is not None
+    assert name in parsed
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("grid-template-columns", ""),
+        ("grid-template-columns", "[a]"),
+        ("grid-template-columns", "[a] [b] 1fr"),
+        ("grid-template-columns", "[span] 1fr"),
+        ("grid-template-columns", "[auto] 1fr"),
+        ("grid-template-columns", "[inherit] 1fr"),
+        ("grid-template-columns", "-10px"),
+        ("grid-template-columns", "-1fr"),
+        ("grid-template-columns", "calc(1fr + 10px)"),
+        ("grid-template-columns", "calc(1fr + 10%)"),
+        ("grid-template-columns", "minmax(1fr, 100px)"),
+        ("grid-template-columns", "minmax(10px)"),
+        ("grid-template-columns", "fit-content(1fr)"),
+        ("grid-template-columns", "fit-content(auto)"),
+        ("grid-template-columns", "repeat(0, 1fr)"),
+        ("grid-template-columns", "repeat(-1, 1fr)"),
+        ("grid-template-columns", "repeat(1.5, 1fr)"),
+        ("grid-template-columns", "repeat(2, repeat(2, 1fr))"),
+        ("grid-template-columns", "repeat(auto-fill, 1fr)"),
+        ("grid-template-columns", "repeat(auto-fill, auto)"),
+        ("grid-template-columns", "repeat(auto-fill, minmax(auto, 1fr))"),
+        ("grid-template-columns", "repeat(auto-fill, 10px) 1fr"),
+        ("grid-template-columns", "repeat(auto-fill, 10px) repeat(2, 1fr)"),
+        ("grid-template-columns", "repeat(auto-fill, 10px) repeat(auto-fit, 10px)"),
+        ("grid-template-columns", "subgrid 1fr"),
+        ("grid-template-columns", "subgrid repeat(auto-fit, [a])"),
+        (
+            "grid-template-columns",
+            "subgrid repeat(auto-fill, [a]) repeat(auto-fill, [b])",
+        ),
+        ("grid-template-areas", '""'),
+        ("grid-template-areas", '"   "'),
+        ("grid-template-areas", '"a" "a b"'),
+        ("grid-template-areas", '"a a" "a ."'),
+        ("grid-template-areas", '"a . a"'),
+        ("grid-template-areas", '"a b" "b a"'),
+        ("grid-template-areas", '"a+b"'),
+        ("grid-auto-columns", "none"),
+        ("grid-auto-columns", "[a] 1fr"),
+        ("grid-auto-columns", "repeat(2, 1fr)"),
+        ("grid-auto-flow", "row column"),
+        ("grid-auto-flow", "row row"),
+        ("grid-auto-flow", "dense dense"),
+        ("grid-row-start", "0"),
+        ("grid-row-start", "1.5"),
+        ("grid-row-start", "span"),
+        ("grid-row-start", "span 0"),
+        ("grid-row-start", "span -1"),
+        ("grid-row-start", "span auto"),
+        ("grid-row-start", "span span"),
+        ("grid-row-start", "2 span a"),
+        ("grid-row-start", "a span 2"),
+        ("grid-row-start", "span 1 2"),
+        ("grid-row-start", "span a b"),
+    ],
+)
+def test_grid_longhands_invalid(name, value):
+    assert properties.parse_declaration(name, value) is None
+
+
+def test_grid_line_span_one_normalization():
+    assert properties.parse_declaration("grid-row-start", "span 1 foo") == (
+        properties.parse_declaration("grid-row-start", "span foo")
+    )
+    assert properties.parse_declaration("grid-row-start", "1 foo") != (
+        properties.parse_declaration("grid-row-start", "foo")
+    )
+
+
+def test_grid_shorthands_and_legacy_aliases():
+    assert properties.parse_declaration("grid-row", "foo") == {
+        "grid-row-start": values.GridLine(False, None, "foo"),
+        "grid-row-end": values.GridLine(False, None, "foo"),
+    }
+    assert properties.parse_declaration("grid-row", "1") == {
+        "grid-row-start": values.GridLine(False, 1, None),
+        "grid-row-end": "auto",
+    }
+    assert properties.parse_declaration("grid-column", "1 / span 2") == {
+        "grid-column-start": values.GridLine(False, 1, None),
+        "grid-column-end": values.GridLine(True, 2, None),
+    }
+    assert properties.parse_declaration("grid-area", "main") == {
+        "grid-row-start": values.GridLine(False, None, "main"),
+        "grid-column-start": values.GridLine(False, None, "main"),
+        "grid-row-end": values.GridLine(False, None, "main"),
+        "grid-column-end": values.GridLine(False, None, "main"),
+    }
+    assert properties.parse_declaration("grid-area", "1 / main") == {
+        "grid-row-start": values.GridLine(False, 1, None),
+        "grid-column-start": values.GridLine(False, None, "main"),
+        "grid-row-end": "auto",
+        "grid-column-end": values.GridLine(False, None, "main"),
+    }
+    tpl = properties.parse_declaration(
+        "grid-template",
+        '[top] "a a" 50px [mid] [mid2] "b ." [bot] / 100px 1fr',
+    )
+    assert tpl["grid-template-areas"] == ("a a", "b .")
+    assert tpl["grid-template-rows"] == values.GridTrackList(
+        (("top",), ("mid", "mid2"), ("bot",)),
+        (L(50.0, "px"), "auto"),
+    )
+    assert tpl["grid-template-columns"] == values.GridTrackList(
+        ((), (), ()), (L(100.0, "px"), values.Flex(1.0))
+    )
+    # Three adjacent line-name blocks or repeat() in ASCII-art are invalid.
+    assert properties.parse_declaration("grid-template", '"a" [x] [y] [z] "b"') is None
+    assert (
+        properties.parse_declaration("grid-template", '"a" 1fr / repeat(2, 1fr)')
+        is None
+    )
+
+    grid_auto = properties.parse_declaration("grid", "auto-flow dense 1fr / 100px")
+    assert grid_auto == {
+        "grid-template-rows": "none",
+        "grid-template-columns": values.GridTrackList(((), ()), (L(100.0, "px"),)),
+        "grid-template-areas": "none",
+        "grid-auto-rows": (values.Flex(1.0),),
+        "grid-auto-columns": ("auto",),
+        "grid-auto-flow": "dense",
+    }
+    # ``grid`` does not reset the gutter properties.
+    assert "row-gap" not in grid_auto
+    assert "column-gap" not in grid_auto
+
+    assert properties.parse_declaration("grid-gap", "10px 20px") == {
+        "row-gap": L(10.0, "px"),
+        "column-gap": L(20.0, "px"),
+    }
+    assert properties.parse_declaration("grid-row-gap", "10px") == {
+        "row-gap": L(10.0, "px"),
+    }
+    assert properties.parse_declaration("grid-column-gap", "20px") == {
+        "column-gap": L(20.0, "px"),
+    }

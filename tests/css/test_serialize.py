@@ -265,6 +265,12 @@ def _equal_values(first, second):
         values.LinearGradient,
         values.RadialGradient,
         values.ConicGradient,
+        values.TrackMinMax,
+        values.TrackFitContent,
+        values.TrackRepeat,
+        values.GridTrackList,
+        values.GridSubgrid,
+        values.GridLine,
     ):
         if isinstance(first, kind) and isinstance(second, kind):
             return all(
@@ -567,6 +573,45 @@ SPECIFIED = [
     ("animation-fill-mode", "both", "both"),
     ("animation-play-state", "paused", "paused"),
     ("animation-composition", "add", "add"),
+    # Roadmap step 9f: grid layout.
+    ("grid-template-columns", "none", "none"),
+    ("grid-template-columns", "1fr 2fr", "1fr 2fr"),
+    (
+        "grid-template-columns",
+        "[a b] 100px [c] repeat(2, [d] 1fr)",
+        "[a b] 100px [c] repeat(2, [d] 1fr)",
+    ),
+    ("grid-template-columns", "[] 10px []", "10px"),
+    (
+        "grid-template-columns",
+        "minmax(10px, 1fr) fit-content(50%)",
+        "minmax(10px, 1fr) fit-content(50%)",
+    ),
+    ("grid-template-columns", "subgrid", "subgrid"),
+    (
+        "grid-template-columns",
+        "subgrid [] [a] repeat(auto-fill, [b])",
+        "subgrid [] [a] repeat(auto-fill, [b])",
+    ),
+    ("grid-template-rows", "0 0px 0fr", "0px 0px 0fr"),
+    ("grid-template-areas", "none", "none"),
+    ("grid-template-areas", "'a  a'  'b  ....'", '"a a" "b ."'),
+    ("grid-auto-columns", "auto", "auto"),
+    (
+        "grid-auto-columns",
+        "100px 1fr minmax(10px, auto)",
+        "100px 1fr minmax(10px, auto)",
+    ),
+    ("grid-auto-rows", "fit-content(20px)", "fit-content(20px)"),
+    ("grid-auto-flow", "row", "row"),
+    ("grid-auto-flow", "row dense", "dense"),
+    ("grid-auto-flow", "dense column", "column dense"),
+    ("grid-row-start", "auto", "auto"),
+    ("grid-row-start", "header", "header"),
+    ("grid-row-start", "2 header", "2 header"),
+    ("grid-row-start", "header 2", "2 header"),
+    ("grid-row-start", "span 1 header", "span header"),
+    ("grid-row-start", "header 2 span", "span 2 header"),
     ("--x", "red green", "red green"),
     ("--x", " 12px ", "12px"),
     ("--x", "inherit", "inherit"),
@@ -922,6 +967,66 @@ _CATEGORY_PROBES = (
         "allow-discrete",
         lambda rng: rng.choice(("normal", "allow-discrete")),
     ),
+    (
+        "grid-template-columns",
+        "1fr",
+        lambda rng: rng.choice(
+            (
+                "none",
+                "1fr 2fr",
+                f"[a] {_length(rng)} [b]",
+                f"minmax({_length(rng)}, 1fr)",
+                f"fit-content({rng.choice((_length, _percent))(rng)})",
+                "repeat(2, [x] 1fr)",
+                "repeat(auto-fill, 50px)",
+                "subgrid [] [a] repeat(auto-fill, [b])",
+            )
+        ),
+    ),
+    (
+        "grid-template-areas",
+        "'a'",
+        lambda rng: rng.choice(
+            (
+                "none",
+                '"a a" "b ."',
+                '"head" "main"',
+            )
+        ),
+    ),
+    (
+        "grid-auto-columns",
+        "10px",
+        lambda rng: rng.choice(
+            (
+                "auto",
+                "1fr 2fr",
+                f"minmax({_length(rng)}, 1fr)",
+                f"fit-content({rng.choice((_length, _percent))(rng)})",
+            )
+        ),
+    ),
+    (
+        "grid-auto-flow",
+        "column",
+        lambda rng: rng.choice(("row", "column", "dense", "row dense", "column dense")),
+    ),
+    (
+        "grid-row-start",
+        "span 2",
+        lambda rng: rng.choice(
+            (
+                "auto",
+                "1",
+                "-2",
+                "header",
+                "2 header",
+                "span 2",
+                "span header",
+                "span 2 header",
+            )
+        ),
+    ),
 )
 
 
@@ -1272,3 +1377,47 @@ def test_serialize_computed_content_depends_on_the_pseudo_element():
     marker = resolver.computed_style(paragraph, "::marker")
     assert serialize.serialize_computed("quotes", marker["quotes"]) == "none"
     assert serialize.serialize_computed("content", marker["content"]) == "normal"
+
+
+def test_grid_computed_serialization():
+    style = _computed(
+        "p { font-size: 16px;"
+        " grid-template-columns: [a] 2em 1fr repeat(calc(1 + 1), 1em);"
+        " grid-template-rows: subgrid repeat(calc(1 + 1), [x]);"
+        " grid-template-areas: 'a  a' 'b  ..';"
+        " grid-auto-columns: minmax(1em, 1fr) fit-content(2em);"
+        " grid-auto-flow: row dense;"
+        " grid-row-start: calc(0);"
+        " grid-column-start: span calc(1 + 1) foo; }"
+    )
+    assert (
+        serialize.serialize_computed(
+            "grid-template-columns", style["grid-template-columns"]
+        )
+        == "[a] 32px 1fr repeat(2, 16px)"
+    )
+    assert (
+        serialize.serialize_computed("grid-template-rows", style["grid-template-rows"])
+        == "subgrid repeat(2, [x])"
+    )
+    assert (
+        serialize.serialize_computed(
+            "grid-template-areas", style["grid-template-areas"]
+        )
+        == '"a a" "b ."'
+    )
+    assert (
+        serialize.serialize_computed("grid-auto-columns", style["grid-auto-columns"])
+        == "minmax(16px, 1fr) fit-content(32px)"
+    )
+    assert (
+        serialize.serialize_computed("grid-auto-flow", style["grid-auto-flow"])
+        == "dense"
+    )
+    assert (
+        serialize.serialize_computed("grid-row-start", style["grid-row-start"]) == "1"
+    )
+    assert (
+        serialize.serialize_computed("grid-column-start", style["grid-column-start"])
+        == "span 2 foo"
+    )

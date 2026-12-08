@@ -121,6 +121,10 @@ ANGLE = 6
 ANGLE_PERCENTAGE = 7
 # A <time> (step 9e: transition and animation durations and delays).
 TIME = 8
+# A <flex> (step 9f: grid track breadth ``fr`` unit).
+FLEX = 9
+# A <length-percentage> or <flex> (step 9f: grid track breadth).
+LENGTH_PERCENTAGE_OR_FLEX = 10
 
 # A type is (exponents, hint): exponents is a sorted tuple of (dimension,
 # power) pairs with power != 0, and hint is the percent hint or None. The
@@ -132,6 +136,7 @@ _PLAIN_PERCENTAGE_TYPE = ((("percent", 1),), "percent")
 _ANGLE_TYPE = ((("angle", 1),), None)
 _ANGLE_PERCENTAGE_LEAF_TYPE = ((("angle", 1),), "angle")
 _TIME_TYPE = ((("time", 1),), None)
+_FLEX_TYPE = ((("flex", 1),), None)
 
 # Canonical angle unit for a simplified or computed angle calculation.
 ANGLE_FACTORS = {
@@ -172,6 +177,8 @@ _PERCENTAGE_LEAF = {
     ANGLE: None,
     ANGLE_PERCENTAGE: _ANGLE_PERCENTAGE_LEAF_TYPE,
     TIME: None,
+    FLEX: None,
+    LENGTH_PERCENTAGE_OR_FLEX: _PERCENTAGE_LEAF_TYPE,
 }
 
 
@@ -191,6 +198,12 @@ def _accepts(context, node_type):
         return exponents == (("angle", 1),)
     if context == TIME:
         return exponents == (("time", 1),)
+    if context == FLEX:
+        return exponents == (("flex", 1),) and node_type[1] is None
+    if context == LENGTH_PERCENTAGE_OR_FLEX:
+        return exponents == (("length", 1),) or (
+            exponents == (("flex", 1),) and node_type[1] is None
+        )
     return exponents == (("length", 1),)
 
 
@@ -249,6 +262,8 @@ def _type_of(node, percentage=_PERCENTAGE_LEAF_TYPE):
         return _ANGLE_TYPE
     if isinstance(node, values.Time):
         return _TIME_TYPE
+    if isinstance(node, values.Flex):
+        return _FLEX_TYPE
     kind, payload = node
     if kind in ("sum", "min", "max", "clamp"):
         total = None
@@ -502,6 +517,8 @@ def _parse_value(item, context, depth):
             return values.Angle(float(item.value), unit), _ANGLE_TYPE
         if unit in values.TIME_UNITS:
             return values.Time(float(item.value), unit), _TIME_TYPE
+        if unit == "fr":
+            return values.Flex(float(item.value)), _FLEX_TYPE
         # Other dimensions (frequency, resolution, ...) are not supported
         # leaves.
         return None
@@ -590,6 +607,8 @@ def _evaluate(node, basis):
         return values.angle_to_degrees(node)
     if isinstance(node, values.Time):
         return values.time_to_seconds(node)
+    if isinstance(node, values.Flex):
+        return node.value
     try:
         kind, payload = node
     except TypeError, ValueError:
@@ -668,6 +687,8 @@ def _resolve_tree(node, resolve_length, percent_basis):
         return values.angle_to_degrees(node)
     if isinstance(node, values.Time):
         return values.time_to_seconds(node)
+    if isinstance(node, values.Flex):
+        return node.value
     kind, payload = node
     if kind in ("sum", "product", "min", "max", "clamp"):
         return (
@@ -876,6 +897,8 @@ def _leaf_parts(node):
         return ("angle", node.unit), node.value
     if isinstance(node, values.Time):
         return ("time", node.unit), node.value
+    if isinstance(node, values.Flex):
+        return ("flex", "fr"), node.value
     return ("dim", node.unit), node.value
 
 
@@ -888,6 +911,8 @@ def _leaf_from(key, value):
         return values.Angle(value, key[1])
     if key[0] == "time":
         return values.Time(value, key[1])
+    if key[0] == "flex":
+        return values.Flex(value)
     return values.Length(value, key[1])
 
 
@@ -905,6 +930,8 @@ def _canonical_key(node):
         return (2, node.unit)
     if isinstance(node, values.Time):
         return (2, node.unit)
+    if isinstance(node, values.Flex):
+        return (2, "fr")
     return (3, "")
 
 
@@ -953,6 +980,8 @@ def _negate(node):
         return values.Angle(-node.value, node.unit)
     if isinstance(node, values.Time):
         return values.Time(-node.value, node.unit)
+    if isinstance(node, values.Flex):
+        return values.Flex(-node.value)
     kind = node[0]
     if kind == "negate":
         return node[1]
@@ -980,6 +1009,8 @@ def _scale(node, factor):
         return values.Angle(node.value * factor, node.unit)
     if isinstance(node, values.Time):
         return values.Time(node.value * factor, node.unit)
+    if isinstance(node, values.Flex):
+        return values.Flex(node.value * factor)
     return values.Length(node.value * factor, node.unit)
 
 
@@ -1009,6 +1040,8 @@ def _numeric_product(children):
             name = "angle:" + key[1]
         elif key[0] == "time":
             name = "time:" + key[1]
+        elif key[0] == "flex":
+            name = "flex:fr"
         elif key[0] == "percent":
             name = "%"
         else:
@@ -1029,6 +1062,8 @@ def _numeric_product(children):
                 return values.Angle(total, name[len("angle:") :])
             if name.startswith("time:"):
                 return values.Time(total, name[len("time:") :])
+            if name == "flex:fr":
+                return values.Flex(total)
             return values.Length(total, name)
     return None
 
@@ -1161,3 +1196,8 @@ def simplify_specified(node):
     if kind in ("min", "max"):
         return _min_max(kind, [simplify_specified(child) for child in payload])
     return _clamp_node([simplify_specified(child) for child in payload])
+
+
+def is_flex(calc):
+    """Whether a parsed ``Calc`` resolves to ``<flex>``."""
+    return _type_of(calc.expression)[0] == (("flex", 1),)

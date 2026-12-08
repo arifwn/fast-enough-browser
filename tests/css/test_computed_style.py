@@ -764,3 +764,47 @@ def test_the_new_values_are_hashable_and_shared_by_equal_elements():
     other = resolver.computed_style(second)
     assert one is other
     assert hash(one["transition-timing-function"][0]) == hash(values.Steps(2, "start"))
+
+
+def test_grid_computed_values_and_sharing():
+    document, resolver = resolve(
+        "<div class=a><p>1</p><p>2</p></div>",
+        "p { font-size: 16px;"
+        " grid-template-columns: [a] 2em calc(1em + 10%) repeat(calc(1 + 1), 10px) -0fr calc(-2fr);"
+        " grid-template-rows: subgrid repeat(calc(1 + 2), [x]);"
+        " grid-template-areas: 'a  a' 'b  ..';"
+        " grid-auto-columns: minmax(1em, 1fr) fit-content(2em);"
+        " grid-auto-flow: row dense;"
+        " grid-row-start: calc(0);"
+        " grid-row-end: span calc(0);"
+        " grid-column-start: span calc(0) foo; }",
+    )
+    first, second = document.query_selector_all("p")
+    one = resolver.computed_style(first)
+    other = resolver.computed_style(second)
+    assert one is other
+
+    cols = one["grid-template-columns"]
+    assert cols.tracks[0] == 32.0
+    assert isinstance(cols.tracks[1], values.Calc)
+    assert cols.tracks[2] == values.TrackRepeat(
+        2, values.GridTrackList(((), ()), (10.0,))
+    )
+    assert cols.tracks[3] == values.Flex(0.0)
+    assert cols.tracks[4] == values.Flex(0.0)
+    assert str(cols.tracks[3].value) == "0.0"
+
+    rows = one["grid-template-rows"]
+    assert rows == values.GridSubgrid((values.TrackRepeat(3, (("x",),)),))
+    assert one["grid-template-areas"] == ("a a", "b .")
+    assert one["grid-auto-columns"] == (
+        values.TrackMinMax(16.0, values.Flex(1.0)),
+        values.TrackFitContent(32.0),
+    )
+    assert one["grid-auto-flow"] == "dense"
+    assert one["grid-row-start"] == values.GridLine(False, 1, None)
+    assert one["grid-row-end"] == values.GridLine(True, 1, None)
+    assert one["grid-column-start"] == values.GridLine(True, None, "foo")
+    assert hash(cols) == hash(other["grid-template-columns"])
+    assert hash(rows) == hash(other["grid-template-rows"])
+    assert hash(one["grid-row-start"]) == hash(values.GridLine(False, 1, None))

@@ -3312,6 +3312,526 @@ _CAPTION_SIDES = ("top", "bottom")
 _BORDER_COLLAPSES = ("collapse", "separate")
 
 
+# -- Roadmap step 9f: grid layout --------------------------------------------------
+
+_GRID_LINE_EXCLUDED = _CUSTOM_IDENT_EXCLUDED | {"span", "auto"}
+_GRID_TRACK_KEYWORDS = frozenset({"min-content", "max-content", "auto"})
+_ASCII_WHITESPACE = frozenset(" \t\n\r\f")
+
+
+def _is_ident_codepoint(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        code >= 0x80
+        or ("a" <= ch <= "z")
+        or ("A" <= ch <= "Z")
+        or ("0" <= ch <= "9")
+        or ch == "_"
+        or ch == "-"
+    )
+
+
+def _parse_line_names(item):
+    """Parse ``[ <custom-ident>* ]``; return ``tuple[str, ...]`` or ``None``."""
+    if not isinstance(item, parser.SimpleBlock) or item.type != "[]":
+        return None
+    names = []
+    for inner in item.content:
+        if isinstance(inner, tokenizer.WhitespaceToken):
+            continue
+        if not isinstance(inner, tokenizer.IdentToken):
+            return None
+        if _ascii_lower(inner.value) in _GRID_LINE_EXCLUDED:
+            return None
+        names.append(inner.value)
+    return tuple(names)
+
+
+def _parse_positive_int_or_calc(item):
+    """Parse ``<integer [1,∞]>`` (literal int >= 1 or NUMBER Calc)."""
+    if isinstance(item, tokenizer.NumberToken):
+        if item.is_integer and item.value >= 1:
+            return int(item.value)
+        return None
+    if isinstance(item, parser.Function):
+        return _calc.parse(item, _calc.NUMBER, minimum=1.0)
+    return None
+
+
+def _parse_non_negative_length_percentage(item):
+    """Parse ``<length-percentage [0,∞]>`` from one component value."""
+    if isinstance(item, parser.Function):
+        return _calc.parse(item, _calc.LENGTH_PERCENTAGE, minimum=0.0)
+    value = values.parse_length_percentage([item])
+    if value is None or value.value < 0:
+        return None
+    return value
+
+
+def _parse_track_breadth(item, *, allow_flex: bool):
+    """Parse ``<track-breadth>`` (or ``<inflexible-breadth>`` when not allow_flex)."""
+    if isinstance(item, tokenizer.IdentToken):
+        name = _ascii_lower(item.value)
+        return name if name in _GRID_TRACK_KEYWORDS else None
+    if isinstance(item, tokenizer.DimensionToken):
+        unit = _ascii_lower(item.unit)
+        if unit == "fr":
+            if not allow_flex:
+                return None
+            number = float(item.value)
+            if number < 0.0:
+                return None
+            return values.Flex(number)
+        return _parse_non_negative_length_percentage(item)
+    if isinstance(item, parser.Function):
+        context = (
+            _calc.LENGTH_PERCENTAGE_OR_FLEX if allow_flex else _calc.LENGTH_PERCENTAGE
+        )
+        return _calc.parse(item, context, minimum=0.0)
+    return _parse_non_negative_length_percentage(item)
+
+
+def _parse_track_size(item):
+    """Parse ``<track-size>``."""
+    if isinstance(item, parser.Function):
+        name = _ascii_lower(item.name)
+        if name == "minmax":
+            segments = _comma_layers(item.arguments)
+            if len(segments) != 2 or len(segments[0]) != 1 or len(segments[1]) != 1:
+                return None
+            min_b = _parse_track_breadth(segments[0][0], allow_flex=False)
+            if min_b is None:
+                return None
+            max_b = _parse_track_breadth(segments[1][0], allow_flex=True)
+            if max_b is None:
+                return None
+            return values.TrackMinMax(min_b, max_b)
+        if name == "fit-content":
+            args = _significant(item.arguments)
+            if len(args) != 1:
+                return None
+            limit = _parse_non_negative_length_percentage(args[0])
+            if limit is None:
+                return None
+            return values.TrackFitContent(limit)
+    return _parse_track_breadth(item, allow_flex=True)
+
+
+def _is_fixed_breadth(value) -> bool:
+    if isinstance(value, (values.Length, values.Percentage)):
+        return True
+    if isinstance(value, values.Calc):
+        return not _calc.is_flex(value)
+    return False
+
+
+def _is_fixed_size(value) -> bool:
+    if _is_fixed_breadth(value):
+        return True
+    if isinstance(value, values.TrackMinMax):
+        return _is_fixed_breadth(value.min) or _is_fixed_breadth(value.max)
+    return False
+
+
+def _parse_track_list(items, *, allow_repeat=True, allow_auto_repeat=True):
+    """Parse ``<track-list>``, ``<auto-track-list>``, or ``<explicit-track-list>``."""
+    if not items:
+        return None
+    line_names = []
+    tracks = []
+    idx = 0
+    n = len(items)
+    saw_auto_repeat = False
+    all_fixed = True
+
+    while idx < n:
+        names = _parse_line_names(items[idx])
+        if names is not None:
+            line_names.append(names)
+            idx += 1
+        else:
+            line_names.append(())
+        if idx >= n:
+            if not tracks:
+                return None
+            break
+        item = items[idx]
+        if isinstance(item, parser.Function) and _ascii_lower(item.name) == "repeat":
+            if not allow_repeat:
+                return None
+            segments = _comma_layers(item.arguments)
+            if len(segments) != 2 or len(segments[0]) != 1 or not segments[1]:
+                return None
+            rep_arg = segments[0][0]
+            if isinstance(rep_arg, tokenizer.IdentToken):
+                rep_kw = _ascii_lower(rep_arg.value)
+                if rep_kw not in ("auto-fill", "auto-fit"):
+                    return None
+                if not allow_auto_repeat or saw_auto_repeat:
+                    return None
+                saw_auto_repeat = True
+                count = rep_kw
+                inner = _parse_track_list(
+                    segments[1], allow_repeat=False, allow_auto_repeat=False
+                )
+                if inner is None:
+                    return None
+                if not all(_is_fixed_size(t) for t in inner.tracks):
+                    return None
+            else:
+                count = _parse_positive_int_or_calc(rep_arg)
+                if count is None:
+                    return None
+                inner = _parse_track_list(
+                    segments[1], allow_repeat=False, allow_auto_repeat=False
+                )
+                if inner is None:
+                    return None
+                if not all(_is_fixed_size(t) for t in inner.tracks):
+                    all_fixed = False
+            tracks.append(values.TrackRepeat(count, inner))
+        else:
+            ts = _parse_track_size(item)
+            if ts is None:
+                return None
+            if not _is_fixed_size(ts):
+                all_fixed = False
+            tracks.append(ts)
+        idx += 1
+
+    if not tracks:
+        return None
+    if len(line_names) == len(tracks):
+        line_names.append(())
+    if saw_auto_repeat and not all_fixed:
+        return None
+    return values.GridTrackList(tuple(line_names), tuple(tracks))
+
+
+def _parse_subgrid(items):
+    """Parse ``<line-name-list>?`` after the ``subgrid`` keyword."""
+    if not items:
+        return values.GridSubgrid(())
+    entries = []
+    saw_auto_fill = False
+    for item in items:
+        names = _parse_line_names(item)
+        if names is not None:
+            entries.append(names)
+            continue
+        if isinstance(item, parser.Function) and _ascii_lower(item.name) == "repeat":
+            segments = _comma_layers(item.arguments)
+            if len(segments) != 2 or len(segments[0]) != 1 or not segments[1]:
+                return None
+            rep_arg = segments[0][0]
+            if isinstance(rep_arg, tokenizer.IdentToken):
+                if _ascii_lower(rep_arg.value) != "auto-fill" or saw_auto_fill:
+                    return None
+                saw_auto_fill = True
+                count = "auto-fill"
+            else:
+                count = _parse_positive_int_or_calc(rep_arg)
+                if count is None:
+                    return None
+            inner_names = []
+            for inner_item in segments[1]:
+                parsed_names = _parse_line_names(inner_item)
+                if parsed_names is None:
+                    return None
+                inner_names.append(parsed_names)
+            entries.append(values.TrackRepeat(count, tuple(inner_names)))
+            continue
+        return None
+    return values.GridSubgrid(tuple(entries))
+
+
+def _parse_grid_template_tracks(items):
+    """Parse ``none | <track-list> | <auto-track-list> | subgrid <line-name-list>?``."""
+    items = _significant(items)
+    if not items:
+        return None
+    first = items[0]
+    if isinstance(first, tokenizer.IdentToken):
+        kw = _ascii_lower(first.value)
+        if kw == "none" and len(items) == 1:
+            return "none"
+        if kw == "subgrid":
+            return _parse_subgrid(items[1:])
+    return _parse_track_list(items, allow_repeat=True, allow_auto_repeat=True)
+
+
+def _tokenize_area_string(text: str):
+    """Tokenize one ``grid-template-areas`` string (CSS Grid 2 §7.3)."""
+    tokens = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in _ASCII_WHITESPACE:
+            i += 1
+            while i < n and text[i] in _ASCII_WHITESPACE:
+                i += 1
+        elif ch == ".":
+            i += 1
+            while i < n and text[i] == ".":
+                i += 1
+            tokens.append(".")
+        elif _is_ident_codepoint(ch):
+            start = i
+            i += 1
+            while i < n and _is_ident_codepoint(text[i]):
+                i += 1
+            tokens.append(text[start:i])
+        else:
+            return None
+    return tokens
+
+
+def _parse_grid_template_areas(items):
+    """Parse ``none | <string>+`` with rectangular area validation."""
+    items = _significant(items)
+    if len(items) == 1 and isinstance(items[0], tokenizer.IdentToken):
+        return "none" if _ascii_lower(items[0].value) == "none" else None
+    if not items:
+        return None
+    rows = []
+    num_cols = None
+    # Track [min_r, max_r, min_c, max_c, count] per area name in O(rows * cols).
+    bounds = {}
+    for row_idx, item in enumerate(items):
+        if not isinstance(item, tokenizer.StringToken):
+            return None
+        row = _tokenize_area_string(item.value)
+        if not row:
+            return None
+        if num_cols is None:
+            num_cols = len(row)
+        elif len(row) != num_cols:
+            return None
+        for col_idx, cell in enumerate(row):
+            if cell == ".":
+                continue
+            info = bounds.get(cell)
+            if info is None:
+                bounds[cell] = [row_idx, row_idx, col_idx, col_idx, 1]
+            else:
+                if row_idx < info[0]:
+                    info[0] = row_idx
+                elif row_idx > info[1]:
+                    info[1] = row_idx
+                if col_idx < info[2]:
+                    info[2] = col_idx
+                elif col_idx > info[3]:
+                    info[3] = col_idx
+                info[4] += 1
+        rows.append(" ".join(row))
+    for min_r, max_r, min_c, max_c, count in bounds.values():
+        if count != (max_r - min_r + 1) * (max_c - min_c + 1):
+            return None
+    return tuple(rows)
+
+
+def _parse_grid_auto_tracks(items):
+    """Parse ``<track-size>+`` for ``grid-auto-columns`` / ``grid-auto-rows``."""
+    items = _significant(items)
+    if not items:
+        return None
+    tracks = []
+    for item in items:
+        ts = _parse_track_size(item)
+        if ts is None:
+            return None
+        tracks.append(ts)
+    return tuple(tracks)
+
+
+def _parse_grid_auto_flow(items):
+    """Parse ``[ row | column ] || dense``."""
+    items = _significant(items)
+    if not (1 <= len(items) <= 2):
+        return None
+    axis = None
+    dense = False
+    for item in items:
+        if not isinstance(item, tokenizer.IdentToken):
+            return None
+        kw = _ascii_lower(item.value)
+        if kw in ("row", "column"):
+            if axis is not None:
+                return None
+            axis = kw
+        elif kw == "dense":
+            if dense:
+                return None
+            dense = True
+        else:
+            return None
+    if axis == "column":
+        return "column dense" if dense else "column"
+    return "dense" if dense else "row"
+
+
+def _parse_grid_line(items):
+    """Parse ``<grid-line>``."""
+    items = _significant(items)
+    if not items or len(items) > 3:
+        return None
+    if len(items) == 1:
+        item = items[0]
+        if isinstance(item, tokenizer.IdentToken):
+            kw = _ascii_lower(item.value)
+            if kw == "auto":
+                return "auto"
+            if kw in _GRID_LINE_EXCLUDED:
+                return None
+            return values.GridLine(False, None, item.value)
+        if isinstance(item, tokenizer.NumberToken):
+            if not item.is_integer or item.value == 0:
+                return None
+            return values.GridLine(False, int(item.value), None)
+        if isinstance(item, parser.Function):
+            calc = _calc.parse(item, _calc.NUMBER)
+            return values.GridLine(False, calc, None) if calc is not None else None
+        return None
+
+    # Check if ``span`` is present: in 2- or 3-token forms it must be first or last.
+    span_first = (
+        isinstance(items[0], tokenizer.IdentToken)
+        and _ascii_lower(items[0].value) == "span"
+    )
+    span_last = (
+        isinstance(items[-1], tokenizer.IdentToken)
+        and _ascii_lower(items[-1].value) == "span"
+    )
+    if span_first and span_last:
+        return None
+    if span_first or span_last:
+        rest = items[1:] if span_first else items[:-1]
+        integer = None
+        ident = None
+        for part in rest:
+            if isinstance(part, tokenizer.IdentToken):
+                if ident is not None or _ascii_lower(part.value) in _GRID_LINE_EXCLUDED:
+                    return None
+                ident = part.value
+            else:
+                if integer is not None:
+                    return None
+                integer = _parse_positive_int_or_calc(part)
+                if integer is None:
+                    return None
+        if integer == 1 and ident is not None:
+            integer = None
+        return values.GridLine(True, integer, ident)
+
+    # Without ``span``, only 2 items are possible: ``<integer != 0> && <custom-ident>``.
+    if len(items) != 2:
+        return None
+    integer = None
+    ident = None
+    for part in items:
+        if isinstance(part, tokenizer.IdentToken):
+            if ident is not None or _ascii_lower(part.value) in _GRID_LINE_EXCLUDED:
+                return None
+            ident = part.value
+        elif isinstance(part, tokenizer.NumberToken):
+            if integer is not None or not part.is_integer or part.value == 0:
+                return None
+            integer = int(part.value)
+        elif isinstance(part, parser.Function):
+            if integer is not None:
+                return None
+            integer = _calc.parse(part, _calc.NUMBER)
+            if integer is None:
+                return None
+        else:
+            return None
+    if integer is None or ident is None:
+        return None
+    return values.GridLine(False, integer, ident)
+
+
+def _is_custom_ident_grid_line(value) -> bool:
+    return (
+        isinstance(value, values.GridLine)
+        and not value.span
+        and value.integer is None
+        and value.ident is not None
+    )
+
+
+def _compute_track_breadth(value, context):
+    if isinstance(value, values.Length):
+        return length_to_pixels(value, context)
+    if isinstance(value, values.Flex):
+        return values.Flex(value.value + 0.0)
+    if isinstance(value, values.Calc):
+        if _calc.is_flex(value):
+            return values.Flex(_calc.compute(value, _length_resolver(context), None))
+        return _calc.compute(value, _length_resolver(context), None)
+    return value
+
+
+def _compute_track_size(value, context):
+    if isinstance(value, values.TrackMinMax):
+        return values.TrackMinMax(
+            _compute_track_breadth(value.min, context),
+            _compute_track_breadth(value.max, context),
+        )
+    if isinstance(value, values.TrackFitContent):
+        return values.TrackFitContent(_compute_length_percentage(value.limit, context))
+    return _compute_track_breadth(value, context)
+
+
+def _compute_repeat_count(count, context):
+    if isinstance(count, values.Calc):
+        return _compute_integer(count, context)
+    return count
+
+
+def _compute_track_list(value, context):
+    if value == "none":
+        return "none"
+    if isinstance(value, values.GridSubgrid):
+        entries = []
+        changed = False
+        for entry in value.line_names:
+            if isinstance(entry, values.TrackRepeat):
+                count = _compute_repeat_count(entry.count, context)
+                if count is not entry.count:
+                    changed = True
+                entries.append(values.TrackRepeat(count, entry.tracks))
+            else:
+                entries.append(entry)
+        return values.GridSubgrid(tuple(entries)) if changed else value
+    tracks = []
+    for item in value.tracks:
+        if isinstance(item, values.TrackRepeat):
+            count = _compute_repeat_count(item.count, context)
+            inner = _compute_track_list(item.tracks, context)
+            tracks.append(values.TrackRepeat(count, inner))
+        else:
+            tracks.append(_compute_track_size(item, context))
+    return values.GridTrackList(value.line_names, tuple(tracks))
+
+
+def _compute_grid_auto_tracks(value, context):
+    return tuple(_compute_track_size(item, context) for item in value)
+
+
+def _compute_grid_line(value, context):
+    if value == "auto":
+        return "auto"
+    if isinstance(value.integer, values.Calc):
+        n = _compute_integer(value.integer, context)
+        if not value.span and n == 0:
+            n = 1
+        if value.span and value.ident is not None and n == 1:
+            n = None
+        return values.GridLine(value.span, n, value.ident)
+    return value
+
+
 def _build_longhands():
     props = {}
 
@@ -3911,6 +4431,96 @@ def _build_longhands():
             False,
             ("replace",),
             _parse_keyword_list(_ANIMATION_COMPOSITIONS),
+        )
+    )
+
+    # Roadmap step 9f: grid layout (CSS Grid Layout 2).
+    add(
+        _property(
+            "grid-template-columns",
+            False,
+            "none",
+            _parse_grid_template_tracks,
+            _compute_track_list,
+        )
+    )
+    add(
+        _property(
+            "grid-template-rows",
+            False,
+            "none",
+            _parse_grid_template_tracks,
+            _compute_track_list,
+        )
+    )
+    add(
+        _property(
+            "grid-template-areas",
+            False,
+            "none",
+            _parse_grid_template_areas,
+        )
+    )
+    add(
+        _property(
+            "grid-auto-columns",
+            False,
+            ("auto",),
+            _parse_grid_auto_tracks,
+            _compute_grid_auto_tracks,
+        )
+    )
+    add(
+        _property(
+            "grid-auto-rows",
+            False,
+            ("auto",),
+            _parse_grid_auto_tracks,
+            _compute_grid_auto_tracks,
+        )
+    )
+    add(
+        _property(
+            "grid-auto-flow",
+            False,
+            "row",
+            _parse_grid_auto_flow,
+        )
+    )
+    add(
+        _property(
+            "grid-row-start",
+            False,
+            "auto",
+            _parse_grid_line,
+            _compute_grid_line,
+        )
+    )
+    add(
+        _property(
+            "grid-row-end",
+            False,
+            "auto",
+            _parse_grid_line,
+            _compute_grid_line,
+        )
+    )
+    add(
+        _property(
+            "grid-column-start",
+            False,
+            "auto",
+            _parse_grid_line,
+            _compute_grid_line,
+        )
+    )
+    add(
+        _property(
+            "grid-column-end",
+            False,
+            "auto",
+            _parse_grid_line,
+            _compute_grid_line,
         )
     )
 
@@ -4634,7 +5244,278 @@ def _build_shorthands():
         ),
         _parse_animation,
     )
+
+    # Roadmap step 9f: grid shorthands.
+    shorthands["grid-row"] = Shorthand(
+        "grid-row", ("grid-row-start", "grid-row-end"), _parse_grid_row
+    )
+    shorthands["grid-column"] = Shorthand(
+        "grid-column", ("grid-column-start", "grid-column-end"), _parse_grid_column
+    )
+    shorthands["grid-area"] = Shorthand(
+        "grid-area",
+        ("grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"),
+        _parse_grid_area,
+    )
+    shorthands["grid-template"] = Shorthand(
+        "grid-template",
+        ("grid-template-rows", "grid-template-columns", "grid-template-areas"),
+        _parse_grid_template,
+    )
+    shorthands["grid"] = Shorthand(
+        "grid",
+        (
+            "grid-template-rows",
+            "grid-template-columns",
+            "grid-template-areas",
+            "grid-auto-rows",
+            "grid-auto-columns",
+            "grid-auto-flow",
+        ),
+        _parse_grid,
+    )
     return shorthands
+
+
+def _split_top_slashes(items):
+    """Split component values on top-level ``/`` delimiters."""
+    parts = [[]]
+    for item in items:
+        if _is_slash(item):
+            parts.append([])
+        else:
+            parts[-1].append(item)
+    return [_significant(part) for part in parts]
+
+
+def _parse_grid_axis_pair(start_name, end_name):
+    def parse(items):
+        parts = _split_top_slashes(items)
+        if len(parts) > 2 or any(not part for part in parts):
+            return None
+        start = _parse_grid_line(parts[0])
+        if start is None:
+            return None
+        if len(parts) == 2:
+            end = _parse_grid_line(parts[1])
+            if end is None:
+                return None
+        else:
+            end = start if _is_custom_ident_grid_line(start) else "auto"
+        return {start_name: start, end_name: end}
+
+    return parse
+
+
+_parse_grid_row = _parse_grid_axis_pair("grid-row-start", "grid-row-end")
+_parse_grid_column = _parse_grid_axis_pair("grid-column-start", "grid-column-end")
+
+
+def _parse_grid_area(items):
+    parts = _split_top_slashes(items)
+    if not (1 <= len(parts) <= 4) or any(not part for part in parts):
+        return None
+    parsed = []
+    for part in parts:
+        line = _parse_grid_line(part)
+        if line is None:
+            return None
+        parsed.append(line)
+    row_start = parsed[0]
+    col_start = (
+        parsed[1]
+        if len(parsed) >= 2
+        else (row_start if _is_custom_ident_grid_line(row_start) else "auto")
+    )
+    row_end = (
+        parsed[2]
+        if len(parsed) >= 3
+        else (row_start if _is_custom_ident_grid_line(row_start) else "auto")
+    )
+    col_end = (
+        parsed[3]
+        if len(parsed) == 4
+        else (col_start if _is_custom_ident_grid_line(col_start) else "auto")
+    )
+    return {
+        "grid-row-start": row_start,
+        "grid-column-start": col_start,
+        "grid-row-end": row_end,
+        "grid-column-end": col_end,
+    }
+
+
+def _parse_grid_template(items):
+    items = _significant(items)
+    if len(items) == 1 and isinstance(items[0], tokenizer.IdentToken):
+        if _ascii_lower(items[0].value) == "none":
+            return {
+                "grid-template-rows": "none",
+                "grid-template-columns": "none",
+                "grid-template-areas": "none",
+            }
+        return None
+    parts = _split_top_slashes(items)
+    if len(parts) > 2 or any(not part for part in parts):
+        return None
+    if len(parts) == 2:
+        rows = _parse_grid_template_tracks(parts[0])
+        cols = _parse_grid_template_tracks(parts[1])
+        if rows is not None and cols is not None:
+            return {
+                "grid-template-rows": rows,
+                "grid-template-columns": cols,
+                "grid-template-areas": "none",
+            }
+
+    # ASCII-art form: [ <line-names>? <string> <track-size>? <line-names>? ]+ [ / <explicit-track-list> ]?
+    left = parts[0]
+    row_line_names = []
+    row_tracks = []
+    row_strings = []
+    pending_names = ()
+    idx = 0
+    n = len(left)
+    if idx < n:
+        names = _parse_line_names(left[idx])
+        if names is not None:
+            pending_names = names
+            idx += 1
+    while idx < n:
+        row_line_names.append(pending_names)
+        if not isinstance(left[idx], tokenizer.StringToken):
+            return None
+        row_strings.append(left[idx])
+        idx += 1
+        if (
+            idx < n
+            and not isinstance(left[idx], tokenizer.StringToken)
+            and _parse_line_names(left[idx]) is None
+        ):
+            if (
+                isinstance(left[idx], parser.Function)
+                and _ascii_lower(left[idx].name) == "repeat"
+            ):
+                return None
+            ts = _parse_track_size(left[idx])
+            if ts is None:
+                return None
+            row_tracks.append(ts)
+            idx += 1
+        else:
+            row_tracks.append("auto")
+        after_names = ()
+        if idx < n:
+            names = _parse_line_names(left[idx])
+            if names is not None:
+                after_names = names
+                idx += 1
+        if idx < n:
+            before_next = ()
+            names = _parse_line_names(left[idx])
+            if names is not None:
+                before_next = names
+                idx += 1
+            pending_names = after_names + before_next
+        else:
+            row_line_names.append(after_names)
+
+    if not row_strings:
+        return None
+    areas = _parse_grid_template_areas(row_strings)
+    if areas is None:
+        return None
+    rows = values.GridTrackList(tuple(row_line_names), tuple(row_tracks))
+    if len(parts) == 2:
+        cols = _parse_track_list(parts[1], allow_repeat=False, allow_auto_repeat=False)
+        if cols is None:
+            return None
+    else:
+        cols = "none"
+    return {
+        "grid-template-rows": rows,
+        "grid-template-columns": cols,
+        "grid-template-areas": areas,
+    }
+
+
+def _parse_auto_flow_prefix(items):
+    """Parse ``[ auto-flow && dense? ]`` at the start of one side of ``grid``."""
+    if not items:
+        return None, 0
+    saw_auto_flow = False
+    saw_dense = False
+    idx = 0
+    while idx < min(2, len(items)):
+        item = items[idx]
+        if not isinstance(item, tokenizer.IdentToken):
+            break
+        kw = _ascii_lower(item.value)
+        if kw == "auto-flow" and not saw_auto_flow:
+            saw_auto_flow = True
+            idx += 1
+        elif kw == "dense" and not saw_dense:
+            saw_dense = True
+            idx += 1
+        else:
+            break
+    if not saw_auto_flow:
+        return None, 0
+    return saw_dense, idx
+
+
+def _parse_grid(items):
+    template = _parse_grid_template(items)
+    if template is not None:
+        template["grid-auto-rows"] = ("auto",)
+        template["grid-auto-columns"] = ("auto",)
+        template["grid-auto-flow"] = "row"
+        return template
+
+    parts = _split_top_slashes(items)
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        return None
+    left, right = parts
+
+    dense, used = _parse_auto_flow_prefix(left)
+    if dense is not None:
+        auto_rows = (
+            ("auto",) if used == len(left) else _parse_grid_auto_tracks(left[used:])
+        )
+        if auto_rows is None:
+            return None
+        cols = _parse_grid_template_tracks(right)
+        if cols is None:
+            return None
+        return {
+            "grid-template-rows": "none",
+            "grid-template-columns": cols,
+            "grid-template-areas": "none",
+            "grid-auto-rows": auto_rows,
+            "grid-auto-columns": ("auto",),
+            "grid-auto-flow": "dense" if dense else "row",
+        }
+
+    dense, used = _parse_auto_flow_prefix(right)
+    if dense is not None:
+        rows = _parse_grid_template_tracks(left)
+        if rows is None:
+            return None
+        auto_cols = (
+            ("auto",) if used == len(right) else _parse_grid_auto_tracks(right[used:])
+        )
+        if auto_cols is None:
+            return None
+        return {
+            "grid-template-rows": rows,
+            "grid-template-columns": "none",
+            "grid-template-areas": "none",
+            "grid-auto-rows": ("auto",),
+            "grid-auto-columns": auto_cols,
+            "grid-auto-flow": "column dense" if dense else "column",
+        }
+
+    return None
 
 
 LONGHANDS = _build_longhands()
@@ -4678,6 +5559,10 @@ PROPERTY_ALIASES = {
     "-webkit-animation-direction": "animation-direction",
     "-webkit-animation-fill-mode": "animation-fill-mode",
     "-webkit-animation-play-state": "animation-play-state",
+    # CSS Box Alignment 3 / CSS Gaps 1 legacy grid-gap names.
+    "grid-gap": "gap",
+    "grid-row-gap": "row-gap",
+    "grid-column-gap": "column-gap",
 }
 
 

@@ -94,7 +94,11 @@ __all__ = [
     "ColorStop",
     "ConicGradient",
     "CubicBezier",
+    "Flex",
     "GenericFamily",
+    "GridLine",
+    "GridSubgrid",
+    "GridTrackList",
     "Length",
     "LinearEasing",
     "LinearGradient",
@@ -105,6 +109,9 @@ __all__ = [
     "RadialGradient",
     "Steps",
     "Time",
+    "TrackFitContent",
+    "TrackMinMax",
+    "TrackRepeat",
     "TransformFunction",
     "angle_to_degrees",
     "convert_color",
@@ -182,6 +189,8 @@ def _signed_key(node):
         return ("angle", node.unit, node.value, math.copysign(1.0, node.value))
     if isinstance(node, Time):
         return ("time", node.unit, node.value, math.copysign(1.0, node.value))
+    if isinstance(node, Flex):
+        return ("fr", node.value, math.copysign(1.0, node.value))
     if isinstance(node, tuple):
         return tuple(_signed_key(child) for child in node)
     return node
@@ -557,6 +566,94 @@ class ConicGradient:
     stops: tuple
     interpolation: str | None = None
     repeating: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Flex:
+    """A non-negative ``<flex>`` value (``fr`` unit)."""
+
+    value: float
+
+    def __repr__(self):
+        return f"Flex({self.value})"
+
+
+@dataclass(frozen=True, slots=True)
+class TrackMinMax:
+    """A ``minmax(min, max)`` track sizing function."""
+
+    min: object
+    max: object
+
+    def __repr__(self):
+        return f"TrackMinMax({self.min!r}, {self.max!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class TrackFitContent:
+    """A ``fit-content(<length-percentage [0,∞]>)`` track sizing function."""
+
+    limit: object
+
+    def __repr__(self):
+        return f"TrackFitContent({self.limit!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class TrackRepeat:
+    """A ``repeat(count, tracks)`` entry in a track list or subgrid name list.
+
+    ``count`` is an ``int`` (>= 1), a :class:`Calc` (integer math function),
+    ``"auto-fill"``, or ``"auto-fit"``. ``tracks`` is a :class:`GridTrackList`
+    for track/fixed/auto-repeats, or a ``tuple[tuple[str, ...], ...]`` for a
+    subgrid ``<name-repeat>``.
+    """
+
+    count: object
+    tracks: object
+
+    def __repr__(self):
+        return f"TrackRepeat({self.count!r}, {self.tracks!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class GridTrackList:
+    """A standalone grid track list: alternating line-name tuples and tracks.
+
+    ``len(line_names) == len(tracks) + 1`` with ``len(tracks) >= 1``.
+    """
+
+    line_names: tuple
+    tracks: tuple
+
+    def __repr__(self):
+        return f"GridTrackList({self.line_names!r}, {self.tracks!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class GridSubgrid:
+    """A ``subgrid <line-name-list>?`` value.
+
+    Each item in ``line_names`` is either a ``tuple[str, ...]`` (possibly empty
+    ``()``) or a :class:`TrackRepeat` holding line-name tuples.
+    """
+
+    line_names: tuple = ()
+
+    def __repr__(self):
+        return f"GridSubgrid({self.line_names!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class GridLine:
+    """A non-``auto`` ``<grid-line>`` placement value."""
+
+    span: bool
+    integer: object
+    ident: str | None
+
+    def __repr__(self):
+        return f"GridLine({self.span!r}, {self.integer!r}, {self.ident!r})"
 
 
 # Length units. Conversion factors are applied by the cascade; this table is
