@@ -2063,3 +2063,238 @@ def test_conic_angle_percentage_math_resolves_to_degrees():
     assert text == (
         "conic-gradient(from 100deg, rgb(255, 0, 0) 190deg, rgb(0, 0, 255) 50%)"
     )
+
+
+# -- Roadmap step 9e: transitions, animations and @keyframes --------------------
+
+T = values.Time
+E = values
+
+TRANSITION_ANIMATION_VALID = [
+    ("transition-property", "all", ("all",)),
+    ("transition-property", "none", ("none",)),
+    ("transition-property", "opacity, transform, --x", ("opacity", "transform", "--x")),
+    ("transition-duration", "0s", (T(0.0, "s"),)),
+    ("transition-duration", "1s, 200ms", (T(1.0, "s"), T(200.0, "ms"))),
+    (
+        "transition-timing-function",
+        "ease, cubic-bezier(0.1, 0.2, 0.8, 0.9), steps(2, jump-none), linear(0, 0.5 25% 75%, 1)",
+        (
+            "ease",
+            E.CubicBezier(0.1, 0.2, 0.8, 0.9),
+            E.Steps(2, "jump-none"),
+            E.LinearEasing(((0.0, None), (0.5, 25.0), (0.5, 75.0), (1.0, None))),
+        ),
+    ),
+    ("transition-delay", "-1s, 0s", (T(-1.0, "s"), T(0.0, "s"))),
+    ("transition-behavior", "normal, allow-discrete", ("normal", "allow-discrete")),
+    ("animation-name", "none", (None,)),
+    ("animation-name", "slide, 'my name', none", ("slide", "my name", None)),
+    ("animation-duration", "auto, 2s", ("auto", T(2.0, "s"))),
+    ("animation-timing-function", "ease, step-end", ("ease", E.Steps(1, "end"))),
+    ("animation-delay", "1s, -2s", (T(1.0, "s"), T(-2.0, "s"))),
+    ("animation-iteration-count", "infinite, 2, 1.5", ("infinite", 2, 1.5)),
+    (
+        "animation-direction",
+        "normal, alternate-reverse",
+        ("normal", "alternate-reverse"),
+    ),
+    ("animation-fill-mode", "none, both", ("none", "both")),
+    ("animation-play-state", "running, paused", ("running", "paused")),
+    ("animation-composition", "replace, add", ("replace", "add")),
+]
+
+
+@pytest.mark.parametrize(("name", "text", "expected"), TRANSITION_ANIMATION_VALID)
+def test_transition_animation_longhands(name, text, expected):
+    assert properties.parse_declaration(name, text) == {name: expected}
+
+
+TRANSITION_ANIMATION_INVALID = [
+    ("transition-property", "none, opacity"),
+    ("transition-property", "opacity, inherit"),
+    ("transition-property", "default"),
+    ("transition-duration", "0"),
+    ("transition-duration", "-1s"),
+    ("transition-duration", "1s 2s"),
+    ("transition-timing-function", "ease linear"),
+    ("transition-timing-function", "steps(0)"),
+    ("transition-behavior", "auto"),
+    ("animation-name", "default"),
+    ("animation-name", "''"),
+    ("animation-name", "none, default"),
+    ("animation-duration", "0"),
+    ("animation-duration", "-1s"),
+    ("animation-timing-function", "bogus"),
+    ("animation-iteration-count", "-1"),
+    ("animation-iteration-count", "infinite 2"),
+    ("animation-direction", "up"),
+    ("animation-fill-mode", "auto"),
+    ("animation-play-state", "stopped"),
+    ("animation-composition", "multiply"),
+]
+
+
+@pytest.mark.parametrize(("name", "text"), TRANSITION_ANIMATION_INVALID)
+def test_transition_animation_invalid_longhands(name, text):
+    assert properties.parse_declaration(name, text) is None
+
+
+def test_animation_name_idents_are_case_sensitive_and_keep_their_case():
+    parsed = properties.parse_declaration("animation-name", "Slide, slide")
+    assert parsed["animation-name"] == ("Slide", "slide")
+
+
+def test_animation_duration_auto_is_the_level_2_initial():
+    assert properties.LONGHANDS["animation-duration"].initial == ("auto",)
+
+
+def test_transition_shorthand_expands_every_item():
+    parsed = properties.parse_declaration(
+        "transition", "opacity 1s ease 0.5s allow-discrete, transform 2s linear"
+    )
+    assert parsed == {
+        "transition-property": ("opacity", "transform"),
+        "transition-duration": (T(1.0, "s"), T(2.0, "s")),
+        "transition-timing-function": ("ease", "linear"),
+        "transition-delay": (T(0.5, "s"), T(0.0, "s")),
+        "transition-behavior": ("allow-discrete", "normal"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("text", "prop", "duration", "timing", "delay", "behavior"),
+    [
+        ("opacity 1s", "opacity", T(1.0, "s"), "ease", T(0.0, "s"), "normal"),
+        # The first time is the duration, the second the delay.
+        ("opacity 1s 2s", "opacity", T(1.0, "s"), "ease", T(2.0, "s"), "normal"),
+        # An easing keyword is the timing function while it is unset.
+        ("ease 1s", "all", T(1.0, "s"), "ease", T(0.0, "s"), "normal"),
+        ("linear 1s", "all", T(1.0, "s"), "linear", T(0.0, "s"), "normal"),
+        # ``none`` is valid in a one-item list, with other values after it.
+        ("none 1s", "none", T(1.0, "s"), "ease", T(0.0, "s"), "normal"),
+    ],
+)
+def test_transition_shorthand_ambiguity(text, prop, duration, timing, delay, behavior):
+    parsed = properties.parse_declaration("transition", text)
+    assert parsed["transition-property"] == (prop,)
+    assert parsed["transition-duration"] == (duration,)
+    assert parsed["transition-timing-function"] == (timing,)
+    assert parsed["transition-delay"] == (delay,)
+    assert parsed["transition-behavior"] == (behavior,)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "none, opacity 1s",
+        "none 1s, opacity 1s",
+        "opacity 1s 2s 3s",
+        "opacity 1s ease ease",
+        "opacity 1s ease linear 1s",
+        "none none",
+    ],
+)
+def test_invalid_transition_shorthands(text):
+    assert properties.parse_declaration("transition", text) is None
+
+
+def test_animation_shorthand_resets_every_tracked_longhand():
+    parsed = properties.parse_declaration(
+        "animation", "slide 3s linear 1s 2 alternate both paused"
+    )
+    assert parsed == {
+        "animation-name": ("slide",),
+        "animation-duration": (T(3.0, "s"),),
+        "animation-timing-function": ("linear",),
+        "animation-delay": (T(1.0, "s"),),
+        "animation-iteration-count": (2,),
+        "animation-direction": ("alternate",),
+        "animation-fill-mode": ("both",),
+        "animation-play-state": ("paused",),
+        "animation-composition": ("replace",),
+    }
+
+
+@pytest.mark.parametrize(
+    ("text", "name", "fill", "timing", "iteration"),
+    [
+        ("3s none backwards", "backwards", "none", "ease", 1),
+        ("ease infinite", None, "none", "ease", "infinite"),
+        ("slide 2s", "slide", "none", "ease", 1),
+        ("none", None, "none", "ease", 1),
+        ("normal normal", "normal", "none", "ease", 1),
+        ("both both", "both", "both", "ease", 1),
+    ],
+)
+def test_animation_shorthand_ambiguity(text, name, fill, timing, iteration):
+    parsed = properties.parse_declaration("animation", text)
+    assert parsed["animation-name"] == (name,)
+    assert parsed["animation-fill-mode"] == (fill,)
+    assert parsed["animation-timing-function"] == (timing,)
+    assert parsed["animation-iteration-count"] == (iteration,)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "slide 1s 2s 3s",
+        "slide 1s ease ease",
+        "slide 1s -1",
+        "slide 1s inherit",
+        '1s ""',
+    ],
+)
+def test_invalid_animation_shorthands(text):
+    assert properties.parse_declaration("animation", text) is None
+
+
+@pytest.mark.parametrize(
+    ("alias", "canonical"),
+    [
+        ("-webkit-transition", "transition"),
+        ("-webkit-transition-property", "transition-property"),
+        ("-webkit-transition-duration", "transition-duration"),
+        ("-webkit-transition-timing-function", "transition-timing-function"),
+        ("-webkit-transition-delay", "transition-delay"),
+        ("-webkit-animation", "animation"),
+        ("-webkit-animation-name", "animation-name"),
+        ("-webkit-animation-duration", "animation-duration"),
+        ("-webkit-animation-timing-function", "animation-timing-function"),
+        ("-webkit-animation-delay", "animation-delay"),
+        ("-webkit-animation-iteration-count", "animation-iteration-count"),
+        ("-webkit-animation-direction", "animation-direction"),
+        ("-webkit-animation-fill-mode", "animation-fill-mode"),
+        ("-webkit-animation-play-state", "animation-play-state"),
+    ],
+)
+def test_webkit_transition_animation_aliases(alias, canonical):
+    value = {
+        "transition": "opacity 1s",
+        "transition-property": "opacity",
+        "transition-duration": "1s",
+        "transition-timing-function": "ease",
+        "transition-delay": "1s",
+        "animation": "none",
+        "animation-name": "none",
+        "animation-duration": "1s",
+        "animation-timing-function": "ease",
+        "animation-delay": "1s",
+        "animation-iteration-count": "1",
+        "animation-direction": "normal",
+        "animation-fill-mode": "none",
+        "animation-play-state": "running",
+    }[canonical]
+    parsed = properties.parse_declaration(alias, value)
+    assert parsed is not None
+    if canonical in properties.SHORTHANDS:
+        assert set(parsed) == set(properties.SHORTHANDS[canonical].longhands)
+    else:
+        assert set(parsed) == {canonical}
+
+
+def test_animation_shorthand_auto_duration_takes_the_first_time_as_the_delay():
+    parsed = properties.parse_declaration("animation", "auto 1s")
+    assert parsed["animation-duration"] == ("auto",)
+    assert parsed["animation-delay"] == (T(1.0, "s"),)
+    assert properties.parse_declaration("animation", "auto 1s 2s") is None

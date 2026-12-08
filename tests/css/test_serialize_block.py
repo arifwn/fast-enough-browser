@@ -263,6 +263,36 @@ def _shorthand_values(name, text):
         ("border-radius", "2em 1em 4em / 0.5em 3em", "2em 1em 4em / 0.5em 3em"),
         ("border-radius", "10% / 5%", "10% / 5%"),
         ("border-radius", "5px 5px 5px 5px / 2px", "5px / 2px"),
+        # Roadmap step 9e: transitions and animations.
+        ("transition", "opacity 1s", "1s opacity"),
+        ("transition", "opacity 1s 2s", "1s 2s opacity"),
+        (
+            "transition",
+            "opacity 1s ease-in 2s allow-discrete",
+            "1s ease-in 2s allow-discrete opacity",
+        ),
+        (
+            "transition",
+            "opacity 1s, transform 2s linear",
+            "1s opacity, 2s linear transform",
+        ),
+        # A property named like an easing keyword needs the timing written.
+        ("transition", "1s ease linear", "1s ease linear"),
+        ("transition", "1s ease ease", "1s ease ease"),
+        ("transition", "none 1s", "1s none"),
+        ("transition", "all", "all"),
+        ("animation", "slide 3s", "3s slide"),
+        (
+            "animation",
+            "slide 3s linear 1s 2 alternate both paused",
+            "3s linear 1s 2 alternate both paused slide",
+        ),
+        # The name is written after its would-be property is consumed.
+        ("animation", "3s none backwards", "3s none backwards"),
+        ("animation", "none", "none"),
+        ("animation", "normal normal", "normal normal"),
+        ("animation", "1s infinite", "1s infinite"),
+        ("animation", '"none"', 'none "none"'),
     ],
 )
 def test_serialize_shorthand(name, text, expected):

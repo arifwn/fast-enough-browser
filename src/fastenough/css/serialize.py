@@ -75,7 +75,7 @@ import contextvars
 import math
 from urllib.parse import urljoin
 
-from . import _calc, parser, properties, selectors, stylesheet, values
+from . import _calc, parser, properties, selectors, stylesheet, tokenizer, values
 
 __all__ = [
     "serialize_computed",
@@ -868,6 +868,126 @@ def _text_overflow_text(value, computed):
     return " ".join(parts)
 
 
+_TRANSITION_ANIMATION_LONGHANDS = frozenset(
+    {
+        "transition-property",
+        "transition-duration",
+        "transition-timing-function",
+        "transition-delay",
+        "transition-behavior",
+        "animation-name",
+        "animation-duration",
+        "animation-timing-function",
+        "animation-delay",
+        "animation-iteration-count",
+        "animation-direction",
+        "animation-fill-mode",
+        "animation-play-state",
+        "animation-composition",
+    }
+)
+
+_KEYFRAMES_RESERVED_IDENTS = frozenset(
+    {"none", "default", "initial", "inherit", "unset", "revert", "revert-layer"}
+)
+
+
+def _is_plain_identifier(text):
+    """Whether ``text`` tokenizes as exactly one ident spelling itself."""
+    if not text:
+        return False
+    tokens = [
+        token
+        for token in tokenizer.tokenize(text)
+        if not isinstance(token, tokenizer.WhitespaceToken)
+    ]
+    return (
+        len(tokens) == 1
+        and isinstance(tokens[0], tokenizer.IdentToken)
+        and tokens[0].value == text
+    )
+
+
+def _keyframes_name_text(name):
+    """A ``<keyframes-name>`` as CSSOM serializes it: an identifier unless
+    it is a disallowed keyword (``none`` or a CSS-wide keyword), which must
+    be written as a string (CSS Animations 1 section 3)."""
+    if _ascii_lower(name) not in _KEYFRAMES_RESERVED_IDENTS and _is_plain_identifier(
+        name
+    ):
+        return serialize_identifier(name)
+    return serialize_string(name)
+
+
+def _easing_text(value, computed):
+    """One specified or computed ``<easing-function>``."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, values.CubicBezier):
+        arguments = ", ".join(
+            serialize_number(item) for item in (value.x1, value.y1, value.x2, value.y2)
+        )
+        return f"cubic-bezier({arguments})"
+    if isinstance(value, values.Steps):
+        if value.position in ("end", "jump-end"):
+            return f"steps({value.count})"
+        return f"steps({value.count}, {value.position})"
+    if isinstance(value, values.LinearEasing):
+        points = []
+        for output, input_ in value.points:
+            text = serialize_number(output)
+            if input_ is not None:
+                text += " " + serialize_number(input_) + "%"
+            points.append(text)
+        return "linear(" + ", ".join(points) + ")"
+    raise ValueError(f"cannot serialize easing function {value!r}")
+
+
+def _time_text(value, computed):
+    """One specified or computed ``<time>``; a computed time is seconds."""
+    if isinstance(value, values.Time):
+        return serialize_number(value.value) + value.unit
+    if isinstance(value, values.Calc):
+        return serialize_math_function(value, computed=computed)
+    if isinstance(value, float):
+        return serialize_number(value) + "s"
+    raise ValueError(f"cannot serialize time {value!r}")
+
+
+def _time_or_auto_text(value, computed):
+    if value == "auto":
+        return "auto"
+    return _time_text(value, computed)
+
+
+def _number_or_calc_text(value, computed):
+    if isinstance(value, values.Calc):
+        return serialize_math_function(value, computed=computed)
+    return serialize_number(value)
+
+
+def _transition_animation_list_text(name, value, computed):
+    """One comma-separated transition or animation longhand list."""
+    if name == "transition-property":
+        return ", ".join(serialize_identifier(item) for item in value)
+    if name in ("transition-duration", "transition-delay", "animation-delay"):
+        return ", ".join(_time_text(item, computed) for item in value)
+    if name == "animation-duration":
+        return ", ".join(_time_or_auto_text(item, computed) for item in value)
+    if name in ("transition-timing-function", "animation-timing-function"):
+        return ", ".join(_easing_text(item, computed) for item in value)
+    if name == "animation-name":
+        return ", ".join(
+            "none" if item is None else _keyframes_name_text(item) for item in value
+        )
+    if name == "animation-iteration-count":
+        return ", ".join(
+            "infinite" if item == "infinite" else _number_or_calc_text(item, computed)
+            for item in value
+        )
+    return ", ".join(value)
+
+
 def _will_change_text(value):
     parts = []
     for item in value:
@@ -887,6 +1007,8 @@ def _single_value_text(value):
         return serialize_number(value.value) + value.unit
     if isinstance(value, values.Percentage):
         return serialize_number(value.value) + "%"
+    if isinstance(value, values.Time):
+        return serialize_number(value.value) + value.unit
     if isinstance(value, values.Number):
         return serialize_number(value.value)
     if isinstance(value, (int, float)):
@@ -1165,6 +1287,8 @@ def serialize_specified(name, value):
     ):
         return _image_text(value, computed=False)
     if isinstance(value, tuple):
+        if name in _TRANSITION_ANIMATION_LONGHANDS:
+            return _transition_animation_list_text(name, value, computed=False)
         if name == "transform":
             return _transform_text(value, computed=False)
         if name == "transform-origin":
@@ -1267,6 +1391,8 @@ def serialize_computed(name, value):
     ):
         return _image_text(value, computed=True)
     if isinstance(value, tuple):
+        if name in _TRANSITION_ANIMATION_LONGHANDS:
+            return _transition_animation_list_text(name, value, computed=True)
         if name == "transform":
             return _transform_text(value, computed=True)
         if name == "transform-origin":
@@ -1713,6 +1839,151 @@ def _background_text(mapping):
     return ", ".join(layers)
 
 
+_TRANSITION_EASING_KEYWORDS = frozenset(
+    {"linear", "ease", "ease-in", "ease-out", "ease-in-out", "step-start", "step-end"}
+)
+_ANIMATION_NAME_HOMES = {
+    "linear": "animation-timing-function",
+    "ease": "animation-timing-function",
+    "ease-in": "animation-timing-function",
+    "ease-out": "animation-timing-function",
+    "ease-in-out": "animation-timing-function",
+    "step-start": "animation-timing-function",
+    "step-end": "animation-timing-function",
+    "infinite": "animation-iteration-count",
+    "normal": "animation-direction",
+    "reverse": "animation-direction",
+    "alternate": "animation-direction",
+    "alternate-reverse": "animation-direction",
+    "none": "animation-fill-mode",
+    "forwards": "animation-fill-mode",
+    "backwards": "animation-fill-mode",
+    "both": "animation-fill-mode",
+    "running": "animation-play-state",
+    "paused": "animation-play-state",
+    "auto": "animation-duration",
+}
+
+
+def _same_list_lengths(mapping, names):
+    lengths = {len(mapping[name]) for name in names}
+    return len(lengths) == 1
+
+
+def _transition_text(mapping):
+    names = (
+        "transition-property",
+        "transition-duration",
+        "transition-timing-function",
+        "transition-delay",
+        "transition-behavior",
+    )
+    if not _same_list_lengths(mapping, names):
+        return ""
+    zero = values.Time(0.0, "s")
+    layers = []
+    for index in range(len(mapping["transition-property"])):
+        prop = mapping["transition-property"][index]
+        duration = mapping["transition-duration"][index]
+        timing = mapping["transition-timing-function"][index]
+        delay = mapping["transition-delay"][index]
+        behavior = mapping["transition-behavior"][index]
+        parts = []
+        duration_default = _values_match(duration, zero)
+        delay_default = _values_match(delay, zero)
+        timing_default = timing == "ease"
+        behavior_default = behavior == "normal"
+        prop_lower = prop.lower() if prop.isascii() else prop
+        if not duration_default:
+            parts.append(_time_text(duration, False))
+        elif not delay_default:
+            # The first time is the duration, so a delay needs it written.
+            parts.append("0s")
+        if not timing_default:
+            parts.append(_easing_text(timing, False))
+        elif prop_lower in _TRANSITION_EASING_KEYWORDS:
+            parts.append("ease")
+        if not delay_default:
+            parts.append(_time_text(delay, False))
+        if not behavior_default:
+            parts.append(behavior)
+        elif prop_lower in ("normal", "allow-discrete"):
+            parts.append("normal")
+        if prop != "all":
+            parts.append(serialize_identifier(prop))
+        layers.append(" ".join(parts))
+    return ", ".join(layers)
+
+
+def _animation_text(mapping):
+    names = (
+        "animation-name",
+        "animation-duration",
+        "animation-timing-function",
+        "animation-delay",
+        "animation-iteration-count",
+        "animation-direction",
+        "animation-fill-mode",
+        "animation-play-state",
+        "animation-composition",
+    )
+    if not _same_list_lengths(mapping, names):
+        return ""
+    zero = values.Time(0.0, "s")
+    layers = []
+    for index in range(len(mapping["animation-name"])):
+        name = mapping["animation-name"][index]
+        duration = mapping["animation-duration"][index]
+        timing = mapping["animation-timing-function"][index]
+        delay = mapping["animation-delay"][index]
+        iteration = mapping["animation-iteration-count"][index]
+        direction = mapping["animation-direction"][index]
+        fill = mapping["animation-fill-mode"][index]
+        play = mapping["animation-play-state"][index]
+        # A name that is also another property's keyword must not be read
+        # as that property, so that property's default is written before it
+        # when it would otherwise be omitted (CSS Animations 1 section
+        # 4.9's serialization rule).
+        home = _ANIMATION_NAME_HOMES.get(name) if name is not None else None
+        parts = []
+        if duration != "auto":
+            parts.append(_time_text(duration, False))
+        elif not _values_match(delay, zero) or home == "animation-duration":
+            # A delay needs a first time, and an "auto" animation name needs
+            # its keyword consumed by the duration position.
+            parts.append("auto")
+        if timing != "ease":
+            parts.append(_easing_text(timing, False))
+        elif home == "animation-timing-function":
+            parts.append("ease")
+        if not _values_match(delay, zero):
+            parts.append(_time_text(delay, False))
+        if iteration != 1:
+            parts.append(
+                "infinite"
+                if iteration == "infinite"
+                else _number_or_calc_text(iteration, False)
+            )
+        elif home == "animation-iteration-count":
+            parts.append("1")
+        if direction != "normal":
+            parts.append(direction)
+        elif home == "animation-direction":
+            parts.append("normal")
+        if fill != "none":
+            parts.append(fill)
+        elif home == "animation-fill-mode":
+            parts.append("none")
+        if play != "running":
+            parts.append(play)
+        elif home == "animation-play-state":
+            parts.append("running")
+        if name is not None:
+            parts.append(_keyframes_name_text(name))
+        layers.append(" ".join(parts))
+    return ", ".join(layers)
+
+
 def _shorthand_text(name, mapping):
     """The candidate shorthand value, before the round-trip check."""
     if name in ("margin", "padding", "inset"):
@@ -1751,6 +2022,10 @@ def _shorthand_text(name, mapping):
         return _flex_text(mapping)
     if name == "border-radius":
         return _border_radius_text(mapping)
+    if name == "transition":
+        return _transition_text(mapping)
+    if name == "animation":
+        return _animation_text(mapping)
     if name == "gap":
         first, second = mapping["row-gap"], mapping["column-gap"]
         if _values_match(first, second):
@@ -1906,6 +2181,8 @@ _ALL_INITIAL_FORMS = {
     "list-style": "disc",
     "background": "none",
     "flex-flow": "row",
+    "transition": "all",
+    "animation": "none",
 }
 
 
@@ -2420,6 +2697,22 @@ def _start_rule(rule, prefix, lines, include_unsupported):
             return None
         lines.append(header)
         return [children, 0]
+    if isinstance(rule, stylesheet.KeyframesRule):
+        children = _visible_children(rule.rules, include_unsupported)
+        header = prefix + "@keyframes " + _keyframes_name_text(rule.name) + " {"
+        if not children:
+            lines.append(header + " }")
+            return None
+        lines.append(header)
+        return [children, 0]
+    if isinstance(rule, stylesheet.KeyframeRule):
+        selectors = ", ".join(serialize_number(offset) + "%" for offset in rule.offsets)
+        decls = _rule_declarations_text(rule, include_unsupported)
+        if decls:
+            lines.append(f"{prefix}{selectors} {{ {decls} }}")
+        else:
+            lines.append(f"{prefix}{selectors} {{ }}")
+        return None
     if isinstance(rule, stylesheet.LayerStatementRule):
         names = ", ".join(_layer_path_text(name) for name in rule.names)
         lines.append(f"{prefix}@layer {names};")

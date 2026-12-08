@@ -533,6 +533,40 @@ SPECIFIED = [
     ("aspect-ratio", "16/9", "16 / 9"),
     ("aspect-ratio", "auto 4/3", "auto 4 / 3"),
     ("will-change", "scroll-position, transform", "scroll-position, transform"),
+    # Roadmap step 9e: transitions and animations.
+    ("transition-property", "opacity, TRANSFORM", "opacity, TRANSFORM"),
+    ("transition-property", "ALL", "all"),
+    ("transition-duration", "1s, 200ms", "1s, 200ms"),
+    ("transition-duration", "calc(1s + 200ms)", "calc(1.2s)"),
+    ("transition-timing-function", "ease, step-end", "ease, steps(1)"),
+    (
+        "transition-timing-function",
+        "cubic-bezier(0.1, 0.2, 0.8, 0.9)",
+        "cubic-bezier(0.1, 0.2, 0.8, 0.9)",
+    ),
+    ("transition-timing-function", "steps(4, jump-start)", "steps(4, jump-start)"),
+    (
+        "transition-timing-function",
+        "linear(0, 0.25 25% 75%, 1)",
+        "linear(0, 0.25 25%, 0.25 75%, 1)",
+    ),
+    (
+        "transition-timing-function",
+        "linear(0 20%, 0.5 10%, 1)",
+        "linear(0 20%, 0.5 20%, 1)",
+    ),
+    ("transition-delay", "-1s, 0s", "-1s, 0s"),
+    ("transition-behavior", "NORMAL, allow-discrete", "normal, allow-discrete"),
+    ("animation-name", "none, slide, 'my name'", 'none, slide, "my name"'),
+    ("animation-name", '"initial", "none"', '"initial", "none"'),
+    ("animation-duration", "auto, 2s", "auto, 2s"),
+    ("animation-timing-function", "ease, step-start", "ease, steps(1, start)"),
+    ("animation-delay", "1s", "1s"),
+    ("animation-iteration-count", "infinite, calc(5 / 2), 0", "infinite, calc(2.5), 0"),
+    ("animation-direction", "alternate-reverse", "alternate-reverse"),
+    ("animation-fill-mode", "both", "both"),
+    ("animation-play-state", "paused", "paused"),
+    ("animation-composition", "add", "add"),
     ("--x", "red green", "red green"),
     ("--x", " 12px ", "12px"),
     ("--x", "inherit", "inherit"),
@@ -841,6 +875,52 @@ _CATEGORY_PROBES = (
         lambda rng: rng.choice(
             ("auto", "none", "pan-x", "pan-left pan-y", "manipulation")
         ),
+    ),
+    # Roadmap step 9e: transitions and animations.
+    (
+        "time",
+        "1s",
+        lambda rng: rng.choice(
+            ("0s", "1s", "200ms", "-1.5s", "calc(1s + 200ms)", "calc(1s / 4)")
+        ),
+    ),
+    (
+        "easing",
+        "ease",
+        lambda rng: rng.choice(
+            (
+                "linear",
+                "ease-in-out",
+                "step-start",
+                "step-end",
+                "cubic-bezier(0.1, 0.2, 0.8, 0.9)",
+                "cubic-bezier(0, -2, 1, 3)",
+                "steps(2, jump-none)",
+                "steps(4, start)",
+                "linear(0, 0.5 25% 75%, 1)",
+            )
+        ),
+    ),
+    ("ident", "opacity", lambda rng: rng.choice(("opacity", "transform", "--x"))),
+    (
+        "keyframes-name",
+        "slide",
+        lambda rng: rng.choice(("slide", "Slide", "my-name", "'my name'")),
+    ),
+    (
+        "animation-play-state",
+        "running",
+        lambda rng: rng.choice(("running", "paused")),
+    ),
+    (
+        "animation-composition",
+        "replace",
+        lambda rng: rng.choice(("replace", "add", "accumulate")),
+    ),
+    (
+        "transition-behavior",
+        "allow-discrete",
+        lambda rng: rng.choice(("normal", "allow-discrete")),
     ),
 )
 

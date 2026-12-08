@@ -119,6 +119,8 @@ ANGLE = 6
 # a percentage is typed against an angle, the way the length-percentage
 # contexts type one against a length.
 ANGLE_PERCENTAGE = 7
+# A <time> (step 9e: transition and animation durations and delays).
+TIME = 8
 
 # A type is (exponents, hint): exponents is a sorted tuple of (dimension,
 # power) pairs with power != 0, and hint is the percent hint or None. The
@@ -129,6 +131,7 @@ _PERCENTAGE_LEAF_TYPE = ((("length", 1),), "length")
 _PLAIN_PERCENTAGE_TYPE = ((("percent", 1),), "percent")
 _ANGLE_TYPE = ((("angle", 1),), None)
 _ANGLE_PERCENTAGE_LEAF_TYPE = ((("angle", 1),), "angle")
+_TIME_TYPE = ((("time", 1),), None)
 
 # Canonical angle unit for a simplified or computed angle calculation.
 ANGLE_FACTORS = {
@@ -136,6 +139,12 @@ ANGLE_FACTORS = {
     "grad": 0.9,
     "rad": 180.0 / math.pi,
     "turn": 360.0,
+}
+
+# Canonical time unit (seconds).
+TIME_FACTORS = {
+    "s": 1.0,
+    "ms": 0.001,
 }
 
 # Conversion factors from the absolute length units to the canonical unit
@@ -162,6 +171,7 @@ _PERCENTAGE_LEAF = {
     NUMBER_OR_PERCENTAGE: _PLAIN_PERCENTAGE_TYPE,
     ANGLE: None,
     ANGLE_PERCENTAGE: _ANGLE_PERCENTAGE_LEAF_TYPE,
+    TIME: None,
 }
 
 
@@ -179,6 +189,8 @@ def _accepts(context, node_type):
         return exponents == (("angle", 1),)
     if context == ANGLE_PERCENTAGE:
         return exponents == (("angle", 1),)
+    if context == TIME:
+        return exponents == (("time", 1),)
     return exponents == (("length", 1),)
 
 
@@ -235,6 +247,8 @@ def _type_of(node, percentage=_PERCENTAGE_LEAF_TYPE):
         return _LENGTH_TYPE
     if isinstance(node, values.Angle):
         return _ANGLE_TYPE
+    if isinstance(node, values.Time):
+        return _TIME_TYPE
     kind, payload = node
     if kind in ("sum", "min", "max", "clamp"):
         total = None
@@ -289,16 +303,19 @@ def result_category(calc):
         return "percentage"
     if exponents == (("angle", 1),):
         return "angle"
+    if exponents == (("time", 1),):
+        return "time"
     return None
 
 
 def numeric_value(calc):
-    """Evaluate a number-, percentage- or angle-typed calculation now.
+    """Evaluate a number-, percentage-, angle- or time-typed calculation now.
 
     Used where no basis exists: a color channel's percentage has a fixed
-    reference range, and an angle resolves to degrees (a percentage leaf
-    reads as its numeric value, i.e. against a basis of 100). The property's
-    range is applied, and a top-level NaN becomes zero.
+    reference range, an angle resolves to degrees and a time to seconds (a
+    percentage leaf reads as its numeric value, i.e. against a basis of
+    100). The property's range is applied, and a top-level NaN becomes
+    zero.
     """
     return _finalize(_evaluate(calc.expression, 100.0), calc.minimum, calc.maximum)
 
@@ -483,8 +500,10 @@ def _parse_value(item, context, depth):
             return values.Length(float(item.value), unit), _LENGTH_TYPE
         if unit in values.ANGLE_UNITS:
             return values.Angle(float(item.value), unit), _ANGLE_TYPE
-        # Other dimensions (time, frequency, resolution, ...) are not
-        # supported leaves.
+        if unit in values.TIME_UNITS:
+            return values.Time(float(item.value), unit), _TIME_TYPE
+        # Other dimensions (frequency, resolution, ...) are not supported
+        # leaves.
         return None
     if isinstance(item, _tokens.IdentToken):
         constant = _CONSTANTS.get(_ascii_lower(item.value))
@@ -569,6 +588,8 @@ def _evaluate(node, basis):
         return node.value * basis / 100.0
     if isinstance(node, values.Angle):
         return values.angle_to_degrees(node)
+    if isinstance(node, values.Time):
+        return values.time_to_seconds(node)
     try:
         kind, payload = node
     except TypeError, ValueError:
@@ -645,6 +666,8 @@ def _resolve_tree(node, resolve_length, percent_basis):
         return resolve_length(node)
     if isinstance(node, values.Angle):
         return values.angle_to_degrees(node)
+    if isinstance(node, values.Time):
+        return values.time_to_seconds(node)
     kind, payload = node
     if kind in ("sum", "product", "min", "max", "clamp"):
         return (
@@ -836,6 +859,10 @@ def _specified_leaf(node):
         factor = ANGLE_FACTORS.get(node.unit)
         if factor is not None and node.unit != "deg":
             return values.Angle(node.value * factor, "deg")
+    if isinstance(node, values.Time):
+        factor = TIME_FACTORS.get(node.unit)
+        if factor is not None and node.unit != "s":
+            return values.Time(node.value * factor, "s")
     return node
 
 
@@ -847,6 +874,8 @@ def _leaf_parts(node):
         return ("percent",), node.value
     if isinstance(node, values.Angle):
         return ("angle", node.unit), node.value
+    if isinstance(node, values.Time):
+        return ("time", node.unit), node.value
     return ("dim", node.unit), node.value
 
 
@@ -857,6 +886,8 @@ def _leaf_from(key, value):
         return values.Percentage(value)
     if key[0] == "angle":
         return values.Angle(value, key[1])
+    if key[0] == "time":
+        return values.Time(value, key[1])
     return values.Length(value, key[1])
 
 
@@ -871,6 +902,8 @@ def _canonical_key(node):
     if isinstance(node, values.Length):
         return (2, node.unit)
     if isinstance(node, values.Angle):
+        return (2, node.unit)
+    if isinstance(node, values.Time):
         return (2, node.unit)
     return (3, "")
 
@@ -918,6 +951,8 @@ def _negate(node):
         return values.Length(-node.value, node.unit)
     if isinstance(node, values.Angle):
         return values.Angle(-node.value, node.unit)
+    if isinstance(node, values.Time):
+        return values.Time(-node.value, node.unit)
     kind = node[0]
     if kind == "negate":
         return node[1]
@@ -943,6 +978,8 @@ def _scale(node, factor):
         return values.Percentage(node.value * factor)
     if isinstance(node, values.Angle):
         return values.Angle(node.value * factor, node.unit)
+    if isinstance(node, values.Time):
+        return values.Time(node.value * factor, node.unit)
     return values.Length(node.value * factor, node.unit)
 
 
@@ -970,6 +1007,8 @@ def _numeric_product(children):
             name = key[1]
         elif key[0] == "angle":
             name = "angle:" + key[1]
+        elif key[0] == "time":
+            name = "time:" + key[1]
         elif key[0] == "percent":
             name = "%"
         else:
@@ -988,6 +1027,8 @@ def _numeric_product(children):
                 return values.Percentage(total)
             if name.startswith("angle:"):
                 return values.Angle(total, name[len("angle:") :])
+            if name.startswith("time:"):
+                return values.Time(total, name[len("time:") :])
             return values.Length(total, name)
     return None
 

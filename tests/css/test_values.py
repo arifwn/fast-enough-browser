@@ -640,3 +640,83 @@ def test_none_versus_zero_is_distinguishable():
     assert zero != missing
     assert zero.channels != missing.channels
     assert hash(zero) != hash(missing)
+
+
+# -- Roadmap step 9e: <time> and <easing-function> -------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1s", values.Time(1.0, "s")),
+        ("200ms", values.Time(200.0, "ms")),
+        ("-1.5s", values.Time(-1.5, "s")),
+        ("2S", values.Time(2.0, "s")),
+        (
+            "calc(1s + 200ms)",
+            values.Calc(("sum", (values.Time(1.0, "s"), values.Time(200.0, "ms")))),
+        ),
+    ],
+)
+def test_parse_time(text, expected):
+    assert values.parse_time(parse(text)) == expected
+
+
+@pytest.mark.parametrize("text", ["", "0", "1", "1ms 2ms", "1deg", "red"])
+def test_parse_time_rejects(text):
+    assert values.parse_time(parse(text)) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("linear", "linear"),
+        ("ease", "ease"),
+        ("EASE-IN-OUT", "ease-in-out"),
+        ("step-start", values.Steps(1, "start")),
+        ("step-end", values.Steps(1, "end")),
+        ("steps(4, start)", values.Steps(4, "start")),
+        ("steps(2, jump-end)", values.Steps(2, "end")),
+        ("steps(2)", values.Steps(2, "end")),
+        ("cubic-bezier(0.1, 0.2, 0.8, 0.9)", values.CubicBezier(0.1, 0.2, 0.8, 0.9)),
+        ("cubic-bezier(0, -2, 1, 3)", values.CubicBezier(0, -2, 1, 3)),
+        (
+            "linear(0, 0.25, 1)",
+            values.LinearEasing(((0.0, None), (0.25, None), (1.0, None))),
+        ),
+        (
+            "linear(0, 0.25 25% 75%, 1)",
+            values.LinearEasing(((0.0, None), (0.25, 25.0), (0.25, 75.0), (1.0, None))),
+        ),
+        # A non-monotonic input progress value is canonicalized now.
+        (
+            "linear(0 20%, 0.5 10%, 1)",
+            values.LinearEasing(((0.0, 20.0), (0.5, 20.0), (1.0, None))),
+        ),
+    ],
+)
+def test_parse_easing_function(text, expected):
+    (component,) = parse(text)
+    assert values.parse_easing_function(component) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "steps(0)",
+        "steps(0, jump-none)",
+        "steps(-1, start)",
+        "steps(1, jump-none)",
+        "steps(2, middle)",
+        "steps()",
+        "cubic-bezier(0, 0, 0)",
+        "cubic-bezier(2, 0, 0, 1)",
+        "cubic-bezier(0, 0, -1, 1)",
+        "linear()",
+        "linear(0 10% 20% 30%)",
+        "linear(50%)",
+    ],
+)
+def test_parse_easing_function_rejects(text):
+    (component,) = parse(text)
+    assert values.parse_easing_function(component) is None

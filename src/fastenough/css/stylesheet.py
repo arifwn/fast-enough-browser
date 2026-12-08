@@ -62,6 +62,8 @@ __all__ = [
     "MAX_LAYER_DEPTH",
     "AnonymousLayer",
     "ImportRule",
+    "KeyframeRule",
+    "KeyframesRule",
     "LayerBlockRule",
     "LayerStatementRule",
     "MediaRule",
@@ -366,6 +368,79 @@ class LayerStatementRule:
         return f"LayerStatementRule({self.names!r})"
 
 
+class KeyframeRule:
+    """One keyframe block inside a :class:`KeyframesRule`.
+
+    ``offsets`` holds the keyframe selector's percentages as floats in the
+    order written, with ``from``/``to`` mapped to 0 and 100 (CSSOM's
+    ``CSSKeyframeRule.keyText`` writes them as percentages). ``declarations``
+    are the non-important declarations in source order; ``!important`` ones
+    are invalid inside keyframes and are dropped (CSS Animations 1 §3).
+    ``longhands`` are their validated expansions, ``index`` the position in
+    the keyframes rule's block and ``parent_rule`` the owning
+    :class:`KeyframesRule`.
+    """
+
+    __slots__ = (
+        "declarations",
+        "index",
+        "longhands",
+        "offsets",
+        "parent_rule",
+        "raw",
+    )
+
+    def __init__(self, offsets, declarations, longhands, index, parent_rule, raw):
+        self.offsets = offsets
+        self.declarations = declarations
+        self.longhands = longhands
+        self.index = index
+        self.parent_rule = parent_rule
+        self.raw = raw
+
+    def __repr__(self):
+        return f"KeyframeRule({self.offsets!r}, index={self.index})"
+
+
+class KeyframesRule:
+    """A parsed ``@keyframes`` rule (CSS Animations 1 section 3).
+
+    ``name`` is the keyframes name's codepoint text (idents and strings are
+    equivalent, and comparison is case-sensitive). ``rules`` holds the
+    :class:`KeyframeRule` children in source order. ``layer`` is the full
+    cascade layer path (``()`` when unlayered), which the resolver uses to
+    pick the winning definition across layers; ``source_order``,
+    ``parent_rule`` and ``raw`` follow the other rule objects. A
+    ``@-webkit-keyframes`` rule parses to the same object, as the Compat
+    Standard aliases it (and the source spelling is not kept).
+    """
+
+    __slots__ = (
+        "index",
+        "layer",
+        "name",
+        "parent_rule",
+        "raw",
+        "rules",
+        "source_order",
+    )
+
+    def __init__(self, name, layer, rules, index, source_order, parent_rule, raw):
+        self.name = name
+        self.layer = layer
+        self.rules = rules
+        self.index = index
+        self.source_order = source_order
+        self.parent_rule = parent_rule
+        self.raw = raw
+
+    def __repr__(self):
+        return (
+            f"KeyframesRule({self.name!r}, {len(self.rules)} keyframes,"
+            f" source_order={self.source_order})"
+        )
+
+
 class ImportRule:
     """An ``@import`` rule and, when it was loaded, the imported sheet.
 
@@ -588,6 +663,113 @@ def _is_import_at_rule(raw):
         isinstance(raw, parser.AtRule)
         and raw.name.isascii()
         and raw.name.lower() == "import"
+    )
+
+
+def _is_keyframes_at_rule(raw):
+    return (
+        isinstance(raw, parser.AtRule)
+        and raw.name.isascii()
+        and raw.name.lower() in ("keyframes", "-webkit-keyframes")
+    )
+
+
+def _parse_keyframes_name(prelude):
+    """The name of an ``@keyframes`` rule, or ``None`` when invalid.
+
+    ``<keyframes-name> = <custom-ident> | <string>``: an ident excludes the
+    CSS-wide keywords, ``default`` and ``none``; a string must not be empty.
+    The name is kept exactly as written because names are case-sensitive.
+    """
+    index = _skip_whitespace(prelude, 0)
+    if index >= len(prelude):
+        return None
+    item = prelude[index]
+    index = _skip_whitespace(prelude, index + 1)
+    if index != len(prelude):
+        return None
+    if isinstance(item, tokenizer.IdentToken):
+        lowered = item.value.lower() if item.value.isascii() else item.value
+        if _is_css_wide_keyword(item.value) or lowered in ("none", "default"):
+            return None
+        return item.value
+    if isinstance(item, tokenizer.StringToken):
+        return item.value or None
+    return None
+
+
+def _parse_keyframe_selector(prelude):
+    """The percentages of one keyframe block's selector list, or ``None``.
+
+    ``<keyframe-selector> = from | to | <percentage [0,100]>``, comma
+    separated. ``from`` is 0 and ``to`` is 100; a value outside the range
+    or a unitless number makes the whole keyframe block invalid (CSS
+    Animations 1 section 3).
+    """
+    offsets = []
+    for segment in _comma_segments(prelude):
+        if len(segment) != 1:
+            return None
+        item = segment[0]
+        if isinstance(item, tokenizer.IdentToken):
+            name = item.value.lower() if item.value.isascii() else item.value
+            if name == "from":
+                offsets.append(0.0)
+                continue
+            if name == "to":
+                offsets.append(100.0)
+                continue
+            return None
+        if isinstance(item, tokenizer.PercentageToken):
+            value = float(item.value)
+            if not 0.0 <= value <= 100.0:
+                return None
+            offsets.append(value + 0.0)
+            continue
+        return None
+    return tuple(offsets) if offsets else None
+
+
+def _comma_segments(items):
+    """Split component values at top-level commas, trimming whitespace."""
+    segments = [[]]
+    for item in items:
+        if isinstance(item, tokenizer.CommaToken):
+            segments.append([])
+        elif not isinstance(item, tokenizer.WhitespaceToken):
+            segments[-1].append(item)
+    return segments
+
+
+def _parse_keyframe_block(raw, keyframes_rule, index):
+    """One keyframe block, or ``None`` when its selector is invalid."""
+    offsets = _parse_keyframe_selector(raw.prelude)
+    if offsets is None:
+        return None
+    declarations = []
+    longhands = []
+    position = 0
+    for item in parser.parse_block_contents(raw.content):
+        if not isinstance(item, parser.Declaration):
+            continue
+        item.name = normalize_property_name(item.name)
+        if item.important:
+            # CSS Animations 1 section 3: !important declarations inside
+            # keyframes are invalid and ignored.
+            continue
+        declarations.append(item)
+        parsed = properties.parse_declaration(item.name, item.value)
+        if parsed is None:
+            continue
+        for longhand_name, longhand_value in parsed.items():
+            longhands.append(
+                properties.LonghandDeclaration(
+                    longhand_name, longhand_value, False, position
+                )
+            )
+        position += 1
+    return KeyframeRule(
+        offsets, declarations, tuple(longhands), index, keyframes_rule, raw
     )
 
 
@@ -1012,6 +1194,22 @@ def parse_stylesheet(text, origin=Origin.AUTHOR, *, base_url=None, loader=None):
                 rule.longhands = _prepare_declarations(rule.declarations)
             if groups:
                 stack.append([groups, 0, rule.rules, rule, layer, state, rule])
+        elif _is_keyframes_at_rule(raw) and style_rule is None:
+            name = None if raw.content is None else _parse_keyframes_name(raw.prelude)
+            state.imports_ended = True
+            if name is None:
+                source_order += 1
+                state.dropped += 1
+                continue
+            rule = KeyframesRule(name, layer, [], position, source_order, parent, raw)
+            source_order += 1
+            output.append(rule)
+            for child_index, child in enumerate(parser.parse_rule_list(raw.content)):
+                if isinstance(child, parser.QualifiedRule):
+                    keyframe = _parse_keyframe_block(child, rule, child_index)
+                    if keyframe is not None:
+                        rule.rules.append(keyframe)
+                source_order += 1
         elif isinstance(raw, _DeclarationRun):
             declarations = list(raw.declarations)
             rule = NestedDeclarationsRule(

@@ -93,14 +93,18 @@ __all__ = [
     "ColorMix",
     "ColorStop",
     "ConicGradient",
+    "CubicBezier",
     "GenericFamily",
     "Length",
+    "LinearEasing",
     "LinearGradient",
     "Number",
     "Percentage",
     "Position",
     "QuoteKeyword",
     "RadialGradient",
+    "Steps",
+    "Time",
     "TransformFunction",
     "angle_to_degrees",
     "convert_color",
@@ -109,16 +113,19 @@ __all__ = [
     "parse_angle",
     "parse_angle_percentage",
     "parse_color",
+    "parse_easing_function",
     "parse_image",
     "parse_length",
     "parse_length_percentage",
     "parse_number",
     "parse_position",
+    "parse_time",
     "parse_transform_function",
     "parse_transform_list",
     "parse_transform_origin",
     "resolve_color",
     "serialize_color",
+    "time_to_seconds",
 ]
 
 
@@ -173,6 +180,8 @@ def _signed_key(node):
         return (node.unit, node.value, math.copysign(1.0, node.value))
     if isinstance(node, Angle):
         return ("angle", node.unit, node.value, math.copysign(1.0, node.value))
+    if isinstance(node, Time):
+        return ("time", node.unit, node.value, math.copysign(1.0, node.value))
     if isinstance(node, tuple):
         return tuple(_signed_key(child) for child in node)
     return node
@@ -383,6 +392,67 @@ class Angle:
 
 
 @dataclass(frozen=True, slots=True)
+class Time:
+    """A specified time: ``value`` in ``unit`` (``s`` or ``ms``)."""
+
+    value: float
+    unit: str
+
+    def __repr__(self):
+        return f"Time({self.value}, {self.unit!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class CubicBezier:
+    """A ``cubic-bezier(x1, y1, x2, y2)`` easing function.
+
+    ``x1`` and ``x2`` are in ``[0, 1]`` (the parser clamps a math
+    function's result, as browsers do); the y values are unrestricted.
+    """
+
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+
+    def __repr__(self):
+        return f"CubicBezier({self.x1}, {self.y1}, {self.x2}, {self.y2})"
+
+
+@dataclass(frozen=True, slots=True)
+class Steps:
+    """A ``steps(count, position)`` easing function.
+
+    ``position`` is one of ``jump-start``, ``jump-end``, ``jump-none``,
+    ``jump-both``, ``start`` or ``end``, as written. ``end`` and
+    ``jump-end`` are the same, so ``jump-end`` is stored as ``end`` (the
+    spec's serialization omits both).
+    """
+
+    count: int
+    position: str
+
+    def __repr__(self):
+        return f"Steps({self.count}, {self.position!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class LinearEasing:
+    """A ``linear()`` easing function.
+
+    ``points`` holds ``(output, input)`` control points: ``input`` is a
+    percentage as a number (``50%`` is ``50.0``) or ``None`` when the
+    argument supplied no percentage, which serialization preserves. An
+    argument with two percentages becomes two control points.
+    """
+
+    points: tuple
+
+    def __repr__(self):
+        return f"LinearEasing({self.points!r})"
+
+
+@dataclass(frozen=True, slots=True)
 class TransformFunction:
     """One ``<transform-function>``: its lowercase ``name`` and its
     ``arguments`` in grammar order.
@@ -498,6 +568,7 @@ LENGTH_UNITS = (
     ABSOLUTE_LENGTH_UNITS | FONT_RELATIVE_LENGTH_UNITS | VIEWPORT_LENGTH_UNITS
 )
 ANGLE_UNITS = frozenset({"deg", "grad", "rad", "turn"})
+TIME_UNITS = frozenset({"s", "ms"})
 
 
 def _ascii_lower(value: str) -> str:
@@ -2205,6 +2276,229 @@ def parse_angle_percentage(component_values):
     if len(items) != 1:
         return None
     return _angle_percentage_token(items[0])
+
+
+def time_to_seconds(time: Time) -> float:
+    """A specified :class:`Time` in seconds, the computed time unit."""
+    if time.unit == "s":
+        return float(time.value)
+    if time.unit == "ms":
+        return float(time.value) / 1000.0
+    raise AssertionError(f"unknown time unit {time.unit!r}")
+
+
+def _time_token(item):
+    """One specified time: a ``s`` or ``ms`` dimension; no unitless zero."""
+    if isinstance(item, _tokens.DimensionToken):
+        unit = _ascii_lower(item.unit)
+        if unit in TIME_UNITS:
+            return Time(float(item.value), unit)
+    return None
+
+
+def parse_time(component_values):
+    """Parse one ``<time>``; return :class:`Time`, a :class:`Calc` for a
+    math function, or ``None``. CSS Values 4 has no unitless zero."""
+    if component_values is None:
+        return None
+    items = _strip(list(component_values))
+    if len(items) != 1:
+        return None
+    time = _time_token(items[0])
+    if time is not None:
+        return time
+    if isinstance(items[0], _parser.Function):
+        from . import _calc
+
+        return _calc.parse(items[0], _calc.TIME)
+    return None
+
+
+# -- Easing functions (CSS Easing 2, roadmap step 9e) -----------------------------
+
+_EASING_KEYWORDS = frozenset({"linear", "ease", "ease-in", "ease-out", "ease-in-out"})
+_STEP_POSITIONS = frozenset(
+    {"jump-start", "jump-end", "jump-none", "jump-both", "start", "end"}
+)
+
+
+def _easing_number(item, minimum=None, maximum=None):
+    """One ``<number>`` argument of an easing function, math included.
+
+    A math function is evaluated now: an easing function has no element
+    context, so nothing waits for computed-value time (the same rule the
+    color channels follow). Its result is clamped to the grammar's range.
+    """
+    if isinstance(item, _tokens.NumberToken):
+        value = float(item.value)
+        if minimum is not None and value < minimum:
+            return None
+        if maximum is not None and value > maximum:
+            return None
+        return value
+    if isinstance(item, _parser.Function):
+        from . import _calc
+
+        calc = _calc.parse(item, _calc.NUMBER, minimum=minimum, maximum=maximum)
+        if calc is None:
+            return None
+        return _calc.numeric_value(calc) + 0.0
+    return None
+
+
+def _easing_integer(item, minimum):
+    """One ``<integer>`` argument: a math function rounds to nearest,
+    ties towards +infinity, then the minimum applies."""
+    if isinstance(item, _tokens.NumberToken):
+        if not item.is_integer or item.value < minimum:
+            return None
+        return int(item.value)
+    if isinstance(item, _parser.Function):
+        from . import _calc
+
+        calc = _calc.parse(item, _calc.NUMBER)
+        if calc is None:
+            return None
+        value = math.floor(_calc.numeric_value(calc) + 0.5)
+        return max(value, minimum)
+    return None
+
+
+def _easing_percentage(item):
+    """One ``<percentage>`` linear() input progress, math included."""
+    if isinstance(item, _tokens.PercentageToken):
+        return float(item.value) + 0.0
+    if isinstance(item, _parser.Function):
+        from . import _calc
+
+        calc = _calc.parse(item, _calc.PERCENTAGE)
+        if calc is None:
+            return None
+        return _calc.numeric_value(calc) + 0.0
+    return None
+
+
+def _easing_segments(arguments):
+    """Split a function's arguments at top-level commas into non-empty
+    whitespace-separated segments, or ``None``."""
+    segments = [[]]
+    for item in arguments:
+        kind = getattr(item, "type", None)
+        if kind == "comma":
+            segments.append([])
+        elif kind != "whitespace":
+            segments[-1].append(item)
+    if any(not segment for segment in segments):
+        return None
+    return segments
+
+
+def _parse_cubic_bezier(function):
+    segments = _split_arguments(function.arguments)
+    if segments is None or len(segments) != 4:
+        return None
+    arguments = []
+    for index, segment in enumerate(segments):
+        # x1 and x2 are restricted to [0, 1]; y1 and y2 are free.
+        low, high = (0.0, 1.0) if index in (0, 2) else (None, None)
+        value = _easing_number(segment, low, high)
+        if value is None:
+            return None
+        arguments.append(value)
+    return CubicBezier(*arguments)
+
+
+def _parse_steps(function):
+    segments = _split_arguments(function.arguments)
+    if segments is None or len(segments) not in (1, 2):
+        return None
+    position = "end"
+    if len(segments) == 2:
+        item = segments[1]
+        if not isinstance(item, _tokens.IdentToken):
+            return None
+        position = _ascii_lower(item.value)
+        if position not in _STEP_POSITIONS:
+            return None
+    # jump-none needs at least two steps; every other position at least one.
+    minimum = 2 if position == "jump-none" else 1
+    count = _easing_integer(segments[0], minimum)
+    if count is None:
+        return None
+    if position == "jump-end":
+        position = "end"
+    return Steps(count, position)
+
+
+def _parse_linear(function):
+    segments = _easing_segments(function.arguments)
+    if segments is None:
+        return None
+    points = []
+    for segment in segments:
+        output = None
+        inputs = []
+        for item in segment:
+            if output is None:
+                value = _easing_number(item)
+                if value is not None:
+                    output = value
+                    continue
+            value = _easing_percentage(item)
+            if value is None or len(inputs) == 2:
+                return None
+            inputs.append(value)
+        if output is None:
+            return None
+        if inputs:
+            points.extend((output, input_) for input_ in inputs)
+        else:
+            points.append((output, None))
+    if not points:
+        return None
+    # CSS Easing 2 section 2.1 canonicalizes a non-monotonic input value to
+    # the largest preceding one at used-value time. This engine has no used
+    # values, so it stores the canonical form: serialization then writes
+    # ascending percentages and is a fixed point, as the spec requires.
+    last = None
+    canonical = []
+    for output, input_ in points:
+        if input_ is not None:
+            if last is not None and input_ < last:
+                input_ = last
+            last = input_
+        canonical.append((output, input_))
+    return LinearEasing(tuple(canonical))
+
+
+def parse_easing_function(component):
+    """Parse one ``<easing-function>`` (CSS Easing 2 section 2).
+
+    ``linear`` and the four cubic-bezier keywords stay keywords;
+    ``step-start`` and ``step-end`` compute to ``steps(1, start)`` and
+    ``steps(1, end)`` (section 2.3), so they parse to :class:`Steps`
+    directly. Returns a keyword string, :class:`CubicBezier`,
+    :class:`Steps`, :class:`LinearEasing` or ``None``.
+    """
+    if isinstance(component, _tokens.IdentToken):
+        name = _ascii_lower(component.value)
+        if name in _EASING_KEYWORDS:
+            return name
+        if name == "step-start":
+            return Steps(1, "start")
+        if name == "step-end":
+            return Steps(1, "end")
+        return None
+    if not isinstance(component, _parser.Function):
+        return None
+    name = _ascii_lower(component.name)
+    if name == "cubic-bezier":
+        return _parse_cubic_bezier(component)
+    if name == "steps":
+        return _parse_steps(component)
+    if name == "linear":
+        return _parse_linear(component)
+    return None
 
 
 # -- Transform functions (CSS Transforms 1 and 2, roadmap step 9d) ---------------

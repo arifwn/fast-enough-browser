@@ -824,6 +824,23 @@ _CASCADE_DECLARATIONS = (
     "touch-action: pan-left pan-y",
     "aspect-ratio: auto 16/9",
     "will-change: transform, opacity",
+    # Roadmap step 9e: transitions and animations.
+    "transition: opacity 1s ease 0.5s",
+    "transition-property: opacity, transform",
+    "transition-duration: calc(1s + 200ms)",
+    "transition-timing-function: steps(2, start)",
+    "transition-delay: -1s",
+    "transition-behavior: allow-discrete",
+    "animation: slide 3s infinite alternate both",
+    "animation-name: slide, other",
+    "animation-duration: auto, 2s",
+    "animation-timing-function: cubic-bezier(0.1, 0.2, 0.8, 0.9)",
+    "animation-delay: 1s",
+    "animation-iteration-count: calc(5 / 2)",
+    "animation-direction: alternate-reverse",
+    "animation-fill-mode: forwards",
+    "animation-play-state: paused",
+    "animation-composition: add",
 )
 
 
@@ -1060,3 +1077,91 @@ def test_style_sharing_keeps_each_value_type(reverse):
     leading = [p for p in paragraphs if "line-height" in p.attributes["style"]]
     assert shared.computed_style(leading[0])["line-height"] == values.Number(1.0)
     assert shared.computed_style(leading[1])["line-height"] == values.Number(1.0)
+
+
+# -- Roadmap step 9e: the @keyframes lookup ---------------------------------------
+
+
+def test_keyframes_with_the_same_name_use_document_order_within_a_layer():
+    author = sheet(
+        "@keyframes slide { from { opacity: 0 } }"
+        "@keyframes slide { from { opacity: 1 } }"
+    )
+    resolver = css.StyleResolver(user_agent=(), author=author)
+    winner = resolver.keyframes("slide")
+    assert winner is not None
+    assert winner.rules[0].longhands[0].value == 1
+
+
+def test_keyframes_in_a_higher_layer_win_and_unlayered_beats_layers():
+    author = sheet(
+        "@layer base, override;"
+        "@layer override { @keyframes slide { from { opacity: 1 } } }"
+        "@layer base { @keyframes slide { from { opacity: 2 } } }"
+        "@keyframes unlayered { from { opacity: 3 } }"
+        "@layer override { @keyframes unlayered { from { opacity: 4 } } }"
+    )
+    resolver = css.StyleResolver(user_agent=(), author=author)
+    assert resolver.keyframes("slide").layer == ("override",)
+    assert resolver.keyframes("slide").rules[0].longhands[0].value == 1
+    assert resolver.keyframes("unlayered").layer == ()
+    assert resolver.keyframes("unlayered").rules[0].longhands[0].value == 3
+
+
+def test_keyframes_in_false_conditions_do_not_count():
+    author = sheet(
+        "@media print { @keyframes slide { from { opacity: 1 } } }"
+        "@supports (display: bogus) { @keyframes other { from { opacity: 2 } } }"
+        "@media screen { @keyframes slide { from { opacity: 3 } } }"
+    )
+    resolver = css.StyleResolver(user_agent=(), author=author)
+    assert resolver.keyframes("slide").rules[0].longhands[0].value == 3
+    assert resolver.keyframes("other") is None
+
+
+def test_keyframes_names_are_case_sensitive_and_quotes_are_equivalent():
+    author = sheet(
+        "@keyframes Slide { from { opacity: 1 } }"
+        '@keyframes "slide" { from { opacity: 2 } }'
+    )
+    resolver = css.StyleResolver(user_agent=(), author=author)
+    assert resolver.keyframes("Slide").rules[0].longhands[0].value == 1
+    assert resolver.keyframes("slide").rules[0].longhands[0].value == 2
+    assert resolver.keyframes("SLIDE") is None
+
+
+def test_keyframes_origin_precedence_runs_author_user_user_agent():
+    author = sheet("@keyframes slide { from { opacity: 1 } }", Origin.AUTHOR)
+    user = sheet("@keyframes slide { from { opacity: 2 } }", Origin.USER)
+    agent = sheet("@keyframes slide { from { opacity: 3 } }", Origin.USER_AGENT)
+    assert (
+        css.StyleResolver(user_agent=agent, user=user, author=author)
+        .keyframes("slide")
+        .rules[0]
+        .longhands[0]
+        .value
+        == 1
+    )
+    assert (
+        css.StyleResolver(user_agent=agent, user=user)
+        .keyframes("slide")
+        .rules[0]
+        .longhands[0]
+        .value
+        == 2
+    )
+    assert (
+        css.StyleResolver(user_agent=agent)
+        .keyframes("slide")
+        .rules[0]
+        .longhands[0]
+        .value
+        == 3
+    )
+
+
+def test_keyframes_returns_none_for_an_unknown_or_absent_name():
+    resolver = css.StyleResolver(user_agent=(), author=sheet("@keyframes slide {}"))
+    assert resolver.keyframes("slide") is not None
+    assert resolver.keyframes("missing") is None
+    assert resolver.keyframes(None) is None

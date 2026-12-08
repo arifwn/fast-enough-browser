@@ -2606,6 +2606,376 @@ def _compute_text_overflow(value, context):
     return tuple(result)
 
 
+# -- Roadmap step 9e: transitions, animations and @keyframes --------------------
+
+
+_TRANSITION_BEHAVIORS = ("normal", "allow-discrete")
+_ANIMATION_DIRECTIONS = ("normal", "reverse", "alternate", "alternate-reverse")
+_ANIMATION_FILL_MODES = ("none", "forwards", "backwards", "both")
+_ANIMATION_PLAY_STATES = ("running", "paused")
+_ANIMATION_COMPOSITIONS = ("replace", "add", "accumulate")
+
+# A <single-transition-property> and a <keyframes-name> are <custom-ident>s,
+# which exclude the CSS-wide keywords, ``default`` and (for these two
+# grammars) ``none``.
+_NONE_EXCLUDED = _CUSTOM_IDENT_EXCLUDED | {"none"}
+
+
+def _parse_time_component(item, minimum=None):
+    """One ``<time>`` component (no unitless zero), math included."""
+    if isinstance(item, tokenizer.DimensionToken):
+        unit = _ascii_lower(item.unit)
+        if unit not in values.TIME_UNITS:
+            return None
+        number = float(item.value)
+        if minimum is not None and number < minimum:
+            return None
+        return values.Time(number, unit)
+    if isinstance(item, parser.Function):
+        return _calc.parse(item, _calc.TIME, minimum=minimum)
+    return None
+
+
+def _parse_time_list(minimum=None):
+    def parse(items):
+        result = []
+        for segment in _comma_layers(items):
+            if len(segment) != 1:
+                return None
+            value = _parse_time_component(segment[0], minimum)
+            if value is None:
+                return None
+            result.append(value)
+        return tuple(result)
+
+    return parse
+
+
+def _parse_transition_property(items):
+    segments = _comma_layers(items)
+    if len(segments) == 1 and len(segments[0]) == 1:
+        item = segments[0][0]
+        if (
+            isinstance(item, tokenizer.IdentToken)
+            and _ascii_lower(item.value) == "none"
+        ):
+            return ("none",)
+    result = []
+    for segment in segments:
+        if len(segment) != 1 or not isinstance(segment[0], tokenizer.IdentToken):
+            return None
+        name = segment[0].value
+        lowered = _ascii_lower(name)
+        if lowered in _NONE_EXCLUDED:
+            return None
+        # ``all`` is a keyword, not a <custom-ident>, so its spelling is
+        # case-insensitive; every other name stays as written.
+        result.append("all" if lowered == "all" else name)
+    return tuple(result)
+
+
+def _parse_keyword_list(keywords):
+    def parse(items):
+        result = []
+        for segment in _comma_layers(items):
+            if len(segment) != 1 or not isinstance(segment[0], tokenizer.IdentToken):
+                return None
+            name = _ascii_lower(segment[0].value)
+            if name not in keywords:
+                return None
+            result.append(name)
+        return tuple(result)
+
+    return parse
+
+
+def _parse_easing_list(items):
+    result = []
+    for segment in _comma_layers(items):
+        if len(segment) != 1:
+            return None
+        value = values.parse_easing_function(segment[0])
+        if value is None:
+            return None
+        result.append(value)
+    return tuple(result)
+
+
+def _parse_animation_name_item(item):
+    if isinstance(item, tokenizer.IdentToken):
+        name = _ascii_lower(item.value)
+        if name == "none":
+            return None
+        if name in _CUSTOM_IDENT_EXCLUDED:
+            return _MISSING
+        return item.value
+    if isinstance(item, tokenizer.StringToken):
+        return item.value if item.value else _MISSING
+    return _MISSING
+
+
+def _parse_animation_name(items):
+    result = []
+    for segment in _comma_layers(items):
+        if len(segment) != 1:
+            return None
+        value = _parse_animation_name_item(segment[0])
+        if value is _MISSING:
+            return None
+        result.append(value)
+    return tuple(result)
+
+
+def _parse_iteration_count_item(item):
+    if isinstance(item, tokenizer.IdentToken):
+        if _ascii_lower(item.value) == "infinite":
+            return "infinite"
+        return _MISSING
+    if isinstance(item, tokenizer.NumberToken):
+        if item.value < 0:
+            return _MISSING
+        return int(item.value) if item.is_integer else float(item.value)
+    if isinstance(item, parser.Function):
+        value = _calc.parse(item, _calc.NUMBER, minimum=0.0)
+        return _MISSING if value is None else value
+    return _MISSING
+
+
+def _parse_iteration_count(items):
+    result = []
+    for segment in _comma_layers(items):
+        if len(segment) != 1:
+            return None
+        value = _parse_iteration_count_item(segment[0])
+        if value is _MISSING:
+            return None
+        result.append(value)
+    return tuple(result)
+
+
+def _parse_animation_duration_item(item):
+    if isinstance(item, tokenizer.IdentToken) and _ascii_lower(item.value) == "auto":
+        return "auto"
+    return _parse_time_component(item, minimum=0.0)
+
+
+def _parse_animation_duration(items):
+    result = []
+    for segment in _comma_layers(items):
+        if len(segment) != 1:
+            return None
+        value = _parse_animation_duration_item(segment[0])
+        if value is None:
+            return None
+        result.append(value)
+    return tuple(result)
+
+
+def _parse_single_transition(segment, total_segments):
+    """One ``<single-transition>`` (CSS Transitions 2 section 2.6).
+
+    The first time is the duration and the second the delay; an ident that
+    matches an easing keyword is the timing function while that is unset,
+    then a property name, so ``transition: ease 1s`` is the timing function
+    with the default property list.
+    """
+    prop = duration = timing = delay = behavior = _MISSING
+    times = 0
+    for component in segment:
+        time = _parse_time_component(component)
+        if time is not None:
+            if times == 0:
+                duration = time
+            elif times == 1:
+                delay = time
+            else:
+                return None
+            times += 1
+            continue
+        easing = values.parse_easing_function(component)
+        if easing is not None:
+            if timing is _MISSING:
+                timing = easing
+                continue
+            if not isinstance(component, tokenizer.IdentToken):
+                # A function cannot be a property name; an ident can, and
+                # falls through (``transition: 1s ease step-start``).
+                return None
+        if isinstance(component, tokenizer.IdentToken):
+            name = _ascii_lower(component.value)
+            if name == "none":
+                # Valid as the property only in a one-item list (CSS
+                # Transitions 1 section 2.5); the other values may follow.
+                if total_segments != 1 or prop is not _MISSING:
+                    return None
+                prop = "none"
+                continue
+            if name in _TRANSITION_BEHAVIORS and behavior is _MISSING:
+                behavior = name
+                continue
+            if prop is _MISSING and name not in _NONE_EXCLUDED:
+                prop = "all" if name == "all" else component.value
+                continue
+        return None
+    return (
+        "all" if prop is _MISSING else prop,
+        values.Time(0.0, "s") if duration is _MISSING else duration,
+        "ease" if timing is _MISSING else timing,
+        values.Time(0.0, "s") if delay is _MISSING else delay,
+        "normal" if behavior is _MISSING else behavior,
+    )
+
+
+def _parse_transition(items):
+    segments = _comma_layers(items)
+    if not segments or any(not segment for segment in segments):
+        return None
+    if len(segments) > 1:
+        # ``none`` is a <single-transition-property> only in a one-item list.
+        for segment in segments:
+            if (
+                len(segment) == 1
+                and isinstance(segment[0], tokenizer.IdentToken)
+                and _ascii_lower(segment[0].value) == "none"
+            ):
+                return None
+    parsed = [_parse_single_transition(segment, len(segments)) for segment in segments]
+    if any(item is None for item in parsed):
+        return None
+    return {
+        "transition-property": tuple(item[0] for item in parsed),
+        "transition-duration": tuple(item[1] for item in parsed),
+        "transition-timing-function": tuple(item[2] for item in parsed),
+        "transition-delay": tuple(item[3] for item in parsed),
+        "transition-behavior": tuple(item[4] for item in parsed),
+    }
+
+
+def _parse_single_animation(segment):
+    """One ``<single-animation>`` (CSS Animations 1 section 4.9 and 2).
+
+    A keyword belongs to a non-name property while that property is unset
+    and to the animation name otherwise, which is the spec's disambiguation
+    rule (``animation: 3s none backwards`` has fill-mode ``none`` and name
+    ``backwards``).
+    """
+    name = duration = timing = delay = iteration = _MISSING
+    direction = fill = play = _MISSING
+    times = 0
+    for component in segment:
+        time = _parse_time_component(component)
+        if time is not None:
+            if times == 0 and duration is _MISSING:
+                duration = time
+            elif times <= 1 and delay is _MISSING:
+                delay = time
+            else:
+                return None
+            times += 1
+            continue
+        if isinstance(component, tokenizer.IdentToken):
+            word = _ascii_lower(component.value)
+            if word == "auto":
+                if duration is _MISSING:
+                    duration = "auto"
+                    continue
+            elif word == "infinite":
+                if iteration is _MISSING:
+                    iteration = "infinite"
+                    continue
+            elif word in _ANIMATION_DIRECTIONS and direction is _MISSING:
+                direction = word
+                continue
+            elif word in _ANIMATION_FILL_MODES and fill is _MISSING:
+                fill = word
+                continue
+            elif word in _ANIMATION_PLAY_STATES and play is _MISSING:
+                play = word
+                continue
+            easing = values.parse_easing_function(component)
+            if easing is not None and timing is _MISSING:
+                timing = easing
+                continue
+            value = _parse_animation_name_item(component)
+            if value is not _MISSING and name is _MISSING:
+                name = value
+                continue
+            return None
+        if isinstance(component, tokenizer.StringToken):
+            value = _parse_animation_name_item(component)
+            if value is not _MISSING and name is _MISSING:
+                name = value
+                continue
+            return None
+        if isinstance(component, parser.Function):
+            easing = values.parse_easing_function(component)
+            if easing is not None:
+                if timing is not _MISSING:
+                    return None
+                timing = easing
+                continue
+            value = _parse_iteration_count_item(component)
+            if value is not _MISSING and iteration is _MISSING:
+                iteration = value
+                continue
+            return None
+        if isinstance(component, tokenizer.NumberToken):
+            value = _parse_iteration_count_item(component)
+            if value is not _MISSING and iteration is _MISSING:
+                iteration = value
+                continue
+            return None
+        return None
+    return (
+        None if name is _MISSING else name,
+        "auto" if duration is _MISSING else duration,
+        "ease" if timing is _MISSING else timing,
+        values.Time(0.0, "s") if delay is _MISSING else delay,
+        1 if iteration is _MISSING else iteration,
+        "normal" if direction is _MISSING else direction,
+        "none" if fill is _MISSING else fill,
+        "running" if play is _MISSING else play,
+    )
+
+
+def _parse_animation(items):
+    segments = _comma_layers(items)
+    if not segments or any(not segment for segment in segments):
+        return None
+    parsed = [_parse_single_animation(segment) for segment in segments]
+    if any(item is None for item in parsed):
+        return None
+    # ``animation-composition`` is not in the shorthand grammar but the
+    # shorthand resets it to its initial value.
+    return {
+        "animation-name": tuple(item[0] for item in parsed),
+        "animation-duration": tuple(item[1] for item in parsed),
+        "animation-timing-function": tuple(item[2] for item in parsed),
+        "animation-delay": tuple(item[3] for item in parsed),
+        "animation-iteration-count": tuple(item[4] for item in parsed),
+        "animation-direction": tuple(item[5] for item in parsed),
+        "animation-fill-mode": tuple(item[6] for item in parsed),
+        "animation-play-state": tuple(item[7] for item in parsed),
+        "animation-composition": ("replace",) * len(parsed),
+    }
+
+
+def _compute_time(value, context):
+    if isinstance(value, values.Calc):
+        return _calc.compute(value, None, None)
+    if isinstance(value, values.Time):
+        return values.time_to_seconds(value)
+    return value
+
+
+def _compute_time_list(value, context):
+    return tuple(_compute_time(item, context) for item in value)
+
+
+def _compute_number_list(value, context):
+    return tuple(_compute_number(item, context) for item in value)
+
+
 # Longhand definitions. Initial values are specified values; the cascade
 # computes them like any other value.
 
@@ -3416,6 +3786,114 @@ def _build_longhands():
     )
     add(_property("will-change", False, "auto", _parse_will_change))
 
+    # Roadmap step 9e: transitions and animations (CSS Transitions 1 and 2,
+    # CSS Animations 1 and 2). Every longhand is a comma-separated list kept
+    # at its specified length; repeating a short list to the matching
+    # property or name count is the used-value step this engine does not have.
+    add(_property("transition-property", False, ("all",), _parse_transition_property))
+    add(
+        _property(
+            "transition-duration",
+            False,
+            (values.Time(0.0, "s"),),
+            _parse_time_list(minimum=0.0),
+            _compute_time_list,
+        )
+    )
+    add(
+        _property(
+            "transition-timing-function",
+            False,
+            ("ease",),
+            _parse_easing_list,
+        )
+    )
+    add(
+        _property(
+            "transition-delay",
+            False,
+            (values.Time(0.0, "s"),),
+            _parse_time_list(),
+            _compute_time_list,
+        )
+    )
+    add(
+        _property(
+            "transition-behavior",
+            False,
+            ("normal",),
+            _parse_keyword_list(_TRANSITION_BEHAVIORS),
+        )
+    )
+    add(_property("animation-name", False, (None,), _parse_animation_name))
+    add(
+        _property(
+            "animation-duration",
+            False,
+            ("auto",),
+            _parse_animation_duration,
+            _compute_time_list,
+        )
+    )
+    add(
+        _property(
+            "animation-timing-function",
+            False,
+            ("ease",),
+            _parse_easing_list,
+        )
+    )
+    add(
+        _property(
+            "animation-delay",
+            False,
+            (values.Time(0.0, "s"),),
+            _parse_time_list(),
+            _compute_time_list,
+        )
+    )
+    add(
+        _property(
+            "animation-iteration-count",
+            False,
+            (1,),
+            _parse_iteration_count,
+            _compute_number_list,
+        )
+    )
+    add(
+        _property(
+            "animation-direction",
+            False,
+            ("normal",),
+            _parse_keyword_list(_ANIMATION_DIRECTIONS),
+        )
+    )
+    add(
+        _property(
+            "animation-fill-mode",
+            False,
+            ("none",),
+            _parse_keyword_list(_ANIMATION_FILL_MODES),
+        )
+    )
+    add(
+        _property(
+            "animation-play-state",
+            False,
+            ("running",),
+            _parse_keyword_list(_ANIMATION_PLAY_STATES),
+        )
+    )
+    add(
+        _property(
+            "animation-composition",
+            False,
+            ("replace",),
+            _parse_keyword_list(_ANIMATION_COMPOSITIONS),
+        )
+    )
+
     return props
 
 
@@ -4106,6 +4584,36 @@ def _build_shorthands():
     shorthands["border-radius"] = Shorthand(
         "border-radius", _BORDER_RADIUS_CORNERS, _parse_border_radius
     )
+
+    # Roadmap step 9e. The shorthand also resets the level 2 longhands this
+    # engine does not support yet (animation-timeline and animation-range-*)
+    # the way ``font`` leaves out the font longhands it does not track.
+    shorthands["transition"] = Shorthand(
+        "transition",
+        (
+            "transition-property",
+            "transition-duration",
+            "transition-timing-function",
+            "transition-delay",
+            "transition-behavior",
+        ),
+        _parse_transition,
+    )
+    shorthands["animation"] = Shorthand(
+        "animation",
+        (
+            "animation-name",
+            "animation-duration",
+            "animation-timing-function",
+            "animation-delay",
+            "animation-iteration-count",
+            "animation-direction",
+            "animation-fill-mode",
+            "animation-play-state",
+            "animation-composition",
+        ),
+        _parse_animation,
+    )
     return shorthands
 
 
@@ -4135,6 +4643,21 @@ PROPERTY_ALIASES = {
     "word-wrap": "overflow-wrap",
     "-webkit-appearance": "appearance",
     "-webkit-user-select": "user-select",
+    # The Compat Standard's legacy transition and animation names.
+    "-webkit-transition": "transition",
+    "-webkit-transition-property": "transition-property",
+    "-webkit-transition-duration": "transition-duration",
+    "-webkit-transition-timing-function": "transition-timing-function",
+    "-webkit-transition-delay": "transition-delay",
+    "-webkit-animation": "animation",
+    "-webkit-animation-name": "animation-name",
+    "-webkit-animation-duration": "animation-duration",
+    "-webkit-animation-timing-function": "animation-timing-function",
+    "-webkit-animation-delay": "animation-delay",
+    "-webkit-animation-iteration-count": "animation-iteration-count",
+    "-webkit-animation-direction": "animation-direction",
+    "-webkit-animation-fill-mode": "animation-fill-mode",
+    "-webkit-animation-play-state": "animation-play-state",
 }
 
 

@@ -684,3 +684,83 @@ def test_gradient_angles_take_math_functions():
     images = resolver.computed_style(document.query_selector("p"))["background-image"]
     assert images[0].direction == pytest.approx(55)
     assert images[1].angle == pytest.approx(20)
+
+
+# -- Roadmap step 9e: transitions and animations --------------------------------
+
+
+def test_times_compute_to_seconds():
+    document, resolver = resolve(
+        "<p>x</p>",
+        "p { transition-duration: calc(1s + 200ms), 250ms; animation-delay: -1.5s; }",
+    )
+    style = resolver.computed_style(document.query_selector("p"))
+    assert style["transition-duration"] == (1.2, 0.25)
+    assert style["animation-delay"] == (-1.5,)
+
+
+def test_time_math_clamps_to_the_duration_range():
+    document, resolver = resolve(
+        "<p>x</p>", "p { transition-duration: calc(-1s), max(200ms, 1s); }"
+    )
+    style = resolver.computed_style(document.query_selector("p"))
+    assert style["transition-duration"] == (0.0, 1.0)
+
+
+def test_time_lists_keep_their_specified_length_and_do_not_inherit():
+    document, resolver = resolve(
+        "<div><p>x</p></div>",
+        "div { transition-duration: 1s, 2s; animation-name: a, b; }",
+    )
+    parent = resolver.computed_style(document.query_selector("div"))
+    child = resolver.computed_style(document.query_selector("p"))
+    assert parent["transition-duration"] == (1.0, 2.0)
+    assert parent["animation-name"] == ("a", "b")
+    assert child["transition-duration"] == (0.0,)
+    assert child["animation-name"] == (None,)
+
+
+def test_easing_functions_compute_as_specified():
+    document, resolver = resolve(
+        "<p>x</p>",
+        "p { transition-timing-function: ease, step-end,"
+        " cubic-bezier(0.1, 0.2, 0.8, 0.9), steps(2, jump-none),"
+        " linear(0, 0.5 25% 75%, 1); }",
+    )
+    style = resolver.computed_style(document.query_selector("p"))
+    assert style["transition-timing-function"] == (
+        "ease",
+        values.Steps(1, "end"),
+        values.CubicBezier(0.1, 0.2, 0.8, 0.9),
+        values.Steps(2, "jump-none"),
+        values.LinearEasing(((0.0, None), (0.5, 25.0), (0.5, 75.0), (1.0, None))),
+    )
+
+
+def test_animation_iteration_count_math_rounds_and_clamps():
+    document, resolver = resolve(
+        "<p>x</p>",
+        "p { animation-iteration-count: calc(5 / 2), calc(-1), infinite; }",
+    )
+    style = resolver.computed_style(document.query_selector("p"))
+    assert style["animation-iteration-count"] == (2.5, 0.0, "infinite")
+
+
+def test_animation_duration_auto_stays_a_keyword():
+    document, resolver = resolve("<p>x</p>", "p { animation-duration: auto, 2s; }")
+    style = resolver.computed_style(document.query_selector("p"))
+    assert style["animation-duration"] == ("auto", 2.0)
+
+
+def test_the_new_values_are_hashable_and_shared_by_equal_elements():
+    document, resolver = resolve(
+        "<div><p>a</p><p>b</p></div>",
+        "p { transition-duration: calc(1s + 200ms);"
+        " transition-timing-function: steps(2, start);"
+        " animation-name: slide; animation-delay: 1s; }",
+    )
+    first, second = document.query_selector_all("p")
+    one = resolver.computed_style(first)
+    other = resolver.computed_style(second)
+    assert one is other
+    assert hash(one["transition-timing-function"][0]) == hash(values.Steps(2, "start"))

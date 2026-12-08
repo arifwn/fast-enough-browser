@@ -19,6 +19,8 @@ from fastenough.css.media import MediaContext
 from fastenough.css.stylesheet import (
     AnonymousLayer,
     ImportRule,
+    KeyframeRule,
+    KeyframesRule,
     LayerBlockRule,
     LayerStatementRule,
     MediaRule,
@@ -126,7 +128,11 @@ RULE_CASES = [
     ),
     (
         "@keyframes slide { from { opacity: 0 } }",
-        "@keyframes slide { from { opacity: 0 } }",
+        "@keyframes slide {\n  0% { opacity: 0; }\n}",
+    ),
+    (
+        "@-webkit-keyframes slide { 50%, to { opacity: 0.5 } }",
+        "@keyframes slide {\n  50%, 100% { opacity: 0.5; }\n}",
     ),
     (
         "@container (width > 1px) { .a { color: red } }",
@@ -191,6 +197,19 @@ def _describe_rule(rule):
         return ("layer", _layer(rule.layer), _describe_rules(rule.rules))
     if isinstance(rule, LayerStatementRule):
         return ("layer-statement", tuple(_layer(path) for path in rule.layers))
+    if isinstance(rule, KeyframesRule):
+        return (
+            "keyframes",
+            _layer(rule.layer),
+            rule.name,
+            tuple(
+                (
+                    keyframe.offsets,
+                    serialize.serialize_declaration_block(keyframe.longhands),
+                )
+                for keyframe in rule.rules
+            ),
+        )
     if isinstance(rule, ImportRule):
         described = (
             "import",
@@ -909,3 +928,113 @@ def test_inlined_imports_rebase_a_validated_background_image():
     )
     text = serialize.serialize_stylesheet(sheet, include_imports=True)
     assert text == 'p { background: url("http://h/s/bg.png") no-repeat; }'
+
+
+# -- Roadmap step 9e: @keyframes --------------------------------------------------
+
+
+def test_keyframes_rule_holds_its_keyframes_and_drops_important():
+    sheet = css.parse_stylesheet(
+        "@keyframes slide {"
+        " from { opacity: 0 }"
+        " 50%, 75% { opacity: 0.5; color: red !important }"
+        " to { opacity: 1 }"
+        " 120% { opacity: 0 }"
+        " 0 { opacity: 0 }"
+        "}"
+    )
+    (rule,) = sheet.rules
+    assert isinstance(rule, KeyframesRule)
+    assert rule.name == "slide"
+    assert rule.layer == ()
+    assert [keyframe.offsets for keyframe in rule.rules] == [
+        (0.0,),
+        (50.0, 75.0),
+        (100.0,),
+    ]
+    middle = rule.rules[1]
+    assert isinstance(middle, KeyframeRule)
+    assert middle.parent_rule is rule
+    # !important is invalid inside keyframes and is dropped.
+    assert [declaration.name for declaration in middle.declarations] == ["opacity"]
+    assert [longhand.name for longhand in middle.longhands] == ["opacity"]
+
+
+def test_webkit_keyframes_alias_parses_as_keyframes():
+    sheet = css.parse_stylesheet("@-webkit-keyframes slide { from { opacity: 0 } }")
+    (rule,) = sheet.rules
+    assert isinstance(rule, KeyframesRule)
+    assert rule.name == "slide"
+
+
+@pytest.mark.parametrize(
+    ("source", "dropped"),
+    [
+        ("@keyframes none { from { opacity: 0 } }", 1),
+        ("@keyframes initial { from { opacity: 0 } }", 1),
+        ("@keyframes default { from { opacity: 0 } }", 1),
+        ("@keyframes { from { opacity: 0 } }", 1),
+        ("@keyframes foo bar { from { opacity: 0 } }", 1),
+    ],
+)
+def test_invalid_keyframes_names_drop_and_count_the_rule(source, dropped):
+    sheet = css.parse_stylesheet(source)
+    assert sheet.dropped_rules == dropped
+    assert not any(isinstance(rule, KeyframesRule) for rule in sheet.rules)
+
+
+def test_keyframes_names_may_be_strings_including_reserved_words():
+    sheet = css.parse_stylesheet(
+        '@keyframes "none" { from { opacity: 0 } }'
+        '@keyframes "initial" { from { opacity: 0 } }'
+    )
+    assert sheet.dropped_rules == 0
+    assert [rule.name for rule in sheet.rules] == ["none", "initial"]
+
+
+def test_keyframes_inside_conditionals_and_layers_keep_their_path():
+    sheet = css.parse_stylesheet(
+        "@media screen { @layer a { @keyframes slide { from { opacity: 0 } } } }"
+    )
+    (media_rule,) = sheet.rules
+    (layer_rule,) = media_rule.rules
+    (keyframes,) = layer_rule.rules
+    assert keyframes.layer == ("a",)
+    assert keyframes.parent_rule is layer_rule
+
+
+def test_keyframes_inside_a_style_rule_stay_raw():
+    sheet = css.parse_stylesheet("a { @keyframes slide { from { opacity: 0 } } }")
+    (rule,) = sheet.rules
+    (child,) = rule.rules
+    assert isinstance(child, css_parser.AtRule)
+    assert child.name == "keyframes"
+
+
+def test_keyframes_serialization_with_unsupported_declarations():
+    source = (
+        "@keyframes slide { 0% { opacity: 0; filter: blur(1px) } to { opacity: 1 }}"
+    )
+    sheet = css.parse_stylesheet(source)
+    assert serialize.serialize_stylesheet(sheet) == (
+        "@keyframes slide {\n  0% { opacity: 0; }\n  100% { opacity: 1; }\n}"
+    )
+    assert serialize.serialize_stylesheet(sheet, include_unsupported=True) == (
+        "@keyframes slide {\n"
+        "  0% { opacity: 0; filter: blur(1px); }\n"
+        "  100% { opacity: 1; }\n"
+        "}"
+    )
+
+
+def test_keyframes_round_trip_through_a_sheet():
+    source = (
+        '@layer a { @keyframes "my name" { from, 50% { opacity: 0 }'
+        " to { opacity: 1 } } }"
+    )
+    _sheet, reparsed, serialized = _round_trip(source)
+    assert serialize.serialize_stylesheet(reparsed) == serialized
+    (layer,) = reparsed.rules
+    (keyframes,) = layer.rules
+    assert isinstance(keyframes, KeyframesRule)
+    assert keyframes.name == "my name"

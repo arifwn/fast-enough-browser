@@ -1771,3 +1771,108 @@ def test_deep_math_inside_a_transform_argument_is_capped_not_a_recursion_error()
     assert properties.parse_declaration("transform", text) is None
     text = "translateX(" + "calc(" * 32 + "1px" + ")" * 32 + ")"
     assert properties.parse_declaration("transform", text) is not None
+
+
+# -- Roadmap step 9e: huge transition and animation lists, and @keyframes ------
+
+
+def test_a_transition_with_10000_items_parses_computes_and_serializes_linearly():
+    def measure(count):
+        text = ", ".join(
+            f"prop{index} {index % 10}ms ease {index % 10}ms" for index in range(count)
+        )
+        sheet = css.parse_stylesheet("p { transition: " + text + " }")
+        document = parse("<p>x</p>")
+
+        def run():
+            resolver = css.StyleResolver(user_agent=(), author=sheet)
+            style = resolver.computed_style(document.query_selector("p"))
+            for name in (
+                "transition-property",
+                "transition-duration",
+                "transition-timing-function",
+                "transition-delay",
+                "transition-behavior",
+            ):
+                serialize.serialize_computed(name, style[name])
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_500)
+    large = measure(10_000)
+
+    assert large < small * 6, f"4x the items took {large / small:.1f}x as long"
+
+
+def test_an_animation_name_list_with_10000_names_parses_and_serializes_linearly():
+    def measure(count):
+        text = ", ".join(f"slide{index}" for index in range(count))
+        sheet = css.parse_stylesheet("p { animation-name: " + text + " }")
+        document = parse("<p>x</p>")
+
+        def run():
+            resolver = css.StyleResolver(user_agent=(), author=sheet)
+            style = resolver.computed_style(document.query_selector("p"))
+            serialize.serialize_computed("animation-name", style["animation-name"])
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_500)
+    large = measure(10_000)
+
+    assert large < small * 6, f"4x the names took {large / small:.1f}x as long"
+
+
+def test_a_keyframes_rule_with_10000_keyframes_parses_serializes_and_looks_up():
+    def measure(count):
+        blocks = " ".join(
+            f"{index / count * 100}% {{ opacity: {index % 2} }}"
+            for index in range(count)
+        )
+        source = "@keyframes big { " + blocks + " }"
+
+        def run():
+            sheet = css.parse_stylesheet(source)
+            resolver = css.StyleResolver(user_agent=(), author=sheet)
+            assert resolver.keyframes("big") is not None
+            serialize.serialize_stylesheet(sheet)
+
+        return _best_time(run, runs=1)
+
+    small = measure(2_500)
+    large = measure(10_000)
+
+    assert large < small * 6, f"4x the keyframes took {large / small:.1f}x as long"
+
+
+def test_linear_easing_with_10000_stops_parses_and_serializes_linearly():
+    def measure(count):
+        text = (
+            "linear("
+            + ", ".join(
+                f"{index / count} {index / count * 100}%" for index in range(count)
+            )
+            + ")"
+        )
+        source = "p { transition-timing-function: " + text + " }"
+
+        def run():
+            sheet = css.parse_stylesheet(source)
+            (rule,) = sheet.style_rules()
+            value = rule.longhands[0].value
+            serialize.serialize_specified("transition-timing-function", value)
+
+        return _best_time(run, runs=3)
+
+    small = measure(2_500)
+    large = measure(10_000)
+
+    assert large < small * 6, f"4x the stops took {large / small:.1f}x as long"
+
+
+def test_deep_math_inside_a_time_is_capped_not_a_recursion_error():
+    depth = 40
+    text = "calc(" * depth + "1s" + ")" * depth
+    assert properties.parse_declaration("transition-duration", text) is None
+    text = "calc(" * 32 + "1s" + ")" * 32
+    assert properties.parse_declaration("transition-duration", text) is not None

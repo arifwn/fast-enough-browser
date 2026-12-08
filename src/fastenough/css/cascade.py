@@ -126,6 +126,7 @@ from ._states import is_html
 from .media import MediaContext
 from .stylesheet import (
     ImportRule,
+    KeyframesRule,
     LayerBlockRule,
     LayerStatementRule,
     MediaRule,
@@ -824,6 +825,10 @@ class StyleResolver:
         # every layer in first-declaration order, and a set of declared paths.
         self._layer_children = {origin: {} for origin in Origin}
         self._layer_declared = {origin: set() for origin in Origin}
+        # Keyframes seen while indexing, with the sheet position they need
+        # for the layer-order decision. A sheet without keyframes pays one
+        # empty list.
+        self._keyframe_candidates = []
         for origin, sheets in self.stylesheets.items():
             for order, sheet in enumerate(sheets):
                 self._index_sheet(sheet, origin, order)
@@ -841,6 +846,50 @@ class StyleResolver:
             origin: bool(self._layer_order[origin]) for origin in Origin
         }
         self._any_layers = any(self._has_layers.values())
+        self._keyframes = self._build_keyframes()
+
+    def _build_keyframes(self):
+        """Pick the winning ``@keyframes`` definition per name and origin.
+
+        CSS Cascade 5's cascade-layers section: at-rules inside cascade
+        layers use the layer order, and within one layer the last definition
+        in document order wins. Unlayered definitions beat every explicit layer, as
+        unlayered style declarations do. Across origins the normal cascade
+        order applies, so an author definition beats a user and a user-agent
+        one of the same name. A definition inside a false ``@media`` or
+        ``@supports`` block was never indexed.
+        """
+        best = {origin: {} for origin in Origin}
+        for origin, order, rule in self._keyframe_candidates:
+            key = (
+                _ORIGIN_RANKS[origin][0],
+                self._layer_position[origin].get(rule.layer, -1),
+                order,
+                rule.source_order,
+            )
+            current = best[origin].get(rule.name)
+            if current is None or key >= current[0]:
+                best[origin][rule.name] = (key, rule)
+        return {
+            origin: {name: entry[1] for name, entry in rules.items()}
+            for origin, rules in best.items()
+        }
+
+    def keyframes(self, name):
+        """The winning :class:`KeyframesRule` named ``name``, or ``None``.
+
+        Names are case-sensitive (CSS Animations 1 section 3). The lookup
+        follows origin precedence: author, then user, then user agent, as
+        :meth:`_build_keyframes` records the per-origin winners. The
+        returned rule is the definition :func:`serialize_rule` writes back.
+        """
+        if not isinstance(name, str):
+            return None
+        for origin in (Origin.AUTHOR, Origin.USER, Origin.USER_AGENT):
+            rule = self._keyframes[origin].get(name)
+            if rule is not None:
+                return rule
+        return None
 
     def _declare_layer(self, origin, path):
         """Record that ``path`` was declared, prefix layers first."""
@@ -925,6 +974,9 @@ class StyleResolver:
                         (child, rule.stylesheet)
                         for child in reversed(rule.stylesheet.rules)
                     )
+                continue
+            if isinstance(rule, KeyframesRule):
+                self._keyframe_candidates.append((origin, order, rule))
                 continue
             if not isinstance(rule, StyleRule):
                 continue
