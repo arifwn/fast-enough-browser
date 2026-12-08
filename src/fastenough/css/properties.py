@@ -2321,25 +2321,36 @@ def _parse_text_overflow(items):
 
 
 def _parse_touch_action(items):
-    """``auto | none | [[pan-x|pan-left|pan-right] || [pan-y|pan-up|pan-down]] | manipulation``."""
+    """``auto | none | [ [pan-x | pan-left | pan-right] || [pan-y | pan-up |
+    pan-down] || pinch-zoom ] | manipulation``.
+
+    Pointer Events defines the pan values; the WHATWG Compat Standard adds
+    ``pinch-zoom``, which every browser accepts. The value is stored in the
+    canonical order: horizontal, vertical, then ``pinch-zoom``.
+    """
     components = _significant(items)
-    horizontal = frozenset({"pan-x", "pan-left", "pan-right"})
-    vertical = frozenset({"pan-y", "pan-up", "pan-down"})
-    if len(components) == 1 and isinstance(components[0], tokenizer.IdentToken):
-        name = _ascii_lower(components[0].value)
-        if name in ("auto", "none", "manipulation") or name in horizontal | vertical:
-            return name
-        return None
-    if len(components) != 2 or not all(
+    if not components or not all(
         isinstance(component, tokenizer.IdentToken) for component in components
     ):
         return None
     names = [_ascii_lower(component.value) for component in components]
-    xs = [name for name in names if name in horizontal]
-    ys = [name for name in names if name in vertical]
-    if len(xs) != 1 or len(ys) != 1:
+    if len(names) == 1 and names[0] in ("auto", "none", "manipulation"):
+        return names[0]
+    horizontal = [name for name in names if name in _TOUCH_HORIZONTAL]
+    vertical = [name for name in names if name in _TOUCH_VERTICAL]
+    pinch = [name for name in names if name == "pinch-zoom"]
+    if (
+        len(horizontal) > 1
+        or len(vertical) > 1
+        or len(pinch) > 1
+        or len(horizontal) + len(vertical) + len(pinch) != len(names)
+    ):
         return None
-    return f"{xs[0]} {ys[0]}"
+    return " ".join(horizontal + vertical + pinch)
+
+
+_TOUCH_HORIZONTAL = frozenset({"pan-x", "pan-left", "pan-right"})
+_TOUCH_VERTICAL = frozenset({"pan-y", "pan-up", "pan-down"})
 
 
 _WILL_CHANGE_KEYWORDS = frozenset({"scroll-position", "contents"})

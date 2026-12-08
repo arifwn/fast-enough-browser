@@ -497,6 +497,13 @@ SPECIFIED = [
     ("rotate", "z 30deg", "30deg"),
     ("rotate", "x 45deg", "x 45deg"),
     ("rotate", "1 2 3 0.5turn", "1 2 3 0.5turn"),
+    # Only a positive principal axis folds: a negative one turns the other
+    # way and a zero vector is no rotation, so both keep their numbers.
+    ("rotate", "0 0 2 30deg", "30deg"),
+    ("rotate", "0 0 -1 30deg", "0 0 -1 30deg"),
+    ("rotate", "-1 0 0 30deg", "-1 0 0 30deg"),
+    ("rotate", "0 -0.5 0 30deg", "0 -0.5 0 30deg"),
+    ("rotate", "0 0 0 30deg", "0 0 0 30deg"),
     ("scale", "2", "2"),
     ("scale", "50%", "50%"),
     ("scale", "1 2", "1 2"),

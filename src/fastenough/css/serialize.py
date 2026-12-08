@@ -805,11 +805,14 @@ def _rotate_text(value, computed):
     angle_text = _angle_text(angle, computed)
     x, y, z = axis
     if isinstance(x, float) and isinstance(y, float) and isinstance(z, float):
-        if x == 0 and y == 0:
+        # Only a positive multiple of a principal axis is that axis: a
+        # negative one turns the other way and a zero vector rotates nothing,
+        # so both keep their numbers (the parser's ``canonical`` agrees).
+        if x == 0 and y == 0 and z > 0:
             return angle_text
-        if y == 0 and z == 0:
+        if y == 0 and z == 0 and x > 0:
             return "x " + angle_text
-        if x == 0 and z == 0:
+        if x == 0 and z == 0 and y > 0:
             return "y " + angle_text
     return (
         _number_text(x, computed)
