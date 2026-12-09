@@ -17,6 +17,7 @@ import time
 
 from fastenough import css, dom, renderer
 from fastenough.css.media import MediaContext
+from fastenough.renderer import terminal
 from fastenough.renderer.backends.cellart import render_image_cells
 from fastenough.renderer.boxes import build_box_tree
 from fastenough.renderer.fonts.bitmap import BitmapFontMeasurer
@@ -203,6 +204,19 @@ def main(argv: list[str] | None = None) -> int:
         lambda: render_image_cells(art_img, 40, 15, method="halfblocks")
     )
     print(f"CellArt:     {art_t * 1000:7.2f} ms (40x15 halfblocks)")
+
+    term_img = Image(640, 480, bytes(photo_rgba[: 640 * 480 * 4]))
+    kitty_t, kitty_b = _best_of(lambda: terminal.encode_kitty(term_img, 80, 30))
+    assert isinstance(kitty_b, bytes)
+    print(f"Kitty:       {kitty_t * 1000:7.2f} ms (640x480, {len(kitty_b):,} bytes)")
+
+    iterm2_t, iterm2_b = _best_of(lambda: terminal.encode_iterm2(term_img, 80, 30))
+    assert isinstance(iterm2_b, bytes)
+    print(f"iTerm2:      {iterm2_t * 1000:7.2f} ms (640x480, {len(iterm2_b):,} bytes)")
+
+    sixel_t, sixel_b = _best_of(lambda: terminal.encode_sixel(term_img, 640, 480))
+    assert isinstance(sixel_b, bytes)
+    print(f"Sixel:       {sixel_t * 1000:7.2f} ms (640x480, {len(sixel_b):,} bytes)")
 
     if args.profile or layout_t > cascade_t or text_t > cascade_t:
         print("\nProfiling layout + text render:")

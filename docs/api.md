@@ -179,8 +179,8 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | `DisplayList` | Immutable, backend-independent sequence of drawing commands with `.dump()`. | 0.x |
 | `FontSpec` | Font metadata (`size`, `weight`, `style`, `key`) attached to `DrawText`. | 0.x |
 | `FillCanvas`, `FillRect`, `DrawBorder`, `DrawText`, `DrawLine`, `DrawImage`, `PushClip`, `PopClip` | Immutable display list command classes. | 0.x |
-| `RasterBackend` | Deterministic software rasterizer into a straight-alpha RGBA `bytearray`. | 0.x |
-| `Image`, `ImageDecodeError`, `decode_png`, `encode_png`, `write_png` | Pure Python PNG decoder/encoder (`zlib` + `struct`) and immutable RGBA `Image`. | 0.x |
+| `RasterBackend` | Deterministic software rasterizer into a straight-alpha RGBA `bytearray`, with `.to_image()`. | 0.x |
+| `Image`, `ImageDecodeError`, `scale_image`, `decode_png`, `encode_png`, `write_png` | Pure Python PNG decoder/encoder (`zlib` + `struct`), deterministic integer image scaling, and immutable RGBA `Image`. | 0.x |
 | `TextBackend` | Render a `Page` into a `TextGrid` of styled character cells (`overflow="grow"` or `"wrap"`, `images=`, `max_rows`, `max_width`, `max_cells`, `max_image_cells`). | 0.x |
 | `TextGrid`, `ImagePlacement` | 2D grid of `Cell`s with `.to_string(references=...)`, `.to_ansi(depth=...)`, `.images` (each placement's cells and the `source` part of the image they show), and `.truncated`. | 0.x |
 | `Cell` | Immutable character cell with `fg`, `bg`, `bold`, `italic`, `underline`, `strike`, `link`. | 0.x |
@@ -190,3 +190,12 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | `Point`, `Size`, `Edges`, `Rect` | Immutable CSS-pixel geometry types. | 0.x |
 | `Box`, `BlockBox`, `InlineBox`, `TextBox`, `LineBreakBox`, `MarkerBox`, `ReplacedBox` | Layout box tree node classes. | 0.x |
 | `LineBox`, `InlineBoxFragment`, `InlineFragment` | Laid-out line box, inline box slice, and inline fragment records. | 0.x |
+
+## `fastenough.renderer.terminal`
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `encode_kitty` | Encode an `Image` for the kitty graphics protocol (`a=T`/`t`/`p`, zlib RGBA, 4096-byte base64 chunks, `source` crop). | 0.x |
+| `encode_iterm2` | Encode an `Image` as an iTerm2 OSC 1337 inline PNG sequence. | 0.x |
+| `encode_sixel` | Quantize (median cut, optional 4×4 Bayer dither) and encode an `Image` as a sixel DCS sequence. | 0.x |
+| `grid_to_terminal` | Serialize a `TextGrid` and its `ImagePlacement`s into a scrolling terminal byte stream. | 0.x |

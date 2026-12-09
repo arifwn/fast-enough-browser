@@ -13,6 +13,7 @@ __all__ = [
     "ImageDecodeError",
     "decode_png",
     "encode_png",
+    "scale_image",
     "write_png",
 ]
 
@@ -60,3 +61,4 @@ class Image:
 
 
 from .png import decode_png, encode_png, write_png
+from .scale import scale_image

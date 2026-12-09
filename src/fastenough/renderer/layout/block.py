@@ -495,10 +495,11 @@ def _shift_lines(box: BlockBox, dx: float, dy: float) -> None:
         lr = line.rect
         line.rect = Rect(lr.x + dx, lr.y + dy, lr.width, lr.height)
         line.baseline += dy
-        for ibf in line.inline_boxes:
-            ir = ibf.rect
-            ibf.rect = Rect(ir.x + dx, ir.y + dy, ir.width, ir.height)
-            ibf.baseline += dy
+        if line.inline_boxes:
+            for ibf in line.inline_boxes:
+                ir = ibf.rect
+                ibf.rect = Rect(ir.x + dx, ir.y + dy, ir.width, ir.height)
+                ibf.baseline += dy
         for frag in line.fragments:
             fr = frag.rect
             frag.rect = Rect(fr.x + dx, fr.y + dy, fr.width, fr.height)

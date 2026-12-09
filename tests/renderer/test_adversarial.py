@@ -304,3 +304,72 @@ def test_cellart_scales_linearly_with_cells() -> None:
     assert large_t < small_t * 6.0, (
         f"4x cell count cellart took {large_t / small_t:.2f}x as long"
     )
+
+
+def test_sixel_100000x100000_rejected_without_allocation() -> None:
+    import tracemalloc
+
+    from fastenough.renderer.images import Image
+    from fastenough.renderer.terminal import encode_sixel
+
+    img = Image(2, 2, bytes([255, 0, 0, 255]) * 4)
+    tracemalloc.start()
+    try:
+        with pytest.raises(ValueError, match="max_pixels"):
+            encode_sixel(img, 100_000, 100_000)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 1_000_000
+
+
+def test_1000_placements_sharing_one_image_transmits_once_in_kitty() -> None:
+    from fastenough.renderer.backends.text import Cell, ImagePlacement, TextGrid
+    from fastenough.renderer.geometry import Rect
+    from fastenough.renderer.images import Image
+    from fastenough.renderer.terminal import grid_to_terminal
+
+    img = Image(4, 4, bytes([10, 20, 30, 255]) * 16)
+    rows = [[Cell(" ") for _ in range(4)] for _ in range(1_000)]
+    placements = [
+        ImagePlacement(
+            row=r, column=0, rows=1, columns=2, image=img, source=Rect(0, 0, 4, 4)
+        )
+        for r in range(1_000)
+    ]
+    grid = TextGrid(rows, columns=4, images=placements)
+    out = grid_to_terminal(grid, protocol="kitty")
+    assert out.count(b"a=T") == 1
+    assert out.count(b"a=p") == 999
+
+
+def test_terminal_encoders_scale_linearly_with_pixels() -> None:
+    from fastenough.renderer.images import Image
+    from fastenough.renderer.terminal import encode_kitty, encode_sixel
+
+    def make_photo(w: int, h: int) -> Image:
+        rgba = bytearray(w * h * 4)
+        for y in range(h):
+            for x in range(w):
+                p = (y * w + x) * 4
+                noise = ((x * 73856093) ^ (y * 19349663)) & 0x1F
+                rgba[p] = ((x * 3) + noise) & 0xFF
+                rgba[p + 1] = ((y * 3) + noise) & 0xFF
+                rgba[p + 2] = ((x + y) + noise) & 0xFF
+                rgba[p + 3] = 255
+        return Image(w, h, bytes(rgba))
+
+    small = make_photo(64, 64)
+    large = make_photo(128, 128)
+
+    k_small, k_large = _best_times(lambda im: encode_kitty(im, 8, 4), small, large)
+    assert k_large < k_small * 8.0, (
+        f"4x pixel kitty took {k_large / k_small:.2f}x as long"
+    )
+
+    s_small, s_large = _best_times(
+        lambda im: encode_sixel(im, im.width, im.height), small, large
+    )
+    assert s_large < s_small * 8.0, (
+        f"4x pixel sixel took {s_large / s_small:.2f}x as long"
+    )

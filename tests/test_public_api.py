@@ -33,6 +33,7 @@ PUBLIC_MODULES = [
     "fastenough.renderer.backends.raster",
     "fastenough.renderer.images",
     "fastenough.renderer.images.png",
+    "fastenough.renderer.terminal",
     "fastenough.utils.encoding",
     "fastenough.utils.url",
 ]

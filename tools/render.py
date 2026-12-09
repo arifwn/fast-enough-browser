@@ -14,8 +14,23 @@ from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 from fastenough import dom, renderer
+from fastenough.renderer import terminal
 
 _MAX_FULL_PAGE_HEIGHT = 16_384
+
+
+def _parse_cell_size(raw: str) -> tuple[int, int]:
+    w_s, sep, h_s = raw.lower().partition("x")
+    if not sep or not w_s.isdigit() or not h_s.isdigit():
+        raise argparse.ArgumentTypeError(
+            f"Invalid --cell-size {raw!r}; expected WxH (e.g. 8x16)"
+        )
+    w, h = int(w_s), int(h_s)
+    if w <= 0 or h <= 0:
+        raise argparse.ArgumentTypeError(
+            f"--cell-size dimensions must be > 0, got {raw!r}"
+        )
+    return w, h
 
 
 def _local_file_loader(url: str) -> bytes | None:
@@ -70,6 +85,24 @@ def main(argv: list[str] | None = None) -> int:
         help="Text mode image rendering method",
     )
     parser.add_argument(
+        "--terminal",
+        choices=("kitty", "iterm2", "sixel"),
+        default=None,
+        help="Write terminal graphics output to stdout",
+    )
+    parser.add_argument(
+        "--cell-size",
+        type=_parse_cell_size,
+        default=(8, 16),
+        metavar="WxH",
+        help="Terminal cell size in pixels (default: 8x16)",
+    )
+    parser.add_argument(
+        "--pixel",
+        action="store_true",
+        help="In --terminal mode, rasterize the page as one image (ADR 0012 pixel mode)",
+    )
+    parser.add_argument(
         "--encoding",
         metavar="LABEL",
         help=(
@@ -79,6 +112,9 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     args = parser.parse_args(argv)
+
+    if args.pixel and args.terminal is None:
+        parser.error("--pixel requires --terminal")
 
     if args.source == "-":
         raw = sys.stdin.buffer.read()
@@ -93,7 +129,20 @@ def main(argv: list[str] | None = None) -> int:
         doc, viewport_width=float(args.width), url=page_url, loader=_local_file_loader
     )
 
-    if args.text or args.ansi is not None:
+    if args.terminal is not None and not args.pixel:
+        grid = renderer.TextBackend(
+            columns=args.columns,
+            overflow=args.overflow,
+            images=args.images or "halfblocks",
+        ).render(page)
+        out_bytes = terminal.grid_to_terminal(
+            grid,
+            protocol=args.terminal,
+            depth=args.ansi or "truecolor",
+            cell_size=args.cell_size,
+        )
+        sys.stdout.buffer.write(out_bytes + b"\n")
+    elif args.text or args.ansi is not None:
         grid = renderer.TextBackend(
             columns=args.columns, overflow=args.overflow, images=args.images
         ).render(page)
@@ -102,8 +151,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(grid.to_string(references=True))
 
-    if args.png is not None or (not args.text and args.ansi is None):
-        out_path = args.png or "out.png"
+    if (
+        args.png is not None
+        or (args.terminal is not None and args.pixel)
+        or (not args.text and args.ansi is None and args.terminal is None)
+    ):
         buf_w = max(1, args.width)
         buf_h = max(1, args.height)
         if args.full_page:
@@ -119,7 +171,23 @@ def main(argv: list[str] | None = None) -> int:
                 buf_h = wanted_h
         buf = renderer.RasterBackend(buf_w, buf_h)
         page.paint(buf)
-        renderer.write_png(buf, out_path)
+        if args.terminal is not None and args.pixel:
+            img = buf.to_image()
+            cw, ch = args.cell_size
+            cols = max(1, math.ceil(buf_w / cw))
+            rows = max(1, math.ceil(buf_h / ch))
+            if args.terminal == "kitty":
+                out_bytes = terminal.encode_kitty(img, cols, rows)
+            elif args.terminal == "iterm2":
+                out_bytes = terminal.encode_iterm2(img, cols, rows)
+            else:
+                out_bytes = terminal.encode_sixel(img, buf_w, buf_h)
+            sys.stdout.buffer.write(out_bytes + b"\n")
+        if args.png is not None or (
+            not args.text and args.ansi is None and args.terminal is None
+        ):
+            out_path = args.png or "out.png"
+            renderer.write_png(buf, out_path)
 
     return 0
 

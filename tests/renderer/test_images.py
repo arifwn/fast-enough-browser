@@ -5,9 +5,12 @@ from __future__ import annotations
 import base64
 from urllib.parse import quote
 
+import pytest
+
 from fastenough import dom, renderer
 from fastenough.renderer.display_list import DrawImage, PopClip, PushClip
-from fastenough.renderer.images import encode_png
+from fastenough.renderer.geometry import Rect
+from fastenough.renderer.images import Image, encode_png, scale_image
 
 
 def _solid_png(w: int, h: int, r: int, g: int, b: int, a: int = 255) -> bytes:
@@ -267,3 +270,80 @@ def test_raster_draw_image_scaling_and_compositing_and_determinism() -> None:
     assert 125 <= r <= 129
     assert 125 <= g <= 129
     assert b == 255
+
+
+def test_scale_image_identity_enlarge_shrink_and_crop() -> None:
+    # 1) Identity
+    rgba2 = bytes(
+        [
+            0,
+            0,
+            0,
+            255,
+            255,
+            0,
+            0,
+            255,
+            0,
+            255,
+            0,
+            255,
+            0,
+            0,
+            255,
+            255,
+        ]
+    )
+    img2 = Image(2, 2, rgba2)
+    ident = scale_image(img2, 2, 2)
+    assert ident.width == 2
+    assert ident.height == 2
+    assert ident.rgba == rgba2
+
+    # 2) 2x up (bilinear)
+    up = scale_image(img2, 4, 4)
+    assert up.width == 4
+    assert up.height == 4
+    assert up.rgba[:4] == b"\x00\x00\x00\xff"
+    assert up.rgba[3 * 4 : 4 * 4] == b"\xff\x00\x00\xff"
+    assert up.rgba[(3 * 4 + 0) * 4 : (3 * 4 + 1) * 4] == b"\x00\xff\x00\xff"
+    assert up.rgba[(3 * 4 + 3) * 4 : (3 * 4 + 4) * 4] == b"\x00\x00\xff\xff"
+
+    # 3) 1/2 down (box filter)
+    rgba4 = bytearray()
+    for y in range(4):
+        for x in range(4):
+            v = 255 if (x + y) % 2 == 0 else 0
+            rgba4.extend((v, v, v, 255))
+    img4 = Image(4, 4, bytes(rgba4))
+    down = scale_image(img4, 2, 2)
+    assert down.width == 2
+    assert down.height == 2
+    assert down.rgba == bytes((128, 128, 128, 255)) * 4
+
+    # 4) Exact crop and fractional source rect
+    cropped = scale_image(img2, 1, 1, source=Rect(1.0, 0.0, 1.0, 1.0))
+    assert cropped.rgba == b"\xff\x00\x00\xff"
+    frac = scale_image(img2, 2, 2, source=Rect(0.6, 0.6, 1.0, 1.0))
+    assert frac.rgba == bytes((0, 0, 255, 255)) * 4
+
+    # 5) Zero target size and invalid arguments
+    assert scale_image(img2, 0, 2).rgba == b""
+    with pytest.raises(ValueError, match="target dimensions"):
+        scale_image(img2, -1, 2)
+    with pytest.raises(ValueError, match="positive width and height"):
+        scale_image(img2, 2, 2, source=Rect(0.0, 0.0, 0.0, 1.0))
+    with pytest.raises(ValueError, match="outside image bounds"):
+        scale_image(img2, 2, 2, source=Rect(5.0, 0.0, 1.0, 1.0))
+
+
+def test_raster_backend_to_image() -> None:
+    buf = renderer.RasterBackend(3, 2, background=(10, 20, 30, 255))
+    img = buf.to_image()
+    assert isinstance(img, Image)
+    assert img.width == 3
+    assert img.height == 2
+    assert img.rgba == bytes((10, 20, 30, 255)) * 6
+    # Snapshot is independent of later mutations to buf.rgba.
+    buf.rgba[0] = 99
+    assert img.rgba[0] == 10

@@ -33,7 +33,7 @@ Python standard library, `fastenough.utils`, `fastenough.dom`, `fastenough.css`.
 
 ## Public API sketch
 
-The text-mode, pixel/PNG, and image-loading parts are pinned for steps 1a–1c; `Surface` and hit testing are illustrative.
+The text-mode, pixel/PNG, image-scaling, and terminal-graphics parts are pinned for steps 1a–1d; `Surface` and hit testing are illustrative.
 
 ```python
 from fastenough import dom, renderer
@@ -64,15 +64,25 @@ print(grid.to_ansi(depth="truecolor"))
 # rows of Cell(char, fg, bg, bold, italic, underline, strike, link)
 grid.rows
 
-# pixels (steps 1b, 1c)
+# pixels (steps 1b–1d)
 dl = page.display_list(width=None, measurer=None, force_wrap=False)
 size = page.content_size(width=None, measurer=None)
 buf = renderer.RasterBackend(1024, 768, background=(255, 255, 255, 255))
 page.paint(buf, scroll_x=0, scroll_y=0)
 buf.rgba  # bytearray, len == 1024 * 768 * 4, straight alpha
+page_img = buf.to_image()  # immutable Image snapshot
+scaled = renderer.scale_image(page_img, 512, 384)
 png = renderer.encode_png(buf.width, buf.height, buf.rgba)
 img = renderer.decode_png(png)  # Image(width, height, rgba)
 renderer.write_png(buf, "out.png")
+
+# terminal graphics (step 1d, ADR 0017)
+from fastenough.renderer import terminal
+
+kitty_bytes = terminal.encode_kitty(img, columns=40, rows=15)
+iterm2_bytes = terminal.encode_iterm2(img, columns=40, rows=15)
+sixel_bytes = terminal.encode_sixel(img, width=320, height=240)
+term_dump = terminal.grid_to_terminal(grid, protocol="kitty", depth="truecolor")
 
 # hit testing for ui (later)
 element = page.element_at(x=120, y=48)
@@ -105,6 +115,7 @@ One layout engine serves every backend ([ADR 0006](../adr/0006-renderer-display-
 - Overflow and line breaking: `TextBackend(..., overflow="grow")` (default) lets rows grow past `columns` where text or boxes overflow. Every row holds at least `columns` cells and only rows with overflowing content are longer, so rows may differ in length (`grid.width` is the widest; check `len(row)` before indexing past `columns`). A rectangular grid would cost rows × widest line, which one long word on a long page turns into gigabytes. Unstyled spaces past `columns` (the hanging trailing spaces of `pre-wrap` lines) are trimmed; `overflow="wrap"` passes `force_wrap=True` to `Page.layout(...)` so overflowing text runs (including `white-space: nowrap` and `pre`) break between grapheme clusters at `columns` (explicitly wide boxes such as `width: 2000px` still widen the grid). Content left of column 0 (negative margins) is always clipped.
 - Grid bounds: `TextBackend(..., max_rows=100_000, max_width=10_000, max_cells=10_000_000)` bounds memory and runtime against hostile pages (e.g. `height: 1e9px` or `width: 1e9px`): rows at or below `max_rows`, cells at or right of `max_width` and cells beyond a total of `max_cells` are not allocated and content there is dropped (the total budget exists because the first two multiply: 100,000 rows of 10,000 cells would be a billion cells), with `TextGrid.truncated` set to `True` when anything is cut (`None` disables a limit).
 - `<img>` uses the same replaced-element sizing snapped through `CellMeasurer` (8×16 px cells) and renders as character-cell art via `TextBackend(..., images="halfblocks")` (`"halfblocks"`, `"quadrants"`, `"sextants"`, `"braille"`, `"ascii"`, `"alt"`, or `"none"`; `ascii=True` defaults to `"ascii"` and never emits non-ASCII characters). Failed/missing images fall back to bracketed `alt` text (`[logo]`, nothing for an empty alt). `TextGrid.images` records `ImagePlacement(row, column, rows, columns, image, source)` for every drawn image (except `"alt"` and `"none"`): the cells it covers and `source`, the part of the image shown there in image pixels. `object-fit`/`object-position` place the image as in the raster backend; an image clipped by its content box or the grid's edges is cropped (its cells are a window of the full image's cells, same scale and dither phase, through `render_image_cells(..., window=...)`), never squeezed into the visible cells. Text and inline backgrounds sit on their fragment's baseline row (baseline minus one row), so text beside a taller inline image shares its bottom row as in the raster backend. Cell art costs about 8 µs per cell, far more than text, so `max_image_cells=100_000` bounds the art cells per render: cells past it stay blank (still covered by the placement) and `truncated` is set.
+- `terminal.grid_to_terminal(grid, *, protocol=None, depth="truecolor", cell_size=(8, 16))` turns a `TextGrid` into a scrolling byte stream: when `protocol` is `None` it returns `grid.to_ansi(depth)` as UTF-8; when `protocol` is `"kitty"`, `"iterm2"` or `"sixel"`, each `ImagePlacement` reserves `rows - 1` lines with newlines + `CSI n A`, saves the cursor (`ESC 7`), moves to `column + 1` (`CSI n G`), emits the protocol image, restores (`ESC 8`), and skips covered cells on every row with `CSI n C` so image pixels are never overwritten by spaces. Shared `Image` objects in kitty transmit once with an `image_id` and place afterward; sixel placements whose pixel count would exceed `16_000_000` keep their cell art.
 
 ## Internal structure
 
@@ -134,7 +145,9 @@ fastenough/renderer/
     surface.py         Surface protocol and the adapter that drives it
   images/
     png.py             PNG decoder and write_png; GIF and JPEG later
+    scale.py           deterministic integer image cropping and scaling
   terminal/            kitty, iTerm2 and sixel encoders (ADR 0017)
+    grid.py            grid_to_terminal reserve-and-skip stream serializer
     kitty.py
     iterm2.py
     sixel.py
@@ -142,7 +155,7 @@ fastenough/renderer/
 
 ## Current state
 
-Steps 1a, 1b, and 1c are implemented (`geometry.py`, `fonts/metrics.py`, `fonts/bitmap.py` with Spleen 2.3.0 `.bdf.gz` data, `boxes.py`, `layout/text.py`, `layout/inline.py`, `layout/replaced.py`, `layout/block.py`, `display_list.py`, `paint.py`, `page.py`, `backends/text.py`, `backends/cellart.py`, `backends/raster.py`, `images/png.py` encoding and decoding); the remaining modules (`backends/surface.py`, `terminal/`) are scaffolded with docstrings only. `tests/test_dependencies.py` checks that `renderer` imports nothing outside the standard library, `css`, `dom` and `utils`.
+Steps 1a, 1b, 1c, and 1d are implemented (`geometry.py`, `fonts/metrics.py`, `fonts/bitmap.py` with Spleen 2.3.0 `.bdf.gz` data, `boxes.py`, `layout/text.py`, `layout/inline.py`, `layout/replaced.py`, `layout/block.py`, `display_list.py`, `paint.py`, `page.py`, `backends/text.py`, `backends/cellart.py`, `backends/raster.py`, `images/png.py`, `images/scale.py`, `terminal/kitty.py`, `terminal/iterm2.py`, `terminal/sixel.py`, `terminal/grid.py`); `backends/surface.py` remains scaffolded with docstrings only. `tests/test_dependencies.py` checks that `renderer` imports nothing outside the standard library, `css`, `dom` and `utils`.
 
 ## Roadmap
 
@@ -150,7 +163,7 @@ Steps 1a, 1b, and 1c are implemented (`geometry.py`, `fonts/metrics.py`, `fonts/
    - 1a. ~~Box tree, block and inline layout through the `TextMeasurer` protocol, `CellMeasurer`, and `TextBackend` with plain text, styled cells, lynx-style link references and `to_ansi`.~~ Done (`renderer/__init__.py`, `renderer/geometry.py`, `renderer/fonts/metrics.py`, `renderer/boxes.py`, `renderer/layout/text.py`, `renderer/layout/inline.py`, `renderer/layout/block.py`, `renderer/page.py`, `renderer/backends/text.py`, `utils/url.py`, `tests/renderer/*`, `tests/utils/test_url.py`).
    - 1b. ~~Display list, paint (backgrounds, solid borders, text runs, text decorations), the bundled Spleen bitmap font ([ADR 0016](../adr/0016-renderer-bitmap-font-first.md)), `RasterBackend` and `write_png`.~~ Done (`renderer/fonts/bitmap.py`, `renderer/fonts/data/spleen-*.bdf.gz`, `renderer/display_list.py`, `renderer/paint.py`, `renderer/backends/raster.py`, `renderer/images/png.py`, `tools/render.py`, `tests/renderer/test_bitmap_font.py`, `tests/renderer/test_display_list.py`, `tests/renderer/test_raster.py`, `tests/renderer/test_png.py`).
    - 1c. ~~The PNG decoder, `<img>` as a replaced element (loader callback, `width`/`height` attributes, CSS sizes, alt text fallback), scaled `draw_image` in the raster backend, and images as cell art in text mode (half blocks, quadrants, sextants, braille, ASCII ramp, dithering).~~ Done (`renderer/images/__init__.py`, `renderer/images/png.py`, `renderer/layout/replaced.py`, `renderer/backends/cellart.py`, `renderer/display_list.py`, `renderer/paint.py`, `renderer/page.py`, `renderer/backends/raster.py`, `renderer/backends/text.py`, `tests/renderer/test_png.py`, `tests/renderer/test_images.py`, `tests/renderer/test_cellart.py`, `tests/renderer/test_adversarial.py`).
-   - 1d. `renderer.terminal`: the kitty, iTerm2 and sixel encoders, and image placements reported by `TextBackend` ([ADR 0017](../adr/0017-terminal-output-in-renderer.md)).
+   - 1d. ~~`renderer.terminal`: the kitty, iTerm2 and sixel encoders, and image placements reported by `TextBackend` ([ADR 0017](../adr/0017-terminal-output-in-renderer.md)).~~ Done (`renderer/images/scale.py`, `renderer/backends/raster.py`, `renderer/backends/text.py`, `renderer/terminal/__init__.py`, `renderer/terminal/kitty.py`, `renderer/terminal/iterm2.py`, `renderer/terminal/sixel.py`, `renderer/terminal/grid.py`, `tools/render.py`, `tools/bench_render.py`, `tests/renderer/test_images.py`, `tests/renderer/test_terminal.py`, `tests/renderer/test_adversarial.py`).
 2. Inline-block, floats and positioning; borders drawn with box-drawing characters in text mode.
 3. A pure Python TrueType parser and anti-aliased rasterizer (ADR 0016 point 5); GIF and baseline JPEG decoders.
 4. Hit testing and incremental re-layout for `ui`.
@@ -167,4 +180,4 @@ The planned sibling projects in [../architecture.md](../architecture.md#planned-
 - **Rasterizer performance.** Pure Python per-pixel loops are slow. Mitigations: work on spans instead of pixels, use `bytearray` slice assignment for fills, cache rendered glyphs, and accept that `ui` backends will usually draw with toolkit primitives instead. On the 800-section benchmark (`tools/bench_render.py`, 7,204 elements, 46,400 display list commands), `RasterBackend` takes ~66 ms for a 1024×768 viewport and ~258 ms for a 1024×16,384 full page, and `encode_png` takes ~309 ms for 1024×768.
 - How the text backend represents layout features that do not map onto a grid (overlapping boxes, positioned elements).
 - **Raster speed for the terminal's pixel mode** ([ADR 0012](../adr/0012-terminal-color-images-and-pixel-mode.md)). Pixel mode rasterizes the whole viewport on every change, so it is the most demanding user of `RasterBackend`. Rasterizing a strip taller than the viewport, painting only damaged regions and caching glyphs all help; whether pure Python is fast enough for comfortable scrolling is not known yet.
-- **Step 1a–1c layout and rendering gaps.** Presentational HTML hints (`<ol start>`, `reversed`, `<li value>`, `<font>`, `<center>`, `align=`) do not reach CSS yet; `<img width>` / `<img height>` attributes are handled as a renderer-side stand-in for presentational hints when the computed CSS property is `auto`; unsupported display types (`table*`, `flex`, `grid`, `flow-root`, `ruby*` as block, `inline-block`/`inline-table`/`inline-flex`/`inline-grid` as inline) and floated/positioned boxes lay out in normal flow; `list-style-type` values outside `disc`/`circle`/`square`/`decimal`/`lower-alpha`/`upper-alpha`/`lower-roman`/`upper-roman` fall back to `decimal`; `counter()`/`counters()` in `content` are not evaluated; `quotes: auto` uses English typographic quotes (`“ ” ‘ ’`, or `" " ' '` when `ascii=True`) for all languages (per-language quotes are not implemented); `hyphens: auto` hyphenation dictionaries and full UAX 14 / Unicode bidi are out of scope (only spaces, hyphens, soft hyphens, zero-width spaces, and UAX 14 CJK ID/OP/CL/NS rules are implemented); box-drawing borders in text mode are deferred to step 2; `<hr>` uses a text-backend special case (1 row of `─`/`-` across its content box) because 1px borders snap to 0 cells; `vertical-align` values other than `baseline` (`sub`, `super`, `top`, `bottom`, `middle`, and lengths) are not implemented yet; non-solid border styles (`double`, `dashed`, `dotted`, `groove`, `ridge`, `inset`, `outset`) and non-solid `text-decoration-style` values are drawn solid; `BitmapFontMeasurer` ignores `font-family` (single bundled Spleen bitmap family); PNG gamma/ICC color management (`gAMA`, `iCCP`, `sRGB`) is ignored; only `image/png` is decoded (GIF/JPEG/WebP/SVG are out of scope); `srcset`, `<picture>`, and `background-image` painting are not implemented yet.
+- **Step 1a–1d layout and rendering gaps.** Presentational HTML hints (`<ol start>`, `reversed`, `<li value>`, `<font>`, `<center>`, `align=`) do not reach CSS yet; `<img width>` / `<img height>` attributes are handled as a renderer-side stand-in for presentational hints when the computed CSS property is `auto`; unsupported display types (`table*`, `flex`, `grid`, `flow-root`, `ruby*` as block, `inline-block`/`inline-table`/`inline-flex`/`inline-grid` as inline) and floated/positioned boxes lay out in normal flow; `list-style-type` values outside `disc`/`circle`/`square`/`decimal`/`lower-alpha`/`upper-alpha`/`lower-roman`/`upper-roman` fall back to `decimal`; `counter()`/`counters()` in `content` are not evaluated; `quotes: auto` uses English typographic quotes (`“ ” ‘ ’`, or `" " ' '` when `ascii=True`) for all languages (per-language quotes are not implemented); `hyphens: auto` hyphenation dictionaries and full UAX 14 / Unicode bidi are out of scope (only spaces, hyphens, soft hyphens, zero-width spaces, and UAX 14 CJK ID/OP/CL/NS rules are implemented); box-drawing borders in text mode are deferred to step 2; `<hr>` uses a text-backend special case (1 row of `─`/`-` across its content box) because 1px borders snap to 0 cells; `vertical-align` values other than `baseline` (`sub`, `super`, `top`, `bottom`, `middle`, and lengths) are not implemented yet; non-solid border styles (`double`, `dashed`, `dotted`, `groove`, `ridge`, `inset`, `outset`) and non-solid `text-decoration-style` values are drawn solid; `BitmapFontMeasurer` ignores `font-family` (single bundled Spleen bitmap family); PNG gamma/ICC color management (`gAMA`, `iCCP`, `sRGB`) is ignored; only `image/png` is decoded (GIF/JPEG/WebP/SVG are out of scope); `srcset`, `<picture>`, and `background-image` painting are not implemented yet; terminal capability and cell-size detection as well as tmux/screen passthrough wrapping belong in `ui` (out of scope for `renderer`), and kitty Unicode placeholders, animation frames, and image deletion/full-screen redraws are not implemented.

@@ -17,7 +17,7 @@ from __future__ import annotations
 import math
 import unicodedata
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 __all__ = [
@@ -104,6 +104,19 @@ class CellMeasurer:
 
     cell_width: float = 8.0
     cell_height: float = 16.0
+    _metrics: TextMetrics = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "_metrics",
+            TextMetrics(
+                width=float(self.cell_width),
+                height=float(self.cell_height),
+                ascent=float(self.cell_height),
+                descent=0.0,
+            ),
+        )
 
     def measure_width(self, text: str, style: Mapping[str, Any]) -> float:
         """Return ``text_cell_width(text) * self.cell_width``."""
@@ -119,17 +132,16 @@ class CellMeasurer:
 
     def font_metrics(self, style: Mapping[str, Any]) -> TextMetrics:
         """Return fixed cell ascent/descent so every line box stays one row tall."""
-        return TextMetrics(
-            width=float(self.cell_width),
-            height=float(self.cell_height),
-            ascent=float(self.cell_height),
-            descent=0.0,
-        )
+        return self._metrics
 
     def snap_inline(self, px: float) -> float:
         """Snap ``px`` to the nearest column boundary, rounding half up."""
+        if px == 0.0:
+            return 0.0
         return float(math.floor(px / self.cell_width + 0.5) * self.cell_width)
 
     def snap_block(self, px: float) -> float:
         """Snap ``px`` to the nearest row boundary, rounding half up."""
+        if px == 0.0:
+            return 0.0
         return float(math.floor(px / self.cell_height + 0.5) * self.cell_height)

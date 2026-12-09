@@ -25,6 +25,7 @@ computed ``font-size``, with the scale at most 2 below 128 px; sizes below
 
 from __future__ import annotations
 
+import functools
 import gzip
 import threading
 import unicodedata
@@ -59,6 +60,8 @@ _ZERO_WIDTH_CATEGORIES = frozenset({"Mn", "Me", "Cf"})
 _WIDE_EAST_ASIAN = frozenset({"W", "F"})
 
 _FONT_CACHE: dict[int, BitmapFont] = {}
+_FONT_METRICS_CACHE: dict[tuple[int, int], TextMetrics] = {}
+_ASCII_UNIFORM_CACHE: dict[int, bool] = {}
 _CACHE_LOCK = threading.Lock()
 
 
@@ -230,6 +233,7 @@ def load_spleen_font(height: int) -> BitmapFont:
     return font
 
 
+@functools.lru_cache(maxsize=64)
 def select_font_size(font_size_px: float) -> tuple[int, int]:
     """Select ``(bundled_height, integer_scale)`` for ``font_size_px``.
 
@@ -284,6 +288,27 @@ def _font_size_from_style(style: Mapping[str, Any]) -> float:
     return 16.0
 
 
+@functools.lru_cache(maxsize=64)
+def _font_and_scale_for_size(font_size_px: float) -> tuple[BitmapFont, int]:
+    bundled_h, scale = select_font_size(font_size_px)
+    return load_spleen_font(bundled_h), scale
+
+
+def _is_ascii_uniform(font: BitmapFont) -> bool:
+    fid = id(font)
+    cached = _ASCII_UNIFORM_CACHE.get(fid)
+    if cached is not None:
+        return cached
+    cw = font.cell_width
+    glyphs = font.glyphs
+    uniform = all(
+        (g.dwidth == cw if (g := glyphs.get(cp)) is not None else True)
+        for cp in range(0x20, 0x7F)
+    )
+    _ASCII_UNIFORM_CACHE[fid] = uniform
+    return uniform
+
+
 @dataclass(frozen=True, slots=True)
 class BitmapFontMeasurer:
     """``TextMeasurer`` backed by the bundled Spleen bitmap font.
@@ -293,20 +318,25 @@ class BitmapFontMeasurer:
 
     def font_and_scale(self, style: Mapping[str, Any]) -> tuple[BitmapFont, int]:
         """Return ``(BitmapFont, integer_scale)`` for ``style['font-size']``."""
-        bundled_h, scale = select_font_size(_font_size_from_style(style))
-        return load_spleen_font(bundled_h), scale
+        return _font_and_scale_for_size(_font_size_from_style(style))
 
     def measure_width(self, text: str, style: Mapping[str, Any]) -> float:
         """Return the advance width of ``text`` in CSS pixels."""
         font, scale = self.font_and_scale(style)
-        glyphs = font.glyphs
-        default_adv = font.cell_width
-        total = 0
         if text.isascii():
+            if _is_ascii_uniform(font):
+                return float(len(text) * font.cell_width * scale)
+            glyphs = font.glyphs
+            default_adv = font.cell_width
+            total = 0
             for ch in text:
                 g = glyphs.get(ord(ch))
                 total += g.dwidth if g is not None else default_adv
             return float(total * scale)
+
+        glyphs = font.glyphs
+        default_adv = font.cell_width
+        total = 0
 
         for ch in text:
             code = ord(ch)
@@ -348,14 +378,20 @@ class BitmapFontMeasurer:
     def font_metrics(self, style: Mapping[str, Any]) -> TextMetrics:
         """Return scaled font ascent, descent, and normal height in CSS pixels."""
         font, scale = self.font_and_scale(style)
+        key = (font.cell_height, scale)
+        cached = _FONT_METRICS_CACHE.get(key)
+        if cached is not None:
+            return cached
         ascent = float(font.ascent * scale)
         descent = float(font.descent * scale)
-        return TextMetrics(
+        metrics = TextMetrics(
             width=float(font.cell_width * scale),
             height=ascent + descent,
             ascent=ascent,
             descent=descent,
         )
+        _FONT_METRICS_CACHE[key] = metrics
+        return metrics
 
     def snap_inline(self, px: float) -> float:
         """Identity snapping for raster layout."""

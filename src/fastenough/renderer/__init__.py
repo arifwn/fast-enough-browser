@@ -50,7 +50,14 @@ from .display_list import (
 from .fonts.bitmap import BitmapFontMeasurer
 from .fonts.metrics import CellMeasurer, TextMeasurer, TextMetrics
 from .geometry import Edges, Point, Rect, Size
-from .images import Image, ImageDecodeError, decode_png, encode_png, write_png
+from .images import (
+    Image,
+    ImageDecodeError,
+    decode_png,
+    encode_png,
+    scale_image,
+    write_png,
+)
 from .page import Page
 
 __all__ = [
@@ -92,5 +99,6 @@ __all__ = [
     "TextMetrics",
     "decode_png",
     "encode_png",
+    "scale_image",
     "write_png",
 ]

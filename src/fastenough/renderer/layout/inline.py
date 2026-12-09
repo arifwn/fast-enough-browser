@@ -115,6 +115,9 @@ class _LineItem:
         self.kind = kind
 
 
+_ZERO_EDGES = Edges(0.0, 0.0, 0.0, 0.0)
+
+
 def _inline_box_extents(
     style: Mapping[str, Any], measurer: TextMeasurer
 ) -> tuple[float, float]:
@@ -135,6 +138,7 @@ def _flush_line(
     forced_break: bool,
     is_last_line: bool,
     measurer: TextMeasurer,
+    extents_cache: dict[int, tuple[float, float]] | None = None,
 ) -> tuple[LineBox, float]:
     """Finalize one ``LineBox`` at vertical offset ``y`` with alignment applied."""
     # Trim trailing collapsible spaces (even if followed by inline_end chrome).
@@ -149,25 +153,44 @@ def _flush_line(
                 continue
         break
 
-    max_above, max_below = _inline_box_extents(block_style, measurer)
+    if extents_cache is None:
+        extents_cache = {}
+    bsid = id(block_style)
+    bext = extents_cache.get(bsid)
+    if bext is None:
+        bext = _inline_box_extents(block_style, measurer)
+        extents_cache[bsid] = bext
+    max_above, max_below = bext
     total_w = 0.0
-    seen_styles: set[int] = {id(block_style)}
+    seen_styles: set[int] = {bsid}
     for it in items:
         if it.kind == "replaced":
             assert isinstance(it.box, ReplacedBox)
             above = it.box.margin.top + it.box.border_box.height + it.box.margin.bottom
             max_above = max(max_above, above)
-        elif id(it.style) not in seen_styles:
-            seen_styles.add(id(it.style))
-            above, below = _inline_box_extents(it.style, measurer)
-            max_above = max(max_above, above)
-            max_below = max(max_below, below)
-        for anc in it.ancestors:
-            if id(anc.style) not in seen_styles:
-                seen_styles.add(id(anc.style))
-                above, below = _inline_box_extents(anc.style, measurer)
+        else:
+            sid = id(it.style)
+            if sid not in seen_styles:
+                seen_styles.add(sid)
+                ext = extents_cache.get(sid)
+                if ext is None:
+                    ext = _inline_box_extents(it.style, measurer)
+                    extents_cache[sid] = ext
+                above, below = ext
                 max_above = max(max_above, above)
                 max_below = max(max_below, below)
+        if it.ancestors:
+            for anc in it.ancestors:
+                asid = id(anc.style)
+                if asid not in seen_styles:
+                    seen_styles.add(asid)
+                    ext = extents_cache.get(asid)
+                    if ext is None:
+                        ext = _inline_box_extents(anc.style, measurer)
+                        extents_cache[asid] = ext
+                    above, below = ext
+                    max_above = max(max_above, above)
+                    max_below = max(max_below, below)
         total_w += it.width
 
     line_h = max(0.0, max_above + max_below)
@@ -233,32 +256,35 @@ def _flush_line(
 
     for it in items:
         it_end = cx + it.width
-        for anc in it.ancestors:
-            aid = id(anc)
-            if aid not in inline_min_x:
-                inline_order.append(anc)
-                inline_min_x[aid] = cx
-                inline_max_x[aid] = it_end
-            else:
-                inline_min_x[aid] = min(inline_min_x[aid], cx)
-                inline_max_x[aid] = max(inline_max_x[aid], it_end)
+        if it.ancestors:
+            for anc in it.ancestors:
+                aid = id(anc)
+                if aid not in inline_min_x:
+                    inline_order.append(anc)
+                    inline_min_x[aid] = cx
+                    inline_max_x[aid] = it_end
+                elif it_end > inline_max_x[aid]:
+                    inline_max_x[aid] = it_end
         if it.kind == "inline_start":
             inline_has_start.add(id(it.box))
-            _emit_pending()
-            pending_box = None
+            if pending_box is not None:
+                _emit_pending()
+                pending_box = None
             cx = it_end
             continue
         if it.kind == "inline_end":
             inline_has_end.add(id(it.box))
-            _emit_pending()
-            pending_box = None
+            if pending_box is not None:
+                _emit_pending()
+                pending_box = None
             cx = it_end
             continue
 
         if it.kind == "replaced":
             assert isinstance(it.box, ReplacedBox)
-            _emit_pending()
-            pending_box = None
+            if pending_box is not None:
+                _emit_pending()
+                pending_box = None
             rb = it.box.border_box
             it.box.border_box = Rect(
                 cx + it.box.margin.left,
@@ -280,8 +306,9 @@ def _flush_line(
             continue
 
         if it.is_tab or it.is_space:
-            _emit_pending()
-            pending_box = None
+            if pending_box is not None:
+                _emit_pending()
+                pending_box = None
             fragments.append(
                 InlineFragment(
                     it.text,
@@ -300,7 +327,8 @@ def _flush_line(
             pending_parts.append(it.text)
             pending_w += it.width
         else:
-            _emit_pending()
+            if pending_box is not None:
+                _emit_pending()
             pending_parts = [it.text]
             pending_x = cx
             pending_w = it.width
@@ -309,7 +337,8 @@ def _flush_line(
             pending_ancestors = it.ancestors
         cx = it_end
 
-    _emit_pending()
+    if pending_box is not None:
+        _emit_pending()
 
     inline_boxes: list[InlineBoxFragment] = []
     for anc in inline_order:
@@ -384,6 +413,8 @@ def layout_inline(
     prev_wrap = False
     prev_word_break = "normal"
 
+    extents_cache: dict[int, tuple[float, float]] = {}
+
     def _flush_current(forced_break: bool, is_last_line: bool) -> None:
         nonlocal current_items, y, line_start_x, cursor_x, pending_shy
         if not forced_break and not is_last_line and pending_shy is not None:
@@ -403,6 +434,7 @@ def layout_inline(
             forced_break=forced_break,
             is_last_line=is_last_line,
             measurer=measurer,
+            extents_cache=extents_cache,
         )
         lines.append(line_box)
         y += lh
@@ -473,49 +505,105 @@ def layout_inline(
         if ev == "enter_inline":
             assert isinstance(box, InlineBox)
             istyle = box.style
-            pad_l = max(
-                0.0,
-                measurer.snap_inline(
-                    _resolve_length_pct(istyle["padding-left"], content_width)
-                ),
-            )
-            pad_r = max(
-                0.0,
-                measurer.snap_inline(
-                    _resolve_length_pct(istyle["padding-right"], content_width)
-                ),
-            )
-            pad_t = max(
-                0.0,
-                measurer.snap_block(
-                    _resolve_length_pct(istyle["padding-top"], content_width)
-                ),
-            )
-            pad_b = max(
-                0.0,
-                measurer.snap_block(
-                    _resolve_length_pct(istyle["padding-bottom"], content_width)
-                ),
-            )
-            bor_l = max(0.0, measurer.snap_inline(float(istyle["border-left-width"])))
-            bor_r = max(0.0, measurer.snap_inline(float(istyle["border-right-width"])))
-            bor_t = max(0.0, measurer.snap_block(float(istyle["border-top-width"])))
-            bor_b = max(0.0, measurer.snap_block(float(istyle["border-bottom-width"])))
+            raw_pl = istyle["padding-left"]
+            raw_pr = istyle["padding-right"]
+            raw_pt = istyle["padding-top"]
+            raw_pb = istyle["padding-bottom"]
+            if raw_pl == 0.0 and raw_pr == 0.0 and raw_pt == 0.0 and raw_pb == 0.0:
+                pad_l = pad_r = 0.0
+                box.padding = _ZERO_EDGES
+            else:
+                pad_l = (
+                    0.0
+                    if raw_pl == 0.0
+                    else max(
+                        0.0,
+                        measurer.snap_inline(
+                            _resolve_length_pct(raw_pl, content_width)
+                        ),
+                    )
+                )
+                pad_r = (
+                    0.0
+                    if raw_pr == 0.0
+                    else max(
+                        0.0,
+                        measurer.snap_inline(
+                            _resolve_length_pct(raw_pr, content_width)
+                        ),
+                    )
+                )
+                pad_t = (
+                    0.0
+                    if raw_pt == 0.0
+                    else max(
+                        0.0,
+                        measurer.snap_block(_resolve_length_pct(raw_pt, content_width)),
+                    )
+                )
+                pad_b = (
+                    0.0
+                    if raw_pb == 0.0
+                    else max(
+                        0.0,
+                        measurer.snap_block(_resolve_length_pct(raw_pb, content_width)),
+                    )
+                )
+                box.padding = Edges(pad_t, pad_r, pad_b, pad_l)
+
+            raw_bl = istyle["border-left-width"]
+            raw_br = istyle["border-right-width"]
+            raw_bt = istyle["border-top-width"]
+            raw_bb = istyle["border-bottom-width"]
+            if raw_bl == 0.0 and raw_br == 0.0 and raw_bt == 0.0 and raw_bb == 0.0:
+                bor_l = bor_r = 0.0
+                box.border = _ZERO_EDGES
+            else:
+                bor_l = (
+                    0.0
+                    if raw_bl == 0.0
+                    else max(0.0, measurer.snap_inline(float(raw_bl)))
+                )
+                bor_r = (
+                    0.0
+                    if raw_br == 0.0
+                    else max(0.0, measurer.snap_inline(float(raw_br)))
+                )
+                bor_t = (
+                    0.0
+                    if raw_bt == 0.0
+                    else max(0.0, measurer.snap_block(float(raw_bt)))
+                )
+                bor_b = (
+                    0.0
+                    if raw_bb == 0.0
+                    else max(0.0, measurer.snap_block(float(raw_bb)))
+                )
+                box.border = Edges(bor_t, bor_r, bor_b, bor_l)
+
             raw_ml = istyle["margin-left"]
             raw_mr = istyle["margin-right"]
-            mar_l = (
-                0.0
-                if raw_ml == "auto"
-                else measurer.snap_inline(_resolve_length_pct(raw_ml, content_width))
-            )
-            mar_r = (
-                0.0
-                if raw_mr == "auto"
-                else measurer.snap_inline(_resolve_length_pct(raw_mr, content_width))
-            )
-            box.padding = Edges(pad_t, pad_r, pad_b, pad_l)
-            box.border = Edges(bor_t, bor_r, bor_b, bor_l)
-            box.margin = Edges(0.0, mar_r, 0.0, mar_l)
+            if (raw_ml == 0.0 or raw_ml == "auto") and (
+                raw_mr == 0.0 or raw_mr == "auto"
+            ):
+                mar_l = mar_r = 0.0
+                box.margin = _ZERO_EDGES
+            else:
+                mar_l = (
+                    0.0
+                    if raw_ml == "auto" or raw_ml == 0.0
+                    else measurer.snap_inline(
+                        _resolve_length_pct(raw_ml, content_width)
+                    )
+                )
+                mar_r = (
+                    0.0
+                    if raw_mr == "auto" or raw_mr == 0.0
+                    else measurer.snap_inline(
+                        _resolve_length_pct(raw_mr, content_width)
+                    )
+                )
+                box.margin = Edges(0.0, mar_r, 0.0, mar_l)
             start_chrome = mar_l + bor_l + pad_l
             if start_chrome != 0.0:
                 run_items.append(

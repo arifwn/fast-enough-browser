@@ -193,6 +193,122 @@ def _cell_is_trimmable_space(cell: Cell, use_color: bool) -> bool:
     return not (use_color and (cell.fg is not None or cell.bg is not None))
 
 
+def _render_ansi_row(
+    row: list[Cell],
+    depth: str,
+    skip_cols: frozenset[int] | None = None,
+) -> str:
+    """Render one ``TextGrid`` row with SGR escape sequences at ``depth``."""
+    use_color = depth != "none"
+    end = len(row)
+    while end > 0 and (
+        (skip_cols is not None and (end - 1) in skip_cols)
+        or _cell_is_trimmable_space(row[end - 1], use_color)
+    ):
+        end -= 1
+    if end == 0:
+        return ""
+
+    parts: list[str] = []
+    cur_fg: tuple[int, int, int] | None = None
+    cur_bg: tuple[int, int, int] | None = None
+    cur_bold = False
+    cur_italic = False
+    cur_underline = False
+    cur_strike = False
+    line_styled = False
+
+    c = 0
+    while c < end:
+        if skip_cols is not None and c in skip_cols:
+            run = 1
+            while c + run < end and (c + run) in skip_cols:
+                run += 1
+            parts.append(f"\x1b[{run}C")
+            c += run
+            continue
+
+        cell = row[c]
+        c += 1
+        if not cell.char:
+            continue
+
+        fg = cell.fg if use_color else None
+        bg = cell.bg if use_color else None
+        bold = cell.bold
+        italic = cell.italic
+        underline = cell.underline
+        strike = cell.strike
+
+        need_reset = (
+            (cur_bold and not bold)
+            or (cur_italic and not italic)
+            or (cur_underline and not underline)
+            or (cur_strike and not strike)
+            or (cur_fg is not None and fg is None)
+            or (cur_bg is not None and bg is None)
+        )
+
+        codes: list[str] = []
+        if need_reset:
+            codes.append("0")
+            cur_fg = None
+            cur_bg = None
+            cur_bold = False
+            cur_italic = False
+            cur_underline = False
+            cur_strike = False
+
+        if bold and not cur_bold:
+            codes.append("1")
+        if italic and not cur_italic:
+            codes.append("3")
+        if underline and not cur_underline:
+            codes.append("4")
+        if strike and not cur_strike:
+            codes.append("9")
+
+        if fg is not None and fg != cur_fg:
+            if depth == "truecolor":
+                codes.append(f"38;2;{fg[0]};{fg[1]};{fg[2]}")
+            elif depth == "256":
+                codes.append(f"38;5;{_nearest_256(fg)}")
+            else:
+                codes.append(str(_nearest_16(fg)[0]))
+
+        if bg is not None and bg != cur_bg:
+            if depth == "truecolor":
+                codes.append(f"48;2;{bg[0]};{bg[1]};{bg[2]}")
+            elif depth == "256":
+                codes.append(f"48;5;{_nearest_256(bg)}")
+            else:
+                codes.append(str(_nearest_16(bg)[1]))
+
+        if codes:
+            parts.append(f"\x1b[{';'.join(codes)}m")
+            line_styled = True
+
+        parts.append(cell.char)
+        cur_fg = fg
+        cur_bg = bg
+        cur_bold = bold
+        cur_italic = italic
+        cur_underline = underline
+        cur_strike = strike
+
+    if line_styled and (
+        cur_bold
+        or cur_italic
+        or cur_underline
+        or cur_strike
+        or cur_fg is not None
+        or cur_bg is not None
+    ):
+        parts.append("\x1b[0m")
+
+    return "".join(parts)
+
+
 class TextGrid:
     """A 2D grid of styled :class:`Cell`s produced by :class:`TextBackend`.
 
@@ -302,106 +418,7 @@ class TextGrid:
         if depth not in _VALID_DEPTHS:
             raise ValueError(f"Unknown color depth: {depth!r}")
 
-        use_color = depth != "none"
-        rendered_lines: list[str] = []
-
-        for row in self.rows:
-            # Trim trailing unstyled spaces (or any spaces without text attrs when depth == "none").
-            end = len(row)
-            while end > 0 and _cell_is_trimmable_space(row[end - 1], use_color):
-                end -= 1
-            if end == 0:
-                rendered_lines.append("")
-                continue
-
-            parts: list[str] = []
-            cur_fg: tuple[int, int, int] | None = None
-            cur_bg: tuple[int, int, int] | None = None
-            cur_bold = False
-            cur_italic = False
-            cur_underline = False
-            cur_strike = False
-            line_styled = False
-
-            for c in range(end):
-                cell = row[c]
-                if not cell.char:
-                    continue
-
-                fg = cell.fg if use_color else None
-                bg = cell.bg if use_color else None
-                bold = cell.bold
-                italic = cell.italic
-                underline = cell.underline
-                strike = cell.strike
-
-                need_reset = (
-                    (cur_bold and not bold)
-                    or (cur_italic and not italic)
-                    or (cur_underline and not underline)
-                    or (cur_strike and not strike)
-                    or (cur_fg is not None and fg is None)
-                    or (cur_bg is not None and bg is None)
-                )
-
-                codes: list[str] = []
-                if need_reset:
-                    codes.append("0")
-                    cur_fg = None
-                    cur_bg = None
-                    cur_bold = False
-                    cur_italic = False
-                    cur_underline = False
-                    cur_strike = False
-
-                if bold and not cur_bold:
-                    codes.append("1")
-                if italic and not cur_italic:
-                    codes.append("3")
-                if underline and not cur_underline:
-                    codes.append("4")
-                if strike and not cur_strike:
-                    codes.append("9")
-
-                if fg is not None and fg != cur_fg:
-                    if depth == "truecolor":
-                        codes.append(f"38;2;{fg[0]};{fg[1]};{fg[2]}")
-                    elif depth == "256":
-                        codes.append(f"38;5;{_nearest_256(fg)}")
-                    else:
-                        codes.append(str(_nearest_16(fg)[0]))
-
-                if bg is not None and bg != cur_bg:
-                    if depth == "truecolor":
-                        codes.append(f"48;2;{bg[0]};{bg[1]};{bg[2]}")
-                    elif depth == "256":
-                        codes.append(f"48;5;{_nearest_256(bg)}")
-                    else:
-                        codes.append(str(_nearest_16(bg)[1]))
-
-                if codes:
-                    parts.append(f"\x1b[{';'.join(codes)}m")
-                    line_styled = True
-
-                parts.append(cell.char)
-                cur_fg = fg
-                cur_bg = bg
-                cur_bold = bold
-                cur_italic = italic
-                cur_underline = underline
-                cur_strike = strike
-
-            if line_styled and (
-                cur_bold
-                or cur_italic
-                or cur_underline
-                or cur_strike
-                or cur_fg is not None
-                or cur_bg is not None
-            ):
-                parts.append("\x1b[0m")
-
-            rendered_lines.append("".join(parts))
+        rendered_lines = [_render_ansi_row(row, depth) for row in self.rows]
 
         while rendered_lines and not rendered_lines[-1]:
             rendered_lines.pop()
