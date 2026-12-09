@@ -410,6 +410,9 @@ _REST = (
     + _LAST
 )
 _COMPUTE_ORDER = _FIRST + _REST
+# The overflow values that make a box a scroll container (CSS Overflow 3
+# section 3.1); visible and clip are the non-scrollable ones.
+_SCROLLABLE_OVERFLOWS = frozenset(("hidden", "scroll", "auto"))
 
 
 class _CustomLookup:
@@ -2055,6 +2058,19 @@ class StyleResolver:
                 name, effective_cascaded, context, lookup, pending_cache
             )
             context.computed = computed
+
+        # CSS Overflow 3 section 3.1: when the other axis has a scrollable
+        # value, a specified visible computes to auto (clip stays clip,
+        # giving a single-axis scroll container). This runs after the
+        # logical pairs are resolved, so overflow-block and overflow-inline
+        # take part through their physical axes.
+        overflow_x = computed["overflow-x"]
+        overflow_y = computed["overflow-y"]
+        if overflow_x == "visible":
+            if overflow_y in _SCROLLABLE_OVERFLOWS:
+                computed["overflow-x"] = "auto"
+        elif overflow_y == "visible" and overflow_x in _SCROLLABLE_OVERFLOWS:
+            computed["overflow-y"] = "auto"
 
         for logical_name, physical_name in l2p.items():
             computed[logical_name] = computed[physical_name]

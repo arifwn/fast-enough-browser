@@ -1480,6 +1480,7 @@ def test_9i_logical_cascade_fuzz_matches_bruteforce_reference():
             viewport=(800.0, 600.0),
             is_root=False,
         )
+        expected_values = {}
         for phys in (
             "scroll-margin-top",
             "scroll-margin-right",
@@ -1490,11 +1491,23 @@ def test_9i_logical_cascade_fuzz_matches_bruteforce_reference():
         ):
             winner = ref_winners.get(phys)
             if winner is None or winner.value in ("revert", "revert-layer", "unset"):
-                expected = properties.LONGHANDS[phys].compute(
+                expected_values[phys] = properties.LONGHANDS[phys].compute(
                     properties.LONGHANDS[phys].initial, context
                 )
             else:
-                expected = properties.LONGHANDS[phys].compute(winner.value, context)
+                expected_values[phys] = properties.LONGHANDS[phys].compute(
+                    winner.value, context
+                )
+        # CSS Overflow 3: visible computes to auto when the other axis is
+        # scrollable (hidden, scroll or auto).
+        for axis, other in (("overflow-x", "overflow-y"), ("overflow-y", "overflow-x")):
+            if expected_values[axis] == "visible" and expected_values[other] in (
+                "hidden",
+                "scroll",
+                "auto",
+            ):
+                expected_values[axis] = "auto"
+        for phys, expected in expected_values.items():
             assert computed[phys] == expected, (
                 seed,
                 wm,

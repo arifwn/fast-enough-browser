@@ -1185,3 +1185,51 @@ def test_9i_computed_values_and_interner():
         20.0,
         values.Position(values.Percentage(50.0), values.Percentage(50.0)),
     )
+
+
+def _style_of_t(html, style):
+    document, resolver = resolve(html, style)
+    return resolver.computed_style(document.query_selector("#t"))
+
+
+@pytest.mark.parametrize(
+    ("declarations", "expected"),
+    [
+        # CSS Overflow 3 section 3.1: visible computes to auto when the
+        # other axis is scrollable (hidden, scroll or auto).
+        ("overflow-x: visible; overflow-y: hidden", ("auto", "hidden")),
+        ("overflow-x: scroll", ("scroll", "auto")),
+        ("overflow: visible auto", ("auto", "auto")),
+        # clip is not scrollable and never changes: one axis clip and the
+        # other scrollable is a single-axis scroll container.
+        ("overflow-x: clip; overflow-y: scroll", ("clip", "scroll")),
+        ("overflow-x: visible; overflow-y: clip", ("visible", "clip")),
+        ("overflow: visible", ("visible", "visible")),
+        ("overflow: clip", ("clip", "clip")),
+        # The logical properties take part through their physical axes.
+        ("writing-mode: vertical-rl; overflow-block: hidden", ("hidden", "auto")),
+        ("overflow-inline: auto", ("auto", "auto")),
+    ],
+)
+def test_overflow_visible_computes_to_auto_beside_a_scrollable_axis(
+    declarations, expected
+):
+    style = _style_of_t('<div id="t"></div>', f"#t {{ {declarations} }}")
+    assert (style["overflow-x"], style["overflow-y"]) == expected
+    if "vertical" in declarations:
+        assert style["overflow-block"] == "hidden"
+        assert style["overflow-inline"] == "auto"
+    else:
+        assert style["overflow-inline"] == style["overflow-x"]
+        assert style["overflow-block"] == style["overflow-y"]
+
+
+def test_overflow_fixup_on_an_inherited_value():
+    # inherit takes the parent's computed overflow-x, already fixed up to
+    # auto beside the parent's scroll, and that auto is scrollable, so the
+    # child's own visible overflow-y computes to auto as well.
+    style = _style_of_t(
+        '<div id="p"><span id="t"></span></div>',
+        "#p { overflow-y: scroll } #t { overflow-x: inherit; overflow-y: visible }",
+    )
+    assert (style["overflow-x"], style["overflow-y"]) == ("auto", "auto")
