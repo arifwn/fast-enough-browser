@@ -114,6 +114,18 @@ def test_reparse_via_http_equiv_past_1024_bytes():
     assert doc.query_selector("p").text_content == "é"
 
 
+def test_unknown_meta_charset_falls_through_to_http_equiv():
+    # HTML 13.2.6.4.4: the charset branch applies only when the attribute
+    # names an encoding; "otherwise" the http-equiv form is checked.
+    head = (
+        b'<meta charset="bogus" http-equiv="content-type"'
+        b' content="text/html; charset=utf-8">'
+    )
+    document = dom.parse_bytes(head + b" " * 1100 + b"\xc3\xa9")
+    assert document.character_set == "UTF-8"
+    assert document.document_element.text_content.endswith("\u00e9")
+
+
 def test_matching_meta_locks_confidence_and_ignores_later_meta():
     padding = b"<!-- " + b"x" * 1100 + b" -->"
     # Default is windows-1252; first meta confirms windows-1252 (confidence -> certain),

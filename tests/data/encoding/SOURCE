@@ -4,6 +4,13 @@ WHATWG Encoding Standard single-byte indexes
 Upstream: https://encoding.spec.whatwg.org/
 Files:    index-<name>.txt (27 single-byte index files)
 Fetched:  2026-12-09
-License:  CC0 1.0 Universal (WHATWG Encoding Standard)
+License:  Creative Commons Attribution 4.0 International (CC BY 4.0).
+          The Encoding Standard's notice: "Copyright (c) WHATWG (Apple,
+          Google, Mozilla, Microsoft). This work is licensed under a Creative
+          Commons Attribution 4.0 International License. To the extent
+          portions of it are incorporated into source code, such portions in
+          the source code are licensed under the BSD 3-Clause License
+          instead." The files are unmodified; each keeps its header naming
+          the standard as its source.
 
 ISO-8859-8-I shares index-iso-8859-8.txt per the Encoding Standard.

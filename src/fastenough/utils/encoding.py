@@ -9,8 +9,10 @@ Multi-byte codec mapping and known differences from the Encoding Standard:
 
 - ``GBK`` and ``gb18030`` -> Python ``gb18030``:
   In the Encoding Standard, ``GBK`` uses the ``gb18030`` decoder. Python's
-  ``gb18030`` codec leaves a standalone ``0x80`` byte unmapped (``U+FFFD``)
-  instead of ``U+20AC``, may differ on a few GB18030-2022 / PUA code points,
+  ``gb18030`` codec leaves a standalone ``0x80`` byte unmapped, so it is
+  decoded through the ``fastenough.gb18030`` error handler, which turns
+  exactly that one-byte error into ``U+20AC`` as the standard's decoder
+  does (Windows GBK pages use it for the euro sign). It may differ on a few GB18030-2022 / PUA code points,
   and may count replacement characters differently on some invalid 4-byte
   sequences.
 - ``EUC-KR`` -> Python ``cp949``:
@@ -36,6 +38,47 @@ Multi-byte codec mapping and known differences from the Encoding Standard:
 """
 
 import codecs
+
+# The label table (_ENCODING_LABELS) and the single-byte tables
+# (_SINGLE_BYTE_TABLES) below are taken from the WHATWG Encoding Standard,
+# https://encoding.spec.whatwg.org/.
+#
+# Copyright (c) WHATWG (Apple, Google, Mozilla, Microsoft).
+#
+# The Encoding Standard is licensed under the Creative Commons Attribution 4.0
+# International License, https://creativecommons.org/licenses/by/4.0/. To the
+# extent portions of it are incorporated into source code, those portions are
+# licensed under the BSD 3-Clause License, which covers those two tables.
+#
+# BSD 3-Clause License
+#
+# Copyright (c) WHATWG (Apple, Google, Mozilla, Microsoft)
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions are met:
+#
+# 1. Redistributions of source code must retain the above copyright notice,
+#    this list of conditions and the following disclaimer.
+#
+# 2. Redistributions in binary form must reproduce the above copyright
+#    notice, this list of conditions and the following disclaimer in the
+#    documentation and/or other materials provided with the distribution.
+#
+# 3. Neither the name of the copyright holder nor the names of its
+#    contributors may be used to endorse or promote products derived from
+#    this software without specific prior written permission.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+# ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+# LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+# CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+# SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+# INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+# CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+# ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+# POSSIBILITY OF SUCH DAMAGE.
 
 _ASCII_WHITESPACE = "\t\n\x0c\r "
 
@@ -373,6 +416,24 @@ _PYTHON_CODECS = {
 }
 
 
+# The error handler each codec decodes with; "replace" unless the codec
+# needs a correction the standard requires.
+_ERROR_HANDLERS = {"GBK": "fastenough.gb18030", "gb18030": "fastenough.gb18030"}
+
+
+def _gb18030_errors(error):
+    """Replacement mode for gb18030, except that a lone ``0x80`` byte is
+    ``U+20AC`` (Encoding Standard, the gb18030 decoder's step for 0x80)."""
+    if not isinstance(error, UnicodeDecodeError):
+        raise error
+    if error.end - error.start == 1 and error.object[error.start] == 0x80:
+        return "\u20ac", error.end
+    return "\ufffd", error.end
+
+
+codecs.register_error("fastenough.gb18030", _gb18030_errors)
+
+
 def get_encoding(label: str) -> str | None:
     """Return the canonical WHATWG encoding name for ``label``, or ``None``.
 
@@ -416,10 +477,11 @@ def decode(data: bytes | bytearray | memoryview, encoding: str) -> str:
     if table is not None:
         return codecs.charmap_decode(data, "strict", table)[0]
     codec = _PYTHON_CODECS[canonical]
+    errors = _ERROR_HANDLERS.get(canonical, "replace")
     return (
-        bytes(data).decode(codec, errors="replace")
+        bytes(data).decode(codec, errors=errors)
         if isinstance(data, memoryview)
-        else data.decode(codec, errors="replace")
+        else data.decode(codec, errors=errors)
     )
 
 

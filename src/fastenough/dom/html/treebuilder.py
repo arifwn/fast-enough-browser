@@ -1716,16 +1716,15 @@ class _TreeBuilder:
     def _check_meta_encoding(self, token):
         """Handle HTML §13.2.6.4.4 meta encoding check when tentative."""
         attrs = token.attributes
+        enc = None
         if "charset" in attrs:
             enc = get_encoding(attrs["charset"])
-        elif "http-equiv" in attrs and "content" in attrs:
+        # "Otherwise": a charset attribute that names no encoding falls
+        # through to the http-equiv form, as the spec's two branches read.
+        if enc is None and "http-equiv" in attrs and "content" in attrs:
             http_equiv = attrs["http-equiv"]
             if http_equiv.isascii() and http_equiv.lower() == "content-type":
                 enc = extract_charset_from_meta(attrs["content"])
-            else:
-                return
-        else:
-            return
         if enc is None:
             return
         if self._tentative_encoding in ("UTF-16BE", "UTF-16LE"):

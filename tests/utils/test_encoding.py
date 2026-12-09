@@ -172,6 +172,12 @@ def test_utf16_decoding_and_errors():
     [
         ("GBK", b"\xc4\xe3\xba\xc3", "你好"),
         ("gb18030", b"\x84\x31\xa4\x39", "\uffff"),
+        # A lone 0x80 is the euro sign in the standard's gb18030 decoder,
+        # while 0x80 as a trail byte stays part of its two-byte sequence.
+        ("GBK", b"a\x80b", "a\u20acb"),
+        ("gb18030", b"\x80\x80", "\u20ac\u20ac"),
+        ("GBK", b"\x81\x80", "\u4e90"),
+        ("GBK", b"\xfe", "\ufffd"),
         ("EUC-KR", b"\xbe\xc8\xb3\xe7", "안녕"),
         ("EUC-KR", b"\x81\x41", "갂"),
         ("Big5", b"\xa4\xa4\xa4\xe5", "中文"),
