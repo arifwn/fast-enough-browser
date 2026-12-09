@@ -111,3 +111,11 @@ def test_inline_unbreakable_run_scales_linearly() -> None:
     assert large_t < small_t * 6.0, (
         f"4x inline boxes took {large_t / small_t:.2f}x as long"
     )
+
+
+def test_one_wide_line_on_a_long_page_stays_linear_in_cells() -> None:
+    n = 4_000
+    html = "<p>" + "a" * n + "</p>" + "<p>x</p>" * n
+    grid = renderer.TextBackend(columns=80).render(renderer.Page(dom.parse(html)))
+    assert grid.width > n
+    assert sum(len(row) for row in grid.rows) < 80 * len(grid.rows) + 2 * n

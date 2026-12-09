@@ -137,7 +137,8 @@ def test_overflow_grow_and_wrap_modes() -> None:
         g_grow = renderer.TextBackend(columns=20, overflow="grow").render(page)
         assert g_grow.columns == 20
         assert g_grow.width > 20
-        assert all(len(row) == g_grow.width for row in g_grow.rows)
+        assert all(len(row) >= 20 for row in g_grow.rows)
+        assert max(len(row) for row in g_grow.rows) == g_grow.width
 
         g_wrap = renderer.TextBackend(columns=20, overflow="wrap").render(page)
         assert g_wrap.columns == 20
@@ -281,3 +282,37 @@ def test_quotes_auto_unicode_and_ascii(render_text: Callable[..., str]) -> None:
     html = "<style>body{margin:0}</style><p><q>outer <q>inner</q></q></p>"
     assert render_text(html) == "\n\u201couter \u2018inner\u2019\u201d"
     assert render_text(html, ascii=True) == "\n\"outer 'inner'\""
+
+
+def test_only_overflowing_rows_grow() -> None:
+    # One wide line must not widen every row: memory follows the content,
+    # not rows x widest line (a long word on a long page was quadratic).
+    html = "<p>" + "a" * 200 + "</p>" + "<p>x</p>" * 50
+    grid = renderer.TextBackend(columns=20).render(renderer.Page(dom.parse(html)))
+    lengths = [len(row) for row in grid.rows]
+    assert grid.width == max(lengths) > 200
+    assert sum(1 for n in lengths if n > 20) == 1
+    assert all(
+        len(keys) == len(row)
+        for keys, row in zip(grid._cell_link_keys, grid.rows, strict=True)
+    )
+    assert "a" * 200 in grid.to_string()
+
+
+def test_background_of_a_wide_box_grows_its_rows() -> None:
+    html = (
+        "<body style='margin:0'><p>x</p>"
+        "<div style='width:400px;background:red'>wide</div>"
+    )
+    grid = renderer.TextBackend(columns=20).render(renderer.Page(dom.parse(html)))
+    wide = [row for row in grid.rows if len(row) > 20]
+    assert len(wide) == 1
+    assert len(wide[0]) == 50
+    assert wide[0][49].bg == (255, 0, 0)
+
+
+def test_hanging_pre_wrap_spaces_do_not_widen_the_grid() -> None:
+    html = "<p style='white-space:pre-wrap'>a    b    c    d    e    f</p>"
+    grid = renderer.TextBackend(columns=10).render(renderer.Page(dom.parse(html)))
+    assert grid.width == 10
+    assert grid.to_string() == "\n a    b\n c    d\n e    f"

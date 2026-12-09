@@ -187,7 +187,10 @@ class TextGrid:
     """A 2D grid of styled :class:`Cell`s produced by :class:`TextBackend`.
 
     ``columns`` is the requested viewport width in columns, while ``width`` is
-    the actual rectangular row width (``>= columns``).
+    the length of the widest row (``>= columns``). Every row holds at least
+    ``columns`` cells and is longer only where content overflows, so rows
+    can differ in length: check ``len(row)`` before indexing past
+    ``columns``.
     """
 
     __slots__ = ("_cell_link_keys", "_link_urls", "columns", "rows", "width")
@@ -430,6 +433,24 @@ def _resolve_canvas_background(
     return None, None
 
 
+def _is_blank_overflow(cell: Cell, fill: Cell) -> bool:
+    """Whether ``cell`` past the requested width shows nothing but ``fill``."""
+    return cell == fill or (
+        cell.char == " "
+        and cell.bg == fill.bg
+        and not cell.underline
+        and not cell.strike
+    )
+
+
+def _extend_row(row: list[Cell], krow: list[int], length: int, fill: Cell) -> None:
+    """Pad ``row`` and its link keys with ``fill`` to at least ``length``."""
+    missing = length - len(row)
+    if missing > 0:
+        row.extend([fill] * missing)
+        krow.extend([0] * missing)
+
+
 def _draw_text(
     rows: list[list[Cell]],
     link_keys: list[list[int]],
@@ -445,8 +466,14 @@ def _draw_text(
     strike: bool,
     link_url: str | None,
     link_key: int,
+    fill: Cell = _DEFAULT_CELL,
 ) -> None:
-    """Write ``text`` onto ``rows[row_idx]`` starting at ``col_idx``."""
+    """Write ``text`` onto ``rows[row_idx]`` starting at ``col_idx``.
+
+    ``columns`` is the grid's maximum width. A row shorter than the text
+    grows on demand, padded with ``fill``, so only rows with overflowing
+    content become wider than the requested width.
+    """
     if row_idx < 0 or row_idx >= len(rows):
         return
     row = rows[row_idx]
@@ -457,9 +484,9 @@ def _draw_text(
         if w == 0:
             # Combining mark attaches to previous non-continuation cell.
             prev_c = c - 1
-            while prev_c >= 0 and prev_c < columns and row[prev_c].char == "":
+            while prev_c >= 0 and prev_c < len(row) and row[prev_c].char == "":
                 prev_c -= 1
-            if 0 <= prev_c < columns:
+            if 0 <= prev_c < len(row):
                 prev = row[prev_c]
                 row[prev_c] = Cell(
                     prev.char + ch,
@@ -479,6 +506,7 @@ def _draw_text(
             break
 
         if c >= 0:
+            _extend_row(row, krow, c + w, fill)
             cell_bg = bg_override if bg_override is not None else row[c].bg
             cell_fg = None if (fg_raw == (0, 0, 0) and cell_bg is None) else fg_raw
             row[c] = Cell(
@@ -502,7 +530,7 @@ class TextBackend:
 
     ``overflow`` controls how lines that exceed ``columns`` are handled:
 
-    - ``"grow"`` (default): widen the rectangular grid to fit overflowing
+    - ``"grow"`` (default): widen the rows that need it to fit overflowing
       text and boxes (``grid.width >= grid.columns``).
     - ``"wrap"``: force-wrap overflowing text runs between grapheme clusters
       (including ``white-space: nowrap`` and ``pre``) so text stays within
@@ -563,8 +591,13 @@ class TextBackend:
         grid_width = max(self.columns, int((max_x + cw - 1e-6) // cw))
         canvas_bg, skip_bg_box = _resolve_canvas_background(root)
         default_cell = Cell(bg=canvas_bg) if canvas_bg is not None else _DEFAULT_CELL
-        rows: list[list[Cell]] = [[default_cell] * grid_width for _ in range(num_rows)]
-        link_keys: list[list[int]] = [[0] * grid_width for _ in range(num_rows)]
+        # Rows start at the requested width and grow only where content
+        # overflows (``_extend_row``), so one wide line does not make every
+        # row wide: memory stays proportional to the content, not to
+        # rows x widest line.
+        cols = self.columns
+        rows: list[list[Cell]] = [[default_cell] * cols for _ in range(num_rows)]
+        link_keys: list[list[int]] = [[0] * cols for _ in range(num_rows)]
         link_urls: dict[int, str] = {}
         link_key_map: dict[int, int] = {}
 
@@ -611,6 +644,7 @@ class TextBackend:
                 r1 = min(num_rows, round(box.border_box.bottom / ch))
                 for r in range(r0, r1):
                     row = rows[r]
+                    _extend_row(row, link_keys[r], c1, default_cell)
                     for c in range(c0, c1):
                         prev = row[c]
                         row[c] = Cell(
@@ -651,6 +685,7 @@ class TextBackend:
                         False,
                         cur_lurl,
                         cur_lkey,
+                        fill=default_cell,
                     )
 
             # Outside ::marker.
@@ -675,6 +710,7 @@ class TextBackend:
                     cur_st,
                     cur_lurl,
                     cur_lkey,
+                    fill=default_cell,
                 )
 
             # Inline lines.
@@ -750,10 +786,23 @@ class TextBackend:
                         frag_st,
                         frag_lurl,
                         frag_lkey,
+                        fill=default_cell,
                     )
 
             for child in reversed(box.children):
                 if isinstance(child, BlockBox):
                     paint_stack.append((child, cur_ul, cur_st, cur_lkey, cur_lurl))
 
-        return TextGrid(rows, self.columns, link_keys, link_urls, width=grid_width)
+        # Spaces that hang past the requested width (preserved trailing
+        # spaces of a pre-wrap line, CSS Text 3 section 4.1.3) are invisible
+        # unless styled, so they do not widen a row.
+        for r, row in enumerate(rows):
+            if len(row) > cols:
+                end = len(row)
+                while end > cols and _is_blank_overflow(row[end - 1], default_cell):
+                    end -= 1
+                if end < len(row):
+                    del row[end:]
+                    del link_keys[r][end:]
+        width = max((len(row) for row in rows), default=cols)
+        return TextGrid(rows, self.columns, link_keys, link_urls, width=width)

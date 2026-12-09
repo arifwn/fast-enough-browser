@@ -47,7 +47,7 @@ root = page.layout()
 
 # text mode (step 1a): a TextGrid (overflow="grow" or "wrap")
 grid = renderer.TextBackend(columns=80, ascii=False, overflow="grow").render(page)
-# grid.columns is the requested width; grid.width is the actual rectangular row width (>= columns)
+# grid.columns is the requested width; grid.width is the widest row (>= columns)
 # plain text
 print(grid.to_string())
 # plus a numbered list of links, like `lynx -dump`
@@ -91,7 +91,7 @@ One layout engine serves every backend ([ADR 0006](../adr/0006-renderer-display-
 - Snapping happens inside layout, through the measurer's `snap_inline(px)` and `snap_block(px)` (the identity for raster measurers), never in the backend. It applies to margins, padding, border widths and explicit sizes, so every border box starts and ends on the grid. Rounding is half up (`floor(px / unit + 0.5)`), not Python's `round`: the body's 8px margin becomes one column and one row, `p { margin: 1em }` one blank line, `padding-left: 5px` one column.
 - A border width snaps like any length, so a 1px border disappears. Drawing borders with box-drawing characters is a later `TextBackend` feature.
 - Default colors stay unset: a cell's `fg` is `None` only when it equals the default text color (CanvasText, black in css's light-scheme table) **and** the cell's `bg` is `None`, and its `bg` is `None` when it equals Canvas (white) or is transparent. Thus a plain page without author colors produces no color escape sequences and keeps the terminal's own theme, while black text on an explicit non-default background keeps `fg = (0, 0, 0)` so it stays legible. The root element's (or `<body>`'s when root is transparent) background fills the entire canvas grid. Whether to show page colors in full, foreground only or not at all is `ui`'s choice ([modules/ui.md](ui.md), Open questions).
-- Overflow and line breaking: `TextBackend(..., overflow="grow")` (default) widens the rectangular grid (`grid.width >= grid.columns`) to fit overflowing text or boxes; `overflow="wrap"` passes `force_wrap=True` to `Page.layout(...)` so overflowing text runs (including `white-space: nowrap` and `pre`) break between grapheme clusters at `columns` (explicitly wide boxes such as `width: 2000px` still widen the grid). Content left of column 0 (negative margins) is always clipped.
+- Overflow and line breaking: `TextBackend(..., overflow="grow")` (default) lets rows grow past `columns` where text or boxes overflow. Every row holds at least `columns` cells and only rows with overflowing content are longer, so rows may differ in length (`grid.width` is the widest; check `len(row)` before indexing past `columns`). A rectangular grid would cost rows × widest line, which one long word on a long page turns into gigabytes. Unstyled spaces past `columns` (the hanging trailing spaces of `pre-wrap` lines) are trimmed; `overflow="wrap"` passes `force_wrap=True` to `Page.layout(...)` so overflowing text runs (including `white-space: nowrap` and `pre`) break between grapheme clusters at `columns` (explicitly wide boxes such as `width: 2000px` still widen the grid). Content left of column 0 (negative margins) is always clipped.
 - `<img>` shows its `alt` text in brackets (`[logo]`, nothing for an empty alt) until step 1c draws images as cell art.
 
 ## Internal structure
