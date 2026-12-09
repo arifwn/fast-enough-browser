@@ -20,7 +20,14 @@ PUBLIC_MODULES = [
     "fastenough.css.stylesheet",
     "fastenough.css.cascade",
     "fastenough.css.document",
+    "fastenough.renderer",
+    "fastenough.renderer.geometry",
+    "fastenough.renderer.boxes",
+    "fastenough.renderer.page",
+    "fastenough.renderer.fonts.metrics",
+    "fastenough.renderer.backends.text",
     "fastenough.utils.encoding",
+    "fastenough.utils.url",
 ]
 
 _CHECKED_DUNDERS = frozenset(

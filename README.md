@@ -2,7 +2,7 @@
 
 A pure Python HTML parser, DOM tree, and CSS engine with **no runtime dependencies outside the Python standard library**.
 
-`fastenough` is part of an in-progress web browser. Today it ships the HTML/DOM and CSS subsystems (`fastenough.dom`, `fastenough.css`, and `fastenough.utils.encoding`) as standalone, typed libraries.
+`fastenough` is part of an in-progress web browser. Today it ships the HTML/DOM, CSS, and text-mode rendering subsystems (`fastenough.dom`, `fastenough.css`, `fastenough.renderer`, and `fastenough.utils`).
 
 ## Installation
 
@@ -131,9 +131,20 @@ style = resolver.computed_style(doc.query_selector("p"))
 print(css.serialize.serialize_computed("font-size", style["font-size"]))
 ```
 
+### Render HTML to plain or ANSI text
+
+```python
+from fastenough import dom, renderer
+
+doc = dom.parse("<h1>Hello</h1><p>Visit <a href='https://example.com'>Example</a>.</p>")
+page = renderer.Page(doc)
+grid = renderer.TextBackend(columns=40).render(page)
+print(grid.to_string(references=True))
+```
+
 ## What is not there yet
 
-- Layout, painting, and rendering (`renderer`)
+- Display list, painting, raster backend, and PNG output (`renderer` step 1b+)
 - JavaScript engine (`js`)
 - Networking (`net`)
 - Presentational HTML hints

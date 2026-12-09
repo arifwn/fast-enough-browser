@@ -31,9 +31,9 @@ constructable/adopted sheets, live updates after DOM mutations, and
 from __future__ import annotations
 
 import re
-from urllib.parse import urlsplit
 
 from fastenough.utils.encoding import get_encoding
+from fastenough.utils.url import document_base_url
 
 from ._states import HTML_NAMESPACE, _ascii_lower, element_namespace
 from .media import parse_media_query_list
@@ -118,16 +118,6 @@ def _collect_tree_events(document):
     return base_href, events
 
 
-def _document_base_url(url, base_href):
-    """Compute the frozen base URL from the first ``<base href>`` if allowed."""
-    if base_href is None:
-        return url
-    candidate = _resolve_url(url, base_href)
-    if urlsplit(candidate).scheme.lower() in ("data", "javascript"):
-        return url
-    return candidate
-
-
 def _style_element_text(element):
     """Read DOM child text content, falling back to ``text_content`` if absent."""
     text = getattr(element, "child_text_content", _MISSING)
@@ -166,7 +156,7 @@ def document_stylesheets(
     the active CSS style sheet set.
     """
     base_href, events = _collect_tree_events(document)
-    document_base_url = _document_base_url(url, base_href)
+    doc_base_url = document_base_url(url, base_href)
     raw_charset = getattr(document, "character_set", None)
     doc_encoding = (
         get_encoding(raw_charset) if isinstance(raw_charset, str) else None
@@ -196,7 +186,7 @@ def document_stylesheets(
             sheet = _parse_stylesheet(
                 _style_element_text(item),
                 Origin.AUTHOR,
-                base_url=document_base_url,
+                base_url=doc_base_url,
                 loader=loader,
                 environment_encoding=doc_encoding,
                 budget=budget,
@@ -229,7 +219,7 @@ def document_stylesheets(
             continue
 
         alternate = "alternate" in tokens
-        resolved = _resolve_url(document_base_url, href)
+        resolved = _resolve_url(doc_base_url, href)
         title = item.get_attribute("title") or None
         media_list = parse_media_query_list(item.get_attribute("media") or "")
         charset_attr = item.get_attribute("charset")

@@ -127,12 +127,12 @@ fastenough/renderer/
 
 ## Current state
 
-Scaffolded: the package layout above exists with docstrings only, and `tests/test_dependencies.py` checks that `renderer` imports nothing outside the standard library, `css`, `dom` and `utils`.
+Step 1a is implemented (`geometry.py`, `fonts/metrics.py`, `boxes.py`, `layout/text.py`, `layout/inline.py`, `layout/block.py`, `page.py`, `backends/text.py`); the remaining modules (`display_list.py`, `paint.py`, `fonts/bitmap.py`, `backends/raster.py`, `backends/cellart.py`, `backends/surface.py`, `images/`, `terminal/`) are scaffolded with docstrings only. `tests/test_dependencies.py` checks that `renderer` imports nothing outside the standard library, `css`, `dom` and `utils`.
 
 ## Roadmap
 
 1. A headless "render a simple page" milestone, as text and as pixels.
-   - 1a. Box tree, block and inline layout through the `TextMeasurer` protocol, `CellMeasurer`, and `TextBackend` with plain text, styled cells, lynx-style link references and `to_ansi`.
+   - 1a. ~~Box tree, block and inline layout through the `TextMeasurer` protocol, `CellMeasurer`, and `TextBackend` with plain text, styled cells, lynx-style link references and `to_ansi`.~~ Done (`renderer/__init__.py`, `renderer/geometry.py`, `renderer/fonts/metrics.py`, `renderer/boxes.py`, `renderer/layout/text.py`, `renderer/layout/inline.py`, `renderer/layout/block.py`, `renderer/page.py`, `renderer/backends/text.py`, `utils/url.py`, `tests/renderer/*`, `tests/utils/test_url.py`).
    - 1b. Display list, paint (backgrounds, solid borders, text runs, text decorations), the bundled Spleen bitmap font ([ADR 0016](../adr/0016-renderer-bitmap-font-first.md)), `RasterBackend` and `write_png`.
    - 1c. The PNG decoder, `<img>` as a replaced element (loader callback, `width`/`height` attributes, CSS sizes, alt text fallback), scaled `draw_image` in the raster backend, and images as cell art in text mode (half blocks, quadrants, sextants, braille, ASCII ramp, dithering).
    - 1d. `renderer.terminal`: the kitty, iTerm2 and sixel encoders, and image placements reported by `TextBackend` ([ADR 0017](../adr/0017-terminal-output-in-renderer.md)).
@@ -152,3 +152,4 @@ The planned sibling projects in [../architecture.md](../architecture.md#planned-
 - **Rasterizer performance.** Pure Python per-pixel loops are slow. Mitigations: work on spans instead of pixels, use `bytearray` slice assignment for fills, cache rendered glyphs, and accept that `ui` backends will usually draw with toolkit primitives instead.
 - How the text backend represents layout features that do not map onto a grid (overlapping boxes, positioned elements).
 - **Raster speed for the terminal's pixel mode** ([ADR 0012](../adr/0012-terminal-color-images-and-pixel-mode.md)). Pixel mode rasterizes the whole viewport on every change, so it is the most demanding user of `RasterBackend`. Rasterizing a strip taller than the viewport, painting only damaged regions and caching glyphs all help; whether pure Python is fast enough for comfortable scrolling is not known yet.
+- **Step 1a layout and rendering gaps.** Presentational HTML hints (`<ol start>`, `reversed`, `<li value>`, `<font>`, `<center>`, `align=`) do not reach CSS yet; unsupported display types (`table*`, `flex`, `grid`, `flow-root`, `ruby*` as block, `inline-block`/`inline-table`/`inline-flex`/`inline-grid` as inline) and floated/positioned boxes lay out in normal flow; `list-style-type` values outside `disc`/`circle`/`square`/`decimal`/`lower-alpha`/`upper-alpha`/`lower-roman`/`upper-roman` fall back to `decimal`; `counter()`/`counters()` in `content` are not evaluated; box-drawing borders in text mode are deferred to step 2; and `<hr>` uses a text-backend special case (1 row of `─`/`-` across its content box) because 1px borders snap to 0 cells.

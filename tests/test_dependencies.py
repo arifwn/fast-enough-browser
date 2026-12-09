@@ -24,6 +24,7 @@ CORE_MODULES = [
     "fastenough.renderer",
     "fastenough.utils",
     "fastenough.utils.encoding",
+    "fastenough.utils.url",
     # Not core, but importing them must not pull in a toolkit: shells load lazily.
     "fastenough.ui",
     "fastenough.browser",

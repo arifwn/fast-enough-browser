@@ -162,3 +162,25 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | `decode_with_bom` | Decode bytes, honoring any BOM before falling back to a given encoding. | 0.x |
 | `utf8_decode` | Decode UTF-8 bytes, stripping a leading UTF-8 BOM if present. | 0.x |
 | `utf8_decode_without_bom` | Decode UTF-8 bytes without stripping a leading BOM. | 0.x |
+
+## `fastenough.utils.url`
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `resolve_url` | Resolve an `href` against a base URL when present. | 0.x |
+| `document_base_url` | Compute the frozen document base URL from the first `<base href>`. | 0.x |
+
+## `fastenough.renderer`
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `Page` | Document prepared with stylesheets, per-width `StyleResolver`s, and cached layouts. | 0.x |
+| `TextBackend` | Render a `Page` into a `TextGrid` of styled character cells. | 0.x |
+| `TextGrid` | 2D grid of `Cell`s with `.to_string(references=...)` and `.to_ansi(depth=...)`. | 0.x |
+| `Cell` | Immutable character cell with `fg`, `bg`, `bold`, `italic`, `underline`, `strike`, `link`. | 0.x |
+| `CellMeasurer` | Character-grid `TextMeasurer` (8×16 px cells, East Asian width, half-up snapping). | 0.x |
+| `TextMeasurer` | Protocol for text measurement and layout length snapping. | 0.x |
+| `TextMetrics` | Measured text run dimensions (`width`, `height`, `ascent`, `descent`). | 0.x |
+| `Point`, `Size`, `Edges`, `Rect` | Immutable CSS-pixel geometry types. | 0.x |
+| `Box`, `BlockBox`, `InlineBox`, `TextBox`, `LineBreakBox`, `MarkerBox` | Layout box tree node classes. | 0.x |
+| `LineBox`, `InlineFragment` | Laid-out line box and inline fragment records. | 0.x |
