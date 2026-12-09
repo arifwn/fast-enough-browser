@@ -758,7 +758,8 @@ def test_unknown_properties_are_invalid():
         # A well-formed var() is valid at parse time whatever it will find.
         ("color", "var(--x, blue)", None),
         ("made-up", "value", "unknown property"),
-        ("CLIP-PATH", "inset(1deg)", "unknown property"),
+        ("CONTAIN", "layout", "unknown property"),
+        ("CLIP-PATH", "inset(1deg)", "invalid value"),
         ("FILTER", "blur(1deg)", "invalid value"),
         ("-webkit-box-shadow", "1px 2px", "unknown property"),
         # An unknown name is unknown even when its var() is well formed.
@@ -791,7 +792,8 @@ def test_declaration_status(name, value, status):
         ("font-stretch", True),
         ("--custom", False),
         ("filter", True),
-        ("clip-path", False),
+        ("clip-path", True),
+        ("contain", False),
     ],
 )
 def test_is_supported(name, supported):
@@ -839,7 +841,7 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
                 dropped[declaration.name] += 1
 
     assert total == 219
-    assert sum(dropped.values()) == 8
+    assert sum(dropped.values()) == 6
     # Step 9a made ten of the 23 previously dropped declarations valid:
     # cursor (line 170), outline (171), the three align-content values
     # (437, 441, 444), the three justify-self values (480, 483, 486),
@@ -848,7 +850,8 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
     # valid. Step 9g restored the HTML Standard's logical declarations,
     # collapsing 26 two-declaration physical pairs into 1-declaration
     # logical shorthands (245 -> 219). Step 9h made counter-reset and
-    # counter-increment valid (10 -> 8). Everything still dropped is an
+    # counter-increment valid (10 -> 8). Step 9i made overflow-clip-margin
+    # (393, 396) valid (8 -> 6). Everything still dropped is an
     # unsupported property name.
     assert sorted(dropped) == [
         "contain",
@@ -856,7 +859,6 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
         "content-visibility",
         "display-outside",
         "field-sizing",
-        "overflow-clip-margin",
     ]
     assert not any(properties.is_supported(name) for name in dropped)
 
@@ -2844,3 +2846,110 @@ def test_font_variant_and_font_synthesis_shorthands():
         "font-synthesis-small-caps": "none",
         "font-synthesis-position": "none",
     }
+
+
+# -- Roadmap step 9i: overflow/scroll, clip-path/shapes, masks ---------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("overflow-block", "scroll"),
+        ("overflow-inline", "clip"),
+        ("overflow-clip-margin", "10px"),
+        ("overflow-clip-margin", "content-box"),
+        ("overflow-clip-margin", "border-box 4px"),
+        ("overflow-clip-margin", "8px padding-box"),
+        ("scroll-margin", "-10px 20px"),
+        ("scroll-margin-block", "1em 2em"),
+        ("scroll-margin-inline", "5px"),
+        ("scroll-padding", "auto 10px 5%"),
+        ("scroll-padding-block", "10px auto"),
+        ("scroll-padding-inline", "0px"),
+        ("scroll-behavior", "smooth"),
+        ("scroll-snap-type", "none"),
+        ("scroll-snap-type", "x"),
+        ("scroll-snap-type", "y mandatory"),
+        ("scroll-snap-type", "both proximity"),
+        ("scroll-snap-align", "start"),
+        ("scroll-snap-align", "center end"),
+        ("scroll-snap-stop", "always"),
+        ("overscroll-behavior", "contain none"),
+        ("overscroll-behavior-block", "chain"),
+        ("overscroll-behavior-inline", "auto"),
+        ("scrollbar-gutter", "auto"),
+        ("scrollbar-gutter", "stable"),
+        ("scrollbar-gutter", "both-edges stable"),
+        ("scrollbar-width", "thin"),
+        ("scrollbar-color", "auto"),
+        ("scrollbar-color", "red blue"),
+        ("text-orientation", "upright"),
+        ("clip-path", "none"),
+        ("clip-path", "url(#clip)"),
+        ("clip-path", "fill-box"),
+        ("clip-path", "inset(10px 20px round 5px / 10px)"),
+        ("clip-path", "circle(50% at left 10px top 20px)"),
+        ("clip-path", "ellipse(closest-side farthest-side at center)"),
+        ("clip-path", "polygon(evenodd, 0 0, 100% 0, 50% 100%)"),
+        ("clip-path", 'path(evenodd, "M 0 0 L 10 10 Z")'),
+        ("clip-path", "rect(10px auto 20px 5px) border-box"),
+        ("clip-path", "xywh(10% 20% 50% 40% round 4px)"),
+        ("shape-outside", "none"),
+        ("shape-outside", "margin-box"),
+        ("shape-outside", "circle(10px) padding-box"),
+        ("shape-outside", "linear-gradient(red, blue)"),
+        ("shape-margin", "12px"),
+        ("shape-image-threshold", "0.5"),
+        ("mask-image", "none, url(a.png), linear-gradient(black, transparent)"),
+        ("mask-mode", "alpha, luminance, match-source"),
+        ("mask-repeat", "repeat-x, no-repeat space"),
+        ("mask-position", "center, right 10px bottom 20px"),
+        ("mask-clip", "border-box, no-clip, view-box"),
+        ("mask-origin", "content-box, fill-box"),
+        ("mask-size", "cover, 50% auto"),
+        ("mask-composite", "add, subtract, intersect, exclude"),
+        ("mask-type", "alpha"),
+        ("mask", "none"),
+        ("mask", "url(m.svg) center / contain no-repeat border-box no-clip add alpha"),
+        ("-webkit-mask", "url(m.png) no-repeat"),
+        ("-webkit-mask-image", "url(m.png)"),
+        ("-webkit-mask-position", "10px 20px"),
+        ("-webkit-mask-repeat", "no-repeat"),
+        ("-webkit-mask-size", "cover"),
+        ("-webkit-mask-origin", "padding-box"),
+        ("-webkit-mask-clip", "no-clip"),
+        ("-webkit-mask-composite", "intersect"),
+    ],
+)
+def test_9i_valid_declarations(name, value):
+    assert properties.parse_declaration(name, value) is not None
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("overflow-clip-margin", "-1px"),
+        ("overflow-clip-margin", "margin-box"),
+        ("scroll-margin", "10%"),
+        ("scroll-padding", "-5px"),
+        ("scroll-snap-type", "mandatory"),
+        ("scroll-snap-type", "none mandatory"),
+        ("scroll-snap-align", "start center end"),
+        ("scrollbar-gutter", "both-edges"),
+        ("scrollbar-color", "red"),
+        ("text-orientation", "horizontal"),
+        ("clip-path", "circle(10px 20px)"),
+        ("clip-path", "ellipse(10px)"),
+        ("clip-path", "circle(-5px)"),
+        ("clip-path", "polygon(evenodd)"),
+        ("clip-path", "xywh(0 0 -10px 10px)"),
+        ("clip-path", "inset(10px) no-clip"),
+        ("shape-outside", "fill-box"),
+        ("shape-margin", "-1px"),
+        ("mask-origin", "no-clip"),
+        ("mask", "url(a.png) border-box padding-box content-box"),
+        ("mask", "url(a.png) no-clip no-clip"),
+    ],
+)
+def test_9i_invalid_declarations(name, value):
+    assert properties.parse_declaration(name, value) is None

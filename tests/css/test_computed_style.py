@@ -1107,3 +1107,81 @@ def test_9h_interner_distinguishes_filter_and_font_language_override():
     assert p1["font-language-override"] == "normal"
     assert p2["font-language-override"] == ("normal",)
     assert p3["filter"] != p4["filter"] or p3["filter"][0].arguments[0] == 0.0
+
+
+def test_9i_computed_values_and_interner():
+    document = parse(
+        "<!DOCTYPE html><html><body>"
+        '<div id="parent">'
+        '<p id="p1"></p><p id="p2"></p><p id="p3"></p><p id="p4"></p>'
+        "</div></body></html>"
+    )
+    sheet = css.parse_stylesheet(
+        """
+        #parent {
+            scrollbar-color: rgb(1, 2, 3) rgb(4, 5, 6);
+            text-orientation: upright;
+        }
+        #p1 {
+            clip-path: rect(10px 20% auto 5px);
+            shape-image-threshold: 2.5;
+            overflow-clip-margin: border-box calc(-5px);
+        }
+        #p2 {
+            clip-path: rect(10px 20% auto 6px);
+        }
+        #p3 {
+            clip-path: xywh(10% 20% 30% 40% round 0px);
+        }
+        #p4 {
+            clip-path: circle(at bottom right);
+            shape-outside: ellipse(1em 2em at center);
+            font-size: 10px;
+        }
+        """
+    )
+    resolver = css.StyleResolver(user_agent=(), author=sheet)
+    p1 = resolver.computed_style(document.query_selector("#p1"))
+    p2 = resolver.computed_style(document.query_selector("#p2"))
+    p3 = resolver.computed_style(document.query_selector("#p3"))
+    p4 = resolver.computed_style(document.query_selector("#p4"))
+
+    # Sibling interner: differing in one shape argument produces distinct styles.
+    assert p1 is not p2
+    assert p1["clip-path"] != p2["clip-path"]
+
+    # Inherited scrollbar-color & text-orientation.
+    assert p1["scrollbar-color"] == values.ScrollbarColor(
+        values.Color(1, 2, 3, 1.0), values.Color(4, 5, 6, 1.0)
+    )
+    assert p1["text-orientation"] == "upright"
+
+    # Clamping.
+    assert p1["shape-image-threshold"] == 1.0
+    assert p1["overflow-clip-margin"] == values.OverflowClipMargin("border-box", 0.0)
+
+    # rect() and xywh() compute to InsetShape.
+    assert isinstance(p1["clip-path"], values.InsetShape)
+    assert p1["clip-path"].top == 10.0
+    assert p1["clip-path"].right == values.Percentage(80.0)
+    assert p1["clip-path"].bottom == values.Percentage(0.0)
+    assert p1["clip-path"].left == 5.0
+
+    assert p3["clip-path"] == values.InsetShape(
+        values.Percentage(20.0),
+        values.Percentage(60.0),
+        values.Percentage(40.0),
+        values.Percentage(10.0),
+        None,
+    )
+
+    # circle() / ellipse() positions and lengths.
+    assert p4["clip-path"] == values.CircleShape(
+        "closest-side",
+        values.Position(values.Percentage(100.0), values.Percentage(100.0)),
+    )
+    assert p4["shape-outside"] == values.EllipseShape(
+        10.0,
+        20.0,
+        values.Position(values.Percentage(50.0), values.Percentage(50.0)),
+    )

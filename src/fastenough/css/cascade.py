@@ -128,6 +128,7 @@ from .media import MediaContext
 from .protocols import SelectableElement
 from .stylesheet import (
     AnonymousLayer,
+    FontFaceRule,
     ImportRule,
     KeyframesRule,
     LayerBlockRule,
@@ -893,6 +894,7 @@ class StyleResolver:
         # for the layer-order decision. A sheet without keyframes pays one
         # empty list.
         self._keyframe_candidates = []
+        self._font_face_candidates = []
         for origin, sheets in self.stylesheets.items():
             for order, sheet in enumerate(sheets):
                 self._index_sheet(sheet, origin, order)
@@ -911,6 +913,7 @@ class StyleResolver:
         }
         self._any_layers = any(self._has_layers.values())
         self._keyframes = self._build_keyframes()
+        self._font_faces, self._font_faces_by_family = self._build_font_faces()
 
     def _build_keyframes(self):
         """Pick the winning ``@keyframes`` definition per name and origin.
@@ -954,6 +957,48 @@ class StyleResolver:
             if rule is not None:
                 return rule
         return None
+
+    def _build_font_faces(self):
+        """Order usable ``@font-face`` rules by cascade precedence.
+
+        CSS Fonts 4 section 4.1 & CSS Cascade 5 section 6.4: a rule without
+        both ``font-family`` and ``src`` is never used; all usable faces stay
+        available, and conflicting definitions of the same family and
+        descriptors resolve by origin, cascade layer, sheet order and source
+        order. Returning highest-precedence first lets a font matcher pick
+        the first matching face.
+        """
+        ordered = sorted(
+            self._font_face_candidates,
+            key=lambda item: (
+                _ORIGIN_RANKS[item[0]][0],
+                self._layer_position[item[0]].get(item[2].layer, -1),
+                item[1],
+                item[2].source_order,
+            ),
+            reverse=True,
+        )
+        all_faces = tuple(item[2] for item in ordered)
+        by_family = {}
+        for rule in all_faces:
+            key = rule.descriptors["font-family"].casefold()
+            by_family.setdefault(key, []).append(rule)
+        return all_faces, {k: tuple(v) for k, v in by_family.items()}
+
+    def font_faces(self, family: str | None = None) -> tuple[FontFaceRule, ...]:
+        """Usable :class:`FontFaceRule` objects in precedence order.
+
+        Returns rules with both ``font-family`` and ``src`` from enabled
+        stylesheets and matching conditional rules, ordered highest cascade
+        precedence first (author unlayered latest, then author layers in
+        descending layer order, then user, then user-agent). When
+        ``family`` is given, filters case-insensitively to that family name.
+        """
+        if family is None:
+            return self._font_faces
+        if not isinstance(family, str):
+            return ()
+        return self._font_faces_by_family.get(family.casefold(), ())
 
     def _declare_layer(self, origin, path):
         """Record that ``path`` was declared, prefix layers first."""
@@ -1046,6 +1091,10 @@ class StyleResolver:
                 continue
             if isinstance(rule, KeyframesRule):
                 self._keyframe_candidates.append((origin, order, rule))
+                continue
+            if isinstance(rule, FontFaceRule):
+                if "font-family" in rule.descriptors and "src" in rule.descriptors:
+                    self._font_face_candidates.append((origin, order, rule))
                 continue
             if not isinstance(rule, StyleRule):
                 continue

@@ -88,7 +88,9 @@ __all__ = [
     "URL",
     "Angle",
     "AttrValue",
+    "BasicShapeBox",
     "Calc",
+    "CircleShape",
     "Color",
     "ColorFunction",
     "ColorHint",
@@ -99,27 +101,41 @@ __all__ = [
     "CounterValue",
     "CountersValue",
     "CubicBezier",
+    "EllipseShape",
     "FilterFunction",
     "Flex",
+    "FontDescriptorRange",
+    "FontSrcLocal",
+    "FontSrcUrl",
+    "FontStyleRange",
     "GenericFamily",
     "GridLine",
     "GridSubgrid",
     "GridTrackList",
+    "InsetShape",
     "Length",
     "LinearEasing",
     "LinearGradient",
     "MarkerString",
     "Number",
+    "OverflowClipMargin",
+    "PathShape",
     "Percentage",
+    "PolygonShape",
     "Position",
     "QuoteKeyword",
     "RadialGradient",
+    "RectShape",
+    "ScrollSnapAlign",
+    "ScrollSnapType",
+    "ScrollbarColor",
     "Steps",
     "Time",
     "TrackFitContent",
     "TrackMinMax",
     "TrackRepeat",
     "TransformFunction",
+    "XywhShape",
     "angle_to_degrees",
     "convert_color",
     "is_color",
@@ -717,6 +733,201 @@ class MarkerString:
 
     def __repr__(self) -> str:
         return f"MarkerString({self.value!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class FontSrcUrl:
+    """One ``url()`` entry in a ``@font-face`` ``src`` descriptor."""
+
+    url: URL
+    format: str | None = None
+    tech: tuple[str, ...] = ()
+
+    def __repr__(self) -> str:
+        return f"FontSrcUrl({self.url!r}, {self.format!r}, {self.tech!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class FontSrcLocal:
+    """One ``local()`` entry in a ``@font-face`` ``src`` descriptor."""
+
+    name: str
+
+    def __repr__(self) -> str:
+        return f"FontSrcLocal({self.name!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class FontStyleRange:
+    """An oblique angle or angle range (in degrees) for ``@font-face`` ``font-style``."""
+
+    start: float
+    end: float
+
+    def __repr__(self) -> str:
+        return f"FontStyleRange({self.start}, {self.end})"
+
+
+@dataclass(frozen=True, slots=True)
+class FontDescriptorRange:
+    """A two-value range for ``@font-face`` ``font-weight`` or ``font-width``."""
+
+    start: float | Percentage
+    end: float | Percentage
+
+    def __repr__(self) -> str:
+        return f"FontDescriptorRange({self.start!r}, {self.end!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class OverflowClipMargin:
+    """``overflow-clip-margin``: ``<visual-box>`` paired with a non-negative length."""
+
+    box: str
+    length: Length | float | Calc
+
+    def __repr__(self) -> str:
+        return f"OverflowClipMargin({self.box!r}, {self.length!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class ScrollSnapType:
+    """Non-``none`` ``scroll-snap-type``: axis keyword and strictness."""
+
+    axis: str
+    strictness: str = "proximity"
+
+    def __repr__(self) -> str:
+        return f"ScrollSnapType({self.axis!r}, {self.strictness!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class ScrollSnapAlign:
+    """``scroll-snap-align``: block and inline alignment keywords."""
+
+    block: str
+    inline: str
+
+    def __repr__(self) -> str:
+        return f"ScrollSnapAlign({self.block!r}, {self.inline!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class ScrollbarColor:
+    """Non-``auto`` ``scrollbar-color``: thumb and track colors."""
+
+    thumb: Any
+    track: Any
+
+    def __repr__(self) -> str:
+        return f"ScrollbarColor({self.thumb!r}, {self.track!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class InsetShape:
+    """``inset(...)`` basic shape (CSS Shapes 1)."""
+
+    top: Any
+    right: Any
+    bottom: Any
+    left: Any
+    radii: tuple | None = None
+
+    def __repr__(self) -> str:
+        return (
+            f"InsetShape({self.top!r}, {self.right!r}, {self.bottom!r},"
+            f" {self.left!r}, {self.radii!r})"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class RectShape:
+    """Specified ``rect(...)`` basic shape (computes to :class:`InsetShape`)."""
+
+    top: Any
+    right: Any
+    bottom: Any
+    left: Any
+    radii: tuple | None = None
+
+    def __repr__(self) -> str:
+        return (
+            f"RectShape({self.top!r}, {self.right!r}, {self.bottom!r},"
+            f" {self.left!r}, {self.radii!r})"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class XywhShape:
+    """Specified ``xywh(...)`` basic shape (computes to :class:`InsetShape`)."""
+
+    x: Any
+    y: Any
+    width: Any
+    height: Any
+    radii: tuple | None = None
+
+    def __repr__(self) -> str:
+        return (
+            f"XywhShape({self.x!r}, {self.y!r}, {self.width!r},"
+            f" {self.height!r}, {self.radii!r})"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class CircleShape:
+    """``circle(...)`` basic shape (CSS Shapes 1)."""
+
+    radius: Any
+    position: Position
+
+    def __repr__(self) -> str:
+        return f"CircleShape({self.radius!r}, {self.position!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class EllipseShape:
+    """``ellipse(...)`` basic shape (CSS Shapes 1)."""
+
+    rx: Any
+    ry: Any
+    position: Position
+
+    def __repr__(self) -> str:
+        return f"EllipseShape({self.rx!r}, {self.ry!r}, {self.position!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class PolygonShape:
+    """``polygon(...)`` basic shape (CSS Shapes 1)."""
+
+    fill_rule: str
+    points: tuple[tuple[Any, Any], ...]
+
+    def __repr__(self) -> str:
+        return f"PolygonShape({self.fill_rule!r}, {self.points!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class PathShape:
+    """``path(...)`` basic shape (CSS Shapes 1/2)."""
+
+    fill_rule: str
+    path: str
+
+    def __repr__(self) -> str:
+        return f"PathShape({self.fill_rule!r}, {self.path!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class BasicShapeBox:
+    """A ``<basic-shape>`` paired with a reference box keyword."""
+
+    shape: Any
+    box: str
+
+    def __repr__(self) -> str:
+        return f"BasicShapeBox({self.shape!r}, {self.box!r})"
 
 
 # Length units. Conversion factors are applied by the cascade; this table is

@@ -267,6 +267,29 @@ def _equal_values(first, second):
         return _equal_values(first.items, second.items) and _equal_values(
             first.alt, second.alt
         )
+    if isinstance(first, values.ScrollbarColor) and isinstance(
+        second, values.ScrollbarColor
+    ):
+        return _equal_values(first.thumb, second.thumb) and _equal_values(
+            first.track, second.track
+        )
+    if isinstance(first, values.OverflowClipMargin) and isinstance(
+        second, values.OverflowClipMargin
+    ):
+        return first.box == second.box and _equal_values(first.length, second.length)
+    if type(first) is type(second) and type(first) in (
+        values.InsetShape,
+        values.RectShape,
+        values.XywhShape,
+        values.CircleShape,
+        values.EllipseShape,
+        values.PolygonShape,
+        values.BasicShapeBox,
+    ):
+        return all(
+            _equal_values(getattr(first, f), getattr(second, f))
+            for f in type(first).__dataclass_fields__
+        )
     if isinstance(first, values.ColorStop) and isinstance(second, values.ColorStop):
         return _equal_values(first.color, second.color) and _equal_values(
             first.positions, second.positions
@@ -1176,6 +1199,105 @@ _CATEGORY_PROBES = (
         "font-palette",
         "--my-palette",
         lambda rng: rng.choice(("normal", "light", "dark", "--my-palette")),
+    ),
+    # Roadmap step 9i: overflow/scroll, clip-path/shapes, masks.
+    (
+        "overflow-clip-margin",
+        "border-box 4px",
+        lambda rng: rng.choice(
+            ("0px", "content-box", f"padding-box {_length(rng)}", "border-box 4px")
+        ),
+    ),
+    (
+        "scroll-snap-type",
+        "x mandatory",
+        lambda rng: rng.choice(("none", "x", "y mandatory", "both proximity")),
+    ),
+    (
+        "scroll-snap-align",
+        "start center",
+        lambda rng: rng.choice(("none", "start", "center end", "start end")),
+    ),
+    (
+        "scrollbar-gutter",
+        "stable both-edges",
+        lambda rng: rng.choice(("auto", "stable", "stable both-edges")),
+    ),
+    (
+        "scrollbar-color",
+        "red blue",
+        lambda rng: rng.choice(
+            ("auto", f"{rng.choice(_COLORS)} {rng.choice(_COLORS)}")
+        ),
+    ),
+    (
+        "scroll-behavior",
+        "smooth",
+        lambda rng: rng.choice(("auto", "smooth")),
+    ),
+    (
+        "scroll-snap-stop",
+        "always",
+        lambda rng: rng.choice(("normal", "always")),
+    ),
+    (
+        "overscroll-behavior",
+        "chain",
+        lambda rng: rng.choice(("auto", "contain", "none", "chain")),
+    ),
+    (
+        "scrollbar-width",
+        "thin",
+        lambda rng: rng.choice(("auto", "thin", "none")),
+    ),
+    (
+        "text-orientation",
+        "upright",
+        lambda rng: rng.choice(("mixed", "upright", "sideways")),
+    ),
+    (
+        "basic-shape",
+        "inset(10px)",
+        lambda rng: rng.choice(
+            (
+                "inset(10px 20px round 4px)",
+                "circle(50% at left 10px top 20px)",
+                "ellipse(10px 20px at center)",
+                "polygon(evenodd, 0px 0px, 100% 0px, 50% 100%)",
+                'path("M 0 0 L 10 10 Z")',
+                "rect(10px auto 20px 5px)",
+                "xywh(10% 20% 30% 40%)",
+                "border-box",
+                "inset(4px) padding-box",
+            )
+        ),
+    ),
+    (
+        "mask-mode",
+        "alpha",
+        lambda rng: rng.choice(
+            ("alpha", "luminance", "match-source", "alpha, luminance")
+        ),
+    ),
+    (
+        "mask-clip",
+        "no-clip",
+        lambda rng: rng.choice(("border-box", "no-clip", "content-box, view-box")),
+    ),
+    (
+        "mask-origin",
+        "fill-box",
+        lambda rng: rng.choice(("border-box", "padding-box", "fill-box, stroke-box")),
+    ),
+    (
+        "mask-composite",
+        "intersect",
+        lambda rng: rng.choice(("add", "subtract", "intersect, exclude")),
+    ),
+    (
+        "mask-type",
+        "alpha",
+        lambda rng: rng.choice(("luminance", "alpha")),
     ),
 )
 

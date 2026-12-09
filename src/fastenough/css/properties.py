@@ -132,6 +132,7 @@ __all__ = [
     "declaration_status",
     "is_supported",
     "parse_declaration",
+    "parse_font_face_descriptor",
 ]
 
 CSS_WIDE_KEYWORDS = frozenset({"initial", "inherit", "unset", "revert", "revert-layer"})
@@ -5478,6 +5479,163 @@ def _build_longhands():
         )
     )
 
+    # Roadmap step 9i: overflow, scroll and writing-mode longhands.
+    add(_property("overflow-block", False, "visible", _keyword_set(*_OVERFLOWS)))
+    add(_property("overflow-inline", False, "visible", _keyword_set(*_OVERFLOWS)))
+    add(
+        _property(
+            "overflow-clip-margin",
+            False,
+            values.OverflowClipMargin("padding-box", values.Length(0.0, "px")),
+            _parse_overflow_clip_margin,
+            _compute_overflow_clip_margin,
+        )
+    )
+    scroll_margin_parser = _length(allow_negative=True)
+    scroll_padding_parser = _length_percentage(allow_auto=True, allow_negative=False)
+    for side in ("top", "right", "bottom", "left"):
+        add(
+            _property(
+                f"scroll-margin-{side}",
+                False,
+                values.Length(0.0, "px"),
+                scroll_margin_parser,
+                _compute_length,
+            )
+        )
+        add(
+            _property(
+                f"scroll-padding-{side}",
+                False,
+                "auto",
+                scroll_padding_parser,
+                _compute_length_percentage,
+            )
+        )
+    for side in ("block-start", "block-end", "inline-start", "inline-end"):
+        add(
+            _property(
+                f"scroll-margin-{side}",
+                False,
+                values.Length(0.0, "px"),
+                scroll_margin_parser,
+                _compute_length,
+            )
+        )
+        add(
+            _property(
+                f"scroll-padding-{side}",
+                False,
+                "auto",
+                scroll_padding_parser,
+                _compute_length_percentage,
+            )
+        )
+    add(_property("scroll-behavior", False, "auto", _keyword_set(*_SCROLL_BEHAVIORS)))
+    add(_property("scroll-snap-type", False, "none", _parse_scroll_snap_type))
+    add(
+        _property(
+            "scroll-snap-align",
+            False,
+            values.ScrollSnapAlign("none", "none"),
+            _parse_scroll_snap_align,
+        )
+    )
+    add(
+        _property(
+            "scroll-snap-stop", False, "normal", _keyword_set(*_SCROLL_SNAP_STOPS)
+        )
+    )
+    for axis in ("x", "y", "block", "inline"):
+        add(
+            _property(
+                f"overscroll-behavior-{axis}",
+                False,
+                "auto",
+                _keyword_set(*_OVERSCROLL_BEHAVIORS),
+            )
+        )
+    add(_property("scrollbar-gutter", False, "auto", _parse_scrollbar_gutter))
+    add(_property("scrollbar-width", False, "auto", _keyword_set(*_SCROLLBAR_WIDTHS)))
+    add(
+        _property(
+            "scrollbar-color",
+            True,
+            "auto",
+            _parse_scrollbar_color,
+            _compute_scrollbar_color,
+        )
+    )
+    add(_property("text-orientation", True, "mixed", _keyword_set(*_TEXT_ORIENTATIONS)))
+
+    # Roadmap step 9i: clip-path and shapes.
+    add(_property("clip-path", False, "none", _parse_clip_path, _compute_clip_path))
+    add(
+        _property(
+            "shape-outside", False, "none", _parse_shape_outside, _compute_shape_outside
+        )
+    )
+    add(
+        _property(
+            "shape-margin",
+            False,
+            values.Length(0.0, "px"),
+            _length_percentage(allow_negative=False),
+            _compute_nonneg_lp,
+        )
+    )
+    add(
+        _property(
+            "shape-image-threshold",
+            False,
+            0.0,
+            _parse_opacity,
+            _compute_opacity,
+        )
+    )
+
+    # Roadmap step 9i: masks (CSS Masking 1).
+    add(
+        _property(
+            "mask-image",
+            False,
+            ("none",),
+            _parse_background_image,
+            _compute_image_list,
+        )
+    )
+    add(_property("mask-mode", False, ("match-source",), _keyword_list(_MASK_MODES)))
+    add(
+        _property(
+            "mask-repeat",
+            False,
+            (("repeat", "repeat"),),
+            _parse_background_repeat,
+        )
+    )
+    add(
+        _property(
+            "mask-position",
+            False,
+            (values.Position(values.Percentage(0.0), values.Percentage(0.0)),),
+            _parse_background_position,
+            _compute_position_list,
+        )
+    )
+    add(_property("mask-clip", False, ("border-box",), _keyword_list(_MASK_CLIPS)))
+    add(_property("mask-origin", False, ("border-box",), _keyword_list(_COORD_BOXES)))
+    add(
+        _property(
+            "mask-size",
+            False,
+            (("auto", "auto"),),
+            _parse_background_size,
+            _compute_background_size,
+        )
+    )
+    add(_property("mask-composite", False, ("add",), _keyword_list(_MASK_COMPOSITES)))
+    add(_property("mask-type", False, "luminance", _keyword_set(*_MASK_TYPES)))
+
     # Roadmap step 9g: logical properties (CSS Logical Properties 1).
     add(_property("inline-size", False, "auto", size, _compute_length_percentage))
     add(_property("block-size", False, "auto", size, _compute_length_percentage))
@@ -5658,6 +5816,525 @@ def _border_shorthand(sides):
         return result
 
     return parse
+
+
+_VISUAL_BOXES = frozenset({"content-box", "padding-box", "border-box"})
+_OVERSCROLL_BEHAVIORS = ("auto", "contain", "none", "chain")
+_SCROLL_BEHAVIORS = ("auto", "smooth")
+_SCROLL_SNAP_AXES = frozenset({"x", "y", "block", "inline", "both", "pair"})
+_SCROLL_SNAP_STRICTNESS = frozenset({"mandatory", "proximity"})
+_SCROLL_SNAP_ALIGNS = frozenset({"none", "start", "end", "center"})
+_SCROLL_SNAP_STOPS = ("normal", "always")
+_SCROLLBAR_WIDTHS = ("auto", "thin", "none")
+_TEXT_ORIENTATIONS = ("mixed", "upright", "sideways")
+
+
+def _parse_overflow_clip_margin(items):
+    components = _significant(items)
+    if not 1 <= len(components) <= 2:
+        return None
+    box = None
+    length = None
+    length_parser = _length(allow_negative=False)
+    for comp in components:
+        if isinstance(comp, tokenizer.IdentToken):
+            kw = _ascii_lower(comp.value)
+            if kw in _VISUAL_BOXES and box is None:
+                box = kw
+                continue
+            return None
+        parsed_len = length_parser([comp])
+        if parsed_len is not None and length is None:
+            length = parsed_len
+            continue
+        return None
+    return values.OverflowClipMargin(
+        "padding-box" if box is None else box,
+        values.Length(0.0, "px") if length is None else length,
+    )
+
+
+def _compute_overflow_clip_margin(value, context):
+    return values.OverflowClipMargin(
+        value.box,
+        max(0.0, _compute_length(value.length, context)),
+    )
+
+
+def _parse_scroll_snap_type(items):
+    components = _significant(items)
+    if not 1 <= len(components) <= 2:
+        return None
+    if not all(isinstance(c, tokenizer.IdentToken) for c in components):
+        return None
+    first = _ascii_lower(components[0].value)
+    if len(components) == 1:
+        if first == "none":
+            return "none"
+        if first in _SCROLL_SNAP_AXES:
+            return values.ScrollSnapType(first, "proximity")
+        return None
+    if first not in _SCROLL_SNAP_AXES:
+        return None
+    second = _ascii_lower(components[1].value)
+    if second not in _SCROLL_SNAP_STRICTNESS:
+        return None
+    return values.ScrollSnapType(first, second)
+
+
+def _parse_scroll_snap_align(items):
+    components = _significant(items)
+    if not 1 <= len(components) <= 2:
+        return None
+    if not all(isinstance(c, tokenizer.IdentToken) for c in components):
+        return None
+    first = _ascii_lower(components[0].value)
+    if first not in _SCROLL_SNAP_ALIGNS:
+        return None
+    second = _ascii_lower(components[1].value) if len(components) == 2 else first
+    if second not in _SCROLL_SNAP_ALIGNS:
+        return None
+    return values.ScrollSnapAlign(first, second)
+
+
+def _parse_scrollbar_gutter(items):
+    components = _significant(items)
+    if not 1 <= len(components) <= 2:
+        return None
+    if not all(isinstance(c, tokenizer.IdentToken) for c in components):
+        return None
+    kws = [_ascii_lower(c.value) for c in components]
+    if len(kws) == 1:
+        return kws[0] if kws[0] in ("auto", "stable") else None
+    if set(kws) == {"stable", "both-edges"}:
+        return "stable both-edges"
+    return None
+
+
+def _parse_scrollbar_color(items):
+    components = _significant(items)
+    if len(components) == 1 and isinstance(components[0], tokenizer.IdentToken):
+        return "auto" if _ascii_lower(components[0].value) == "auto" else None
+    if len(components) != 2:
+        return None
+    thumb = values.parse_color([components[0]])
+    track = values.parse_color([components[1]])
+    if thumb is None or track is None:
+        return None
+    return values.ScrollbarColor(thumb, track)
+
+
+def _compute_scrollbar_color(value, context):
+    if value == "auto":
+        return "auto"
+    return values.ScrollbarColor(
+        _compute_color(value.thumb, context),
+        _compute_color(value.track, context),
+    )
+
+
+def _parse_overscroll_behavior(items):
+    components = _significant(items)
+    if not 1 <= len(components) <= 2:
+        return None
+    parse_one = _keyword_set(*_OVERSCROLL_BEHAVIORS)
+    vals = [parse_one([c]) for c in components]
+    if any(v is None for v in vals):
+        return None
+    x = vals[0]
+    y = vals[1] if len(vals) == 2 else x
+    return {"overscroll-behavior-x": x, "overscroll-behavior-y": y}
+
+
+_RADIAL_EXTENTS = frozenset(
+    {"closest-side", "closest-corner", "farthest-side", "farthest-corner"}
+)
+_GEOMETRY_BOXES = frozenset(
+    {
+        "content-box",
+        "padding-box",
+        "border-box",
+        "margin-box",
+        "fill-box",
+        "stroke-box",
+        "view-box",
+    }
+)
+_SHAPE_BOXES = frozenset({"content-box", "padding-box", "border-box", "margin-box"})
+
+
+def _compute_nonneg_lp(value, context):
+    computed = _compute_length_percentage(value, context)
+    if isinstance(computed, float):
+        return max(0.0, computed)
+    if isinstance(computed, values.Percentage):
+        return values.Percentage(max(0.0, computed.value))
+    return computed
+
+
+def _one_hundred_percent_minus(terms):
+    """Compute ``100% - sum(terms)`` where each term is float, Percentage, or Calc."""
+    negated = [
+        ("negate", t.expression if isinstance(t, values.Calc) else t) for t in terms
+    ]
+    expr = ("sum", (values.Percentage(100.0), *negated))
+    return _calc.compute(values.Calc(expr), None, None)
+
+
+def _compute_shape_radii(radii, context):
+    if radii is None:
+        return None
+    out = tuple(
+        (_compute_nonneg_lp(rx, context), _compute_nonneg_lp(ry, context))
+        for rx, ry in radii
+    )
+    if all(
+        isinstance(rx, float) and rx == 0.0 and isinstance(ry, float) and ry == 0.0
+        for rx, ry in out
+    ):
+        return None
+    return out
+
+
+def _split_round_radii(components):
+    """Split ``[... round <border-radius>]``; returns ``(before, radii)`` or ``None`` on invalid round."""
+    round_idx = None
+    for idx, comp in enumerate(components):
+        if (
+            isinstance(comp, tokenizer.IdentToken)
+            and _ascii_lower(comp.value) == "round"
+        ):
+            if round_idx is not None:
+                return None
+            round_idx = idx
+    if round_idx is None:
+        return components, None
+    radii_tokens = components[round_idx + 1 :]
+    if not radii_tokens:
+        return None
+    radii = _parse_border_radius(radii_tokens)
+    if radii is None:
+        return None
+    return components[:round_idx], tuple(
+        radii[corner] for corner in _BORDER_RADIUS_CORNERS
+    )
+
+
+def _parse_radial_size_arg(token, lp_nonneg):
+    if isinstance(token, tokenizer.IdentToken):
+        kw = _ascii_lower(token.value)
+        return kw if kw in _RADIAL_EXTENTS else None
+    return lp_nonneg([token])
+
+
+def _parse_basic_shape(fn):
+    if not isinstance(fn, parser.Function):
+        return None
+    name = _ascii_lower(fn.name)
+    args = _significant(fn.arguments)
+    lp_any = _length_percentage(allow_negative=True)
+    lp_nonneg = _length_percentage(allow_negative=False)
+
+    if name == "inset":
+        split = _split_round_radii(args)
+        if split is None:
+            return None
+        edge_tokens, radii = split
+        if not 1 <= len(edge_tokens) <= 4:
+            return None
+        edges = [lp_any([tok]) for tok in edge_tokens]
+        if any(e is None for e in edges):
+            return None
+        t, r, b, l = _expand_four(edges)
+        return values.InsetShape(t, r, b, l, radii)
+
+    if name == "rect":
+        split = _split_round_radii(args)
+        if split is None:
+            return None
+        edge_tokens, radii = split
+        if len(edge_tokens) != 4:
+            return None
+        lp_auto = _length_percentage(allow_auto=True, allow_negative=True)
+        edges = [lp_auto([tok]) for tok in edge_tokens]
+        if any(e is None for e in edges):
+            return None
+        return values.RectShape(edges[0], edges[1], edges[2], edges[3], radii)
+
+    if name == "xywh":
+        split = _split_round_radii(args)
+        if split is None:
+            return None
+        edge_tokens, radii = split
+        if len(edge_tokens) != 4:
+            return None
+        x = lp_any([edge_tokens[0]])
+        y = lp_any([edge_tokens[1]])
+        w = lp_nonneg([edge_tokens[2]])
+        h = lp_nonneg([edge_tokens[3]])
+        if x is None or y is None or w is None or h is None:
+            return None
+        return values.XywhShape(x, y, w, h, radii)
+
+    if name in ("circle", "ellipse"):
+        at_idx = None
+        for idx, comp in enumerate(args):
+            if (
+                isinstance(comp, tokenizer.IdentToken)
+                and _ascii_lower(comp.value) == "at"
+            ):
+                if at_idx is not None:
+                    return None
+                at_idx = idx
+        if at_idx is None:
+            size_tokens = args
+            pos = values.Position(values.Percentage(50.0), values.Percentage(50.0))
+        else:
+            size_tokens = args[:at_idx]
+            pos_tokens = args[at_idx + 1 :]
+            if not pos_tokens:
+                return None
+            pos = values.parse_position(pos_tokens)
+            if pos is None:
+                return None
+        if name == "circle":
+            if len(size_tokens) == 0:
+                r = "closest-side"
+            elif len(size_tokens) == 1:
+                r = _parse_radial_size_arg(size_tokens[0], lp_nonneg)
+                if r is None:
+                    return None
+            else:
+                return None
+            return values.CircleShape(r, pos)
+        # ellipse
+        if len(size_tokens) == 0:
+            rx = ry = "closest-side"
+        elif len(size_tokens) == 2:
+            rx = _parse_radial_size_arg(size_tokens[0], lp_nonneg)
+            ry = _parse_radial_size_arg(size_tokens[1], lp_nonneg)
+            if rx is None or ry is None:
+                return None
+        else:
+            return None
+        return values.EllipseShape(rx, ry, pos)
+
+    if name == "polygon":
+        segments = _split_comma_segments(fn.arguments)
+        if not segments:
+            return None
+        first_args = _significant(segments[0])
+        if (
+            len(first_args) == 1
+            and isinstance(first_args[0], tokenizer.IdentToken)
+            and _ascii_lower(first_args[0].value) in ("nonzero", "evenodd")
+        ):
+            fill_rule = _ascii_lower(first_args[0].value)
+            point_segments = segments[1:]
+        else:
+            fill_rule = "nonzero"
+            point_segments = segments
+        if not point_segments:
+            return None
+        points = []
+        for seg in point_segments:
+            pts = _significant(seg)
+            if len(pts) != 2:
+                return None
+            px = lp_any([pts[0]])
+            py = lp_any([pts[1]])
+            if px is None or py is None:
+                return None
+            points.append((px, py))
+        return values.PolygonShape(fill_rule, tuple(points))
+
+    if name == "path":
+        segments = _split_comma_segments(fn.arguments)
+        if not segments or len(segments) > 2:
+            return None
+        if len(segments) == 1:
+            fill_rule = "nonzero"
+            str_args = _significant(segments[0])
+        else:
+            rule_args = _significant(segments[0])
+            if (
+                len(rule_args) != 1
+                or not isinstance(rule_args[0], tokenizer.IdentToken)
+                or _ascii_lower(rule_args[0].value) not in ("nonzero", "evenodd")
+            ):
+                return None
+            fill_rule = _ascii_lower(rule_args[0].value)
+            str_args = _significant(segments[1])
+        if len(str_args) != 1 or not isinstance(str_args[0], tokenizer.StringToken):
+            return None
+        return values.PathShape(fill_rule, str_args[0].value)
+
+    return None
+
+
+def _compute_basic_shape(shape, context):
+    if isinstance(shape, values.InsetShape):
+        return values.InsetShape(
+            _compute_length_percentage(shape.top, context),
+            _compute_length_percentage(shape.right, context),
+            _compute_length_percentage(shape.bottom, context),
+            _compute_length_percentage(shape.left, context),
+            _compute_shape_radii(shape.radii, context),
+        )
+    if isinstance(shape, values.RectShape):
+        top = (
+            values.Percentage(0.0)
+            if shape.top == "auto"
+            else _compute_length_percentage(shape.top, context)
+        )
+        left = (
+            values.Percentage(0.0)
+            if shape.left == "auto"
+            else _compute_length_percentage(shape.left, context)
+        )
+        right = (
+            values.Percentage(0.0)
+            if shape.right == "auto"
+            else _one_hundred_percent_minus(
+                [_compute_length_percentage(shape.right, context)]
+            )
+        )
+        bottom = (
+            values.Percentage(0.0)
+            if shape.bottom == "auto"
+            else _one_hundred_percent_minus(
+                [_compute_length_percentage(shape.bottom, context)]
+            )
+        )
+        return values.InsetShape(
+            top, right, bottom, left, _compute_shape_radii(shape.radii, context)
+        )
+    if isinstance(shape, values.XywhShape):
+        cx = _compute_length_percentage(shape.x, context)
+        cy = _compute_length_percentage(shape.y, context)
+        cw = _compute_nonneg_lp(shape.width, context)
+        ch = _compute_nonneg_lp(shape.height, context)
+        return values.InsetShape(
+            cy,
+            _one_hundred_percent_minus([cx, cw]),
+            _one_hundred_percent_minus([cy, ch]),
+            cx,
+            _compute_shape_radii(shape.radii, context),
+        )
+    if isinstance(shape, values.CircleShape):
+        radius = (
+            shape.radius
+            if isinstance(shape.radius, str)
+            else _compute_nonneg_lp(shape.radius, context)
+        )
+        return values.CircleShape(radius, _compute_position(shape.position, context))
+    if isinstance(shape, values.EllipseShape):
+        rx = (
+            shape.rx
+            if isinstance(shape.rx, str)
+            else _compute_nonneg_lp(shape.rx, context)
+        )
+        ry = (
+            shape.ry
+            if isinstance(shape.ry, str)
+            else _compute_nonneg_lp(shape.ry, context)
+        )
+        return values.EllipseShape(rx, ry, _compute_position(shape.position, context))
+    if isinstance(shape, values.PolygonShape):
+        return values.PolygonShape(
+            shape.fill_rule,
+            tuple(
+                (
+                    _compute_length_percentage(x, context),
+                    _compute_length_percentage(y, context),
+                )
+                for x, y in shape.points
+            ),
+        )
+    return shape
+
+
+def _parse_shape_and_box(items, box_set):
+    components = _significant(items)
+    if not 1 <= len(components) <= 2:
+        return None
+    shape = None
+    box = None
+    for comp in components:
+        if isinstance(comp, tokenizer.IdentToken):
+            kw = _ascii_lower(comp.value)
+            if kw in box_set and box is None:
+                box = kw
+                continue
+            return None
+        parsed_shape = _parse_basic_shape(comp)
+        if parsed_shape is not None and shape is None:
+            shape = parsed_shape
+            continue
+        return None
+    if shape is not None and box is not None:
+        return values.BasicShapeBox(shape, box)
+    return shape if shape is not None else box
+
+
+def _parse_clip_path(items):
+    components = _significant(items)
+    if len(components) == 1:
+        item = components[0]
+        if (
+            isinstance(item, tokenizer.IdentToken)
+            and _ascii_lower(item.value) == "none"
+        ):
+            return "none"
+        url = values.parse_url([item])
+        if url is not None:
+            return url
+    return _parse_shape_and_box(components, _GEOMETRY_BOXES)
+
+
+def _compute_clip_path(value, context):
+    if isinstance(value, (str, values.URL)):
+        return value
+    if isinstance(value, values.BasicShapeBox):
+        return values.BasicShapeBox(
+            _compute_basic_shape(value.shape, context), value.box
+        )
+    return _compute_basic_shape(value, context)
+
+
+def _parse_shape_outside(items):
+    components = _significant(items)
+    if len(components) == 1:
+        item = components[0]
+        if (
+            isinstance(item, tokenizer.IdentToken)
+            and _ascii_lower(item.value) == "none"
+        ):
+            return "none"
+        img = values.parse_image([item])
+        if img is not None:
+            return img
+    return _parse_shape_and_box(components, _SHAPE_BOXES)
+
+
+def _compute_shape_outside(value, context):
+    if isinstance(value, str):
+        return value
+    if isinstance(
+        value,
+        (
+            values.URL,
+            values.LinearGradient,
+            values.RadialGradient,
+            values.ConicGradient,
+        ),
+    ):
+        return _compute_image(value, context)
+    if isinstance(value, values.BasicShapeBox):
+        return values.BasicShapeBox(
+            _compute_basic_shape(value.shape, context), value.box
+        )
+    return _compute_basic_shape(value, context)
 
 
 def _parse_overflow(items):
@@ -5961,6 +6638,162 @@ def _repeat_prefix(components, index):
         if following in _BACKGROUND_REPEATS:
             return 2, (name, following)
     return 1, (name, name)
+
+
+_MASK_MODES = frozenset({"alpha", "luminance", "match-source"})
+_COORD_BOXES = frozenset(
+    {"content-box", "padding-box", "border-box", "fill-box", "stroke-box", "view-box"}
+)
+_MASK_CLIPS = _COORD_BOXES | {"no-clip"}
+_MASK_COMPOSITES = frozenset({"add", "subtract", "intersect", "exclude"})
+_MASK_TYPES = ("luminance", "alpha")
+
+
+def _keyword_list(allowed):
+    return lambda items: _background_box_layers(items, allowed)
+
+
+def _parse_mask_layer(components):
+    """One ``<mask-layer>``; ``None`` when invalid."""
+    image = position = size = repeat = composite = mode = None
+    boxes = []
+    no_clip = False
+    index = 0
+    count = len(components)
+    while index < count:
+        component = components[index]
+        if image is None:
+            parsed = values.parse_image([component])
+            if parsed is not None:
+                image = parsed
+                index += 1
+                continue
+        if position is None:
+            prefix = None
+            for length in range(min(4, count - index), 0, -1):
+                candidate = values.parse_position(
+                    components[index : index + length], background=True
+                )
+                if candidate is not None:
+                    prefix = (candidate, length)
+                    break
+            if prefix is not None:
+                position, used = prefix
+                index += used
+                if index < count and _is_slash(components[index]):
+                    index += 1
+                    size_components = []
+                    if index < count:
+                        first = components[index]
+                        name = (
+                            _ascii_lower(first.value)
+                            if isinstance(first, tokenizer.IdentToken)
+                            else None
+                        )
+                        if name in _BACKGROUND_EXTENTS:
+                            size_components.append(first)
+                            index += 1
+                        else:
+                            while (
+                                index < count
+                                and len(size_components) < 2
+                                and _background_size_value(components[index])
+                                is not None
+                            ):
+                                size_components.append(components[index])
+                                index += 1
+                    size = _parse_background_size_layer(size_components)
+                    if size is None:
+                        return None
+                continue
+        if repeat is None:
+            used, value = _repeat_prefix(components, index)
+            if value is not None:
+                repeat = value
+                index += used
+                continue
+        if isinstance(component, tokenizer.IdentToken):
+            name = _ascii_lower(component.value)
+            if name in _COORD_BOXES and len(boxes) + no_clip < 2:
+                boxes.append(name)
+                index += 1
+                continue
+            if name == "no-clip" and not no_clip and len(boxes) < 2:
+                no_clip = True
+                index += 1
+                continue
+            if composite is None and name in _MASK_COMPOSITES:
+                composite = name
+                index += 1
+                continue
+            if mode is None and name in _MASK_MODES:
+                mode = name
+                index += 1
+                continue
+        return None
+
+    if no_clip:
+        origin = boxes[0] if boxes else "border-box"
+        clip = "no-clip"
+    elif len(boxes) == 1:
+        origin = clip = boxes[0]
+    elif len(boxes) == 2:
+        origin, clip = boxes
+    else:
+        origin = clip = "border-box"
+
+    return (
+        "none" if image is None else image,
+        values.Position(values.Percentage(0.0), values.Percentage(0.0))
+        if position is None
+        else position,
+        ("auto", "auto") if size is None else size,
+        ("repeat", "repeat") if repeat is None else repeat,
+        origin,
+        clip,
+        "add" if composite is None else composite,
+        "match-source" if mode is None else mode,
+    )
+
+
+def _parse_mask(items):
+    segments = _split_comma_segments(items)
+    if segments is None:
+        return None
+    images = []
+    positions = []
+    sizes = []
+    repeats = []
+    origins = []
+    clips = []
+    composites = []
+    modes = []
+    for segment in segments:
+        components = _significant(segment)
+        if not components:
+            return None
+        layer = _parse_mask_layer(components)
+        if layer is None:
+            return None
+        image, position, size, repeat, origin, clip, composite, mode = layer
+        images.append(image)
+        positions.append(position)
+        sizes.append(size)
+        repeats.append(repeat)
+        origins.append(origin)
+        clips.append(clip)
+        composites.append(composite)
+        modes.append(mode)
+    return {
+        "mask-image": tuple(images),
+        "mask-position": tuple(positions),
+        "mask-size": tuple(sizes),
+        "mask-repeat": tuple(repeats),
+        "mask-origin": tuple(origins),
+        "mask-clip": tuple(clips),
+        "mask-composite": tuple(composites),
+        "mask-mode": tuple(modes),
+    }
 
 
 def _parse_background_layer(components, final):
@@ -6416,6 +7249,79 @@ def _build_shorthands():
             )
         shorthands[name] = Shorthand(name, tuple(names), _border_shorthand(sides))
 
+    shorthands["mask"] = Shorthand(
+        "mask",
+        (
+            "mask-image",
+            "mask-position",
+            "mask-size",
+            "mask-repeat",
+            "mask-origin",
+            "mask-clip",
+            "mask-composite",
+            "mask-mode",
+        ),
+        _parse_mask,
+    )
+
+    # Roadmap step 9i: scroll and overscroll shorthands.
+    shorthands["scroll-margin"] = Shorthand(
+        "scroll-margin",
+        (
+            "scroll-margin-top",
+            "scroll-margin-right",
+            "scroll-margin-bottom",
+            "scroll-margin-left",
+        ),
+        _box_shorthand(
+            (
+                "scroll-margin-top",
+                "scroll-margin-right",
+                "scroll-margin-bottom",
+                "scroll-margin-left",
+            ),
+            _length(allow_negative=True),
+        ),
+    )
+    shorthands["scroll-padding"] = Shorthand(
+        "scroll-padding",
+        (
+            "scroll-padding-top",
+            "scroll-padding-right",
+            "scroll-padding-bottom",
+            "scroll-padding-left",
+        ),
+        _box_shorthand(
+            (
+                "scroll-padding-top",
+                "scroll-padding-right",
+                "scroll-padding-bottom",
+                "scroll-padding-left",
+            ),
+            _length_percentage(allow_auto=True, allow_negative=False),
+        ),
+    )
+    for axis in ("block", "inline"):
+        sm_pair = (f"scroll-margin-{axis}-start", f"scroll-margin-{axis}-end")
+        shorthands[f"scroll-margin-{axis}"] = Shorthand(
+            f"scroll-margin-{axis}",
+            sm_pair,
+            _pair_shorthand(sm_pair, _length(allow_negative=True)),
+        )
+        sp_pair = (f"scroll-padding-{axis}-start", f"scroll-padding-{axis}-end")
+        shorthands[f"scroll-padding-{axis}"] = Shorthand(
+            f"scroll-padding-{axis}",
+            sp_pair,
+            _pair_shorthand(
+                sp_pair, _length_percentage(allow_auto=True, allow_negative=False)
+            ),
+        )
+    shorthands["overscroll-behavior"] = Shorthand(
+        "overscroll-behavior",
+        ("overscroll-behavior-x", "overscroll-behavior-y"),
+        _parse_overscroll_behavior,
+    )
+
     return shorthands
 
 
@@ -6682,8 +7588,18 @@ def _build_logical_metadata():
     }
     phys_sides = ("top", "right", "bottom", "left")
     log_sides = ("block-start", "block-end", "inline-start", "inline-end")
+    group["overflow-x"] = ("overflow", False)
+    group["overflow-y"] = ("overflow", False)
+    group["overflow-block"] = ("overflow", True)
+    group["overflow-inline"] = ("overflow", True)
+    group["overscroll-behavior-x"] = ("overscroll-behavior", False)
+    group["overscroll-behavior-y"] = ("overscroll-behavior", False)
+    group["overscroll-behavior-block"] = ("overscroll-behavior", True)
+    group["overscroll-behavior-inline"] = ("overscroll-behavior", True)
     for side in phys_sides:
         group[f"margin-{side}"] = ("margin", False)
+        group[f"scroll-margin-{side}"] = ("scroll-margin", False)
+        group[f"scroll-padding-{side}"] = ("scroll-padding", False)
         group[f"padding-{side}"] = ("padding", False)
         group[side] = ("inset", False)
         group[f"border-{side}-width"] = ("border-width", False)
@@ -6691,6 +7607,8 @@ def _build_logical_metadata():
         group[f"border-{side}-color"] = ("border-color", False)
     for side in log_sides:
         group[f"margin-{side}"] = ("margin", True)
+        group[f"scroll-margin-{side}"] = ("scroll-margin", True)
+        group[f"scroll-padding-{side}"] = ("scroll-padding", True)
         group[f"padding-{side}"] = ("padding", True)
         group[f"inset-{side}"] = ("inset", True)
         group[f"border-{side}-width"] = ("border-width", True)
@@ -6737,8 +7655,20 @@ def _build_logical_metadata():
             "inline-start": is_,
             "inline-end": ie,
         }
+        if inline_dim == "width":
+            mapping["overflow-inline"] = "overflow-x"
+            mapping["overflow-block"] = "overflow-y"
+            mapping["overscroll-behavior-inline"] = "overscroll-behavior-x"
+            mapping["overscroll-behavior-block"] = "overscroll-behavior-y"
+        else:
+            mapping["overflow-inline"] = "overflow-y"
+            mapping["overflow-block"] = "overflow-x"
+            mapping["overscroll-behavior-inline"] = "overscroll-behavior-y"
+            mapping["overscroll-behavior-block"] = "overscroll-behavior-x"
         for log_side, phys_side in side_map.items():
             mapping[f"margin-{log_side}"] = f"margin-{phys_side}"
+            mapping[f"scroll-margin-{log_side}"] = f"scroll-margin-{phys_side}"
+            mapping[f"scroll-padding-{log_side}"] = f"scroll-padding-{phys_side}"
             mapping[f"padding-{log_side}"] = f"padding-{phys_side}"
             mapping[f"inset-{log_side}"] = phys_side
             mapping[f"border-{log_side}-width"] = f"border-{phys_side}-width"
@@ -6800,8 +7730,16 @@ PROPERTY_ALIASES = {
     "grid-gap": "gap",
     "grid-row-gap": "row-gap",
     "grid-column-gap": "column-gap",
-    # Compat Standard legacy filter name.
+    # Compat Standard legacy filter and mask names.
     "-webkit-filter": "filter",
+    "-webkit-mask": "mask",
+    "-webkit-mask-image": "mask-image",
+    "-webkit-mask-position": "mask-position",
+    "-webkit-mask-repeat": "mask-repeat",
+    "-webkit-mask-size": "mask-size",
+    "-webkit-mask-origin": "mask-origin",
+    "-webkit-mask-clip": "mask-clip",
+    "-webkit-mask-composite": "mask-composite",
 }
 
 
@@ -6942,3 +7880,354 @@ def declaration_status(name: str, value: str | Sequence[Any]) -> str | None:
     if name.startswith("--") or name in LONGHANDS or name in SHORTHANDS:
         return "invalid value"
     return "unknown property"
+
+
+_FONT_FACE_DISPLAY_KEYWORDS = frozenset(
+    {"auto", "block", "swap", "fallback", "optional"}
+)
+_FONT_FACE_STYLE_KEYWORDS = frozenset(
+    {"auto", "normal", "italic", "left", "right", "oblique"}
+)
+_FONT_FACE_FORMATS = frozenset(
+    {
+        "collection",
+        "embedded-opentype",
+        "opentype",
+        "svg",
+        "truetype",
+        "woff",
+        "woff2",
+    }
+)
+_FONT_FACE_FORMAT_STRINGS = {
+    "collection": ("collection", ()),
+    "embedded-opentype": ("embedded-opentype", ()),
+    "opentype": ("opentype", ()),
+    "svg": ("svg", ()),
+    "truetype": ("truetype", ()),
+    "woff": ("woff", ()),
+    "woff2": ("woff2", ()),
+    "woff2-variations": ("woff2", ("variations",)),
+    "woff-variations": ("woff", ("variations",)),
+    "truetype-variations": ("truetype", ("variations",)),
+    "opentype-variations": ("opentype", ("variations",)),
+}
+_FONT_FACE_TECHS = frozenset(
+    {
+        "features-opentype",
+        "features-aat",
+        "features-graphite",
+        "color-colrv0",
+        "color-colrv1",
+        "color-svg",
+        "color-sbix",
+        "color-cbdt",
+        "variations",
+        "palettes",
+        "incremental",
+    }
+)
+_FONT_FACE_OVERRIDE_DESCRIPTORS = frozenset(
+    {"ascent-override", "descent-override", "line-gap-override"}
+)
+
+
+def _parse_single_font_family_name(items):
+    """Parse one ``<font-family-name>`` (no generic or system keywords)."""
+    components = _significant(items)
+    if not components:
+        return None
+    if len(components) == 1 and isinstance(components[0], tokenizer.StringToken):
+        return components[0].value
+    words = []
+    for component in components:
+        if not isinstance(component, tokenizer.IdentToken):
+            return None
+        words.append(component.value)
+    lowered = [_ascii_lower(word) for word in words]
+    if lowered[0] in _GENERIC_FAMILIES or lowered[0] in _SYSTEM_FONT_NAMES:
+        return None
+    if any(word in _CUSTOM_IDENT_EXCLUDED for word in lowered):
+        return None
+    return " ".join(words)
+
+
+def _parse_font_face_src_item(components):
+    """Parse one ``<font-src>`` item, or ``None`` if invalid or unsupported."""
+    if not components:
+        return None
+    if (
+        len(components) == 1
+        and isinstance(components[0], parser.Function)
+        and _ascii_lower(components[0].name) == "local"
+    ):
+        family = _parse_single_font_family_name(components[0].arguments)
+        return values.FontSrcLocal(family) if family is not None else None
+    url = values.parse_url([components[0]])
+    if url is None:
+        return None
+    idx = 1
+    fmt = None
+    techs = []
+    if (
+        idx < len(components)
+        and isinstance(components[idx], parser.Function)
+        and _ascii_lower(components[idx].name) == "format"
+    ):
+        args = _significant(components[idx].arguments)
+        if len(args) != 1:
+            return None
+        arg = args[0]
+        if isinstance(arg, tokenizer.IdentToken):
+            kw = _ascii_lower(arg.value)
+            if kw not in _FONT_FACE_FORMATS:
+                return None
+            fmt = kw
+        elif isinstance(arg, tokenizer.StringToken):
+            mapped = _FONT_FACE_FORMAT_STRINGS.get(
+                arg.value.lower() if arg.value.isascii() else arg.value
+            )
+            if mapped is None:
+                return None
+            fmt, extra_tech = mapped
+            for t in extra_tech:
+                if t not in techs:
+                    techs.append(t)
+        else:
+            return None
+        idx += 1
+    if (
+        idx < len(components)
+        and isinstance(components[idx], parser.Function)
+        and _ascii_lower(components[idx].name) == "tech"
+    ):
+        segments = _split_comma_segments(components[idx].arguments)
+        if not segments:
+            return None
+        for seg in segments:
+            args = _significant(seg)
+            if len(args) != 1 or not isinstance(args[0], tokenizer.IdentToken):
+                return None
+            kw = _ascii_lower(args[0].value)
+            if kw not in _FONT_FACE_TECHS:
+                return None
+            if kw not in techs:
+                techs.append(kw)
+        idx += 1
+    if idx != len(components):
+        return None
+    return values.FontSrcUrl(url, fmt, tuple(techs))
+
+
+def _parse_font_face_src(items):
+    """Parse ``<font-src-list>``, dropping invalid/unsupported items."""
+    segments = [[]]
+    for item in items:
+        if getattr(item, "type", None) == "comma":
+            segments.append([])
+        else:
+            segments[-1].append(item)
+    result = []
+    for seg in segments:
+        parsed = _parse_font_face_src_item(_significant(seg))
+        if parsed is not None:
+            result.append(parsed)
+    return tuple(result) if result else None
+
+
+def _parse_font_face_angle(token):
+    parsed = values.parse_angle([token])
+    if isinstance(parsed, values.Angle):
+        deg = values.angle_to_degrees(parsed)
+        return deg if -90.0 <= deg <= 90.0 else None
+    if isinstance(parsed, values.Calc):
+        deg = _calc.compute(parsed, None, None)
+        return max(-90.0, min(90.0, deg))
+    return None
+
+
+def _parse_font_face_style(items):
+    components = _significant(items)
+    if not components or len(components) > 3:
+        return None
+    first = components[0]
+    if not isinstance(first, tokenizer.IdentToken):
+        return None
+    kw = _ascii_lower(first.value)
+    if len(components) == 1:
+        return kw if kw in _FONT_FACE_STYLE_KEYWORDS else None
+    if kw != "oblique":
+        return None
+    a1 = _parse_font_face_angle(components[1])
+    if a1 is None:
+        return None
+    if len(components) == 2:
+        return values.FontStyleRange(a1, a1)
+    a2 = _parse_font_face_angle(components[2])
+    if a2 is None:
+        return None
+    return values.FontStyleRange(a1, a2) if a1 <= a2 else values.FontStyleRange(a2, a1)
+
+
+def _parse_font_face_weight_one(token):
+    if isinstance(token, tokenizer.IdentToken):
+        kw = _ascii_lower(token.value)
+        if kw == "normal":
+            return 400.0
+        if kw == "bold":
+            return 700.0
+        return None
+    if isinstance(token, tokenizer.NumberToken):
+        return float(token.value) if 1.0 <= token.value <= 1000.0 else None
+    calc = _calc.parse(token, _calc.NUMBER, minimum=1.0, maximum=1000.0)
+    if calc is not None:
+        return max(1.0, min(1000.0, _calc.compute(calc, None, None)))
+    return None
+
+
+def _parse_font_face_weight(items):
+    components = _significant(items)
+    if not components or len(components) > 2:
+        return None
+    if (
+        len(components) == 1
+        and isinstance(components[0], tokenizer.IdentToken)
+        and _ascii_lower(components[0].value) == "auto"
+    ):
+        return "auto"
+    w1 = _parse_font_face_weight_one(components[0])
+    if w1 is None:
+        return None
+    if len(components) == 1:
+        return w1
+    w2 = _parse_font_face_weight_one(components[1])
+    if w2 is None:
+        return None
+    return (
+        values.FontDescriptorRange(w1, w2)
+        if w1 <= w2
+        else values.FontDescriptorRange(w2, w1)
+    )
+
+
+def _parse_font_face_percentage_nonneg(token):
+    if isinstance(token, tokenizer.PercentageToken):
+        return values.Percentage(float(token.value)) if token.value >= 0 else None
+    calc = _calc.parse(token, _calc.PERCENTAGE, minimum=0.0)
+    if calc is not None:
+        return values.Percentage(max(0.0, _calc.compute(calc, None, None)))
+    return None
+
+
+def _parse_font_face_width_one(token):
+    if isinstance(token, tokenizer.IdentToken):
+        pct = _FONT_WIDTH_PERCENTAGES.get(_ascii_lower(token.value))
+        return values.Percentage(pct) if pct is not None else None
+    return _parse_font_face_percentage_nonneg(token)
+
+
+def _parse_font_face_width(items):
+    components = _significant(items)
+    if not components or len(components) > 2:
+        return None
+    if (
+        len(components) == 1
+        and isinstance(components[0], tokenizer.IdentToken)
+        and _ascii_lower(components[0].value) == "auto"
+    ):
+        return "auto"
+    w1 = _parse_font_face_width_one(components[0])
+    if w1 is None:
+        return None
+    if len(components) == 1:
+        return w1
+    w2 = _parse_font_face_width_one(components[1])
+    if w2 is None:
+        return None
+    return (
+        values.FontDescriptorRange(w1, w2)
+        if w1.value <= w2.value
+        else values.FontDescriptorRange(w2, w1)
+    )
+
+
+def _parse_font_face_unicode_range(items):
+    reparsed = parser.parse_unicode_range_descriptor(parser.source_text(items))
+    segments = _split_comma_segments(reparsed)
+    if not segments:
+        return None
+    ranges = []
+    for seg in segments:
+        args = _significant(seg)
+        if len(args) != 1 or not isinstance(args[0], tokenizer.UnicodeRangeToken):
+            return None
+        tok = args[0]
+        if tok.start < 0 or tok.end > 0x10FFFF or tok.start > tok.end:
+            return None
+        ranges.append((tok.start, tok.end))
+    return tuple(ranges)
+
+
+def parse_font_face_descriptor(
+    name: str, value: str | Sequence[Any]
+) -> tuple[str, Any] | None:
+    """Validate one ``@font-face`` descriptor declaration.
+
+    Returns ``(canonical_name, parsed_value)`` or ``None`` if invalid.
+    ``font-stretch`` is aliased to ``font-width``. CSS-wide keywords and
+    ``var()`` are rejected on every descriptor (CSS Fonts 4 §4).
+    """
+    canon = _ascii_lower(name)
+    if canon == "font-stretch":
+        canon = "font-width"
+    items = _component_list(value)
+    if _contains_var(items) or _is_css_wide(items) is not None:
+        return None
+    if canon == "font-family":
+        parsed = _parse_single_font_family_name(items)
+    elif canon == "src":
+        parsed = _parse_font_face_src(items)
+    elif canon == "font-style":
+        parsed = _parse_font_face_style(items)
+    elif canon == "font-weight":
+        parsed = _parse_font_face_weight(items)
+    elif canon == "font-width":
+        parsed = _parse_font_face_width(items)
+    elif canon == "unicode-range":
+        parsed = _parse_font_face_unicode_range(items)
+    elif canon == "font-display":
+        item = _single(items)
+        if isinstance(item, tokenizer.IdentToken):
+            kw = _ascii_lower(item.value)
+            parsed = kw if kw in _FONT_FACE_DISPLAY_KEYWORDS else None
+        else:
+            parsed = None
+    elif canon == "font-feature-settings":
+        parsed = _parse_font_feature_settings(items)
+        if parsed is not None:
+            parsed = _compute_font_feature_settings(parsed, None)
+    elif canon == "font-variation-settings":
+        parsed = _parse_font_variation_settings(items)
+        if parsed is not None:
+            parsed = _compute_font_variation_settings(parsed, None)
+    elif canon == "font-language-override":
+        parsed = _parse_font_language_override(items)
+    elif canon in _FONT_FACE_OVERRIDE_DESCRIPTORS:
+        item = _single(items)
+        if (
+            isinstance(item, tokenizer.IdentToken)
+            and _ascii_lower(item.value) == "normal"
+        ):
+            parsed = "normal"
+        elif item is not None:
+            parsed = _parse_font_face_percentage_nonneg(item)
+        else:
+            parsed = None
+    elif canon == "size-adjust":
+        item = _single(items)
+        parsed = _parse_font_face_percentage_nonneg(item) if item is not None else None
+    else:
+        return None
+    if parsed is None:
+        return None
+    return (canon, parsed)

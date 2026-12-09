@@ -65,6 +65,7 @@ __all__ = [
     "MAX_IMPORTS",
     "MAX_LAYER_DEPTH",
     "AnonymousLayer",
+    "FontFaceRule",
     "ImportRule",
     "KeyframeRule",
     "KeyframesRule",
@@ -501,6 +502,54 @@ class KeyframesRule:
         )
 
 
+class FontFaceRule:
+    """A parsed ``@font-face`` rule (CSS Fonts 4 section 4.1).
+
+    ``declarations`` holds the raw :class:`~fastenough.css.parser.Declaration`
+    list (filtering out parse errors) in source order; ``descriptors`` maps
+    each valid canonical descriptor name to its parsed value (last valid
+    declaration wins; ``!important`` declarations and unsupported descriptors
+    are ignored). A rule missing ``font-family`` or ``src`` is still kept in
+    the stylesheet, as Fonts 4 requires, and excluded by
+    :meth:`~fastenough.css.StyleResolver.font_faces`.
+    """
+
+    __slots__ = (
+        "declarations",
+        "descriptors",
+        "index",
+        "layer",
+        "parent_rule",
+        "raw",
+        "source_order",
+    )
+
+    def __init__(
+        self,
+        layer: tuple[str | AnonymousLayer, ...],
+        declarations: list[parser.Declaration],
+        descriptors: dict[str, Any],
+        index: int,
+        source_order: int,
+        parent_rule: Any,
+        raw: parser.AtRule,
+    ) -> None:
+        self.layer = layer
+        self.declarations = declarations
+        self.descriptors = descriptors
+        self.index = index
+        self.source_order = source_order
+        self.parent_rule = parent_rule
+        self.raw = raw
+
+    def __repr__(self) -> str:
+        family = self.descriptors.get("font-family")
+        return (
+            f"FontFaceRule({family!r}, {len(self.descriptors)} descriptors,"
+            f" source_order={self.source_order})"
+        )
+
+
 class ImportRule:
     """An ``@import`` rule and, when it was loaded, the imported sheet.
 
@@ -774,6 +823,39 @@ def _is_keyframes_at_rule(raw):
         isinstance(raw, parser.AtRule)
         and raw.name.isascii()
         and raw.name.lower() in ("keyframes", "-webkit-keyframes")
+    )
+
+
+def _is_font_face_at_rule(raw):
+    return (
+        isinstance(raw, parser.AtRule)
+        and raw.name.isascii()
+        and raw.name.lower() == "font-face"
+    )
+
+
+def _parse_font_face_rule(raw, layer, position, source_order, parent):
+    """Compile one ``@font-face`` at-rule, or ``None`` if structurally invalid."""
+    if raw.content is None:
+        return None
+    for item in raw.prelude:
+        if getattr(item, "type", None) != "whitespace":
+            return None
+    declarations = [
+        item
+        for item in parser.parse_declaration_list(raw.content)
+        if isinstance(item, parser.Declaration)
+    ]
+    descriptors = {}
+    for decl in declarations:
+        if decl.important:
+            continue
+        parsed = properties.parse_font_face_descriptor(decl.name, decl.value)
+        if parsed is not None:
+            canon, value = parsed
+            descriptors[canon] = value
+    return FontFaceRule(
+        layer, declarations, descriptors, position, source_order, parent, raw
     )
 
 
@@ -1527,6 +1609,14 @@ def _parse_stylesheet(
                     if keyframe is not None:
                         rule.rules.append(keyframe)
                 source_order += 1
+        elif _is_font_face_at_rule(raw) and style_rule is None:
+            state.imports_ended = True
+            rule = _parse_font_face_rule(raw, layer, position, source_order, parent)
+            source_order += 1
+            if rule is None:
+                state.dropped += 1
+                continue
+            output.append(rule)
         elif isinstance(raw, _DeclarationRun):
             declarations = list(raw.declarations)
             rule = NestedDeclarationsRule(

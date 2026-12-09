@@ -1000,6 +1000,160 @@ def _will_change_text(value):
     return ", ".join(parts)
 
 
+_BASIC_SHAPE_TYPES = (
+    values.InsetShape,
+    values.RectShape,
+    values.XywhShape,
+    values.CircleShape,
+    values.EllipseShape,
+    values.PolygonShape,
+    values.PathShape,
+    values.BasicShapeBox,
+)
+_SCROLL_VALUE_TYPES = (
+    values.OverflowClipMargin,
+    values.ScrollSnapType,
+    values.ScrollSnapAlign,
+    values.ScrollbarColor,
+)
+
+
+def _scroll_value_text(value, *, computed):
+    if isinstance(value, values.OverflowClipMargin):
+        return _overflow_clip_margin_text(value, computed=computed)
+    if isinstance(value, values.ScrollSnapType):
+        return (
+            value.axis
+            if value.strictness == "proximity"
+            else f"{value.axis} {value.strictness}"
+        )
+    if isinstance(value, values.ScrollSnapAlign):
+        return (
+            value.block
+            if value.block == value.inline
+            else f"{value.block} {value.inline}"
+        )
+    if computed:
+        return (
+            f"{serialize_computed('color', value.thumb)}"
+            f" {serialize_computed('color', value.track)}"
+        )
+    return f"{_single_value_text(value.thumb)} {_single_value_text(value.track)}"
+
+
+def _collapse_four_texts(texts):
+    t, r, b, l = texts
+    if t == r == b == l:
+        return t
+    if t == b and r == l:
+        return f"{t} {r}"
+    if r == l:
+        return f"{t} {r} {b}"
+    return f"{t} {r} {b} {l}"
+
+
+def _shape_radii_text(radii, *, computed):
+    hs = [_length_percentage_text(rx, computed=computed) for rx, _ in radii]
+    vs = [_length_percentage_text(ry, computed=computed) for _, ry in radii]
+    if hs == vs:
+        return _collapse_four_texts(hs)
+    return f"{_collapse_four_texts(hs)} / {_collapse_four_texts(vs)}"
+
+
+def _is_center_position(pos, *, computed):
+    return (
+        isinstance(pos.x, values.Percentage)
+        and pos.x.value == 50.0
+        and isinstance(pos.y, values.Percentage)
+        and pos.y.value == 50.0
+    )
+
+
+def _basic_shape_text(value, *, computed):
+    if isinstance(value, values.BasicShapeBox):
+        return f"{_basic_shape_text(value.shape, computed=computed)} {value.box}"
+    if isinstance(value, values.InsetShape):
+        edges = _collapse_four_texts(
+            [
+                _length_percentage_text(v, computed=computed)
+                for v in (value.top, value.right, value.bottom, value.left)
+            ]
+        )
+        if value.radii is not None:
+            return f"inset({edges} round {_shape_radii_text(value.radii, computed=computed)})"
+        return f"inset({edges})"
+    if isinstance(value, values.RectShape):
+        edges = " ".join(
+            "auto" if v == "auto" else _length_percentage_text(v, computed=computed)
+            for v in (value.top, value.right, value.bottom, value.left)
+        )
+        if value.radii is not None:
+            return f"rect({edges} round {_shape_radii_text(value.radii, computed=computed)})"
+        return f"rect({edges})"
+    if isinstance(value, values.XywhShape):
+        edges = " ".join(
+            _length_percentage_text(v, computed=computed)
+            for v in (value.x, value.y, value.width, value.height)
+        )
+        if value.radii is not None:
+            return f"xywh({edges} round {_shape_radii_text(value.radii, computed=computed)})"
+        return f"xywh({edges})"
+    if isinstance(value, values.CircleShape):
+        parts = []
+        if value.radius != "closest-side":
+            parts.append(
+                value.radius
+                if isinstance(value.radius, str)
+                else _length_percentage_text(value.radius, computed=computed)
+            )
+        if not _is_center_position(value.position, computed=computed):
+            parts.append("at " + _position_text(value.position, computed=computed))
+        return "circle(" + " ".join(parts) + ")"
+    if isinstance(value, values.EllipseShape):
+        parts = []
+        if not (value.rx == "closest-side" and value.ry == "closest-side"):
+            parts.append(
+                value.rx
+                if isinstance(value.rx, str)
+                else _length_percentage_text(value.rx, computed=computed)
+            )
+            parts.append(
+                value.ry
+                if isinstance(value.ry, str)
+                else _length_percentage_text(value.ry, computed=computed)
+            )
+        if not _is_center_position(value.position, computed=computed):
+            parts.append("at " + _position_text(value.position, computed=computed))
+        return "ellipse(" + " ".join(parts) + ")"
+    if isinstance(value, values.PolygonShape):
+        pts = ", ".join(
+            f"{_length_percentage_text(x, computed=computed)} {_length_percentage_text(y, computed=computed)}"
+            for x, y in value.points
+        )
+        if value.fill_rule == "evenodd":
+            return f"polygon(evenodd, {pts})"
+        return f"polygon({pts})"
+    if isinstance(value, values.PathShape):
+        if value.fill_rule == "evenodd":
+            return f"path(evenodd, {serialize_string(value.path)})"
+        return f"path({serialize_string(value.path)})"
+    raise ValueError(f"cannot serialize shape {value!r}")
+
+
+def _overflow_clip_margin_text(value, *, computed):
+    length_text = _length_percentage_text(value.length, computed=computed)
+    is_zero = (isinstance(value.length, float) and value.length == 0.0) or (
+        isinstance(value.length, values.Length)
+        and value.length.value == 0.0
+        and value.length.unit == "px"
+    )
+    if value.box == "padding-box":
+        return length_text
+    if is_zero:
+        return value.box
+    return f"{value.box} {length_text}"
+
+
 def _single_value_text(value):
     """The text of one non-tuple specified value, by its type."""
     if isinstance(value, str):
@@ -1027,6 +1181,10 @@ def _single_value_text(value):
         return serialize_string(value.value)
     if isinstance(value, values.ContentWithAlt):
         return _content_with_alt_text(value, computed=False)
+    if isinstance(value, _SCROLL_VALUE_TYPES):
+        return _scroll_value_text(value, computed=False)
+    if isinstance(value, _BASIC_SHAPE_TYPES):
+        return _basic_shape_text(value, computed=False)
     if isinstance(value, properties.PendingSubstitution):
         # The CSSOM rule (getPropertyValue): a longhand holds the pending
         # value's component values only when it was declared on the longhand
@@ -1490,18 +1648,22 @@ def serialize_specified(name: str, value: Any) -> str:
             return _quotes_text(value)
         if name == "cursor":
             return _cursor_text(value)
-        if name == "background-image":
+        if name in ("background-image", "mask-image"):
             return _image_list_text(value, computed=False)
-        if name == "background-position":
+        if name in ("background-position", "mask-position"):
             return _position_list_text(value, computed=False)
-        if name == "background-size":
+        if name in ("background-size", "mask-size"):
             return _bg_size_list_text(value, computed=False)
-        if name == "background-repeat":
+        if name in ("background-repeat", "mask-repeat"):
             return _repeat_list_text(value)
         if name in (
             "background-attachment",
             "background-origin",
             "background-clip",
+            "mask-mode",
+            "mask-clip",
+            "mask-origin",
+            "mask-composite",
         ):
             return _keyword_list_text(value)
         if name.startswith("border-") and name.endswith("-radius"):
@@ -1624,18 +1786,22 @@ def serialize_computed(name: str, value: Any) -> str:
             # cursor computes as specified (only its URLs would become
             # absolute, and this engine resolves no URLs).
             return _cursor_text(value)
-        if name == "background-image":
+        if name in ("background-image", "mask-image"):
             return _image_list_text(value, computed=True)
-        if name == "background-position":
+        if name in ("background-position", "mask-position"):
             return _position_list_text(value, computed=True)
-        if name == "background-size":
+        if name in ("background-size", "mask-size"):
             return _bg_size_list_text(value, computed=True)
-        if name == "background-repeat":
+        if name in ("background-repeat", "mask-repeat"):
             return _repeat_list_text(value)
         if name in (
             "background-attachment",
             "background-origin",
             "background-clip",
+            "mask-mode",
+            "mask-clip",
+            "mask-origin",
+            "mask-composite",
         ):
             return _keyword_list_text(value)
         if name.startswith("border-") and name.endswith("-radius"):
@@ -1686,6 +1852,10 @@ def serialize_computed(name: str, value: Any) -> str:
         return serialize_string(value.value)
     if isinstance(value, values.ContentWithAlt):
         return _content_with_alt_text(value, computed=True)
+    if isinstance(value, _SCROLL_VALUE_TYPES):
+        return _scroll_value_text(value, computed=True)
+    if isinstance(value, _BASIC_SHAPE_TYPES):
+        return _basic_shape_text(value, computed=True)
     raise ValueError(f"cannot serialize {value!r} for {name!r}")
 
 
@@ -1999,6 +2169,18 @@ _FIELDWISE_KINDS = frozenset(
         values.CounterValue,
         values.CountersValue,
         values.MarkerString,
+        values.OverflowClipMargin,
+        values.ScrollSnapType,
+        values.ScrollSnapAlign,
+        values.ScrollbarColor,
+        values.InsetShape,
+        values.RectShape,
+        values.XywhShape,
+        values.CircleShape,
+        values.EllipseShape,
+        values.PolygonShape,
+        values.PathShape,
+        values.BasicShapeBox,
     }
 )
 
@@ -2179,6 +2361,11 @@ _PAIR_SHORTHANDS = frozenset(
         "border-inline-style",
         "border-block-color",
         "border-inline-color",
+        "scroll-margin-block",
+        "scroll-margin-inline",
+        "scroll-padding-block",
+        "scroll-padding-inline",
+        "overscroll-behavior",
     }
 )
 _LOGICAL_BORDER_SIDES = frozenset(
@@ -2234,6 +2421,64 @@ def _list_style_text(mapping):
     if position != "outside":
         parts.append(position)
     return " ".join(parts)
+
+
+_MASK_LIST_NAMES = (
+    "mask-image",
+    "mask-position",
+    "mask-size",
+    "mask-repeat",
+    "mask-origin",
+    "mask-clip",
+    "mask-composite",
+    "mask-mode",
+)
+
+
+def _mask_text(mapping):
+    """The ``mask`` shorthand: one layer per mask-image, ``""`` on mismatched lengths."""
+    lists = [mapping[name] for name in _MASK_LIST_NAMES]
+    counts = {len(items) for items in lists}
+    if len(counts) != 1:
+        return ""
+    count = counts.pop()
+    layers = []
+    for index in range(count):
+        layer = []
+        image = mapping["mask-image"][index]
+        if image != "none":
+            layer.append(_image_text(image, False))
+        position = mapping["mask-position"][index]
+        size = mapping["mask-size"][index]
+        if size != ("auto", "auto"):
+            layer.append(
+                _position_text(position, False) + " / " + _bg_size_text(size, False)
+            )
+        elif position != _BACKGROUND_INITIAL_POSITION:
+            layer.append(_position_text(position, False))
+        repeat = mapping["mask-repeat"][index]
+        if repeat != ("repeat", "repeat"):
+            layer.append(_repeat_text(repeat))
+        origin = mapping["mask-origin"][index]
+        clip = mapping["mask-clip"][index]
+        if origin != "border-box" or clip != "border-box":
+            if clip == "no-clip" and origin == "border-box":
+                layer.append("no-clip")
+            elif origin == clip:
+                layer.append(origin)
+            else:
+                layer.append(origin)
+                layer.append(clip)
+        composite = mapping["mask-composite"][index]
+        if composite != "add":
+            layer.append(composite)
+        mode = mapping["mask-mode"][index]
+        if mode != "match-source":
+            layer.append(mode)
+        if not layer:
+            layer.append("none")
+        layers.append(" ".join(layer))
+    return ", ".join(layers)
 
 
 def _background_text(mapping):
@@ -2438,7 +2683,7 @@ def _animation_text(mapping):
 
 def _shorthand_text(name, mapping):
     """The candidate shorthand value, before the round-trip check."""
-    if name in ("margin", "padding", "inset"):
+    if name in ("margin", "padding", "inset", "scroll-margin", "scroll-padding"):
         return _box_text(properties.SHORTHANDS[name], mapping)
     if name in ("border-width", "border-style", "border-color"):
         return _box_text(properties.SHORTHANDS[name], mapping)
@@ -2478,6 +2723,8 @@ def _shorthand_text(name, mapping):
         )
     if name == "background":
         return _background_text(mapping)
+    if name == "mask":
+        return _mask_text(mapping)
     if name == "outline":
         return _outline_text(mapping)
     if name == "font":
@@ -2844,6 +3091,7 @@ _ALL_INITIAL_FORMS = {
     "text-decoration": "none",
     "list-style": "disc",
     "background": "none",
+    "mask": "none",
     "flex-flow": "row",
     "transition": "all",
     "animation": "none",
@@ -3356,6 +3604,89 @@ def _block_header(rule):
     return "@layer " + _layer_path_text(rule.name) + " {"
 
 
+def _font_src_item_text(item):
+    if isinstance(item, values.FontSrcLocal):
+        return f"local({serialize_string(item.name)})"
+    parts = [_url_text(item.url)]
+    if item.format is not None:
+        parts.append(f"format({item.format})")
+    if item.tech:
+        parts.append(f"tech({', '.join(item.tech)})")
+    return " ".join(parts)
+
+
+def _font_face_descriptor_text(name, value):
+    if name == "font-family":
+        return serialize_string(value)
+    if name == "src":
+        return ", ".join(_font_src_item_text(item) for item in value)
+    if name == "font-style":
+        if isinstance(value, values.FontStyleRange):
+            if value.start == value.end:
+                return f"oblique {serialize_number(value.start)}deg"
+            return f"oblique {serialize_number(value.start)}deg {serialize_number(value.end)}deg"
+        return value
+    if name == "font-weight":
+        if isinstance(value, values.FontDescriptorRange):
+            return f"{serialize_number(value.start)} {serialize_number(value.end)}"
+        if isinstance(value, float):
+            return serialize_number(value)
+        return value
+    if name == "font-width":
+        if isinstance(value, values.FontDescriptorRange):
+            return (
+                f"{serialize_number(value.start.value)}%"
+                f" {serialize_number(value.end.value)}%"
+            )
+        if isinstance(value, values.Percentage):
+            return f"{serialize_number(value.value)}%"
+        return value
+    if name == "unicode-range":
+        return ", ".join(
+            f"U+{start:X}" if start == end else f"U+{start:X}-{end:X}"
+            for start, end in value
+        )
+    if name == "font-feature-settings":
+        return _font_feature_settings_text(value, computed=True)
+    if name == "font-variation-settings":
+        return _font_variation_settings_text(value, computed=True)
+    if name == "font-language-override":
+        return "normal" if value == "normal" else serialize_string(value[0])
+    if isinstance(value, values.Percentage):
+        return f"{serialize_number(value.value)}%"
+    return value
+
+
+def _font_face_declarations_text(rule, include_unsupported):
+    if not include_unsupported:
+        parts = [
+            f"{_OUTPUT_NAMES.get(name, name)}: {_font_face_descriptor_text(name, value)};"
+            for name, value in rule.descriptors.items()
+        ]
+        return " ".join(parts)
+    parts = []
+    for decl in rule.declarations:
+        if not decl.important:
+            parsed = properties.parse_font_face_descriptor(decl.name, decl.value)
+            if parsed is not None:
+                canon, value = parsed
+                out_name = _OUTPUT_NAMES.get(canon, canon)
+                parts.append(f"{out_name}: {_font_face_descriptor_text(canon, value)};")
+                continue
+        name_text = (
+            decl.name
+            if decl.name.startswith("--")
+            else serialize_identifier(_ascii_lower(decl.name))
+        )
+        val_text = component_values_text(decl.value, trim=True)
+        imp = " !important" if decl.important else ""
+        if val_text:
+            parts.append(f"{name_text}: {val_text}{imp};")
+        else:
+            parts.append(f"{name_text}:{imp};")
+    return " ".join(parts)
+
+
 def _rule_declarations_text(rule, include_unsupported):
     """One rule's declaration block text.
 
@@ -3412,6 +3743,13 @@ def _start_rule(rule, prefix, lines, include_unsupported):
             return None
         lines.append(header)
         return [children, 0]
+    if isinstance(rule, stylesheet.FontFaceRule):
+        decls = _font_face_declarations_text(rule, include_unsupported)
+        if decls:
+            lines.append(f"{prefix}@font-face {{ {decls} }}")
+        else:
+            lines.append(f"{prefix}@font-face {{ }}")
+        return None
     if isinstance(rule, stylesheet.KeyframesRule):
         children = _visible_children(rule.rules, include_unsupported)
         header = prefix + "@keyframes " + _keyframes_name_text(rule.name) + " {"

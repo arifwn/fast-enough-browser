@@ -120,7 +120,7 @@ RULE_CASES = [
     ('@charset "utf-8";', '@charset "utf-8";'),
     (
         "@font-face { font-family: X; src: url(x.woff); }",
-        "@font-face { font-family: X; src: url(x.woff); }",
+        '@font-face { font-family: "X"; src: url("x.woff"); }',
     ),
     (
         "@namespace svg url(http://www.w3.org/2000/svg);",
@@ -221,6 +221,12 @@ def _describe_rule(rule):
         if rule.stylesheet is not None:
             return (*described, _describe_rules(rule.stylesheet.rules))
         return (*described, None)
+    if isinstance(rule, css.FontFaceRule):
+        return (
+            "font-face",
+            _layer(rule.layer),
+            tuple(sorted(rule.descriptors.items())),
+        )
     if isinstance(rule, css_parser.AtRule):
         prelude = serialize.component_values_text(rule.prelude).strip()
         if rule.content is None:
@@ -889,7 +895,7 @@ def test_inlined_imports_rebase_relative_urls():
         '@import "s/a.css" layer(x);', base_url="http://h/r.css", loader=files.get
     )
     text = serialize.serialize_stylesheet(sheet, include_imports=True)
-    assert 'src: url("http://h/s/f.woff") format("woff"),' in text
+    assert 'src: url("http://h/s/f.woff") format(woff),' in text
     assert 'local("X")' in text
     assert 'url("http://h/abs.woff")' in text
     assert 'url("http://h/s/i.png") url(#frag)' in text
@@ -904,7 +910,7 @@ def test_inlined_imports_rebase_relative_urls():
     assert 'url("s/i.png")' in text
     # Only inlining rebases: the plain serialization keeps the source text.
     nested = css.parse_stylesheet(imported)
-    assert "url(f.woff)" in serialize.serialize_stylesheet(nested)
+    assert 'url("f.woff")' in serialize.serialize_stylesheet(nested)
 
 
 def test_inlined_imports_rebase_a_validated_background_image():
@@ -1012,16 +1018,14 @@ def test_keyframes_inside_a_style_rule_stay_raw():
 
 
 def test_keyframes_serialization_with_unsupported_declarations():
-    source = (
-        "@keyframes slide { 0% { opacity: 0; clip-path: inset(1px) } to { opacity: 1 }}"
-    )
+    source = "@keyframes slide { 0% { opacity: 0; contain: layout } to { opacity: 1 }}"
     sheet = css.parse_stylesheet(source)
     assert serialize.serialize_stylesheet(sheet) == (
         "@keyframes slide {\n  0% { opacity: 0; }\n  100% { opacity: 1; }\n}"
     )
     assert serialize.serialize_stylesheet(sheet, include_unsupported=True) == (
         "@keyframes slide {\n"
-        "  0% { opacity: 0; clip-path: inset(1px); }\n"
+        "  0% { opacity: 0; contain: layout; }\n"
         "  100% { opacity: 1; }\n"
         "}"
     )

@@ -1244,7 +1244,7 @@ def _reference_logical_cascade(resolver, element, writing_mode, direction):
             if eff_origin in min_layer_by_origin:
                 limit = min_layer_by_origin[eff_origin]
                 if inline:
-                    if limit is None:
+                    if limit is None or limit == "rules_only":
                         continue
                 else:
                     if limit == "rules_only":
@@ -1397,3 +1397,112 @@ def test_logical_cascade_fuzz_matches_bruteforce_reference():
             assert style[phys] == expected, (seed, wm, d, phys, style[phys], expected)
         for logical_name, phys_name in l2p.items():
             assert style[logical_name] == style[phys_name], (seed, logical_name)
+
+
+def test_9i_logical_cascade_fuzz_matches_bruteforce_reference():
+    import random
+
+    modes = (
+        "horizontal-tb",
+        "vertical-rl",
+        "vertical-lr",
+        "sideways-rl",
+        "sideways-lr",
+    )
+    dirs = ("ltr", "rtl")
+    selectors = ("*", "p", ".x", "div > p.x", "#t")
+    decls_pool = (
+        ("scroll-margin-top", ("1px", "2px", "revert", "revert-layer")),
+        ("scroll-margin-right", ("4px", "5px", "revert", "revert-layer")),
+        ("scroll-margin-bottom", ("6px", "7px", "revert", "revert-layer")),
+        ("scroll-margin-left", ("8px", "9px", "revert", "revert-layer")),
+        ("scroll-margin-block-start", ("10px", "11px", "revert", "revert-layer")),
+        ("scroll-margin-block-end", ("12px", "13px", "revert", "revert-layer")),
+        ("scroll-margin-inline-start", ("14px", "15px", "revert", "revert-layer")),
+        ("scroll-margin-inline-end", ("16px", "17px", "revert", "revert-layer")),
+        ("scroll-margin-inline", ("20px 21px", "22px")),
+        ("overflow-x", ("visible", "hidden", "scroll", "revert")),
+        ("overflow-y", ("visible", "clip", "auto", "revert-layer")),
+        ("overflow-block", ("hidden", "scroll", "auto")),
+        ("overflow-inline", ("visible", "clip", "scroll")),
+    )
+    group_props = tuple(
+        dict.fromkeys(p for p, _ in decls_pool if p != "scroll-margin-inline")
+    )
+
+    def make_decl(rng):
+        prop, vals = rng.choice(decls_pool)
+        val = rng.choice(vals)
+        imp = " !important" if rng.random() < 0.25 else ""
+        return f"{prop}: {val}{imp};"
+
+    def make_sheet(rng, origin, use_layers):
+        lines = []
+        for _ in range(rng.randint(1, 5)):
+            sel = rng.choice(selectors)
+            body = " ".join(make_decl(rng) for _ in range(rng.randint(1, 4)))
+            rule = f"{sel} {{ {body} }}"
+            if use_layers and rng.random() < 0.7:
+                layer = rng.choice(("a", "b", "a.sub"))
+                lines.append(f"@layer {layer} {{ {rule} }}")
+            else:
+                lines.append(rule)
+        return css.parse_stylesheet("\n".join(lines), origin=origin)
+
+    for seed in range(100):
+        rng = random.Random(seed + 5000)
+        wm = rng.choice(modes)
+        d = rng.choice(dirs)
+        use_layers = seed % 2 == 0
+
+        parent = E("div", {"class": "p"})
+        child = E("p", {"id": "t", "class": "x"}, parent)
+        if rng.random() < 0.4:
+            child.attributes["style"] = " ".join(
+                make_decl(rng) for _ in range(rng.randint(1, 3))
+            )
+
+        mode_sheet = css.parse_stylesheet(
+            f"p {{ writing-mode: {wm}; direction: {d}; }}", origin=Origin.AUTHOR
+        )
+        ua = make_sheet(rng, Origin.USER_AGENT, use_layers)
+        user = make_sheet(rng, Origin.USER, use_layers)
+        author = [make_sheet(rng, Origin.AUTHOR, use_layers), mode_sheet]
+        resolver = css.StyleResolver(user_agent=ua, user=user, author=author)
+        computed = resolver.computed_style(child)
+
+        ref_winners = _reference_logical_cascade(resolver, child, wm, d)
+        l2p = properties.LOGICAL_TO_PHYSICAL[(wm, d)]
+        context = properties.ComputeContext(
+            computed=dict(computed),
+            parent=resolver.computed_style(parent),
+            root_font_size=16.0,
+            viewport=(800.0, 600.0),
+            is_root=False,
+        )
+        for phys in (
+            "scroll-margin-top",
+            "scroll-margin-right",
+            "scroll-margin-bottom",
+            "scroll-margin-left",
+            "overflow-x",
+            "overflow-y",
+        ):
+            winner = ref_winners.get(phys)
+            if winner is None or winner.value in ("revert", "revert-layer", "unset"):
+                expected = properties.LONGHANDS[phys].compute(
+                    properties.LONGHANDS[phys].initial, context
+                )
+            else:
+                expected = properties.LONGHANDS[phys].compute(winner.value, context)
+            assert computed[phys] == expected, (
+                seed,
+                wm,
+                d,
+                phys,
+                computed[phys],
+                expected,
+            )
+        for log_name, phys_name in l2p.items():
+            if log_name in group_props:
+                assert computed[log_name] == computed[phys_name]

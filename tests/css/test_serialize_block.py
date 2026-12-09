@@ -791,6 +791,36 @@ _POOL = (
     "font-size-adjust: cap-height 0.5",
     'font-language-override: "ENG"',
     "font-palette: --brand",
+    # Roadmap step 9i: overflow/scroll, clip-path/shapes, masks.
+    "overflow-block: scroll",
+    "overflow-inline: clip",
+    "overflow-clip-margin: content-box 4px",
+    "scroll-margin: {a} {b}",
+    "scroll-margin-top: {a}",
+    "scroll-margin-block: {a} {b}",
+    "scroll-margin-inline-start: {a}",
+    "scroll-padding: {a} {b}",
+    "scroll-padding-left: auto",
+    "scroll-padding-inline: {a} auto",
+    "scroll-padding-block-end: {a}",
+    "scroll-behavior: smooth",
+    "scroll-snap-type: x mandatory",
+    "scroll-snap-align: center end",
+    "scroll-snap-stop: always",
+    "overscroll-behavior: contain chain",
+    "overscroll-behavior-block: none",
+    "scrollbar-gutter: stable both-edges",
+    "scrollbar-width: thin",
+    "scrollbar-color: red blue",
+    "text-orientation: upright",
+    "clip-path: inset({a} {b} round 4px)",
+    "shape-outside: circle(50% at center) margin-box",
+    "shape-margin: {a}",
+    "shape-image-threshold: 0.5",
+    "mask: url(m.png) center / cover no-repeat border-box no-clip intersect alpha",
+    "mask-image: none, url(a.png)",
+    "mask-composite: subtract, exclude",
+    "mask-type: alpha",
 )
 
 
@@ -1233,3 +1263,75 @@ def test_logical_shorthands_round_trip_random():
         assert out.startswith(kind + ":"), (text, out)
         checked += 1
     assert checked > 100
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_scroll_shorthands_round_trip_random(seed):
+    rng = random.Random(seed * 7919 + 41)
+    lengths = ("0px", "10px", "-5px", "2em", "calc(10px + 1em)")
+    pos_lps = ("0px", "10px", "25%", "auto", "calc(10px + 5%)")
+    ob_vals = ("auto", "contain", "none", "chain")
+    for _ in range(100):
+        kind = rng.choice(
+            (
+                "scroll-margin",
+                "scroll-margin-block",
+                "scroll-margin-inline",
+                "scroll-padding",
+                "scroll-padding-block",
+                "scroll-padding-inline",
+                "overscroll-behavior",
+            )
+        )
+        if kind == "scroll-margin":
+            vals = [rng.choice(lengths) for _ in range(rng.randint(1, 4))]
+            text = f"scroll-margin: {' '.join(vals)}"
+        elif kind in ("scroll-margin-block", "scroll-margin-inline"):
+            vals = [rng.choice(lengths) for _ in range(rng.randint(1, 2))]
+            text = f"{kind}: {' '.join(vals)}"
+        elif kind == "scroll-padding":
+            vals = [rng.choice(pos_lps) for _ in range(rng.randint(1, 4))]
+            text = f"scroll-padding: {' '.join(vals)}"
+        elif kind in ("scroll-padding-block", "scroll-padding-inline"):
+            vals = [rng.choice(pos_lps) for _ in range(rng.randint(1, 2))]
+            text = f"{kind}: {' '.join(vals)}"
+        else:
+            vals = [rng.choice(ob_vals) for _ in range(rng.randint(1, 2))]
+            text = f"overscroll-behavior: {' '.join(vals)}"
+        _assert_block_round_trips(text)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_mask_shorthand_round_trip_random(seed):
+    rng = random.Random(seed * 7919 + 43)
+    images = ("none", "url(a.png)", "linear-gradient(red, blue)")
+    positions = ("0% 0%", "center", "left 10px top 20px")
+    sizes = ("", "/ cover", "/ contain", "/ 50% auto", "/ 10px 20px")
+    repeats = ("repeat", "no-repeat", "repeat-x", "space round")
+    boxes = ("border-box", "padding-box", "content-box", "fill-box", "view-box")
+    composites = ("add", "subtract", "intersect", "exclude")
+    modes = ("match-source", "alpha", "luminance")
+    for _ in range(60):
+        layers = []
+        for _ in range(rng.randint(1, 3)):
+            parts = [rng.choice(images)]
+            if rng.random() < 0.7:
+                pos = rng.choice(positions)
+                sz = rng.choice(sizes)
+                parts.append(f"{pos} {sz}".strip())
+            if rng.random() < 0.5:
+                parts.append(rng.choice(repeats))
+            if rng.random() < 0.5:
+                parts.append(rng.choice(boxes))
+                if rng.random() < 0.4:
+                    parts.append("no-clip" if rng.random() < 0.5 else rng.choice(boxes))
+            elif rng.random() < 0.3:
+                parts.append("no-clip")
+            if rng.random() < 0.5:
+                parts.append(rng.choice(composites))
+            if rng.random() < 0.5:
+                parts.append(rng.choice(modes))
+            layers.append(" ".join(parts))
+        extra = rng.choice(("", "; mask-mode: alpha", "; mask-composite: add"))
+        text = f"mask: {', '.join(layers)}{extra}"
+        _assert_block_round_trips(text)

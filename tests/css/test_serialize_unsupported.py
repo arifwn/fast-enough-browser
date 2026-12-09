@@ -33,13 +33,13 @@ def _declarations(style):
 LIST_CASES = [
     # With the flag the source order comes back, unvalidated parts included.
     (
-        "display: flex; clip-path: inset(1px); color: red",
-        "display: flex; clip-path: inset(1px); color: rgb(255, 0, 0);",
+        "display: flex; contain: layout; color: red",
+        "display: flex; contain: layout; color: rgb(255, 0, 0);",
     ),
     # Unknown names are written lowercased, whatever the source case.
     (
-        "CLIP-PATH: Inset(1Deg); -WEBKIT-Box-Shadow: 1px 2px",
-        "clip-path: Inset(1Deg); -webkit-box-shadow: 1px 2px;",
+        "CONTAIN: Layout; -WEBKIT-Box-Shadow: 1px 2px",
+        "contain: Layout; -webkit-box-shadow: 1px 2px;",
     ),
     # Custom properties keep their case, valid or not; a malformed var()
     # makes even a custom property invalid at parse time.
@@ -72,7 +72,7 @@ LIST_CASES = [
         "color: var(--missing, blue); width: var(--broken);",
     ),
     # The value text is trimmed only at the ends; inner spacing is exact.
-    ("clip-path:    inset( 1px )   ", "clip-path: inset( 1px );"),
+    ("contain:    size( 1px )   ", "contain: size( 1px );"),
     # An empty value is still a declaration; junk that never became one
     # (no colon) is dropped, as in the stylesheet parse.
     ("bogus: ; !junk; color: red", "bogus: ; color: rgb(255, 0, 0);"),
@@ -94,7 +94,7 @@ def test_serialize_declaration_list_keeps_the_source_order(style, expected):
 DEFAULT_CASES = [
     # The default is CSSOM's behavior: everything unvalidated drops.
     (
-        "display: flex; clip-path: inset(1px); color: red",
+        "display: flex; contain: layout; color: red",
         "display: flex; color: rgb(255, 0, 0);",
     ),
     ("transform: x", ""),

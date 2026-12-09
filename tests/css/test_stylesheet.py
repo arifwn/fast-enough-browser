@@ -94,7 +94,7 @@ def test_statement_media_is_dropped_and_other_at_rules_stay_raw():
 
     assert [type(rule).__name__ for rule in sheet.rules] == [
         "SupportsRule",
-        "AtRule",
+        "FontFaceRule",
         "StyleRule",
     ]
     assert [rule.selector_text for rule in sheet.style_rules()] == ["p", "p"]

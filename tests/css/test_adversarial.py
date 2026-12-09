@@ -2052,3 +2052,92 @@ def test_deeply_nested_calc_in_filter_does_not_raise_recursion_error():
     for _ in range(80):
         expr = f"({expr})"
     assert properties.parse_declaration("filter", f"blur(calc({expr}))") is None
+
+
+def test_large_polygon_is_linear():
+    def measure(n):
+        pts = ", ".join(f"{i}px {i % 100}px" for i in range(n))
+        decl = f"p {{ clip-path: polygon({pts}); }}"
+
+        def run():
+            sheet = css.parse_stylesheet(decl)
+            assert sheet.dropped_rules == 0
+            doc = parse("<!DOCTYPE html><html><body><p>x</p></body></html>")
+            style = css.StyleResolver(user_agent=(), author=sheet).computed_style(
+                doc.query_selector("p")
+            )
+            assert serialize.serialize_computed("clip-path", style["clip-path"])
+
+        return _best_time(run, runs=2)
+
+    small = measure(2_500)
+    large = measure(10_000)
+    assert large < small * 6, f"4x polygon points took {large / small:.1f}x as long"
+
+
+def test_large_mask_layers_is_linear():
+    def measure(n):
+        layers = ", ".join("url(a.png) center / cover no-repeat" for _ in range(n))
+        decl = f"p {{ mask: {layers}; }}"
+
+        def run():
+            sheet = css.parse_stylesheet(decl)
+            assert sheet.dropped_rules == 0
+            doc = parse("<!DOCTYPE html><html><body><p>x</p></body></html>")
+            style = css.StyleResolver(user_agent=(), author=sheet).computed_style(
+                doc.query_selector("p")
+            )
+            assert serialize.serialize_computed("mask-image", style["mask-image"])
+
+        return _best_time(run, runs=2)
+
+    small = measure(2_500)
+    large = measure(10_000)
+    assert large < small * 6, f"4x mask layers took {large / small:.1f}x as long"
+
+
+def test_large_font_face_src_and_rules_are_linear():
+    def measure_src(n):
+        items = ", ".join(f"url(f{i}.woff2) format(woff2)" for i in range(n))
+        src_css = f"@font-face {{ font-family: Big; src: {items}; }}"
+
+        def run():
+            sheet = css.parse_stylesheet(src_css)
+            assert len(sheet.rules) == 1
+            faces = css.StyleResolver(user_agent=(), author=sheet).font_faces("Big")
+            assert len(faces) == 1
+            assert serialize.serialize_rule(faces[0])
+
+        return _best_time(run, runs=2)
+
+    small = measure_src(2_500)
+    large = measure_src(10_000)
+    assert large < small * 6, f"4x src items took {large / small:.1f}x as long"
+
+    def measure_rules(n):
+        rules_css = "\n".join(
+            f"@font-face {{ font-family: F{i % 10}; src: url(f{i}.woff2); }}"
+            for i in range(n)
+        )
+
+        def run():
+            sheet = css.parse_stylesheet(rules_css)
+            assert len(sheet.rules) == n
+            resolver = css.StyleResolver(user_agent=(), author=sheet)
+            assert len(resolver.font_faces()) == n
+            assert serialize.serialize_stylesheet(sheet)
+
+        return _best_time(run, runs=2)
+
+    small_r = measure_rules(2_500)
+    large_r = measure_rules(10_000)
+    assert large_r < small_r * 6, (
+        f"4x @font-face rules took {large_r / small_r:.1f}x as long"
+    )
+
+
+def test_deeply_nested_calc_in_shape_does_not_raise_recursion_error():
+    expr = "1px"
+    for _ in range(80):
+        expr = f"({expr})"
+    assert properties.parse_declaration("clip-path", f"inset(calc({expr}))") is None
