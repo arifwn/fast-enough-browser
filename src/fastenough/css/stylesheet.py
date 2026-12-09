@@ -526,16 +526,59 @@ class StyleSheet:
     sheet's resolved URL, and ``None`` for a sheet parsed without one.
     ``owner_rule`` is the :class:`ImportRule` that loaded an imported sheet,
     the CSSOM ``ownerRule``, and ``None`` for a root sheet.
+    ``owner_node`` is the owning element (for example a ``<style>`` or
+    ``<link>``), ``href`` is the resolved link URL (``None`` for ``<style>``),
+    ``title`` is the style sheet title (empty string normalized to ``None``),
+    ``alternate`` is whether the sheet is an alternate style sheet,
+    ``disabled`` is whether the sheet is disabled (writable per CSSOM;
+    toggling it takes effect in a new :class:`StyleResolver`), ``media`` is
+    the :class:`~fastenough.css.media.MediaQueryList` (or ``None`` for all),
+    and ``load_error`` holds the exception when a linked sheet failed to load.
     """
 
-    __slots__ = ("dropped_rules", "origin", "owner_rule", "rules", "url")
+    __slots__ = (
+        "alternate",
+        "disabled",
+        "dropped_rules",
+        "href",
+        "load_error",
+        "media",
+        "origin",
+        "owner_node",
+        "owner_rule",
+        "rules",
+        "title",
+        "url",
+    )
 
-    def __init__(self, origin, rules, dropped_rules=0, *, url=None, owner_rule=None):
+    def __init__(
+        self,
+        origin,
+        rules,
+        dropped_rules=0,
+        *,
+        url=None,
+        owner_rule=None,
+        owner_node=None,
+        href=None,
+        title=None,
+        alternate=False,
+        disabled=False,
+        media=None,
+        load_error=None,
+    ):
         self.origin = origin
         self.rules = rules
         self.dropped_rules = dropped_rules
         self.url = url
         self.owner_rule = owner_rule
+        self.owner_node = owner_node
+        self.href = href
+        self.title = title
+        self.alternate = bool(alternate)
+        self.disabled = bool(disabled)
+        self.media = media
+        self.load_error = load_error
 
     def __repr__(self):
         return (
@@ -1076,6 +1119,113 @@ def _decode_stylesheet_bytes(
     return decode(data, fallback), fallback
 
 
+class _LoadBudget:
+    """Shared load cache and parse budget across a document or stylesheet."""
+
+    __slots__ = (
+        "decoded_cache",
+        "distinct_chars",
+        "load_cache",
+        "parsed_urls",
+        "repeat_chars",
+        "sheets_parsed",
+    )
+
+    def __init__(self):
+        self.sheets_parsed = 0
+        self.distinct_chars = 0
+        self.repeat_chars = 0
+        self.parsed_urls = set()
+        self.load_cache = {}
+        self.decoded_cache = {}
+
+
+def _resolve_url(base_url, href):
+    """Resolve ``href`` against ``base_url`` the way ``@import`` does."""
+    if base_url is not None:
+        return urljoin(base_url, href)
+    return href
+
+
+def _load_url(resolved, loader, environment_encoding, budget):
+    """Fetch and decode ``resolved`` once per URL in ``budget``.
+
+    Returns ``(text, encoding, error)`` where at most one of ``text`` and
+    ``error`` is non-``None``; ``(None, None, None)`` means the loader returned
+    ``None``.
+    """
+    if resolved in budget.load_cache:
+        loaded = budget.load_cache[resolved]
+    else:
+        try:
+            loaded = loader(resolved)
+        except Exception as error:  # noqa: BLE001 - a load failure is data
+            loaded = error
+        budget.load_cache[resolved] = loaded
+    if isinstance(loaded, BaseException):
+        return None, None, loaded
+    if loaded is None:
+        return None, None, None
+    if isinstance(loaded, (bytes, bytearray, memoryview)):
+        cache_key = (resolved, environment_encoding)
+        cached = budget.decoded_cache.get(cache_key)
+        if cached is None:
+            cached = _decode_stylesheet_bytes(
+                loaded, environment_encoding=environment_encoding
+            )
+            budget.decoded_cache[cache_key] = cached
+        text, child_encoding = cached
+        return text, child_encoding, None
+    if (
+        isinstance(loaded, tuple)
+        and len(loaded) == 2
+        and isinstance(loaded[0], (bytes, bytearray, memoryview))
+        and (loaded[1] is None or isinstance(loaded[1], str))
+    ):
+        cache_key = (resolved, environment_encoding)
+        cached = budget.decoded_cache.get(cache_key)
+        if cached is None:
+            cached = _decode_stylesheet_bytes(
+                loaded[0],
+                protocol_encoding=loaded[1],
+                environment_encoding=environment_encoding,
+            )
+            budget.decoded_cache[cache_key] = cached
+        text, child_encoding = cached
+        return text, child_encoding, None
+    if isinstance(loaded, str):
+        return loaded, environment_encoding, None
+    return (
+        None,
+        None,
+        TypeError(
+            "stylesheet loader returned "
+            f"{type(loaded).__name__}, not str, bytes, "
+            "(bytes, protocol_encoding) or None"
+        ),
+    )
+
+
+def _charge_repeat_budget(resolved, length, budget):
+    """Account for parsing ``resolved`` of ``length`` characters.
+
+    Returns ``False`` when parsing it again would exceed
+    :data:`IMPORT_REPEAT_ALLOWANCE`.
+    """
+    if resolved in budget.parsed_urls:
+        if (
+            budget.repeat_chars + length
+            > budget.distinct_chars + IMPORT_REPEAT_ALLOWANCE
+        ):
+            return False
+        budget.repeat_chars += length
+    else:
+        budget.parsed_urls.add(resolved)
+        budget.distinct_chars += length
+    budget.sheets_parsed += 1
+    return True
+
+
 class _SheetState:
     """The per-stylesheet state of one ``parse_stylesheet`` frame."""
 
@@ -1084,18 +1234,22 @@ class _SheetState:
         "chain",
         "dropped",
         "encoding",
+        "href",
         "imports_ended",
         "imports_started",
         "owner_rule",
         "url",
     )
 
-    def __init__(self, base_url, url, owner_rule, chain, encoding="UTF-8"):
+    def __init__(
+        self, base_url, url, owner_rule, chain, encoding="UTF-8", *, href=None
+    ):
         self.base_url = base_url
         self.url = url
         self.owner_rule = owner_rule
         self.chain = chain
         self.encoding = encoding
+        self.href = href
         self.dropped = 0
         self.imports_started = False
         self.imports_ended = False
@@ -1165,6 +1319,33 @@ def parse_stylesheet(
     ``None``. Both limits apply, and every parsed occurrence is its own
     :class:`StyleSheet` with fresh rule objects.
     """
+    return _parse_stylesheet(
+        text,
+        origin,
+        base_url=base_url,
+        loader=loader,
+        protocol_encoding=protocol_encoding,
+        environment_encoding=environment_encoding,
+    )
+
+
+def _parse_stylesheet(
+    text,
+    origin=Origin.AUTHOR,
+    *,
+    base_url=None,
+    loader=None,
+    protocol_encoding=None,
+    environment_encoding=None,
+    budget=None,
+    owner_node=None,
+    href=None,
+    title=None,
+    alternate=False,
+    disabled=False,
+    sheet_media=None,
+):
+    """Internal entry point shared by ``parse_stylesheet`` and ``document_stylesheets``."""
     if isinstance(text, str):
         root_encoding = (
             get_encoding(environment_encoding)
@@ -1182,19 +1363,16 @@ def parse_stylesheet(
             f"stylesheet source must be str or bytes, not {type(text).__name__}"
         )
 
+    if budget is None:
+        budget = _LoadBudget()
     source_order = 0
-    imports_parsed = 0
-    distinct_chars = 0
-    repeat_chars = 0
-    parsed_urls = set()
-    load_cache = {}
-    decoded_cache = {}
     root_state = _SheetState(
         base_url,
         base_url,
         None,
         (base_url,) if base_url is not None else (),
         root_encoding,
+        href=href,
     )
     top_level = []
     stack = [
@@ -1210,17 +1388,29 @@ def parse_stylesheet(
                 # Only the root and imported sheets have no parent rule.
                 # Conditional and layer block frames pop without building a
                 # throwaway sheet for their half-filled output.
-                sheet = StyleSheet(
-                    origin,
-                    output,
-                    state.dropped,
-                    url=state.url,
-                    owner_rule=state.owner_rule,
-                )
                 if state.owner_rule is None:
-                    root_sheet = sheet
+                    root_sheet = StyleSheet(
+                        origin,
+                        output,
+                        state.dropped,
+                        url=state.url,
+                        owner_rule=None,
+                        owner_node=owner_node,
+                        href=state.href,
+                        title=title,
+                        alternate=alternate,
+                        disabled=disabled,
+                        media=sheet_media,
+                    )
                 else:
-                    state.owner_rule.stylesheet = sheet
+                    state.owner_rule.stylesheet = StyleSheet(
+                        origin,
+                        output,
+                        state.dropped,
+                        url=state.url,
+                        owner_rule=state.owner_rule,
+                        href=state.href,
+                    )
             continue
         frame[1] += 1
         raw = raw_rules[position]
@@ -1421,10 +1611,7 @@ def parse_stylesheet(
                     source_order += 1
                     state.dropped += 1
                     continue
-            if state.base_url is not None:
-                resolved = urljoin(state.base_url, href)
-            else:
-                resolved = href
+            resolved = _resolve_url(state.base_url, href)
             rule = ImportRule(
                 href,
                 resolved,
@@ -1445,67 +1632,20 @@ def parse_stylesheet(
             state.imports_started = True
             if loader is None or (condition is not None and not condition.matches):
                 continue
-            if resolved in state.chain or imports_parsed >= MAX_IMPORTS:
+            if resolved in state.chain or budget.sheets_parsed >= MAX_IMPORTS:
                 continue
-            if resolved in load_cache:
-                loaded = load_cache[resolved]
-            else:
-                try:
-                    loaded = loader(resolved)
-                except Exception as error:  # noqa: BLE001 - a load failure is data
-                    loaded = error
-                load_cache[resolved] = loaded
-            if isinstance(loaded, BaseException):
-                rule.load_error = loaded
+            imported_text, child_encoding, load_error = _load_url(
+                resolved, loader, state.encoding, budget
+            )
+            if load_error is not None:
+                rule.load_error = load_error
                 continue
-            if loaded is None:
+            if imported_text is None:
                 continue
-            if isinstance(loaded, (bytes, bytearray, memoryview)):
-                cache_key = (resolved, state.encoding)
-                cached = decoded_cache.get(cache_key)
-                if cached is None:
-                    cached = _decode_stylesheet_bytes(
-                        loaded, environment_encoding=state.encoding
-                    )
-                    decoded_cache[cache_key] = cached
-                imported_text, child_encoding = cached
-            elif (
-                isinstance(loaded, tuple)
-                and len(loaded) == 2
-                and isinstance(loaded[0], (bytes, bytearray, memoryview))
-                and (loaded[1] is None or isinstance(loaded[1], str))
-            ):
-                cache_key = (resolved, state.encoding)
-                cached = decoded_cache.get(cache_key)
-                if cached is None:
-                    cached = _decode_stylesheet_bytes(
-                        loaded[0],
-                        protocol_encoding=loaded[1],
-                        environment_encoding=state.encoding,
-                    )
-                    decoded_cache[cache_key] = cached
-                imported_text, child_encoding = cached
-            elif isinstance(loaded, str):
-                imported_text = loaded
-                child_encoding = state.encoding
-            else:
-                rule.load_error = TypeError(
-                    "stylesheet loader returned "
-                    f"{type(loaded).__name__}, not str, bytes, "
-                    "(bytes, protocol_encoding) or None"
-                )
+            if not _charge_repeat_budget(resolved, len(imported_text), budget):
+                # Over the repeat budget: keep the rule as a skipped load
+                # and try later occurrences, which may be smaller.
                 continue
-            length = len(imported_text)
-            if resolved in parsed_urls:
-                if repeat_chars + length > distinct_chars + IMPORT_REPEAT_ALLOWANCE:
-                    # Over the repeat budget: keep the rule as a skipped load
-                    # and try later occurrences, which may be smaller.
-                    continue
-                repeat_chars += length
-            else:
-                parsed_urls.add(resolved)
-                distinct_chars += length
-            imports_parsed += 1
             imported_layer = import_layer if import_layer is not None else layer
             child_state = _SheetState(
                 resolved,
@@ -1513,6 +1653,7 @@ def parse_stylesheet(
                 rule,
                 (*state.chain, resolved),
                 child_encoding,
+                href=resolved,
             )
             stack.append(
                 [

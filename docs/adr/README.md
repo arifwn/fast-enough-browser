@@ -37,6 +37,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0012](0012-terminal-color-images-and-pixel-mode.md) | Terminal colors, character-cell images and pixel mode | Accepted |
 | [0013](0013-license-mpl-2.md) | License: Mozilla Public License 2.0 | Accepted |
 | [0014](0014-element-state-for-pseudo-classes.md) | Element state for pseudo-classes | Accepted |
+| [0015](0015-document-stylesheets-protocol.md) | Document stylesheets protocol | Accepted |
 
 ## Template
 

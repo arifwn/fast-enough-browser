@@ -744,9 +744,10 @@ class StyleResolver:
     allowed when they agree, and raises :class:`ValueError` otherwise, so
     there is one source of truth for the viewport.
 
-    Media queries are evaluated once, while the sheets are indexed. A
-    different viewport or media type therefore needs a new resolver; that
-    fits the caching model below.
+    Media queries and root-sheet state (``StyleSheet.disabled`` and
+    ``StyleSheet.media``) are evaluated once, while the sheets are indexed. A
+    different viewport, media type, or toggled ``sheet.disabled`` therefore
+    needs a new resolver; that fits the caching model below.
 
     The rule index is built at the same time: a complex selector goes under
     every key of its subject compound's ``index_keys``, and an element is
@@ -992,8 +993,13 @@ class StyleResolver:
         ``order`` is the root sheet's position in its origin and stays the
         same for imported rules, which cascade as if written in place. An
         imported sheet's rules are visited when its ``@import`` is reached,
-        and its layer is declared even when the sheet did not load.
+        and its layer is declared even when the sheet did not load. A
+        disabled root sheet or one whose ``media`` does not match is skipped.
         """
+        if sheet.disabled:
+            return
+        if sheet.media is not None and not sheet.media.matches(self.media):
+            return
         stack = [(rule, sheet) for rule in reversed(sheet.rules)]
         while stack:
             rule, rule_sheet = stack.pop()

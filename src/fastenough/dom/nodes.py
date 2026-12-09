@@ -141,6 +141,11 @@ class ParentNode(Node):
             node.data for node in self.descendants() if isinstance(node, Text)
         )
 
+    @property
+    def child_text_content(self):
+        """Concatenated data of direct child Text nodes only (DOM child text content)."""
+        return "".join(node.data for node in self.child_nodes if isinstance(node, Text))
+
     def append(self, node):
         """Append ``node`` as the last child, moving it if it already has a parent.
 

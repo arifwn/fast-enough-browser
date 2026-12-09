@@ -89,7 +89,7 @@ Key rules:
                                      │              │
           net.fetch (subresources) ◄─┘              │
                 │                                   │
-                ├── stylesheets ──► css.parse ──► css.cascade(Document) ──► computed styles
+                ├── stylesheets ──► css.document_stylesheets ──► css.StyleResolver ──► computed styles
                 │                                   │
                 └── scripts ──► js engine (via webapi bindings) ──► mutates Document
                                                     │

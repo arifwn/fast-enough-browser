@@ -231,3 +231,16 @@ def test_a_pseudo_element_selector_never_matches_or_queries(document):
     assert document.query_selector("::backdrop") is None
     with pytest.raises(dom.SelectorError):
         document.query_selector_all("p::selection")
+
+
+def test_child_text_content_reads_direct_text_nodes_only():
+    doc = dom.parse("<style>p { color: red; }</style>")
+    style = doc.query_selector("style")
+    span = doc.create_element("span")
+    span.append(doc.create_text_node("/* nested */"))
+    style.append(span)
+    style.append(doc.create_comment("ignored"))
+    style.append(doc.create_text_node(" a { color: blue; }"))
+
+    assert style.child_text_content == "p { color: red; } a { color: blue; }"
+    assert style.text_content == "p { color: red; }/* nested */ a { color: blue; }"

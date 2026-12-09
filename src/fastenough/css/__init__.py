@@ -11,6 +11,7 @@ rule list.
 
 from . import serialize, supports
 from .cascade import ComputedStyle, StyleResolver
+from .document import document_stylesheets
 from .stylesheet import (
     IMPORT_REPEAT_ALLOWANCE,
     MAX_IMPORTS,
@@ -50,6 +51,7 @@ __all__ = [
     "StyleSheet",
     "SupportsRule",
     "default_stylesheet",
+    "document_stylesheets",
     "parse_stylesheet",
     "serialize",
     "supports",

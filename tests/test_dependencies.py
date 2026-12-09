@@ -15,6 +15,7 @@ CORE_MODULES = [
     "fastenough",
     "fastenough.css",
     "fastenough.css._states",
+    "fastenough.css.document",
     "fastenough.css.parser",
     "fastenough.css.selectors",
     "fastenough.css.tokenizer",

@@ -243,6 +243,11 @@ not depend on ``fastenough.dom``:
 - ``text_content`` (optional): concatenated text, used by ``:placeholder-shown``
   on ``textarea`` elements and by ``:empty``; missing means the default (not
   shown for the former, empty for the latter).
+- ``child_text_content`` (optional): concatenated direct ``Text`` child data
+  only, read by :func:`fastenough.css.document_stylesheets` for ``<style>``
+  elements (falling back to ``text_content`` when absent); see that module and
+  ADR 0015 for the document root protocol (``element_children()`` and optional
+  ``character_set``).
 
 Type selectors and attribute selector names are ASCII case-insensitive against HTML
 elements and case-sensitive against foreign (SVG and MathML) elements. Namespace

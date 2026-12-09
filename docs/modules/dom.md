@@ -13,7 +13,7 @@ In scope:
 - The node tree: `Node`, `Document`, `DocumentType`, `Element`, `Text`, `Comment`, `DocumentFragment`, attributes.
 - Tree traversal and mutation (append, insert, remove, replace, clone).
 - Queries with CSS selectors (`query_selector`, `query_selector_all`, `matches`, `closest`) using `css.selectors`. An element's query scopes to that element (`:scope` and a top-level `&` match it); a document or fragment query passes no scope.
-- Convenience accessors: `children`, `text_content`, `attributes`, `class_list`, `id`, `get_element_by_id`, and similar.
+- Convenience accessors: `children`, `text_content`, `child_text_content`, `attributes`, `class_list`, `id`, `get_element_by_id`, and similar.
 - The event model: `Event`, event targets, capture and bubble dispatch. No event *sources* (input, timers, network); those belong to the page driver.
 - Serialization back to HTML (`outer_html`, `inner_html`) following the HTML fragment serialization algorithm.
 - Fragment parsing (`inner_html` setter).
@@ -21,7 +21,7 @@ In scope:
 
 Out of scope:
 
-- Fetching anything. `<script src>`, `<link rel=stylesheet>` and `<img src>` are reported to the caller, never loaded by `dom`.
+- Fetching anything. `<script src>` and `<img src>` are reported to the caller, never loaded by `dom`; `<link rel=stylesheet>` and `<style>` are collected by `css.document_stylesheets` through a caller-supplied loader.
 - Running scripts. The parser exposes the hook points where a driver must run a script (and may insert content via `document.write`), but has no knowledge of JavaScript.
 - Style computation and layout (`css`, `renderer`).
 - XML/XHTML parsing and SVG/MathML beyond what the HTML parser needs to build foreign elements. Possible later additions.
