@@ -95,7 +95,11 @@ __all__ = [
     "ColorMix",
     "ColorStop",
     "ConicGradient",
+    "ContentWithAlt",
+    "CounterValue",
+    "CountersValue",
     "CubicBezier",
+    "FilterFunction",
     "Flex",
     "GenericFamily",
     "GridLine",
@@ -104,6 +108,7 @@ __all__ = [
     "Length",
     "LinearEasing",
     "LinearGradient",
+    "MarkerString",
     "Number",
     "Percentage",
     "Position",
@@ -132,6 +137,7 @@ __all__ = [
     "parse_transform_function",
     "parse_transform_list",
     "parse_transform_origin",
+    "parse_url",
     "resolve_color",
     "serialize_color",
     "time_to_seconds",
@@ -656,6 +662,61 @@ class GridLine:
 
     def __repr__(self) -> str:
         return f"GridLine({self.span!r}, {self.integer!r}, {self.ident!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class FilterFunction:
+    """One ``<filter-function>``: its lowercase ``name`` and ``arguments``."""
+
+    name: str
+    arguments: tuple
+
+    def __repr__(self) -> str:
+        return f"FilterFunction({self.name!r}, {self.arguments!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class CounterValue:
+    """A ``counter(<counter-name>, <counter-style>?)`` item in ``content``."""
+
+    name: str
+    style: str = "decimal"
+
+    def __repr__(self) -> str:
+        return f"CounterValue({self.name!r}, {self.style!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class CountersValue:
+    """A ``counters(<counter-name>, <string>, <counter-style>?)`` item."""
+
+    name: str
+    separator: str
+    style: str = "decimal"
+
+    def __repr__(self) -> str:
+        return f"CountersValue({self.name!r}, {self.separator!r}, {self.style!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class ContentWithAlt:
+    """A ``content`` list or replacement paired with ``/ <alt-text>``."""
+
+    items: tuple
+    alt: tuple
+
+    def __repr__(self) -> str:
+        return f"ContentWithAlt({self.items!r}, {self.alt!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class MarkerString:
+    """A ``<string>`` value for ``list-style-type`` (distinct from counter-style idents)."""
+
+    value: str
+
+    def __repr__(self) -> str:
+        return f"MarkerString({self.value!r})"
 
 
 # Length units. Conversion factors are applied by the cascade; this table is
@@ -3339,6 +3400,23 @@ def _parse_gradient(function, name):
     return ConicGradient(angle, position, stops, interpolation, repeating)
 
 
+def parse_url(component_values: Sequence[Any]) -> URL | None:
+    """Parse one ``<url>`` token or ``url(<string>)`` function."""
+    if component_values is None:
+        return None
+    items = _significant(component_values)
+    if len(items) != 1:
+        return None
+    item = items[0]
+    if isinstance(item, _tokens.URLToken):
+        return URL(item.value)
+    if isinstance(item, _parser.Function) and _ascii_lower(item.name) == "url":
+        arguments = _strip(item.arguments)
+        if len(arguments) == 1 and isinstance(arguments[0], _tokens.StringToken):
+            return URL(arguments[0].value)
+    return None
+
+
 def parse_image(
     component_values: Sequence[Any],
 ) -> URL | LinearGradient | RadialGradient | ConicGradient | str | None:
@@ -3357,14 +3435,9 @@ def parse_image(
     item = items[0]
     if isinstance(item, _tokens.IdentToken):
         return "none" if _ascii_lower(item.value) == "none" else None
-    if isinstance(item, _tokens.URLToken):
-        return URL(item.value)
+    url = parse_url(items)
+    if url is not None:
+        return url
     if isinstance(item, _parser.Function):
-        name = _ascii_lower(item.name)
-        if name == "url":
-            arguments = _strip(item.arguments)
-            if len(arguments) == 1 and isinstance(arguments[0], _tokens.StringToken):
-                return URL(arguments[0].value)
-            return None
-        return _parse_gradient(item, name)
+        return _parse_gradient(item, _ascii_lower(item.name))
     return None

@@ -1013,7 +1013,7 @@ def test_keyframes_inside_a_style_rule_stay_raw():
 
 def test_keyframes_serialization_with_unsupported_declarations():
     source = (
-        "@keyframes slide { 0% { opacity: 0; filter: blur(1px) } to { opacity: 1 }}"
+        "@keyframes slide { 0% { opacity: 0; clip-path: inset(1px) } to { opacity: 1 }}"
     )
     sheet = css.parse_stylesheet(source)
     assert serialize.serialize_stylesheet(sheet) == (
@@ -1021,7 +1021,7 @@ def test_keyframes_serialization_with_unsupported_declarations():
     )
     assert serialize.serialize_stylesheet(sheet, include_unsupported=True) == (
         "@keyframes slide {\n"
-        "  0% { opacity: 0; filter: blur(1px); }\n"
+        "  0% { opacity: 0; clip-path: inset(1px); }\n"
         "  100% { opacity: 1; }\n"
         "}"
     )

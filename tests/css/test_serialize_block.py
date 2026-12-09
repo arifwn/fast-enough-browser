@@ -774,6 +774,23 @@ _POOL = (
     "border-block-width: {a} {b}",
     "border-inline-style: {a} solid",
     "border-block-color: red {a}",
+    # Roadmap step 9h: filters, counters and font longhands.
+    "filter: blur({a}) brightness(150%)",
+    "backdrop-filter: opacity(0.5)",
+    "counter-reset: sec reversed(item)",
+    "counter-increment: sec {n}",
+    "counter-set: sec 0",
+    'content: counter(sec) / "alt"',
+    'list-style-type: "- "',
+    "font-variant: small-caps tabular-nums",
+    "font-synthesis: weight oblique-only",
+    'font-feature-settings: "liga" 1',
+    'font-variation-settings: "wght" 700',
+    "font-kerning: none",
+    "font-optical-sizing: none",
+    "font-size-adjust: cap-height 0.5",
+    'font-language-override: "ENG"',
+    "font-palette: --brand",
 )
 
 
@@ -1029,6 +1046,72 @@ def test_grid_shorthands_round_trip_random(seed):
             continue
         out = _assert_block_round_trips(text)
         assert out.startswith(kind + ":") or kind in out, (text, out)
+        checked += 1
+    assert checked > 20
+
+
+_FONT_VARIANT_FRAGMENTS = (
+    "common-ligatures",
+    "no-contextual",
+    "small-caps",
+    "petite-caps",
+    "historical-forms",
+    "stylistic(a)",
+    "styleset(a, b)",
+    "lining-nums",
+    "tabular-nums",
+    "ordinal",
+    "jis78",
+    "ruby",
+    "sub",
+    "emoji",
+)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_font_shorthands_round_trip_random(seed):
+    rng = random.Random(seed * 7919 + 31)
+    checked = 0
+    for _ in range(120):
+        kind = rng.choice(("font-variant", "font-synthesis", "font"))
+        if kind == "font-variant":
+            if rng.random() < 0.2:
+                text = f"font-variant: {rng.choice(('normal', 'none'))}"
+            else:
+                frags = rng.sample(_FONT_VARIANT_FRAGMENTS, rng.randint(1, 4))
+                text = f"font-variant: {' '.join(frags)}"
+        elif kind == "font-synthesis":
+            if rng.random() < 0.2:
+                text = "font-synthesis: none"
+            else:
+                frags = rng.sample(
+                    (
+                        "weight",
+                        rng.choice(("style", "oblique-only")),
+                        "small-caps",
+                        "position",
+                    ),
+                    rng.randint(1, 4),
+                )
+                text = f"font-synthesis: {' '.join(frags)}"
+        else:
+            prefix = [
+                rng.choice(("", "italic", "oblique")),
+                rng.choice(("", "small-caps")),
+                rng.choice(("", "bold", "700")),
+                rng.choice(("", "condensed")),
+            ]
+            size = rng.choice(("12px", "1.5em"))
+            lh = rng.choice(("", "/1.4"))
+            fam = rng.choice(("serif", "Arial, sans-serif"))
+            extra = rng.choice(
+                ("", "; font-kerning: none", "; font-variant-caps: petite-caps")
+            )
+            head = " ".join(p for p in prefix if p)
+            text = f"font: {head + ' ' if head else ''}{size}{lh} {fam}{extra}"
+        if not _longhands(text):
+            continue
+        _assert_block_round_trips(text)
         checked += 1
     assert checked > 20
 

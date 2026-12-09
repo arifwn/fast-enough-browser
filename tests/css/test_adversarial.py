@@ -2009,3 +2009,46 @@ def test_deep_alternating_direction_tree_is_linear():
     small = measure(2_500)
     large = measure(10_000)
     assert large < small * 6, f"4x tree depth took {large / small:.1f}x as long"
+
+
+@pytest.mark.parametrize(
+    ("prop", "unit_fn", "item_text"),
+    [
+        ("filter", lambda n: " ".join(["blur(1px)"] * n), None),
+        ("counter-reset", lambda n: " ".join(f"c{i} {i}" for i in range(n)), None),
+        (
+            "font-feature-settings",
+            lambda n: ", ".join(
+                f'"a{i % 10}{i // 10 % 10}{i // 100 % 10}" 1' for i in range(n)
+            ),
+            None,
+        ),
+        ("content", lambda n: " ".join(["counter(c)"] * n), None),
+    ],
+)
+def test_9h_10000_item_lists_are_linear(prop, unit_fn, item_text):
+    def measure(n):
+        decl = f"p {{ {prop}: {unit_fn(n)}; }}"
+
+        def run():
+            sheet = css.parse_stylesheet(decl)
+            assert sheet.dropped_rules == 0
+            doc = parse("<!DOCTYPE html><html><body><p>x</p></body></html>")
+            style = css.StyleResolver(user_agent=(), author=sheet).computed_style(
+                doc.query_selector("p")
+            )
+            serialized = serialize.serialize_computed(prop, style[prop])
+            assert serialized
+
+        return _best_time(run, runs=2)
+
+    small = measure(2_500)
+    large = measure(10_000)
+    assert large < small * 6, f"4x {prop} items took {large / small:.1f}x as long"
+
+
+def test_deeply_nested_calc_in_filter_does_not_raise_recursion_error():
+    expr = "1px"
+    for _ in range(80):
+        expr = f"({expr})"
+    assert properties.parse_declaration("filter", f"blur(calc({expr}))") is None

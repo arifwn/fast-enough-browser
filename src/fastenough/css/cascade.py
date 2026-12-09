@@ -729,6 +729,10 @@ def _content_depends_on_element(cascaded) -> bool:
     if declaration is None:
         return False
     value = declaration.value
+    if isinstance(value, values.ContentWithAlt):
+        return any(isinstance(item, values.AttrValue) for item in value.items) or any(
+            isinstance(item, values.AttrValue) for item in value.alt
+        )
     if isinstance(value, tuple):
         return any(isinstance(item, values.AttrValue) for item in value)
     return isinstance(value, properties.PendingSubstitution)

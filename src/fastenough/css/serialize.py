@@ -1023,6 +1023,10 @@ def _single_value_text(value):
         return values.serialize_color(value)
     if isinstance(value, values.Calc):
         return serialize_math_function(value)
+    if isinstance(value, values.MarkerString):
+        return serialize_string(value.value)
+    if isinstance(value, values.ContentWithAlt):
+        return _content_with_alt_text(value, computed=False)
     if isinstance(value, properties.PendingSubstitution):
         # The CSSOM rule (getPropertyValue): a longhand holds the pending
         # value's component values only when it was declared on the longhand
@@ -1031,9 +1035,8 @@ def _single_value_text(value):
     raise ValueError(f"cannot serialize value {value!r}")
 
 
-def _content_item_text(item):
-    """The text of one ``content`` list item: a string, a quote keyword or
-    an ``attr()``."""
+def _content_item_text(item, *, computed=False):
+    """The text of one ``content`` list item."""
     if isinstance(item, str):
         # A <string>.
         return serialize_string(item)
@@ -1041,6 +1044,27 @@ def _content_item_text(item):
         return item.keyword
     if isinstance(item, values.AttrValue):
         return "attr(" + serialize_identifier(item.name) + ")"
+    if isinstance(item, values.CounterValue):
+        name = serialize_identifier(item.name)
+        if item.style == "decimal":
+            return f"counter({name})"
+        return f"counter({name}, {serialize_identifier(item.style)})"
+    if isinstance(item, values.CountersValue):
+        name = serialize_identifier(item.name)
+        sep = serialize_string(item.separator)
+        if item.style == "decimal":
+            return f"counters({name}, {sep})"
+        return f"counters({name}, {sep}, {serialize_identifier(item.style)})"
+    if isinstance(
+        item,
+        (
+            values.URL,
+            values.LinearGradient,
+            values.RadialGradient,
+            values.ConicGradient,
+        ),
+    ):
+        return _image_text(item, computed)
     raise ValueError(f"cannot serialize content item {item!r}")
 
 
@@ -1050,7 +1074,146 @@ def _content_text(value, *, computed):
         # The cascade resolves attr() to the attribute's text (the empty
         # string when missing), so a computed value never holds one.
         raise ValueError("a computed content value holds no attr()")
-    return " ".join(_content_item_text(item) for item in value)
+    return " ".join(_content_item_text(item, computed=computed) for item in value)
+
+
+def _content_with_alt_text(value, *, computed):
+    """The text of a ``content`` value with ``/ <alt-text>``."""
+    if computed and (
+        any(isinstance(item, values.AttrValue) for item in value.items)
+        or any(isinstance(item, values.AttrValue) for item in value.alt)
+    ):
+        raise ValueError("a computed content value holds no attr()")
+    left = " ".join(_content_item_text(item, computed=computed) for item in value.items)
+    right = " ".join(_content_item_text(item, computed=computed) for item in value.alt)
+    return f"{left} / {right}"
+
+
+def _filter_list_text(value, *, computed):
+    """The text of a ``filter`` or ``backdrop-filter`` value list."""
+    parts = []
+    for item in value:
+        if isinstance(item, values.URL):
+            parts.append(_url_text(item))
+            continue
+        name = item.name
+        args = item.arguments
+        if not args:
+            parts.append(f"{name}()")
+        elif name == "blur":
+            arg = args[0]
+            arg_text = (
+                serialize_number(arg) + "px" if computed else _single_value_text(arg)
+            )
+            parts.append(f"blur({arg_text})")
+        elif name == "hue-rotate":
+            arg = args[0]
+            if computed:
+                arg_text = serialize_number(arg) + "deg"
+            elif isinstance(arg, values.Calc):
+                arg_text = serialize_math_function(arg, computed=False)
+            else:
+                arg_text = _angle_text(arg, False)
+            parts.append(f"hue-rotate({arg_text})")
+        elif name == "drop-shadow":
+            ox, oy, blur, color = args
+            if computed:
+                parts.append(
+                    f"drop-shadow({values.serialize_color(color)} "
+                    f"{serialize_number(ox)}px {serialize_number(oy)}px "
+                    f"{serialize_number(blur)}px)"
+                )
+            else:
+                shadow_parts = []
+                if not _values_match(color, "currentcolor"):
+                    shadow_parts.append(_single_value_text(color))
+                shadow_parts.append(_single_value_text(ox))
+                shadow_parts.append(_single_value_text(oy))
+                if not _values_match(blur, values.Length(0.0, "px")):
+                    shadow_parts.append(_single_value_text(blur))
+                parts.append(f"drop-shadow({' '.join(shadow_parts)})")
+        else:
+            arg = args[0]
+            arg_text = serialize_number(arg) if computed else _single_value_text(arg)
+            parts.append(f"{name}({arg_text})")
+    return " ".join(parts)
+
+
+def _counter_reset_text(value, *, computed):
+    parts = []
+    for name, val, is_reversed in value:
+        ident = serialize_identifier(name)
+        head = f"reversed({ident})" if is_reversed else ident
+        if val is None:
+            parts.append(head)
+        else:
+            val_text = (
+                serialize_number(val)
+                if computed or not isinstance(val, values.Calc)
+                else serialize_math_function(val, computed=False)
+            )
+            parts.append(f"{head} {val_text}")
+    return " ".join(parts)
+
+
+def _counter_pairs_text(value, *, computed):
+    parts = []
+    for name, val in value:
+        ident = serialize_identifier(name)
+        val_text = (
+            serialize_number(val)
+            if computed or not isinstance(val, values.Calc)
+            else serialize_math_function(val, computed=False)
+        )
+        parts.append(f"{ident} {val_text}")
+    return " ".join(parts)
+
+
+def _font_variant_alternates_text(value):
+    parts = []
+    for item in value:
+        if item == "historical-forms":
+            parts.append("historical-forms")
+        else:
+            fname, names = item
+            args = ", ".join(serialize_identifier(n) for n in names)
+            parts.append(f"{fname}({args})")
+    return " ".join(parts)
+
+
+def _font_feature_settings_text(value, *, computed):
+    parts = []
+    for tag, val in value:
+        tag_text = serialize_string(tag)
+        if val == 1 and not isinstance(val, values.Calc):
+            parts.append(tag_text)
+        elif computed:
+            parts.append(f"{tag_text} {serialize_number(val)}")
+        else:
+            parts.append(f"{tag_text} {_single_value_text(val)}")
+    return ", ".join(parts)
+
+
+def _font_variation_settings_text(value, *, computed):
+    parts = []
+    for tag, val in value:
+        tag_text = serialize_string(tag)
+        val_text = serialize_number(val) if computed else _single_value_text(val)
+        parts.append(f"{tag_text} {val_text}")
+    return ", ".join(parts)
+
+
+def _font_size_adjust_text(value, *, computed):
+    metric, val = value
+    if val == "from-font":
+        val_text = "from-font"
+    elif computed:
+        val_text = serialize_number(val)
+    else:
+        val_text = _single_value_text(val)
+    if metric == "ex-height":
+        return val_text
+    return f"{metric} {val_text}"
 
 
 def _quotes_text(value):
@@ -1351,6 +1514,28 @@ def serialize_specified(name: str, value: Any) -> str:
             return " ".join(serialize_string(row) for row in value)
         if name in ("grid-auto-columns", "grid-auto-rows"):
             return " ".join(_track_size_text(item, computed=False) for item in value)
+        if name in ("filter", "backdrop-filter"):
+            return _filter_list_text(value, computed=False)
+        if name == "counter-reset":
+            return _counter_reset_text(value, computed=False)
+        if name in ("counter-increment", "counter-set"):
+            return _counter_pairs_text(value, computed=False)
+        if name in (
+            "font-variant-ligatures",
+            "font-variant-numeric",
+            "font-variant-east-asian",
+        ):
+            return " ".join(value)
+        if name == "font-variant-alternates":
+            return _font_variant_alternates_text(value)
+        if name == "font-feature-settings":
+            return _font_feature_settings_text(value, computed=False)
+        if name == "font-variation-settings":
+            return _font_variation_settings_text(value, computed=False)
+        if name == "font-size-adjust":
+            return _font_size_adjust_text(value, computed=False)
+        if name == "font-language-override":
+            return serialize_string(value[0])
         raise ValueError(f"cannot serialize tuple {value!r} for {name!r}")
     if isinstance(value, frozenset):
         if name != "text-decoration-line":
@@ -1463,6 +1648,28 @@ def serialize_computed(name: str, value: Any) -> str:
             return " ".join(serialize_string(row) for row in value)
         if name in ("grid-auto-columns", "grid-auto-rows"):
             return " ".join(_track_size_text(item, computed=True) for item in value)
+        if name in ("filter", "backdrop-filter"):
+            return _filter_list_text(value, computed=True)
+        if name == "counter-reset":
+            return _counter_reset_text(value, computed=True)
+        if name in ("counter-increment", "counter-set"):
+            return _counter_pairs_text(value, computed=True)
+        if name in (
+            "font-variant-ligatures",
+            "font-variant-numeric",
+            "font-variant-east-asian",
+        ):
+            return " ".join(value)
+        if name == "font-variant-alternates":
+            return _font_variant_alternates_text(value)
+        if name == "font-feature-settings":
+            return _font_feature_settings_text(value, computed=True)
+        if name == "font-variation-settings":
+            return _font_variation_settings_text(value, computed=True)
+        if name == "font-size-adjust":
+            return _font_size_adjust_text(value, computed=True)
+        if name == "font-language-override":
+            return serialize_string(value[0])
         raise ValueError(f"cannot serialize tuple {value!r} for {name!r}")
     if isinstance(value, frozenset):
         return serialize_specified(name, value)
@@ -1475,6 +1682,10 @@ def serialize_computed(name: str, value: Any) -> str:
         return values.serialize_color(value)
     if isinstance(value, values.GenericFamily):
         return serialize_identifier(value.keyword)
+    if isinstance(value, values.MarkerString):
+        return serialize_string(value.value)
+    if isinstance(value, values.ContentWithAlt):
+        return _content_with_alt_text(value, computed=True)
     raise ValueError(f"cannot serialize {value!r} for {name!r}")
 
 
@@ -1783,6 +1994,11 @@ _FIELDWISE_KINDS = frozenset(
         values.GridTrackList,
         values.GridSubgrid,
         values.GridLine,
+        values.FilterFunction,
+        values.ContentWithAlt,
+        values.CounterValue,
+        values.CountersValue,
+        values.MarkerString,
     }
 )
 
@@ -2266,6 +2482,10 @@ def _shorthand_text(name, mapping):
         return _outline_text(mapping)
     if name == "font":
         return _font_text(mapping)
+    if name == "font-variant":
+        return _font_variant_text(mapping)
+    if name == "font-synthesis":
+        return _font_synthesis_text(mapping)
     if name == "flex-flow":
         return _omit_initial_text(mapping, ("flex-direction", "flex-wrap"))
     if name == "flex":
@@ -2503,13 +2723,60 @@ def _outline_text(mapping):
     return " ".join(parts)
 
 
+def _font_variant_text(mapping):
+    lig = mapping["font-variant-ligatures"]
+    others = (
+        "font-variant-caps",
+        "font-variant-alternates",
+        "font-variant-numeric",
+        "font-variant-east-asian",
+        "font-variant-position",
+        "font-variant-emoji",
+    )
+    if lig == "none":
+        if any(mapping[name] != "normal" for name in others):
+            return ""
+        return "none"
+    parts = []
+    for name in ("font-variant-ligatures", *others):
+        value = mapping[name]
+        if value != "normal":
+            parts.append(serialize_specified(name, value))
+    return " ".join(parts)
+
+
+def _font_synthesis_text(mapping):
+    parts = []
+    if mapping["font-synthesis-weight"] == "auto":
+        parts.append("weight")
+    style = mapping["font-synthesis-style"]
+    if style == "auto":
+        parts.append("style")
+    elif style == "oblique-only":
+        parts.append("oblique-only")
+    if mapping["font-synthesis-small-caps"] == "auto":
+        parts.append("small-caps")
+    if mapping["font-synthesis-position"] == "auto":
+        parts.append("position")
+    return " ".join(parts) if parts else "none"
+
+
+_FONT_RESET_ITEMS = tuple(properties._FONT_RESET_DEFAULTS.items())
+
+
 def _font_text(mapping):
     """The ``font`` shorthand: the prefix keywords that are not at their
     initial value (CSSOM's shortest form; the shorthand resets the rest),
     then the size with ``/`` the line height when it is not ``normal``,
     then the family. A system-font expansion has no keyword form here:
     the fixed values are written out instead, which round-trips to the
-    same longhands."""
+    same longhands. Returns ``""`` if any reset-only longhand is not
+    initial or ``font-variant-caps`` is not a CSS 2 keyword."""
+    for name, default in _FONT_RESET_ITEMS:
+        if mapping[name] != default:
+            return ""
+    if mapping["font-variant-caps"] not in ("normal", "small-caps"):
+        return ""
     parts = []
     for name in ("font-style", "font-variant-caps", "font-weight", "font-width"):
         value = mapping[name]
@@ -2585,6 +2852,8 @@ _ALL_INITIAL_FORMS = {
     "grid-area": "auto",
     "grid-template": "none",
     "grid": "none",
+    "font-variant": "normal",
+    "font-synthesis": "weight style small-caps position",
 }
 
 

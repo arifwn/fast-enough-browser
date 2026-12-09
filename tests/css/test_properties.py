@@ -758,7 +758,8 @@ def test_unknown_properties_are_invalid():
         # A well-formed var() is valid at parse time whatever it will find.
         ("color", "var(--x, blue)", None),
         ("made-up", "value", "unknown property"),
-        ("FILTER", "blur(1deg)", "unknown property"),
+        ("CLIP-PATH", "inset(1deg)", "unknown property"),
+        ("FILTER", "blur(1deg)", "invalid value"),
         ("-webkit-box-shadow", "1px 2px", "unknown property"),
         # An unknown name is unknown even when its var() is well formed.
         ("made-up", "var(--x)", "unknown property"),
@@ -789,7 +790,8 @@ def test_declaration_status(name, value, status):
         ("cursor", True),
         ("font-stretch", True),
         ("--custom", False),
-        ("filter", False),
+        ("filter", True),
+        ("clip-path", False),
     ],
 )
 def test_is_supported(name, supported):
@@ -837,7 +839,7 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
                 dropped[declaration.name] += 1
 
     assert total == 219
-    assert sum(dropped.values()) == 10
+    assert sum(dropped.values()) == 8
     # Step 9a made ten of the 23 previously dropped declarations valid:
     # cursor (line 170), outline (171), the three align-content values
     # (437, 441, 444), the three justify-self values (480, 483, 486),
@@ -845,14 +847,13 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
     # (491) valid, and step 9d made both appearance declarations (407, 429)
     # valid. Step 9g restored the HTML Standard's logical declarations,
     # collapsing 26 two-declaration physical pairs into 1-declaration
-    # logical shorthands (245 -> 219). Everything still dropped is an
+    # logical shorthands (245 -> 219). Step 9h made counter-reset and
+    # counter-increment valid (10 -> 8). Everything still dropped is an
     # unsupported property name.
     assert sorted(dropped) == [
         "contain",
         "contain-intrinsic-size",
         "content-visibility",
-        "counter-increment",
-        "counter-reset",
         "display-outside",
         "field-sizing",
         "overflow-clip-margin",
@@ -1092,6 +1093,18 @@ FONT_INITIAL = {
     "font-weight": "normal",
     "font-width": "normal",
     "line-height": "normal",
+    "font-variant-ligatures": "normal",
+    "font-variant-position": "normal",
+    "font-variant-numeric": "normal",
+    "font-variant-east-asian": "normal",
+    "font-variant-alternates": "normal",
+    "font-variant-emoji": "normal",
+    "font-feature-settings": "normal",
+    "font-variation-settings": "normal",
+    "font-kerning": "auto",
+    "font-optical-sizing": "auto",
+    "font-size-adjust": "none",
+    "font-language-override": "normal",
 }
 
 
@@ -1177,12 +1190,8 @@ def test_font_shorthand_system_keywords_expand_to_fixed_values():
     # No operating-system font model exists, so each of the six keywords
     # expands to the same fixed values, documented in properties.py.
     expected = {
-        "font-style": "normal",
-        "font-variant-caps": "normal",
-        "font-weight": "normal",
-        "font-width": "normal",
+        **FONT_INITIAL,
         "font-size": L(13, "px"),
-        "line-height": "normal",
         "font-family": (values.GenericFamily("system-ui"),),
     }
     for keyword in (
@@ -2643,3 +2652,195 @@ def test_logical_properties_and_shorthands_parse():
     )
     assert properties.parse_declaration("margin", "logical 1px") is None
     assert properties.parse_declaration("padding", "logical 1px 2px") is None
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("filter", "none"),
+        ("filter", "blur()"),
+        ("filter", "blur(calc(1px + 1em))"),
+        ("filter", "brightness()"),
+        ("filter", "brightness(200%)"),
+        ("filter", "contrast(0)"),
+        ("filter", "grayscale(150%)"),
+        ("filter", "hue-rotate()"),
+        ("filter", "hue-rotate(0)"),
+        ("filter", "hue-rotate(-45deg)"),
+        ("filter", "invert(50%)"),
+        ("filter", "opacity(0.25)"),
+        ("filter", "saturate(3)"),
+        ("filter", "sepia(1)"),
+        ("filter", "drop-shadow(1px 2px)"),
+        ("filter", "drop-shadow(red 1px 2px 3px)"),
+        ("filter", "url(#f) blur(2px) brightness(1.2)"),
+        ("-webkit-filter", "blur(2px)"),
+        ("backdrop-filter", "blur(4px) saturate(1.5)"),
+        ("counter-reset", "none"),
+        ("counter-reset", "section"),
+        ("counter-reset", "section -1 item 2"),
+        ("counter-reset", "reversed(item)"),
+        ("counter-reset", "reversed(item) 10"),
+        ("counter-reset", "a calc(1 + 2)"),
+        ("counter-increment", "none"),
+        ("counter-increment", "section"),
+        ("counter-increment", "section 2 section -1"),
+        ("counter-set", "none"),
+        ("counter-set", "section"),
+        ("counter-set", "section 5"),
+        ("content", "counter(c)"),
+        ("content", "counter(c, upper-roman)"),
+        ("content", "counter(c, none)"),
+        ("content", 'counters(c, ".")'),
+        ("content", 'counters(c, ".", lower-alpha)'),
+        ("content", "url(a.png)"),
+        ("content", "linear-gradient(red, blue)"),
+        ("content", '"a" / "alt"'),
+        ("content", 'url(a.png) / "icon" counter(c) attr(title)'),
+        ("list-style-type", '"- "'),
+        ("list-style-type", '"disc"'),
+        ("list-style", '"- " inside'),
+        ("list-style", 'none "- "'),
+        ("font-variant-ligatures", "normal"),
+        ("font-variant-ligatures", "none"),
+        ("font-variant-ligatures", "common-ligatures no-contextual"),
+        ("font-variant-position", "sub"),
+        ("font-variant-numeric", "lining-nums tabular-nums ordinal slashed-zero"),
+        ("font-variant-east-asian", "jis04 full-width ruby"),
+        (
+            "font-variant-alternates",
+            "stylistic(s) historical-forms styleset(a, b) character-variant(c) swash(d) ornaments(e) annotation(f)",
+        ),
+        ("font-variant-emoji", "emoji"),
+        ("font-feature-settings", "normal"),
+        ("font-feature-settings", '"liga"'),
+        (
+            "font-feature-settings",
+            '"smcp" on, "liga" off, "kern" 2, "aalt" calc(1 + 1)',
+        ),
+        ("font-variation-settings", "normal"),
+        ("font-variation-settings", '"wght" 700, "slnt" -10.5'),
+        ("font-kerning", "none"),
+        ("font-optical-sizing", "none"),
+        ("font-synthesis-weight", "none"),
+        ("font-synthesis-style", "oblique-only"),
+        ("font-synthesis-small-caps", "none"),
+        ("font-synthesis-position", "none"),
+        ("font-size-adjust", "none"),
+        ("font-size-adjust", "0.5"),
+        ("font-size-adjust", "cap-height 0.5"),
+        ("font-size-adjust", "ch-width from-font"),
+        ("font-size-adjust", "ic-height calc(0.2 + 0.3)"),
+        ("font-language-override", "normal"),
+        ("font-language-override", '"SRB "'),
+        ("font-language-override", '"normal"'),
+        ("font-palette", "normal"),
+        ("font-palette", "light"),
+        ("font-palette", "dark"),
+        ("font-palette", "--MyPalette"),
+    ],
+)
+def test_9h_valid_declarations(name, value):
+    parsed = properties.parse_declaration(name, value)
+    assert parsed is not None, (name, value)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("filter", ""),
+        ("filter", "none blur(1px)"),
+        ("filter", "blur(-1px)"),
+        ("filter", "blur(50%)"),
+        ("filter", "blur(1px, 2px)"),
+        ("filter", "brightness(-0.1)"),
+        ("filter", "brightness(calc(50% + 0.1))"),
+        ("filter", "hue-rotate(10)"),
+        ("filter", "drop-shadow()"),
+        ("filter", "drop-shadow(1px 2px 3px 4px)"),
+        ("filter", "drop-shadow(1px 2px inset red)"),
+        ("filter", "drop-shadow(1px 2px -3px)"),
+        ("filter", "linear-gradient(red, blue)"),
+        ("-webkit-backdrop-filter", "blur(1px)"),
+        ("counter-reset", "none section"),
+        ("counter-reset", "a inherit"),
+        ("counter-reset", "default"),
+        ("counter-reset", "reversed(none)"),
+        ("counter-reset", "section 1.5"),
+        ("counter-increment", "none a"),
+        ("counter-set", "default"),
+        ("content", "counter(none)"),
+        ("content", "counter(c, decimal, extra)"),
+        ("content", 'counters(c, ".", inherit)'),
+        ("content", 'symbols(cyclic "a")'),
+        ("content", '"a" / open-quote'),
+        ("content", '"a" / url(a.png)'),
+        ("content", '"a" / "b" / "c"'),
+        ("content", '/ "alt"'),
+        ("content", '"a" /'),
+        ("font-variant-ligatures", "none common-ligatures"),
+        ("font-variant-ligatures", "common-ligatures no-common-ligatures"),
+        ("font-variant-numeric", "lining-nums oldstyle-nums"),
+        ("font-variant-east-asian", "jis78 simplified"),
+        ("font-variant-alternates", "styleset()"),
+        ("font-variant-alternates", "stylistic(a, b)"),
+        ("font-variant-alternates", "historical-forms historical-forms"),
+        ("font-feature-settings", "liga 1"),
+        ("font-feature-settings", '"lig" 1'),
+        ("font-feature-settings", '"ligaa" 1'),
+        ("font-feature-settings", '"lig\t" 1'),
+        ("font-feature-settings", '"liga" -1'),
+        ("font-feature-settings", '"liga" 1.5'),
+        ("font-variation-settings", '"wght"'),
+        ("font-variation-settings", '"wgt" 100'),
+        ("font-size-adjust", "-0.5"),
+        ("font-size-adjust", "ex-height"),
+        ("font-size-adjust", "unknown-metric 0.5"),
+        ("font-language-override", "ENG"),
+        ("font-palette", "palette-mix(light, dark)"),
+        ("font-palette", "custom-ident"),
+        ("font-variant", "none small-caps"),
+        ("font-variant", "small-caps petite-caps"),
+        ("font-variant", "common-ligatures no-common-ligatures"),
+        ("font-synthesis", "none weight"),
+        ("font-synthesis", "style oblique-only"),
+        ("font-synthesis", "weight weight"),
+    ],
+)
+def test_9h_invalid_declarations(name, value):
+    assert properties.parse_declaration(name, value) is None
+
+
+def test_font_variant_and_font_synthesis_shorthands():
+    assert properties.parse_declaration("font-variant", "none") == {
+        "font-variant-ligatures": "none",
+        "font-variant-caps": "normal",
+        "font-variant-alternates": "normal",
+        "font-variant-numeric": "normal",
+        "font-variant-east-asian": "normal",
+        "font-variant-position": "normal",
+        "font-variant-emoji": "normal",
+    }
+    assert properties.parse_declaration(
+        "font-variant", "common-ligatures small-caps tabular-nums no-contextual sub"
+    ) == {
+        "font-variant-ligatures": ("common-ligatures", "no-contextual"),
+        "font-variant-caps": "small-caps",
+        "font-variant-alternates": "normal",
+        "font-variant-numeric": ("tabular-nums",),
+        "font-variant-east-asian": "normal",
+        "font-variant-position": "sub",
+        "font-variant-emoji": "normal",
+    }
+    assert properties.parse_declaration("font-synthesis", "weight oblique-only") == {
+        "font-synthesis-weight": "auto",
+        "font-synthesis-style": "oblique-only",
+        "font-synthesis-small-caps": "none",
+        "font-synthesis-position": "none",
+    }
+    assert properties.parse_declaration("font-synthesis", "none") == {
+        "font-synthesis-weight": "none",
+        "font-synthesis-style": "none",
+        "font-synthesis-small-caps": "none",
+        "font-synthesis-position": "none",
+    }

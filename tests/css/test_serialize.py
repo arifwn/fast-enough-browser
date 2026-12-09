@@ -255,6 +255,18 @@ def _equal_values(first, second):
         return first.name == second.name and _equal_values(
             first.arguments, second.arguments
         )
+    if isinstance(first, values.FilterFunction) and isinstance(
+        second, values.FilterFunction
+    ):
+        return first.name == second.name and _equal_values(
+            first.arguments, second.arguments
+        )
+    if isinstance(first, values.ContentWithAlt) and isinstance(
+        second, values.ContentWithAlt
+    ):
+        return _equal_values(first.items, second.items) and _equal_values(
+            first.alt, second.alt
+        )
     if isinstance(first, values.ColorStop) and isinstance(second, values.ColorStop):
         return _equal_values(first.color, second.color) and _equal_values(
             first.positions, second.positions
@@ -1029,6 +1041,142 @@ _CATEGORY_PROBES = (
             )
         ),
     ),
+    # Roadmap step 9h: filters, counters and font longhands.
+    (
+        "filter",
+        "blur(1px)",
+        lambda rng: rng.choice(
+            (
+                "none",
+                "blur()",
+                f"blur({_length(rng)})",
+                "brightness(150%)",
+                "contrast(0.5)",
+                "grayscale(50%)",
+                "hue-rotate(90deg)",
+                "invert()",
+                "opacity(0.8)",
+                "saturate(200%)",
+                "sepia(0.25)",
+                "drop-shadow(1px 2px 3px red)",
+                "url(#f) blur(2px)",
+            )
+        ),
+    ),
+    (
+        "counter-reset",
+        "reversed(section)",
+        lambda rng: rng.choice(
+            ("none", "section", "section 2", "reversed(item)", "reversed(item) 5 a 1")
+        ),
+    ),
+    (
+        "counter-pairs",
+        "section 2",
+        lambda rng: rng.choice(("none", "section", "section 2", "a 1 b -2")),
+    ),
+    (
+        "content-9h",
+        "counter(c)",
+        lambda rng: rng.choice(
+            (
+                "counter(c)",
+                "counter(c, upper-roman)",
+                'counters(c, ".")',
+                'counters(c, ".", lower-alpha)',
+                "url(a.png)",
+                '"x" / "alt"',
+                'url(a.png) / "icon" counter(c)',
+            )
+        ),
+    ),
+    (
+        "list-style-string",
+        '"- "',
+        lambda rng: rng.choice(('"- "', '"★"', "disc", "none")),
+    ),
+    (
+        "font-variant-ligatures",
+        "common-ligatures",
+        lambda rng: rng.choice(
+            (
+                "normal",
+                "none",
+                "common-ligatures",
+                "no-common-ligatures contextual",
+                "discretionary-ligatures no-historical-ligatures",
+            )
+        ),
+    ),
+    (
+        "font-variant-position",
+        "sub",
+        lambda rng: rng.choice(("normal", "sub", "super")),
+    ),
+    (
+        "font-variant-numeric",
+        "tabular-nums",
+        lambda rng: rng.choice(
+            (
+                "normal",
+                "lining-nums tabular-nums",
+                "oldstyle-nums diagonal-fractions ordinal slashed-zero",
+            )
+        ),
+    ),
+    (
+        "font-variant-east-asian",
+        "jis78",
+        lambda rng: rng.choice(
+            ("normal", "jis78", "simplified proportional-width ruby")
+        ),
+    ),
+    (
+        "font-variant-alternates",
+        "historical-forms",
+        lambda rng: rng.choice(
+            (
+                "normal",
+                "historical-forms",
+                "stylistic(alt1) styleset(a, b) swash(fancy)",
+            )
+        ),
+    ),
+    (
+        "font-variant-emoji",
+        "emoji",
+        lambda rng: rng.choice(("normal", "text", "emoji", "unicode")),
+    ),
+    (
+        "font-feature-settings",
+        '"liga" 1',
+        lambda rng: rng.choice(("normal", '"liga"', '"smcp" 0, "kern" 2')),
+    ),
+    (
+        "font-variation-settings",
+        '"wght" 700',
+        lambda rng: rng.choice(("normal", '"wght" 700', '"slnt" -12.5, "opsz" 16')),
+    ),
+    (
+        "font-synthesis-style",
+        "oblique-only",
+        lambda rng: rng.choice(("auto", "none", "oblique-only")),
+    ),
+    (
+        "font-size-adjust",
+        "cap-height 0.5",
+        lambda rng: rng.choice(("none", "0.5", "cap-height 0.5", "ch-width from-font")),
+    ),
+    (
+        "font-language-override",
+        '"ENG"',
+        lambda rng: rng.choice(("normal", '"ENG"', '"SRB "', '"normal"')),
+    ),
+    (
+        "font-palette",
+        "--my-palette",
+        lambda rng: rng.choice(("normal", "light", "dark", "--my-palette")),
+    ),
 )
 
 
@@ -1423,3 +1571,75 @@ def test_grid_computed_serialization():
         serialize.serialize_computed("grid-column-start", style["grid-column-start"])
         == "span 2 foo"
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "source", "expected_specified", "expected_computed"),
+    [
+        ("filter", "blur()", "blur()", "blur(0px)"),
+        ("filter", "brightness(50%)", "brightness(50%)", "brightness(0.5)"),
+        ("filter", "grayscale(200%)", "grayscale(200%)", "grayscale(1)"),
+        ("filter", "hue-rotate(0)", "hue-rotate(0deg)", "hue-rotate(0deg)"),
+        (
+            "filter",
+            "drop-shadow(1em 2px)",
+            "drop-shadow(1em 2px)",
+            "drop-shadow(rgb(0, 0, 0) 16px 2px 0px)",
+        ),
+        ("backdrop-filter", "opacity()", "opacity()", "opacity(1)"),
+        (
+            "counter-reset",
+            "section reversed(item)",
+            "section 0 reversed(item)",
+            "section 0 reversed(item)",
+        ),
+        (
+            "counter-increment",
+            "section",
+            "section 1",
+            "section 1",
+        ),
+        (
+            "counter-set",
+            "section calc(1.5 + 1)",
+            "section calc(2.5)",
+            "section 3",
+        ),
+        (
+            "content",
+            'counter(c) / "alt"',
+            'counter(c) / "alt"',
+            'counter(c) / "alt"',
+        ),
+        (
+            "list-style-type",
+            '"- "',
+            '"- "',
+            '"- "',
+        ),
+        (
+            "font-feature-settings",
+            '"smcp" on, "liga" off, "smcp" 2',
+            '"smcp", "liga" 0, "smcp" 2',
+            '"liga" 0, "smcp" 2',
+        ),
+        (
+            "font-variation-settings",
+            '"wght" 700, "opsz" 16, "wght" 500',
+            '"wght" 700, "opsz" 16, "wght" 500',
+            '"opsz" 16, "wght" 500',
+        ),
+        ("font-size-adjust", "0.5", "0.5", "0.5"),
+        ("font-size-adjust", "cap-height 0.5", "cap-height 0.5", "cap-height 0.5"),
+        ("font-language-override", '"normal"', '"normal"', '"normal"'),
+        ("font-palette", "--MyPalette", "--MyPalette", "--MyPalette"),
+    ],
+)
+def test_9h_specified_and_computed_serialization(
+    name, source, expected_specified, expected_computed
+):
+    parsed = properties.parse_declaration(name, source)
+    assert parsed is not None
+    assert serialize.serialize_specified(name, parsed[name]) == expected_specified
+    style = _computed(f"p {{ {name}: {source}; }}")
+    assert serialize.serialize_computed(name, style[name]) == expected_computed

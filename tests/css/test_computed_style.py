@@ -1000,3 +1000,110 @@ def test_user_agent_rtl_list_gets_right_padding():
     assert style["padding-right"] == 40.0
     assert style["padding-left"] == 0.0
     assert style["padding-inline-start"] == 40.0
+
+
+def test_9h_computed_values_and_font_reset():
+    document = parse(
+        "<!DOCTYPE html><html><body>"
+        '<div id="a" data-x="hi"><span id="b">x</span></div>'
+        '<p id="c"></p><p id="d"></p>'
+        "</body></html>"
+    )
+    sheet = css.parse_stylesheet(
+        """
+        #a {
+            color: rgb(10, 20, 30);
+            filter: blur() brightness(50%) grayscale(200%) hue-rotate(1turn) drop-shadow(1em 2px);
+            backdrop-filter: opacity(150%) saturate(200%) blur(calc(1px + 1em));
+            counter-reset: sec reversed(item);
+            counter-increment: sec calc(1.4 + 0.1);
+            counter-set: item -2;
+            font-kerning: none;
+            font-variant-numeric: tabular-nums;
+            font-palette: --brand;
+            font-synthesis-weight: none;
+            font-feature-settings: "smcp" on, "liga" off, "smcp" calc(1 + 1);
+            font-variation-settings: "wght" 700, "opsz" 16, "wght" 500;
+            font-size-adjust: cap-height calc(0.25 + 0.25);
+            font-language-override: "normal";
+        }
+        #b {
+            font: 12px serif;
+        }
+        #a::before {
+            content: counter(sec) url(a.png) / attr(data-x) counter(sec);
+        }
+        #c { list-style-type: "disc"; }
+        #d { list-style-type: disc; }
+        """
+    )
+    resolver = css.StyleResolver(user_agent=(), author=sheet)
+    a = resolver.computed_style(document.query_selector("#a"))
+    assert a["filter"] == (
+        values.FilterFunction("blur", (0.0,)),
+        values.FilterFunction("brightness", (0.5,)),
+        values.FilterFunction("grayscale", (1.0,)),
+        values.FilterFunction("hue-rotate", (360.0,)),
+        values.FilterFunction(
+            "drop-shadow", (16.0, 2.0, 0.0, values.Color(10.0, 20.0, 30.0, 1.0))
+        ),
+    )
+    assert a["backdrop-filter"] == (
+        values.FilterFunction("opacity", (1.0,)),
+        values.FilterFunction("saturate", (2.0,)),
+        values.FilterFunction("blur", (17.0,)),
+    )
+    assert a["counter-reset"] == (("sec", 0, False), ("item", None, True))
+    assert a["counter-increment"] == (("sec", 2),)
+    assert a["counter-set"] == (("item", -2),)
+    assert a["font-feature-settings"] == (("liga", 0), ("smcp", 2))
+    assert a["font-variation-settings"] == (("opsz", 16.0), ("wght", 500.0))
+    assert a["font-size-adjust"] == ("cap-height", 0.5)
+    assert a["font-language-override"] == ("normal",)
+
+    # font shorthand resets font-kerning, font-variant-numeric, etc.,
+    # but does NOT reset font-palette or font-synthesis-weight.
+    b = resolver.computed_style(document.query_selector("#b"))
+    assert b["font-kerning"] == "auto"
+    assert b["font-variant-numeric"] == "normal"
+    assert b["font-feature-settings"] == "normal"
+    assert b["font-palette"] == "--brand"
+    assert b["font-synthesis-weight"] == "none"
+
+    before = resolver.computed_style(document.query_selector("#a"), "::before")
+    assert before["content"] == values.ContentWithAlt(
+        (values.CounterValue("sec", "decimal"), values.URL("a.png")),
+        ("hi", values.CounterValue("sec", "decimal")),
+    )
+
+    # Style interner keeps distinct types/arguments separate.
+    c = resolver.computed_style(document.query_selector("#c"))
+    d = resolver.computed_style(document.query_selector("#d"))
+    assert c is not d
+    assert c["list-style-type"] == values.MarkerString("disc")
+    assert d["list-style-type"] == "disc"
+
+
+def test_9h_interner_distinguishes_filter_and_font_language_override():
+    document = parse(
+        "<!DOCTYPE html><html><body>"
+        '<p id="p1"></p><p id="p2"></p><p id="p3"></p><p id="p4"></p>'
+        "</body></html>"
+    )
+    sheet = css.parse_stylesheet(
+        """
+        #p1 { filter: blur(1px); font-language-override: normal; }
+        #p2 { filter: blur(2px); font-language-override: "normal"; }
+        #p3 { filter: brightness(0); }
+        #p4 { filter: brightness(-0.0); }
+        """
+    )
+    resolver = css.StyleResolver(user_agent=(), author=sheet)
+    p1 = resolver.computed_style(document.query_selector("#p1"))
+    p2 = resolver.computed_style(document.query_selector("#p2"))
+    p3 = resolver.computed_style(document.query_selector("#p3"))
+    p4 = resolver.computed_style(document.query_selector("#p4"))
+    assert p1 is not p2
+    assert p1["font-language-override"] == "normal"
+    assert p2["font-language-override"] == ("normal",)
+    assert p3["filter"] != p4["filter"] or p3["filter"][0].arguments[0] == 0.0

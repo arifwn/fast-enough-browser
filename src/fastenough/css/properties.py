@@ -457,6 +457,8 @@ def _parse_list_style_type(items):
         # Any identifier is a valid <counter-style> name; case is folded for
         # the predefined keywords and kept simple.
         return _ascii_lower(item.value)
+    if isinstance(item, tokenizer.StringToken):
+        return values.MarkerString(item.value)
     return None
 
 
@@ -485,38 +487,214 @@ _CONTENT_QUOTE_KEYWORDS = frozenset(
 )
 
 
-def _parse_content(items):
-    """Parse ``content`` for this step's grammar, CSS Content 3 §1.
+def _parse_counter_name(component):
+    """A case-sensitive ``<counter-name>``: ``<custom-ident>`` excluding ``none``."""
+    if not isinstance(component, tokenizer.IdentToken):
+        return None
+    lower = _ascii_lower(component.value)
+    if lower == "none" or lower == "default" or lower in CSS_WIDE_KEYWORDS:
+        return None
+    return component.value
 
-    ``normal | none | [ <string> | open-quote | close-quote | no-open-quote
-    | no-close-quote | attr(<ident>) ]+``. ``counter()``, ``counters()``,
-    images, ``url()`` and the ``/ <alt-text>`` part are later work, so a
-    declaration using one is invalid and drops.
+
+def _split_comma_segments(items):
+    """Split component values on commas; return ``None`` if any segment is empty."""
+    segments = [[]]
+    for item in items:
+        if getattr(item, "type", None) == "comma":
+            segments.append([])
+        else:
+            segments[-1].append(item)
+    for segment in segments:
+        if not _significant(segment):
+            return None
+    return segments
+
+
+def _parse_counter_style_arg(segment):
+    item = _single(segment)
+    if not isinstance(item, tokenizer.IdentToken):
+        return None
+    lower = _ascii_lower(item.value)
+    if lower == "default" or lower in CSS_WIDE_KEYWORDS:
+        return None
+    return lower
+
+
+def _parse_counter_function(component):
+    name = _ascii_lower(component.name)
+    if name == "counter":
+        segments = _split_comma_segments(component.arguments)
+        if segments is None or not (1 <= len(segments) <= 2):
+            return None
+        counter_name = _parse_counter_name(_single(segments[0]))
+        if counter_name is None:
+            return None
+        style = (
+            "decimal" if len(segments) == 1 else _parse_counter_style_arg(segments[1])
+        )
+        if style is None:
+            return None
+        return values.CounterValue(counter_name, style)
+    if name == "counters":
+        segments = _split_comma_segments(component.arguments)
+        if segments is None or not (2 <= len(segments) <= 3):
+            return None
+        counter_name = _parse_counter_name(_single(segments[0]))
+        separator = _single(segments[1])
+        if counter_name is None or not isinstance(separator, tokenizer.StringToken):
+            return None
+        style = (
+            "decimal" if len(segments) == 2 else _parse_counter_style_arg(segments[2])
+        )
+        if style is None:
+            return None
+        return values.CountersValue(counter_name, separator.value, style)
+    return None
+
+
+def _parse_content_item(item, *, allow_quote_and_image):
+    if isinstance(item, tokenizer.StringToken):
+        return item.value
+    if isinstance(item, tokenizer.IdentToken):
+        if not allow_quote_and_image:
+            return None
+        name = _ascii_lower(item.value)
+        if name not in _CONTENT_QUOTE_KEYWORDS:
+            return None
+        return values.QuoteKeyword(name)
+    if isinstance(item, parser.Function):
+        fname = _ascii_lower(item.name)
+        if fname == "attr":
+            ident = _single(item.arguments)
+            if not isinstance(ident, tokenizer.IdentToken):
+                return None
+            return values.AttrValue(ident.value)
+        if fname in ("counter", "counters"):
+            return _parse_counter_function(item)
+    if allow_quote_and_image:
+        image = values.parse_image([item])
+        if image is not None and image != "none":
+            return image
+    return None
+
+
+def _parse_content(items):
+    """Parse ``content`` per CSS Content 3 §1.
+
+    ``normal | none | [ <content-replacement> | <content-list> ] [/ <alt-text> ]?``.
     """
     components = _significant(items)
     if not components:
         return None
-    if len(components) == 1 and isinstance(components[0], tokenizer.IdentToken):
-        name = _ascii_lower(components[0].value)
-        if name in ("normal", "none"):
-            return name
-    parsed = []
-    for item in components:
-        if isinstance(item, tokenizer.StringToken):
-            parsed.append(item.value)
-        elif isinstance(item, tokenizer.IdentToken):
-            name = _ascii_lower(item.value)
-            if name not in _CONTENT_QUOTE_KEYWORDS:
+    slash_indices = [
+        i
+        for i, item in enumerate(components)
+        if isinstance(item, tokenizer.DelimToken) and item.value == "/"
+    ]
+    if len(slash_indices) > 1:
+        return None
+    if not slash_indices:
+        if len(components) == 1 and isinstance(components[0], tokenizer.IdentToken):
+            name = _ascii_lower(components[0].value)
+            if name in ("normal", "none"):
+                return name
+        parsed = []
+        for item in components:
+            value = _parse_content_item(item, allow_quote_and_image=True)
+            if value is None:
                 return None
-            parsed.append(values.QuoteKeyword(name))
-        elif isinstance(item, parser.Function) and _ascii_lower(item.name) == "attr":
-            ident = _single(item.arguments)
-            if not isinstance(ident, tokenizer.IdentToken):
-                return None
-            parsed.append(values.AttrValue(ident.value))
-        else:
+            parsed.append(value)
+        return tuple(parsed)
+    slash = slash_indices[0]
+    left = components[:slash]
+    right = components[slash + 1 :]
+    if not left or not right:
+        return None
+    parsed_left = []
+    for item in left:
+        value = _parse_content_item(item, allow_quote_and_image=True)
+        if value is None:
             return None
-    return tuple(parsed)
+        parsed_left.append(value)
+    parsed_right = []
+    for item in right:
+        value = _parse_content_item(item, allow_quote_and_image=False)
+        if value is None:
+            return None
+        parsed_right.append(value)
+    return values.ContentWithAlt(tuple(parsed_left), tuple(parsed_right))
+
+
+def _parse_counter_reset(items):
+    """``[ <counter-name> <integer>? | <reversed-counter-name> <integer>? ]+ | none``."""
+    components = _significant(items)
+    if not components:
+        return None
+    if (
+        len(components) == 1
+        and isinstance(components[0], tokenizer.IdentToken)
+        and _ascii_lower(components[0].value) == "none"
+    ):
+        return "none"
+    result = []
+    index = 0
+    count = len(components)
+    while index < count:
+        item = components[index]
+        is_reversed = False
+        if isinstance(item, parser.Function) and _ascii_lower(item.name) == "reversed":
+            arg = _single(item.arguments)
+            name = _parse_counter_name(arg) if arg is not None else None
+            if name is None:
+                return None
+            is_reversed = True
+        else:
+            name = _parse_counter_name(item)
+            if name is None:
+                return None
+        index += 1
+        val = None if is_reversed else 0
+        if index < count:
+            maybe_int = _parse_integer([components[index]])
+            if maybe_int is not None:
+                val = maybe_int
+                index += 1
+        result.append((name, val, is_reversed))
+    return tuple(result)
+
+
+def _parse_counter_pairs(default_value):
+    """``[ <counter-name> <integer>? ]+ | none`` for increment/set."""
+
+    def parse(items):
+        components = _significant(items)
+        if not components:
+            return None
+        if (
+            len(components) == 1
+            and isinstance(components[0], tokenizer.IdentToken)
+            and _ascii_lower(components[0].value) == "none"
+        ):
+            return "none"
+        result = []
+        index = 0
+        count = len(components)
+        while index < count:
+            name = _parse_counter_name(components[index])
+            if name is None:
+                return None
+            index += 1
+            val = default_value
+            if index < count:
+                maybe_int = _parse_integer([components[index]])
+                if maybe_int is not None:
+                    val = maybe_int
+                    index += 1
+            result.append((name, val))
+        return tuple(result)
+
+    return parse
 
 
 def _parse_quotes(items):
@@ -775,6 +953,473 @@ _FONT_VARIANT_CAPS = (
 # are not allowed in the shorthand for font-width (CSS Fonts 4 section 2.7).
 _FONT_WIDTH_SHORTHAND_KEYWORDS = frozenset(_FONT_WIDTH_PERCENTAGES)
 
+# Font longhands (CSS Fonts 4 & 5).
+_FONT_VARIANT_LIGATURES_GROUPS = (
+    ("common-ligatures", "no-common-ligatures"),
+    ("discretionary-ligatures", "no-discretionary-ligatures"),
+    ("historical-ligatures", "no-historical-ligatures"),
+    ("contextual", "no-contextual"),
+)
+_FONT_VARIANT_LIGATURES_INDEX = {
+    kw: idx for idx, group in enumerate(_FONT_VARIANT_LIGATURES_GROUPS) for kw in group
+}
+
+_FONT_VARIANT_NUMERIC_GROUPS = (
+    ("lining-nums", "oldstyle-nums"),
+    ("proportional-nums", "tabular-nums"),
+    ("diagonal-fractions", "stacked-fractions"),
+    ("ordinal",),
+    ("slashed-zero",),
+)
+_FONT_VARIANT_NUMERIC_INDEX = {
+    kw: idx for idx, group in enumerate(_FONT_VARIANT_NUMERIC_GROUPS) for kw in group
+}
+
+_FONT_VARIANT_EAST_ASIAN_GROUPS = (
+    ("jis78", "jis83", "jis90", "jis04", "simplified", "traditional"),
+    ("full-width", "proportional-width"),
+    ("ruby",),
+)
+_FONT_VARIANT_EAST_ASIAN_INDEX = {
+    kw: idx for idx, group in enumerate(_FONT_VARIANT_EAST_ASIAN_GROUPS) for kw in group
+}
+
+_FONT_VARIANT_ALTERNATES_ORDER = (
+    "stylistic",
+    "historical-forms",
+    "styleset",
+    "character-variant",
+    "swash",
+    "ornaments",
+    "annotation",
+)
+_FONT_VARIANT_ALTERNATES_SINGLE = frozenset(
+    {"stylistic", "swash", "ornaments", "annotation"}
+)
+_FONT_VARIANT_ALTERNATES_MULTI = frozenset({"styleset", "character-variant"})
+_FONT_VARIANT_ALTERNATES_INDEX = {
+    name: idx for idx, name in enumerate(_FONT_VARIANT_ALTERNATES_ORDER)
+}
+
+_FONT_VARIANT_POSITION_KEYWORDS = frozenset({"sub", "super"})
+_FONT_VARIANT_EMOJI_KEYWORDS = frozenset({"text", "emoji", "unicode"})
+_FONT_SIZE_ADJUST_METRICS = frozenset(
+    {"ex-height", "cap-height", "ch-width", "ic-width", "ic-height"}
+)
+
+
+def _parse_font_variant_alternates_item(component):
+    if isinstance(component, tokenizer.IdentToken):
+        if _ascii_lower(component.value) == "historical-forms":
+            return _FONT_VARIANT_ALTERNATES_INDEX[
+                "historical-forms"
+            ], "historical-forms"
+        return None
+    if isinstance(component, parser.Function):
+        fname = _ascii_lower(component.name)
+        if fname in _FONT_VARIANT_ALTERNATES_SINGLE:
+            ident = _single(component.arguments)
+            if not isinstance(ident, tokenizer.IdentToken):
+                return None
+            return _FONT_VARIANT_ALTERNATES_INDEX[fname], (fname, (ident.value,))
+        if fname in _FONT_VARIANT_ALTERNATES_MULTI:
+            segments = _split_comma_segments(component.arguments)
+            if segments is None:
+                return None
+            names = []
+            for seg in segments:
+                ident = _single(seg)
+                if not isinstance(ident, tokenizer.IdentToken):
+                    return None
+                names.append(ident.value)
+            return _FONT_VARIANT_ALTERNATES_INDEX[fname], (fname, tuple(names))
+    return None
+
+
+def _parse_grouped_keywords(items, index_map):
+    components = _significant(items)
+    if not components:
+        return None
+    if (
+        len(components) == 1
+        and isinstance(components[0], tokenizer.IdentToken)
+        and _ascii_lower(components[0].value) == "normal"
+    ):
+        return "normal"
+    slots = {}
+    for component in components:
+        if not isinstance(component, tokenizer.IdentToken):
+            return None
+        name = _ascii_lower(component.value)
+        idx = index_map.get(name)
+        if idx is None or idx in slots:
+            return None
+        slots[idx] = name
+    return tuple(slots[i] for i in sorted(slots))
+
+
+def _parse_font_variant_ligatures(items):
+    components = _significant(items)
+    if (
+        len(components) == 1
+        and isinstance(components[0], tokenizer.IdentToken)
+        and _ascii_lower(components[0].value) == "none"
+    ):
+        return "none"
+    return _parse_grouped_keywords(items, _FONT_VARIANT_LIGATURES_INDEX)
+
+
+def _parse_font_variant_numeric(items):
+    return _parse_grouped_keywords(items, _FONT_VARIANT_NUMERIC_INDEX)
+
+
+def _parse_font_variant_east_asian(items):
+    return _parse_grouped_keywords(items, _FONT_VARIANT_EAST_ASIAN_INDEX)
+
+
+def _parse_font_variant_alternates(items):
+    components = _significant(items)
+    if not components:
+        return None
+    if (
+        len(components) == 1
+        and isinstance(components[0], tokenizer.IdentToken)
+        and _ascii_lower(components[0].value) == "normal"
+    ):
+        return "normal"
+    slots = {}
+    for component in components:
+        parsed = _parse_font_variant_alternates_item(component)
+        if parsed is None:
+            return None
+        idx, value = parsed
+        if idx in slots:
+            return None
+        slots[idx] = value
+    return tuple(slots[i] for i in sorted(slots))
+
+
+def _is_opentype_tag(component):
+    if not isinstance(component, tokenizer.StringToken):
+        return False
+    tag = component.value
+    return len(tag) == 4 and all(0x20 <= ord(ch) <= 0x7E for ch in tag)
+
+
+def _parse_font_feature_settings(items):
+    components = _significant(items)
+    if (
+        len(components) == 1
+        and isinstance(components[0], tokenizer.IdentToken)
+        and _ascii_lower(components[0].value) == "normal"
+    ):
+        return "normal"
+    segments = _split_comma_segments(items)
+    if segments is None:
+        return None
+    result = []
+    for segment in segments:
+        args = _significant(segment)
+        if not (1 <= len(args) <= 2) or not _is_opentype_tag(args[0]):
+            return None
+        tag = args[0].value
+        if len(args) == 1:
+            val = 1
+        else:
+            arg = args[1]
+            if isinstance(arg, tokenizer.IdentToken):
+                kw = _ascii_lower(arg.value)
+                if kw == "on":
+                    val = 1
+                elif kw == "off":
+                    val = 0
+                else:
+                    return None
+            elif isinstance(arg, tokenizer.NumberToken):
+                if not arg.is_integer or arg.value < 0:
+                    return None
+                val = int(arg.value)
+            else:
+                val = _calc.parse(arg, _calc.NUMBER, minimum=0.0)
+                if val is None:
+                    return None
+        result.append((tag, val))
+    return tuple(result)
+
+
+def _compute_font_feature_settings(value, context):
+    if value == "normal":
+        return "normal"
+    dedup = {}
+    for tag, val in value:
+        if isinstance(val, values.Calc):
+            num = _calc.compute(val, None, None)
+            val = max(0, math.floor(num + 0.5))
+        dedup[tag] = val
+    return tuple(sorted(dedup.items()))
+
+
+def _parse_font_variation_settings(items):
+    components = _significant(items)
+    if (
+        len(components) == 1
+        and isinstance(components[0], tokenizer.IdentToken)
+        and _ascii_lower(components[0].value) == "normal"
+    ):
+        return "normal"
+    segments = _split_comma_segments(items)
+    if segments is None:
+        return None
+    result = []
+    for segment in segments:
+        args = _significant(segment)
+        if len(args) != 2 or not _is_opentype_tag(args[0]):
+            return None
+        tag = args[0].value
+        arg = args[1]
+        if isinstance(arg, tokenizer.NumberToken):
+            val = float(arg.value)
+        else:
+            val = _calc.parse(arg, _calc.NUMBER)
+            if val is None:
+                return None
+        result.append((tag, val))
+    return tuple(result)
+
+
+def _compute_font_variation_settings(value, context):
+    if value == "normal":
+        return "normal"
+    dedup = {}
+    for tag, val in value:
+        if isinstance(val, values.Calc):
+            val = _calc.compute(val, None, None)
+        dedup[tag] = val
+    return tuple(sorted(dedup.items()))
+
+
+def _parse_font_size_adjust(items):
+    components = _significant(items)
+    if not components or len(components) > 2:
+        return None
+    if len(components) == 1:
+        item = components[0]
+        if (
+            isinstance(item, tokenizer.IdentToken)
+            and _ascii_lower(item.value) == "none"
+        ):
+            return "none"
+        metric = "ex-height"
+        val_tok = item
+    else:
+        if not isinstance(components[0], tokenizer.IdentToken):
+            return None
+        metric = _ascii_lower(components[0].value)
+        if metric not in _FONT_SIZE_ADJUST_METRICS:
+            return None
+        val_tok = components[1]
+    if (
+        isinstance(val_tok, tokenizer.IdentToken)
+        and _ascii_lower(val_tok.value) == "from-font"
+    ):
+        return (metric, "from-font")
+    if isinstance(val_tok, tokenizer.NumberToken):
+        if val_tok.value < 0:
+            return None
+        return (metric, float(val_tok.value))
+    calc = _calc.parse(val_tok, _calc.NUMBER, minimum=0.0)
+    if calc is not None:
+        return (metric, calc)
+    return None
+
+
+def _compute_font_size_adjust(value, context):
+    if value == "none":
+        return "none"
+    metric, val = value
+    if isinstance(val, values.Calc):
+        num = _calc.compute(val, None, None)
+        return (metric, max(0.0, num))
+    return value
+
+
+def _parse_font_language_override(items):
+    item = _single(items)
+    if isinstance(item, tokenizer.IdentToken):
+        return "normal" if _ascii_lower(item.value) == "normal" else None
+    if isinstance(item, tokenizer.StringToken):
+        return (item.value,)
+    return None
+
+
+def _parse_font_palette(items):
+    item = _single(items)
+    if not isinstance(item, tokenizer.IdentToken):
+        return None
+    if item.value.startswith("--"):
+        return item.value
+    lower = _ascii_lower(item.value)
+    return lower if lower in ("normal", "light", "dark") else None
+
+
+def _parse_font_variant(items):
+    components = _significant(items)
+    if not components:
+        return None
+    if len(components) == 1 and isinstance(components[0], tokenizer.IdentToken):
+        kw = _ascii_lower(components[0].value)
+        if kw == "normal":
+            return {
+                "font-variant-ligatures": "normal",
+                "font-variant-caps": "normal",
+                "font-variant-alternates": "normal",
+                "font-variant-numeric": "normal",
+                "font-variant-east-asian": "normal",
+                "font-variant-position": "normal",
+                "font-variant-emoji": "normal",
+            }
+        if kw == "none":
+            return {
+                "font-variant-ligatures": "none",
+                "font-variant-caps": "normal",
+                "font-variant-alternates": "normal",
+                "font-variant-numeric": "normal",
+                "font-variant-east-asian": "normal",
+                "font-variant-position": "normal",
+                "font-variant-emoji": "normal",
+            }
+    lig = {}
+    caps = _MISSING
+    alt = {}
+    num = {}
+    ea = {}
+    pos = _MISSING
+    emoji = _MISSING
+    for component in components:
+        if isinstance(component, tokenizer.IdentToken):
+            name = _ascii_lower(component.value)
+            if name in _FONT_VARIANT_LIGATURES_INDEX:
+                idx = _FONT_VARIANT_LIGATURES_INDEX[name]
+                if idx in lig:
+                    return None
+                lig[idx] = name
+                continue
+            if name in _FONT_VARIANT_CAPS and name != "normal":
+                if caps is not _MISSING:
+                    return None
+                caps = name
+                continue
+            if name == "historical-forms":
+                idx = _FONT_VARIANT_ALTERNATES_INDEX["historical-forms"]
+                if idx in alt:
+                    return None
+                alt[idx] = "historical-forms"
+                continue
+            if name in _FONT_VARIANT_NUMERIC_INDEX:
+                idx = _FONT_VARIANT_NUMERIC_INDEX[name]
+                if idx in num:
+                    return None
+                num[idx] = name
+                continue
+            if name in _FONT_VARIANT_EAST_ASIAN_INDEX:
+                idx = _FONT_VARIANT_EAST_ASIAN_INDEX[name]
+                if idx in ea:
+                    return None
+                ea[idx] = name
+                continue
+            if name in _FONT_VARIANT_POSITION_KEYWORDS:
+                if pos is not _MISSING:
+                    return None
+                pos = name
+                continue
+            if name in _FONT_VARIANT_EMOJI_KEYWORDS:
+                if emoji is not _MISSING:
+                    return None
+                emoji = name
+                continue
+            return None
+        parsed_alt = _parse_font_variant_alternates_item(component)
+        if parsed_alt is not None:
+            idx, value = parsed_alt
+            if idx in alt:
+                return None
+            alt[idx] = value
+            continue
+        return None
+    return {
+        "font-variant-ligatures": (
+            tuple(lig[i] for i in sorted(lig)) if lig else "normal"
+        ),
+        "font-variant-caps": "normal" if caps is _MISSING else caps,
+        "font-variant-alternates": (
+            tuple(alt[i] for i in sorted(alt)) if alt else "normal"
+        ),
+        "font-variant-numeric": (
+            tuple(num[i] for i in sorted(num)) if num else "normal"
+        ),
+        "font-variant-east-asian": (
+            tuple(ea[i] for i in sorted(ea)) if ea else "normal"
+        ),
+        "font-variant-position": "normal" if pos is _MISSING else pos,
+        "font-variant-emoji": "normal" if emoji is _MISSING else emoji,
+    }
+
+
+def _parse_font_synthesis(items):
+    components = _significant(items)
+    if not components:
+        return None
+    if (
+        len(components) == 1
+        and isinstance(components[0], tokenizer.IdentToken)
+        and _ascii_lower(components[0].value) == "none"
+    ):
+        return {
+            "font-synthesis-weight": "none",
+            "font-synthesis-style": "none",
+            "font-synthesis-small-caps": "none",
+            "font-synthesis-position": "none",
+        }
+    weight = style = small_caps = position = _MISSING
+    for component in components:
+        if not isinstance(component, tokenizer.IdentToken):
+            return None
+        name = _ascii_lower(component.value)
+        if name == "weight" and weight is _MISSING:
+            weight = "auto"
+        elif name == "style" and style is _MISSING:
+            style = "auto"
+        elif name == "oblique-only" and style is _MISSING:
+            style = "oblique-only"
+        elif name == "small-caps" and small_caps is _MISSING:
+            small_caps = "auto"
+        elif name == "position" and position is _MISSING:
+            position = "auto"
+        else:
+            return None
+    return {
+        "font-synthesis-weight": "none" if weight is _MISSING else weight,
+        "font-synthesis-style": "none" if style is _MISSING else style,
+        "font-synthesis-small-caps": "none" if small_caps is _MISSING else small_caps,
+        "font-synthesis-position": "none" if position is _MISSING else position,
+    }
+
+
+_FONT_RESET_DEFAULTS = {
+    "font-variant-ligatures": "normal",
+    "font-variant-position": "normal",
+    "font-variant-numeric": "normal",
+    "font-variant-east-asian": "normal",
+    "font-variant-alternates": "normal",
+    "font-variant-emoji": "normal",
+    "font-feature-settings": "normal",
+    "font-variation-settings": "normal",
+    "font-kerning": "auto",
+    "font-optical-sizing": "auto",
+    "font-size-adjust": "none",
+    "font-language-override": "normal",
+}
+
 # The fixed expansion of the <system-font-family-name> keywords. This
 # engine has no operating-system font model, so every keyword expands to
 # the same fixed values, the way system colors are fixed light-scheme
@@ -787,6 +1432,7 @@ _SYSTEM_FONT_VALUES = {
     "font-size": values.Length(13.0, "px"),
     "line-height": "normal",
     "font-family": (values.GenericFamily("system-ui"),),
+    **_FONT_RESET_DEFAULTS,
 }
 
 
@@ -892,6 +1538,7 @@ def _parse_font(items):
         "font-size": size,
         "line-height": "normal" if line_height is _MISSING else line_height,
         "font-family": family,
+        **_FONT_RESET_DEFAULTS,
     }
 
 
@@ -1493,6 +2140,160 @@ def _compute_text_shadow(value, context):
     return tuple(items)
 
 
+# Filter Effects 1 & 2 (``filter`` and ``backdrop-filter``).
+_FILTER_NUMBER_PERCENT_CLAMPED = frozenset({"grayscale", "invert", "opacity", "sepia"})
+_FILTER_NUMBER_PERCENT_UNCLAMPED = frozenset({"brightness", "contrast", "saturate"})
+_FILTER_NUMBER_PERCENT = (
+    _FILTER_NUMBER_PERCENT_CLAMPED | _FILTER_NUMBER_PERCENT_UNCLAMPED
+)
+
+
+def _parse_filter_number_percentage(item):
+    if isinstance(item, tokenizer.NumberToken):
+        return float(item.value) if item.value >= 0 else None
+    if isinstance(item, tokenizer.PercentageToken):
+        return values.Percentage(item.value) if item.value >= 0 else None
+    return _calc.parse(item, _calc.NUMBER_OR_PERCENTAGE, minimum=0.0)
+
+
+def _parse_filter_function(component):
+    name = _ascii_lower(component.name)
+    args = _significant(component.arguments)
+    if name == "blur":
+        if not args:
+            return values.FilterFunction(name, ())
+        if len(args) != 1:
+            return None
+        arg = args[0]
+        calc = _calc.parse(arg, _calc.LENGTH, minimum=0.0)
+        if calc is not None:
+            return values.FilterFunction(name, (calc,))
+        length = values.parse_length([arg])
+        if length is None or length.value < 0:
+            return None
+        return values.FilterFunction(name, (length,))
+    if name in _FILTER_NUMBER_PERCENT:
+        if not args:
+            return values.FilterFunction(name, ())
+        if len(args) != 1:
+            return None
+        val = _parse_filter_number_percentage(args[0])
+        if val is None:
+            return None
+        return values.FilterFunction(name, (val,))
+    if name == "hue-rotate":
+        if not args:
+            return values.FilterFunction(name, ())
+        if len(args) != 1:
+            return None
+        arg = args[0]
+        calc = _calc.parse(arg, _calc.ANGLE)
+        if calc is not None:
+            return values.FilterFunction(name, (calc,))
+        angle = values.parse_angle([arg])
+        if angle is not None:
+            return values.FilterFunction(name, (angle,))
+        if isinstance(arg, tokenizer.NumberToken) and arg.value == 0:
+            return values.FilterFunction(name, (values.Angle(0.0, "deg"),))
+        return None
+    if name == "drop-shadow":
+        if not args:
+            return None
+        shadow = _parse_shadow_segment(
+            component.arguments, allow_spread=False, allow_inset=False
+        )
+        if shadow is None:
+            return None
+        return values.FilterFunction(name, shadow)
+    return None
+
+
+def _parse_filter(items):
+    components = _significant(items)
+    if not components:
+        return None
+    if (
+        len(components) == 1
+        and isinstance(components[0], tokenizer.IdentToken)
+        and _ascii_lower(components[0].value) == "none"
+    ):
+        return "none"
+    parsed = []
+    for item in components:
+        url = values.parse_url([item])
+        if url is not None:
+            parsed.append(url)
+            continue
+        if isinstance(item, parser.Function):
+            fn = _parse_filter_function(item)
+            if fn is not None:
+                parsed.append(fn)
+                continue
+        return None
+    return tuple(parsed)
+
+
+def _compute_filter(value, context):
+    if value == "none":
+        return "none"
+    result = []
+    for item in value:
+        if isinstance(item, values.URL):
+            result.append(item)
+            continue
+        name = item.name
+        args = item.arguments
+        if name == "blur":
+            if not args:
+                result.append(values.FilterFunction(name, (0.0,)))
+            else:
+                result.append(
+                    values.FilterFunction(name, (_compute_length(args[0], context),))
+                )
+        elif name in _FILTER_NUMBER_PERCENT:
+            if not args:
+                num = 1.0
+            else:
+                arg = args[0]
+                if isinstance(arg, values.Percentage):
+                    num = arg.value / 100.0
+                elif isinstance(arg, values.Calc):
+                    num = _calc.compute(arg, None, 1.0)
+                else:
+                    num = float(arg)
+                if num < 0.0:
+                    num = 0.0
+                elif name in _FILTER_NUMBER_PERCENT_CLAMPED and num > 1.0:
+                    num = 1.0
+            result.append(values.FilterFunction(name, (num,)))
+        elif name == "hue-rotate":
+            if not args:
+                deg = 0.0
+            else:
+                arg = args[0]
+                if isinstance(arg, values.Angle):
+                    deg = values.angle_to_degrees(arg)
+                elif isinstance(arg, values.Calc):
+                    deg = _calc.compute(arg, None, None)
+                else:
+                    deg = float(arg)
+            result.append(values.FilterFunction(name, (deg,)))
+        elif name == "drop-shadow":
+            ox, oy, blur, color = args
+            result.append(
+                values.FilterFunction(
+                    name,
+                    (
+                        _compute_length(ox, context),
+                        _compute_length(oy, context),
+                        _compute_length(blur, context),
+                        _compute_color(color, context),
+                    ),
+                )
+            )
+    return tuple(result)
+
+
 # Compute functions.
 
 
@@ -1876,6 +2677,32 @@ def _compute_border_spacing(value, context):
     )
 
 
+_IMAGE_VALUE_TYPES = (
+    values.URL,
+    values.LinearGradient,
+    values.RadialGradient,
+    values.ConicGradient,
+)
+
+
+def _compute_content_items(items, context):
+    element = context.element
+    result = []
+    for item in items:
+        if isinstance(item, values.AttrValue):
+            if element is None:
+                result.append("")
+            else:
+                name = _ascii_lower(item.name) if is_html(element) else item.name
+                attribute = element.get_attribute(name)
+                result.append("" if attribute is None else attribute)
+        elif isinstance(item, _IMAGE_VALUE_TYPES):
+            result.append(_compute_image(item, context))
+        else:
+            result.append(item)
+    return tuple(result)
+
+
 def _compute_content(value, context):
     """Compute ``content`` (CSS Content 3 §1).
 
@@ -1890,6 +2717,11 @@ def _compute_content(value, context):
     A regular element's ``content`` is almost always the initial value
     ``normal``, so the keyword path is two comparisons.
     """
+    if isinstance(value, values.ContentWithAlt):
+        return values.ContentWithAlt(
+            _compute_content_items(value.items, context),
+            _compute_content_items(value.alt, context),
+        )
     if not isinstance(value, tuple):
         if value == "normal":
             if context.pseudo_element in ("before", "after"):
@@ -1898,20 +2730,22 @@ def _compute_content(value, context):
         if value == "none" and context.pseudo_element is None:
             return "normal"
         return value
-    element = context.element
-    items = []
-    for item in value:
-        if not isinstance(item, values.AttrValue):
-            items.append(item)
-            continue
-        if element is None:
-            # No originating element to read: the attribute is missing.
-            items.append("")
-            continue
-        name = _ascii_lower(item.name) if is_html(element) else item.name
-        attribute = element.get_attribute(name)
-        items.append("" if attribute is None else attribute)
-    return tuple(items)
+    return _compute_content_items(value, context)
+
+
+def _compute_counter_reset(value, context):
+    if value == "none":
+        return "none"
+    return tuple(
+        (name, None if val is None else _compute_integer(val, context), is_rev)
+        for name, val, is_rev in value
+    )
+
+
+def _compute_counter_pairs(value, context):
+    if value == "none":
+        return "none"
+    return tuple((name, _compute_integer(val, context)) for name, val in value)
 
 
 def _compute_border_width(side):
@@ -4203,6 +5037,92 @@ def _build_longhands():
     )
     add(_property("font-width", True, "normal", _parse_font_width, _compute_font_width))
 
+    # Roadmap step 9h: the remaining font longhands (CSS Fonts 4 & 5).
+    add(
+        _property(
+            "font-variant-ligatures", True, "normal", _parse_font_variant_ligatures
+        )
+    )
+    add(
+        _property(
+            "font-variant-position",
+            True,
+            "normal",
+            _keyword_set("normal", "sub", "super"),
+        )
+    )
+    add(_property("font-variant-numeric", True, "normal", _parse_font_variant_numeric))
+    add(
+        _property(
+            "font-variant-east-asian", True, "normal", _parse_font_variant_east_asian
+        )
+    )
+    add(
+        _property(
+            "font-variant-alternates", True, "normal", _parse_font_variant_alternates
+        )
+    )
+    add(
+        _property(
+            "font-variant-emoji",
+            True,
+            "normal",
+            _keyword_set("normal", "text", "emoji", "unicode"),
+        )
+    )
+    add(
+        _property(
+            "font-feature-settings",
+            True,
+            "normal",
+            _parse_font_feature_settings,
+            _compute_font_feature_settings,
+        )
+    )
+    add(
+        _property(
+            "font-variation-settings",
+            True,
+            "normal",
+            _parse_font_variation_settings,
+            _compute_font_variation_settings,
+        )
+    )
+    add(_property("font-kerning", True, "auto", _keyword_set("auto", "normal", "none")))
+    add(_property("font-optical-sizing", True, "auto", _keyword_set("auto", "none")))
+    add(_property("font-synthesis-weight", True, "auto", _keyword_set("auto", "none")))
+    add(
+        _property(
+            "font-synthesis-style",
+            True,
+            "auto",
+            _keyword_set("auto", "none", "oblique-only"),
+        )
+    )
+    add(
+        _property(
+            "font-synthesis-small-caps", True, "auto", _keyword_set("auto", "none")
+        )
+    )
+    add(
+        _property("font-synthesis-position", True, "auto", _keyword_set("auto", "none"))
+    )
+    add(
+        _property(
+            "font-size-adjust",
+            True,
+            "none",
+            _parse_font_size_adjust,
+            _compute_font_size_adjust,
+        )
+    )
+    add(
+        _property(
+            "font-language-override", True, "normal", _parse_font_language_override
+        )
+    )
+    add(_property("font-palette", True, "normal", _parse_font_palette))
+
     add(_property("flex-direction", False, "row", _keyword_set(*_FLEX_DIRECTIONS)))
     add(_property("flex-wrap", False, "nowrap", _keyword_set(*_FLEX_WRAPS)))
     add(_property("flex-grow", False, 0.0, _parse_number(minimum=0.0), _compute_number))
@@ -4330,6 +5250,35 @@ def _build_longhands():
         )
     )
     add(_property("will-change", False, "auto", _parse_will_change))
+
+    # Roadmap step 9h: filters (Filter Effects 1 & 2).
+    add(_property("filter", False, "none", _parse_filter, _compute_filter))
+    add(_property("backdrop-filter", False, "none", _parse_filter, _compute_filter))
+
+    # Roadmap step 9h: counters (CSS Lists 3).
+    add(
+        _property(
+            "counter-reset", False, "none", _parse_counter_reset, _compute_counter_reset
+        )
+    )
+    add(
+        _property(
+            "counter-increment",
+            False,
+            "none",
+            _parse_counter_pairs(1),
+            _compute_counter_pairs,
+        )
+    )
+    add(
+        _property(
+            "counter-set",
+            False,
+            "none",
+            _parse_counter_pairs(0),
+            _compute_counter_pairs,
+        )
+    )
 
     # Roadmap step 9e: transitions and animations (CSS Transitions 1 and 2,
     # CSS Animations 1 and 2). Every longhand is a comma-separated list kept
@@ -4751,6 +5700,11 @@ def _parse_list_style(items):
             if type_value is not _MISSING:
                 return None
             type_value = name
+            continue
+        if isinstance(component, tokenizer.StringToken):
+            if type_value is not _MISSING:
+                return None
+            type_value = values.MarkerString(component.value)
             continue
         image_value = values.parse_image([component])
         if image_value is None or image_value == "none" or image is not _MISSING:
@@ -5304,8 +6258,43 @@ def _build_shorthands():
             "font-size",
             "line-height",
             "font-family",
+            "font-variant-ligatures",
+            "font-variant-position",
+            "font-variant-numeric",
+            "font-variant-east-asian",
+            "font-variant-alternates",
+            "font-variant-emoji",
+            "font-feature-settings",
+            "font-variation-settings",
+            "font-kerning",
+            "font-optical-sizing",
+            "font-size-adjust",
+            "font-language-override",
         ),
         _parse_font,
+    )
+    shorthands["font-variant"] = Shorthand(
+        "font-variant",
+        (
+            "font-variant-ligatures",
+            "font-variant-caps",
+            "font-variant-alternates",
+            "font-variant-numeric",
+            "font-variant-east-asian",
+            "font-variant-position",
+            "font-variant-emoji",
+        ),
+        _parse_font_variant,
+    )
+    shorthands["font-synthesis"] = Shorthand(
+        "font-synthesis",
+        (
+            "font-synthesis-weight",
+            "font-synthesis-style",
+            "font-synthesis-small-caps",
+            "font-synthesis-position",
+        ),
+        _parse_font_synthesis,
     )
     shorthands["flex-flow"] = Shorthand(
         "flex-flow", ("flex-direction", "flex-wrap"), _parse_flex_flow
@@ -5811,6 +6800,8 @@ PROPERTY_ALIASES = {
     "grid-gap": "gap",
     "grid-row-gap": "row-gap",
     "grid-column-gap": "column-gap",
+    # Compat Standard legacy filter name.
+    "-webkit-filter": "filter",
 }
 
 
