@@ -10,10 +10,22 @@ import argparse
 import math
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 from fastenough import dom, renderer
 
 _MAX_FULL_PAGE_HEIGHT = 16_384
+
+
+def _local_file_loader(url: str) -> bytes | None:
+    parsed = urlparse(url)
+    if parsed.scheme != "file":
+        return None
+    path = Path(url2pathname(parsed.path))
+    if path.is_file():
+        return path.read_bytes()
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -44,6 +56,20 @@ def main(argv: list[str] | None = None) -> int:
         help="Text mode overflow mode",
     )
     parser.add_argument(
+        "--images",
+        choices=(
+            "halfblocks",
+            "quadrants",
+            "sextants",
+            "braille",
+            "ascii",
+            "alt",
+            "none",
+        ),
+        default=None,
+        help="Text mode image rendering method",
+    )
+    parser.add_argument(
         "--encoding",
         metavar="LABEL",
         help=(
@@ -56,15 +82,20 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.source == "-":
         raw = sys.stdin.buffer.read()
+        page_url = None
     else:
-        raw = Path(args.source).read_bytes()
+        src_path = Path(args.source).resolve()
+        raw = src_path.read_bytes()
+        page_url = src_path.as_uri()
 
     doc = dom.parse_bytes(raw, transport_encoding=args.encoding)
-    page = renderer.Page(doc, viewport_width=float(args.width))
+    page = renderer.Page(
+        doc, viewport_width=float(args.width), url=page_url, loader=_local_file_loader
+    )
 
     if args.text or args.ansi is not None:
         grid = renderer.TextBackend(
-            columns=args.columns, overflow=args.overflow
+            columns=args.columns, overflow=args.overflow, images=args.images
         ).render(page)
         if args.ansi is not None:
             print(grid.to_ansi(depth=args.ansi))

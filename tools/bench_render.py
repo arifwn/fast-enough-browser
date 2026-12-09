@@ -17,10 +17,12 @@ import time
 
 from fastenough import css, dom, renderer
 from fastenough.css.media import MediaContext
+from fastenough.renderer.backends.cellart import render_image_cells
 from fastenough.renderer.boxes import build_box_tree
 from fastenough.renderer.fonts.bitmap import BitmapFontMeasurer
 from fastenough.renderer.fonts.metrics import CellMeasurer
 from fastenough.renderer.geometry import Size
+from fastenough.renderer.images import Image, decode_png
 from fastenough.renderer.layout.block import layout_block_tree
 from fastenough.renderer.paint import paint_box_tree
 
@@ -176,6 +178,31 @@ def main(argv: list[str] | None = None) -> int:
     )
     assert isinstance(png_bytes, bytes)
     print(f"PNG(vp):     {png_t * 1000:7.2f} ms ({len(png_bytes):,} bytes)")
+
+    dec_vp_t, _ = _best_of(lambda: decode_png(png_bytes))
+    print(f"Decode(vp):  {dec_vp_t * 1000:7.2f} ms (1024x768)")
+
+    # Photo-like 1024x768 PNG decode benchmark
+    pw, ph = 1024, 768
+    photo_rgba = bytearray(pw * ph * 4)
+    for py in range(ph):
+        row_base = py * pw * 4
+        for px in range(pw):
+            idx = row_base + px * 4
+            noise = ((px * 73856093) ^ (py * 19349663)) & 0x1F
+            photo_rgba[idx] = ((px >> 2) + noise) & 0xFF
+            photo_rgba[idx + 1] = ((py >> 2) + noise) & 0xFF
+            photo_rgba[idx + 2] = (((px + py) >> 3) + noise) & 0xFF
+            photo_rgba[idx + 3] = 255
+    photo_png = renderer.encode_png(pw, ph, photo_rgba, compress_level=1)
+    dec_photo_t, _ = _best_of(lambda: decode_png(photo_png))
+    print(f"Decode(pho): {dec_photo_t * 1000:7.2f} ms (1024x768 photo-like)")
+
+    art_img = Image(160, 120, bytes(photo_rgba[: 160 * 120 * 4]))
+    art_t, _ = _best_of(
+        lambda: render_image_cells(art_img, 40, 15, method="halfblocks")
+    )
+    print(f"CellArt:     {art_t * 1000:7.2f} ms (40x15 halfblocks)")
 
     if args.profile or layout_t > cascade_t or text_t > cascade_t:
         print("\nProfiling layout + text render:")

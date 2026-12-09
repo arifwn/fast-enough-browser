@@ -225,3 +225,82 @@ def test_line_box_baselines_line_height_variants() -> None:
     # baseline = 32 + 12 + 4 = 48.
     assert p_px.lines[0].rect.height == 24.0
     assert p_px.lines[0].baseline == 48.0
+
+
+def test_inline_box_model_padding_border_margin_and_vertical_no_line_height() -> None:
+    from fastenough.renderer.fonts.bitmap import BitmapFontMeasurer
+
+    html = (
+        "<body style='margin:0'>"
+        "<p style='margin:0;font-size:16px'>"
+        "a<span style='margin:20px 4px;border:2px solid #000;padding:10px 6px'>b</span>c"
+        "</p></body>"
+    )
+    doc = dom.parse(html)
+    page = renderer.Page(doc, viewport_width=400, measurer=BitmapFontMeasurer())
+    root = page.layout()
+    p = root.children[0].children[0]
+    assert len(p.lines) == 1
+    line = p.lines[0]
+    # Vertical padding/border/margin on inline box do NOT change line box height (16px).
+    assert line.rect.height == 16.0
+    # 'a' at x=0 (8px); span margin-left=4, border-left=2, padding-left=6 => 'b' at x=20 (8px);
+    # span padding-right=6, border-right=2, margin-right=4 => 'c' at x=40 (8px).
+    assert [f.text for f in line.fragments] == ["a", "b", "c"]
+    assert [f.rect.x for f in line.fragments] == [0.0, 20.0, 40.0]
+    assert len(line.inline_boxes) == 1
+    ibf = line.inline_boxes[0]
+    assert ibf.is_first is True
+    assert ibf.is_last is True
+    # border box: x = 8 + 4 = 12, width = 2 + 6 + 8 + 6 + 2 = 24;
+    # y = baseline(12) - ascent(12) - pad_t(10) - bor_t(2) = -12, height = 16 + 20 + 4 = 40.
+    assert ibf.rect.x == 12.0
+    assert ibf.rect.width == 24.0
+    assert ibf.rect.y == -12.0
+    assert ibf.rect.height == 40.0
+
+
+def test_inline_box_broken_across_two_lines_and_nested() -> None:
+    from fastenough.renderer.fonts.bitmap import BitmapFontMeasurer
+
+    html = (
+        "<body style='margin:0'>"
+        "<p style='margin:0;width:96px'>"
+        "<span style='padding:0 8px;border:2px solid red'>"
+        "hello <span style='padding:0 4px'>world</span>"
+        "</span>"
+        "</p></body>"
+    )
+    doc = dom.parse(html)
+    page = renderer.Page(doc, viewport_width=200, measurer=BitmapFontMeasurer())
+    root = page.layout()
+    p = root.children[0].children[0]
+    assert len(p.lines) == 2
+    outer0 = p.lines[0].inline_boxes[0]
+    assert outer0.is_first is True
+    assert outer0.is_last is False
+    assert len(p.lines[1].inline_boxes) == 2
+    outer1, inner1 = p.lines[1].inline_boxes
+    assert outer1.is_first is False
+    assert outer1.is_last is True
+    assert inner1.is_first is True
+    assert inner1.is_last is True
+    # Inner span starts at x=0 (padding-left=4 -> 'world' at x=4),
+    # outer span ends after inner's padding-right(4) + outer's padding-right(8) + border-right(2).
+    assert p.lines[1].fragments[0].rect.x == 4.0
+    assert outer1.rect.right == 4.0 + 40.0 + 4.0 + 8.0 + 2.0
+
+
+def test_inline_box_snaps_in_text_mode() -> None:
+    html = (
+        "<body style='margin:0'>"
+        "<p style='margin:0'>"
+        "a<span style='padding-left:2px;padding-right:8px;background:#ccc'>b</span>c"
+        "</p></body>"
+    )
+    grid = renderer.TextBackend(columns=20).render(renderer.Page(dom.parse(html)))
+    # 2px snaps to 0 cols; 8px snaps to 1 col -> "ab c"
+    assert grid.to_string() == "ab c"
+    assert grid.rows[0][1].bg == (204, 204, 204)
+    assert grid.rows[0][2].bg == (204, 204, 204)
+    assert grid.rows[0][3].bg is None

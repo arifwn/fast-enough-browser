@@ -8,7 +8,7 @@ supplied by a ``ui`` shell. Standard library only (ADR 0002); imports only
 The design is in ``docs/modules/renderer.md`` and ADRs 0006, 0012, 0016
 and 0017.
 
-Public API (steps 1a-1b)::
+Public API (steps 1a-1c)::
 
     page = renderer.Page(document, viewport_width=1024, url=None, measurer=None, resolver=None)
     root = page.layout(width=None, measurer=None, force_wrap=False)
@@ -22,20 +22,23 @@ Public API (steps 1a-1b)::
 from __future__ import annotations
 
 from .backends.raster import RasterBackend
-from .backends.text import Cell, TextBackend, TextGrid
+from .backends.text import Cell, ImagePlacement, TextBackend, TextGrid
 from .boxes import (
     BlockBox,
     Box,
     InlineBox,
+    InlineBoxFragment,
     InlineFragment,
     LineBox,
     LineBreakBox,
     MarkerBox,
+    ReplacedBox,
     TextBox,
 )
 from .display_list import (
     DisplayList,
     DrawBorder,
+    DrawImage,
     DrawLine,
     DrawText,
     FillCanvas,
@@ -47,7 +50,7 @@ from .display_list import (
 from .fonts.bitmap import BitmapFontMeasurer
 from .fonts.metrics import CellMeasurer, TextMeasurer, TextMetrics
 from .geometry import Edges, Point, Rect, Size
-from .images.png import encode_png, write_png
+from .images import Image, ImageDecodeError, decode_png, encode_png, write_png
 from .page import Page
 
 __all__ = [
@@ -58,13 +61,18 @@ __all__ = [
     "CellMeasurer",
     "DisplayList",
     "DrawBorder",
+    "DrawImage",
     "DrawLine",
     "DrawText",
     "Edges",
     "FillCanvas",
     "FillRect",
     "FontSpec",
+    "Image",
+    "ImageDecodeError",
+    "ImagePlacement",
     "InlineBox",
+    "InlineBoxFragment",
     "InlineFragment",
     "LineBox",
     "LineBreakBox",
@@ -75,12 +83,14 @@ __all__ = [
     "PushClip",
     "RasterBackend",
     "Rect",
+    "ReplacedBox",
     "Size",
     "TextBackend",
     "TextBox",
     "TextGrid",
     "TextMeasurer",
     "TextMetrics",
+    "decode_png",
     "encode_png",
     "write_png",
 ]

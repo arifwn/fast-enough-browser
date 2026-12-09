@@ -26,6 +26,7 @@ from typing import Any, TypeAlias
 from fastenough.css import values
 
 from .geometry import Edges, Point, Rect
+from .images import Image
 
 RGBA: TypeAlias = tuple[int, int, int, int]
 
@@ -34,6 +35,7 @@ __all__ = [
     "DisplayCommand",
     "DisplayList",
     "DrawBorder",
+    "DrawImage",
     "DrawLine",
     "DrawText",
     "FillCanvas",
@@ -145,6 +147,15 @@ class DrawLine:
 
 
 @dataclass(frozen=True, slots=True)
+class DrawImage:
+    """Draw ``image`` into ``rect`` (optionally cropping ``source_rect``)."""
+
+    rect: Rect
+    image: Image
+    source_rect: Rect | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class PushClip:
     """Push an axis-aligned clip rectangle onto the clip stack."""
 
@@ -157,7 +168,14 @@ class PopClip:
 
 
 DisplayCommand: TypeAlias = (
-    FillCanvas | FillRect | DrawBorder | DrawText | DrawLine | PushClip | PopClip
+    FillCanvas
+    | FillRect
+    | DrawBorder
+    | DrawText
+    | DrawLine
+    | DrawImage
+    | PushClip
+    | PopClip
 )
 
 
@@ -187,6 +205,11 @@ def _dump_command(cmd: DisplayCommand) -> str:
             f"({_fmt_num(cmd.end.x)}, {_fmt_num(cmd.end.y)}) "
             f"thickness={_fmt_num(cmd.thickness)} {cmd.style} {_fmt_color(cmd.color)}"
         )
+    if isinstance(cmd, DrawImage):
+        base = f"DrawImage {_fmt_rect(cmd.rect)} {cmd.image.width}x{cmd.image.height}"
+        if cmd.source_rect is not None:
+            return f"{base} src={_fmt_rect(cmd.source_rect)}"
+        return base
     if isinstance(cmd, PushClip):
         return f"PushClip {_fmt_rect(cmd.rect)}"
     return "PopClip"

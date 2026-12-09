@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote_to_bytes
 
 from fastenough import css
 from fastenough.css.media import MediaContext
-from fastenough.utils.url import document_base_url
+from fastenough.utils.url import document_base_url, resolve_url
 
-from .boxes import BlockBox, build_box_tree
+from .boxes import BlockBox, Box, ReplacedBox, build_box_tree
 from .display_list import DisplayList
 from .fonts.bitmap import BitmapFontMeasurer
 from .fonts.metrics import TextMeasurer
 from .geometry import Size
+from .images import Image, ImageDecodeError, decode_png
 from .layout.block import layout_block_tree
 from .paint import paint_box_tree
 
@@ -40,6 +45,32 @@ def _find_base_href(document: Any) -> str | None:
     return None
 
 
+def _decode_data_url(url: str) -> Image | None:
+    """Decode a ``data:`` URL containing an ``image/png`` payload (RFC 2397)."""
+    rest = url[5:]
+    comma = rest.find(",")
+    if comma < 0:
+        return None
+    meta = rest[:comma]
+    payload = rest[comma + 1 :]
+    parts = [p.strip() for p in meta.split(";") if p.strip()]
+    is_base64 = False
+    if parts and parts[-1].lower() == "base64":
+        is_base64 = True
+        parts.pop()
+    mediatype = parts[0].lower() if parts else "text/plain"
+    if mediatype != "image/png":
+        return None
+    try:
+        if is_base64:
+            raw = base64.b64decode(payload.strip(), validate=False)
+        else:
+            raw = unquote_to_bytes(payload)
+        return decode_png(raw)
+    except (ValueError, binascii.Error, ImageDecodeError):
+        return None
+
+
 class Page:
     """A parsed document paired with stylesheets, resolvers, and cached layouts.
 
@@ -53,7 +84,9 @@ class Page:
         "_author_sheets",
         "_caller_resolver",
         "_display_lists",
+        "_image_cache",
         "_layouts",
+        "_loader",
         "_resolvers",
         "base_url",
         "document",
@@ -69,6 +102,7 @@ class Page:
         url: str | None = None,
         measurer: TextMeasurer | None = None,
         resolver: css.StyleResolver | None = None,
+        loader: Callable[[str], bytes | str | tuple[bytes, str] | None] | None = None,
     ) -> None:
         self.document = document
         self.viewport_width = float(viewport_width)
@@ -77,15 +111,49 @@ class Page:
             measurer if measurer is not None else BitmapFontMeasurer()
         )
         self._caller_resolver = resolver
+        self._loader = loader
         self._author_sheets: list[css.StyleSheet] | None = (
             None
             if resolver is not None
-            else css.document_stylesheets(document, url=url)
+            else css.document_stylesheets(document, url=url, loader=loader)
         )
         self.base_url: str | None = document_base_url(url, _find_base_href(document))
         self._resolvers: dict[float, css.StyleResolver] = {}
-        self._layouts: dict[tuple[Any, float, bool], BlockBox] = {}
+        self._layouts: dict[tuple[Any, float, bool, bool], BlockBox] = {}
         self._display_lists: dict[tuple[Any, float, bool], DisplayList] = {}
+        self._image_cache: dict[str, Image | None] = {}
+
+    def _load_image(self, src: str) -> Image | None:
+        cleaned = src.strip(" \t\n\f\r")
+        if not cleaned:
+            return None
+        resolved = resolve_url(self.base_url, cleaned)
+        if resolved in self._image_cache:
+            return self._image_cache[resolved]
+
+        img: Image | None = None
+        if resolved[:5].lower() == "data:":
+            img = _decode_data_url(resolved)
+        elif self._loader is not None:
+            try:
+                loaded = self._loader(resolved)
+            except Exception:  # noqa: BLE001 - caller loader may raise any exception
+                loaded = None
+            raw_bytes: bytes | None = None
+            if isinstance(loaded, tuple) and len(loaded) >= 1:
+                first = loaded[0]
+                if isinstance(first, (bytes, bytearray)):
+                    raw_bytes = bytes(first)
+            elif isinstance(loaded, (bytes, bytearray)):
+                raw_bytes = bytes(loaded)
+            if raw_bytes is not None:
+                try:
+                    img = decode_png(raw_bytes)
+                except ImageDecodeError:
+                    img = None
+
+        self._image_cache[resolved] = img
+        return img
 
     def resolver_for_width(self, width: float) -> css.StyleResolver:
         """Return the ``css.StyleResolver`` for ``width``."""
@@ -102,6 +170,36 @@ class Page:
             self._resolvers[w] = resolver
         return resolver
 
+    def _layout_internal(
+        self,
+        width: float | None = None,
+        measurer: TextMeasurer | None = None,
+        *,
+        force_wrap: bool = False,
+        load_images: bool = True,
+    ) -> BlockBox:
+        w = self.viewport_width if width is None else float(width)
+        m = self.measurer if measurer is None else measurer
+        try:
+            hash(m)
+            m_key: Any = m
+        except TypeError:
+            m_key = id(m)
+        cache_key = (m_key, w, force_wrap, load_images)
+        cached = self._layouts.get(cache_key)
+        if cached is not None:
+            return cached
+
+        resolver = self.resolver_for_width(w)
+        root = build_box_tree(
+            self.document,
+            resolver,
+            image_loader=self._load_image if load_images else None,
+        )
+        layout_block_tree(root, w, m, force_wrap=force_wrap)
+        self._layouts[cache_key] = root
+        return root
+
     def layout(
         self,
         width: float | None = None,
@@ -115,23 +213,9 @@ class Page:
         line box (including ``white-space: nowrap`` and ``pre``) are broken
         between grapheme clusters.
         """
-        w = self.viewport_width if width is None else float(width)
-        m = self.measurer if measurer is None else measurer
-        try:
-            hash(m)
-            m_key: Any = m
-        except TypeError:
-            m_key = id(m)
-        cache_key = (m_key, w, force_wrap)
-        cached = self._layouts.get(cache_key)
-        if cached is not None:
-            return cached
-
-        resolver = self.resolver_for_width(w)
-        root = build_box_tree(self.document, resolver)
-        layout_block_tree(root, w, m, force_wrap=force_wrap)
-        self._layouts[cache_key] = root
-        return root
+        return self._layout_internal(
+            width=width, measurer=measurer, force_wrap=force_wrap, load_images=True
+        )
 
     def _cache_key(
         self,
@@ -159,22 +243,25 @@ class Page:
         root = self.layout(width=width, measurer=measurer, force_wrap=force_wrap)
         max_x = root.border_box.right
         max_y = root.border_box.bottom
-        stack: list[BlockBox] = [root]
+        stack: list[Box] = [root]
         while stack:
             box = stack.pop()
             max_x = max(max_x, box.border_box.right)
             max_y = max(max_y, box.border_box.bottom)
-            for line in box.lines:
-                max_x = max(max_x, line.rect.right)
-                max_y = max(max_y, line.rect.bottom)
-                for frag in line.fragments:
-                    max_x = max(max_x, frag.rect.right)
-            if box.marker is not None and box.marker.is_outside:
-                max_x = max(max_x, box.marker.border_box.right)
-                max_y = max(max_y, box.marker.border_box.bottom)
-            for child in box.children:
-                if isinstance(child, BlockBox):
-                    stack.append(child)
+            if isinstance(box, BlockBox):
+                for line in box.lines:
+                    max_x = max(max_x, line.rect.right)
+                    max_y = max(max_y, line.rect.bottom)
+                    for frag in line.fragments:
+                        max_x = max(max_x, frag.rect.right)
+                if box.marker is not None and box.marker.is_outside:
+                    max_x = max(max_x, box.marker.border_box.right)
+                    max_y = max(max_y, box.marker.border_box.bottom)
+                for child in box.children:
+                    if isinstance(child, BlockBox) or (
+                        isinstance(child, ReplacedBox) and child.is_block
+                    ):
+                        stack.append(child)
         return Size(max(0.0, max_x), max(0.0, max_y))
 
     def display_list(

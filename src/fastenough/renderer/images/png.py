@@ -1,10 +1,6 @@
-"""PNG encoding with ``zlib`` and ``struct`` (step 1b; decoder in step 1c).
+"""PNG encoding and decoding with ``zlib`` and ``struct`` (steps 1b-1c).
 
-Implements :func:`encode_png` and :func:`write_png` for 8-bit straight-alpha
-RGBA buffers (PNG color type 6, no interlace). Each scanline is filtered using
-the PNG specification §12.8 minimum sum of absolute differences heuristic over
-all five filter types (0=None, 1=Sub, 2=Up, 3=Average, 4=Paeth), with ties
-broken deterministically in favour of the lower filter type.
+Implements :func:`encode_png`, :func:`write_png`, and :func:`decode_png`.
 """
 
 from __future__ import annotations
@@ -15,11 +11,50 @@ import zlib
 from pathlib import Path
 from typing import Any, BinaryIO
 
-__all__ = ["encode_png", "write_png"]
+from . import Image, ImageDecodeError
+
+__all__ = ["decode_png", "encode_png", "write_png"]
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _ABS_TABLE = bytes(min(i, 256 - i) for i in range(256))
 _MASK_CACHE: dict[int, tuple[int, int]] = {}
+
+_VALID_BIT_DEPTHS: dict[int, tuple[int, ...]] = {
+    0: (1, 2, 4, 8, 16),
+    2: (8, 16),
+    3: (1, 2, 4, 8),
+    4: (8, 16),
+    6: (8, 16),
+}
+_CHANNELS: dict[int, int] = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+_ADAM7_PASSES: tuple[tuple[int, int, int, int], ...] = (
+    (0, 0, 8, 8),
+    (4, 0, 8, 8),
+    (0, 4, 4, 8),
+    (2, 0, 4, 4),
+    (0, 2, 2, 4),
+    (1, 0, 2, 2),
+    (0, 1, 1, 2),
+)
+
+# Precomputed unpacking tables for 1, 2, and 4 bit depths (raw sample values).
+_UNPACK_RAW_1 = tuple(
+    bytes((b >> shift) & 1 for shift in (7, 6, 5, 4, 3, 2, 1, 0)) for b in range(256)
+)
+_UNPACK_RAW_2 = tuple(
+    bytes((b >> shift) & 3 for shift in (6, 4, 2, 0)) for b in range(256)
+)
+_UNPACK_RAW_4 = tuple(bytes((b >> 4, b & 0xF)) for b in range(256))
+
+# Precomputed grayscale-to-8-bit tables for 1, 2, and 4 bit depths.
+_UNPACK_GRAY_1 = tuple(
+    bytes(255 if ((b >> shift) & 1) else 0 for shift in (7, 6, 5, 4, 3, 2, 1, 0))
+    for b in range(256)
+)
+_UNPACK_GRAY_2 = tuple(
+    bytes(((b >> shift) & 3) * 85 for shift in (6, 4, 2, 0)) for b in range(256)
+)
+_UNPACK_GRAY_4 = tuple(bytes(((b >> 4) * 17, (b & 0xF) * 17)) for b in range(256))
 
 
 def _lane_masks(stride: int) -> tuple[int, int]:
@@ -219,3 +254,532 @@ def write_png(
         Path(file).write_bytes(data)
     else:
         file.write(data)
+
+
+def _unpack_subbyte(
+    row: bytes, pw: int, bit_depth: int, table: tuple[bytes, ...]
+) -> bytes:
+    out = b"".join(table[b] for b in row)
+    return out[:pw]
+
+
+def _unfilter_pass(
+    mv: memoryview,
+    offset: int,
+    ph: int,
+    stride: int,
+    bpp: int,
+) -> tuple[list[bytes], int]:
+    """Unfilter ``ph`` scanlines of ``stride`` bytes starting at ``offset``."""
+    rows: list[bytes] = []
+    prev = b"\x00" * stride
+    pos = offset
+    even_stride = stride + (stride & 1)
+    mask_00ff, _ = _lane_masks(even_stride)
+    pad = b"\x00" if (stride & 1) else b""
+
+    for _ in range(ph):
+        ftype = mv[pos]
+        pos += 1
+        src = mv[pos : pos + stride]
+        pos += stride
+
+        if ftype == 0:
+            cur = bytes(src)
+        elif ftype == 1:
+            arr = bytearray(src)
+            for i in range(bpp, stride):
+                arr[i] = (arr[i] + arr[i - bpp]) & 0xFF
+            cur = bytes(arr)
+        elif ftype == 2:
+            if pad:
+                a_int = int.from_bytes(bytes(src) + pad, "big")
+                b_int = int.from_bytes(prev + pad, "big")
+            else:
+                a_int = int.from_bytes(src, "big")
+                b_int = int.from_bytes(prev, "big")
+            hi = (((a_int >> 8) & mask_00ff) + ((b_int >> 8) & mask_00ff)) & mask_00ff
+            lo = ((a_int & mask_00ff) + (b_int & mask_00ff)) & mask_00ff
+            cur = ((hi << 8) | lo).to_bytes(even_stride, "big")[:stride]
+        elif ftype == 3:
+            arr = bytearray(src)
+            for i in range(bpp):
+                arr[i] = (arr[i] + (prev[i] >> 1)) & 0xFF
+            for i in range(bpp, stride):
+                arr[i] = (arr[i] + ((arr[i - bpp] + prev[i]) >> 1)) & 0xFF
+            cur = bytes(arr)
+        elif ftype == 4:
+            arr = bytearray(src)
+            for i in range(bpp):
+                arr[i] = (arr[i] + prev[i]) & 0xFF
+            for i in range(bpp, stride):
+                a = arr[i - bpp]
+                b = prev[i]
+                c = prev[i - bpp]
+                p = a + b - c
+                pa = p - a
+                if pa < 0:
+                    pa = -pa
+                pb = p - b
+                if pb < 0:
+                    pb = -pb
+                pc = p - c
+                if pc < 0:
+                    pc = -pc
+                if pa <= pb and pa <= pc:
+                    pr = a
+                elif pb <= pc:
+                    pr = b
+                else:
+                    pr = c
+                arr[i] = (arr[i] + pr) & 0xFF
+            cur = bytes(arr)
+        else:
+            raise ImageDecodeError(f"Invalid PNG filter type: {ftype}")
+
+        rows.append(cur)
+        prev = cur
+
+    return rows, pos
+
+
+def _convert_rows_to_rgba(
+    rows: list[bytes],
+    pw: int,
+    color_type: int,
+    bit_depth: int,
+    pal_r: bytes,
+    pal_g: bytes,
+    pal_b: bytes,
+    pal_a: bytes,
+    pal_invalid: bytes | None,
+    trns: bytes | None,
+) -> bytearray:
+    """Convert unfiltered scanlines for a pass of ``pw`` pixels to RGBA."""
+    ph = len(rows)
+    out = bytearray(pw * ph * 4)
+    row_bytes_out = pw * 4
+    opaque_row = b"\xff" * pw
+
+    if color_type == 6:
+        if bit_depth == 8:
+            for y, row in enumerate(rows):
+                off = y * row_bytes_out
+                out[off : off + row_bytes_out] = row
+        else:
+            for y, row in enumerate(rows):
+                off = y * row_bytes_out
+                out[off : off + row_bytes_out] = row[0::2]
+        return out
+
+    if color_type == 2:
+        if bit_depth == 8:
+            if trns is None:
+                for y, row in enumerate(rows):
+                    off = y * row_bytes_out
+                    end = off + row_bytes_out
+                    out[off:end:4] = row[0::3]
+                    out[off + 1 : end : 4] = row[1::3]
+                    out[off + 2 : end : 4] = row[2::3]
+                    out[off + 3 : end : 4] = opaque_row
+            else:
+                tr_r, tr_g, tr_b = trns[1], trns[3], trns[5]
+                for y, row in enumerate(rows):
+                    off = y * row_bytes_out
+                    end = off + row_bytes_out
+                    r = row[0::3]
+                    g = row[1::3]
+                    b = row[2::3]
+                    out[off:end:4] = r
+                    out[off + 1 : end : 4] = g
+                    out[off + 2 : end : 4] = b
+                    a_arr = bytearray(opaque_row)
+                    for x in range(pw):
+                        if r[x] == tr_r and g[x] == tr_g and b[x] == tr_b:
+                            a_arr[x] = 0
+                    out[off + 3 : end : 4] = a_arr
+        else:
+            if trns is None:
+                for y, row in enumerate(rows):
+                    off = y * row_bytes_out
+                    end = off + row_bytes_out
+                    out[off:end:4] = row[0::6]
+                    out[off + 1 : end : 4] = row[2::6]
+                    out[off + 2 : end : 4] = row[4::6]
+                    out[off + 3 : end : 4] = opaque_row
+            else:
+                tr_r0, tr_r1, tr_g0, tr_g1, tr_b0, tr_b1 = trns
+                for y, row in enumerate(rows):
+                    off = y * row_bytes_out
+                    end = off + row_bytes_out
+                    out[off:end:4] = row[0::6]
+                    out[off + 1 : end : 4] = row[2::6]
+                    out[off + 2 : end : 4] = row[4::6]
+                    a_arr = bytearray(opaque_row)
+                    for x in range(pw):
+                        p = x * 6
+                        if (
+                            row[p] == tr_r0
+                            and row[p + 1] == tr_r1
+                            and row[p + 2] == tr_g0
+                            and row[p + 3] == tr_g1
+                            and row[p + 4] == tr_b0
+                            and row[p + 5] == tr_b1
+                        ):
+                            a_arr[x] = 0
+                    out[off + 3 : end : 4] = a_arr
+        return out
+
+    if color_type == 4:
+        step = 2 if bit_depth == 8 else 4
+        a_off = 1 if bit_depth == 8 else 2
+        for y, row in enumerate(rows):
+            off = y * row_bytes_out
+            end = off + row_bytes_out
+            g = row[0::step]
+            out[off:end:4] = g
+            out[off + 1 : end : 4] = g
+            out[off + 2 : end : 4] = g
+            out[off + 3 : end : 4] = row[a_off::step]
+        return out
+
+    if color_type == 3:
+        raw_table = (
+            _UNPACK_RAW_1
+            if bit_depth == 1
+            else _UNPACK_RAW_2
+            if bit_depth == 2
+            else _UNPACK_RAW_4
+        )
+        for y, row in enumerate(rows):
+            idx_bytes = (
+                row
+                if bit_depth == 8
+                else _unpack_subbyte(row, pw, bit_depth, raw_table)
+            )
+            if pal_invalid is not None and b"\x01" in idx_bytes.translate(pal_invalid):
+                raise ImageDecodeError("PNG palette index out of range")
+            off = y * row_bytes_out
+            end = off + row_bytes_out
+            out[off:end:4] = idx_bytes.translate(pal_r)
+            out[off + 1 : end : 4] = idx_bytes.translate(pal_g)
+            out[off + 2 : end : 4] = idx_bytes.translate(pal_b)
+            out[off + 3 : end : 4] = idx_bytes.translate(pal_a)
+        return out
+
+    # color_type == 0 (grayscale)
+    trns_alpha_table: bytes | None = None
+    trns_raw_val: int | None = None
+    if trns is not None:
+        trns_raw_val = struct.unpack(">H", trns)[0]
+        if bit_depth < 16 and trns_raw_val < (1 << bit_depth):
+            t_arr = bytearray(b"\xff" * 256)
+            t_arr[trns_raw_val] = 0
+            trns_alpha_table = bytes(t_arr)
+
+    if bit_depth == 8:
+        for y, row in enumerate(rows):
+            off = y * row_bytes_out
+            end = off + row_bytes_out
+            out[off:end:4] = row
+            out[off + 1 : end : 4] = row
+            out[off + 2 : end : 4] = row
+            out[off + 3 : end : 4] = (
+                row.translate(trns_alpha_table)
+                if trns_alpha_table is not None
+                else opaque_row
+            )
+    elif bit_depth == 16:
+        for y, row in enumerate(rows):
+            off = y * row_bytes_out
+            end = off + row_bytes_out
+            g = row[0::2]
+            out[off:end:4] = g
+            out[off + 1 : end : 4] = g
+            out[off + 2 : end : 4] = g
+            if trns is None:
+                out[off + 3 : end : 4] = opaque_row
+            else:
+                t0, t1 = trns[0], trns[1]
+                a_arr = bytearray(opaque_row)
+                for x in range(pw):
+                    if row[x * 2] == t0 and row[x * 2 + 1] == t1:
+                        a_arr[x] = 0
+                out[off + 3 : end : 4] = a_arr
+    else:
+        gray_table = (
+            _UNPACK_GRAY_1
+            if bit_depth == 1
+            else _UNPACK_GRAY_2
+            if bit_depth == 2
+            else _UNPACK_GRAY_4
+        )
+        raw_table = (
+            _UNPACK_RAW_1
+            if bit_depth == 1
+            else _UNPACK_RAW_2
+            if bit_depth == 2
+            else _UNPACK_RAW_4
+        )
+        for y, row in enumerate(rows):
+            g = _unpack_subbyte(row, pw, bit_depth, gray_table)
+            off = y * row_bytes_out
+            end = off + row_bytes_out
+            out[off:end:4] = g
+            out[off + 1 : end : 4] = g
+            out[off + 2 : end : 4] = g
+            if trns_alpha_table is not None:
+                raw_vals = _unpack_subbyte(row, pw, bit_depth, raw_table)
+                out[off + 3 : end : 4] = raw_vals.translate(trns_alpha_table)
+            else:
+                out[off + 3 : end : 4] = opaque_row
+    return out
+
+
+def decode_png(data: bytes, *, max_pixels: int = 50_000_000) -> Image:
+    """Decode PNG ``data`` into an :class:`Image` (8-bit straight-alpha RGBA).
+
+    Supports all PNG color types (0, 2, 3, 4, 6), bit depths (1, 2, 4, 8, 16;
+    16-bit channels keep the high byte), all five filter types, ``PLTE`` and
+    ``tRNS``, and Adam7 interlacing. Rejects malformed, truncated, or
+    oversized images with :class:`ImageDecodeError`.
+    """
+    mv = memoryview(data)
+    if len(mv) < 8 or bytes(mv[:8]) != _PNG_SIGNATURE:
+        raise ImageDecodeError("Invalid PNG signature")
+
+    pos = 8
+    total_len = len(mv)
+    ihdr_seen = False
+    plte_data: bytes | None = None
+    trns_data: bytes | None = None
+    idat_chunks: list[bytes] = []
+    idat_seen = False
+    idat_ended = False
+    iend_seen = False
+
+    width = 0
+    height = 0
+    bit_depth = 0
+    color_type = 0
+    interlace = 0
+
+    while pos < total_len:
+        if pos + 8 > total_len:
+            raise ImageDecodeError("Truncated PNG chunk header")
+        length, chunk_type = struct.unpack_from(">I4s", mv, pos)
+        pos += 8
+        if length > 0x7FFFFFFF or pos + length + 4 > total_len:
+            raise ImageDecodeError(f"Truncated PNG chunk {chunk_type!r}")
+        chunk_body = bytes(mv[pos : pos + length])
+        pos += length
+        expected_crc = struct.unpack_from(">I", mv, pos)[0]
+        pos += 4
+        actual_crc = zlib.crc32(chunk_body, zlib.crc32(chunk_type)) & 0xFFFFFFFF
+        if actual_crc != expected_crc:
+            raise ImageDecodeError(f"PNG CRC mismatch in chunk {chunk_type!r}")
+
+        if not ihdr_seen:
+            if chunk_type != b"IHDR":
+                raise ImageDecodeError("First PNG chunk must be IHDR")
+            if length != 13:
+                raise ImageDecodeError(f"Invalid IHDR length: {length}")
+            width, height, bit_depth, color_type, comp, flt, interlace = struct.unpack(
+                ">IIBBBBB", chunk_body
+            )
+            if width == 0 or height == 0 or width > 0x7FFFFFFF or height > 0x7FFFFFFF:
+                raise ImageDecodeError(f"Invalid PNG dimensions: {width}x{height}")
+            if width * height > max_pixels:
+                raise ImageDecodeError(
+                    f"PNG dimensions {width}x{height} exceed max_pixels={max_pixels}"
+                )
+            if bit_depth not in _VALID_BIT_DEPTHS.get(color_type, ()):
+                raise ImageDecodeError(
+                    f"Invalid PNG color_type={color_type} bit_depth={bit_depth}"
+                )
+            if comp != 0 or flt != 0 or interlace not in (0, 1):
+                raise ImageDecodeError(
+                    f"Unsupported PNG header flags: comp={comp} flt={flt} interlace={interlace}"
+                )
+            ihdr_seen = True
+            continue
+
+        if chunk_type == b"IHDR":
+            raise ImageDecodeError("Duplicate IHDR chunk")
+
+        if chunk_type == b"IDAT":
+            if idat_ended:
+                raise ImageDecodeError("Non-contiguous IDAT chunks")
+            idat_seen = True
+            idat_chunks.append(chunk_body)
+            continue
+
+        if idat_seen:
+            idat_ended = True
+
+        if chunk_type == b"PLTE":
+            if idat_seen or plte_data is not None:
+                raise ImageDecodeError("Misplaced or duplicate PLTE chunk")
+            if color_type in (0, 4):
+                raise ImageDecodeError(f"PLTE forbidden for color_type={color_type}")
+            if length == 0 or length > 768 or length % 3 != 0:
+                raise ImageDecodeError(f"Invalid PLTE length: {length}")
+            plte_data = chunk_body
+        elif chunk_type == b"tRNS":
+            if idat_seen or trns_data is not None:
+                raise ImageDecodeError("Misplaced or duplicate tRNS chunk")
+            if color_type in (4, 6):
+                raise ImageDecodeError(f"tRNS forbidden for color_type={color_type}")
+            if color_type == 3:
+                if plte_data is None:
+                    raise ImageDecodeError("tRNS before PLTE for indexed PNG")
+                if length > len(plte_data) // 3:
+                    raise ImageDecodeError("tRNS longer than PLTE")
+            elif color_type == 0:
+                if length != 2:
+                    raise ImageDecodeError(f"Invalid grayscale tRNS length: {length}")
+            elif color_type == 2 and length != 6:
+                raise ImageDecodeError(f"Invalid RGB tRNS length: {length}")
+            trns_data = chunk_body
+        elif chunk_type == b"IEND":
+            if length != 0:
+                raise ImageDecodeError("Non-empty IEND chunk")
+            iend_seen = True
+            break
+        else:
+            # Ancillary chunks (bit 5 of first byte set) are ignored; unknown
+            # critical chunks must be rejected.
+            if (chunk_type[0] & 0x20) == 0:
+                raise ImageDecodeError(f"Unknown critical PNG chunk: {chunk_type!r}")
+
+    if not ihdr_seen or not iend_seen:
+        raise ImageDecodeError("Missing IHDR or IEND chunk")
+    if not idat_seen:
+        raise ImageDecodeError("Missing IDAT chunk")
+    if color_type == 3 and plte_data is None:
+        raise ImageDecodeError("Missing PLTE chunk for indexed PNG")
+
+    channels = _CHANNELS[color_type]
+    bpp = max(1, (channels * bit_depth + 7) // 8)
+
+    if interlace == 0:
+        passes = ((0, 0, 1, 1, width, height),)
+    else:
+        pass_list: list[tuple[int, int, int, int, int, int]] = []
+        for x0, y0, dx, dy in _ADAM7_PASSES:
+            pw = (width - x0 + dx - 1) // dx if width > x0 else 0
+            ph = (height - y0 + dy - 1) // dy if height > y0 else 0
+            if pw > 0 and ph > 0:
+                pass_list.append((x0, y0, dx, dy, pw, ph))
+        passes = tuple(pass_list)
+
+    expected_size = sum(
+        ph * (1 + (pw * channels * bit_depth + 7) // 8) for _, _, _, _, pw, ph in passes
+    )
+
+    # Bomb-safe streaming decompression bounded by exact expected_size.
+    # Always pass max_length >= 1 because 0 means unlimited in stdlib zlib.
+    decomp = zlib.decompressobj()
+    out_chunks: list[bytes] = []
+    remaining = expected_size
+    try:
+        for chunk in idat_chunks:
+            if not chunk:
+                continue
+            piece = decomp.decompress(chunk, remaining + 1)
+            if len(piece) > remaining or decomp.unconsumed_tail:
+                raise ImageDecodeError("Decompressed PNG data exceeds expected size")
+            remaining -= len(piece)
+            if piece:
+                out_chunks.append(piece)
+        tail = decomp.flush(remaining + 1)
+        if len(tail) > remaining or not decomp.eof:
+            raise ImageDecodeError("Decompressed PNG data is truncated or oversized")
+        remaining -= len(tail)
+        if tail:
+            out_chunks.append(tail)
+    except zlib.error as exc:
+        raise ImageDecodeError(f"Invalid PNG zlib stream: {exc}") from exc
+
+    if remaining != 0:
+        raise ImageDecodeError("Truncated PNG image data")
+
+    raw = b"".join(out_chunks)
+    raw_mv = memoryview(raw)
+
+    # Prepare palette lookup tables for color_type == 3.
+    pal_r = b""
+    pal_g = b""
+    pal_b = b""
+    pal_a = b""
+    pal_invalid: bytes | None = None
+    if color_type == 3:
+        assert plte_data is not None
+        pal_len = len(plte_data) // 3
+        pr = bytearray(256)
+        pg = bytearray(256)
+        pb = bytearray(256)
+        pa = bytearray(b"\xff" * 256)
+        pr[:pal_len] = plte_data[0::3]
+        pg[:pal_len] = plte_data[1::3]
+        pb[:pal_len] = plte_data[2::3]
+        if trns_data is not None:
+            pa[: len(trns_data)] = trns_data
+        pal_r = bytes(pr)
+        pal_g = bytes(pg)
+        pal_b = bytes(pb)
+        pal_a = bytes(pa)
+        if pal_len < 256:
+            inv = bytearray(256)
+            inv[pal_len:] = b"\x01" * (256 - pal_len)
+            pal_invalid = bytes(inv)
+
+    raw_pos = 0
+    if interlace == 0:
+        stride = (width * channels * bit_depth + 7) // 8
+        rows, raw_pos = _unfilter_pass(raw_mv, raw_pos, height, stride, bpp)
+        rgba = _convert_rows_to_rgba(
+            rows,
+            width,
+            color_type,
+            bit_depth,
+            pal_r,
+            pal_g,
+            pal_b,
+            pal_a,
+            pal_invalid,
+            trns_data,
+        )
+        return Image(width, height, bytes(rgba))
+
+    full = bytearray(width * height * 4)
+    full_stride = width * 4
+    for x0, y0, dx, dy, pw, ph in passes:
+        stride = (pw * channels * bit_depth + 7) // 8
+        rows, raw_pos = _unfilter_pass(raw_mv, raw_pos, ph, stride, bpp)
+        pass_rgba = _convert_rows_to_rgba(
+            rows,
+            pw,
+            color_type,
+            bit_depth,
+            pal_r,
+            pal_g,
+            pal_b,
+            pal_a,
+            pal_invalid,
+            trns_data,
+        )
+        pass_stride = pw * 4
+        dx4 = dx * 4
+        x0_4 = x0 * 4
+        x_end_4 = (x0 + pw * dx) * 4
+        for py in range(ph):
+            dst_row = (y0 + py * dy) * full_stride
+            src_off = py * pass_stride
+            src_end = src_off + pass_stride
+            for c in range(4):
+                full[dst_row + x0_4 + c : dst_row + x_end_4 + c : dx4] = pass_rgba[
+                    src_off + c : src_end : 4
+                ]
+
+    return Image(width, height, bytes(full))

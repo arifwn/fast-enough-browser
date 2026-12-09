@@ -194,3 +194,113 @@ def test_display_list_construction_scales_linearly() -> None:
     assert large_t < small_t * 6.0, (
         f"4x elements display_list took {large_t / small_t:.2f}x as long"
     )
+
+
+def _png_chunk(ctype: bytes, body: bytes) -> bytes:
+    import struct
+    import zlib
+
+    return (
+        struct.pack(">I", len(body))
+        + ctype
+        + body
+        + struct.pack(">I", zlib.crc32(ctype + body) & 0xFFFFFFFF)
+    )
+
+
+def test_png_100000x100000_rejected_without_allocation() -> None:
+    import struct
+    import tracemalloc
+
+    ihdr = struct.pack(">IIBBBBB", 100_000, 100_000, 8, 6, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IEND", b"")
+    tracemalloc.start()
+    try:
+        with pytest.raises(renderer.ImageDecodeError):
+            renderer.decode_png(png)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 1_000_000
+
+
+def test_png_decompression_bomb_rejected_fast() -> None:
+    import struct
+    import zlib
+
+    bomb = zlib.compress(b"\x00" * (20 * 1024 * 1024), level=9)
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", ihdr)
+        + _png_chunk(b"IDAT", bomb)
+        + _png_chunk(b"IEND", b"")
+    )
+    t0 = time.perf_counter()
+    with pytest.raises(renderer.ImageDecodeError):
+        renderer.decode_png(png)
+    assert time.perf_counter() - t0 < 0.2
+
+
+def test_1000_imgs_sharing_one_url_load_and_decode_once() -> None:
+    png = renderer.encode_png(2, 2, bytes([10, 20, 30, 255]) * 4)
+    loads = 0
+
+    def loader(_url: str) -> bytes:
+        nonlocal loads
+        loads += 1
+        return png
+
+    html = "<body style='margin:0'>" + ("<img src='shared.png'>" * 1_000) + "</body>"
+    page = renderer.Page(dom.parse(html), viewport_width=200, loader=loader)
+    root = page.layout()
+    assert loads == 1
+    assert root is not None
+
+
+def test_1e9px_image_bounded_in_both_backends() -> None:
+    png = renderer.encode_png(2, 2, bytes([255, 0, 0, 255]) * 4)
+    html = "<body style='margin:0'><img src='a.png' style='display:block;width:1e9px;height:1e9px'></body>"
+    page = renderer.Page(dom.parse(html), viewport_width=200, loader=lambda _u: png)
+
+    t0 = time.perf_counter()
+    grid = renderer.TextBackend(
+        columns=40, max_rows=200, max_width=200, max_cells=10_000
+    ).render(page)
+    assert time.perf_counter() - t0 < 0.5
+    assert grid.truncated is True
+    assert sum(len(row) for row in grid.rows) <= 10_000
+
+    buf = renderer.RasterBackend(100, 100)
+    t1 = time.perf_counter()
+    page.paint(buf)
+    assert time.perf_counter() - t1 < 0.5
+    assert buf.rgba[0:4] == bytearray((255, 0, 0, 255))
+
+
+def test_decode_png_scales_linearly_with_area() -> None:
+    def make_png(w: int, h: int) -> bytes:
+        rgba = bytes((i & 0xFF) for i in range(w * h * 4))
+        return renderer.encode_png(w, h, rgba, compress_level=1)
+
+    small = make_png(128, 128)
+    large = make_png(256, 256)
+    small_t, large_t = _best_times(renderer.decode_png, small, large)
+    assert large_t < small_t * 6.0, (
+        f"4x PNG area decode took {large_t / small_t:.2f}x as long"
+    )
+
+
+def test_cellart_scales_linearly_with_cells() -> None:
+    from fastenough.renderer.backends.cellart import render_image_cells
+    from fastenough.renderer.images import Image
+
+    img = Image(256, 256, bytes((i & 0xFF) for i in range(256 * 256 * 4)))
+    small_t, large_t = _best_times(
+        lambda dims: render_image_cells(img, dims[0], dims[1], method="halfblocks"),
+        (20, 20),
+        (40, 40),
+    )
+    assert large_t < small_t * 6.0, (
+        f"4x cell count cellart took {large_t / small_t:.2f}x as long"
+    )

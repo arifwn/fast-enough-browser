@@ -25,18 +25,19 @@ selected bitmap font's integer scale factor).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from fastenough.css import values
 
-from .boxes import BlockBox, MarkerBox
+from .boxes import BlockBox, Box, InlineBoxFragment, LineBox, MarkerBox, ReplacedBox
 from .display_list import (
     RGBA,
     DisplayCommand,
     DisplayList,
     DrawBorder,
+    DrawImage,
     DrawLine,
     DrawText,
     FillCanvas,
@@ -49,6 +50,7 @@ from .display_list import (
 from .fonts.bitmap import font_key, select_font_size
 from .fonts.metrics import TextMeasurer
 from .geometry import Edges, Point, Rect, Size
+from .layout.replaced import compute_image_draw_rect
 
 __all__ = ["paint_box_tree"]
 
@@ -101,14 +103,13 @@ def _has_overflow_clip(style: Mapping[str, Any]) -> bool:
     return style["overflow-x"] != "visible" or style["overflow-y"] != "visible"
 
 
-def _emit_box_border(
-    commands: list[DisplayCommand],
+def _box_border_payload(
     rect: Rect,
     widths: Edges,
     style: Mapping[str, Any],
-) -> None:
+) -> DrawBorder | None:
     if rect.width <= 0.0 or rect.height <= 0.0:
-        return
+        return None
     w_vals = (widths.top, widths.right, widths.bottom, widths.left)
     s_vals = (
         str(style["border-top-style"]),
@@ -122,15 +123,21 @@ def _emit_box_border(
         color_to_rgba(style["border-bottom-color"]),
         color_to_rgba(style["border-left-color"]),
     )
-    has_any = False
     for w, st, col in zip(w_vals, s_vals, c_vals, strict=True):
         if w > 0.0 and st not in _NO_BORDER_STYLES and col is not None:
-            has_any = True
-            break
-    if has_any:
-        commands.append(
-            DrawBorder(rect=rect, widths=widths, colors=c_vals, styles=s_vals)
-        )
+            return DrawBorder(rect=rect, widths=widths, colors=c_vals, styles=s_vals)
+    return None
+
+
+def _emit_box_border(
+    commands: list[DisplayCommand],
+    rect: Rect,
+    widths: Edges,
+    style: Mapping[str, Any],
+) -> None:
+    border_cmd = _box_border_payload(rect, widths, style)
+    if border_cmd is not None:
+        commands.append(border_cmd)
 
 
 def _resolve_thickness(style: Mapping[str, Any], font_size: float, scale: int) -> float:
@@ -222,6 +229,185 @@ def _emit_decoration_lines(
         )
 
 
+def _emit_replaced_box(
+    commands: list[DisplayCommand],
+    box: ReplacedBox,
+) -> None:
+    rstyle = box.style
+    if rstyle["visibility"] != "visible":
+        return
+    bg = color_to_rgba(rstyle["background-color"])
+    if bg is not None and box.border_box.width > 0.0 and box.border_box.height > 0.0:
+        commands.append(FillRect(box.border_box, bg))
+    _emit_box_border(commands, box.border_box, box.border, rstyle)
+    cbox = box.content_box
+    if cbox.width <= 0.0 or cbox.height <= 0.0:
+        return
+    dest_rect, needs_clip = compute_image_draw_rect(cbox, box.image, rstyle)
+    if dest_rect.width <= 0.0 or dest_rect.height <= 0.0:
+        return
+    if needs_clip:
+        _push_clip(commands, cbox)
+    commands.append(DrawImage(dest_rect, box.image))
+    if needs_clip:
+        _pop_clip(commands)
+
+
+def _paint_line(
+    commands: list[DisplayCommand],
+    line: LineBox,
+    box_decs: tuple[_ActiveDecoration, ...],
+    measurer: TextMeasurer,
+    cached_fg: Callable[[Mapping[str, Any]], RGBA | None],
+    cached_font_spec: Callable[[Mapping[str, Any]], FontSpec],
+) -> None:
+    ibf_by_id: dict[int, InlineBoxFragment] = {
+        id(ibf.box): ibf for ibf in line.inline_boxes
+    }
+    painted_inline: set[int] = set()
+
+    run_parts: list[str] = []
+    run_x = 0.0
+    run_end_x = 0.0
+    run_expected_x = 0.0
+    run_baseline = 0.0
+    run_font: FontSpec | None = None
+    run_color: RGBA | None = None
+    run_decs: tuple[_ActiveDecoration, ...] = ()
+
+    def _flush_run() -> None:
+        nonlocal run_font, run_color
+        if not run_parts:
+            return
+        assert run_font is not None
+        assert run_color is not None
+        _emit_decoration_lines(
+            commands,
+            run_decs,
+            run_x,
+            run_end_x,
+            run_baseline,
+            kinds=("overline", "underline"),
+        )
+        text = run_parts[0] if len(run_parts) == 1 else "".join(run_parts)
+        commands.append(
+            DrawText(
+                origin=Point(run_x, run_baseline),
+                text=text,
+                font=run_font,
+                color=run_color,
+            )
+        )
+        _emit_decoration_lines(
+            commands,
+            run_decs,
+            run_x,
+            run_end_x,
+            run_baseline,
+            kinds=("line-through",),
+        )
+        run_parts.clear()
+        run_font = None
+        run_color = None
+
+    def _paint_inline_box(ibf: InlineBoxFragment) -> None:
+        anc = ibf.box
+        astyle = anc.style
+        if astyle["visibility"] != "visible":
+            return
+        abg = color_to_rgba(astyle["background-color"])
+        has_bg = abg is not None and ibf.rect.width > 0.0 and ibf.rect.height > 0.0
+        widths = Edges(
+            anc.border.top,
+            anc.border.right if ibf.is_last else 0.0,
+            anc.border.bottom,
+            anc.border.left if ibf.is_first else 0.0,
+        )
+        border_cmd = _box_border_payload(ibf.rect, widths, astyle)
+        if has_bg or border_cmd is not None:
+            _flush_run()
+            if has_bg:
+                assert abg is not None
+                commands.append(FillRect(ibf.rect, abg))
+            if border_cmd is not None:
+                commands.append(border_cmd)
+
+    for frag in line.fragments:
+        fr = frag.rect
+        frag_decs = box_decs
+        for anc in frag.ancestors:
+            aid = id(anc)
+            if aid not in painted_inline:
+                painted_inline.add(aid)
+                ibf = ibf_by_id.get(aid)
+                if ibf is not None:
+                    _paint_inline_box(ibf)
+            frag_decs = _extend_decorations(frag_decs, anc.style, measurer)
+
+        fstyle = frag.style
+        frag_decs = _extend_decorations(frag_decs, fstyle, measurer)
+        if isinstance(frag.box, ReplacedBox):
+            _flush_run()
+            _emit_replaced_box(commands, frag.box)
+            continue
+        if fstyle["visibility"] != "visible":
+            _flush_run()
+            continue
+
+        if frag.text and frag.text != "\t":
+            fg = cached_fg(fstyle)
+            if fg is not None:
+                spec = cached_font_spec(fstyle)
+                adv = measurer.measure_width(frag.text, fstyle)
+                if (
+                    run_parts
+                    and run_font == spec
+                    and run_color == fg
+                    and run_decs == frag_decs
+                    and abs(frag.baseline - run_baseline) <= 1e-4
+                    and abs(fr.x - run_expected_x) <= 1e-4
+                ):
+                    run_parts.append(frag.text)
+                    run_end_x = fr.right
+                    run_expected_x += adv
+                    continue
+                _flush_run()
+                run_parts.append(frag.text)
+                run_x = fr.x
+                run_end_x = fr.right
+                run_expected_x = fr.x + adv
+                run_baseline = frag.baseline
+                run_font = spec
+                run_color = fg
+                run_decs = frag_decs
+                continue
+
+        _flush_run()
+        _emit_decoration_lines(
+            commands,
+            frag_decs,
+            fr.x,
+            fr.right,
+            frag.baseline,
+            kinds=("overline", "underline"),
+        )
+        _emit_decoration_lines(
+            commands,
+            frag_decs,
+            fr.x,
+            fr.right,
+            frag.baseline,
+            kinds=("line-through",),
+        )
+
+    _flush_run()
+    for ibf in line.inline_boxes:
+        aid = id(ibf.box)
+        if aid not in painted_inline:
+            painted_inline.add(aid)
+            _paint_inline_box(ibf)
+
+
 def paint_box_tree(
     root: BlockBox,
     canvas_size: Size,
@@ -229,21 +415,41 @@ def paint_box_tree(
 ) -> DisplayList:
     """Paint the laid-out box tree rooted at ``root`` into a :class:`DisplayList`."""
     commands: list[DisplayCommand] = []
+    font_spec_cache: dict[int, tuple[FontSpec, int]] = {}
+    fg_cache: dict[int, RGBA | None] = {}
+
+    def _cached_font_spec(style: Mapping[str, Any]) -> FontSpec:
+        sid = id(style)
+        entry = font_spec_cache.get(sid)
+        if entry is None:
+            entry = _font_spec(style)
+            font_spec_cache[sid] = entry
+        return entry[0]
+
+    def _cached_fg(style: Mapping[str, Any]) -> RGBA | None:
+        sid = id(style)
+        if sid not in fg_cache:
+            fg_cache[sid] = color_to_rgba(style["color"])
+        return fg_cache[sid]
 
     # 1. Canvas background (CSS Backgrounds 3 §2.11.2).
     canvas_bg, skip_bg_box = _resolve_canvas_background(root)
     if canvas_bg is not None:
         commands.append(FillCanvas(canvas_bg))
 
-    # 2. Block backgrounds and borders (iterative pre-order, with overflow clips).
+    # 2. Block backgrounds, borders, and block-level replaced boxes (iterative pre-order).
     # Stack frame: ("enter", box) | ("pop_clip",)
-    block_stack: list[tuple[str, BlockBox | None]] = [("enter", root)]
+    block_stack: list[tuple[str, Box | None]] = [("enter", root)]
     while block_stack:
         kind, box = block_stack.pop()
         if kind == "pop_clip":
             _pop_clip(commands)
             continue
         assert box is not None
+        if isinstance(box, ReplacedBox):
+            _emit_replaced_box(commands, box)
+            continue
+        assert isinstance(box, BlockBox)
         bstyle = box.style
         if bstyle["visibility"] == "visible":
             if box is not skip_bg_box:
@@ -261,7 +467,9 @@ def paint_box_tree(
             _push_clip(commands, box.padding_box)
             block_stack.append(("pop_clip", None))
         for child in reversed(box.children):
-            if isinstance(child, BlockBox):
+            if isinstance(child, BlockBox) or (
+                isinstance(child, ReplacedBox) and child.is_block
+            ):
                 block_stack.append(("enter", child))
 
     # 3. Inline content, markers, and propagated text decorations (iterative pre-order).
@@ -314,64 +522,9 @@ def paint_box_tree(
 
         # Lines and fragments.
         for line in box.lines:
-            for frag in line.fragments:
-                fr = frag.rect
-                frag_decs = box_decs
-                for anc in frag.ancestors:
-                    astyle = anc.style
-                    if astyle["visibility"] == "visible":
-                        afm = measurer.font_metrics(astyle)
-                        anc_rect = Rect(
-                            fr.x,
-                            frag.baseline - afm.ascent,
-                            fr.width,
-                            afm.ascent + afm.descent,
-                        )
-                        abg = color_to_rgba(astyle["background-color"])
-                        if (
-                            abg is not None
-                            and anc_rect.width > 0.0
-                            and anc_rect.height > 0.0
-                        ):
-                            commands.append(FillRect(anc_rect, abg))
-                        _emit_box_border(commands, anc_rect, anc.border, astyle)
-                    frag_decs = _extend_decorations(frag_decs, astyle, measurer)
-
-                fstyle = frag.style
-                frag_decs = _extend_decorations(frag_decs, fstyle, measurer)
-                if fstyle["visibility"] != "visible":
-                    continue
-
-                x0 = fr.x
-                x1 = fr.x + fr.width
-                _emit_decoration_lines(
-                    commands,
-                    frag_decs,
-                    x0,
-                    x1,
-                    frag.baseline,
-                    kinds=("overline", "underline"),
-                )
-                if frag.text and frag.text != "\t":
-                    fg = color_to_rgba(fstyle["color"])
-                    if fg is not None:
-                        spec, _ = _font_spec(fstyle)
-                        commands.append(
-                            DrawText(
-                                origin=Point(fr.x, frag.baseline),
-                                text=frag.text,
-                                font=spec,
-                                color=fg,
-                            )
-                        )
-                _emit_decoration_lines(
-                    commands,
-                    frag_decs,
-                    x0,
-                    x1,
-                    frag.baseline,
-                    kinds=("line-through",),
-                )
+            _paint_line(
+                commands, line, box_decs, measurer, _cached_fg, _cached_font_spec
+            )
 
         for child in reversed(box.children):
             if isinstance(child, BlockBox):

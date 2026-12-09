@@ -117,3 +117,43 @@ def test_display_list_is_cached_and_hashable() -> None:
     assert isinstance(dl1, DisplayList)
     assert hash(dl1) == hash(dl2)
     assert len(dl1) == len(list(dl1))
+
+
+def test_text_runs_merge_and_split() -> None:
+    html = (
+        "<body style='margin:0'>"
+        "<p style='margin:0'>hello <span>world</span> today</p>"
+        "<p style='margin:0'>a <strong style='font-weight:700'>b</strong> c</p>"
+        "<p style='margin:0;width:120px;text-align:justify'>one two three four</p>"
+        "</body>"
+    )
+    dl = renderer.Page(dom.parse(html), viewport_width=400).display_list()
+    texts = [c for c in dl if isinstance(c, DrawText)]
+    assert texts[0].text == "hello world today"
+    assert [t.text for t in texts[1:4]] == ["a ", "b", " c"]
+    # Justified line splits around widened spaces.
+    justified = [t.text for t in texts[4:] if t.origin.y == texts[4].origin.y]
+    assert justified == ["one ", "two ", "three"]
+
+
+def test_golden_dump_bordered_inline_span() -> None:
+    html = (
+        "<body style='margin:0'>"
+        "<p style='margin:0;width:80px'>"
+        "<span style='background:#eeeeee;border:2px solid #112233;padding:2px 4px;margin:10px 4px'>"
+        "hi there"
+        "</span>"
+        "</p></body>"
+    )
+    assert _dump(html, width=200.0) == (
+        "FillRect (4, -4, 22, 24) rgba(238, 238, 238, 255)\n"
+        "DrawBorder (4, -4, 22, 24) widths=(2, 0, 2, 2) "
+        "colors=(rgba(17, 34, 51, 255), rgba(17, 34, 51, 255), rgba(17, 34, 51, 255), rgba(17, 34, 51, 255)) "
+        "styles=(solid, solid, solid, solid)\n"
+        "DrawText (10, 12) 'hi' font=(spleen-8x16@1, 16, w=400, normal) rgba(0, 0, 0, 255)\n"
+        "FillRect (0, 12, 46, 24) rgba(238, 238, 238, 255)\n"
+        "DrawBorder (0, 12, 46, 24) widths=(2, 2, 2, 0) "
+        "colors=(rgba(17, 34, 51, 255), rgba(17, 34, 51, 255), rgba(17, 34, 51, 255), rgba(17, 34, 51, 255)) "
+        "styles=(solid, solid, solid, solid)\n"
+        "DrawText (0, 28) 'there' font=(spleen-8x16@1, 16, w=400, normal) rgba(0, 0, 0, 255)"
+    )

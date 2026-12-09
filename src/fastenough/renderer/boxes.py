@@ -14,22 +14,27 @@ Python stack.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
-from typing import Any
+from collections.abc import Callable, Iterator, Mapping
+from typing import TYPE_CHECKING, Any
 
 from fastenough import css, dom
 from fastenough.css import values
 
 from .geometry import Edges, Rect
 
+if TYPE_CHECKING:
+    from .images import Image
+
 __all__ = [
     "BlockBox",
     "Box",
     "InlineBox",
+    "InlineBoxFragment",
     "InlineFragment",
     "LineBox",
     "LineBreakBox",
     "MarkerBox",
+    "ReplacedBox",
     "TextBox",
     "build_box_tree",
 ]
@@ -202,22 +207,47 @@ class InlineFragment:
         self.baseline = baseline
 
 
+class InlineBoxFragment:
+    """One line-slice of a non-replaced :class:`InlineBox`."""
+
+    __slots__ = ("baseline", "box", "is_first", "is_last", "rect")
+
+    def __init__(
+        self,
+        box: InlineBox,
+        rect: Rect,
+        baseline: float = 0.0,
+        *,
+        is_first: bool = True,
+        is_last: bool = True,
+    ) -> None:
+        self.box = box
+        self.rect = rect
+        self.baseline = baseline
+        self.is_first = is_first
+        self.is_last = is_last
+
+
 class LineBox:
     """One horizontal line inside an inline formatting context."""
 
-    __slots__ = ("baseline", "fragments", "rect")
+    __slots__ = ("baseline", "fragments", "inline_boxes", "rect")
 
     def __init__(
         self,
         rect: Rect,
         fragments: list[InlineFragment] | None = None,
         baseline: float = 0.0,
+        inline_boxes: list[InlineBoxFragment] | None = None,
     ) -> None:
         self.rect = rect
         self.fragments: list[InlineFragment] = (
             fragments if fragments is not None else []
         )
         self.baseline = baseline
+        self.inline_boxes: list[InlineBoxFragment] = (
+            inline_boxes if inline_boxes is not None else []
+        )
 
 
 class MarkerBox(Box):
@@ -299,6 +329,28 @@ class LineBreakBox(Box):
     """A forced line break box (``<br>``)."""
 
     __slots__ = ()
+
+
+class ReplacedBox(Box):
+    """A replaced element box (e.g. ``<img>`` with a decoded image)."""
+
+    __slots__ = ("image", "is_block")
+
+    def __init__(
+        self,
+        element: Any,
+        style: Mapping[str, Any],
+        image: Image,
+        *,
+        is_block: bool = False,
+    ) -> None:
+        super().__init__(element, style)
+        self.image = image
+        self.is_block = is_block
+
+
+def _is_block_level(box: Box) -> bool:
+    return isinstance(box, BlockBox) or (isinstance(box, ReplacedBox) and box.is_block)
 
 
 def _to_alpha(index: int, *, upper: bool) -> str:
@@ -449,7 +501,7 @@ def _finalize_block_children(block: BlockBox) -> None:
         return
     has_block = False
     for child in children:
-        if isinstance(child, BlockBox):
+        if _is_block_level(child):
             has_block = True
             break
     if not has_block:
@@ -460,7 +512,7 @@ def _finalize_block_children(block: BlockBox) -> None:
     anon_style: Mapping[str, Any] | None = None
 
     for child in children:
-        if isinstance(child, BlockBox):
+        if _is_block_level(child):
             if inline_run:
                 if not _is_whitespace_only_inline_run(inline_run):
                     if anon_style is None:
@@ -498,7 +550,7 @@ def _split_inline_around_blocks(inline_box: InlineBox) -> list[Box]:
     children = inline_box.children
     has_block = False
     for child in children:
-        if isinstance(child, BlockBox):
+        if _is_block_level(child):
             has_block = True
             break
     if not has_block:
@@ -507,7 +559,7 @@ def _split_inline_around_blocks(inline_box: InlineBox) -> list[Box]:
     result: list[Box] = []
     inline_run: list[Box] = []
     for child in children:
-        if isinstance(child, BlockBox):
+        if _is_block_level(child):
             if inline_run:
                 result.append(
                     InlineBox(
@@ -533,7 +585,12 @@ def _split_inline_around_blocks(inline_box: InlineBox) -> list[Box]:
     return result
 
 
-def build_box_tree(document: Any, resolver: css.StyleResolver) -> BlockBox:
+def build_box_tree(
+    document: Any,
+    resolver: css.StyleResolver,
+    *,
+    image_loader: Callable[[str], Image | None] | None = None,
+) -> BlockBox:
     """Build the layout box tree for ``document`` using ``resolver``."""
     doc_el = document.document_element
     if doc_el is None:
@@ -610,9 +667,24 @@ def build_box_tree(document: Any, resolver: css.StyleResolver) -> BlockBox:
             continue
 
         if local_name == "img":
-            alt = node.get_attribute("alt")
-            if alt:
-                parent_box.children.append(TextBox(node, el_style, f"[{alt}]"))
+            img = None
+            if image_loader is not None:
+                src = node.get_attribute("src")
+                if src is not None:
+                    img = image_loader(src)
+            if img is not None:
+                parent_box.children.append(
+                    ReplacedBox(
+                        node,
+                        el_style,
+                        img,
+                        is_block=(display in _BLOCK_DISPLAYS),
+                    )
+                )
+            else:
+                alt = node.get_attribute("alt")
+                if alt:
+                    parent_box.children.append(TextBox(node, el_style, f"[{alt}]"))
             continue
 
         is_block = display in _BLOCK_DISPLAYS

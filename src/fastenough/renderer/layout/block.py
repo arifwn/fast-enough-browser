@@ -16,14 +16,19 @@ from typing import Any
 
 from fastenough.css import values
 
-from ..boxes import BlockBox
+from ..boxes import BlockBox, Box, ReplacedBox
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
 from .inline import layout_inline
+from .replaced import compute_replaced_size
 
 __all__ = ["layout_block_tree"]
 
 _ZERO_GROUP: tuple[float, float] = (0.0, 0.0)
+
+
+def _is_block_level(box: Box) -> bool:
+    return isinstance(box, BlockBox) or (isinstance(box, ReplacedBox) and box.is_block)
 
 
 def _has_percentage(val: Any) -> bool:
@@ -251,7 +256,7 @@ class _BlockState:
         "top_group",
     )
 
-    def __init__(self, box: BlockBox, is_root: bool) -> None:
+    def __init__(self, box: BlockBox | ReplacedBox, is_root: bool) -> None:
         self.box = box
         self.is_root = is_root
         self.content_w = 0.0
@@ -490,10 +495,17 @@ def _shift_lines(box: BlockBox, dx: float, dy: float) -> None:
         lr = line.rect
         line.rect = Rect(lr.x + dx, lr.y + dy, lr.width, lr.height)
         line.baseline += dy
+        for ibf in line.inline_boxes:
+            ir = ibf.rect
+            ibf.rect = Rect(ir.x + dx, ir.y + dy, ir.width, ir.height)
+            ibf.baseline += dy
         for frag in line.fragments:
             fr = frag.rect
             frag.rect = Rect(fr.x + dx, fr.y + dy, fr.width, fr.height)
             frag.baseline += dy
+            if isinstance(frag.box, ReplacedBox):
+                rb = frag.box.border_box
+                frag.box.border_box = Rect(rb.x + dx, rb.y + dy, rb.width, rb.height)
 
 
 def layout_block_tree(
@@ -516,7 +528,7 @@ def layout_block_tree(
         if frame[0] == "exit":
             box: BlockBox = frame[1]
             st = states[id(box)]
-            cstates = [states[id(c)] for c in box.children if isinstance(c, BlockBox)]
+            cstates = [states[id(c)] for c in box.children if _is_block_level(c)]
             _finalize_block_container(st, cstates, measurer, force_wrap=force_wrap)
             continue
 
@@ -526,6 +538,50 @@ def layout_block_tree(
         st.resolved_align = _resolve_text_align(
             style["text-align"], style["direction"], parent_align, parent_dir
         )
+
+        if isinstance(box, ReplacedBox):
+            pad_l = max(
+                0.0,
+                measurer.snap_inline(
+                    _resolve_length(style["padding-left"], containing_w)
+                ),
+            )
+            pad_r = max(
+                0.0,
+                measurer.snap_inline(
+                    _resolve_length(style["padding-right"], containing_w)
+                ),
+            )
+            bor_l = max(0.0, measurer.snap_inline(float(style["border-left-width"])))
+            bor_r = max(0.0, measurer.snap_inline(float(style["border-right-width"])))
+            rep_w, rep_h = compute_replaced_size(
+                box, containing_w, parent_def_h, measurer
+            )
+            ml, cw, mr = _solve_horizontal(
+                containing_w,
+                rep_w,
+                style["margin-left"],
+                style["margin-right"],
+                pad_l + pad_r,
+                bor_l + bor_r,
+                style["direction"],
+                measurer,
+            )
+            st.pad_l, st.pad_r = pad_l, pad_r
+            st.bor_l, st.bor_r = bor_l, bor_r
+            st.mar_l, st.mar_r = ml, mr
+            st.content_w = cw
+            _resolve_vertical_box_props(st, containing_w, parent_def_h, measurer)
+            st.definite_h = rep_h
+            st.content_h = rep_h
+            st.self_collapsing = False
+            st.top_group = _margin_group(st.mar_t)
+            st.bottom_group = _margin_group(st.mar_b)
+            box.padding = Edges(st.pad_t, st.pad_r, st.pad_b, st.pad_l)
+            box.border = Edges(st.bor_t, st.bor_r, st.bor_b, st.bor_l)
+            box.margin = Edges(st.mar_t, st.mar_r, st.mar_b, st.mar_l)
+            states[id(box)] = st
+            continue
 
         pad_l, pad_r, bor_l, bor_r, ml, cw, mr = _compute_horizontal_geometry(
             style, containing_w, measurer
@@ -545,9 +601,7 @@ def layout_block_tree(
 
         states[id(box)] = st
 
-        child_blocks: list[BlockBox] = [
-            c for c in box.children if isinstance(c, BlockBox)
-        ]
+        child_blocks: list[Box] = [c for c in box.children if _is_block_level(c)]
         stack.append(("exit", box))
         child_dir = style["direction"]
         for cbox in reversed(child_blocks):
@@ -565,7 +619,7 @@ def layout_block_tree(
 
     # Pass 2: Iterative pre-order positioning (absolute CSS px coordinates).
     root_st = states[id(root)]
-    pos_stack: list[tuple[BlockBox, float, float]] = [
+    pos_stack: list[tuple[BlockBox | ReplacedBox, float, float]] = [
         (root, root_st.mar_l, root_st.mar_t)
     ]
 
@@ -575,6 +629,9 @@ def layout_block_tree(
         border_w = st.bor_l + st.pad_l + st.content_w + st.pad_r + st.bor_r
         border_h = st.bor_t + st.pad_t + st.content_h + st.pad_b + st.bor_b
         box.border_box = Rect(border_x, border_y, border_w, border_h)
+
+        if isinstance(box, ReplacedBox):
+            continue
 
         content_x = border_x + st.bor_l + st.pad_l
         content_y = border_y + st.bor_t + st.pad_t
@@ -590,7 +647,7 @@ def layout_block_tree(
                 content_x - marker_w, marker_y, marker_w, marker_h
             )
 
-        child_blocks = [c for c in box.children if isinstance(c, BlockBox)]
+        child_blocks = [c for c in box.children if _is_block_level(c)]
         if child_blocks:
             for idx in range(len(child_blocks) - 1, -1, -1):
                 cbox = child_blocks[idx]

@@ -18,12 +18,13 @@ from typing import Any
 from fastenough.css import values
 from fastenough.utils.url import resolve_url
 
-from ..boxes import BlockBox, MarkerBox
+from ..boxes import BlockBox, Box, MarkerBox, ReplacedBox
 from ..display_list import color_to_rgba
 from ..fonts.metrics import CellMeasurer, char_cell_width
+from ..images import Image
 from ..page import Page
 
-__all__ = ["Cell", "TextBackend", "TextGrid"]
+__all__ = ["Cell", "ImagePlacement", "TextBackend", "TextGrid"]
 
 _VALID_DEPTHS = frozenset({"truecolor", "256", "16", "none"})
 _VALID_OVERFLOWS = frozenset({"grow", "wrap"})
@@ -162,6 +163,20 @@ class Cell:
 _DEFAULT_CELL = Cell()
 
 
+@dataclass(frozen=True, slots=True)
+class ImagePlacement:
+    """Cell-grid placement of a decoded image for terminal graphics overlays."""
+
+    row: int
+    column: int
+    rows: int
+    columns: int
+    image: Image
+
+
+from .cellart import VALID_IMAGE_METHODS, render_image_cells
+
+
 def _cell_is_trimmable_space(cell: Cell, use_color: bool) -> bool:
     if cell.char != " " or cell.bold or cell.italic or cell.underline or cell.strike:
         return False
@@ -182,6 +197,7 @@ class TextGrid:
         "_cell_link_keys",
         "_link_urls",
         "columns",
+        "images",
         "rows",
         "truncated",
         "width",
@@ -195,6 +211,7 @@ class TextGrid:
         link_urls: dict[int, str] | None = None,
         width: int | None = None,
         truncated: bool = False,
+        images: list[ImagePlacement] | None = None,
     ) -> None:
         self.rows = rows
         self.columns = columns
@@ -202,6 +219,7 @@ class TextGrid:
         self._cell_link_keys = cell_link_keys
         self._link_urls = link_urls if link_urls is not None else {}
         self.truncated = truncated
+        self.images: list[ImagePlacement] = list(images) if images is not None else []
 
     def to_string(self, references: bool = False) -> str:
         """Render the grid as plain text, trimming trailing spaces and blank rows.
@@ -573,6 +591,7 @@ class TextBackend:
         "_measurer",
         "ascii",
         "columns",
+        "images",
         "max_cells",
         "max_rows",
         "max_width",
@@ -585,6 +604,7 @@ class TextBackend:
         ascii: bool = False,
         overflow: str = "grow",
         *,
+        images: str | None = None,
         max_rows: int | None = 100_000,
         max_width: int | None = 10_000,
         max_cells: int | None = 10_000_000,
@@ -593,6 +613,9 @@ class TextBackend:
             raise ValueError(
                 f"Unknown overflow mode: {overflow!r} (expected 'grow' or 'wrap')"
             )
+        img_method = ("ascii" if ascii else "halfblocks") if images is None else images
+        if img_method not in VALID_IMAGE_METHODS:
+            raise ValueError(f"Unknown images mode: {img_method!r}")
         if max_rows is not None and max_rows < 1:
             raise ValueError(f"max_rows must be >= 1 or None, got {max_rows!r}")
         if max_width is not None and max_width < 1:
@@ -602,6 +625,7 @@ class TextBackend:
         self.columns = columns
         self.ascii = ascii
         self.overflow = overflow
+        self.images = img_method
         self.max_rows = max_rows
         self.max_width = max_width
         self.max_cells = max_cells
@@ -611,31 +635,35 @@ class TextBackend:
         """Lay out ``page`` at ``columns * 8`` CSS px and build a :class:`TextGrid`."""
         cw = self._measurer.cell_width
         ch = self._measurer.cell_height
-        root = page.layout(
+        root = page._layout_internal(
             width=self.columns * cw,
             measurer=self._measurer,
             force_wrap=(self.overflow == "wrap"),
+            load_images=(self.images != "alt"),
         )
 
         # Iterative pre-order pass 1: find total row count and actual grid width.
         max_y = 0.0
         max_x = 0.0
-        stack: list[BlockBox] = [root]
+        stack: list[Box] = [root]
         while stack:
             box = stack.pop()
             max_y = max(max_y, box.border_box.bottom)
             max_x = max(max_x, box.border_box.right)
-            for line in box.lines:
-                max_y = max(max_y, line.rect.bottom)
-                max_x = max(max_x, line.rect.right)
-                for frag in line.fragments:
-                    max_x = max(max_x, frag.rect.right)
-            if box.marker is not None and box.marker.is_outside:
-                max_y = max(max_y, box.marker.border_box.bottom)
-                max_x = max(max_x, box.marker.border_box.right)
-            for child in box.children:
-                if isinstance(child, BlockBox):
-                    stack.append(child)
+            if isinstance(box, BlockBox):
+                for line in box.lines:
+                    max_y = max(max_y, line.rect.bottom)
+                    max_x = max(max_x, line.rect.right)
+                    for frag in line.fragments:
+                        max_x = max(max_x, frag.rect.right)
+                if box.marker is not None and box.marker.is_outside:
+                    max_y = max(max_y, box.marker.border_box.bottom)
+                    max_x = max(max_x, box.marker.border_box.right)
+                for child in box.children:
+                    if isinstance(child, BlockBox) or (
+                        isinstance(child, ReplacedBox) and child.is_block
+                    ):
+                        stack.append(child)
 
         raw_rows = max(1, int((max_y + ch - 1e-6) // ch))
         raw_width = max(self.columns, int((max_x + cw - 1e-6) // cw))
@@ -673,6 +701,12 @@ class TextBackend:
         touched_rows = bytearray(num_rows)
         link_urls: dict[int, str] = {}
         link_key_map: dict[int, int] = {}
+        placements: list[ImagePlacement] = []
+        art_method = (
+            "ascii"
+            if (self.ascii and self.images not in ("ascii", "alt", "none"))
+            else self.images
+        )
 
         def _link_for_element(
             el: Any,
@@ -691,9 +725,64 @@ class TextBackend:
                     return lkey, link_urls[lkey]
             return inherited_key, inherited_url
 
+        def _draw_replaced(
+            rbox: ReplacedBox,
+            lkey: int,
+            lurl: str | None,
+        ) -> None:
+            if rbox.style["visibility"] != "visible":
+                return
+            if self.images in ("alt", "none"):
+                return
+            cbox = rbox.content_box
+            c0 = max(0, round(cbox.x / cw))
+            r0 = max(0, round(cbox.y / ch))
+            c1 = min(grid_width, round(cbox.right / cw))
+            r1 = min(num_rows, round(cbox.bottom / ch))
+            if c1 <= c0 or r1 <= r0:
+                return
+            actual_c1 = c1
+            for rr in range(r0, r1):
+                reached = _extend_row(rows[rr], link_keys[rr], c1, default_cell, budget)
+                actual_c1 = min(actual_c1, reached)
+            vis_cols = actual_c1 - c0
+            vis_rows = r1 - r0
+            if vis_cols <= 0 or vis_rows <= 0:
+                return
+            art_rows = render_image_cells(
+                rbox.image,
+                vis_cols,
+                vis_rows,
+                method=art_method,
+                background=None,
+                color=True,
+                link=lurl,
+            )
+            for dr, art_row in enumerate(art_rows):
+                rr = r0 + dr
+                touched_rows[rr] = 1
+                grid_row = rows[rr]
+                key_row = link_keys[rr]
+                for dc, cell in enumerate(art_row):
+                    cc = c0 + dc
+                    prev = grid_row[cc]
+                    bg = cell.bg if cell.bg is not None else prev.bg
+                    grid_row[cc] = Cell(
+                        cell.char,
+                        cell.fg,
+                        bg,
+                        cell.bold,
+                        cell.italic,
+                        cell.underline,
+                        cell.strike,
+                        cell.link,
+                    )
+                    key_row[cc] = lkey
+            placements.append(ImagePlacement(r0, c0, vis_rows, vis_cols, rbox.image))
+
         # Iterative pre-order pass 2: paint backgrounds, <hr>, markers, and lines.
         # Tuple: (box, anc_underline, anc_strike, anc_link_key, anc_link_url)
-        paint_stack: list[tuple[BlockBox, bool, bool, int, str | None]] = [
+        paint_stack: list[tuple[Box, bool, bool, int, str | None]] = [
             (root, False, False, 0, None)
         ]
         while paint_stack:
@@ -703,6 +792,11 @@ class TextBackend:
             cur_ul = anc_ul or ("underline" in decor)
             cur_st = anc_st or ("line-through" in decor)
             cur_lkey, cur_lurl = _link_for_element(box.element, anc_lkey, anc_lurl)
+
+            if isinstance(box, ReplacedBox):
+                _draw_replaced(box, cur_lkey, cur_lurl)
+                continue
+            assert isinstance(box, BlockBox)
 
             # Fill block background over border box (skipping canvas background box).
             bg = None if box is skip_bg_box else _bg_color(bstyle)
@@ -803,6 +897,33 @@ class TextBackend:
 
             # Inline lines.
             for line in box.lines:
+                for ibf in line.inline_boxes:
+                    ib_bg = _bg_color(ibf.box.style)
+                    if ib_bg is None or ibf.rect.width <= 0 or ibf.rect.height <= 0:
+                        continue
+                    r = round(line.rect.y / ch)
+                    c0 = max(0, round(ibf.rect.x / cw))
+                    c1 = min(grid_width, round(ibf.rect.right / cw))
+                    if 0 <= r < num_rows and c1 > c0:
+                        touched_rows[r] = 1
+                        row = rows[r]
+                        c1 = min(
+                            c1,
+                            _extend_row(row, link_keys[r], c1, default_cell, budget),
+                        )
+                        for c in range(c0, c1):
+                            prev = row[c]
+                            row[c] = Cell(
+                                prev.char,
+                                prev.fg,
+                                ib_bg,
+                                prev.bold,
+                                prev.italic,
+                                prev.underline,
+                                prev.strike,
+                                prev.link,
+                            )
+
                 for frag in line.fragments:
                     fr = frag.rect
                     r = round(fr.y / ch)
@@ -845,6 +966,10 @@ class TextBackend:
                         frag.box.element, frag_lkey, frag_lurl
                     )
 
+                    if isinstance(frag.box, ReplacedBox):
+                        _draw_replaced(frag.box, frag_lkey, frag_lurl)
+                        continue
+
                     if frag.text == "\t":
                         tab_cols = max(0, round(fr.width / cw))
                         text = " " * tab_cols
@@ -881,7 +1006,9 @@ class TextBackend:
                     )
 
             for child in reversed(box.children):
-                if isinstance(child, BlockBox):
+                if isinstance(child, BlockBox) or (
+                    isinstance(child, ReplacedBox) and child.is_block
+                ):
                     paint_stack.append((child, cur_ul, cur_st, cur_lkey, cur_lurl))
 
         # Spaces that hang past the requested width (preserved trailing
@@ -903,4 +1030,5 @@ class TextBackend:
             link_urls,
             width=width,
             truncated=truncated or budget.truncated,
+            images=placements,
         )
