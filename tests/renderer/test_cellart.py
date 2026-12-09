@@ -215,3 +215,100 @@ def test_text_backend_all_failed_images_matches_step_1b() -> None:
     assert g_default.to_string() == "\nhello [logo]"
     assert g_default.rows == g_alt.rows
     assert g_default.images == []
+
+
+@pytest.mark.parametrize(
+    "method", ["halfblocks", "quadrants", "sextants", "braille", "ascii"]
+)
+def test_cellart_window_is_a_slice_of_the_full_render(method: str) -> None:
+    # A clipped image is cropped, not squeezed: the window renders exactly
+    # the cells the full image has there (same scale, same dither phase).
+    img = _gradient_image(23, 17)
+    full = render_image_cells(img, 9, 7, method=method)
+    for window in ((0, 0, 9, 7), (3, 2, 4, 3), (8, 6, 1, 1), (1, 5, 7, 2)):
+        wc, wr, cols, rows = window
+        part = render_image_cells(img, 9, 7, method=method, window=window)
+        assert part == [row[wc : wc + cols] for row in full[wr : wr + rows]], window
+
+
+def test_cellart_window_outside_the_cell_box_raises() -> None:
+    img = _gradient_image()
+    for window in ((-1, 0, 2, 2), (0, 0, 10, 1), (5, 5, 5, 1), (0, 0, 0, 1)):
+        with pytest.raises(ValueError, match="window"):
+            render_image_cells(img, 9, 7, window=window)
+
+
+def _image_page(html: str, image: Image) -> renderer.Page:
+    png = encode_png(image.width, image.height, image.rgba)
+    return renderer.Page(dom.parse(html), loader=lambda _u: png)
+
+
+def test_text_beside_a_tall_inline_image_sits_on_the_baseline() -> None:
+    # The image is 3 rows tall; the line's text and the span's background
+    # share its baseline, the bottom row, as in the raster backend.
+    html = (
+        "<body style='margin:0'><p style='margin:0'>A <span style='background:red'>"
+        "s</span> <img src=a.png width=32 height=48> B</p>"
+    )
+    grid = renderer.TextBackend(columns=20, images="ascii").render(
+        _image_page(html, _gradient_image(16, 24))
+    )
+    lines = grid.to_string().splitlines()
+    assert lines[2].startswith("A s ")
+    assert lines[2].rstrip().endswith(" B")
+    assert lines[0][:4] == lines[1][:4] == "    "
+    assert grid.rows[2][2].bg == (255, 0, 0)
+    assert grid.rows[0][2].bg is None
+
+
+def test_clipped_image_is_cropped_and_its_placement_says_which_part() -> None:
+    html = "<body style='margin:0'><img src=a.png width=320 height=64>"
+    img = _gradient_image(160, 96)
+    wide = renderer.TextBackend(columns=60, images="braille").render(
+        _image_page(html, img)
+    )
+    narrow = renderer.TextBackend(columns=20, max_width=20, images="braille").render(
+        _image_page(html, img)
+    )
+    assert narrow.truncated
+    assert [r[:20] for r in narrow.rows[:4]] == [r[:20] for r in wide.rows[:4]]
+    (placement,) = narrow.images
+    assert (placement.row, placement.column, placement.rows, placement.columns) == (
+        0,
+        0,
+        4,
+        20,
+    )
+    assert placement.source == renderer.Rect(0.0, 0.0, 80.0, 96.0)
+    assert wide.images[0].source == renderer.Rect(0.0, 0.0, 160.0, 96.0)
+
+
+def test_object_fit_contain_places_the_image_inside_the_box() -> None:
+    html = (
+        "<body style='margin:0'>"
+        "<img src=a.png style='width:160px;height:160px;object-fit:contain'>"
+    )
+    grid = renderer.TextBackend(columns=40).render(
+        _image_page(html, _gradient_image(160, 96))
+    )
+    (placement,) = grid.images
+    # 160x96 fits 160x160 as 160x96, centered: rows 2..7 of the 10-row box.
+    assert (placement.row, placement.column, placement.rows, placement.columns) == (
+        2,
+        0,
+        6,
+        20,
+    )
+
+
+def test_image_cell_budget_bounds_a_huge_image() -> None:
+    html = "<img src=a.png style='width:1e9px;height:1e9px'>"
+    page = _image_page(html, _gradient_image(16, 16))
+    grid = renderer.TextBackend(columns=80, max_image_cells=1000).render(page)
+    assert grid.truncated
+    art = sum(1 for row in grid.rows for cell in row if cell.char not in (" ", ""))
+    assert 0 < art <= 1000
+    (placement,) = grid.images
+    assert placement.rows * placement.columns > 1000
+    with pytest.raises(ValueError, match="max_image_cells"):
+        renderer.TextBackend(max_image_cells=-1)

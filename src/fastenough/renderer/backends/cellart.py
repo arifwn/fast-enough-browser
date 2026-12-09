@@ -99,15 +99,33 @@ _BAYER_4X4: tuple[tuple[int, int, int, int], ...] = (
 )
 
 
-def _sample_grid(image: Image, sw: int, sh: int) -> list[tuple[int, int, int, int]]:
-    """Resample ``image`` to ``sw x sh`` using an integer premultiplied box filter."""
+def _sample_grid(
+    image: Image,
+    sw: int,
+    sh: int,
+    ox: int = 0,
+    oy: int = 0,
+    w: int | None = None,
+    h: int | None = None,
+) -> list[tuple[int, int, int, int]]:
+    """Resample ``image`` to ``sw x sh`` using an integer premultiplied box filter.
+
+    Only the ``w x h`` window at sample ``(ox, oy)`` is computed and
+    returned (row-major), so the cost follows the window, never the full
+    sample grid: an image scaled to ``1e9px`` costs what its visible cells
+    cost.
+    """
     iw = image.width
     ih = image.height
     rgba = image.rgba
     src_stride = iw * 4
+    if w is None:
+        w = sw - ox
+    if h is None:
+        h = sh - oy
 
     x_ranges: list[tuple[int, int]] = []
-    for sx in range(sw):
+    for sx in range(ox, ox + w):
         x0 = (sx * iw) // sw
         x1 = ((sx + 1) * iw + sw - 1) // sw
         if x1 <= x0:
@@ -116,7 +134,7 @@ def _sample_grid(image: Image, sw: int, sh: int) -> list[tuple[int, int, int, in
         x_ranges.append((x0, x1))
 
     y_ranges: list[tuple[int, int]] = []
-    for sy in range(sh):
+    for sy in range(oy, oy + h):
         y0 = (sy * ih) // sh
         y1 = ((sy + 1) * ih + sh - 1) // sh
         if y1 <= y0:
@@ -124,9 +142,9 @@ def _sample_grid(image: Image, sw: int, sh: int) -> list[tuple[int, int, int, in
         y1 = min(y1, ih)
         y_ranges.append((y0, y1))
 
-    samples: list[tuple[int, int, int, int]] = [(0, 0, 0, 0)] * (sw * sh)
+    samples: list[tuple[int, int, int, int]] = [(0, 0, 0, 0)] * (w * h)
     for sy, (y0, y1) in enumerate(y_ranges):
-        row_out = sy * sw
+        row_out = sy * w
         for sx, (x0, x1) in enumerate(x_ranges):
             cnt = (y1 - y0) * (x1 - x0)
             r_acc = g_acc = b_acc = a_acc = 0
@@ -216,8 +234,15 @@ def render_image_cells(
     background: tuple[int, int, int] | None = None,
     color: bool = True,
     link: str | None = None,
+    window: tuple[int, int, int, int] | None = None,
 ) -> list[list[Cell]]:
-    """Render ``image`` into a ``rows x columns`` grid of styled :class:`Cell`s."""
+    """Render ``image`` into a ``rows x columns`` grid of styled :class:`Cell`s.
+
+    ``window`` is ``(column, row, columns, rows)``: render only that part of
+    the full ``rows x columns`` cell box (the visible part of a clipped
+    image), at the same scale and with the same dithering phase as the whole
+    image. The result then has the window's size.
+    """
     if method not in VALID_IMAGE_METHODS:
         raise ValueError(f"Unknown image method: {method!r}")
     if (
@@ -228,9 +253,24 @@ def render_image_cells(
         or method in ("alt", "none")
     ):
         return []
+    full_columns, full_rows = columns, rows
+    wc, wr = 0, 0
+    if window is not None:
+        wc, wr, columns, rows = window
+        if (
+            wc < 0
+            or wr < 0
+            or columns <= 0
+            or rows <= 0
+            or wc + columns > full_columns
+            or wr + rows > full_rows
+        ):
+            raise ValueError(f"window {window!r} is outside {full_columns}x{full_rows}")
 
     if method == "halfblocks":
-        samples = _sample_grid(image, columns, rows * 2)
+        samples = _sample_grid(
+            image, full_columns, full_rows * 2, wc, wr * 2, columns, rows * 2
+        )
         grid: list[list[Cell]] = []
         for r in range(rows):
             top_off = (r * 2) * columns
@@ -275,7 +315,9 @@ def render_image_cells(
 
     if method == "quadrants":
         sw = columns * 2
-        samples = _sample_grid(image, sw, rows * 2)
+        samples = _sample_grid(
+            image, full_columns * 2, full_rows * 2, wc * 2, wr * 2, sw, rows * 2
+        )
         grid = []
         for r in range(rows):
             y0 = r * 2
@@ -296,7 +338,9 @@ def render_image_cells(
 
     if method == "sextants":
         sw = columns * 2
-        samples = _sample_grid(image, sw, rows * 3)
+        samples = _sample_grid(
+            image, full_columns * 2, full_rows * 3, wc * 2, wr * 3, sw, rows * 3
+        )
         grid = []
         for r in range(rows):
             y0 = r * 3
@@ -319,7 +363,9 @@ def render_image_cells(
 
     if method == "braille":
         sw = columns * 2
-        samples = _sample_grid(image, sw, rows * 4)
+        samples = _sample_grid(
+            image, full_columns * 2, full_rows * 4, wc * 2, wr * 4, sw, rows * 4
+        )
         grid = []
         for r in range(rows):
             y0 = r * 4
@@ -330,7 +376,7 @@ def render_image_cells(
                 r_sum = g_sum = b_sum = cnt = 0
                 for dy in range(4):
                     sy = y0 + dy
-                    bayer_row = _BAYER_4X4[sy & 3]
+                    bayer_row = _BAYER_4X4[(sy + wr * 4) & 3]
                     row_off = sy * sw
                     bits = _BRAILLE_BITS[dy]
                     for dx in range(2):
@@ -338,7 +384,7 @@ def render_image_cells(
                         sr, sg, sb, sa = samples[row_off + sx]
                         if sa >= 128:
                             lum = (299 * sr + 587 * sg + 114 * sb) // 1000
-                            thresh = bayer_row[sx & 3] * 16 + 8
+                            thresh = bayer_row[(sx + wc * 2) & 3] * 16 + 8
                             if lum < thresh:
                                 mask |= bits[dx]
                                 r_sum += sr
@@ -356,7 +402,7 @@ def render_image_cells(
         return grid
 
     # method == "ascii"
-    samples = _sample_grid(image, columns, rows)
+    samples = _sample_grid(image, full_columns, full_rows, wc, wr, columns, rows)
     grid = []
     for r in range(rows):
         row_off = r * columns

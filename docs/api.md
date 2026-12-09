@@ -181,8 +181,8 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | `FillCanvas`, `FillRect`, `DrawBorder`, `DrawText`, `DrawLine`, `DrawImage`, `PushClip`, `PopClip` | Immutable display list command classes. | 0.x |
 | `RasterBackend` | Deterministic software rasterizer into a straight-alpha RGBA `bytearray`. | 0.x |
 | `Image`, `ImageDecodeError`, `decode_png`, `encode_png`, `write_png` | Pure Python PNG decoder/encoder (`zlib` + `struct`) and immutable RGBA `Image`. | 0.x |
-| `TextBackend` | Render a `Page` into a `TextGrid` of styled character cells (`overflow="grow"` or `"wrap"`, `images=`, `max_rows`, `max_width`, `max_cells`). | 0.x |
-| `TextGrid`, `ImagePlacement` | 2D grid of `Cell`s with `.to_string(references=...)`, `.to_ansi(depth=...)`, `.images`, and `.truncated`. | 0.x |
+| `TextBackend` | Render a `Page` into a `TextGrid` of styled character cells (`overflow="grow"` or `"wrap"`, `images=`, `max_rows`, `max_width`, `max_cells`, `max_image_cells`). | 0.x |
+| `TextGrid`, `ImagePlacement` | 2D grid of `Cell`s with `.to_string(references=...)`, `.to_ansi(depth=...)`, `.images` (each placement's cells and the `source` part of the image they show), and `.truncated`. | 0.x |
 | `Cell` | Immutable character cell with `fg`, `bg`, `bold`, `italic`, `underline`, `strike`, `link`. | 0.x |
 | `CellMeasurer` | Character-grid `TextMeasurer` (8×16 px cells, East Asian width, half-up snapping). | 0.x |
 | `TextMeasurer` | Protocol for text measurement and layout length snapping. | 0.x |

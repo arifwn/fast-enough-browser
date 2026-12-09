@@ -21,7 +21,9 @@ from fastenough.utils.url import resolve_url
 from ..boxes import BlockBox, Box, MarkerBox, ReplacedBox
 from ..display_list import color_to_rgba
 from ..fonts.metrics import CellMeasurer, char_cell_width
+from ..geometry import Rect
 from ..images import Image
+from ..layout.replaced import compute_image_draw_rect
 from ..page import Page
 
 __all__ = ["Cell", "ImagePlacement", "TextBackend", "TextGrid"]
@@ -165,13 +167,21 @@ _DEFAULT_CELL = Cell()
 
 @dataclass(frozen=True, slots=True)
 class ImagePlacement:
-    """Cell-grid placement of a decoded image for terminal graphics overlays."""
+    """Cell-grid placement of a decoded image for terminal graphics overlays.
+
+    ``row``, ``column``, ``rows`` and ``columns`` are the cells the image
+    covers in the grid; ``source`` is the part of ``image`` shown there, in
+    image pixels (the whole image unless the image is clipped by its content
+    box, by ``object-fit``, by the grid's edges or by the image cell budget).
+    A graphics protocol draws ``source`` scaled into those cells.
+    """
 
     row: int
     column: int
     rows: int
     columns: int
     image: Image
+    source: Rect
 
 
 from .cellart import VALID_IMAGE_METHODS, render_image_cells
@@ -585,6 +595,10 @@ class TextBackend:
     ``max_rows``, cells right of ``max_width`` and cells beyond a total of
     ``max_cells`` are not allocated, their content is dropped, and
     ``TextGrid.truncated`` is set. ``None`` lifts a limit.
+    ``max_image_cells`` bounds the cells drawn as image art in one render
+    (art costs far more per cell than text): image cells past it stay
+    blank, still covered by their ``ImagePlacement``, and ``truncated`` is
+    set.
     """
 
     __slots__ = (
@@ -593,6 +607,7 @@ class TextBackend:
         "columns",
         "images",
         "max_cells",
+        "max_image_cells",
         "max_rows",
         "max_width",
         "overflow",
@@ -608,6 +623,7 @@ class TextBackend:
         max_rows: int | None = 100_000,
         max_width: int | None = 10_000,
         max_cells: int | None = 10_000_000,
+        max_image_cells: int | None = 100_000,
     ) -> None:
         if overflow not in _VALID_OVERFLOWS:
             raise ValueError(
@@ -628,7 +644,12 @@ class TextBackend:
         self.images = img_method
         self.max_rows = max_rows
         self.max_width = max_width
+        if max_image_cells is not None and max_image_cells < 0:
+            raise ValueError(
+                f"max_image_cells must be >= 0 or None, got {max_image_cells!r}"
+            )
         self.max_cells = max_cells
+        self.max_image_cells = max_image_cells
         self._measurer = CellMeasurer()
 
     def render(self, page: Page) -> TextGrid:
@@ -702,6 +723,7 @@ class TextBackend:
         link_urls: dict[int, str] = {}
         link_key_map: dict[int, int] = {}
         placements: list[ImagePlacement] = []
+        image_budget = _CellBudget(self.max_image_cells)
         art_method = (
             "ascii"
             if (self.ascii and self.images not in ("ascii", "alt", "none"))
@@ -734,33 +756,67 @@ class TextBackend:
                 return
             if self.images in ("alt", "none"):
                 return
+            image = rbox.image
             cbox = rbox.content_box
-            c0 = max(0, round(cbox.x / cw))
-            r0 = max(0, round(cbox.y / ch))
-            c1 = min(grid_width, round(cbox.right / cw))
-            r1 = min(num_rows, round(cbox.bottom / ch))
+            # object-fit / object-position, as the raster backend paints it.
+            dest, needs_clip = compute_image_draw_rect(cbox, image, rbox.style)
+            # The image's full cell box, which may extend far past the grid.
+            fc0 = round(dest.x / cw)
+            fr0 = round(dest.y / ch)
+            full_cols = round(dest.right / cw) - fc0
+            full_rows = round(dest.bottom / ch) - fr0
+            if full_cols <= 0 or full_rows <= 0:
+                return
+            # Visible cells: clipped to the content box when object-fit
+            # overflows it, and to the grid.
+            c0, r0 = max(0, fc0), max(0, fr0)
+            c1 = min(grid_width, fc0 + full_cols)
+            r1 = min(num_rows, fr0 + full_rows)
+            if needs_clip:
+                c0 = max(c0, round(cbox.x / cw))
+                r0 = max(r0, round(cbox.y / ch))
+                c1 = min(c1, round(cbox.right / cw))
+                r1 = min(r1, round(cbox.bottom / ch))
             if c1 <= c0 or r1 <= r0:
                 return
-            actual_c1 = c1
             for rr in range(r0, r1):
                 reached = _extend_row(rows[rr], link_keys[rr], c1, default_cell, budget)
-                actual_c1 = min(actual_c1, reached)
-            vis_cols = actual_c1 - c0
+                c1 = min(c1, reached)
+            vis_cols = c1 - c0
             vis_rows = r1 - r0
-            if vis_cols <= 0 or vis_rows <= 0:
+            if vis_cols <= 0:
+                return
+            # The part of the image those cells show, in image pixels.
+            sx = image.width / full_cols
+            sy = image.height / full_rows
+            source = Rect(
+                (c0 - fc0) * sx, (r0 - fr0) * sy, vis_cols * sx, vis_rows * sy
+            )
+            placements.append(ImagePlacement(r0, c0, vis_rows, vis_cols, image, source))
+            for rr in range(r0, r1):
+                touched_rows[rr] = 1
+            # Art costs far more per cell than text: draw at most the image
+            # budget's worth of rows, leaving the rest blank.
+            art_rows_n = vis_rows
+            if image_budget.remaining is not None:
+                art_rows_n = min(vis_rows, image_budget.remaining // vis_cols)
+                image_budget.remaining -= art_rows_n * vis_cols
+                if art_rows_n < vis_rows:
+                    image_budget.truncated = True
+            if art_rows_n <= 0:
                 return
             art_rows = render_image_cells(
-                rbox.image,
-                vis_cols,
-                vis_rows,
+                image,
+                full_cols,
+                full_rows,
                 method=art_method,
                 background=None,
                 color=True,
                 link=lurl,
+                window=(c0 - fc0, r0 - fr0, vis_cols, art_rows_n),
             )
             for dr, art_row in enumerate(art_rows):
                 rr = r0 + dr
-                touched_rows[rr] = 1
                 grid_row = rows[rr]
                 key_row = link_keys[rr]
                 for dc, cell in enumerate(art_row):
@@ -778,7 +834,6 @@ class TextBackend:
                         cell.link,
                     )
                     key_row[cc] = lkey
-            placements.append(ImagePlacement(r0, c0, vis_rows, vis_cols, rbox.image))
 
         # Iterative pre-order pass 2: paint backgrounds, <hr>, markers, and lines.
         # Tuple: (box, anc_underline, anc_strike, anc_link_key, anc_link_url)
@@ -901,7 +956,10 @@ class TextBackend:
                     ib_bg = _bg_color(ibf.box.style)
                     if ib_bg is None or ibf.rect.width <= 0 or ibf.rect.height <= 0:
                         continue
-                    r = round(line.rect.y / ch)
+                    # The row of the box's text: its baseline minus the cell
+                    # ascent (one row), not the line box's top, which is
+                    # higher when a taller inline image shares the line.
+                    r = round(ibf.baseline / ch) - 1
                     c0 = max(0, round(ibf.rect.x / cw))
                     c1 = min(grid_width, round(ibf.rect.right / cw))
                     if 0 <= r < num_rows and c1 > c0:
@@ -926,7 +984,7 @@ class TextBackend:
 
                 for frag in line.fragments:
                     fr = frag.rect
-                    r = round(fr.y / ch)
+                    r = round(frag.baseline / ch) - 1
                     c = round(fr.x / cw)
                     if 0 <= r < num_rows:
                         touched_rows[r] = 1
@@ -1029,6 +1087,6 @@ class TextBackend:
             link_keys,
             link_urls,
             width=width,
-            truncated=truncated or budget.truncated,
+            truncated=truncated or budget.truncated or image_budget.truncated,
             images=placements,
         )
