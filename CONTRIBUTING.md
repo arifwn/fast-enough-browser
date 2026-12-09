@@ -4,7 +4,7 @@
 
 ### 1. Prerequisites
 
-- Python 3.15 or newer. Check with `python3 --version`. The exact version the project is developed against is pinned in `.tool-versions`. If you use [asdf](https://asdf-vm.com/) or [mise](https://mise.jdx.dev/), run `asdf install` or `mise install` in the repo to get it. Otherwise install 3.15 with [pyenv](https://github.com/pyenv/pyenv) or from [python.org](https://www.python.org/downloads/).
+- Python 3.15 or newer for development. The package itself supports Python 3.11 and newer, every CPython version still in support, but day-to-day work happens on the latest release and the other versions are tested when a release is cut (see "Releasing" below). Check with `python3 --version`. The exact version the project is developed against is pinned in `.tool-versions`. If you use [asdf](https://asdf-vm.com/) or [mise](https://mise.jdx.dev/), run `asdf install` or `mise install` in the repo to get it. Otherwise install 3.15 with [pyenv](https://github.com/pyenv/pyenv) or from [python.org](https://www.python.org/downloads/).
 - Git.
 
 ### 2. Get the code
@@ -72,3 +72,25 @@ ruff format .
 ```
 
 Before opening a pull request, run `pytest`, `ruff check .` and `ruff format --check .`.
+
+## Supporting older Python versions
+
+Development uses the latest CPython (pinned in `.tool-versions`), while the published package supports every version the Python Software Foundation still maintains (`requires-python = ">=3.11"` today). Two rules keep that working without testing every version on every change:
+
+- Ruff's `target-version` is the oldest supported version (`py311`), so `ruff check .` reports syntax that older interpreters reject, such as `type X = ...` aliases or an unparenthesized `except A, B:`.
+- Every module that has annotations starts with `from __future__ import annotations`. Python 3.11 to 3.13 evaluate annotations when a function or class is defined, so an annotation naming a class defined later in the module raises `NameError` at import time there.
+
+When a CPython version reaches its end of life, raise `requires-python`, ruff's `target-version` and the version classifiers together.
+
+## Releasing
+
+Before cutting a release, run the whole test suite on every supported CPython version, not only the development one. With the interpreters installed (asdf, mise, pyenv or uv), for each version:
+
+```sh
+python3.11 -m venv /tmp/feb-3.11
+/tmp/feb-3.11/bin/pip install . pytest==9.2.0
+/tmp/feb-3.11/bin/python -m pytest -q -p no:cacheprovider
+```
+
+`pip install .` (not `-e`) tests the package as it is installed from a wheel. Run the versions one after another: the scaling tests measure time, and suites running in parallel slow each other down enough to fail them.
+

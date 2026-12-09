@@ -37,6 +37,8 @@ Multi-byte codec mapping and known differences from the Encoding Standard:
   error-recovery replacement counts can differ.
 """
 
+from __future__ import annotations
+
 import codecs
 
 __all__ = [

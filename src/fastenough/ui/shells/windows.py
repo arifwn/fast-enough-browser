@@ -1,5 +1,7 @@
 """Windows desktop shell. Toolkit not chosen yet (see docs/adr/0009)."""
 
+from __future__ import annotations
+
 import sys
 
 from . import not_implemented

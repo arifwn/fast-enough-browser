@@ -5,6 +5,8 @@ same object. Elements implement the element protocol used by
 ``fastenough.css.selectors``.
 """
 
+from __future__ import annotations
+
 from collections.abc import Iterator, Mapping
 from types import MappingProxyType
 from typing import Any, Self, cast

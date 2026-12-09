@@ -4,6 +4,8 @@ Parses the command line and asks ``fastenough.ui`` to run the best shell for
 this platform. See docs/adr/0008 and docs/adr/0009.
 """
 
+from __future__ import annotations
+
 import argparse
 
 from fastenough import __version__, ui

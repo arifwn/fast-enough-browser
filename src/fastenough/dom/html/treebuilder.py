@@ -22,6 +22,8 @@ the DOCTYPE and stored on the ``Document``. It only changes table and paragraph
 handling so far.
 """
 
+from __future__ import annotations
+
 import re
 
 from fastenough.utils.encoding import decode_with_bom, get_encoding

@@ -254,6 +254,8 @@ elements and case-sensitive against foreign (SVG and MathML) elements. Namespace
 prefixes such as ``svg|rect`` are not supported.
 """
 
+from __future__ import annotations
+
 import functools
 import re
 from collections.abc import Iterator

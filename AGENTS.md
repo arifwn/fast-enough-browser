@@ -11,7 +11,7 @@ The base install has no UI dependency: the terminal shell is stdlib only (ADR 00
 ## Environment
 
 - Python 3.15.2, pinned in the committed `.tool-versions` (asdf/mise). `.venv/bin/python` is a symlink into the asdf 3.15.2 install, so the venv only works when that asdf version is installed.
-- There are no runtime dependencies (`dependencies = []` in `pyproject.toml`, `requires-python = ">=3.15"`). The core modules are standard library only (ADR 0002), enforced by `tests/test_dependencies.py`. Do not add a runtime dependency without a new ADR.
+- There are no runtime dependencies (`dependencies = []` in `pyproject.toml`, `requires-python = ">=3.11"`). The core modules are standard library only (ADR 0002), enforced by `tests/test_dependencies.py`. Do not add a runtime dependency without a new ADR.
 - Dev tools live in PEP 735 dependency groups in `pyproject.toml`: `test` (pytest), `lint` (ruff), and `dev` (both). Installing groups needs pip >= 25.1.
 - `lxml` and `cssselect` were removed (rationale in `docs/modules/dom.md`): HTML is parsed with our own WHATWG tokenizer and tree builder, and selectors are matched by `fastenough.css.selectors`. `html5lib`, `six` and `webencodings` were removed earlier (unused, html5lib unmaintained since 2020).
 
@@ -21,7 +21,7 @@ python -m venv .venv                  # only needed if .venv is missing
 .venv/bin/pip install -e . --group dev
 ```
 
-`.tool-versions` is committed and is the single source for the exact interpreter version (asdf and mise read it). When bumping Python, update it together with `requires-python` and the ruff `target-version` in `pyproject.toml` as needed. The step-by-step setup for new contributors lives in `CONTRIBUTING.md` ("Getting started"); keep it in sync when setup changes.
+`.tool-versions` is committed and is the single source for the exact interpreter version (asdf and mise read it). Development tracks the latest CPython, but the package supports every CPython version still in support (3.11 to 3.15 today): `requires-python` and ruff's `target-version` (`py311`) name the oldest one, so ruff reports newer syntax. Every annotated module needs `from __future__ import annotations` (3.11 to 3.13 evaluate annotations eagerly, so a forward reference raises `NameError` at import). Do not run the suite on every version during normal work; the multi-version run is part of cutting a release (`CONTRIBUTING.md`, "Releasing"). When a version reaches its end of life, raise `requires-python`, `target-version` and the version classifiers together. The step-by-step setup for new contributors lives in `CONTRIBUTING.md` ("Getting started"); keep it in sync when setup changes.
 
 ## Secrets
 

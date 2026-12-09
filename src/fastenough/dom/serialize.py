@@ -10,6 +10,8 @@ in attribute values (plus ``"`` in attribute values), and does not add a leading
 newline for ``pre``, ``textarea`` or ``listing``.
 """
 
+from __future__ import annotations
+
 from .elements import RAW_TEXT_ELEMENTS, VOID_ELEMENTS
 from .namespaces import HTML_NAMESPACE
 from .nodes import Comment, DocumentType, Element, TemplateElement, Text

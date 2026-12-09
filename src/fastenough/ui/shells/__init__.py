@@ -1,5 +1,7 @@
 """Platform shells. Import them through ``fastenough.ui.load_shell``."""
 
+from __future__ import annotations
+
 import sys
 
 

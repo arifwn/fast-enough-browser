@@ -207,7 +207,7 @@ pytest -m "not slow"                     # skip slow tests
 pytest -x --lf                           # stop at first failure, rerun last failures
 pytest --cov                             # with coverage (planned)
 nox                                      # all sessions in clean environments (planned)
-nox -s tests-3.15                        # one session (planned)
+nox -s tests-3.11                        # one session (planned)
 ```
 
 Before a change is done: `pytest`, `ruff check .` and `ruff format --check .` all pass.
@@ -218,7 +218,7 @@ A `noxfile.py` at the repository root defines the sessions, each installing the 
 
 | Session | Runs |
 | --- | --- |
-| `tests` | `pytest` on each supported Python version (3.15 today, later also PyPy where it supports the version) |
+| `tests` | `pytest` on each supported Python version (3.11 to 3.15 today, run when a release is cut; later also PyPy where it supports the version) |
 | `lint` | `ruff check .` and `ruff format --check .` |
 | `conformance` | the large suites (Test262), if they are split out of the default run |
 | `coverage` | the test suite with coverage and the report |

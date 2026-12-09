@@ -389,5 +389,5 @@ def supports(property_or_condition: str, value: Any = _MISSING) -> bool:
         if value is _MISSING:
             return _supports_condition_text(property_or_condition)
         return _supports_declaration(property_or_condition, value)
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return False

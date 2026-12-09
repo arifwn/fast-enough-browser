@@ -6,7 +6,7 @@ A pure Python HTML parser, DOM tree, and CSS engine with **no runtime dependenci
 
 ## Installation
 
-Requires Python 3.15 or newer:
+Requires Python 3.11 or newer (every CPython version the Python Software Foundation still supports):
 
 ```sh
 pip install fastenough

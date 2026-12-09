@@ -1,5 +1,7 @@
 """macOS desktop shell: AppKit through PyObjC (``pip install fastenough[macos]``)."""
 
+from __future__ import annotations
+
 import sys
 
 from . import not_implemented

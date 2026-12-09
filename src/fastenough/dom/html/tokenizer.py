@@ -19,6 +19,8 @@ one token per code point, and ordinary text is consumed in runs rather than one
 character at a time.
 """
 
+from __future__ import annotations
+
 import re
 from bisect import bisect_left
 from collections import deque

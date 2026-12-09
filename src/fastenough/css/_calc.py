@@ -611,7 +611,7 @@ def _evaluate(node, basis):
         return node.value
     try:
         kind, payload = node
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         raise TypeError(f"cannot resolve {node!r}; compute the Calc first") from None
     if kind == "sum":
         total = 0.0

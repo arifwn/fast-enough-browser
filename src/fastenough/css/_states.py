@@ -27,6 +27,8 @@ only through the hook; value sanitization is not modeled, so a ``type=number``
 input with a non-numeric ``value`` does not show its placeholder.
 """
 
+from __future__ import annotations
+
 # The HTML namespace URI from Infra. Copied instead of imported from ``dom``:
 # css must never import dom (ADR 0003).
 HTML_NAMESPACE = "http://www.w3.org/1999/xhtml"

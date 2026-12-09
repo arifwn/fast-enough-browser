@@ -1,5 +1,7 @@
 """HTML encoding sniffing and prescan (HTML Standard §13.2.3)."""
 
+from __future__ import annotations
+
 from fastenough.utils.encoding import bom_sniff, get_encoding
 
 PRESCAN_LIMIT = 1024

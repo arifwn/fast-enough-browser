@@ -28,6 +28,8 @@ constructable/adopted sheets, live updates after DOM mutations, and
 ``<noscript>`` with scripting on.
 """
 
+from __future__ import annotations
+
 import re
 from urllib.parse import urlsplit
 

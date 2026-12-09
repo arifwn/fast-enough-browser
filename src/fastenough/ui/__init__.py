@@ -17,6 +17,8 @@ Every shell module provides two functions:
     loop, and the launcher then falls back to the next shell.
 """
 
+from __future__ import annotations
+
 import importlib
 import logging
 import sys

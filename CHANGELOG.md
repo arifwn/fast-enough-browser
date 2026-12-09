@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Supports Python 3.11 and newer (0.0.1 required 3.15).
+
 - Relicensed from `GPL-3.0-only` to `MPL-2.0` (with `BSD-3-Clause` for bundled WHATWG material).
 
 ## [0.0.1] - 2026-11-30

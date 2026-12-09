@@ -1,5 +1,7 @@
 """GNOME desktop shell: GTK 4 through PyGObject (``pip install fastenough[gnome]``)."""
 
+from __future__ import annotations
+
 import os
 
 from . import not_implemented

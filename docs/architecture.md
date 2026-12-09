@@ -137,7 +137,7 @@ The core modules should be usable from `asyncio` applications, such as a FastAPI
 
 ## Python version policy
 
-The project tracks the latest CPython release (currently 3.15, pinned in `.tool-versions`). The pure Python modules should avoid CPython-only tricks so that they can also run on other interpreters such as PyPy where feasible. That is a goal, not a guarantee, and is not tested yet.
+Development tracks the latest CPython release (currently 3.15, pinned in `.tool-versions`), while the package supports every CPython version the Python Software Foundation still maintains (3.11 to 3.15 today), tested on all of them when a release is cut. The pure Python modules should avoid CPython-only tricks so that they can also run on other interpreters such as PyPy where feasible. That is a goal, not a guarantee, and is not tested yet.
 
 ## Open questions
 

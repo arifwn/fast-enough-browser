@@ -3,6 +3,8 @@
 It does not use ``curses``, which CPython on Windows lacks. See docs/adr/0010.
 """
 
+from __future__ import annotations
+
 import sys
 
 from . import not_implemented
