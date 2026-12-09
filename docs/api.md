@@ -109,7 +109,7 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | `Property` | Metadata and parser/computer definition for a CSS longhand property. | 0.x |
 | `Shorthand` | Metadata and expansion definition for a CSS shorthand property. | 0.x |
 | `LonghandDeclaration` | Parsed longhand entry with value, `!important` flag, and source metadata. | 0.x |
-| `PendingSubstitution` | Declaration whose value depends on `var()` / `env()` substitution. | 0.x |
+| `PendingSubstitution` | Declaration whose value depends on `var()` substitution. | 0.x |
 | `ComputeContext` | Context passed to property value computation (viewport, font, parent styles). | 0.x |
 | `LONGHANDS` | Mapping of supported CSS longhand property names to `Property` definitions. | 0.x |
 | `SHORTHANDS` | Mapping of supported CSS shorthand property names to `Shorthand` definitions. | 0.x |

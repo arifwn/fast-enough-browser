@@ -40,6 +40,47 @@ items = [el.text_content for el in doc.query_selector_all("main li")]
 print(active.text_content, items)
 ```
 
+### Extract headlines from a news page
+
+```python
+from urllib.parse import urljoin
+
+from fastenough import dom
+
+# In practice these bytes come from an HTTP response; pass its Content-Type
+# charset as transport_encoding when the server sends one.
+page = b"""<!doctype html>
+<meta charset="utf-8">
+<title>Example News</title>
+<main>
+  <article class="story top">
+    <h2><a href="/2026/12/09/city-council-budget">City council passes \xe2\x82\xac2M budget</a></h2>
+    <time datetime="2026-12-09T08:30:00Z">9 Dec, 08:30</time>
+    <p class="summary">The vote ended a three-week debate.</p>
+  </article>
+  <article class="story">
+    <h2><a href="/2026/12/09/storm-warning">Storm warning issued for the coast</a></h2>
+    <time datetime="2026-12-09T07:10:00Z">9 Dec, 07:10</time>
+    <p class="summary">Forecasters expect gusts of up to 110 km/h.</p>
+  </article>
+  <aside><h2>Newsletter</h2></aside>
+</main>
+"""
+
+doc = dom.parse_bytes(page)
+base = "https://news.example.com/"
+for story in doc.query_selector_all("article.story"):
+    link = story.query_selector("h2 > a")
+    time = story.query_selector("time[datetime]")
+    summary = story.query_selector(".summary")
+    print(time.get_attribute("datetime"), link.text_content.strip())
+    print("   ", urljoin(base, link.get_attribute("href")))
+    print("   ", summary.text_content.strip())
+
+top = doc.query_selector("article.story.top h2")
+print("Top story:", top.text_content.strip())
+```
+
 ### Parse stylesheets and compute styles
 
 ```python
