@@ -1,86 +1,113 @@
-# fast-enough-browser
+# fastenough
 
-A web browser written in pure Python, with no runtime dependencies outside the standard library. Early stage: only the DOM layer and a CSS selector engine exist so far.
+A pure Python HTML parser, DOM tree, and CSS engine with **no runtime dependencies outside the Python standard library**.
 
-The browser is built from modules meant to be reusable on their own: `dom` (HTML parsing and DOM), `css`, `js` (a pure Python JavaScript engine), `net`, `renderer` (graphics buffer, PNG or text-mode output) and `ui` (the standalone browser). See [docs/](docs/README.md) for the design, starting with [docs/architecture.md](docs/architecture.md).
+`fastenough` is part of an in-progress web browser. Today it ships the HTML/DOM and CSS subsystems (`fastenough.dom`, `fastenough.css`, and `fastenough.utils.encoding`) as standalone, typed libraries.
 
-## Getting started
+## Installation
 
-### 1. Prerequisites
-
-- Python 3.15 or newer. Check with `python3 --version`. The exact version the project is developed against is pinned in `.tool-versions`. If you use [asdf](https://asdf-vm.com/) or [mise](https://mise.jdx.dev/), run `asdf install` or `mise install` in the repo to get it. Otherwise install 3.15 with [pyenv](https://github.com/pyenv/pyenv) or from [python.org](https://www.python.org/downloads/).
-- Git.
-
-### 2. Get the code
+Requires Python 3.15 or newer:
 
 ```sh
-git clone https://github.com/arifwn/fast-enough-browser.git
-cd fast-enough-browser
+pip install fastenough
 ```
 
-### 3. Create and activate a virtual environment
+## Examples
 
-```sh
-python3 -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
+### Parse HTML from a string or raw bytes
+
+```python
+from fastenough import dom
+
+doc = dom.parse("<html><body><p class='intro'>Hello, world!</p></body></html>")
+print(doc.body.text_content)
+
+raw = b'<!doctype html><meta charset="windows-1252"><p>Caf\xe9</p>'
+decoded = dom.parse_bytes(raw)
+print(decoded.character_set, decoded.query_selector("p").text_content)
 ```
 
-Make sure `python3` here is the 3.15 interpreter (for example `python3.15 -m venv .venv`). The venv is tied to the interpreter that created it. Your prompt should now show `(.venv)`, and `python --version` should report 3.15.
+### Query elements with CSS selectors
 
-### 4. Install dependencies
+```python
+from fastenough import dom
 
-```sh
-python -m pip install --upgrade pip
-python -m pip install -e . --group dev
+doc = dom.parse(
+    "<main><ul id='nav'><li class='active'>Home</li><li>Docs</li></ul></main>"
+)
+active = doc.query_selector("#nav > li.active")
+items = [el.text_content for el in doc.query_selector_all("main li")]
+print(active.text_content, items)
 ```
 
-The first command upgrades pip, because installing dependency groups (`--group`) needs pip 25.1 or newer. The second installs:
+### Parse stylesheets and compute styles
 
-- the `fastenough` package itself in editable mode, so code changes take effect without reinstalling,
-- the `feb` command,
-- the dev tools from the `dev` group in `pyproject.toml` (pytest, ruff).
+```python
+from fastenough import css, dom
 
-### 5. Run the tests
+html = """<!doctype html>
+<html>
+  <head>
+    <link rel="stylesheet" href="/styles/theme.css">
+    <style>p.lead { color: #336699; margin: 12px 0; }</style>
+  </head>
+  <body><p class="lead">Styled text</p></body>
+</html>
+"""
+sheets = {
+    "https://example.com/styles/theme.css": "body { font-size: 16px; }",
+}
 
-```sh
-pytest
+doc = dom.parse(html)
+extra = css.parse_stylesheet("p { line-height: 1.5; }", origin=css.Origin.AUTHOR)
+author_sheets = css.document_stylesheets(
+    doc,
+    url="https://example.com/index.html",
+    loader=sheets.get,
+)
+resolver = css.StyleResolver(
+    user_agent=css.default_stylesheet(),
+    author=[*author_sheets, extra],
+    viewport=(1280, 720),
+)
+
+p = doc.query_selector("p.lead")
+style = resolver.computed_style(p)
+print(style["font-size"], style["margin-top"], style["line-height"])
 ```
 
-All tests should pass. To run a subset:
+### Serialize CSS back to text
 
-```sh
-pytest tests/dom/test_element.py                                    # one file
-pytest tests/dom/test_element.py::test_invalid_selector_raises      # one test
-pytest -k query_selector                                            # tests whose name matches
+```python
+from fastenough import css, dom
+
+doc = dom.parse("<p>Hello</p>")
+sheet = css.parse_stylesheet("p.intro { margin: 0 auto; color: #ff0000; }")
+print(css.serialize.serialize_stylesheet(sheet))
+
+resolver = css.StyleResolver(user_agent=css.default_stylesheet(), author=[sheet])
+style = resolver.computed_style(doc.query_selector("p"))
+print(css.serialize.serialize_computed("font-size", style["font-size"]))
 ```
 
-Tests import the installed package, so if you see `ModuleNotFoundError: No module named 'fastenough'`, the virtual environment is not active or step 4 was skipped.
+## What is not there yet
 
-### 6. Run the app
+- Layout, painting, and rendering (`renderer`)
+- JavaScript engine (`js`)
+- Networking (`net`)
+- Presentational HTML hints
 
-```sh
-python -m fastenough.browser [URL]   # or: feb [URL], python -m fastenough [URL]
-```
+The `feb` command and platform UI shells (`terminal`, `gnome`, `macos`, `windows`, `android`) are placeholders that print `"not implemented yet"`.
 
-The launcher picks the best user interface that can run: a native shell if its extra is installed (`pip install fastenough[gnome]` on Linux, `fastenough[macos]` on macOS), otherwise the terminal shell, which needs nothing beyond `pip install fastenough`. Choose one explicitly with `--shell`, for example `--shell terminal`, and run `--list-shells` to see each shell and why it can or cannot run. None of the shells are implemented yet, so for now each one only says so.
+## Documentation
 
-## Writing tests
-
-Tests use pytest and live under `tests/`, mirroring the package layout (`tests/dom/` covers `src/fastenough/dom/`). Name files `test_*.py`, write plain functions with `assert`, and put fixtures in the nearest `conftest.py` (for example `tests/dom/conftest.py`). Warnings are treated as errors.
-
-## Linting and formatting
-
-```sh
-ruff check .
-ruff format .
-```
-
-Before opening a pull request, run `pytest`, `ruff check .` and `ruff format --check .`.
+- [Design overview and architecture](https://github.com/arifwn/fast-enough-browser/blob/master/docs/README.md)
+- [Public API reference](https://github.com/arifwn/fast-enough-browser/blob/master/docs/api.md)
+- [Contributing guide](https://github.com/arifwn/fast-enough-browser/blob/master/CONTRIBUTING.md)
+- [Changelog](https://github.com/arifwn/fast-enough-browser/blob/master/CHANGELOG.md)
 
 ## License
 
-fastenough is licensed under the [Mozilla Public License 2.0](LICENSE) (see [ADR 0013](docs/adr/0013-license-mpl-2.md)). You can use it from code under any license, proprietary included. If you distribute a modified version of a fastenough file, that file's source must stay available under MPL-2.0. Release 0.0.1 was published under GPL-3.0-only.
+`fastenough` is licensed under the [Mozilla Public License 2.0](https://github.com/arifwn/fast-enough-browser/blob/master/LICENSE). Release `0.0.1` on PyPI was a name reservation under `GPL-3.0-only`.
 
-> This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
-
-Bundled third-party material keeps its own license: the user-agent stylesheet `src/fastenough/css/data/default_css/html.css` (BSD 3-Clause, WHATWG) and the test suites under `tests/data/`, each with its own `LICENSE`.
+Bundled WHATWG specification material (the user-agent stylesheet and encoding tables) is licensed under the BSD 3-Clause License; see [THIRD_PARTY_NOTICES](https://github.com/arifwn/fast-enough-browser/blob/master/THIRD_PARTY_NOTICES).

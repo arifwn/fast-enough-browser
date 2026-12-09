@@ -1,0 +1,164 @@
+# Public API reference
+
+This document lists every public name in `fastenough` 0.1.0.
+
+## Stability
+
+- **0.x semantics**: `fastenough` is at version `0.1.x`. Any public name, signature, or return type may change in a minor release (`0.2.0`, etc.).
+- **Internal modules**: `fastenough.css.tokenizer`, `fastenough.css.parser`, `fastenough.css._calc`, `fastenough.css._states`, `fastenough.dom.html.*`, `fastenough.dom.nodes`, `fastenough.dom.attributes`, `fastenough.dom.namespaces`, `fastenough.dom.elements`, `fastenough.dom.serialize`, `fastenough.browser`, `fastenough.ui`, and any underscore-prefixed name are internal and may change without notice.
+
+## `fastenough`
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `__version__` | Package version string (`"0.1.0"`). | 0.x |
+| `execute_from_command_line` | Entry point for the `feb` CLI and `python -m fastenough`. | 0.x |
+
+## `fastenough.dom`
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `parse` | Parse an HTML `str` into a `Document`. | 0.x |
+| `parse_bytes` | Sniff encoding, decode raw HTML bytes, and parse into a `Document`. | 0.x |
+| `parse_fragment` | Parse an HTML fragment string in a context element into a `DocumentFragment`. | 0.x |
+| `Document` | Root document node with factory methods, encoding, and `outer_html`. | 0.x |
+| `DocumentFragment` | Lightweight container node returned by `parse_fragment` and `TemplateElement.content`. | 0.x |
+| `DocumentType` | `<!DOCTYPE>` node with `name`, `public_id`, and `system_id`. | 0.x |
+| `Element` | DOM element with attributes, `class_list`, selectors, and HTML serialization. | 0.x |
+| `TemplateElement` | `<template>` element holding a separate `content` `DocumentFragment`. | 0.x |
+| `Node` | Base class for all DOM nodes with parent/sibling traversal and mutation. | 0.x |
+| `ParentNode` | Base class for nodes that can contain children (`Document`, `DocumentFragment`, `Element`). | 0.x |
+| `CharacterData` | Base class for `Text` and `Comment` nodes. | 0.x |
+| `Text` | Text node. | 0.x |
+| `Comment` | HTML comment node. | 0.x |
+| `ClassList` | Live set-like view of an element's `class` attribute. | 0.x |
+| `HierarchyRequestError` | `ValueError` raised on invalid DOM tree mutations. | 0.x |
+| `SelectorError` | `ValueError` raised on invalid CSS selector syntax. | 0.x |
+| `HTML_NAMESPACE` | HTML namespace URI (`"http://www.w3.org/1999/xhtml"`). | 0.x |
+| `SVG_NAMESPACE` | SVG namespace URI (`"http://www.w3.org/2000/svg"`). | 0.x |
+| `MATHML_NAMESPACE` | MathML namespace URI (`"http://www.w3.org/1998/Math/MathML"`). | 0.x |
+| `XLINK_NAMESPACE` | XLink namespace URI (`"http://www.w3.org/1999/xlink"`). | 0.x |
+| `XML_NAMESPACE` | XML namespace URI (`"http://www.w3.org/XML/1998/namespace"`). | 0.x |
+| `XMLNS_NAMESPACE` | XMLNS namespace URI (`"http://www.w3.org/2000/xmlns/"`). | 0.x |
+
+## `fastenough.css`
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `parse_stylesheet` | Parse CSS text or bytes into a `StyleSheet` with compiled selectors and `@import` resolution. | 0.x |
+| `default_stylesheet` | Return the cached WHATWG user-agent `StyleSheet`. | 0.x |
+| `document_stylesheets` | Collect `<style>` and `<link rel="stylesheet">` sheets from a document. | 0.x |
+| `StyleResolver` | Match rules, cascade declarations, and compute styles for elements. | 0.x |
+| `ComputedStyle` | Read-only mapping of computed CSS property values for an element. | 0.x |
+| `StyleSheet` | Parsed CSS stylesheet with rules, origin, media, and metadata. | 0.x |
+| `Origin` | Cascade origin enum (`USER_AGENT`, `USER`, `AUTHOR`). | 0.x |
+| `StyleRule` | Style rule with compiled selector, declarations, and nested rules. | 0.x |
+| `NestedDeclarationsRule` | Trailing declarations inside a nested style rule. | 0.x |
+| `MediaRule` | `@media` conditional group rule. | 0.x |
+| `SupportsRule` | `@supports` conditional group rule. | 0.x |
+| `LayerBlockRule` | `@layer name { ... }` block rule. | 0.x |
+| `LayerStatementRule` | `@layer a, b;` ordering statement rule. | 0.x |
+| `AnonymousLayer` | Marker object identifying an unnamed `@layer`. | 0.x |
+| `KeyframeRule` | Individual keyframe stop inside `@keyframes`. | 0.x |
+| `KeyframesRule` | `@keyframes` animation rule. | 0.x |
+| `ImportRule` | `@import` rule with resolved URL, conditions, and imported `StyleSheet`. | 0.x |
+| `IMPORT_REPEAT_ALLOWANCE` | Maximum times a single `@import` URL may repeat in one load graph. | 0.x |
+| `MAX_IMPORTS` | Maximum total `@import` fetches per stylesheet load graph. | 0.x |
+| `MAX_LAYER_DEPTH` | Maximum nested `@layer` depth. | 0.x |
+| `serialize` | Re-export of `fastenough.css.serialize`. | 0.x |
+| `supports` | Re-export of `fastenough.css.supports`. | 0.x |
+
+Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule record returned by `StyleResolver.matched_rules`) and `fastenough.css.stylesheet.normalize_property_name` (ASCII-lowercases standard property names while preserving `--custom` case).
+
+## `fastenough.css.protocols`
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `SelectableElement` | Structural protocol for elements matched by selectors and the cascade. | 0.x |
+| `SelectableRoot` | Structural protocol for a tree root passed to `Selector.select`. | 0.x |
+| `DocumentProtocol` | Structural protocol for a document passed to `document_stylesheets`. | 0.x |
+| `StylesheetLoader` | Type alias `Callable[[str], str | bytes | tuple[bytes, str | None] | None]` for stylesheet loaders. | 0.x |
+
+## `fastenough.css.selectors`
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `compile` | Compile a CSS selector list string into a `Selector`. | 0.x |
+| `compile_relative` | Compile a nested/relative selector list against a parent `Selector`. | 0.x |
+| `Selector` | Compiled selector list with `.matches()`, `.select()`, and `.specificity`. | 0.x |
+| `ComplexSelector` | Single parsed complex selector within a `Selector`. | 0.x |
+| `SelectorError` | `ValueError` raised on invalid selector syntax. | 0.x |
+| `split_ascii_whitespace` | Split a string on HTML/CSS ASCII whitespace. | 0.x |
+
+## `fastenough.css.values`
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `URL`, `Angle`, `AttrValue`, `Calc`, `Color`, `ColorFunction`, `ColorHint`, `ColorMix`, `ColorStop`, `ConicGradient`, `CubicBezier`, `Flex`, `GenericFamily`, `GridLine`, `GridSubgrid`, `GridTrackList`, `Length`, `LinearEasing`, `LinearGradient`, `Number`, `Percentage`, `Position`, `QuoteKeyword`, `RadialGradient`, `Steps`, `Time`, `TrackFitContent`, `TrackMinMax`, `TrackRepeat`, `TransformFunction` | Immutable CSS value types produced by property parsing and the cascade. | 0.x |
+| `parse_angle`, `parse_angle_percentage`, `parse_color`, `parse_easing_function`, `parse_image`, `parse_length`, `parse_length_percentage`, `parse_number`, `parse_position`, `parse_time`, `parse_transform_function`, `parse_transform_list`, `parse_transform_origin` | Parse component values into typed CSS value objects (or `None`). | 0.x |
+| `angle_to_degrees`, `time_to_seconds` | Convert `Angle` / `Time` values to canonical degrees / seconds. | 0.x |
+| `is_color`, `convert_color`, `mix_colors`, `resolve_color`, `serialize_color` | Inspect, convert, mix, resolve, and serialize CSS color values. | 0.x |
+
+## `fastenough.css.properties`
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `is_supported` | Return whether a CSS property name (or `--custom`) is supported. | 0.x |
+| `parse_declaration` | Parse a CSS property declaration into a `{longhand: value}` dict or `None`. | 0.x |
+| `declaration_status` | Validate a declaration and return its status (`"ok"`, `"invalid"`, `"unsupported"`, `"pending"`). | 0.x |
+| `Property` | Metadata and parser/computer definition for a CSS longhand property. | 0.x |
+| `Shorthand` | Metadata and expansion definition for a CSS shorthand property. | 0.x |
+| `LonghandDeclaration` | Parsed longhand entry with value, `!important` flag, and source metadata. | 0.x |
+| `PendingSubstitution` | Declaration whose value depends on `var()` / `env()` substitution. | 0.x |
+| `ComputeContext` | Context passed to property value computation (viewport, font, parent styles). | 0.x |
+| `LONGHANDS` | Mapping of supported CSS longhand property names to `Property` definitions. | 0.x |
+| `SHORTHANDS` | Mapping of supported CSS shorthand property names to `Shorthand` definitions. | 0.x |
+| `PROPERTY_ALIASES` | Mapping of legacy property aliases to canonical property names. | 0.x |
+| `LOGICAL_GROUP`, `LOGICAL_LONGHANDS`, `LOGICAL_TO_PHYSICAL` | Logical/physical property mapping tables. | 0.x |
+| `MAX_SUBSTITUTION_LENGTH` | Maximum expanded token length for `var()` substitution. | 0.x |
+
+## `fastenough.css.media`
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `parse_media_query_list` | Parse a media query list string into a `MediaQueryList`. | 0.x |
+| `MediaQueryList` | Parsed media query list with `.matches(context)`. | 0.x |
+| `MediaContext` | Viewport and environment features used to evaluate media queries. | 0.x |
+
+## `fastenough.css.supports`
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `supports` | Evaluate a CSS `@supports` condition or `(property, value)` pair. | 0.x |
+| `parse_supports_condition` | Parse a `@supports` condition into a `SupportsCondition`. | 0.x |
+| `SupportsCondition` | Parsed `@supports` condition with `.matches` and `str()` serialization. | 0.x |
+| `MAX_CONDITION_DEPTH` | Maximum nesting depth for `@supports` conditions. | 0.x |
+
+## `fastenough.css.serialize`
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `serialize_identifier` | Escape and serialize a CSS identifier. | 0.x |
+| `serialize_string` | Escape and serialize a CSS string literal. | 0.x |
+| `serialize_url` | Serialize a CSS `url(...)` token. | 0.x |
+| `serialize_number` | Serialize a CSS number without trailing `.0`. | 0.x |
+| `serialize_math_function` | Serialize a `Calc` math expression. | 0.x |
+| `serialize_specified` | Serialize a specified property value. | 0.x |
+| `serialize_computed` | Serialize a computed property value. | 0.x |
+| `serialize_shorthand` | Reconstruct a shorthand declaration value from longhands if possible. | 0.x |
+| `serialize_declaration_block` | Serialize a mapping of longhand declarations or computed values. | 0.x |
+| `serialize_declaration_list` | Serialize a list of raw/parsed declarations. | 0.x |
+| `serialize_selector` | Serialize a `Selector` or `ComplexSelector` per CSSOM. | 0.x |
+| `serialize_rule` | Serialize a CSS rule object. | 0.x |
+| `serialize_stylesheet` | Serialize a `StyleSheet` back to CSS text. | 0.x |
+
+## `fastenough.utils.encoding`
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `get_encoding` | Map a WHATWG encoding label to its canonical encoding name, or `None`. | 0.x |
+| `bom_sniff` | Sniff a UTF-8, UTF-16BE, or UTF-16LE BOM from bytes, or `None`. | 0.x |
+| `decode` | Decode bytes with a WHATWG encoding name or label using replacement mode. | 0.x |
+| `decode_with_bom` | Decode bytes, honoring any BOM before falling back to a given encoding. | 0.x |
+| `utf8_decode` | Decode UTF-8 bytes, stripping a leading UTF-8 BOM if present. | 0.x |
+| `utf8_decode_without_bom` | Decode UTF-8 bytes without stripping a leading BOM. | 0.x |

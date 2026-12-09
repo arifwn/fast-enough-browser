@@ -49,13 +49,16 @@ store a quadratic number of names.
 from __future__ import annotations
 
 import functools
+from collections.abc import Iterator, Sequence
 from enum import Enum
 from importlib.resources import files
+from typing import Any
 from urllib.parse import urljoin
 
 from fastenough.utils.encoding import bom_sniff, decode, get_encoding
 
 from . import media, parser, properties, selectors, supports, tokenizer
+from .protocols import StylesheetLoader
 
 __all__ = [
     "IMPORT_REPEAT_ALLOWANCE",
@@ -101,7 +104,7 @@ class Origin(Enum):
     AUTHOR = "author"
 
 
-def normalize_property_name(name):
+def normalize_property_name(name: str) -> str:
     """Lowercase an ASCII property name; custom properties keep their case."""
     if name.startswith("--"):
         return name
@@ -119,7 +122,7 @@ class AnonymousLayer:
 
     __slots__ = ()
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return "<anonymous layer>"
 
 
@@ -163,17 +166,19 @@ class StyleRule:
 
     def __init__(
         self,
-        selector,
-        selector_text,
-        declarations,
-        index,
-        raw,
-        longhands=(),
-        source_order=None,
-        parent_rule=None,
-        layer=(),
-        rules=None,
-    ):
+        selector: selectors.Selector,
+        selector_text: str,
+        declarations: Sequence[parser.Declaration],
+        index: int,
+        raw: parser.QualifiedRule | None,
+        longhands: Sequence[
+            properties.LonghandDeclaration | properties.PendingSubstitution
+        ] = (),
+        source_order: int | None = None,
+        parent_rule: Any = None,
+        layer: tuple[str | AnonymousLayer, ...] = (),
+        rules: list[Any] | None = None,
+    ) -> None:
         self.selector = selector
         self.selector_text = selector_text
         self.declarations = declarations
@@ -185,7 +190,7 @@ class StyleRule:
         self.raw = raw
         self.rules = [] if rules is None else rules
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return (
             f"StyleRule({self.selector_text!r}, index={self.index},"
             f" source_order={self.source_order})"
@@ -207,14 +212,16 @@ class NestedDeclarationsRule(StyleRule):
 
     def __init__(
         self,
-        style_rule,
-        declarations,
-        index,
-        longhands,
-        source_order,
-        parent_rule,
-        layer,
-    ):
+        style_rule: StyleRule,
+        declarations: Sequence[parser.Declaration],
+        index: int,
+        longhands: Sequence[
+            properties.LonghandDeclaration | properties.PendingSubstitution
+        ],
+        source_order: int,
+        parent_rule: Any,
+        layer: tuple[str | AnonymousLayer, ...],
+    ) -> None:
         super().__init__(
             style_rule.selector,
             style_rule.selector_text,
@@ -227,7 +234,7 @@ class NestedDeclarationsRule(StyleRule):
             layer,
         )
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return (
             f"NestedDeclarationsRule({len(self.declarations)} declarations,"
             f" index={self.index}, source_order={self.source_order})"
@@ -255,7 +262,16 @@ class MediaRule:
         "source_order",
     )
 
-    def __init__(self, media, media_text, rules, index, source_order, parent_rule, raw):
+    def __init__(
+        self,
+        media: media.MediaQueryList,
+        media_text: str,
+        rules: list[Any],
+        index: int,
+        source_order: int,
+        parent_rule: Any,
+        raw: parser.AtRule,
+    ) -> None:
         self.media = media
         self.media_text = media_text
         self.rules = rules
@@ -264,7 +280,7 @@ class MediaRule:
         self.parent_rule = parent_rule
         self.raw = raw
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"MediaRule({self.media_text!r}, {len(self.rules)} rules)"
 
 
@@ -292,8 +308,15 @@ class SupportsRule:
     )
 
     def __init__(
-        self, condition, condition_text, rules, index, source_order, parent_rule, raw
-    ):
+        self,
+        condition: supports.SupportsCondition,
+        condition_text: str,
+        rules: list[Any],
+        index: int,
+        source_order: int,
+        parent_rule: Any,
+        raw: parser.AtRule,
+    ) -> None:
         self.condition = condition
         self.condition_text = condition_text
         self.rules = rules
@@ -303,10 +326,10 @@ class SupportsRule:
         self.raw = raw
 
     @property
-    def matches(self):
+    def matches(self) -> bool:
         return self.condition.matches
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"SupportsRule({self.condition_text!r}, {len(self.rules)} rules)"
 
 
@@ -332,7 +355,16 @@ class LayerBlockRule:
         "source_order",
     )
 
-    def __init__(self, name, layer, rules, index, source_order, parent_rule, raw):
+    def __init__(
+        self,
+        name: tuple[str, ...] | None,
+        layer: tuple[str | AnonymousLayer, ...],
+        rules: list[Any],
+        index: int,
+        source_order: int,
+        parent_rule: Any,
+        raw: parser.AtRule,
+    ) -> None:
         self.name = name
         self.layer = layer
         self.rules = rules
@@ -341,7 +373,7 @@ class LayerBlockRule:
         self.parent_rule = parent_rule
         self.raw = raw
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"LayerBlockRule({self.name!r}, {len(self.rules)} rules)"
 
 
@@ -357,7 +389,15 @@ class LayerStatementRule:
 
     __slots__ = ("index", "layers", "names", "parent_rule", "raw", "source_order")
 
-    def __init__(self, names, layers, index, source_order, parent_rule, raw):
+    def __init__(
+        self,
+        names: tuple[tuple[str, ...], ...],
+        layers: tuple[tuple[str | AnonymousLayer, ...], ...],
+        index: int,
+        source_order: int,
+        parent_rule: Any,
+        raw: parser.AtRule,
+    ) -> None:
         self.names = names
         self.layers = layers
         self.index = index
@@ -365,7 +405,7 @@ class LayerStatementRule:
         self.parent_rule = parent_rule
         self.raw = raw
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"LayerStatementRule({self.names!r})"
 
 
@@ -391,7 +431,17 @@ class KeyframeRule:
         "raw",
     )
 
-    def __init__(self, offsets, declarations, longhands, index, parent_rule, raw):
+    def __init__(
+        self,
+        offsets: tuple[float, ...],
+        declarations: Sequence[parser.Declaration],
+        longhands: Sequence[
+            properties.LonghandDeclaration | properties.PendingSubstitution
+        ],
+        index: int,
+        parent_rule: KeyframesRule,
+        raw: parser.QualifiedRule,
+    ) -> None:
         self.offsets = offsets
         self.declarations = declarations
         self.longhands = longhands
@@ -399,7 +449,7 @@ class KeyframeRule:
         self.parent_rule = parent_rule
         self.raw = raw
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"KeyframeRule({self.offsets!r}, index={self.index})"
 
 
@@ -426,7 +476,16 @@ class KeyframesRule:
         "source_order",
     )
 
-    def __init__(self, name, layer, rules, index, source_order, parent_rule, raw):
+    def __init__(
+        self,
+        name: str,
+        layer: tuple[str | AnonymousLayer, ...],
+        rules: list[KeyframeRule],
+        index: int,
+        source_order: int,
+        parent_rule: Any,
+        raw: parser.AtRule,
+    ) -> None:
         self.name = name
         self.layer = layer
         self.rules = rules
@@ -435,7 +494,7 @@ class KeyframesRule:
         self.parent_rule = parent_rule
         self.raw = raw
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return (
             f"KeyframesRule({self.name!r}, {len(self.rules)} keyframes,"
             f" source_order={self.source_order})"
@@ -479,20 +538,20 @@ class ImportRule:
 
     def __init__(
         self,
-        href,
-        url,
-        layer,
-        supports,
-        supports_text,
-        media,
-        media_text,
-        stylesheet,
-        load_error,
-        index,
-        source_order,
-        parent_rule,
-        raw,
-    ):
+        href: str,
+        url: str,
+        layer: tuple[str | AnonymousLayer, ...] | None,
+        supports: supports.SupportsCondition | None,
+        supports_text: str | None,
+        media: media.MediaQueryList,
+        media_text: str,
+        stylesheet: StyleSheet | None,
+        load_error: BaseException | None,
+        index: int,
+        source_order: int,
+        parent_rule: Any,
+        raw: parser.AtRule,
+    ) -> None:
         self.href = href
         self.url = url
         self.layer = layer
@@ -507,7 +566,7 @@ class ImportRule:
         self.parent_rule = parent_rule
         self.raw = raw
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"ImportRule({self.url!r})"
 
 
@@ -553,20 +612,20 @@ class StyleSheet:
 
     def __init__(
         self,
-        origin,
-        rules,
-        dropped_rules=0,
+        origin: Origin,
+        rules: list[Any],
+        dropped_rules: int = 0,
         *,
-        url=None,
-        owner_rule=None,
-        owner_node=None,
-        href=None,
-        title=None,
-        alternate=False,
-        disabled=False,
-        media=None,
-        load_error=None,
-    ):
+        url: str | None = None,
+        owner_rule: ImportRule | None = None,
+        owner_node: Any = None,
+        href: str | None = None,
+        title: str | None = None,
+        alternate: bool = False,
+        disabled: bool = False,
+        media: media.MediaQueryList | None = None,
+        load_error: BaseException | None = None,
+    ) -> None:
         self.origin = origin
         self.rules = rules
         self.dropped_rules = dropped_rules
@@ -580,13 +639,13 @@ class StyleSheet:
         self.media = media
         self.load_error = load_error
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return (
             f"StyleSheet({self.origin}, {len(self.rules)} rules,"
             f" {self.dropped_rules} dropped)"
         )
 
-    def style_rules(self):
+    def style_rules(self) -> Iterator[StyleRule]:
         """Iterate every style rule in document order, conditionals included.
 
         Nested rules come after their containing style rule, in source order.
@@ -1256,14 +1315,14 @@ class _SheetState:
 
 
 def parse_stylesheet(
-    text,
-    origin=Origin.AUTHOR,
+    text: str | bytes | bytearray | memoryview,
+    origin: Origin = Origin.AUTHOR,
     *,
-    base_url=None,
-    loader=None,
-    protocol_encoding=None,
-    environment_encoding=None,
-):
+    base_url: str | None = None,
+    loader: StylesheetLoader | None = None,
+    protocol_encoding: str | None = None,
+    environment_encoding: str | None = None,
+) -> StyleSheet:
     """Parse ``text`` into a :class:`StyleSheet` for ``origin``.
 
     Each qualified rule's prelude is turned into selector text with
@@ -1680,7 +1739,7 @@ def _parse_stylesheet(
 
 
 @functools.cache
-def default_stylesheet():
+def default_stylesheet() -> StyleSheet:
     """The user-agent stylesheet, parsed once and cached.
 
     Loaded through :mod:`importlib.resources` so it works from a wheel, not

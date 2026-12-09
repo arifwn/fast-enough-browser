@@ -440,7 +440,7 @@ class _FormattingEntry:
         return _FormattingEntry(element, self.name, self.attributes)
 
 
-def parse(html):
+def parse(html: str) -> Document:
     """Parse an HTML string into a ``Document``.
 
     Every call uses a new builder, so this is safe to call from several threads.
@@ -451,11 +451,11 @@ def parse(html):
 
 
 def parse_bytes(
-    data,
+    data: bytes | bytearray | memoryview,
     *,
-    transport_encoding=None,
-    default_encoding="windows-1252",
-):
+    transport_encoding: str | None = None,
+    default_encoding: str = "windows-1252",
+) -> Document:
     """Sniff the encoding of ``data`` and parse it into a ``Document``.
 
     Follows HTML Standard §13.2.3: BOM sniffing (certain),
@@ -492,7 +492,7 @@ def parse_bytes(
     return builder.document
 
 
-def parse_fragment(html, context="body"):
+def parse_fragment(html: str, context: str | Element = "body") -> DocumentFragment:
     """Parse ``html`` as a fragment in ``context`` and return a ``DocumentFragment``.
 
     ``context`` is a tag name or an element. The spec's "Parsing HTML fragments"

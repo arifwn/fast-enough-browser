@@ -7,6 +7,7 @@ This directory holds the design of `fastenough`: what each module is for, how th
 | Document | What it covers |
 | --- | --- |
 | [architecture.md](architecture.md) | Vision, goals and non-goals, module map, dependency rules, page load data flow, runtime modes. Start here. |
+| [api.md](api.md) | Public API reference and stability policy for 0.1.x. |
 | [testing.md](testing.md) | How the project is tested: tools, layout, conventions, conformance suites, coverage, CI. |
 | [modules/dom.md](modules/dom.md) | HTML parsing and the DOM tree. The module under active development. |
 | [modules/css.md](modules/css.md) | CSS parsing, selectors, cascade and computed values. |

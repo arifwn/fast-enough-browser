@@ -35,6 +35,7 @@ from fastenough.utils.encoding import get_encoding
 
 from ._states import HTML_NAMESPACE, _ascii_lower, element_namespace
 from .media import parse_media_query_list
+from .protocols import DocumentProtocol, StylesheetLoader
 from .stylesheet import (
     MAX_IMPORTS,
     Origin,
@@ -149,7 +150,13 @@ def _failed_link_sheet(element, resolved, title, alternate, media_list, error):
     )
 
 
-def document_stylesheets(document, *, url=None, loader=None, style_set=None):
+def document_stylesheets(
+    document: DocumentProtocol,
+    *,
+    url: str | None = None,
+    loader: StylesheetLoader | None = None,
+    style_set: str | None = None,
+) -> list[StyleSheet]:
     """Collect ``document``'s author ``<style>`` and ``<link rel=stylesheet>`` sheets.
 
     Returns a list of :class:`~fastenough.css.StyleSheet` objects in tree

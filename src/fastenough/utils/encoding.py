@@ -39,6 +39,15 @@ Multi-byte codec mapping and known differences from the Encoding Standard:
 
 import codecs
 
+__all__ = [
+    "bom_sniff",
+    "decode",
+    "decode_with_bom",
+    "get_encoding",
+    "utf8_decode",
+    "utf8_decode_without_bom",
+]
+
 # The label table (_ENCODING_LABELS) and the single-byte tables
 # (_SINGLE_BYTE_TABLES) below are taken from the WHATWG Encoding Standard,
 # https://encoding.spec.whatwg.org/.

@@ -73,6 +73,8 @@ from __future__ import annotations
 
 import contextvars
 import math
+from collections.abc import Iterable, Mapping
+from typing import Any
 from urllib.parse import urljoin
 
 from . import _calc, parser, properties, selectors, stylesheet, tokenizer, values
@@ -107,7 +109,7 @@ def _plain_ident_char(char):
     return char in "-_" or (char.isascii() and char.isalnum()) or ord(char) >= 0x80
 
 
-def serialize_identifier(text):
+def serialize_identifier(text: str) -> str:
     """Serialize an identifier exactly as CSSOM's "serialize an identifier"."""
     out = []
     for index, char in enumerate(text):
@@ -129,7 +131,7 @@ def serialize_identifier(text):
     return "".join(out)
 
 
-def serialize_string(text):
+def serialize_string(text: str) -> str:
     """Serialize a string exactly as CSSOM's "serialize a string"."""
     out = ['"']
     for char in text:
@@ -146,12 +148,12 @@ def serialize_string(text):
     return "".join(out)
 
 
-def serialize_url(text):
+def serialize_url(text: str) -> str:
     """Serialize a URL exactly as CSSOM's "serialize a URL"."""
     return "url(" + serialize_string(text) + ")"
 
 
-def serialize_number(value):
+def serialize_number(value: float) -> str:
     """The shortest text that tokenizes back to the same ``float``.
 
     Integral values have no ``.0``, ``-0.0`` prints as ``0``, and ``repr``'s
@@ -432,7 +434,7 @@ for _name, _filter in selectors._SIMPLE_PSEUDO_CLASSES.items():
     _CANONICAL_PSEUDO_NAMES.setdefault(_filter, _name)
 
 
-def serialize_selector(selector):
+def serialize_selector(selector: selectors.Selector | selectors.ComplexSelector) -> str:
     """CSSOM's "serialize a group of selectors" over a compiled selector.
 
     ``selector`` is a :class:`~fastenough.css.selectors.Selector` (the list
@@ -1256,7 +1258,7 @@ def _keyword_list_text(items):
     return ", ".join(items)
 
 
-def serialize_specified(name, value):
+def serialize_specified(name: str, value: Any) -> str:
     """The CSSOM serialization of one specified value.
 
     ``name`` is a longhand or custom property name (as
@@ -1358,7 +1360,7 @@ def serialize_specified(name, value):
     return _single_value_text(value)
 
 
-def serialize_computed(name, value):
+def serialize_computed(name: str, value: Any) -> str:
     """The serialization of one computed value, as ``ComputedStyle`` holds it.
 
     Computed lengths are ``Npx``, a ``line-height`` number is a bare number
@@ -1736,7 +1738,7 @@ def _product_text(children, computed):
     return "".join(parts)
 
 
-def serialize_math_function(calc, *, computed=False):
+def serialize_math_function(calc: values.Calc, *, computed: bool = False) -> str:
     """Serialize a :class:`~fastenough.css.values.Calc` per CSS Values 4.
 
     A specified value is simplified first (the "simplify a calculation tree"
@@ -2586,7 +2588,7 @@ _ALL_INITIAL_FORMS = {
 }
 
 
-def serialize_shorthand(name, values_by_longhand):
+def serialize_shorthand(name: str, values_by_longhand: Mapping[str, Any]) -> str:
     """The CSSOM shorthand value for a mapping holding every longhand of
     ``name``, or ``""`` when there is no shorthand form.
 
@@ -2768,7 +2770,9 @@ def _declaration_runs(validated):
         yield "run", run
 
 
-def serialize_declaration_list(declarations, *, include_unsupported=False):
+def serialize_declaration_list(
+    declarations: Iterable[Any], *, include_unsupported: bool = False
+) -> str:
     """Serialize parser ``Declaration`` objects, in source order.
 
     ``declarations`` are as ``StyleRule.declarations`` or a parsed ``style``
@@ -2836,7 +2840,9 @@ def serialize_declaration_list(declarations, *, include_unsupported=False):
     return "; ".join(part[:-1] for part in parts) + ";"
 
 
-def serialize_declaration_block(longhands, *, computed=False):
+def serialize_declaration_block(
+    longhands: Mapping[str, Any] | Iterable[Any], *, computed: bool = False
+) -> str:
     """CSSOM's "serialize a CSS declaration block" over
     :class:`~fastenough.css.properties.LonghandDeclaration` objects, as
     ``StyleRule.longhands`` and the inline style's longhands hold them.
@@ -2950,7 +2956,7 @@ def serialize_declaration_block(longhands, *, computed=False):
 # -- Rules and style sheets ------------------------------------------------------
 
 
-def serialize_rule(rule, *, include_unsupported=False):
+def serialize_rule(rule: Any, *, include_unsupported: bool = False) -> str:
     """CSSOM's "serialize a CSS rule" for every rule of a parsed sheet.
 
     A style rule is the serialized selector group, ``" {"``, the
@@ -2990,7 +2996,12 @@ def serialize_rule(rule, *, include_unsupported=False):
     return _rule_text(rule, include_unsupported)
 
 
-def serialize_stylesheet(sheet, *, include_imports=False, include_unsupported=False):
+def serialize_stylesheet(
+    sheet: stylesheet.StyleSheet,
+    *,
+    include_imports: bool = False,
+    include_unsupported: bool = False,
+) -> str:
     """Serialize a :class:`~fastenough.css.stylesheet.StyleSheet`.
 
     The rules are joined by newlines. An :class:`ImportRule` serializes as

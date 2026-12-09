@@ -109,7 +109,9 @@ from __future__ import annotations
 
 import math
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from . import _calc, parser, tokenizer, values
 from ._states import is_html
@@ -1546,7 +1548,7 @@ class ComputeContext:
         return self.computed.get("font-size", 16.0)
 
     @property
-    def color(self):
+    def color(self) -> values.Color:
         if "color" in self.computed:
             return self.computed["color"]
         if self.parent is not None:
@@ -1554,7 +1556,7 @@ class ComputeContext:
         return values.SYSTEM_COLORS["canvastext"]
 
     @property
-    def parent_color(self):
+    def parent_color(self) -> values.Color:
         if self.parent is not None:
             return self.parent["color"]
         return values.SYSTEM_COLORS["canvastext"]
@@ -5849,7 +5851,7 @@ def _is_css_wide(items):
     return None
 
 
-def parse_declaration(name, value):
+def parse_declaration(name: str, value: str | Sequence[Any]) -> dict[str, Any] | None:
     """Validate one declaration and return it expanded to longhands.
 
     ``name`` is a property or shorthand name; ``value`` is a list of
@@ -5921,7 +5923,7 @@ def parse_declaration(name, value):
     return None
 
 
-def declaration_status(name, value):
+def declaration_status(name: str, value: str | Sequence[Any]) -> str | None:
     """Why one declaration does not validate, or ``None`` when it does.
 
     Takes the same arguments as :func:`parse_declaration` and classifies the

@@ -1,15 +1,42 @@
-from importlib.metadata import version
+import tomllib
+from importlib.metadata import metadata, version
 from importlib.resources import files
+from pathlib import Path
 
 import fastenough
 
+_ROOT = Path(__file__).resolve().parent.parent
 
-def test_version_matches_installed_metadata():
+
+def test_version_matches_installed_metadata() -> None:
     assert version("fastenough") == fastenough.__version__
 
 
-def test_default_stylesheet_is_bundled():
+def test_default_stylesheet_is_bundled() -> None:
     stylesheet = files("fastenough") / "css/data/default_css/html.css"
 
     assert stylesheet.is_file()
     assert "display: block" in stylesheet.read_text(encoding="utf-8")
+
+
+def test_py_typed_is_bundled() -> None:
+    marker = files("fastenough") / "py.typed"
+    assert marker.is_file()
+
+
+def test_package_data_declares_py_typed_and_default_css() -> None:
+    pyproject = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    package_data = pyproject["tool"]["setuptools"]["package-data"]["fastenough"]
+    assert "py.typed" in package_data
+    assert "css/data/default_css/*.css" in package_data
+
+
+def test_license_expression_and_notices() -> None:
+    pyproject = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert pyproject["project"]["license"] == "MPL-2.0 AND BSD-3-Clause"
+    assert pyproject["project"]["license-files"] == ["LICENSE", "THIRD_PARTY_NOTICES"]
+    assert metadata("fastenough")["License-Expression"] == "MPL-2.0 AND BSD-3-Clause"
+    notices = (_ROOT / "THIRD_PARTY_NOTICES").read_text(encoding="utf-8")
+    assert "BSD 3-Clause License" in notices
+    assert "html.css" in notices
+    assert "encoding.py" in notices

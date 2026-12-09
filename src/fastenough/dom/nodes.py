@@ -5,7 +5,9 @@ same object. Elements implement the element protocol used by
 ``fastenough.css.selectors``.
 """
 
+from collections.abc import Iterator, Mapping
 from types import MappingProxyType
+from typing import Any, Self, cast
 
 from fastenough.css import selectors
 
@@ -24,50 +26,50 @@ class Node:
 
     __slots__ = ("_index", "parent")
 
-    def __init__(self):
-        self.parent = None
+    def __init__(self) -> None:
+        self.parent: ParentNode | None = None
         # A hint for _sibling: this node's position in its parent's child_nodes,
         # or stale. 0 is correct for a first child and merely stale otherwise.
-        self._index = 0
+        self._index: int = 0
 
     @property
-    def parent_element(self):
+    def parent_element(self) -> Element | None:
         """The parent if it is an Element, otherwise ``None``."""
         return self.parent if isinstance(self.parent, Element) else None
 
     @property
-    def previous_sibling(self):
+    def previous_sibling(self) -> Node | None:
         return self._sibling(-1)
 
     @property
-    def next_sibling(self):
+    def next_sibling(self) -> Node | None:
         return self._sibling(1)
 
     @property
-    def previous_element_sibling(self):
+    def previous_element_sibling(self) -> Element | None:
         node = self.previous_sibling
         while node is not None and not isinstance(node, Element):
             node = node.previous_sibling
         return node
 
     @property
-    def next_element_sibling(self):
+    def next_element_sibling(self) -> Element | None:
         node = self.next_sibling
         while node is not None and not isinstance(node, Element):
             node = node.next_sibling
         return node
 
     @property
-    def text_content(self):
+    def text_content(self) -> str | None:
         return None
 
-    def remove(self):
+    def remove(self) -> None:
         """Detach this node from its parent. Does nothing if it has none."""
         if self.parent is not None:
             self.parent.child_nodes.remove(self)
             self.parent = None
 
-    def replace_with(self, *nodes):
+    def replace_with(self, *nodes: Node) -> None:
         """Replace this node with ``nodes``, in order.
 
         Does nothing when this node has no parent. A DocumentFragment in ``nodes``
@@ -83,7 +85,7 @@ class Node:
         self.remove()
         parent._insert_nodes(nodes, reference)
 
-    def clone(self, deep=False):
+    def clone(self, deep: bool = False) -> Self:
         """Return a copy of this node, detached from any parent.
 
         A shallow clone has no children. A deep clone copies the whole subtree.
@@ -122,38 +124,38 @@ class ParentNode(Node):
 
     __slots__ = ("child_nodes",)
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
-        self.child_nodes = []
+        self.child_nodes: list[Node] = []
 
     @property
-    def children(self):
+    def children(self) -> list[Element]:
         """Child elements only, in order."""
         return [node for node in self.child_nodes if isinstance(node, Element)]
 
-    def element_children(self):
+    def element_children(self) -> Iterator[Element]:
         return (node for node in self.child_nodes if isinstance(node, Element))
 
     @property
-    def text_content(self):
+    def text_content(self) -> str:
         """Concatenated data of every descendant Text node."""
         return "".join(
             node.data for node in self.descendants() if isinstance(node, Text)
         )
 
     @property
-    def child_text_content(self):
+    def child_text_content(self) -> str:
         """Concatenated data of direct child Text nodes only (DOM child text content)."""
         return "".join(node.data for node in self.child_nodes if isinstance(node, Text))
 
-    def append(self, node):
+    def append(self, node: Node) -> Node:
         """Append ``node`` as the last child, moving it if it already has a parent.
 
         A DocumentFragment is replaced by its children, in order.
         """
         return self.insert_before(node, None)
 
-    def insert_before(self, node, reference=None):
+    def insert_before(self, node: Node, reference: Node | None = None) -> Node:
         """Insert ``node`` before ``reference``, or append it when ``reference`` is None.
 
         A node that already has a parent is moved. A DocumentFragment is replaced
@@ -170,7 +172,7 @@ class ParentNode(Node):
         self._insert_nodes((node,), reference)
         return node
 
-    def replace_child(self, new, old):
+    def replace_child(self, new: Node, old: Node) -> Node:
         """Replace the child ``old`` with ``new`` and return ``old``.
 
         Raises ``HierarchyRequestError`` when ``old`` is not a child of this node
@@ -188,7 +190,7 @@ class ParentNode(Node):
         self._insert_nodes((new,), reference)
         return old
 
-    def descendants(self):
+    def descendants(self) -> Iterator[Node]:
         """Yield every descendant node in document order (not this node)."""
         stack = list(reversed(self.child_nodes))
         while stack:
@@ -197,7 +199,7 @@ class ParentNode(Node):
             if isinstance(node, ParentNode):
                 stack.extend(reversed(node.child_nodes))
 
-    def query_selector(self, selector):
+    def query_selector(self, selector: str) -> Element | None:
         """Return the first descendant element matching ``selector``, or ``None``.
 
         An ``Element`` is its own scoping root: ``:scope`` and a top-level
@@ -207,15 +209,20 @@ class ParentNode(Node):
         ``fastenough.css.selectors.SelectorError`` for an invalid selector.
         """
         scope = self if isinstance(self, Element) else None
-        return next(selectors.compile(selector).select(self, scope=scope), None)
+        return cast(
+            Element | None,
+            next(selectors.compile(selector).select(self, scope=scope), None),
+        )
 
-    def query_selector_all(self, selector):
+    def query_selector_all(self, selector: str) -> list[Element]:
         """Return every descendant element matching ``selector``, in document order.
 
         The scoping-root rules are those of ``query_selector``.
         """
         scope = self if isinstance(self, Element) else None
-        return list(selectors.compile(selector).select(self, scope=scope))
+        return cast(
+            list[Element], list(selectors.compile(selector).select(self, scope=scope))
+        )
 
     def _insert_node(self, node, reference):
         """Insert a single node without validating it."""
@@ -322,14 +329,14 @@ class Document(ParentNode):
 
     __slots__ = ("character_set", "mode")
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         # "no-quirks", "quirks" or "limited-quirks", set from the DOCTYPE by the
         # tree builder's "initial" insertion mode.
-        self.mode = "no-quirks"
-        self.character_set = "UTF-8"
+        self.mode: str = "no-quirks"
+        self.character_set: str = "UTF-8"
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return "<Document>"
 
     def _shallow_clone(self):
@@ -338,12 +345,14 @@ class Document(ParentNode):
         clone.character_set = self.character_set
         return clone
 
-    def create_element(self, name):
+    def create_element(self, name: str) -> Element:
         """Create a detached HTML element with a lowercase name."""
         _check_element_name(name, "element name")
         return _create_element(name)
 
-    def create_element_ns(self, namespace_uri, qualified_name):
+    def create_element_ns(
+        self, namespace_uri: str | None, qualified_name: str
+    ) -> Element:
         """Create a detached element in ``namespace_uri``.
 
         The name keeps its case outside the HTML namespace, so
@@ -358,42 +367,42 @@ class Document(ParentNode):
             )
         return _create_element(qualified_name, namespace_uri=namespace_uri)
 
-    def create_text_node(self, data):
+    def create_text_node(self, data: str) -> Text:
         """Create a detached Text node."""
         return Text(str(data))
 
-    def create_comment(self, data):
+    def create_comment(self, data: str) -> Comment:
         """Create a detached Comment node."""
         return Comment(str(data))
 
-    def create_document_fragment(self):
+    def create_document_fragment(self) -> DocumentFragment:
         """Create a detached, empty DocumentFragment."""
         return DocumentFragment()
 
     @property
-    def outer_html(self):
+    def outer_html(self) -> str:
         """The HTML serialization of the document and its children."""
         from .serialize import serialize_children
 
         return serialize_children(self)
 
     @property
-    def doctype(self):
+    def doctype(self) -> DocumentType | None:
         return next(
             (node for node in self.child_nodes if isinstance(node, DocumentType)), None
         )
 
     @property
-    def document_element(self):
+    def document_element(self) -> Element | None:
         """The root element (``<html>``), or ``None``."""
         return next(self.element_children(), None)
 
     @property
-    def head(self):
+    def head(self) -> Element | None:
         return self._html_child("head")
 
     @property
-    def body(self):
+    def body(self) -> Element | None:
         return self._html_child("body")
 
     def _html_child(self, name):
@@ -423,12 +432,17 @@ class Element(ParentNode):
         "namespace_uri",
     )
 
-    def __init__(self, local_name, attributes=None, namespace_uri=HTML_NAMESPACE):
+    def __init__(
+        self,
+        local_name: str,
+        attributes: Mapping[str, str] | None = None,
+        namespace_uri: str | None = HTML_NAMESPACE,
+    ) -> None:
         super().__init__()
-        self.namespace_uri = namespace_uri
+        self.namespace_uri: str | None = namespace_uri
         if namespace_uri == HTML_NAMESPACE:
-            self.local_name = local_name.lower()
-            self._attributes = {
+            self.local_name: str = local_name.lower()
+            self._attributes: dict[str, str] = {
                 name.lower(): value for name, value in (attributes or {}).items()
             }
         else:
@@ -436,15 +450,15 @@ class Element(ParentNode):
             self._attributes = dict(attributes or {})
         # Namespaced attributes are rare, so their namespaces live in a dict that
         # is created on first use.
-        self._attribute_namespaces = None
-        self._class_list = ClassList(self)
-        self.computed_style = {}
+        self._attribute_namespaces: dict[str, str] | None = None
+        self._class_list: ClassList = ClassList(self)
+        self.computed_style: dict[str, Any] = {}
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"<Element {self.local_name}>"
 
     @property
-    def tag_name(self):
+    def tag_name(self) -> str:
         """The tag name: the lowercase local name for HTML elements.
 
         Foreign elements keep the case of their local name, e.g.
@@ -455,16 +469,16 @@ class Element(ParentNode):
         return self.local_name
 
     @property
-    def attributes(self):
+    def attributes(self) -> MappingProxyType[str, str]:
         """Read-only mapping of qualified names to values, in source order."""
         return MappingProxyType(self._attributes)
 
-    def get_attribute(self, name):
+    def get_attribute(self, name: str) -> str | None:
         if self.namespace_uri == HTML_NAMESPACE:
             name = name.lower()
         return self._attributes.get(name)
 
-    def set_attribute(self, name, value):
+    def set_attribute(self, name: str, value: str) -> None:
         if self.namespace_uri == HTML_NAMESPACE:
             name = name.lower()
         self._attributes[name] = str(value)
@@ -473,19 +487,21 @@ class Element(ParentNode):
             # namespace it used to have.
             self._attribute_namespaces.pop(name, None)
 
-    def has_attribute(self, name):
+    def has_attribute(self, name: str) -> bool:
         if self.namespace_uri == HTML_NAMESPACE:
             name = name.lower()
         return name in self._attributes
 
-    def remove_attribute(self, name):
+    def remove_attribute(self, name: str) -> None:
         if self.namespace_uri == HTML_NAMESPACE:
             name = name.lower()
         self._attributes.pop(name, None)
         if self._attribute_namespaces is not None:
             self._attribute_namespaces.pop(name, None)
 
-    def set_attribute_ns(self, namespace_uri, qualified_name, value):
+    def set_attribute_ns(
+        self, namespace_uri: str | None, qualified_name: str, value: str
+    ) -> None:
         """Set ``qualified_name`` in ``namespace_uri`` to ``value``.
 
         Unlike ``set_attribute``, the name is never lowercased: the method
@@ -500,7 +516,9 @@ class Element(ParentNode):
         elif self._attribute_namespaces is not None:
             self._attribute_namespaces.pop(qualified_name, None)
 
-    def get_attribute_ns(self, namespace_uri, local_name):
+    def get_attribute_ns(
+        self, namespace_uri: str | None, local_name: str
+    ) -> str | None:
         """The value of the attribute with this namespace and local name."""
         if not namespace_uri:
             return self._attributes.get(local_name)
@@ -509,7 +527,7 @@ class Element(ParentNode):
                 return self._attributes.get(qualified_name)
         return None
 
-    def attribute_namespace_uri(self, qualified_name):
+    def attribute_namespace_uri(self, qualified_name: str) -> str | None:
         """The namespace URI recorded for ``qualified_name``, or ``None``.
 
         The name is the element's stored qualified name, without the HTML
@@ -520,15 +538,15 @@ class Element(ParentNode):
         return self._attribute_namespaces.get(qualified_name)
 
     @property
-    def id(self):
+    def id(self) -> str:
         return self._attributes.get("id", "")
 
     @property
-    def class_list(self):
+    def class_list(self) -> ClassList:
         """A live, set-like view of the ``class`` attribute."""
         return self._class_list
 
-    def matches(self, selector):
+    def matches(self, selector: str) -> bool:
         """Return whether this element matches ``selector``.
 
         The element is the scoping root: ``:scope`` and a top-level ``&``
@@ -537,14 +555,14 @@ class Element(ParentNode):
         return selectors.compile(selector).matches(self, scope=self)
 
     @property
-    def inner_html(self):
+    def inner_html(self) -> str:
         """The HTML serialization of this element's children."""
         from .serialize import serialize_children
 
         return serialize_children(self)
 
     @inner_html.setter
-    def inner_html(self, html):
+    def inner_html(self, html: str) -> None:
         """Replace this element's children with the fragment parsed from ``html``.
 
         The element itself is the parsing context, so e.g. setting it on a
@@ -561,7 +579,7 @@ class Element(ParentNode):
             target.append(child)
 
     @property
-    def outer_html(self):
+    def outer_html(self) -> str:
         """The HTML serialization of this element, including its tags."""
         from .serialize import serialize_element
 
@@ -592,14 +610,16 @@ class TemplateElement(Element):
 
     __slots__ = ("content",)
 
-    def __init__(self, local_name="template", attributes=None):
+    def __init__(
+        self, local_name: str = "template", attributes: Mapping[str, str] | None = None
+    ) -> None:
         super().__init__(local_name, attributes)
-        self.content = DocumentFragment()
+        self.content: DocumentFragment = DocumentFragment()
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"<TemplateElement {self.local_name}>"
 
-    def clone(self, deep=False):
+    def clone(self, deep: bool = False) -> Self:
         """Clone the element; a deep clone also clones the template contents."""
         clone = super().clone(deep)
         if deep:
@@ -637,11 +657,11 @@ class DocumentFragment(ParentNode):
 
     __slots__ = ()
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return "<DocumentFragment>"
 
     @property
-    def inner_html(self):
+    def inner_html(self) -> str:
         """The HTML serialization of this fragment's children."""
         from .serialize import serialize_children
 
@@ -657,13 +677,13 @@ class DocumentType(Node):
 
     __slots__ = ("name", "public_id", "system_id")
 
-    def __init__(self, name, public_id="", system_id=""):
+    def __init__(self, name: str, public_id: str = "", system_id: str = "") -> None:
         super().__init__()
-        self.name = name
-        self.public_id = public_id
-        self.system_id = system_id
+        self.name: str = name
+        self.public_id: str = public_id
+        self.system_id: str = system_id
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"<DocumentType {self.name}>"
 
     def _shallow_clone(self):
@@ -675,15 +695,15 @@ class CharacterData(Node):
 
     __slots__ = ("data",)
 
-    def __init__(self, data):
+    def __init__(self, data: str) -> None:
         super().__init__()
-        self.data = data
+        self.data: str = data
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"<{type(self).__name__} {self.data!r}>"
 
     @property
-    def text_content(self):
+    def text_content(self) -> str:
         return self.data
 
     def _shallow_clone(self):

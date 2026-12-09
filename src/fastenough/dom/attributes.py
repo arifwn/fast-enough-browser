@@ -1,6 +1,14 @@
 """Attribute helpers: the live ``ClassList`` view of an element's class attribute."""
 
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import TYPE_CHECKING
+
 from fastenough.css.selectors import split_ascii_whitespace
+
+if TYPE_CHECKING:
+    from .nodes import Element
 
 # ASCII whitespace, as defined by the HTML standard.
 _WHITESPACE = " \t\n\r\f"
@@ -16,22 +24,22 @@ class ClassList:
 
     __slots__ = ("_owner",)
 
-    def __init__(self, owner):
+    def __init__(self, owner: Element) -> None:
         self._owner = owner
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"ClassList({self._tokens()!r})"
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self._tokens())
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[str]:
         return iter(self._tokens())
 
-    def __contains__(self, token):
+    def __contains__(self, token: object) -> bool:
         return token in self._tokens()
 
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         tokens = self._tokens()
         if isinstance(other, ClassList):
             return tokens == other._tokens()
@@ -41,7 +49,7 @@ class ClassList:
             return set(tokens) == other
         return NotImplemented
 
-    def add(self, *tokens):
+    def add(self, *tokens: str) -> None:
         """Add each token that is not present yet, preserving existing order."""
         for token in tokens:
             _check_token(token)
@@ -51,14 +59,14 @@ class ClassList:
                 current.append(token)
         self._write(current)
 
-    def remove(self, *tokens):
+    def remove(self, *tokens: str) -> None:
         """Remove each token that is present. Unknown tokens are ignored."""
         for token in tokens:
             _check_token(token)
         removed = set(tokens)
         self._write([token for token in self._tokens() if token not in removed])
 
-    def toggle(self, token, force=None):
+    def toggle(self, token: str, force: bool | None = None) -> bool:
         """Toggle ``token`` and return whether it is present afterwards.
 
         With ``force`` set, add the token when truthy and remove it otherwise.
@@ -83,7 +91,7 @@ class ClassList:
         self._write(current)
         return False
 
-    def replace(self, token, new_token):
+    def replace(self, token: str, new_token: str) -> bool:
         """Replace ``token`` with ``new_token``.
 
         Returns ``True`` when ``token`` was present, ``False`` otherwise.

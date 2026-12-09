@@ -77,7 +77,9 @@ This module must not import ``dom``; it reads the component-value classes from
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from . import parser as _parser
 from . import tokenizer as _tokens
@@ -143,7 +145,7 @@ class Length:
     value: float
     unit: str
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Length({self.value}, {self.unit!r})"
 
 
@@ -153,7 +155,7 @@ class Percentage:
 
     value: float
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Percentage({self.value})"
 
 
@@ -170,7 +172,7 @@ class Number:
 
     value: float
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Number({self.value})"
 
 
@@ -242,7 +244,7 @@ class Calc:
     def _key(self):
         return (_signed_key(self.expression), self.minimum, self.maximum)
 
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         # Equality and hashing keep the sign of every zero in the tree, so
         # the cascade's style sharing never merges two values that resolve
         # differently, such as ``1px * 1px / min(0%, 0px * -1)`` and
@@ -251,10 +253,10 @@ class Calc:
             return NotImplemented
         return self._key() == other._key()
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         return hash(self._key())
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return (
             f"Calc({self.expression!r}, "
             f"minimum={self.minimum!r}, maximum={self.maximum!r})"
@@ -279,7 +281,7 @@ class Color:
         object.__setattr__(self, "b", float(self.b))
         object.__setattr__(self, "alpha", float(self.alpha))
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Color({self.r}, {self.g}, {self.b}, alpha={self.alpha})"
 
 
@@ -316,7 +318,7 @@ class ColorFunction:
         if self.alpha is not None:
             object.__setattr__(self, "alpha", float(self.alpha))
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"ColorFunction({self.space!r}, {self.channels!r}, alpha={self.alpha})"
 
 
@@ -337,7 +339,7 @@ class ColorMix:
     hue: str
     items: tuple
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"ColorMix({self.space!r}, {self.hue!r}, {self.items!r})"
 
 
@@ -353,7 +355,7 @@ class GenericFamily:
 
     keyword: str
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"GenericFamily({self.keyword!r})"
 
 
@@ -369,7 +371,7 @@ class QuoteKeyword:
 
     keyword: str
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"QuoteKeyword({self.keyword!r})"
 
 
@@ -385,7 +387,7 @@ class AttrValue:
 
     name: str
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"AttrValue({self.name!r})"
 
 
@@ -396,7 +398,7 @@ class Angle:
     value: float
     unit: str
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Angle({self.value}, {self.unit!r})"
 
 
@@ -407,7 +409,7 @@ class Time:
     value: float
     unit: str
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Time({self.value}, {self.unit!r})"
 
 
@@ -424,7 +426,7 @@ class CubicBezier:
     x2: float
     y2: float
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"CubicBezier({self.x1}, {self.y1}, {self.x2}, {self.y2})"
 
 
@@ -441,7 +443,7 @@ class Steps:
     count: int
     position: str
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Steps({self.count}, {self.position!r})"
 
 
@@ -457,7 +459,7 @@ class LinearEasing:
 
     points: tuple
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"LinearEasing({self.points!r})"
 
 
@@ -477,7 +479,7 @@ class TransformFunction:
     name: str
     arguments: tuple
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"TransformFunction({self.name!r}, {self.arguments!r})"
 
 
@@ -487,7 +489,7 @@ class URL:
 
     value: str
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"URL({self.value!r})"
 
 
@@ -505,7 +507,7 @@ class Position:
     x: object
     y: object
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Position({self.x!r}, {self.y!r})"
 
 
@@ -516,7 +518,7 @@ class ColorStop:
     color: Color | str
     positions: tuple = ()
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"ColorStop({self.color!r}, {self.positions!r})"
 
 
@@ -526,7 +528,7 @@ class ColorHint:
 
     position: object
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"ColorHint({self.position!r})"
 
 
@@ -574,7 +576,7 @@ class Flex:
 
     value: float
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"Flex({self.value})"
 
 
@@ -585,7 +587,7 @@ class TrackMinMax:
     min: object
     max: object
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"TrackMinMax({self.min!r}, {self.max!r})"
 
 
@@ -595,7 +597,7 @@ class TrackFitContent:
 
     limit: object
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"TrackFitContent({self.limit!r})"
 
 
@@ -612,7 +614,7 @@ class TrackRepeat:
     count: object
     tracks: object
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"TrackRepeat({self.count!r}, {self.tracks!r})"
 
 
@@ -626,7 +628,7 @@ class GridTrackList:
     line_names: tuple
     tracks: tuple
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"GridTrackList({self.line_names!r}, {self.tracks!r})"
 
 
@@ -640,7 +642,7 @@ class GridSubgrid:
 
     line_names: tuple = ()
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"GridSubgrid({self.line_names!r})"
 
 
@@ -652,7 +654,7 @@ class GridLine:
     integer: object
     ident: str | None
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"GridLine({self.span!r}, {self.integer!r}, {self.ident!r})"
 
 
@@ -687,7 +689,7 @@ def _significant(values):
     return [item for item in values if getattr(item, "type", None) != "whitespace"]
 
 
-def parse_number(component_values):
+def parse_number(component_values: Sequence[Any]) -> float | Calc | None:
     """Parse a single ``<number>``; return ``int``/``float`` or ``None``.
 
     A math function that type-checks as a ``<number>`` returns a
@@ -708,7 +710,7 @@ def parse_number(component_values):
     return None
 
 
-def parse_length(component_values):
+def parse_length(component_values: Sequence[Any]) -> Length | Calc | None:
     """Parse a ``<length>``; unitless zero is a length. Return ``Length``,
     a :class:`Calc` math function, or ``None``."""
     if component_values is None:
@@ -731,7 +733,9 @@ def parse_length(component_values):
     return None
 
 
-def parse_length_percentage(component_values):
+def parse_length_percentage(
+    component_values: Sequence[Any],
+) -> Length | Percentage | Calc | None:
     """Parse a ``<length-percentage>``; return ``Length``, ``Percentage``,
     a :class:`Calc` math function, or ``None``."""
     if component_values is None:
@@ -1150,7 +1154,9 @@ def _parse_hex(value):
 MAX_COLOR_FUNCTION_DEPTH = 32
 
 
-def parse_color(component_values, _depth=0):
+def parse_color(
+    component_values: Sequence[Any], _depth: int = 0
+) -> Color | ColorFunction | ColorMix | str | None:
     """Parse a ``<color>``; return ``Color``, ``ColorFunction``, ``ColorMix``,
     ``"currentcolor"`` or ``None``.
 
@@ -1699,7 +1705,7 @@ def _carry_missing(color, space, converted):
     return tuple(result)
 
 
-def convert_color(color, space):
+def convert_color(color: Color | ColorFunction, space: str) -> Color | ColorFunction:
     """Convert ``color`` (a :class:`Color` or :class:`ColorFunction`) to
     ``space``. Returns a :class:`ColorFunction` for non-legacy spaces and a
     :class:`Color` for the legacy sRGB forms when every component is present.
@@ -1733,7 +1739,7 @@ def _from_space(channels, alpha, space):
     return ColorFunction(space, channels, alpha)
 
 
-def is_color(value) -> bool:
+def is_color(value: Any) -> bool:
     """Whether ``value`` is a color this engine understands."""
     return isinstance(value, (Color, ColorFunction, ColorMix)) or (
         value == "currentcolor"
@@ -1831,7 +1837,9 @@ def _interpolate(a, b, progress, space, hue_method):
     return tuple(result), alpha
 
 
-def mix_colors(mix, currentcolor=None):
+def mix_colors(
+    mix: ColorMix, currentcolor: Color | None = None
+) -> Color | ColorFunction | None:
     """Resolve a :class:`ColorMix` to a plain color (CSS Color 5 §3.3)."""
     assert isinstance(mix, ColorMix)
     items = []
@@ -1879,7 +1887,9 @@ def _mix_result(channels, alpha, space):
     return ColorFunction(space, channels, alpha)
 
 
-def resolve_color(color, currentcolor=None):
+def resolve_color(
+    color: Any, currentcolor: Color | None = None
+) -> Color | ColorFunction | None:
     """The computed form of a specified color.
 
     ``currentcolor`` becomes the element's computed color, and a
@@ -2235,7 +2245,7 @@ def _serialize_color_mix(mix) -> str:
     return f"color-mix({prefix}{', '.join(arguments)})"
 
 
-def serialize_color(color) -> str:
+def serialize_color(color: Color | ColorFunction | ColorMix | str) -> str:
     """Serialize a color the way CSSOM serializes an sRGB value.
 
     Integer channels print without a decimal point; alpha 1 uses ``rgb()``,
@@ -2331,7 +2341,7 @@ def _angle_token(item):
     return None
 
 
-def parse_angle(component_values):
+def parse_angle(component_values: Sequence[Any]) -> Angle | Calc | None:
     """Parse one ``<angle>`` (a unitless zero included); return :class:`Angle`,
     a :class:`Calc` for a math function (step 9c) or ``None``."""
     if component_values is None:
@@ -2365,7 +2375,9 @@ def _angle_percentage_token(item):
     return None
 
 
-def parse_angle_percentage(component_values):
+def parse_angle_percentage(
+    component_values: Sequence[Any],
+) -> Angle | Percentage | Calc | None:
     """Parse one ``<angle-percentage>`` (a unitless zero included)."""
     if component_values is None:
         return None
@@ -2393,7 +2405,7 @@ def _time_token(item):
     return None
 
 
-def parse_time(component_values):
+def parse_time(component_values: Sequence[Any]) -> Time | Calc | None:
     """Parse one ``<time>``; return :class:`Time`, a :class:`Calc` for a
     math function, or ``None``. CSS Values 4 has no unitless zero."""
     if component_values is None:
@@ -2572,7 +2584,9 @@ def _parse_linear(function):
     return LinearEasing(tuple(canonical))
 
 
-def parse_easing_function(component):
+def parse_easing_function(
+    component: Any,
+) -> str | CubicBezier | Steps | LinearEasing | None:
     """Parse one ``<easing-function>`` (CSS Easing 2 section 2).
 
     ``linear`` and the four cubic-bezier keywords stay keywords;
@@ -2734,7 +2748,7 @@ def transform_argument_kind(name, index):
     return spec[2][index]
 
 
-def parse_transform_function(component):
+def parse_transform_function(component: Any) -> TransformFunction | None:
     """Parse one ``<transform-function>`` of CSS Transforms 1 or 2.
 
     Function names and their commas are grammar, not whitespace: every
@@ -2765,7 +2779,9 @@ def parse_transform_function(component):
     return TransformFunction(name, tuple(parsed))
 
 
-def parse_transform_list(component_values):
+def parse_transform_list(
+    component_values: Sequence[Any],
+) -> tuple[TransformFunction, ...] | str | None:
     """Parse ``none | <transform-list>``: ``"none"`` or a tuple of
     :class:`TransformFunction` in source order."""
     if component_values is None:
@@ -2944,7 +2960,9 @@ def _parse_position_prefix(items, *, background=False):
     return None, 0
 
 
-def parse_position(component_values, *, background=False):
+def parse_position(
+    component_values: Sequence[Any], *, background: bool = False
+) -> Position | None:
     """Parse a complete ``<position>``, or ``<bg-position>`` (which adds the
     three-value form) with ``background=True``.
 
@@ -2963,7 +2981,9 @@ def parse_position(component_values, *, background=False):
     return position
 
 
-def parse_transform_origin(component_values):
+def parse_transform_origin(
+    component_values: Sequence[Any],
+) -> tuple[Any, ...] | None:
     """Parse ``transform-origin``: a two-axis :class:`Position` and a Z
     :class:`Length` (the default ``0px``).
 
@@ -3319,7 +3339,9 @@ def _parse_gradient(function, name):
     return ConicGradient(angle, position, stops, interpolation, repeating)
 
 
-def parse_image(component_values):
+def parse_image(
+    component_values: Sequence[Any],
+) -> URL | LinearGradient | RadialGradient | ConicGradient | str | None:
     """Parse one ``<image>``: ``url()`` or a CSS Images 3/4 gradient.
 
     Returns :class:`URL`, :class:`LinearGradient`, :class:`RadialGradient` or

@@ -118,13 +118,16 @@ behaves as ``unset``; it does not fall back to an earlier declaration.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from . import parser, properties, selectors, values
 from ._states import is_html
 from .media import MediaContext
+from .protocols import SelectableElement
 from .stylesheet import (
+    AnonymousLayer,
     ImportRule,
     KeyframesRule,
     LayerBlockRule,
@@ -608,7 +611,7 @@ class MatchedRule:
     layer: tuple = ()
 
 
-class ComputedStyle(Mapping):
+class ComputedStyle(Mapping[str, Any]):
     """The computed style of one element: a read-only mapping.
 
     Keys are every supported longhand name plus any custom properties the
@@ -636,7 +639,12 @@ class ComputedStyle(Mapping):
         "_values",
     )
 
-    def __init__(self, values, has_custom=False, custom_sizes=None):
+    def __init__(
+        self,
+        values: Mapping[str, Any],
+        has_custom: bool = False,
+        custom_sizes: Mapping[str, int] | None = None,
+    ) -> None:
         self._values = values
         self._has_custom = has_custom
         self._custom_sizes = {} if custom_sizes is None else custom_sizes
@@ -653,16 +661,16 @@ class ComputedStyle(Mapping):
         # name the attributes.
         self._element_dependent = False
 
-    def __getitem__(self, name):
+    def __getitem__(self, name: str) -> Any:
         return self._values[name]
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[str]:
         return iter(self._values)
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self._values)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"ComputedStyle({len(self._values)} properties)"
 
 
@@ -781,12 +789,12 @@ class StyleResolver:
 
     def __init__(
         self,
-        user_agent=_DEFAULT_USER_AGENT,
-        user=(),
-        author=(),
-        viewport=None,
-        media=None,
-    ):
+        user_agent: Any = _DEFAULT_USER_AGENT,
+        user: StyleSheet | Iterable[StyleSheet] | None = (),
+        author: StyleSheet | Iterable[StyleSheet] | None = (),
+        viewport: tuple[int | float, int | float] | None = None,
+        media: MediaContext | None = None,
+    ) -> None:
         if user_agent is _DEFAULT_USER_AGENT:
             user_agent = default_stylesheet()
         self.stylesheets = {
@@ -927,7 +935,7 @@ class StyleResolver:
             for origin, rules in best.items()
         }
 
-    def keyframes(self, name):
+    def keyframes(self, name: str) -> KeyframesRule | None:
         """The winning :class:`KeyframesRule` named ``name``, or ``None``.
 
         Names are case-sensitive (CSS Animations 1 section 3). The lookup
@@ -1070,7 +1078,9 @@ class StyleResolver:
                     )
             stack.extend((child, rule_sheet) for child in reversed(rule.rules))
 
-    def layer_order(self, origin=Origin.AUTHOR):
+    def layer_order(
+        self, origin: Origin = Origin.AUTHOR
+    ) -> tuple[tuple[str | AnonymousLayer, ...], ...]:
         """The explicit cascade layers of ``origin``, lowest precedence first.
 
         Paths are tuples of name segments and
@@ -1374,7 +1384,9 @@ class StyleResolver:
             self._pseudo_matched_cache[key] = cached
         return cached
 
-    def matched_rules(self, element, pseudo_element=None):
+    def matched_rules(
+        self, element: SelectableElement, pseudo_element: str | None = None
+    ) -> list[MatchedRule]:
         """Every rule that matched ``element``, lowest precedence first.
 
         The inline ``style`` attribute, when present, is the last entry as a
@@ -1402,7 +1414,9 @@ class StyleResolver:
         matched, _ = self._matched_with_signature(element, name)
         return list(matched)
 
-    def cascaded_values(self, element, pseudo_element=None):
+    def cascaded_values(
+        self, element: SelectableElement, pseudo_element: str | None = None
+    ) -> dict[str, properties.LonghandDeclaration]:
         """Return ``{longhand: winning LonghandDeclaration}`` for ``element``.
 
         Shorthands are expanded and invalid declarations are dropped before
@@ -2001,7 +2015,9 @@ class StyleResolver:
         style._element_dependent = _content_depends_on_element(cascaded)
         return style
 
-    def computed_style(self, element, pseudo_element=None):
+    def computed_style(
+        self, element: SelectableElement, pseudo_element: str | None = None
+    ) -> ComputedStyle:
         """Return the element's :class:`ComputedStyle`.
 
         The parent's style is needed first, so the resolver walks up to the

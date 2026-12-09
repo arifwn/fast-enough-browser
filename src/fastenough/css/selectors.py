@@ -256,7 +256,9 @@ prefixes such as ``svg|rect`` are not supported.
 
 import functools
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from typing import Any
 
 # The namespace checks shared with ``_states`` (which copies the HTML
 # namespace URI from Infra instead of importing it from ``dom``: css must
@@ -271,6 +273,7 @@ from ._states import (
 from ._states import (
     is_html as _is_html,
 )
+from .protocols import SelectableElement, SelectableRoot
 
 # Selectors are ASCII case-insensitive: str.lower() would also fold
 # non-ASCII letters, so ":lin\212A" (KELVIN SIGN) would become ":link".
@@ -762,7 +765,14 @@ class ComplexSelector:
                     break
         return tuple(keys)
 
-    def matches(self, element, cache=None, *, scope=None, pseudo_element=None) -> bool:
+    def matches(
+        self,
+        element: SelectableElement,
+        cache: dict[Any, Any] | None = None,
+        *,
+        scope: SelectableElement | None = None,
+        pseudo_element: str | None = None,
+    ) -> bool:
         """Whether ``element`` matches; ``cache`` is shared across inner matches.
 
         ``scope`` is the scoping root element for ``:scope`` and a top-level
@@ -829,15 +839,22 @@ class Selector:
 
     __slots__ = ("scoped", "selectors", "text")
 
-    def __init__(self, text: str, selectors: tuple[ComplexSelector, ...]):
-        self.text = text
-        self.selectors = selectors
-        self.scoped = any(selector.scoped for selector in selectors)
+    def __init__(self, text: str, selectors: tuple[ComplexSelector, ...]) -> None:
+        self.text: str = text
+        self.selectors: tuple[ComplexSelector, ...] = selectors
+        self.scoped: bool = any(selector.scoped for selector in selectors)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"<Selector {self.text!r}>"
 
-    def matches(self, element, cache=None, *, scope=None, pseudo_element=None) -> bool:
+    def matches(
+        self,
+        element: SelectableElement,
+        cache: dict[Any, Any] | None = None,
+        *,
+        scope: SelectableElement | None = None,
+        pseudo_element: str | None = None,
+    ) -> bool:
         """Return whether ``element`` matches any selector in the list.
 
         ``cache`` is passed to the inner selectors; one dict may be shared
@@ -870,7 +887,9 @@ class Selector:
             if selector.pseudo_element == pseudo_element
         )
 
-    def select(self, root, *, scope=None):
+    def select(
+        self, root: SelectableRoot, *, scope: SelectableElement | None = None
+    ) -> Iterator[SelectableElement]:
         """Yield matching descendants of ``root`` (not ``root`` itself) in document order.
 
         ``scope`` is the scoping root element for ``:scope`` and a top-level
@@ -913,7 +932,7 @@ def compile(text: str, *, strict: bool = False) -> Selector:
     return Selector(text, tuple(_Parser(text, strict=strict).parse()))
 
 
-def compile_relative(text: str, parent) -> Selector:
+def compile_relative(text: str, parent: Selector | None) -> Selector:
     """Parse a ``<relative-selector-list>`` against ``parent``.
 
     ``parent`` is a compiled :class:`Selector` or ``None``. Each item is

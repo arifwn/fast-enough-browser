@@ -27,7 +27,9 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any
 
 from . import parser, properties, tokenizer, values
 
@@ -1022,16 +1024,16 @@ class MediaQueryList:
 
     __slots__ = ("queries",)
 
-    def __init__(self, queries):
+    def __init__(self, queries: Iterable[MediaQuery]) -> None:
         self.queries = tuple(queries)
 
-    def __str__(self):
+    def __str__(self) -> str:
         return ", ".join(str(query) for query in self.queries)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"MediaQueryList({self!s})"
 
-    def matches(self, context):
+    def matches(self, context: MediaContext) -> bool:
         """Whether any query matches; an empty list matches.
 
         A query that evaluates to unknown counts as false, per the spec.
@@ -1041,7 +1043,7 @@ class MediaQueryList:
         return any(query.matches(context) for query in self.queries)
 
 
-def parse_media_query_list(source):
+def parse_media_query_list(source: str | Iterable[Any]) -> MediaQueryList:
     """Parse a string or component values into a :class:`MediaQueryList`.
 
     Each comma-separated entry is parsed independently. An entry that does

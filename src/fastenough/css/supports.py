@@ -28,6 +28,9 @@ two-argument form checks a property and value without the cascade.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import Any
+
 from . import parser, properties, selectors, tokenizer
 
 __all__ = [
@@ -186,14 +189,14 @@ class SupportsCondition:
 
     __slots__ = ("_node", "matches")
 
-    def __init__(self, node):
+    def __init__(self, node: Any) -> None:
         self._node = node
-        self.matches = bool(node.evaluate())
+        self.matches: bool = bool(node.evaluate())
 
-    def __str__(self):
+    def __str__(self) -> str:
         return str(self._node)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"SupportsCondition({self!s})"
 
 
@@ -324,7 +327,7 @@ def _parse_condition(items, allow_or, depth=0):
     return terms[0]
 
 
-def parse_supports_condition(source):
+def parse_supports_condition(source: str | Sequence[Any]) -> SupportsCondition | None:
     """Parse ``source`` into a :class:`SupportsCondition`, or return ``None``.
 
     ``source`` is a string or a list of component values. ``None`` means the
@@ -372,7 +375,7 @@ def _supports_declaration(property_name, value):
     return properties.parse_declaration(name, value) is not None
 
 
-def supports(property_or_condition, value=_MISSING):
+def supports(property_or_condition: str, value: Any = _MISSING) -> bool:
     """The ``CSS.supports()`` algorithm.
 
     With one argument, it is a condition text: the text is tried as a
