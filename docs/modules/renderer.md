@@ -65,7 +65,7 @@ renderer.write_png(buf, "out.png")
 element = page.element_at(x=120, y=48)
 ```
 
-A `Page` holds the document and its `css.StyleResolver` (built from `css.document_stylesheets(document)` and a `css.media.MediaContext` for the viewport when none is given). Layouts are per measurer and width: `TextBackend.render` lays the page out with a `CellMeasurer` at `columns × 8` CSS pixels, the raster backend with the bitmap font's measurer at its pixel width.
+A `Page` collects `css.document_stylesheets(document, url=url)` once and keeps one `css.StyleResolver` per layout width, each built with a `css.media.MediaContext` of that width (height 720, the `MediaContext` default), because media queries and viewport units are evaluated when a resolver is built. `viewport_width` is only the width `page.layout()` uses by default. Layouts are per measurer and width: `TextBackend.render` asks for the `columns × 8` CSS pixel layout with a `CellMeasurer`, which gets its own resolver, and the raster backend uses the bitmap font's measurer at its pixel width. A caller-supplied `resolver=` is used as is for every width. `measurer=None` means `CellMeasurer` in step 1a; step 1b may change that default to the bitmap font's measurer.
 
 `Surface` protocol sketch for `ui` backends:
 
@@ -88,6 +88,7 @@ One layout engine serves every backend ([ADR 0006](../adr/0006-renderer-display-
 - Character widths: East Asian width W and F take two columns, general categories Mn, Me and Cf take none (they attach to the previous cell), everything else takes one, Ambiguous included.
 - Snapping happens inside layout, through the measurer's `snap_inline(px)` and `snap_block(px)` (the identity for raster measurers), never in the backend. It applies to margins, padding, border widths and explicit sizes, so every border box starts and ends on the grid. Rounding is half up (`floor(px / unit + 0.5)`), not Python's `round`: the body's 8px margin becomes one column and one row, `p { margin: 1em }` one blank line, `padding-left: 5px` one column.
 - A border width snaps like any length, so a 1px border disappears. Drawing borders with box-drawing characters is a later `TextBackend` feature.
+- Default colors stay unset: a cell's `fg` is `None` when it equals the default text color (CanvasText, black in css's light-scheme table) and its `bg` is `None` when it equals Canvas (white) or is transparent, so a page without author colors produces no color escape sequences and keeps the terminal's own theme. Whether to show page colors in full, foreground only or not at all is `ui`'s choice ([modules/ui.md](ui.md), Open questions).
 - `<img>` shows its `alt` text in brackets (`[logo]`, nothing for an empty alt) until step 1c draws images as cell art.
 
 ## Internal structure
