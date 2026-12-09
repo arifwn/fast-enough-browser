@@ -57,6 +57,10 @@ class TextMeasurer(Protocol):
         """Return the advance width of a single space in CSS pixels."""
         ...
 
+    def font_metrics(self, style: Mapping[str, Any]) -> TextMetrics:
+        """Return font ascent, descent, and normal line height in CSS pixels."""
+        ...
+
     def snap_inline(self, px: float) -> float:
         """Snap an inline-axis length in CSS pixels."""
         ...
@@ -112,6 +116,15 @@ class CellMeasurer:
     def space_width(self, style: Mapping[str, Any]) -> float:
         """Return the fixed column width in CSS pixels."""
         return float(self.cell_width)
+
+    def font_metrics(self, style: Mapping[str, Any]) -> TextMetrics:
+        """Return fixed cell ascent/descent so every line box stays one row tall."""
+        return TextMetrics(
+            width=float(self.cell_width),
+            height=float(self.cell_height),
+            ascent=float(self.cell_height),
+            descent=0.0,
+        )
 
     def snap_inline(self, px: float) -> float:
         """Snap ``px`` to the nearest column boundary, rounding half up."""

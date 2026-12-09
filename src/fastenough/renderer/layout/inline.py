@@ -95,12 +95,22 @@ class _LineItem:
         self.is_tab = is_tab
 
 
+def _inline_box_extents(
+    style: Mapping[str, Any], measurer: TextMeasurer
+) -> tuple[float, float]:
+    """Return ``(above_baseline, below_baseline)`` for ``style`` (CSS 2.2 §10.8)."""
+    fm = measurer.font_metrics(style)
+    lh = measurer.line_height(style)
+    half_leading = (lh - (fm.ascent + fm.descent)) / 2.0
+    return fm.ascent + half_leading, fm.descent + half_leading
+
+
 def _flush_line(
     items: list[_LineItem],
     y: float,
     line_x_start: float,
     content_width: float,
-    default_line_height: float,
+    block_style: Mapping[str, Any],
     align: str,
     forced_break: bool,
     is_last_line: bool,
@@ -115,12 +125,25 @@ def _flush_line(
         else:
             break
 
-    line_h = default_line_height
+    max_above, max_below = _inline_box_extents(block_style, measurer)
     total_w = 0.0
+    seen_styles: set[int] = {id(block_style)}
     for it in items:
-        h = measurer.line_height(it.style)
-        line_h = max(line_h, h)
+        if id(it.style) not in seen_styles:
+            seen_styles.add(id(it.style))
+            above, below = _inline_box_extents(it.style, measurer)
+            max_above = max(max_above, above)
+            max_below = max(max_below, below)
+        for anc in it.ancestors:
+            if id(anc.style) not in seen_styles:
+                seen_styles.add(id(anc.style))
+                above, below = _inline_box_extents(anc.style, measurer)
+                max_above = max(max_above, above)
+                max_below = max(max_below, below)
         total_w += it.width
+
+    line_h = max(0.0, max_above + max_below)
+    baseline = y + max_above
 
     extra = max(0.0, content_width - (line_x_start + total_w))
 
@@ -169,6 +192,7 @@ def _flush_line(
                 pending_style,
                 pending_box,
                 pending_ancestors,
+                baseline=baseline,
             )
         )
         pending_parts.clear()
@@ -184,6 +208,7 @@ def _flush_line(
                     it.style,
                     it.box,
                     it.ancestors,
+                    baseline=baseline,
                 )
             )
         elif (
@@ -206,7 +231,7 @@ def _flush_line(
     _emit_pending()
 
     line_rect = Rect(offset_x, y, total_w, line_h)
-    return LineBox(line_rect, fragments), line_h
+    return LineBox(line_rect, fragments, baseline=baseline), line_h
 
 
 def layout_inline(
@@ -229,7 +254,6 @@ def layout_inline(
         block.lines = []
         return 0.0
 
-    default_lh = measurer.line_height(block.style)
     raw_indent = block.style["text-indent"]
     text_indent = measurer.snap_inline(_resolve_length_pct(raw_indent, content_width))
 
@@ -269,7 +293,7 @@ def layout_inline(
             y,
             line_start_x,
             content_width,
-            default_lh,
+            block.style,
             resolved_align,
             forced_break=forced_break,
             is_last_line=is_last_line,

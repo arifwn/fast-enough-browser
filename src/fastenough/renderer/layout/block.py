@@ -489,9 +489,11 @@ def _shift_lines(box: BlockBox, dx: float, dy: float) -> None:
     for line in box.lines:
         lr = line.rect
         line.rect = Rect(lr.x + dx, lr.y + dy, lr.width, lr.height)
+        line.baseline += dy
         for frag in line.fragments:
             fr = frag.rect
             frag.rect = Rect(fr.x + dx, fr.y + dy, fr.width, fr.height)
+            frag.baseline += dy
 
 
 def layout_block_tree(

@@ -1,7 +1,209 @@
-"""Display list command types (step 1b, ADR 0006).
+"""Backend-independent display list commands (step 1b, ADR 0006).
 
-Planned: a flat, backend-independent list of immutable drawing commands:
-fill rectangle, border, text run (with enough font information for a PDF
-writer to embed the font), image, and push/pop clip and transform. Display
-lists are compared in tests instead of pixels.
+A :class:`DisplayList` is an immutable, flat sequence of drawing commands in
+CSS pixel page coordinates:
+
+- :class:`FillRect`: solid or translucent rectangle fill.
+- :class:`DrawBorder`: four-sided box border (border box, widths, colors, styles).
+- :class:`DrawText`: text run positioned at its baseline start, carrying a
+  :class:`FontSpec` with enough metadata for raster and PDF backends.
+- :class:`DrawLine`: line segment (used for text decorations).
+- :class:`PushClip` / :class:`PopClip`: axis-aligned clip rectangle stack.
+
+Colors are ``(r, g, b, a)`` integer tuples in ``0..255`` with straight
+(non-premultiplied) alpha. :meth:`DisplayList.dump` produces a deterministic
+line-oriented text representation for golden tests.
 """
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from typing import Any, TypeAlias
+
+from fastenough.css import values
+
+from .geometry import Edges, Point, Rect
+
+RGBA: TypeAlias = tuple[int, int, int, int]
+
+__all__ = [
+    "RGBA",
+    "DisplayCommand",
+    "DisplayList",
+    "DrawBorder",
+    "DrawLine",
+    "DrawText",
+    "FillRect",
+    "FontSpec",
+    "PopClip",
+    "PushClip",
+    "color_to_rgba",
+]
+
+
+def color_to_rgba(color_val: Any) -> RGBA | None:
+    """Convert a computed CSS color to clamped ``(r, g, b, a)`` ints or ``None``."""
+    if isinstance(color_val, values.ColorFunction):
+        c = values.convert_color(color_val, "srgb")
+    elif isinstance(color_val, values.Color):
+        c = color_val
+    else:
+        return None
+    if c.alpha <= 0.0:
+        return None
+    a = max(0, min(255, round(c.alpha * 255.0)))
+    if a == 0:
+        return None
+    r = max(0, min(255, round(c.r)))
+    g = max(0, min(255, round(c.g)))
+    b = max(0, min(255, round(c.b)))
+    return (r, g, b, a)
+
+
+def _fmt_num(v: float) -> str:
+    if v == 0.0:
+        return "0"
+    if v.is_integer():
+        return str(int(v))
+    return f"{v:.4f}".rstrip("0").rstrip(".")
+
+
+def _fmt_rect(r: Rect) -> str:
+    return (
+        f"({_fmt_num(r.x)}, {_fmt_num(r.y)}, {_fmt_num(r.width)}, {_fmt_num(r.height)})"
+    )
+
+
+def _fmt_color(c: RGBA | None) -> str:
+    if c is None:
+        return "none"
+    return f"rgba({c[0]}, {c[1]}, {c[2]}, {c[3]})"
+
+
+@dataclass(frozen=True, slots=True)
+class FontSpec:
+    """Font metadata attached to a :class:`DrawText` command."""
+
+    size: float
+    weight: int
+    style: str
+    key: str
+
+
+@dataclass(frozen=True, slots=True)
+class FillRect:
+    """Fill an axis-aligned rectangle with a solid or translucent color."""
+
+    rect: Rect
+    color: RGBA
+
+
+@dataclass(frozen=True, slots=True)
+class DrawBorder:
+    """Draw a four-sided box border around ``rect`` (the border box)."""
+
+    rect: Rect
+    widths: Edges
+    colors: tuple[RGBA | None, RGBA | None, RGBA | None, RGBA | None]
+    styles: tuple[str, str, str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class DrawText:
+    """Draw ``text`` with baseline start at ``origin``."""
+
+    origin: Point
+    text: str
+    font: FontSpec
+    color: RGBA
+
+
+@dataclass(frozen=True, slots=True)
+class DrawLine:
+    """Draw a line segment from ``start`` to ``end``."""
+
+    start: Point
+    end: Point
+    thickness: float
+    color: RGBA
+    style: str = "solid"
+
+
+@dataclass(frozen=True, slots=True)
+class PushClip:
+    """Push an axis-aligned clip rectangle onto the clip stack."""
+
+    rect: Rect
+
+
+@dataclass(frozen=True, slots=True)
+class PopClip:
+    """Pop the top clip rectangle from the clip stack."""
+
+
+DisplayCommand: TypeAlias = (
+    FillRect | DrawBorder | DrawText | DrawLine | PushClip | PopClip
+)
+
+
+def _dump_command(cmd: DisplayCommand) -> str:
+    if isinstance(cmd, FillRect):
+        return f"FillRect {_fmt_rect(cmd.rect)} {_fmt_color(cmd.color)}"
+    if isinstance(cmd, DrawBorder):
+        w = cmd.widths
+        widths_s = (
+            f"({_fmt_num(w.top)}, {_fmt_num(w.right)}, "
+            f"{_fmt_num(w.bottom)}, {_fmt_num(w.left)})"
+        )
+        colors_s = "(" + ", ".join(_fmt_color(c) for c in cmd.colors) + ")"
+        styles_s = "(" + ", ".join(cmd.styles) + ")"
+        return f"DrawBorder {_fmt_rect(cmd.rect)} widths={widths_s} colors={colors_s} styles={styles_s}"
+    if isinstance(cmd, DrawText):
+        return (
+            f"DrawText ({_fmt_num(cmd.origin.x)}, {_fmt_num(cmd.origin.y)}) "
+            f"{cmd.text!r} font=({cmd.font.key}, {_fmt_num(cmd.font.size)}, "
+            f"w={cmd.font.weight}, {cmd.font.style}) {_fmt_color(cmd.color)}"
+        )
+    if isinstance(cmd, DrawLine):
+        return (
+            f"DrawLine ({_fmt_num(cmd.start.x)}, {_fmt_num(cmd.start.y)})->"
+            f"({_fmt_num(cmd.end.x)}, {_fmt_num(cmd.end.y)}) "
+            f"thickness={_fmt_num(cmd.thickness)} {cmd.style} {_fmt_color(cmd.color)}"
+        )
+    if isinstance(cmd, PushClip):
+        return f"PushClip {_fmt_rect(cmd.rect)}"
+    return "PopClip"
+
+
+class DisplayList(Sequence[DisplayCommand]):
+    """Immutable, flat sequence of :data:`DisplayCommand`s in paint order."""
+
+    __slots__ = ("_commands",)
+
+    def __init__(self, commands: Sequence[DisplayCommand] = ()) -> None:
+        self._commands: tuple[DisplayCommand, ...] = tuple(commands)
+
+    def __iter__(self) -> Iterator[DisplayCommand]:
+        return iter(self._commands)
+
+    def __len__(self) -> int:
+        return len(self._commands)
+
+    def __getitem__(self, index: int | slice) -> Any:  # type: ignore[override]
+        return self._commands[index]
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, DisplayList):
+            return self._commands == other._commands
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash(self._commands)
+
+    def __repr__(self) -> str:
+        return f"DisplayList({len(self._commands)} commands)"
+
+    def dump(self) -> str:
+        """Return a deterministic, one-command-per-line text dump."""
+        return "\n".join(_dump_command(cmd) for cmd in self._commands)

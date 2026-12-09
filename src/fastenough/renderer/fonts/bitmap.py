@@ -1,8 +1,328 @@
-"""The bundled bitmap font (step 1b, ADR 0016).
+"""The bundled Spleen bitmap font and ``BitmapFontMeasurer`` (ADR 0016).
 
-Planned: a BDF loader for the bundled Spleen fonts (read through
-``importlib.resources``), choosing the nearest size at or below the
-computed font size with integer scaling for larger sizes, synthetic bold,
-a replacement glyph for missing code points, and a glyph cache. It is also
-a ``TextMeasurer`` for raster layout.
+Bundles Spleen 2.3.0 (by Frederic Cambus, BSD 2-Clause) in five sizes:
+``6x12``, ``8x16``, ``12x24``, ``16x32``, and ``32x64``, stored as gzipped
+BDF files under ``renderer/fonts/data/`` and loaded lazily on first use.
+
+Unicode coverage:
+
+- ``6x12`` (548 glyphs): Basic Latin (``U+0020-U+007F``), Latin-1 Supplement
+  (``U+00A0-U+00FF``), Cyrillic subset (``U+0401-U+0491``), box drawing
+  (``U+2500-U+253C``), Braille Patterns (``U+2800-U+28FF``), and Powerline
+  symbols (``U+E0A2``, ``U+E0B0-U+E0B3``).
+- ``8x16``, ``12x24``, ``16x32``, ``32x64`` (1,018 glyphs each): Basic Latin,
+  Latin-1 Supplement, Latin Extended-A (``U+0100-U+017F``), Latin Extended-B
+  subset, Greek (``U+0391-U+03C9``), Cyrillic subset, General Punctuation,
+  Arrows, Mathematical Operators, Box Drawing and Block Elements
+  (``U+2500-U+25A1``), Geometric Shapes, Miscellaneous Symbols, Braille
+  Patterns (``U+2800-U+28FF``), and Powerline symbols.
+
+Size selection follows ADR 0016 point 3: pick the largest bundled size whose
+pixel height does not exceed the computed ``font-size``, and scale by an
+integer factor when ``font-size`` is at least twice that height; sizes below
+12 px use ``6x12``. ``font-family`` is ignored because only Spleen is bundled.
 """
+
+from __future__ import annotations
+
+import gzip
+import threading
+import unicodedata
+from collections.abc import Mapping
+from dataclasses import dataclass
+from importlib.resources import files
+from typing import Any
+
+from fastenough.css import values
+
+from .metrics import TextMetrics
+
+__all__ = [
+    "BitmapFont",
+    "BitmapFontMeasurer",
+    "BitmapGlyph",
+    "load_spleen_font",
+    "select_font_size",
+]
+
+_BUNDLED_SIZES: dict[int, int] = {
+    12: 6,
+    16: 8,
+    24: 12,
+    32: 16,
+    64: 32,
+}
+_HEIGHTS_DESC = (64, 32, 24, 16, 12)
+_ZERO_WIDTH_CATEGORIES = frozenset({"Mn", "Me", "Cf"})
+_WIDE_EAST_ASIAN = frozenset({"W", "F"})
+
+_FONT_CACHE: dict[int, BitmapFont] = {}
+_CACHE_LOCK = threading.Lock()
+
+
+@dataclass(frozen=True, slots=True)
+class BitmapGlyph:
+    """One glyph in a :class:`BitmapFont`."""
+
+    encoding: int
+    width: int
+    height: int
+    x_offset: int
+    y_offset: int
+    dwidth: int
+    rows: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class BitmapFont:
+    """A loaded BDF bitmap font."""
+
+    name: str
+    cell_width: int
+    cell_height: int
+    ascent: int
+    descent: int
+    glyphs: Mapping[int, BitmapGlyph]
+    replacement_glyph: BitmapGlyph
+
+    def glyph(self, codepoint: int) -> BitmapGlyph:
+        """Return the glyph for ``codepoint``, or ``replacement_glyph``."""
+        return self.glyphs.get(codepoint, self.replacement_glyph)
+
+
+def _make_replacement_glyph(cell_width: int, ascent: int) -> BitmapGlyph:
+    """Build a 1-advance hollow box glyph for missing code points."""
+    w = max(3, cell_width - 2)
+    h = max(4, ascent - 2)
+    full_row = (1 << w) - 1
+    side_row = (1 << (w - 1)) | 1
+    rows = tuple(full_row if (r == 0 or r == h - 1) else side_row for r in range(h))
+    return BitmapGlyph(
+        encoding=-1,
+        width=w,
+        height=h,
+        x_offset=1,
+        y_offset=1,
+        dwidth=cell_width,
+        rows=rows,
+    )
+
+
+def _parse_bdf(text: str, name: str) -> BitmapFont:
+    """Parse the subset of BDF used by Spleen into a :class:`BitmapFont`."""
+    cell_width = 0
+    cell_height = 0
+    ascent = 0
+    descent = 0
+    glyphs: dict[int, BitmapGlyph] = {}
+
+    in_char = False
+    in_bitmap = False
+    encoding = -1
+    dwidth = 0
+    gw = 0
+    gh = 0
+    gx = 0
+    gy = 0
+    rows: list[int] = []
+    shift = 0
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        if in_bitmap:
+            if line == "ENDCHAR":
+                if encoding >= 0:
+                    glyphs[encoding] = BitmapGlyph(
+                        encoding=encoding,
+                        width=gw,
+                        height=gh,
+                        x_offset=gx,
+                        y_offset=gy,
+                        dwidth=dwidth,
+                        rows=tuple(rows),
+                    )
+                in_char = False
+                in_bitmap = False
+                continue
+            val = int(line, 16)
+            if shift > 0:
+                val >>= shift
+            rows.append(val)
+            continue
+
+        if not in_char:
+            if line.startswith("FONTBOUNDINGBOX "):
+                parts = line.split()
+                cell_width = int(parts[1])
+                cell_height = int(parts[2])
+            elif line.startswith("FONT_ASCENT "):
+                ascent = int(line.split()[1])
+            elif line.startswith("FONT_DESCENT "):
+                descent = int(line.split()[1])
+            elif line.startswith("STARTCHAR "):
+                in_char = True
+                in_bitmap = False
+                encoding = -1
+                dwidth = cell_width
+                gw = cell_width
+                gh = cell_height
+                gx = 0
+                gy = 0
+                rows = []
+                shift = 0
+        else:
+            if line.startswith("ENCODING "):
+                encoding = int(line.split()[1])
+            elif line.startswith("DWIDTH "):
+                dwidth = int(line.split()[1])
+            elif line.startswith("BBX "):
+                parts = line.split()
+                gw = int(parts[1])
+                gh = int(parts[2])
+                gx = int(parts[3])
+                gy = int(parts[4])
+                padded_bits = ((gw + 7) // 8) * 8
+                shift = max(0, padded_bits - gw)
+            elif line == "BITMAP":
+                in_bitmap = True
+                rows = []
+
+    if ascent == 0 and descent == 0:
+        ascent = cell_height
+
+    replacement = _make_replacement_glyph(cell_width, ascent)
+    return BitmapFont(
+        name=name,
+        cell_width=cell_width,
+        cell_height=cell_height,
+        ascent=ascent,
+        descent=descent,
+        glyphs=glyphs,
+        replacement_glyph=replacement,
+    )
+
+
+def load_spleen_font(height: int) -> BitmapFont:
+    """Load and cache the bundled Spleen font for pixel ``height``."""
+    cached = _FONT_CACHE.get(height)
+    if cached is not None:
+        return cached
+    width = _BUNDLED_SIZES.get(height)
+    if width is None:
+        raise ValueError(
+            f"Unsupported Spleen height {height!r}; expected one of {sorted(_BUNDLED_SIZES)}"
+        )
+    resource = (
+        files("fastenough") / f"renderer/fonts/data/spleen-{width}x{height}.bdf.gz"
+    )
+    raw = gzip.decompress(resource.read_bytes()).decode("ascii")
+    font = _parse_bdf(raw, f"spleen-{width}x{height}")
+    with _CACHE_LOCK:
+        existing = _FONT_CACHE.get(height)
+        if existing is not None:
+            return existing
+        _FONT_CACHE[height] = font
+    return font
+
+
+def select_font_size(font_size_px: float) -> tuple[int, int]:
+    """Select ``(bundled_height, integer_scale)`` for ``font_size_px``."""
+    if font_size_px < 12.0:
+        return (12, 1)
+    for h in _HEIGHTS_DESC:
+        if h <= font_size_px:
+            scale = max(1, int(font_size_px // h))
+            return (h, scale)
+    return (12, 1)
+
+
+def _font_size_from_style(style: Mapping[str, Any]) -> float:
+    raw = style["font-size"]
+    if isinstance(raw, (int, float)) and raw > 0.0:
+        return float(raw)
+    return 16.0
+
+
+@dataclass(frozen=True, slots=True)
+class BitmapFontMeasurer:
+    """``TextMeasurer`` backed by the bundled Spleen bitmap font.
+
+    ``font-family`` is ignored because only Spleen is bundled.
+    """
+
+    def font_and_scale(self, style: Mapping[str, Any]) -> tuple[BitmapFont, int]:
+        """Return ``(BitmapFont, integer_scale)`` for ``style['font-size']``."""
+        bundled_h, scale = select_font_size(_font_size_from_style(style))
+        return load_spleen_font(bundled_h), scale
+
+    def measure_width(self, text: str, style: Mapping[str, Any]) -> float:
+        """Return the advance width of ``text`` in CSS pixels."""
+        font, scale = self.font_and_scale(style)
+        glyphs = font.glyphs
+        default_adv = font.cell_width
+        total = 0
+        if text.isascii():
+            for ch in text:
+                g = glyphs.get(ord(ch))
+                total += g.dwidth if g is not None else default_adv
+            return float(total * scale)
+
+        for ch in text:
+            code = ord(ch)
+            if 0x20 <= code < 0x7F:
+                g = glyphs.get(code)
+                total += g.dwidth if g is not None else default_adv
+            elif unicodedata.category(ch) in _ZERO_WIDTH_CATEGORIES:
+                continue
+            elif unicodedata.east_asian_width(ch) in _WIDE_EAST_ASIAN:
+                total += 2 * default_adv
+            else:
+                g = glyphs.get(code)
+                total += g.dwidth if g is not None else default_adv
+        return float(total * scale)
+
+    def line_height(self, style: Mapping[str, Any]) -> float:
+        """Return the resolved CSS ``line-height`` in CSS pixels."""
+        font, scale = self.font_and_scale(style)
+        lh = style["line-height"]
+        if lh == "normal":
+            return float((font.ascent + font.descent) * scale)
+        font_size = _font_size_from_style(style)
+        if isinstance(lh, values.Number):
+            return max(0.0, float(lh.value) * font_size)
+        if isinstance(lh, (int, float)):
+            return max(0.0, float(lh))
+        if isinstance(lh, values.Percentage):
+            return max(0.0, lh.value / 100.0 * font_size)
+        if isinstance(lh, values.Calc):
+            return max(0.0, float(lh.resolve(font_size)))
+        return float((font.ascent + font.descent) * scale)
+
+    def space_width(self, style: Mapping[str, Any]) -> float:
+        """Return the advance width of a single space in CSS pixels."""
+        font, scale = self.font_and_scale(style)
+        g = font.glyphs.get(32)
+        return float((g.dwidth if g is not None else font.cell_width) * scale)
+
+    def font_metrics(self, style: Mapping[str, Any]) -> TextMetrics:
+        """Return scaled font ascent, descent, and normal height in CSS pixels."""
+        font, scale = self.font_and_scale(style)
+        ascent = float(font.ascent * scale)
+        descent = float(font.descent * scale)
+        return TextMetrics(
+            width=float(font.cell_width * scale),
+            height=ascent + descent,
+            ascent=ascent,
+            descent=descent,
+        )
+
+    def snap_inline(self, px: float) -> float:
+        """Identity snapping for raster layout."""
+        return float(px)
+
+    def snap_block(self, px: float) -> float:
+        """Identity snapping for raster layout."""
+        return float(px)

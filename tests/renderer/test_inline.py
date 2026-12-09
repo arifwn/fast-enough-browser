@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from fastenough import dom, renderer
+
 
 def test_wrapping_at_20_and_40_columns(render_text: Callable[..., str]) -> None:
     html = "<style>body { margin: 0; }</style><p>alpha beta gamma delta epsilon</p>"
@@ -173,3 +175,53 @@ def test_trailing_collapsible_spaces_trimmed_across_elements(
 ) -> None:
     html = "<style>body { margin: 0; }</style><p>aaaa <span>bbbb </span>cccc</p>"
     assert render_text(html, 10) == "\naaaa bbbb\ncccc"
+
+
+def test_line_box_baselines_mixed_font_sizes() -> None:
+    from fastenough.renderer.fonts.bitmap import BitmapFontMeasurer
+
+    # Default body has 8px margin; p has 16px top margin; font-size 16px (ascent 12, descent 4).
+    # <big> = 1.2em -> 19.2px -> 8x16 (ascent 12, descent 4).
+    # Use explicit 32px span (ascent 26, descent 6) and 12px small (ascent 9, descent 3).
+    html = (
+        "<body style='margin:0'>"
+        "<p style='margin:10px 0 0 0;font-size:16px'>"
+        "a<span style='font-size:32px'>b</span><small style='font-size:12px'>c</small>"
+        "</p></body>"
+    )
+    doc = dom.parse(html)
+    page = renderer.Page(doc, viewport_width=640, measurer=BitmapFontMeasurer())
+    root = page.layout()
+    p_box = root.children[0].children[0]
+    assert len(p_box.lines) == 1
+    line = p_box.lines[0]
+    # Strut: ascent=12, descent=4. Span: ascent=26, descent=6. Small: ascent=9, descent=3.
+    # Line height = 26 + 6 = 32; top of line is y=10 -> baseline = 10 + 26 = 36.
+    assert line.rect.height == 32.0
+    assert line.baseline == 36.0
+    assert len(line.fragments) == 3
+    assert all(frag.baseline == 36.0 for frag in line.fragments)
+
+
+def test_line_box_baselines_line_height_variants() -> None:
+    from fastenough.renderer.fonts.bitmap import BitmapFontMeasurer
+
+    html = (
+        "<body style='margin:0'>"
+        "<p id='n' style='margin:0;font-size:16px;line-height:2'>x</p>"
+        "<p id='px' style='margin:0;font-size:16px;line-height:24px'>x</p>"
+        "</body>"
+    )
+    doc = dom.parse(html)
+    page = renderer.Page(doc, viewport_width=640, measurer=BitmapFontMeasurer())
+    root = page.layout()
+    p_n = root.children[0].children[0]
+    p_px = root.children[0].children[1]
+    # line-height: 2 * 16 = 32; font ascent=12, descent=4 -> half-leading = (32 - 16) / 2 = 8.
+    # baseline = 0 + 12 + 8 = 20.
+    assert p_n.lines[0].rect.height == 32.0
+    assert p_n.lines[0].baseline == 20.0
+    # line-height: 24px; half-leading = (24 - 16) / 2 = 4.
+    # baseline = 32 + 12 + 4 = 48.
+    assert p_px.lines[0].rect.height == 24.0
+    assert p_px.lines[0].baseline == 48.0

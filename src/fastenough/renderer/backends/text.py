@@ -19,6 +19,7 @@ from fastenough.css import values
 from fastenough.utils.url import resolve_url
 
 from ..boxes import BlockBox, MarkerBox
+from ..display_list import color_to_rgba
 from ..fonts.metrics import CellMeasurer, char_cell_width
 from ..page import Page
 
@@ -77,25 +78,9 @@ _ASCII_BULLETS = {
 }
 
 
-def _to_srgb_tuple(color_val: Any) -> tuple[int, int, int, float] | None:
-    """Convert a computed CSS color to clamped ``(r, g, b, alpha)`` or ``None``."""
-    if isinstance(color_val, values.ColorFunction):
-        c = values.convert_color(color_val, "srgb")
-    elif isinstance(color_val, values.Color):
-        c = color_val
-    else:
-        return None
-    if c.alpha <= 0.0:
-        return None
-    r = max(0, min(255, round(c.r)))
-    g = max(0, min(255, round(c.g)))
-    b = max(0, min(255, round(c.b)))
-    return (r, g, b, c.alpha)
-
-
 def _raw_fg_color(style: Mapping[str, Any]) -> tuple[int, int, int] | None:
     """Extract foreground RGB, or ``None`` if transparent."""
-    rgba = _to_srgb_tuple(style["color"])
+    rgba = color_to_rgba(style["color"])
     if rgba is None:
         return None
     return (rgba[0], rgba[1], rgba[2])
@@ -113,7 +98,7 @@ def _fg_color(
 
 def _bg_color(style: Mapping[str, Any]) -> tuple[int, int, int] | None:
     """Extract background RGB, suppressing transparent and default Canvas white."""
-    rgba = _to_srgb_tuple(style["background-color"])
+    rgba = color_to_rgba(style["background-color"])
     if rgba is None:
         return None
     rgb = (rgba[0], rgba[1], rgba[2])
@@ -193,7 +178,14 @@ class TextGrid:
     ``columns``.
     """
 
-    __slots__ = ("_cell_link_keys", "_link_urls", "columns", "rows", "width")
+    __slots__ = (
+        "_cell_link_keys",
+        "_link_urls",
+        "columns",
+        "rows",
+        "truncated",
+        "width",
+    )
 
     def __init__(
         self,
@@ -202,12 +194,14 @@ class TextGrid:
         cell_link_keys: list[list[int]] | None = None,
         link_urls: dict[int, str] | None = None,
         width: int | None = None,
+        truncated: bool = False,
     ) -> None:
         self.rows = rows
         self.columns = columns
         self.width = width if width is not None else (len(rows[0]) if rows else columns)
         self._cell_link_keys = cell_link_keys
         self._link_urls = link_urls if link_urls is not None else {}
+        self.truncated = truncated
 
     def to_string(self, references: bool = False) -> str:
         """Render the grid as plain text, trimming trailing spaces and blank rows.
@@ -420,14 +414,14 @@ def _resolve_canvas_background(
     root: BlockBox,
 ) -> tuple[tuple[int, int, int] | None, BlockBox | None]:
     """Resolve canvas background per CSS Backgrounds 3 §2.11.2."""
-    if _to_srgb_tuple(root.style["background-color"]) is not None:
+    if color_to_rgba(root.style["background-color"]) is not None:
         return _bg_color(root.style), root
     for child in root.children:
         if isinstance(child, BlockBox) and child.element is not None:
             el = child.element
             ns = getattr(el, "namespace_uri", _HTML_NAMESPACE)
             if (ns is None or ns == _HTML_NAMESPACE) and el.local_name == "body":
-                if _to_srgb_tuple(child.style["background-color"]) is not None:
+                if color_to_rgba(child.style["background-color"]) is not None:
                     return _bg_color(child.style), child
                 break
     return None, None
@@ -540,21 +534,30 @@ class TextBackend:
     Content left of column 0 (negative margins) is always clipped.
     """
 
-    __slots__ = ("_measurer", "ascii", "columns", "overflow")
+    __slots__ = ("_measurer", "ascii", "columns", "max_rows", "max_width", "overflow")
 
     def __init__(
         self,
         columns: int = 80,
         ascii: bool = False,
         overflow: str = "grow",
+        *,
+        max_rows: int | None = 100_000,
+        max_width: int | None = 10_000,
     ) -> None:
         if overflow not in _VALID_OVERFLOWS:
             raise ValueError(
                 f"Unknown overflow mode: {overflow!r} (expected 'grow' or 'wrap')"
             )
+        if max_rows is not None and max_rows < 1:
+            raise ValueError(f"max_rows must be >= 1 or None, got {max_rows!r}")
+        if max_width is not None and max_width < 1:
+            raise ValueError(f"max_width must be >= 1 or None, got {max_width!r}")
         self.columns = columns
         self.ascii = ascii
         self.overflow = overflow
+        self.max_rows = max_rows
+        self.max_width = max_width
         self._measurer = CellMeasurer()
 
     def render(self, page: Page) -> TextGrid:
@@ -587,17 +590,29 @@ class TextBackend:
                 if isinstance(child, BlockBox):
                     stack.append(child)
 
-        num_rows = max(1, int((max_y + ch - 1e-6) // ch))
-        grid_width = max(self.columns, int((max_x + cw - 1e-6) // cw))
+        raw_rows = max(1, int((max_y + ch - 1e-6) // ch))
+        raw_width = max(self.columns, int((max_x + cw - 1e-6) // cw))
+        num_rows = (
+            min(raw_rows, self.max_rows) if self.max_rows is not None else raw_rows
+        )
+        grid_width = (
+            min(raw_width, self.max_width) if self.max_width is not None else raw_width
+        )
+        truncated = (
+            raw_rows > num_rows
+            or raw_width > grid_width
+            or (self.max_width is not None and self.columns > self.max_width)
+        )
         canvas_bg, skip_bg_box = _resolve_canvas_background(root)
         default_cell = Cell(bg=canvas_bg) if canvas_bg is not None else _DEFAULT_CELL
         # Rows start at the requested width and grow only where content
         # overflows (``_extend_row``), so one wide line does not make every
         # row wide: memory stays proportional to the content, not to
         # rows x widest line.
-        cols = self.columns
+        cols = min(self.columns, grid_width)
         rows: list[list[Cell]] = [[default_cell] * cols for _ in range(num_rows)]
         link_keys: list[list[int]] = [[0] * cols for _ in range(num_rows)]
+        touched_rows = bytearray(num_rows)
         link_urls: dict[int, str] = {}
         link_key_map: dict[int, int] = {}
 
@@ -642,21 +657,26 @@ class TextBackend:
                 c1 = min(grid_width, round(box.border_box.right / cw))
                 r0 = max(0, round(box.border_box.y / ch))
                 r1 = min(num_rows, round(box.border_box.bottom / ch))
-                for r in range(r0, r1):
-                    row = rows[r]
-                    _extend_row(row, link_keys[r], c1, default_cell)
-                    for c in range(c0, c1):
-                        prev = row[c]
-                        row[c] = Cell(
-                            prev.char,
-                            prev.fg,
-                            bg,
-                            prev.bold,
-                            prev.italic,
-                            prev.underline,
-                            prev.strike,
-                            prev.link,
-                        )
+                if c1 > c0 and r1 > r0:
+                    bg_cell = Cell(bg=bg)
+                    for r in range(r0, r1):
+                        row = rows[r]
+                        _extend_row(row, link_keys[r], c1, default_cell)
+                        if not touched_rows[r]:
+                            row[c0:c1] = [bg_cell] * (c1 - c0)
+                        else:
+                            for c in range(c0, c1):
+                                prev = row[c]
+                                row[c] = Cell(
+                                    prev.char,
+                                    prev.fg,
+                                    bg,
+                                    prev.bold,
+                                    prev.italic,
+                                    prev.underline,
+                                    prev.strike,
+                                    prev.link,
+                                )
 
             # <hr> special case.
             if (
@@ -668,6 +688,7 @@ class TextBackend:
                 c0 = max(0, round(cb.x / cw))
                 c1 = min(grid_width, round(cb.right / cw))
                 if 0 <= r < num_rows and c1 > c0:
+                    touched_rows[r] = 1
                     hr_char = "-" if self.ascii else "─"
                     hr_fg = _raw_fg_color(bstyle)
                     _draw_text(
@@ -693,6 +714,8 @@ class TextBackend:
                 m = box.marker
                 mr = round(m.border_box.y / ch)
                 mc = round(m.border_box.x / cw)
+                if 0 <= mr < num_rows:
+                    touched_rows[mr] = 1
                 m_text = _format_text_for_marker(m, self.ascii)
                 mstyle = m.style
                 _draw_text(
@@ -719,6 +742,8 @@ class TextBackend:
                     fr = frag.rect
                     r = round(fr.y / ch)
                     c = round(fr.x / cw)
+                    if 0 <= r < num_rows:
+                        touched_rows[r] = 1
                     fstyle = frag.style
                     fg_raw = _raw_fg_color(fstyle)
                     bold = fstyle["font-weight"] >= 600
@@ -805,4 +830,11 @@ class TextBackend:
                     del row[end:]
                     del link_keys[r][end:]
         width = max((len(row) for row in rows), default=cols)
-        return TextGrid(rows, self.columns, link_keys, link_urls, width=width)
+        return TextGrid(
+            rows,
+            self.columns,
+            link_keys,
+            link_urls,
+            width=width,
+            truncated=truncated,
+        )

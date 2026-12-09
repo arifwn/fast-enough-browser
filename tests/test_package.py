@@ -29,14 +29,24 @@ def test_package_data_declares_py_typed_and_default_css() -> None:
     package_data = pyproject["tool"]["setuptools"]["package-data"]["fastenough"]
     assert "py.typed" in package_data
     assert "css/data/default_css/*.css" in package_data
+    assert "renderer/fonts/data/*.bdf.gz" in package_data
+
+
+def test_spleen_fonts_are_bundled() -> None:
+    for size in ("6x12", "8x16", "12x24", "16x32", "32x64"):
+        font_file = files("fastenough") / f"renderer/fonts/data/spleen-{size}.bdf.gz"
+        assert font_file.is_file()
 
 
 def test_license_expression_and_notices() -> None:
     pyproject = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["license"] == "MPL-2.0 AND BSD-3-Clause"
+    expected_license = "MPL-2.0 AND BSD-3-Clause AND BSD-2-Clause"
+    assert pyproject["project"]["license"] == expected_license
     assert pyproject["project"]["license-files"] == ["LICENSE", "THIRD_PARTY_NOTICES"]
-    assert metadata("fastenough")["License-Expression"] == "MPL-2.0 AND BSD-3-Clause"
+    assert metadata("fastenough")["License-Expression"] == expected_license
     notices = (_ROOT / "THIRD_PARTY_NOTICES").read_text(encoding="utf-8")
     assert "BSD 3-Clause License" in notices
+    assert "BSD 2-Clause License" in notices
     assert "html.css" in notices
     assert "encoding.py" in notices
+    assert "Spleen" in notices

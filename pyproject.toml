@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "Pure Python HTML parser, DOM and CSS engine (standard library only); web browser in progress"
 readme = "README.md"
 requires-python = ">=3.11"
-license = "MPL-2.0 AND BSD-3-Clause"
+license = "MPL-2.0 AND BSD-3-Clause AND BSD-2-Clause"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES"]
 authors = [{name = "Arif Widi Nugroho", email = "arif@sainsmograf.com"}]
 dependencies = []
@@ -59,7 +59,7 @@ where = ["src"]
 include = ["fastenough*"]
 
 [tool.setuptools.package-data]
-fastenough = ["py.typed", "css/data/default_css/*.css"]
+fastenough = ["py.typed", "css/data/default_css/*.css", "renderer/fonts/data/*.bdf.gz"]
 
 [dependency-groups]
 test = ["pytest==9.2.0"]

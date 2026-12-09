@@ -316,3 +316,44 @@ def test_hanging_pre_wrap_spaces_do_not_widen_the_grid() -> None:
     grid = renderer.TextBackend(columns=10).render(renderer.Page(dom.parse(html)))
     assert grid.width == 10
     assert grid.to_string() == "\n a    b\n c    d\n e    f"
+
+
+def test_text_grid_normal_page_not_truncated() -> None:
+    doc = dom.parse("<p>hello</p><p>world</p>")
+    grid = renderer.TextBackend(columns=20).render(renderer.Page(doc))
+    assert grid.truncated is False
+
+
+def test_text_grid_max_rows_truncates() -> None:
+    html = "<body style='margin:0'>" + "".join(
+        f"<p style='margin:0'>line {i}</p>" for i in range(10)
+    )
+    grid = renderer.TextBackend(columns=20, max_rows=3).render(
+        renderer.Page(dom.parse(html))
+    )
+    assert grid.truncated is True
+    assert len(grid.rows) == 3
+    out = grid.to_string()
+    assert "line 0" in out
+    assert "line 2" in out
+    assert "line 3" not in out
+
+
+def test_text_grid_max_width_truncates() -> None:
+    html = "<body style='margin:0'><p style='margin:0'>" + "x" * 50 + "</p>"
+    grid = renderer.TextBackend(columns=20, max_width=25).render(
+        renderer.Page(dom.parse(html))
+    )
+    assert grid.truncated is True
+    assert grid.width == 25
+    assert grid.to_string() == "x" * 25
+
+
+def test_text_grid_none_limits_allow_unbounded() -> None:
+    html = "<body style='margin:0'><p style='margin:0'>" + "y" * 30 + "</p>"
+    grid = renderer.TextBackend(columns=10, max_rows=None, max_width=None).render(
+        renderer.Page(dom.parse(html))
+    )
+    assert grid.truncated is False
+    assert grid.width == 30
+    assert grid.to_string() == "y" * 30

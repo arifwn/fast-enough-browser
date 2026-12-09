@@ -183,7 +183,7 @@ class Box:
 class InlineFragment:
     """A laid-out piece of inline content belonging to a :class:`LineBox`."""
 
-    __slots__ = ("ancestors", "box", "rect", "style", "text")
+    __slots__ = ("ancestors", "baseline", "box", "rect", "style", "text")
 
     def __init__(
         self,
@@ -192,28 +192,32 @@ class InlineFragment:
         style: Mapping[str, Any],
         box: Box,
         ancestors: tuple[InlineBox, ...] = (),
+        baseline: float = 0.0,
     ) -> None:
         self.text = text
         self.rect = rect
         self.style = style
         self.box = box
         self.ancestors = ancestors
+        self.baseline = baseline
 
 
 class LineBox:
     """One horizontal line inside an inline formatting context."""
 
-    __slots__ = ("fragments", "rect")
+    __slots__ = ("baseline", "fragments", "rect")
 
     def __init__(
         self,
         rect: Rect,
         fragments: list[InlineFragment] | None = None,
+        baseline: float = 0.0,
     ) -> None:
         self.rect = rect
         self.fragments: list[InlineFragment] = (
             fragments if fragments is not None else []
         )
+        self.baseline = baseline
 
 
 class MarkerBox(Box):

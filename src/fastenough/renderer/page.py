@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastenough import css
 from fastenough.css.media import MediaContext
 from fastenough.utils.url import document_base_url
 
 from .boxes import BlockBox, build_box_tree
-from .fonts.metrics import CellMeasurer, TextMeasurer
+from .display_list import DisplayList
+from .fonts.bitmap import BitmapFontMeasurer
+from .fonts.metrics import TextMeasurer
+from .geometry import Size
 from .layout.block import layout_block_tree
+from .paint import paint_box_tree
+
+if TYPE_CHECKING:
+    from .backends.raster import RasterBackend
 
 __all__ = ["Page"]
 
@@ -45,6 +52,7 @@ class Page:
     __slots__ = (
         "_author_sheets",
         "_caller_resolver",
+        "_display_lists",
         "_layouts",
         "_resolvers",
         "base_url",
@@ -66,7 +74,7 @@ class Page:
         self.viewport_width = float(viewport_width)
         self.url = url
         self.measurer: TextMeasurer = (
-            measurer if measurer is not None else CellMeasurer()
+            measurer if measurer is not None else BitmapFontMeasurer()
         )
         self._caller_resolver = resolver
         self._author_sheets: list[css.StyleSheet] | None = (
@@ -77,6 +85,7 @@ class Page:
         self.base_url: str | None = document_base_url(url, _find_base_href(document))
         self._resolvers: dict[float, css.StyleResolver] = {}
         self._layouts: dict[tuple[Any, float, bool], BlockBox] = {}
+        self._display_lists: dict[tuple[Any, float, bool], DisplayList] = {}
 
     def resolver_for_width(self, width: float) -> css.StyleResolver:
         """Return the ``css.StyleResolver`` for ``width``."""
@@ -123,3 +132,75 @@ class Page:
         layout_block_tree(root, w, m, force_wrap=force_wrap)
         self._layouts[cache_key] = root
         return root
+
+    def _cache_key(
+        self,
+        width: float | None,
+        measurer: TextMeasurer | None,
+        force_wrap: bool,
+    ) -> tuple[float, TextMeasurer, tuple[Any, float, bool]]:
+        w = self.viewport_width if width is None else float(width)
+        m = self.measurer if measurer is None else measurer
+        try:
+            hash(m)
+            m_key: Any = m
+        except TypeError:
+            m_key = id(m)
+        return w, m, (m_key, w, force_wrap)
+
+    def content_size(
+        self,
+        width: float | None = None,
+        *,
+        measurer: TextMeasurer | None = None,
+        force_wrap: bool = False,
+    ) -> Size:
+        """Return the laid-out content bounding :class:`Size` in CSS pixels."""
+        root = self.layout(width=width, measurer=measurer, force_wrap=force_wrap)
+        max_x = root.border_box.right
+        max_y = root.border_box.bottom
+        stack: list[BlockBox] = [root]
+        while stack:
+            box = stack.pop()
+            max_x = max(max_x, box.border_box.right)
+            max_y = max(max_y, box.border_box.bottom)
+            for line in box.lines:
+                max_x = max(max_x, line.rect.right)
+                max_y = max(max_y, line.rect.bottom)
+                for frag in line.fragments:
+                    max_x = max(max_x, frag.rect.right)
+            if box.marker is not None and box.marker.is_outside:
+                max_x = max(max_x, box.marker.border_box.right)
+                max_y = max(max_y, box.marker.border_box.bottom)
+            for child in box.children:
+                if isinstance(child, BlockBox):
+                    stack.append(child)
+        return Size(max(0.0, max_x), max(0.0, max_y))
+
+    def display_list(
+        self,
+        width: float | None = None,
+        *,
+        measurer: TextMeasurer | None = None,
+        force_wrap: bool = False,
+    ) -> DisplayList:
+        """Build and cache the :class:`DisplayList` for ``width`` and ``measurer``."""
+        w, m, cache_key = self._cache_key(width, measurer, force_wrap)
+        cached = self._display_lists.get(cache_key)
+        if cached is not None:
+            return cached
+        root = self.layout(width=w, measurer=m, force_wrap=force_wrap)
+        size = self.content_size(width=w, measurer=m, force_wrap=force_wrap)
+        dl = paint_box_tree(root, Size(max(w, size.width), size.height), m)
+        self._display_lists[cache_key] = dl
+        return dl
+
+    def paint(
+        self,
+        target: RasterBackend,
+        scroll_x: float = 0.0,
+        scroll_y: float = 0.0,
+    ) -> None:
+        """Lay out at ``target.width`` and draw onto ``target`` at ``(scroll_x, scroll_y)``."""
+        dl = self.display_list(width=float(target.width))
+        target.draw(dl, offset=(scroll_x, scroll_y))

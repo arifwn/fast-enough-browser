@@ -2,7 +2,7 @@
 
 A pure Python HTML parser, DOM tree, and CSS engine with **no runtime dependencies outside the Python standard library**.
 
-`fastenough` is part of an in-progress web browser. Today it ships the HTML/DOM, CSS, and text-mode rendering subsystems (`fastenough.dom`, `fastenough.css`, `fastenough.renderer`, and `fastenough.utils`).
+`fastenough` is part of an in-progress web browser. Today it ships the HTML/DOM, CSS, and rendering subsystems (`fastenough.dom`, `fastenough.css`, `fastenough.renderer`, and `fastenough.utils`).
 
 ## Installation
 
@@ -142,9 +142,27 @@ grid = renderer.TextBackend(columns=40).render(page)
 print(grid.to_string(references=True))
 ```
 
+### Render HTML to an RGBA buffer and PNG
+
+```python
+import pathlib
+import tempfile
+
+from fastenough import dom, renderer
+
+doc = dom.parse("<body style='background:#f5f7fa'><h1>Hello</h1><p>World</p></body>")
+page = renderer.Page(doc, viewport_width=320)
+buf = renderer.RasterBackend(320, 120)
+page.paint(buf)
+with tempfile.TemporaryDirectory() as tmp:
+    out = pathlib.Path(tmp) / "page.png"
+    renderer.write_png(buf, out)
+    assert out.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+```
+
 ## What is not there yet
 
-- Display list, painting, raster backend, and PNG output (`renderer` step 1b+)
+- `<img>` image decoding and terminal image encoders (`renderer` steps 1c–1d)
 - JavaScript engine (`js`)
 - Networking (`net`)
 - Presentational HTML hints
@@ -162,4 +180,4 @@ The `feb` command and platform UI shells (`terminal`, `gnome`, `macos`, `windows
 
 `fastenough` is licensed under the [Mozilla Public License 2.0](https://github.com/arifwn/fast-enough-browser/blob/master/LICENSE). Release `0.0.1` on PyPI was a name reservation under `GPL-3.0-only`.
 
-Bundled WHATWG specification material (the user-agent stylesheet and encoding tables) is licensed under the BSD 3-Clause License; see [THIRD_PARTY_NOTICES](https://github.com/arifwn/fast-enough-browser/blob/master/THIRD_PARTY_NOTICES).
+Bundled WHATWG specification material (the user-agent stylesheet and encoding tables) is licensed under the BSD 3-Clause License, and the bundled Spleen bitmap font is licensed under the BSD 2-Clause License; see [THIRD_PARTY_NOTICES](https://github.com/arifwn/fast-enough-browser/blob/master/THIRD_PARTY_NOTICES).

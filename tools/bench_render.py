@@ -11,14 +11,18 @@ from __future__ import annotations
 import argparse
 import cProfile
 import io
+import math
 import pstats
 import time
 
 from fastenough import css, dom, renderer
 from fastenough.css.media import MediaContext
 from fastenough.renderer.boxes import build_box_tree
+from fastenough.renderer.fonts.bitmap import BitmapFontMeasurer
 from fastenough.renderer.fonts.metrics import CellMeasurer
+from fastenough.renderer.geometry import Size
 from fastenough.renderer.layout.block import layout_block_tree
+from fastenough.renderer.paint import paint_box_tree
 
 RUNS = 3
 
@@ -120,6 +124,58 @@ def main(argv: list[str] | None = None) -> int:
     text_t, rendered = _best_of(run_text)
     assert isinstance(rendered, str)
     print(f"Text:    {text_t * 1000:7.2f} ms ({len(rendered):,} chars)")
+
+    bmp_measurer = BitmapFontMeasurer()
+    bmp_media = MediaContext(width=1024.0, height=720.0)
+    bmp_resolver = css.StyleResolver(user_agent=ua, author=author, media=bmp_media)
+
+    def run_bmp_layout() -> renderer.BlockBox:
+        root = build_box_tree(doc, bmp_resolver)
+        layout_block_tree(root, 1024.0, bmp_measurer)
+        return root
+
+    bmp_layout_t, bmp_root = _best_of(run_bmp_layout)
+    assert isinstance(bmp_root, renderer.BlockBox)
+    print(f"Layout(bmp): {bmp_layout_t * 1000:7.2f} ms")
+
+    bmp_page = renderer.Page(
+        doc, viewport_width=1024.0, measurer=bmp_measurer, resolver=bmp_resolver
+    )
+    bmp_page.layout(width=1024.0, measurer=bmp_measurer)
+    content_sz = bmp_page.content_size(width=1024.0, measurer=bmp_measurer)
+    paint_sz = Size(max(1024.0, content_sz.width), content_sz.height)
+
+    def run_display_list() -> renderer.DisplayList:
+        return paint_box_tree(bmp_root, paint_sz, bmp_measurer)
+
+    dl_t, dl = _best_of(run_display_list)
+    assert isinstance(dl, renderer.DisplayList)
+    print(f"Paint(DL):   {dl_t * 1000:7.2f} ms ({len(dl):,} cmds)")
+
+    def run_raster_viewport() -> renderer.RasterBackend:
+        buf = renderer.RasterBackend(1024, 768)
+        buf.draw(dl)
+        return buf
+
+    raster_vp_t, vp_buf = _best_of(run_raster_viewport)
+    assert isinstance(vp_buf, renderer.RasterBackend)
+    print(f"Raster(vp):  {raster_vp_t * 1000:7.2f} ms (1024x768)")
+
+    full_h = max(1, min(16_384, math.ceil(content_sz.height)))
+
+    def run_raster_full() -> renderer.RasterBackend:
+        buf = renderer.RasterBackend(1024, full_h)
+        buf.draw(dl)
+        return buf
+
+    raster_full_t, _ = _best_of(run_raster_full, runs=1)
+    print(f"Raster(full):{raster_full_t * 1000:7.2f} ms (1024x{full_h})")
+
+    png_t, png_bytes = _best_of(
+        lambda: renderer.encode_png(vp_buf.width, vp_buf.height, vp_buf.rgba)
+    )
+    assert isinstance(png_bytes, bytes)
+    print(f"PNG(vp):     {png_t * 1000:7.2f} ms ({len(png_bytes):,} bytes)")
 
     if args.profile or layout_t > cascade_t or text_t > cascade_t:
         print("\nProfiling layout + text render:")

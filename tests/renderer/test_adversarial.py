@@ -119,3 +119,78 @@ def test_one_wide_line_on_a_long_page_stays_linear_in_cells() -> None:
     grid = renderer.TextBackend(columns=80).render(renderer.Page(dom.parse(html)))
     assert grid.width > n
     assert sum(len(row) for row in grid.rows) < 80 * len(grid.rows) + 2 * n
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "height:1000000000px",
+        "height:1000000000px;background:red",
+        "width:1000000000px;background:red",
+    ],
+)
+def test_text_backend_1e9px_box_bounded_and_fast(style: str) -> None:
+    doc = dom.parse(f"<body style='margin:0'><div style='{style}'>x</div></body>")
+    t0 = time.perf_counter()
+    grid = renderer.TextBackend(columns=80).render(renderer.Page(doc))
+    dt = time.perf_counter() - t0
+    assert grid.truncated is True
+    assert len(grid.rows) <= 100_000
+    assert grid.width <= 10_000
+    assert "x" in grid.to_string()
+    assert dt < 1.0, f"1e9px box took {dt:.3f}s"
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "height:1000000000px;background:red",
+        "width:1000000000px;background:red",
+    ],
+)
+def test_raster_backend_1e9px_box_bounded_and_fast(style: str) -> None:
+    doc = dom.parse(f"<body style='margin:0'><div style='{style}'>x</div></body>")
+    buf = renderer.RasterBackend(200, 100)
+    t0 = time.perf_counter()
+    renderer.Page(doc, viewport_width=200).paint(buf)
+    dt = time.perf_counter() - t0
+    assert buf.rgba[0:4] == bytearray((255, 0, 0, 255))
+    assert dt < 0.5, f"1e9px raster took {dt:.3f}s"
+
+
+def test_deep_nesting_10000_divs_raster() -> None:
+    html = "<div>" * 10_000 + "deep" + "</div>" * 10_000
+    page = renderer.Page(dom.parse(html), viewport_width=1024)
+    buf = renderer.RasterBackend(1024, 768)
+    page.paint(buf)
+    assert len(buf.rgba) == 1024 * 768 * 4
+
+
+def test_100000_word_paragraph_raster() -> None:
+    words = " ".join(["word"] * 100_000)
+    page = renderer.Page(dom.parse(f"<p>{words}</p>"), viewport_width=1024)
+    buf = renderer.RasterBackend(1024, 768)
+    page.paint(buf)
+    assert len(buf.rgba) == 1024 * 768 * 4
+
+
+@pytest.mark.slow
+def test_display_list_construction_scales_linearly() -> None:
+    def make_page(n: int) -> renderer.Page:
+        parts = [f"<p>Paragraph {i} with some words.</p>" for i in range(n)]
+        doc = dom.parse("".join(parts))
+        page = renderer.Page(doc, viewport_width=800)
+        page.layout()
+        return page
+
+    small_page = make_page(1_000)
+    large_page = make_page(4_000)
+
+    def run(page: renderer.Page) -> None:
+        page._display_lists.clear()
+        page.display_list()
+
+    small_t, large_t = _best_times(run, small_page, large_page)
+    assert large_t < small_t * 6.0, (
+        f"4x elements display_list took {large_t / small_t:.2f}x as long"
+    )

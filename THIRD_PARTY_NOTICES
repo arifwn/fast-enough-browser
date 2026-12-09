@@ -2,17 +2,23 @@ Third-Party Notices
 ===================
 
 fastenough is licensed under the Mozilla Public License 2.0 (see LICENSE),
-except for the following portions derived from WHATWG specifications, which
-are licensed under the BSD 3-Clause License:
+except for the following portions:
 
 1. User-agent stylesheet (`src/fastenough/css/data/default_css/html.css`),
    derived from section 15 (Rendering) of the WHATWG HTML Standard:
    https://html.spec.whatwg.org/multipage/rendering.html
+   Licensed under the BSD 3-Clause License (see below).
 
 2. Encoding label and single-byte index tables (`_ENCODING_LABELS` and
    `_SINGLE_BYTE_TABLES` in `src/fastenough/utils/encoding.py`), derived from
    the WHATWG Encoding Standard:
    https://encoding.spec.whatwg.org/
+   Licensed under the BSD 3-Clause License (see below).
+
+3. Spleen bitmap font (`src/fastenough/renderer/fonts/data/spleen-*.bdf.gz`),
+   version 2.3.0 by Frederic Cambus:
+   https://github.com/fcambus/spleen
+   Licensed under the BSD 2-Clause License (see below).
 
 BSD 3-Clause License
 --------------------
@@ -32,6 +38,34 @@ modification, are permitted provided that the following conditions are met:
 3. Neither the name of the copyright holder nor the names of its
    contributors may be used to endorse or promote products derived from
    this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+BSD 2-Clause License (Spleen)
+-----------------------------
+
+Copyright (c) 2018-2026, Frederic Cambus
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+  * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
 AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
