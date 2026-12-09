@@ -43,6 +43,15 @@ def main(argv: list[str] | None = None) -> int:
         default="grow",
         help="Text mode overflow mode",
     )
+    parser.add_argument(
+        "--encoding",
+        metavar="LABEL",
+        help=(
+            "Character encoding of the input, as an HTTP charset would give it "
+            "(for example utf-8). Without it the HTML sniffing rules apply: a BOM "
+            "or <meta charset>, else windows-1252."
+        ),
+    )
     args = parser.parse_args(argv)
 
     if args.source == "-":
@@ -50,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         raw = Path(args.source).read_bytes()
 
-    doc = dom.parse_bytes(raw)
+    doc = dom.parse_bytes(raw, transport_encoding=args.encoding)
     page = renderer.Page(doc, viewport_width=float(args.width))
 
     if args.text or args.ansi is not None:

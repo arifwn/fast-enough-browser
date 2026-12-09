@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+import pytest
+
 from fastenough import dom, renderer
 
 
@@ -357,3 +359,25 @@ def test_text_grid_none_limits_allow_unbounded() -> None:
     assert grid.truncated is False
     assert grid.width == 30
     assert grid.to_string() == "y" * 30
+
+
+def test_total_cell_budget_bounds_a_huge_box() -> None:
+    # The row and width limits multiply; a box huge in both directions must
+    # stay within the total cell budget and finish quickly.
+    html = "<div style='width:1e9px;height:1e9px;background:red'>x</div>"
+    page = renderer.Page(dom.parse(html))
+    grid = renderer.TextBackend(columns=80, max_cells=200_000).render(page)
+    assert grid.truncated
+    assert sum(len(row) for row in grid.rows) <= 200_000
+    default = renderer.TextBackend(columns=80).render(page)
+    assert default.truncated
+    assert sum(len(row) for row in default.rows) <= 10_000_000
+
+
+def test_cell_budget_is_not_hit_by_normal_pages() -> None:
+    html = "<p>" + "word " * 2000 + "</p>" + "<p>x</p>" * 500
+    grid = renderer.TextBackend(columns=80).render(renderer.Page(dom.parse(html)))
+    assert not grid.truncated
+    assert renderer.TextBackend(max_cells=None).max_cells is None
+    with pytest.raises(ValueError, match="max_cells"):
+        renderer.TextBackend(max_cells=0)

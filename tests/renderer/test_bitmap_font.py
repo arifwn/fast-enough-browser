@@ -22,9 +22,14 @@ from fastenough.renderer.fonts.bitmap import (
         (16.0, (16, 1)),
         (20.0, (16, 1)),
         (24.0, (24, 1)),
+        (30.0, (24, 1)),
         (32.0, (32, 1)),
-        (48.0, (32, 1)),
+        (40.0, (32, 1)),
+        (48.0, (24, 2)),
+        (60.0, (24, 2)),
         (64.0, (64, 1)),
+        (96.0, (64, 1)),
+        (127.0, (64, 1)),
         (128.0, (64, 2)),
         (192.0, (64, 3)),
     ],
@@ -104,3 +109,14 @@ def test_bitmap_measurer_line_height_variants() -> None:
     assert m.line_height(_style_for("font-size: 16px; line-height: 24px")) == 24.0
     assert m.line_height(_style_for("font-size: 20px; line-height: 150%")) == 30.0
     assert m.line_height(_style_for("font-size: 128px; line-height: normal")) == 128.0
+
+
+def test_font_keys_name_the_bundled_file_and_scale() -> None:
+    from fastenough.renderer.fonts.bitmap import font_key, parse_font_key
+
+    assert font_key(16, 1) == "spleen-8x16@1"
+    assert font_key(24, 2) == "spleen-12x24@2"
+    assert parse_font_key("spleen-32x64@3") == (64, 3)
+    for bad in ("spleen-16x1", "spleen-8x17@1", "spleen-9x16@1", "other-8x16@1", ""):
+        with pytest.raises(ValueError, match="Spleen font key"):
+            parse_font_key(bad)

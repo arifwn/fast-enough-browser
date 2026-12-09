@@ -7,6 +7,7 @@ from fastenough.renderer.display_list import (
     DisplayList,
     DrawLine,
     DrawText,
+    FillCanvas,
     FillRect,
     PopClip,
     PushClip,
@@ -22,12 +23,11 @@ def _dump(html: str, width: float = 200.0) -> str:
 def test_canvas_background_propagates_from_body_and_is_not_repeated() -> None:
     html = "<body style='margin:0;background:#112233'><p style='margin:0'>hi</p></body>"
     dl = renderer.Page(dom.parse(html), viewport_width=200).display_list()
-    fills = [cmd for cmd in dl if isinstance(cmd, FillRect)]
-    assert len(fills) == 1
-    assert fills[0].color == (0x11, 0x22, 0x33, 255)
-    assert fills[0].rect.x == 0.0
-    assert fills[0].rect.y == 0.0
-    assert fills[0].rect.width == 200.0
+    canvas = [cmd for cmd in dl if isinstance(cmd, FillCanvas)]
+    assert canvas == [FillCanvas((0x11, 0x22, 0x33, 255))]
+    assert next(iter(dl)) == canvas[0]
+    # The body box itself is not painted again.
+    assert [cmd for cmd in dl if isinstance(cmd, FillRect)] == []
 
     # When html has a non-transparent background, body paints its own box separately.
     html2 = (
@@ -36,10 +36,11 @@ def test_canvas_background_propagates_from_body_and_is_not_repeated() -> None:
         "</html>"
     )
     dl2 = renderer.Page(dom.parse(html2), viewport_width=200).display_list()
+    assert [cmd for cmd in dl2 if isinstance(cmd, FillCanvas)] == [
+        FillCanvas((1, 2, 3, 255))
+    ]
     fills2 = [cmd for cmd in dl2 if isinstance(cmd, FillRect)]
-    assert len(fills2) == 2
-    assert fills2[0].color == (1, 2, 3, 255)
-    assert fills2[1].color == (0x11, 0x22, 0x33, 255)
+    assert [f.color for f in fills2] == [(0x11, 0x22, 0x33, 255)]
 
 
 def test_golden_dump_backgrounds_and_borders() -> None:
@@ -54,7 +55,7 @@ def test_golden_dump_backgrounds_and_borders() -> None:
         "DrawBorder (0, 0, 104, 24) widths=(2, 2, 2, 2) "
         "colors=(rgba(0, 0, 255, 255), rgba(0, 0, 255, 255), rgba(0, 0, 255, 255), rgba(0, 0, 255, 255)) "
         "styles=(solid, solid, solid, solid)\n"
-        "DrawText (2, 14) 'hi' font=(spleen-16x1, 16, w=400, normal) rgba(0, 0, 0, 255)"
+        "DrawText (2, 14) 'hi' font=(spleen-8x16@1, 16, w=400, normal) rgba(0, 0, 0, 255)"
     )
 
 
@@ -66,9 +67,9 @@ def test_golden_dump_mixed_font_sizes_and_inline_background() -> None:
         "</p></body>"
     )
     assert _dump(html, width=200.0) == (
-        "DrawText (0, 26) 'a' font=(spleen-16x1, 16, w=400, normal) rgba(0, 0, 0, 255)\n"
+        "DrawText (0, 26) 'a' font=(spleen-8x16@1, 16, w=400, normal) rgba(0, 0, 0, 255)\n"
         "FillRect (8, 0, 16, 32) rgba(238, 238, 238, 255)\n"
-        "DrawText (8, 26) 'b' font=(spleen-32x1, 32, w=400, normal) rgba(0, 0, 0, 255)"
+        "DrawText (8, 26) 'b' font=(spleen-16x32@1, 32, w=400, normal) rgba(0, 0, 0, 255)"
     )
 
 
@@ -86,7 +87,7 @@ def test_golden_dump_text_decorations_order_and_propagation() -> None:
     assert dl.dump() == (
         "DrawLine (0, 0.5)->(16, 0.5) thickness=1 solid rgba(18, 52, 86, 255)\n"
         "DrawLine (0, 14)->(16, 14) thickness=1 solid rgba(18, 52, 86, 255)\n"
-        "DrawText (0, 12) 'ab' font=(spleen-16x1, 16, w=400, normal) rgba(0, 0, 0, 255)\n"
+        "DrawText (0, 12) 'ab' font=(spleen-8x16@1, 16, w=400, normal) rgba(0, 0, 0, 255)\n"
         "DrawLine (0, 7.8)->(16, 7.8) thickness=1 solid rgba(18, 52, 86, 255)"
     )
 

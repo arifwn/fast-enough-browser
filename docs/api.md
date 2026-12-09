@@ -178,10 +178,10 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | `BitmapFontMeasurer` | `TextMeasurer` backed by the bundled Spleen bitmap font. | 0.x |
 | `DisplayList` | Immutable, backend-independent sequence of drawing commands with `.dump()`. | 0.x |
 | `FontSpec` | Font metadata (`size`, `weight`, `style`, `key`) attached to `DrawText`. | 0.x |
-| `FillRect`, `DrawBorder`, `DrawText`, `DrawLine`, `PushClip`, `PopClip` | Immutable display list command classes. | 0.x |
+| `FillCanvas`, `FillRect`, `DrawBorder`, `DrawText`, `DrawLine`, `PushClip`, `PopClip` | Immutable display list command classes. | 0.x |
 | `RasterBackend` | Deterministic software rasterizer into a straight-alpha RGBA `bytearray`. | 0.x |
 | `encode_png`, `write_png` | Pure Python PNG encoder (`zlib` + `struct`) for RGBA buffers. | 0.x |
-| `TextBackend` | Render a `Page` into a `TextGrid` of styled character cells (`overflow="grow"` or `"wrap"`, `max_rows`, `max_width`). | 0.x |
+| `TextBackend` | Render a `Page` into a `TextGrid` of styled character cells (`overflow="grow"` or `"wrap"`, `max_rows`, `max_width`, `max_cells`). | 0.x |
 | `TextGrid` | 2D grid of `Cell`s with `.to_string(references=...)`, `.to_ansi(depth=...)`, and `.truncated`. | 0.x |
 | `Cell` | Immutable character cell with `fg`, `bg`, `bold`, `italic`, `underline`, `strike`, `link`. | 0.x |
 | `CellMeasurer` | Character-grid `TextMeasurer` (8×16 px cells, East Asian width, half-up snapping). | 0.x |

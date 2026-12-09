@@ -437,12 +437,39 @@ def _is_blank_overflow(cell: Cell, fill: Cell) -> bool:
     )
 
 
-def _extend_row(row: list[Cell], krow: list[int], length: int, fill: Cell) -> None:
-    """Pad ``row`` and its link keys with ``fill`` to at least ``length``."""
+class _CellBudget:
+    """The cells a grid may still allocate (``None`` for unlimited)."""
+
+    __slots__ = ("remaining", "truncated")
+
+    def __init__(self, remaining: int | None) -> None:
+        self.remaining = remaining
+        self.truncated = False
+
+
+def _extend_row(
+    row: list[Cell],
+    krow: list[int],
+    length: int,
+    fill: Cell,
+    budget: _CellBudget | None = None,
+) -> int:
+    """Pad ``row`` and its link keys with ``fill`` towards ``length``.
+
+    Returns the row's new length, which is short of ``length`` when the
+    budget ran out (the budget is then marked truncated).
+    """
     missing = length - len(row)
     if missing > 0:
-        row.extend([fill] * missing)
-        krow.extend([0] * missing)
+        if budget is not None and budget.remaining is not None:
+            if missing > budget.remaining:
+                missing = budget.remaining
+                budget.truncated = True
+            budget.remaining -= missing
+        if missing > 0:
+            row.extend([fill] * missing)
+            krow.extend([0] * missing)
+    return len(row)
 
 
 def _draw_text(
@@ -461,6 +488,7 @@ def _draw_text(
     link_url: str | None,
     link_key: int,
     fill: Cell = _DEFAULT_CELL,
+    budget: _CellBudget | None = None,
 ) -> None:
     """Write ``text`` onto ``rows[row_idx]`` starting at ``col_idx``.
 
@@ -500,7 +528,8 @@ def _draw_text(
             break
 
         if c >= 0:
-            _extend_row(row, krow, c + w, fill)
+            if _extend_row(row, krow, c + w, fill, budget) < c + w:
+                break
             cell_bg = bg_override if bg_override is not None else row[c].bg
             cell_fg = None if (fg_raw == (0, 0, 0) and cell_bg is None) else fg_raw
             row[c] = Cell(
@@ -532,9 +561,23 @@ class TextBackend:
       widen the grid.
 
     Content left of column 0 (negative margins) is always clipped.
+
+    ``max_rows``, ``max_width`` and ``max_cells`` bound the grid against
+    hostile pages (a box declared ``1e9px`` tall or wide): rows past
+    ``max_rows``, cells right of ``max_width`` and cells beyond a total of
+    ``max_cells`` are not allocated, their content is dropped, and
+    ``TextGrid.truncated`` is set. ``None`` lifts a limit.
     """
 
-    __slots__ = ("_measurer", "ascii", "columns", "max_rows", "max_width", "overflow")
+    __slots__ = (
+        "_measurer",
+        "ascii",
+        "columns",
+        "max_cells",
+        "max_rows",
+        "max_width",
+        "overflow",
+    )
 
     def __init__(
         self,
@@ -544,6 +587,7 @@ class TextBackend:
         *,
         max_rows: int | None = 100_000,
         max_width: int | None = 10_000,
+        max_cells: int | None = 10_000_000,
     ) -> None:
         if overflow not in _VALID_OVERFLOWS:
             raise ValueError(
@@ -553,11 +597,14 @@ class TextBackend:
             raise ValueError(f"max_rows must be >= 1 or None, got {max_rows!r}")
         if max_width is not None and max_width < 1:
             raise ValueError(f"max_width must be >= 1 or None, got {max_width!r}")
+        if max_cells is not None and max_cells < 1:
+            raise ValueError(f"max_cells must be >= 1 or None, got {max_cells!r}")
         self.columns = columns
         self.ascii = ascii
         self.overflow = overflow
         self.max_rows = max_rows
         self.max_width = max_width
+        self.max_cells = max_cells
         self._measurer = CellMeasurer()
 
     def render(self, page: Page) -> TextGrid:
@@ -610,6 +657,17 @@ class TextBackend:
         # row wide: memory stays proportional to the content, not to
         # rows x widest line.
         cols = min(self.columns, grid_width)
+        # The row and width limits multiply (100,000 rows of 10,000 cells is
+        # a billion cells), so a total cell budget bounds the grid as well:
+        # the rows allocated up front come out of it first, and rows that
+        # grow past ``columns`` take the rest.
+        budget = _CellBudget(self.max_cells)
+        if self.max_cells is not None:
+            fitting_rows = max(1, self.max_cells // max(1, cols))
+            if num_rows > fitting_rows:
+                num_rows = fitting_rows
+                truncated = True
+            budget.remaining = max(0, self.max_cells - num_rows * cols)
         rows: list[list[Cell]] = [[default_cell] * cols for _ in range(num_rows)]
         link_keys: list[list[int]] = [[0] * cols for _ in range(num_rows)]
         touched_rows = bytearray(num_rows)
@@ -661,7 +719,12 @@ class TextBackend:
                     bg_cell = Cell(bg=bg)
                     for r in range(r0, r1):
                         row = rows[r]
-                        _extend_row(row, link_keys[r], c1, default_cell)
+                        c1 = min(
+                            c1,
+                            _extend_row(row, link_keys[r], c1, default_cell, budget),
+                        )
+                        if c1 <= c0:
+                            continue
                         if not touched_rows[r]:
                             row[c0:c1] = [bg_cell] * (c1 - c0)
                         else:
@@ -707,6 +770,7 @@ class TextBackend:
                         cur_lurl,
                         cur_lkey,
                         fill=default_cell,
+                        budget=budget,
                     )
 
             # Outside ::marker.
@@ -734,6 +798,7 @@ class TextBackend:
                     cur_lurl,
                     cur_lkey,
                     fill=default_cell,
+                    budget=budget,
                 )
 
             # Inline lines.
@@ -812,6 +877,7 @@ class TextBackend:
                         frag_lurl,
                         frag_lkey,
                         fill=default_cell,
+                        budget=budget,
                     )
 
             for child in reversed(box.children):
@@ -836,5 +902,5 @@ class TextBackend:
             link_keys,
             link_urls,
             width=width,
-            truncated=truncated,
+            truncated=truncated or budget.truncated,
         )

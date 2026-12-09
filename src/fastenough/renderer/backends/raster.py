@@ -19,8 +19,9 @@ Coordinate and rasterization rules:
   border styles (``double``, ``dashed``, ``dotted``, ``groove``, ``ridge``,
   ``inset``, ``outset``) are currently drawn solid.
 - **Text**: glyphs from the bundled Spleen bitmap font are blitted from cached
-  per-row horizontal bit spans at the baseline, with synthetic bold (``bits |
-  (bits << 1)``, one scaled pixel wider) and synthetic italic (each glyph row
+  per-row horizontal bit spans at the baseline, with synthetic bold (each row
+  smeared right by one stroke width: one font pixel up to the 24px font, two
+  at 32px, four at 64px) and synthetic italic (each glyph row
   ``r`` shifted right by ``((glyph.y_offset + glyph.height - r) // 4) * scale``,
   matching ``(ascent - row) // 4`` for full-height glyphs).
 """
@@ -36,11 +37,12 @@ from ..display_list import (
     DrawBorder,
     DrawLine,
     DrawText,
+    FillCanvas,
     FillRect,
     PopClip,
     PushClip,
 )
-from ..fonts.bitmap import BitmapFont, BitmapGlyph, load_spleen_font
+from ..fonts.bitmap import BitmapFont, BitmapGlyph, load_spleen_font, parse_font_key
 
 __all__ = ["RasterBackend"]
 
@@ -55,16 +57,6 @@ def _snap(v: float) -> int:
     return math.floor(v + 0.5)
 
 
-def _parse_font_key(key: str) -> tuple[int, int]:
-    """Parse ``'spleen-{height}x{scale}'`` into ``(height, scale)``."""
-    if key.startswith("spleen-"):
-        body = key[7:]
-        h_s, _, scale_s = body.partition("x")
-        if h_s.isdigit() and scale_s.isdigit():
-            return int(h_s), max(1, int(scale_s))
-    return 16, 1
-
-
 def _glyph_spans(
     bundled_h: int,
     glyph: BitmapGlyph,
@@ -77,10 +69,16 @@ def _glyph_spans(
     if cached is not None:
         return cached
 
-    ew = glyph.width + (1 if bold else 0)
+    # Synthetic bold smears each glyph right by one stroke width, which in
+    # Spleen grows with the size (1 font pixel up to 24px, 2 at 32px, 4 at
+    # 64px), so bold stays visible on the large bundled sizes.
+    smear = max(1, bundled_h // 16) if bold else 0
+    ew = glyph.width + smear
     row_runs: list[tuple[tuple[int, int], ...]] = []
     for raw_bits in glyph.rows:
-        bits = ((raw_bits << 1) | raw_bits) if bold else raw_bits
+        bits = raw_bits
+        for k in range(1, smear + 1):
+            bits |= raw_bits << k
         if bits == 0:
             row_runs.append(())
             continue
@@ -207,7 +205,7 @@ class RasterBackend:
     ) -> None:
         if cmd.color[3] <= 0 or not cmd.text:
             return
-        bundled_h, scale = _parse_font_key(cmd.font.key)
+        bundled_h, scale = parse_font_key(cmd.font.key)
         font = fonts.get(bundled_h)
         if font is None:
             font = load_spleen_font(bundled_h)
@@ -285,7 +283,9 @@ class RasterBackend:
 
         for cmd in display_list:
             clip = clip_stack[-1]
-            if isinstance(cmd, FillRect):
+            if isinstance(cmd, FillCanvas):
+                self._fill_rect_clipped(0, 0, self.width, self.height, cmd.color, clip)
+            elif isinstance(cmd, FillRect):
                 r = cmd.rect
                 self._fill_rect_clipped(
                     _snap(r.x - ox),

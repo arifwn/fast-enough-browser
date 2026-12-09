@@ -39,13 +39,14 @@ from .display_list import (
     DrawBorder,
     DrawLine,
     DrawText,
+    FillCanvas,
     FillRect,
     FontSpec,
     PopClip,
     PushClip,
     color_to_rgba,
 )
-from .fonts.bitmap import select_font_size
+from .fonts.bitmap import font_key, select_font_size
 from .fonts.metrics import TextMeasurer
 from .geometry import Edges, Point, Rect, Size
 
@@ -73,7 +74,7 @@ def _font_spec(style: Mapping[str, Any]) -> tuple[FontSpec, int]:
     fstyle = str(style["font-style"])
     bundled_h, scale = select_font_size(size)
     return FontSpec(
-        size=size, weight=weight, style=fstyle, key=f"spleen-{bundled_h}x{scale}"
+        size=size, weight=weight, style=fstyle, key=font_key(bundled_h, scale)
     ), scale
 
 
@@ -231,13 +232,8 @@ def paint_box_tree(
 
     # 1. Canvas background (CSS Backgrounds 3 §2.11.2).
     canvas_bg, skip_bg_box = _resolve_canvas_background(root)
-    if canvas_bg is not None and canvas_size.width > 0.0 and canvas_size.height > 0.0:
-        commands.append(
-            FillRect(
-                Rect(0.0, 0.0, canvas_size.width, canvas_size.height),
-                canvas_bg,
-            )
-        )
+    if canvas_bg is not None:
+        commands.append(FillCanvas(canvas_bg))
 
     # 2. Block backgrounds and borders (iterative pre-order, with overflow clips).
     # Stack frame: ("enter", box) | ("pop_clip",)

@@ -73,7 +73,7 @@ def test_glyph_pixels_set_and_unset_at_16px() -> None:
     font = load_spleen_font(16)
     g = font.glyph(ord("H"))
     buf = RasterBackend(16, 20, background=(255, 255, 255, 255))
-    spec = FontSpec(size=16.0, weight=400, style="normal", key="spleen-16x1")
+    spec = FontSpec(size=16.0, weight=400, style="normal", key="spleen-8x16@1")
     buf.draw(DisplayList([DrawText(Point(0, 12), "H", spec, (0, 0, 0, 255))]))
 
     # Compare every pixel in the glyph bounding box against the BDF bitmap.
@@ -105,7 +105,7 @@ def test_bold_and_italic_glyph_rendering() -> None:
                 DrawText(
                     Point(2, 14),
                     "I",
-                    FontSpec(16.0, 400, "normal", "spleen-16x1"),
+                    FontSpec(16.0, 400, "normal", "spleen-8x16@1"),
                     (0, 0, 0, 255),
                 )
             ]
@@ -117,7 +117,7 @@ def test_bold_and_italic_glyph_rendering() -> None:
                 DrawText(
                     Point(2, 14),
                     "I",
-                    FontSpec(16.0, 700, "normal", "spleen-16x1"),
+                    FontSpec(16.0, 700, "normal", "spleen-8x16@1"),
                     (0, 0, 0, 255),
                 )
             ]
@@ -129,7 +129,7 @@ def test_bold_and_italic_glyph_rendering() -> None:
                 DrawText(
                     Point(2, 14),
                     "I",
-                    FontSpec(16.0, 400, "italic", "spleen-16x1"),
+                    FontSpec(16.0, 400, "italic", "spleen-8x16@1"),
                     (0, 0, 0, 255),
                 )
             ]
@@ -173,7 +173,7 @@ def test_page_paint_determinism_sha256() -> None:
         hashes.append(hashlib.sha256(buf_a.rgba).hexdigest())
 
     assert hashes == [
-        "fdc36af832642d40a672ac0c33a9a9ba57a1a07f1a500c6e7aa4ae6806ff3cdb",
+        "28cf59cafa471cbb47716dffc6042da42900aaf3291b29d0f602b45c321ca5c5",
         "d2a37fce454ff03620d275088676875e468224b02eb40d6c513c75102a132a33",
     ]
 
@@ -198,3 +198,30 @@ def test_border_top_bottom_cover_corners() -> None:
     assert _px(buf, 0, 4) == (0, 0, 255, 255)
     assert _px(buf, 9, 4) == (255, 255, 0, 255)
     assert _px(buf, 4, 4) == (255, 255, 255, 255)
+
+
+def test_canvas_background_fills_the_whole_buffer() -> None:
+    # The canvas is infinite: a body background covers the buffer below the
+    # content and at any scroll offset, not a rectangle the size of the page.
+    html = "<body style='margin:0;background:#112233'><p style='margin:0'>hi</p></body>"
+    page = renderer.Page(dom.parse(html), viewport_width=40)
+    for offset in ((0, 0), (0, 500), (-30, -30)):
+        buf = RasterBackend(40, 300)
+        buf.draw(page.display_list(), offset=offset)
+        for x, y in ((0, 0), (39, 299), (20, 150)):
+            i = (y * 40 + x) * 4
+            assert tuple(buf.rgba[i : i + 4]) == (0x11, 0x22, 0x33, 255), (offset, x, y)
+
+
+def test_synthetic_bold_widens_strokes_with_the_font_size() -> None:
+    from fastenough.renderer.fonts.bitmap import font_key
+
+    def ink(weight: int, height: int) -> int:
+        buf = RasterBackend(80, 80, background=(255, 255, 255, 255))
+        spec = FontSpec(float(height), weight, "normal", font_key(height, 1))
+        buf.draw(DisplayList([DrawText(Point(4, height), "l", spec, (0, 0, 0, 255))]))
+        return sum(1 for i in range(0, len(buf.rgba), 4) if buf.rgba[i] == 0)
+
+    # One extra column of ink per glyph row at 16px, four at 64px.
+    assert ink(700, 16) > ink(400, 16)
+    assert ink(700, 64) - ink(400, 64) >= 3 * (ink(700, 16) - ink(400, 16))

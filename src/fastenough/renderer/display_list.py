@@ -3,6 +3,8 @@
 A :class:`DisplayList` is an immutable, flat sequence of drawing commands in
 CSS pixel page coordinates:
 
+- :class:`FillCanvas`: the canvas background (CSS Backgrounds 3 §2.11.2),
+  which covers the whole canvas however large the output surface is.
 - :class:`FillRect`: solid or translucent rectangle fill.
 - :class:`DrawBorder`: four-sided box border (border box, widths, colors, styles).
 - :class:`DrawText`: text run positioned at its baseline start, carrying a
@@ -34,6 +36,7 @@ __all__ = [
     "DrawBorder",
     "DrawLine",
     "DrawText",
+    "FillCanvas",
     "FillRect",
     "FontSpec",
     "PopClip",
@@ -92,6 +95,17 @@ class FontSpec:
 
 
 @dataclass(frozen=True, slots=True)
+class FillCanvas:
+    """Fill the whole canvas with the canvas background color.
+
+    The canvas is infinite, so a backend fills its entire output surface (a
+    raster buffer, a PDF page), not a rectangle the size of the content.
+    """
+
+    color: RGBA
+
+
+@dataclass(frozen=True, slots=True)
 class FillRect:
     """Fill an axis-aligned rectangle with a solid or translucent color."""
 
@@ -143,11 +157,13 @@ class PopClip:
 
 
 DisplayCommand: TypeAlias = (
-    FillRect | DrawBorder | DrawText | DrawLine | PushClip | PopClip
+    FillCanvas | FillRect | DrawBorder | DrawText | DrawLine | PushClip | PopClip
 )
 
 
 def _dump_command(cmd: DisplayCommand) -> str:
+    if isinstance(cmd, FillCanvas):
+        return f"FillCanvas {_fmt_color(cmd.color)}"
     if isinstance(cmd, FillRect):
         return f"FillRect {_fmt_rect(cmd.rect)} {_fmt_color(cmd.color)}"
     if isinstance(cmd, DrawBorder):
