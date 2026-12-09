@@ -25,6 +25,11 @@ from ..page import Page
 __all__ = ["Cell", "TextBackend", "TextGrid"]
 
 _VALID_DEPTHS = frozenset({"truecolor", "256", "16", "none"})
+_VALID_OVERFLOWS = frozenset({"grow", "wrap"})
+_HTML_NAMESPACE = "http://www.w3.org/1999/xhtml"
+_ASCII_QUOTES_TRANS = str.maketrans(
+    {"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'"}
+)
 
 # Standard xterm 16-color palette: (SGR_fg, SGR_bg, (r, g, b))
 _XTERM_16: tuple[tuple[int, int, tuple[int, int, int]], ...] = (
@@ -88,13 +93,20 @@ def _to_srgb_tuple(color_val: Any) -> tuple[int, int, int, float] | None:
     return (r, g, b, c.alpha)
 
 
-def _fg_color(style: Mapping[str, Any]) -> tuple[int, int, int] | None:
-    """Extract foreground RGB, suppressing default CanvasText black ``(0, 0, 0)``."""
+def _raw_fg_color(style: Mapping[str, Any]) -> tuple[int, int, int] | None:
+    """Extract foreground RGB, or ``None`` if transparent."""
     rgba = _to_srgb_tuple(style["color"])
     if rgba is None:
         return None
-    rgb = (rgba[0], rgba[1], rgba[2])
-    if rgb == (0, 0, 0):
+    return (rgba[0], rgba[1], rgba[2])
+
+
+def _fg_color(
+    style: Mapping[str, Any], bg: tuple[int, int, int] | None = None
+) -> tuple[int, int, int] | None:
+    """Extract foreground RGB, suppressing default black only when ``bg is None``."""
+    rgb = _raw_fg_color(style)
+    if rgb == (0, 0, 0) and bg is None:
         return None
     return rgb
 
@@ -165,22 +177,20 @@ class Cell:
 _DEFAULT_CELL = Cell()
 
 
-def _cell_is_plain_space(cell: Cell) -> bool:
-    return (
-        cell.char == " "
-        and cell.fg is None
-        and cell.bg is None
-        and not cell.bold
-        and not cell.italic
-        and not cell.underline
-        and not cell.strike
-    )
+def _cell_is_trimmable_space(cell: Cell, use_color: bool) -> bool:
+    if cell.char != " " or cell.bold or cell.italic or cell.underline or cell.strike:
+        return False
+    return not (use_color and (cell.fg is not None or cell.bg is not None))
 
 
 class TextGrid:
-    """A 2D grid of styled :class:`Cell`s produced by :class:`TextBackend`."""
+    """A 2D grid of styled :class:`Cell`s produced by :class:`TextBackend`.
 
-    __slots__ = ("_cell_link_keys", "_link_urls", "columns", "rows")
+    ``columns`` is the requested viewport width in columns, while ``width`` is
+    the actual rectangular row width (``>= columns``).
+    """
+
+    __slots__ = ("_cell_link_keys", "_link_urls", "columns", "rows", "width")
 
     def __init__(
         self,
@@ -188,9 +198,11 @@ class TextGrid:
         columns: int,
         cell_link_keys: list[list[int]] | None = None,
         link_urls: dict[int, str] | None = None,
+        width: int | None = None,
     ) -> None:
         self.rows = rows
         self.columns = columns
+        self.width = width if width is not None else (len(rows[0]) if rows else columns)
         self._cell_link_keys = cell_link_keys
         self._link_urls = link_urls if link_urls is not None else {}
 
@@ -209,12 +221,15 @@ class TextGrid:
                 lines.pop()
             return "\n".join(lines)
 
-        # Number distinct link elements in document order and locate each link's last cell.
+        # Number distinct link elements in document order and locate each link's
+        # last non-space cell (falling back to last cell if all spaces).
         key_to_num: dict[int, int] = {}
         refs: list[tuple[int, str]] = []
         last_pos: dict[int, tuple[int, int]] = {}
+        last_non_space_pos: dict[int, tuple[int, int]] = {}
 
         for r, key_row in enumerate(self._cell_link_keys):
+            cell_row = self.rows[r]
             for c, key in enumerate(key_row):
                 if key == 0:
                     continue
@@ -223,9 +238,13 @@ class TextGrid:
                     key_to_num[key] = num
                     refs.append((num, self._link_urls[key]))
                 last_pos[key] = (r, c)
+                ch = cell_row[c].char
+                if ch and not ch.isspace():
+                    last_non_space_pos[key] = (r, c)
 
         markers_at: dict[tuple[int, int], int] = {
-            pos: key_to_num[key] for key, pos in last_pos.items()
+            last_non_space_pos.get(key, pos): key_to_num[key]
+            for key, pos in last_pos.items()
         }
 
         lines = []
@@ -262,9 +281,9 @@ class TextGrid:
         rendered_lines: list[str] = []
 
         for row in self.rows:
-            # Trim trailing unstyled spaces from the right of the row.
+            # Trim trailing unstyled spaces (or any spaces without text attrs when depth == "none").
             end = len(row)
-            while end > 0 and _cell_is_plain_space(row[end - 1]):
+            while end > 0 and _cell_is_trimmable_space(row[end - 1], use_color):
                 end -= 1
             if end == 0:
                 rendered_lines.append("")
@@ -372,6 +391,45 @@ def _format_text_for_marker(marker: MarkerBox, ascii_mode: bool) -> str:
     return marker.text
 
 
+def _format_marker_fragment_text(
+    frag_text: str, marker: MarkerBox, ascii_mode: bool
+) -> str:
+    if ascii_mode and not marker.custom_content:
+        if marker.list_style_type == "disc":
+            return frag_text.replace("•", "*")
+        if marker.list_style_type == "circle":
+            return frag_text.replace("◦", "o")
+        if marker.list_style_type == "square":
+            return frag_text.replace("▪", "+")
+    return frag_text
+
+
+def _has_quote_keyword(content: Any) -> bool:
+    if not isinstance(content, tuple):
+        return False
+    for item in content:
+        if isinstance(item, values.QuoteKeyword):
+            return True
+    return False
+
+
+def _resolve_canvas_background(
+    root: BlockBox,
+) -> tuple[tuple[int, int, int] | None, BlockBox | None]:
+    """Resolve canvas background per CSS Backgrounds 3 §2.11.2."""
+    if _to_srgb_tuple(root.style["background-color"]) is not None:
+        return _bg_color(root.style), root
+    for child in root.children:
+        if isinstance(child, BlockBox) and child.element is not None:
+            el = child.element
+            ns = getattr(el, "namespace_uri", _HTML_NAMESPACE)
+            if (ns is None or ns == _HTML_NAMESPACE) and el.local_name == "body":
+                if _to_srgb_tuple(child.style["background-color"]) is not None:
+                    return _bg_color(child.style), child
+                break
+    return None, None
+
+
 def _draw_text(
     rows: list[list[Cell]],
     link_keys: list[list[int]],
@@ -379,7 +437,7 @@ def _draw_text(
     row_idx: int,
     col_idx: int,
     text: str,
-    fg: tuple[int, int, int] | None,
+    fg_raw: tuple[int, int, int] | None,
     bg_override: tuple[int, int, int] | None,
     bold: bool,
     italic: bool,
@@ -422,51 +480,91 @@ def _draw_text(
 
         if c >= 0:
             cell_bg = bg_override if bg_override is not None else row[c].bg
-            row[c] = Cell(ch, fg, cell_bg, bold, italic, underline, strike, link_url)
+            cell_fg = None if (fg_raw == (0, 0, 0) and cell_bg is None) else fg_raw
+            row[c] = Cell(
+                ch, cell_fg, cell_bg, bold, italic, underline, strike, link_url
+            )
             krow[c] = link_key
             if w == 2:
                 cell_bg2 = bg_override if bg_override is not None else row[c + 1].bg
+                cell_fg2 = (
+                    None if (fg_raw == (0, 0, 0) and cell_bg2 is None) else fg_raw
+                )
                 row[c + 1] = Cell(
-                    "", fg, cell_bg2, bold, italic, underline, strike, link_url
+                    "", cell_fg2, cell_bg2, bold, italic, underline, strike, link_url
                 )
                 krow[c + 1] = link_key
         c += w
 
 
 class TextBackend:
-    """Render a :class:`~fastenough.renderer.page.Page` to a :class:`TextGrid`."""
+    """Render a :class:`~fastenough.renderer.page.Page` to a :class:`TextGrid`.
 
-    __slots__ = ("_measurer", "ascii", "columns")
+    ``overflow`` controls how lines that exceed ``columns`` are handled:
 
-    def __init__(self, columns: int = 80, ascii: bool = False) -> None:
+    - ``"grow"`` (default): widen the rectangular grid to fit overflowing
+      text and boxes (``grid.width >= grid.columns``).
+    - ``"wrap"``: force-wrap overflowing text runs between grapheme clusters
+      (including ``white-space: nowrap`` and ``pre``) so text stays within
+      ``columns``; boxes with explicit widths wider than ``columns`` still
+      widen the grid.
+
+    Content left of column 0 (negative margins) is always clipped.
+    """
+
+    __slots__ = ("_measurer", "ascii", "columns", "overflow")
+
+    def __init__(
+        self,
+        columns: int = 80,
+        ascii: bool = False,
+        overflow: str = "grow",
+    ) -> None:
+        if overflow not in _VALID_OVERFLOWS:
+            raise ValueError(
+                f"Unknown overflow mode: {overflow!r} (expected 'grow' or 'wrap')"
+            )
         self.columns = columns
         self.ascii = ascii
+        self.overflow = overflow
         self._measurer = CellMeasurer()
 
     def render(self, page: Page) -> TextGrid:
         """Lay out ``page`` at ``columns * 8`` CSS px and build a :class:`TextGrid`."""
         cw = self._measurer.cell_width
         ch = self._measurer.cell_height
-        root = page.layout(width=self.columns * cw, measurer=self._measurer)
+        root = page.layout(
+            width=self.columns * cw,
+            measurer=self._measurer,
+            force_wrap=(self.overflow == "wrap"),
+        )
 
-        # Iterative pre-order pass 1: find total row count.
+        # Iterative pre-order pass 1: find total row count and actual grid width.
         max_y = 0.0
+        max_x = 0.0
         stack: list[BlockBox] = [root]
         while stack:
             box = stack.pop()
             max_y = max(max_y, box.border_box.bottom)
+            max_x = max(max_x, box.border_box.right)
             for line in box.lines:
                 max_y = max(max_y, line.rect.bottom)
-            if box.marker is not None and box.marker.border_box.bottom > max_y:
-                max_y = box.marker.border_box.bottom
+                max_x = max(max_x, line.rect.right)
+                for frag in line.fragments:
+                    max_x = max(max_x, frag.rect.right)
+            if box.marker is not None and box.marker.is_outside:
+                max_y = max(max_y, box.marker.border_box.bottom)
+                max_x = max(max_x, box.marker.border_box.right)
             for child in box.children:
                 if isinstance(child, BlockBox):
                     stack.append(child)
 
         num_rows = max(1, int((max_y + ch - 1e-6) // ch))
-        cols = self.columns
-        rows: list[list[Cell]] = [[_DEFAULT_CELL] * cols for _ in range(num_rows)]
-        link_keys: list[list[int]] = [[0] * cols for _ in range(num_rows)]
+        grid_width = max(self.columns, int((max_x + cw - 1e-6) // cw))
+        canvas_bg, skip_bg_box = _resolve_canvas_background(root)
+        default_cell = Cell(bg=canvas_bg) if canvas_bg is not None else _DEFAULT_CELL
+        rows: list[list[Cell]] = [[default_cell] * grid_width for _ in range(num_rows)]
+        link_keys: list[list[int]] = [[0] * grid_width for _ in range(num_rows)]
         link_urls: dict[int, str] = {}
         link_key_map: dict[int, int] = {}
 
@@ -500,15 +598,15 @@ class TextBackend:
             cur_st = anc_st or ("line-through" in decor)
             cur_lkey, cur_lurl = _link_for_element(box.element, anc_lkey, anc_lurl)
 
-            # Fill block background over border box.
-            bg = _bg_color(bstyle)
+            # Fill block background over border box (skipping canvas background box).
+            bg = None if box is skip_bg_box else _bg_color(bstyle)
             if (
                 bg is not None
                 and box.border_box.width > 0
                 and box.border_box.height > 0
             ):
                 c0 = max(0, round(box.border_box.x / cw))
-                c1 = min(cols, round(box.border_box.right / cw))
+                c1 = min(grid_width, round(box.border_box.right / cw))
                 r0 = max(0, round(box.border_box.y / ch))
                 r1 = min(num_rows, round(box.border_box.bottom / ch))
                 for r in range(r0, r1):
@@ -534,14 +632,14 @@ class TextBackend:
                 r = round(box.border_box.y / ch)
                 cb = box.content_box
                 c0 = max(0, round(cb.x / cw))
-                c1 = min(cols, round(cb.right / cw))
+                c1 = min(grid_width, round(cb.right / cw))
                 if 0 <= r < num_rows and c1 > c0:
                     hr_char = "-" if self.ascii else "─"
-                    hr_fg = _fg_color(bstyle)
+                    hr_fg = _raw_fg_color(bstyle)
                     _draw_text(
                         rows,
                         link_keys,
-                        cols,
+                        grid_width,
                         r,
                         c0,
                         hr_char * (c1 - c0),
@@ -565,11 +663,11 @@ class TextBackend:
                 _draw_text(
                     rows,
                     link_keys,
-                    cols,
+                    grid_width,
                     mr,
                     mc,
                     m_text,
-                    _fg_color(mstyle),
+                    _raw_fg_color(mstyle),
                     _bg_color(mstyle),
                     mstyle["font-weight"] >= 600,
                     mstyle["font-style"] in ("italic", "oblique"),
@@ -586,7 +684,7 @@ class TextBackend:
                     r = round(fr.y / ch)
                     c = round(fr.x / cw)
                     fstyle = frag.style
-                    fg = _fg_color(fstyle)
+                    fg_raw = _raw_fg_color(fstyle)
                     bold = fstyle["font-weight"] >= 600
                     italic = fstyle["font-style"] in ("italic", "oblique")
                     frag_ul = cur_ul
@@ -625,18 +723,26 @@ class TextBackend:
                         tab_cols = max(0, round(fr.width / cw))
                         text = " " * tab_cols
                     elif isinstance(frag.box, MarkerBox):
-                        text = _format_text_for_marker(frag.box, self.ascii)
+                        text = _format_marker_fragment_text(
+                            frag.text, frag.box, self.ascii
+                        )
                     else:
                         text = frag.text
+                        if (
+                            self.ascii
+                            and fstyle["quotes"] == "auto"
+                            and _has_quote_keyword(fstyle["content"])
+                        ):
+                            text = text.translate(_ASCII_QUOTES_TRANS)
 
                     _draw_text(
                         rows,
                         link_keys,
-                        cols,
+                        grid_width,
                         r,
                         c,
                         text,
-                        fg,
+                        fg_raw,
                         frag_bg,
                         bold,
                         italic,
@@ -650,4 +756,4 @@ class TextBackend:
                 if isinstance(child, BlockBox):
                     paint_stack.append((child, cur_ul, cur_st, cur_lkey, cur_lurl))
 
-        return TextGrid(rows, cols, link_keys, link_urls)
+        return TextGrid(rows, self.columns, link_keys, link_urls, width=grid_width)

@@ -29,6 +29,39 @@ _WRAPPING_WS = frozenset({"normal", "pre-wrap", "pre-line", "break-spaces"})
 _ZERO_WIDTH_CATS = frozenset({"Mn", "Me", "Cf"})
 _CJK_WIDTHS = frozenset({"W", "F", "H"})
 
+# UAX 14 CJK line-breaking subset for ``word-break: normal``:
+# - ID: East Asian Width W or F (Han, Hiragana, Katakana, Hangul syllables,
+#   Fullwidth/Wide letters) excluding OP, CL/CP/NS punctuation, and whitespace.
+# - OP (no break after): ASCII/Latin ``([{¡¿``, curly open quotes U+2018/U+201C,
+#   CJK/Fullwidth open brackets U+3008..U+301D, U+FF08/FF3B/FF5B/FF5F/FF62, and
+#   Unicode general category ``Ps``.
+# - CL/CP/NS/IS/EX (no break before): ASCII ``)]},.;:!?``, curly close quotes
+#   U+2019/U+201D, U+2025/U+2026, CJK/Fullwidth close punctuation
+#   U+3001..U+301F, U+FF01..U+FF64, CJK nonstarters (U+3005, U+301C, U+303B..3C,
+#   U+309B..9E, U+30A0, U+30FB..FE, U+FF65/70/9E/9F), small Hiragana
+#   U+3041..3096 (ぁぃぅぇぉっゃゅょゎゕゖ), small Katakana U+30A1..30F6
+#   (ァィゥェォッャュョヮヵヶ), Katakana Phonetic Extensions U+31F0..U+31FF,
+#   halfwidth small Katakana U+FF67..U+FF6F, and Unicode general category ``Pe``.
+_OP_CHARS = frozenset(
+    "([{\u00a1\u00bf\u2018\u201c"
+    "\u3008\u300a\u300c\u300e\u3010\u3014\u3016\u3018\u301a\u301d"
+    "\uff08\uff3b\uff5b\uff5f\uff62"
+)
+
+_NO_BREAK_BEFORE_CHARS = frozenset(
+    ")]}"
+    ".,;:!?"
+    "\u2019\u201d\u2025\u2026"
+    "\u3001\u3002\u3009\u300b\u300d\u300f\u3011\u3015\u3017\u3019\u301b\u301e\u301f"
+    "\uff01\uff09\uff0c\uff0e\uff1a\uff1b\uff1f\uff3d\uff5d\uff60\uff61\uff63\uff64"
+    "\u3005\u301c\u303b\u303c\u309b\u309c\u309d\u309e\u30a0\u30fb\u30fc\u30fd\u30fe"
+    "\uff65\uff70\uff9e\uff9f"
+    "\u3041\u3043\u3045\u3047\u3049\u3063\u3083\u3085\u3087\u308e\u3095\u3096"
+    "\u30a1\u30a3\u30a5\u30a7\u30a9\u30c3\u30e3\u30e5\u30e7\u30ee\u30f5\u30f6"
+    + "".join(chr(c) for c in range(0x31F0, 0x3200))
+    + "".join(chr(c) for c in range(0xFF67, 0xFF70))
+)
+
 
 def is_wrapping_ws(ws: str) -> bool:
     """Return whether ``white-space`` value ``ws`` allows soft line wrapping."""
@@ -47,6 +80,37 @@ def preserves_newlines(ws: str) -> bool:
 
 def _is_cjk_char(ch: str) -> bool:
     return unicodedata.east_asian_width(ch) in _CJK_WIDTHS
+
+
+def is_op_char(ch: str) -> bool:
+    """Return whether ``ch`` is opening punctuation (UAX 14 OP; no break after)."""
+    return ch in _OP_CHARS or unicodedata.category(ch) == "Ps"
+
+
+def is_no_break_before_char(ch: str) -> bool:
+    """Return whether ``ch`` prohibits a break before it (UAX 14 CL/CP/NS/IS/EX)."""
+    return ch in _NO_BREAK_BEFORE_CHARS or unicodedata.category(ch) == "Pe"
+
+
+def is_id_char(ch: str) -> bool:
+    """Return whether ``ch`` is a UAX 14 ID-like wide/fullwidth character."""
+    if ord(ch) < 0x80:
+        return False
+    if ch in _OP_CHARS or ch in _NO_BREAK_BEFORE_CHARS:
+        return False
+    if unicodedata.east_asian_width(ch) not in ("W", "F"):
+        return False
+    cat = unicodedata.category(ch)
+    return cat not in ("Ps", "Pe", "Zs", "Zl", "Zp")
+
+
+def is_cjk_break_between(prev_ch: str, curr_ch: str) -> bool:
+    """Return whether UAX 14 CJK rules allow breaking between ``prev_ch`` and ``curr_ch``."""
+    if ord(prev_ch) < 0x80 and ord(curr_ch) < 0x80:
+        return False
+    if is_op_char(prev_ch) or is_no_break_before_char(curr_ch):
+        return False
+    return is_id_char(prev_ch) or is_id_char(curr_ch)
 
 
 def apply_text_transform(text: str, transform: str) -> str:
@@ -85,14 +149,24 @@ def apply_text_transform(text: str, transform: str) -> str:
 
 
 def split_clusters(text: str) -> list[str]:
-    """Split ``text`` into base+combining-mark clusters so marks never detach."""
+    """Split ``text`` into base+combining-mark clusters so marks never detach.
+
+    Soft hyphen (U+00AD) and zero-width space (U+200B) are kept as standalone
+    items rather than attaching to the preceding character.
+    """
     if not text:
         return []
     if text.isascii():
         return list(text)
     clusters: list[str] = []
     for ch in text:
-        if clusters and unicodedata.category(ch) in _ZERO_WIDTH_CATS:
+        if ch in ("\u00ad", "\u200b"):
+            clusters.append(ch)
+        elif (
+            clusters
+            and clusters[-1] not in ("\u00ad", "\u200b")
+            and unicodedata.category(ch) in _ZERO_WIDTH_CATS
+        ):
             clusters[-1] += ch
         else:
             clusters.append(ch)

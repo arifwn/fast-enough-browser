@@ -174,9 +174,9 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 
 | Name | Description | Stability |
 | --- | --- | --- |
-| `Page` | Document prepared with stylesheets, per-width `StyleResolver`s, and cached layouts. | 0.x |
-| `TextBackend` | Render a `Page` into a `TextGrid` of styled character cells. | 0.x |
-| `TextGrid` | 2D grid of `Cell`s with `.to_string(references=...)` and `.to_ansi(depth=...)`. | 0.x |
+| `Page` | Document prepared with stylesheets, per-width `StyleResolver`s, and cached layouts (`force_wrap` option). | 0.x |
+| `TextBackend` | Render a `Page` into a `TextGrid` of styled character cells (`overflow="grow"` or `"wrap"`). | 0.x |
+| `TextGrid` | Rectangular 2D grid of `Cell`s (`columns` requested, `width` actual) with `.to_string(references=...)` and `.to_ansi(depth=...)`. | 0.x |
 | `Cell` | Immutable character cell with `fg`, `bg`, `bold`, `italic`, `underline`, `strike`, `link`. | 0.x |
 | `CellMeasurer` | Character-grid `TextMeasurer` (8×16 px cells, East Asian width, half-up snapping). | 0.x |
 | `TextMeasurer` | Protocol for text measurement and layout length snapping. | 0.x |

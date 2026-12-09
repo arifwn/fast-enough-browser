@@ -76,7 +76,7 @@ class Page:
         )
         self.base_url: str | None = document_base_url(url, _find_base_href(document))
         self._resolvers: dict[float, css.StyleResolver] = {}
-        self._layouts: dict[tuple[Any, float], BlockBox] = {}
+        self._layouts: dict[tuple[Any, float, bool], BlockBox] = {}
 
     def resolver_for_width(self, width: float) -> css.StyleResolver:
         """Return the ``css.StyleResolver`` for ``width``."""
@@ -97,8 +97,15 @@ class Page:
         self,
         width: float | None = None,
         measurer: TextMeasurer | None = None,
+        *,
+        force_wrap: bool = False,
     ) -> BlockBox:
-        """Build and lay out the box tree at ``width`` with ``measurer``."""
+        """Build and lay out the box tree at ``width`` with ``measurer``.
+
+        When ``force_wrap`` is ``True``, inline runs that still overflow their
+        line box (including ``white-space: nowrap`` and ``pre``) are broken
+        between grapheme clusters.
+        """
         w = self.viewport_width if width is None else float(width)
         m = self.measurer if measurer is None else measurer
         try:
@@ -106,13 +113,13 @@ class Page:
             m_key: Any = m
         except TypeError:
             m_key = id(m)
-        cache_key = (m_key, w)
+        cache_key = (m_key, w, force_wrap)
         cached = self._layouts.get(cache_key)
         if cached is not None:
             return cached
 
         resolver = self.resolver_for_width(w)
         root = build_box_tree(self.document, resolver)
-        layout_block_tree(root, w, m)
+        layout_block_tree(root, w, m, force_wrap=force_wrap)
         self._layouts[cache_key] = root
         return root

@@ -80,3 +80,34 @@ def test_layout_and_text_render_scale_linearly() -> None:
 
     small_t, large_t = _best_times(run, small_doc, large_doc)
     assert large_t < small_t * 6.0, f"4x elements took {large_t / small_t:.2f}x as long"
+
+
+def test_50000_inline_elements_without_spaces() -> None:
+    body = "".join("<b>a</b>" for _ in range(50_000))
+    doc = dom.parse(f"<p>{body}</p>")
+    grid = renderer.TextBackend(columns=40, overflow="wrap").render(renderer.Page(doc))
+    assert grid.to_string().count("a") == 50_000
+
+
+def test_100000_char_cjk_paragraph() -> None:
+    text = "漢" * 100_000
+    doc = dom.parse(f"<p>{text}</p>")
+    grid = renderer.TextBackend(columns=40).render(renderer.Page(doc))
+    assert grid.to_string().count("漢") == 100_000
+
+
+@pytest.mark.slow
+def test_inline_unbreakable_run_scales_linearly() -> None:
+    def make_doc(n: int) -> dom.Document:
+        return dom.parse("<p>" + "".join("<b>a</b>" for _ in range(n)) + "</p>")
+
+    small_doc = make_doc(5_000)
+    large_doc = make_doc(20_000)
+
+    def run(doc: dom.Document) -> None:
+        renderer.TextBackend(columns=80).render(renderer.Page(doc)).to_string()
+
+    small_t, large_t = _best_times(run, small_doc, large_doc)
+    assert large_t < small_t * 6.0, (
+        f"4x inline boxes took {large_t / small_t:.2f}x as long"
+    )

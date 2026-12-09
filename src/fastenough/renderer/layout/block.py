@@ -359,13 +359,17 @@ def _finalize_block_container(
     st: _BlockState,
     child_states: list[_BlockState],
     measurer: TextMeasurer,
+    *,
+    force_wrap: bool = False,
 ) -> None:
     """Compute inline/block heights and collapse margins for ``st`` (post-order)."""
     box = st.box
     has_block_children = bool(child_states)
 
     if not has_block_children:
-        inline_h = layout_inline(box, st.content_w, measurer, st.resolved_align)
+        inline_h = layout_inline(
+            box, st.content_w, measurer, st.resolved_align, force_wrap=force_wrap
+        )
         # Special case: <hr> whose 1px border snapped to 0 still occupies 1 row in text mode.
         if (
             inline_h == 0.0
@@ -494,6 +498,8 @@ def layout_block_tree(
     root: BlockBox,
     viewport_width: float,
     measurer: TextMeasurer,
+    *,
+    force_wrap: bool = False,
 ) -> None:
     """Lay out the box tree rooted at ``root`` in place (strictly iterative)."""
     states: dict[int, _BlockState] = {}
@@ -509,7 +515,7 @@ def layout_block_tree(
             box: BlockBox = frame[1]
             st = states[id(box)]
             cstates = [states[id(c)] for c in box.children if isinstance(c, BlockBox)]
-            _finalize_block_container(st, cstates, measurer)
+            _finalize_block_container(st, cstates, measurer, force_wrap=force_wrap)
             continue
 
         _, box, containing_w, parent_def_h, parent_align, parent_dir, is_root = frame

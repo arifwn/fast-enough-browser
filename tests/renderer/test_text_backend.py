@@ -117,3 +117,167 @@ References
 1. https://example.com/docs/guide.html
 2. https://example.com/home"""
     assert out == expected
+
+
+def test_overflow_grow_and_wrap_modes() -> None:
+    import pytest
+
+    long_html = "<p>averyveryverylongwordthatoverflowsthelinewidthforsure end</p>"
+    cjk_html = (
+        f"<style>body{{margin:0}}p{{word-break:keep-all}}</style><p>{'漢' * 15}</p>"
+    )
+    nowrap_html = (
+        "<p><span style='white-space:nowrap'>one two three four five six</span></p>"
+    )
+    pre_html = "<pre>01234567890123456789012345</pre>"
+
+    for html in (long_html, cjk_html, nowrap_html, pre_html):
+        doc = dom.parse(html)
+        page = renderer.Page(doc)
+        g_grow = renderer.TextBackend(columns=20, overflow="grow").render(page)
+        assert g_grow.columns == 20
+        assert g_grow.width > 20
+        assert all(len(row) == g_grow.width for row in g_grow.rows)
+
+        g_wrap = renderer.TextBackend(columns=20, overflow="wrap").render(page)
+        assert g_wrap.columns == 20
+        assert g_wrap.width == 20
+        assert all(len(row) == 20 for row in g_wrap.rows)
+        for line in g_wrap.to_string().splitlines():
+            assert len(line.encode("utf-8")) >= 0  # sanity
+
+    assert (
+        renderer.TextBackend(columns=20)
+        .render(renderer.Page(dom.parse(long_html)))
+        .to_string()
+        == "\n averyveryverylongwordthatoverflowsthelinewidthforsure\n end"
+    )
+    assert (
+        renderer.TextBackend(columns=20, overflow="wrap")
+        .render(renderer.Page(dom.parse(long_html)))
+        .to_string()
+        == "\n averyveryverylongw\n ordthatoverflowsth\n elinewidthforsure\n end"
+    )
+
+    with pytest.raises(ValueError, match="overflow"):
+        renderer.TextBackend(columns=20, overflow="clip")
+
+
+def test_overflow_wrap_wide_box_and_grow_references_ansi() -> None:
+    # A box explicitly wider than columns still widens the grid even in wrap mode.
+    doc_wide = dom.parse(
+        "<style>body{margin:0}</style>"
+        "<div style='width:240px;background:#112233;color:#ffffff'>hi</div>"
+    )
+    g_wide = renderer.TextBackend(columns=10, overflow="wrap").render(
+        renderer.Page(doc_wide)
+    )
+    assert g_wide.columns == 10
+    assert g_wide.width == 30
+    assert len(g_wide.rows[0]) == 30
+    assert g_wide.rows[0][29].bg == (17, 34, 51)
+
+    # Negative margin left of column 0 is clipped.
+    doc_neg = dom.parse(
+        "<style>body{margin:0}</style><p style='margin-left:-16px'>abcd</p>"
+    )
+    g_neg = renderer.TextBackend(columns=10).render(renderer.Page(doc_neg))
+    assert g_neg.to_string() == "\ncd"
+
+    # References and to_ansi work on a widened grid.
+    doc_ref = dom.parse(
+        "<p><a href='https://example.com'>averyveryverylonglinktext</a></p>"
+    )
+    g_ref = renderer.TextBackend(columns=10).render(renderer.Page(doc_ref))
+    assert g_ref.width > 10
+    assert "averyveryverylonglinktext[1]" in g_ref.to_string(references=True)
+    assert "averyveryverylonglinktext" in g_ref.to_ansi("truecolor")
+
+
+def test_page_layout_force_wrap_cache() -> None:
+    doc = dom.parse("<style>body{margin:0}</style><p>abcdefghijkl</p>")
+    page = renderer.Page(doc)
+    r_grow = page.layout(width=40.0, force_wrap=False)
+    r_wrap = page.layout(width=40.0, force_wrap=True)
+    assert r_grow is not r_wrap
+    assert page.layout(width=40.0, force_wrap=True) is r_wrap
+    assert len(r_grow.children[0].children[0].lines) == 1
+    assert len(r_wrap.children[0].children[0].lines) == 3
+
+
+def test_inside_markers_drawn_once(render_text: Callable[..., str]) -> None:
+    assert render_text("<ol><li style='list-style-position:inside'>c</li></ol>") == (
+        "\n      1. c"
+    )
+    assert render_text("<ul style='list-style-position:inside'><li>c</li></ul>") == (
+        "\n      • c"
+    )
+    assert (
+        render_text(
+            "<ul style='list-style-position:inside'><li>c</li></ul>", ascii=True
+        )
+        == "\n      * c"
+    )
+
+
+def test_references_after_trailing_spaces_and_img_alt(
+    render_text: Callable[..., str],
+) -> None:
+    out = render_text(
+        "<p>trailing <a href='#x'>  spaced link  </a> end</p>",
+        references=True,
+    )
+    assert out.splitlines()[1] == " trailing spaced link[1] end"
+
+    out_wrap = render_text(
+        "<p>see <a href='#y'>one two   </a> end</p>",
+        columns=12,
+        references=True,
+    )
+    assert " see one\n two[1] end" in out_wrap
+
+    out_img = render_text(
+        "<p>go <a href='#z'><img src='a.png' alt='logo'></a> now</p>",
+        references=True,
+    )
+    assert "go [logo][1] now" in out_img
+
+
+def test_default_fg_preserved_on_background() -> None:
+    doc = dom.parse(
+        "<style>body{margin:0}.bg{background:#eeeeee}</style>"
+        "<p class='bg'>black</p><p>plain</p>"
+    )
+    grid = renderer.TextBackend(columns=20).render(renderer.Page(doc))
+    assert grid.rows[1][0].char == "b"
+    assert grid.rows[1][0].bg == (238, 238, 238)
+    assert grid.rows[1][0].fg == (0, 0, 0)
+    assert grid.rows[3][0].char == "p"
+    assert grid.rows[3][0].bg is None
+    assert grid.rows[3][0].fg is None
+
+
+def test_canvas_background_from_body_and_html() -> None:
+    doc = dom.parse("<body style='background:black;color:white'><p>hi</p></body>")
+    grid = renderer.TextBackend(columns=10).render(renderer.Page(doc))
+    assert len(grid.rows) >= 3
+    for row in grid.rows:
+        for cell in row:
+            assert cell.bg == (0, 0, 0)
+    # Text cell is white on black
+    assert grid.rows[1][1].char == "h"
+    assert grid.rows[1][1].fg == (255, 255, 255)
+    assert grid.rows[1][1].bg == (0, 0, 0)
+
+    # Root html background overrides body background on canvas
+    doc_html = dom.parse(
+        "<html style='background:#001122'><body style='background:#334455'><p>hi</p></body></html>"
+    )
+    grid_html = renderer.TextBackend(columns=10).render(renderer.Page(doc_html))
+    assert grid_html.rows[0][0].bg == (0, 17, 34)
+
+
+def test_quotes_auto_unicode_and_ascii(render_text: Callable[..., str]) -> None:
+    html = "<style>body{margin:0}</style><p><q>outer <q>inner</q></q></p>"
+    assert render_text(html) == "\n\u201couter \u2018inner\u2019\u201d"
+    assert render_text(html, ascii=True) == "\n\"outer 'inner'\""

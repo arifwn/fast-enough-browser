@@ -57,7 +57,11 @@ _BLOCK_DISPLAYS = frozenset(
 )
 
 _COLLAPSIBLE_WS = frozenset({"normal", "nowrap", "pre-line"})
-_DEFAULT_QUOTES: tuple[tuple[str, str], ...] = (('"', '"'), ("'", "'"))
+# English typographic quotes for ``quotes: auto``; per-language quotes are a gap.
+_DEFAULT_QUOTES: tuple[tuple[str, str], ...] = (
+    ("\u201c", "\u201d"),
+    ("\u2018", "\u2019"),
+)
 _TRANSPARENT = values.Color(0.0, 0.0, 0.0, alpha=0.0)
 _BLACK = values.Color(0.0, 0.0, 0.0, alpha=1.0)
 _EMPTY_FROZENSET: frozenset[str] = frozenset()

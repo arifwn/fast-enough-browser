@@ -46,3 +46,9 @@ def test_ansi_depths_golden() -> None:
     )
     assert grid.to_ansi(depth="16") == "\x1b[1;91mR\x1b[0;3;4;9;32;44mG\x1b[0m plain"
     assert grid.to_ansi(depth="none") == "\x1b[1mR\x1b[0;3;4;9mG\x1b[0m plain"
+
+
+def test_to_ansi_none_trims_trailing_spaces_with_background() -> None:
+    doc = dom.parse("<body style='background:black;color:white'><p>hi</p></body>")
+    grid = renderer.TextBackend(columns=20).render(renderer.Page(doc))
+    assert grid.to_ansi(depth="none") == "\n hi"

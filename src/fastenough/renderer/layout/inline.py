@@ -1,13 +1,15 @@
 """Inline formatting context: line boxes, wrapping, and text alignment.
 
-Places text runs and inline boxes on line boxes, breaking at the
-opportunities ``layout.text`` finds, with ``text-align``, ``text-indent``,
-and forced breaks. Text widths come from the ``TextMeasurer`` protocol, so
-the text and raster backends share this code.
+Places text runs and inline boxes on line boxes, breaking only at break
+opportunities across the entire inline formatting context (spaces, hyphens,
+soft hyphens, zero-width spaces, UAX 14 CJK opportunities, ``word-break``,
+and ``overflow-wrap`` / ``force_wrap``). Text widths come from the
+``TextMeasurer`` protocol, so the text and raster backends share this code.
 """
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Mapping
 from typing import Any
 
@@ -28,7 +30,9 @@ from ..geometry import Rect
 from .text import (
     apply_text_transform,
     collapse_inline_text,
+    is_cjk_break_between,
     is_wrapping_ws,
+    preserves_spaces,
     split_clusters,
     tab_advance,
 )
@@ -36,6 +40,7 @@ from .text import (
 __all__ = ["layout_inline"]
 
 _COLLAPSIBLE_WS = frozenset({"normal", "nowrap", "pre-line"})
+_ZERO_WIDTH_CATS = frozenset({"Mn", "Me", "Cf"})
 
 
 def _resolve_length_pct(val: Any, basis: float) -> float:
@@ -66,47 +71,6 @@ def _collect_inline_items(
         elif isinstance(box, (TextBox, MarkerBox, LineBreakBox)):
             items.append((box, ancestors))
     return items
-
-
-def _segment_text(
-    text: str,
-    ws: str,
-    word_break: str,
-) -> list[str]:
-    """Split ``text`` into atomic layout segments at break boundaries."""
-    if not text:
-        return []
-    wrap = is_wrapping_ws(ws)
-    segments: list[str] = []
-    n = len(text)
-    i = 0
-    while i < n:
-        ch = text[i]
-        if ch in ("\n", "\t", " "):
-            segments.append(ch)
-            i += 1
-            continue
-        # Non-whitespace run
-        j = i + 1
-        while j < n and text[j] not in ("\n", "\t", " "):
-            j += 1
-        run = text[i:j]
-        i = j
-        if not wrap:
-            segments.append(run)
-        elif word_break == "break-all":
-            segments.extend(split_clusters(run))
-        elif "-" in run or "\u00ad" in run:
-            start = 0
-            for k, rch in enumerate(run):
-                if rch in ("-", "\u00ad"):
-                    segments.append(run[start : k + 1])
-                    start = k + 1
-            if start < len(run):
-                segments.append(run[start:])
-        else:
-            segments.append(run)
-    return segments
 
 
 class _LineItem:
@@ -183,30 +147,36 @@ def _flush_line(
                     items[idx].width += add
                     total_w += add
 
-    # Merge adjacent non-tab items sharing (box, style, ancestors)
+    # Merge adjacent non-tab, non-space items sharing (box, style, ancestors)
+    # in linear time using a pending text-parts buffer.
     fragments: list[InlineFragment] = []
     cx = offset_x
-    for it in items:
-        if (
-            fragments
-            and not it.is_tab
-            and fragments[-1].text != "\t"
-            and fragments[-1].text != " "
-            and fragments[-1].box is it.box
-            and fragments[-1].style is it.style
-            and fragments[-1].ancestors == it.ancestors
-            and not it.is_space
-        ):
-            prev = fragments[-1]
-            # Fast merge only when width didn't get justified-expanded
-            fragments[-1] = InlineFragment(
-                prev.text + it.text,
-                Rect(prev.rect.x, y, prev.rect.width + it.width, line_h),
-                prev.style,
-                prev.box,
-                prev.ancestors,
+    pending_parts: list[str] = []
+    pending_x = 0.0
+    pending_w = 0.0
+    pending_style: Mapping[str, Any] | None = None
+    pending_box: Box | None = None
+    pending_ancestors: tuple[InlineBox, ...] = ()
+
+    def _emit_pending() -> None:
+        if pending_box is None or pending_style is None:
+            return
+        text = pending_parts[0] if len(pending_parts) == 1 else "".join(pending_parts)
+        fragments.append(
+            InlineFragment(
+                text,
+                Rect(pending_x, y, pending_w, line_h),
+                pending_style,
+                pending_box,
+                pending_ancestors,
             )
-        else:
+        )
+        pending_parts.clear()
+
+    for it in items:
+        if it.is_tab or it.is_space:
+            _emit_pending()
+            pending_box = None
             fragments.append(
                 InlineFragment(
                     it.text,
@@ -216,7 +186,24 @@ def _flush_line(
                     it.ancestors,
                 )
             )
+        elif (
+            pending_box is it.box
+            and pending_style is it.style
+            and pending_ancestors == it.ancestors
+        ):
+            pending_parts.append(it.text)
+            pending_w += it.width
+        else:
+            _emit_pending()
+            pending_parts = [it.text]
+            pending_x = cx
+            pending_w = it.width
+            pending_style = it.style
+            pending_box = it.box
+            pending_ancestors = it.ancestors
         cx += it.width
+
+    _emit_pending()
 
     line_rect = Rect(offset_x, y, total_w, line_h)
     return LineBox(line_rect, fragments), line_h
@@ -227,10 +214,15 @@ def layout_inline(
     content_width: float,
     measurer: TextMeasurer,
     resolved_align: str,
+    *,
+    force_wrap: bool = False,
 ) -> float:
     """Lay out ``block``'s inline children into ``block.lines``.
 
-    Returns the total inline content height in CSS pixels.
+    Returns the total inline content height in CSS pixels. When
+    ``force_wrap`` is ``True``, any run (including ``white-space: nowrap`` or
+    ``pre``) that still overflows its line box is broken between grapheme
+    clusters so text never extends past ``content_width``.
     """
     inline_items = _collect_inline_items(block.children)
     if not inline_items:
@@ -247,165 +239,31 @@ def layout_inline(
     line_start_x = text_indent
     cursor_x = line_start_x
     prev_was_space = True
-    has_non_space = False
 
-    for box, ancestors in inline_items:
-        if isinstance(box, LineBreakBox):
-            line_box, lh = _flush_line(
-                current_items,
-                y,
-                line_start_x,
-                content_width,
-                default_lh,
-                resolved_align,
-                forced_break=True,
-                is_last_line=False,
-                measurer=measurer,
-            )
-            lines.append(line_box)
-            y += lh
-            current_items = []
-            line_start_x = 0.0
-            cursor_x = 0.0
-            prev_was_space = True
-            has_non_space = False
-            continue
+    # Pending soft-hyphen break at the end of the last committed run on this line:
+    # (box, style, ancestors, hyphen_width)
+    pending_shy: tuple[Box, Mapping[str, Any], tuple[InlineBox, ...], float] | None = (
+        None
+    )
 
-        style = box.style
-        ws = style["white-space"]
-        transform = style["text-transform"]
-        word_break = style["word-break"]
-        overflow_wrap = style["overflow-wrap"]
-        space_w = measurer.space_width(style)
+    # Unbreakable run accumulated across inline box boundaries.
+    run_items: list[_LineItem] = []
+    run_width = 0.0
 
-        collapsed, prev_was_space = collapse_inline_text(box.text, ws, prev_was_space)
-        transformed = apply_text_transform(collapsed, transform)
-        if not transformed:
-            continue
+    # Cross-box character state for CJK break opportunities.
+    prev_char = ""
+    prev_wrap = False
+    prev_word_break = "normal"
 
-        segments = _segment_text(transformed, ws, word_break)
-        wrap = is_wrapping_ws(ws)
-
-        for seg in segments:
-            if seg == "\n":
-                line_box, lh = _flush_line(
-                    current_items,
-                    y,
-                    line_start_x,
-                    content_width,
-                    default_lh,
-                    resolved_align,
-                    forced_break=True,
-                    is_last_line=False,
-                    measurer=measurer,
-                )
-                lines.append(line_box)
-                y += lh
-                current_items = []
-                line_start_x = 0.0
-                cursor_x = 0.0
-                has_non_space = False
-                continue
-
-            if seg == "\t":
-                w = tab_advance(cursor_x, style["tab-size"], space_w)
+    def _flush_current(forced_break: bool, is_last_line: bool) -> None:
+        nonlocal current_items, y, line_start_x, cursor_x, pending_shy
+        if not forced_break and not is_last_line and pending_shy is not None:
+            shy_box, shy_style, shy_anc, shy_w = pending_shy
+            if not force_wrap or cursor_x + shy_w <= content_width + 1e-6:
                 current_items.append(
-                    _LineItem(
-                        "\t", w, style, box, ancestors, is_space=False, is_tab=True
-                    )
+                    _LineItem("-", shy_w, shy_style, shy_box, shy_anc, is_space=False)
                 )
-                cursor_x += w
-                has_non_space = True
-                continue
-
-            if seg == " ":
-                if (
-                    ws == "break-spaces"
-                    and current_items
-                    and cursor_x + space_w > content_width + 1e-6
-                ):
-                    line_box, lh = _flush_line(
-                        current_items,
-                        y,
-                        line_start_x,
-                        content_width,
-                        default_lh,
-                        resolved_align,
-                        forced_break=False,
-                        is_last_line=False,
-                        measurer=measurer,
-                    )
-                    lines.append(line_box)
-                    y += lh
-                    current_items = []
-                    line_start_x = 0.0
-                    cursor_x = 0.0
-                    has_non_space = False
-                current_items.append(
-                    _LineItem(" ", space_w, style, box, ancestors, is_space=True)
-                )
-                cursor_x += space_w
-                continue
-
-            # Word / non-space segment
-            w = measurer.measure_width(seg, style)
-            if wrap and has_non_space and cursor_x + w > content_width + 1e-6:
-                line_box, lh = _flush_line(
-                    current_items,
-                    y,
-                    line_start_x,
-                    content_width,
-                    default_lh,
-                    resolved_align,
-                    forced_break=False,
-                    is_last_line=False,
-                    measurer=measurer,
-                )
-                lines.append(line_box)
-                y += lh
-                current_items = []
-                line_start_x = 0.0
-                cursor_x = 0.0
-                has_non_space = False
-
-            if (
-                wrap
-                and overflow_wrap in ("anywhere", "break-word")
-                and cursor_x + w > content_width + 1e-6
-            ):
-                for cluster in split_clusters(seg):
-                    cw = measurer.measure_width(cluster, style)
-                    if has_non_space and cursor_x + cw > content_width + 1e-6:
-                        line_box, lh = _flush_line(
-                            current_items,
-                            y,
-                            line_start_x,
-                            content_width,
-                            default_lh,
-                            resolved_align,
-                            forced_break=False,
-                            is_last_line=False,
-                            measurer=measurer,
-                        )
-                        lines.append(line_box)
-                        y += lh
-                        current_items = []
-                        line_start_x = 0.0
-                        cursor_x = 0.0
-                        has_non_space = False
-                    current_items.append(
-                        _LineItem(cluster, cw, style, box, ancestors, is_space=False)
-                    )
-                    cursor_x += cw
-                    has_non_space = True
-            else:
-                current_items.append(
-                    _LineItem(seg, w, style, box, ancestors, is_space=False)
-                )
-                cursor_x += w
-                has_non_space = True
-
-    if current_items:
+        pending_shy = None
         line_box, lh = _flush_line(
             current_items,
             y,
@@ -413,12 +271,240 @@ def layout_inline(
             content_width,
             default_lh,
             resolved_align,
-            forced_break=False,
-            is_last_line=True,
+            forced_break=forced_break,
+            is_last_line=is_last_line,
             measurer=measurer,
         )
         lines.append(line_box)
         y += lh
+        current_items = []
+        line_start_x = 0.0
+        cursor_x = 0.0
+
+    def _can_break_within_run() -> bool:
+        if force_wrap:
+            return True
+        for it in run_items:
+            if is_wrapping_ws(it.style["white-space"]) and it.style[
+                "overflow-wrap"
+            ] in (
+                "anywhere",
+                "break-word",
+            ):
+                return True
+        return False
+
+    def _commit_run(
+        ends_with_shy: (
+            tuple[Box, Mapping[str, Any], tuple[InlineBox, ...], float] | None
+        ) = None,
+    ) -> None:
+        nonlocal cursor_x, pending_shy, run_width
+        if not run_items:
+            if ends_with_shy is not None:
+                pending_shy = ends_with_shy
+            return
+
+        extra_w = ends_with_shy[3] if ends_with_shy is not None else 0.0
+        if current_items and cursor_x + run_width + extra_w > content_width + 1e-6:
+            _flush_current(forced_break=False, is_last_line=False)
+
+        if cursor_x + run_width > content_width + 1e-6 and _can_break_within_run():
+            for it in run_items:
+                if it.is_tab or it.is_space:
+                    if current_items and cursor_x + it.width > content_width + 1e-6:
+                        _flush_current(forced_break=False, is_last_line=False)
+                    current_items.append(it)
+                    cursor_x += it.width
+                    continue
+                for cluster in split_clusters(it.text):
+                    cw = measurer.measure_width(cluster, it.style)
+                    if current_items and cursor_x + cw > content_width + 1e-6:
+                        _flush_current(forced_break=False, is_last_line=False)
+                    current_items.append(
+                        _LineItem(
+                            cluster,
+                            cw,
+                            it.style,
+                            it.box,
+                            it.ancestors,
+                            is_space=False,
+                        )
+                    )
+                    cursor_x += cw
+        else:
+            current_items.extend(run_items)
+            cursor_x += run_width
+
+        run_items.clear()
+        run_width = 0.0
+        pending_shy = ends_with_shy
+
+    for box, ancestors in inline_items:
+        if isinstance(box, LineBreakBox):
+            _commit_run()
+            _flush_current(forced_break=True, is_last_line=False)
+            prev_was_space = True
+            prev_char = ""
+            continue
+
+        style = box.style
+        ws = style["white-space"]
+        transform = style["text-transform"]
+        word_break = style["word-break"]
+        space_w = measurer.space_width(style)
+
+        collapsed, prev_was_space = collapse_inline_text(box.text, ws, prev_was_space)
+        transformed = apply_text_transform(collapsed, transform)
+        if not transformed:
+            continue
+
+        wrap = is_wrapping_ws(ws)
+        pres_sp = preserves_spaces(ws)
+        n = len(transformed)
+        i = 0
+
+        while i < n:
+            ch = transformed[i]
+
+            if ch == "\n":
+                _commit_run()
+                _flush_current(forced_break=True, is_last_line=False)
+                prev_char = ""
+                i += 1
+                continue
+
+            if ch == "\t":
+                if wrap:
+                    _commit_run()
+                    w = tab_advance(cursor_x, style["tab-size"], space_w)
+                    current_items.append(
+                        _LineItem(
+                            "\t", w, style, box, ancestors, is_space=False, is_tab=True
+                        )
+                    )
+                    cursor_x += w
+                    pending_shy = None
+                else:
+                    w = tab_advance(cursor_x + run_width, style["tab-size"], space_w)
+                    run_items.append(
+                        _LineItem(
+                            "\t", w, style, box, ancestors, is_space=False, is_tab=True
+                        )
+                    )
+                    run_width += w
+                prev_char = ""
+                i += 1
+                continue
+
+            if ch == " ":
+                if wrap:
+                    _commit_run()
+                    if (
+                        (ws == "break-spaces" or (force_wrap and pres_sp))
+                        and current_items
+                        and cursor_x + space_w > content_width + 1e-6
+                    ):
+                        _flush_current(forced_break=False, is_last_line=False)
+                    current_items.append(
+                        _LineItem(" ", space_w, style, box, ancestors, is_space=True)
+                    )
+                    cursor_x += space_w
+                    pending_shy = None
+                else:
+                    run_items.append(
+                        _LineItem(" ", space_w, style, box, ancestors, is_space=True)
+                    )
+                    run_width += space_w
+                prev_char = ""
+                i += 1
+                continue
+
+            if ch == "\u00ad":
+                if wrap:
+                    shy_w = measurer.measure_width("-", style)
+                    _commit_run(ends_with_shy=(box, style, ancestors, shy_w))
+                    prev_char = ""
+                i += 1
+                continue
+
+            if ch == "\u200b":
+                if wrap:
+                    _commit_run()
+                    prev_char = ""
+                i += 1
+                continue
+
+            # Visible character / cluster.
+            if (
+                prev_char
+                and wrap
+                and prev_wrap
+                and word_break != "keep-all"
+                and prev_word_break != "keep-all"
+                and is_cjk_break_between(prev_char, ch)
+            ):
+                _commit_run()
+
+            if ch < "\x80" and ch != "-" and word_break != "break-all":
+                j = i + 1
+                last_base = ch
+                while j < n:
+                    nj = transformed[j]
+                    if nj < "\x80":
+                        if nj in ("\n", "\t", " ", "-"):
+                            break
+                        last_base = nj
+                        j += 1
+                    elif (
+                        nj not in ("\u00ad", "\u200b")
+                        and unicodedata.category(nj) in _ZERO_WIDTH_CATS
+                    ):
+                        j += 1
+                    else:
+                        break
+                seg = transformed[i:j]
+                i = j
+                w = measurer.measure_width(seg, style)
+                run_items.append(
+                    _LineItem(seg, w, style, box, ancestors, is_space=False)
+                )
+                run_width += w
+                prev_char = last_base
+                prev_wrap = wrap
+                prev_word_break = word_break
+                continue
+
+            # Single cluster (non-ASCII, hyphen, or word-break: break-all).
+            j = i + 1
+            while j < n:
+                nj = transformed[j]
+                if (
+                    nj not in ("\u00ad", "\u200b")
+                    and unicodedata.category(nj) in _ZERO_WIDTH_CATS
+                ):
+                    j += 1
+                else:
+                    break
+            cluster = transformed[i:j]
+            i = j
+            cw = measurer.measure_width(cluster, style)
+            run_items.append(
+                _LineItem(cluster, cw, style, box, ancestors, is_space=False)
+            )
+            run_width += cw
+
+            if wrap and (word_break == "break-all" or ch == "-"):
+                _commit_run()
+                prev_char = ""
+            else:
+                prev_char = ch
+                prev_wrap = wrap
+                prev_word_break = word_break
+
+    _commit_run()
+    if current_items:
+        _flush_current(forced_break=False, is_last_line=True)
 
     block.lines = lines
     return y

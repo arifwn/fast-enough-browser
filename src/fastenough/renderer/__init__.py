@@ -11,8 +11,8 @@ imports only ``fastenough.css``, ``fastenough.dom`` and ``fastenough.utils``
 Public API (step 1a)::
 
     page = renderer.Page(document, viewport_width=1024, url=None, measurer=None, resolver=None)
-    root = page.layout()
-    grid = renderer.TextBackend(columns=80, ascii=False).render(page)
+    root = page.layout(width=None, measurer=None, force_wrap=False)
+    grid = renderer.TextBackend(columns=80, ascii=False, overflow="grow").render(page)
     grid.to_string(references=False)
     grid.to_ansi(depth="truecolor")
 """
