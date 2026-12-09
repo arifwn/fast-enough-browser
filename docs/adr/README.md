@@ -38,6 +38,8 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0013](0013-license-mpl-2.md) | License: Mozilla Public License 2.0 | Accepted |
 | [0014](0014-element-state-for-pseudo-classes.md) | Element state for pseudo-classes | Accepted |
 | [0015](0015-document-stylesheets-protocol.md) | Document stylesheets protocol | Accepted |
+| [0016](0016-renderer-bitmap-font-first.md) | Renderer fonts: a bundled bitmap font first | Accepted |
+| [0017](0017-terminal-output-in-renderer.md) | Terminal output encoders in the renderer | Accepted |
 
 ## Template
 

@@ -21,6 +21,7 @@ CORE_MODULES = [
     "fastenough.css.selectors",
     "fastenough.css.tokenizer",
     "fastenough.dom",
+    "fastenough.renderer",
     "fastenough.utils",
     "fastenough.utils.encoding",
     # Not core, but importing them must not pull in a toolkit: shells load lazily.
@@ -34,6 +35,7 @@ ALLOWED_IMPORTS = {
     "utils": set(),
     "css": {"utils"},
     "dom": {"css", "utils"},
+    "renderer": {"css", "dom", "utils"},
     "browser": {"ui"},
 }
 

@@ -13,9 +13,10 @@ In scope:
 - Painting into a **display list**: a flat list of backend-independent drawing commands (fill rectangle, draw border, draw text run, draw image, push/pop clip, push/pop transform).
 - Output backends that consume a display list (see [ADR 0006](../adr/0006-renderer-display-list-and-output-backends.md)):
   - `RasterBackend`: software rasterizer into an RGBA `bytearray`.
-  - `PNGWriter`: encodes an RGBA buffer as PNG using only `zlib` and `struct`.
-  - `TextBackend`: maps the layout onto a grid of styled cells (lynx/w3m style): each cell has a character, foreground and background RGB colors, bold/italic/underline/strikethrough, and the link or form field it belongs to. It keeps full colors; reducing them to a terminal's color depth is `ui`'s job ([ADR 0012](../adr/0012-terminal-color-images-and-pixel-mode.md)).
+  - `write_png`: encodes an RGBA buffer as PNG using only `zlib` and `struct`.
+  - `TextBackend`: maps the layout onto a grid of styled cells (lynx/w3m style): each cell has a character, foreground and background RGB colors, bold/italic/underline/strikethrough, and the link or form field it belongs to. It keeps full colors; `TextGrid.to_ansi(depth)` writes them as SGR escape sequences at a depth the caller chooses, while detecting the terminal's depth is `ui`'s job ([ADR 0012](../adr/0012-terminal-color-images-and-pixel-mode.md), [ADR 0017](../adr/0017-terminal-output-in-renderer.md)).
   - Image-to-cells conversion for text output: scales a decoded image to its box in cells and draws it with half blocks, quadrant or sextant blocks, braille patterns or an ASCII brightness ramp, with dithering for low color depths (ADR 0012).
+  - Terminal graphics encoders (`renderer.terminal`): the kitty graphics protocol, iTerm2 inline images and sixel, as pure functions from an RGBA image and a cell placement to escape sequences ([ADR 0017](../adr/0017-terminal-output-in-renderer.md)).
   - `Surface` protocol: implemented by `ui` shells to draw with native or toolkit primitives (for example hardware-accelerated rectangles and native text).
 - Hit testing (which element is at a point), needed by `ui` for clicks and hover.
 - Image decoding in pure Python for the formats a browser needs most: PNG first (stdlib `zlib`), then GIF, then baseline JPEG. Decoders can be swapped for native ones by `ui`.
@@ -32,29 +33,39 @@ Python standard library, `fastenough.utils`, `fastenough.dom`, `fastenough.css`.
 
 ## Public API sketch
 
-Illustrative, not final.
+The text-mode part is pinned for step 1a; the rest is illustrative.
 
 ```python
 from fastenough import dom, renderer
 
 doc = dom.parse(html)
-page = renderer.Page(doc, viewport=(1024, 768), loader=my_loader)
-page.layout()
+# optional keywords: url= (the document URL, for links and stylesheets), measurer=, resolver=
+page = renderer.Page(doc, viewport_width=1024)
+# the box tree root; each box keeps its element, computed style and border-box Rect
+root = page.layout()
 
-# pixels
+# text mode (step 1a): a TextGrid
+grid = renderer.TextBackend(columns=80, ascii=False).render(page)
+# plain text
+print(grid.to_string())
+# plus a numbered list of links, like `lynx -dump`
+print(grid.to_string(references=True))
+# depth: "truecolor", "256", "16" or "none"
+print(grid.to_ansi(depth="truecolor"))
+# rows of Cell(char, fg, bg, bold, italic, underline, strike, link)
+grid.rows
+
+# pixels (step 1b)
 buf = renderer.RasterBackend(1024, 768)
 page.paint(buf)
 buf.rgba  # bytearray, len == 1024 * 768 * 4
 renderer.write_png(buf, "out.png")
 
-# text mode
-grid = renderer.TextBackend(columns=80)
-page.paint(grid)
-print(grid.to_string())
-
-# hit testing for ui
+# hit testing for ui (later)
 element = page.element_at(x=120, y=48)
 ```
+
+A `Page` holds the document and its `css.StyleResolver` (built from `css.document_stylesheets(document)` and a `css.media.MediaContext` for the viewport when none is given). Layouts are per measurer and width: `TextBackend.render` lays the page out with a `CellMeasurer` at `columns × 8` CSS pixels, the raster backend with the bitmap font's measurer at its pixel width.
 
 `Surface` protocol sketch for `ui` backends:
 
@@ -69,34 +80,63 @@ class Surface(Protocol):
     def measure_text(self, text, font) -> TextMetrics: ...
 ```
 
-## Internal structure (planned)
+## Text mode
+
+One layout engine serves every backend ([ADR 0006](../adr/0006-renderer-display-list-and-output-backends.md) point 3). Text mode differs only in its measurer, `CellMeasurer`:
+
+- One column is 8 CSS pixels and one row 16, so the viewport is `columns × 8` pixels wide. Every line box is exactly one row, whatever `font-size` and `line-height` say.
+- Character widths: East Asian width W and F take two columns, general categories Mn, Me and Cf take none (they attach to the previous cell), everything else takes one, Ambiguous included.
+- Snapping happens inside layout, through the measurer's `snap_inline(px)` and `snap_block(px)` (the identity for raster measurers), never in the backend. It applies to margins, padding, border widths and explicit sizes, so every border box starts and ends on the grid. Rounding is half up (`floor(px / unit + 0.5)`), not Python's `round`: the body's 8px margin becomes one column and one row, `p { margin: 1em }` one blank line, `padding-left: 5px` one column.
+- A border width snaps like any length, so a 1px border disappears. Drawing borders with box-drawing characters is a later `TextBackend` feature.
+- `<img>` shows its `alt` text in brackets (`[logo]`, nothing for an empty alt) until step 1c draws images as cell art.
+
+## Internal structure
+
+Scaffolded; each module's docstring says what it is for and which roadmap step fills it.
 
 ```
 fastenough/renderer/
-  __init__.py
-  boxes.py           box tree
-  layout/            block.py, inline.py, text.py (line breaking), later float/position/table/flex/grid
-  paint.py           box tree -> display list
-  display_list.py    command types
+  __init__.py          public API
+  geometry.py          Point, Size, Rect, Edges (CSS px floats)
+  page.py              Page: document + StyleResolver; layout(), paint()
+  boxes.py             box tree generation
+  layout/
+    block.py           block formatting context, margin collapsing
+    inline.py          inline formatting context, line boxes
+    text.py            white-space processing, line-break opportunities
+    replaced.py        replaced elements (<img>)
+                       later: float.py, position.py, table.py, flex.py, grid.py
+  fonts/
+    metrics.py         TextMeasurer protocol, CellMeasurer
+    bitmap.py          bundled bitmap font (ADR 0016); TrueType later
+  display_list.py      display list command types
+  paint.py             box tree -> display list
   backends/
-    raster.py        RGBA software rasterizer
-    png.py           PNG encoder
-    text.py          character-grid backend (styled cells)
-    cellart.py       images as character-cell art (blocks, braille, ASCII)
-    surface.py       Surface protocol and the adapter that drives it
-  fonts/             font loading, metrics, glyph rasterization
-  images/            png.py, gif.py, jpeg.py decoders
+    text.py            TextBackend, TextGrid, Cell, to_ansi
+    cellart.py         images as character-cell art
+    raster.py          RGBA software rasterizer
+    surface.py         Surface protocol and the adapter that drives it
+  images/
+    png.py             PNG decoder and write_png; GIF and JPEG later
+  terminal/            kitty, iTerm2 and sixel encoders (ADR 0017)
+    kitty.py
+    iterm2.py
+    sixel.py
 ```
 
 ## Current state
 
-Empty directory.
+Scaffolded: the package layout above exists with docstrings only, and `tests/test_dependencies.py` checks that `renderer` imports nothing outside the standard library, `css`, `dom` and `utils`.
 
 ## Roadmap
 
-1. Block layout with text in a fixed-width bitmap font, `TextBackend` and `RasterBackend`, PNG output. This is enough for a headless "render a simple page" demo.
-2. Inline layout with proper line breaking, proportional fonts, colors and borders. `TextBackend` cells carry CSS colors and text attributes from here on.
-3. Images, then floats and positioning. In text output, images become character-cell art (half blocks first, then braille, quadrants, sextants and ASCII).
+1. A headless "render a simple page" milestone, as text and as pixels.
+   - 1a. Box tree, block and inline layout through the `TextMeasurer` protocol, `CellMeasurer`, and `TextBackend` with plain text, styled cells, lynx-style link references and `to_ansi`.
+   - 1b. Display list, paint (backgrounds, solid borders, text runs, text decorations), the bundled Spleen bitmap font ([ADR 0016](../adr/0016-renderer-bitmap-font-first.md)), `RasterBackend` and `write_png`.
+   - 1c. The PNG decoder, `<img>` as a replaced element (loader callback, `width`/`height` attributes, CSS sizes, alt text fallback), scaled `draw_image` in the raster backend, and images as cell art in text mode (half blocks, quadrants, sextants, braille, ASCII ramp, dithering).
+   - 1d. `renderer.terminal`: the kitty, iTerm2 and sixel encoders, and image placements reported by `TextBackend` ([ADR 0017](../adr/0017-terminal-output-in-renderer.md)).
+2. Inline-block, floats and positioning; borders drawn with box-drawing characters in text mode.
+3. A pure Python TrueType parser and anti-aliased rasterizer (ADR 0016 point 5); GIF and baseline JPEG decoders.
 4. Hit testing and incremental re-layout for `ui`.
 5. Tables, flexbox, grid.
 
@@ -106,7 +146,7 @@ The planned sibling projects in [../architecture.md](../architecture.md#planned-
 
 ## Open questions
 
-- **Fonts without native dependencies.** Options: (a) bundle a bitmap font, simplest but not scalable; (b) a pure Python TrueType/OpenType parser and glyph rasterizer, which is a real project in itself; (c) let `Surface` implementations provide text measurement and drawing, so GUI shells use native text while headless output uses (a) or (b). Likely answer: (c) plus (a) first, then (b).
+- ~~**Fonts without native dependencies.**~~ Decided in [ADR 0016](../adr/0016-renderer-bitmap-font-first.md): a `TextMeasurer` protocol, a bundled bitmap font (Spleen) first, a pure Python TrueType rasterizer later, and `Surface` implementations may supply native text.
 - **Text shaping and bidi.** Complex scripts need shaping (what HarfBuzz does) and the Unicode bidi algorithm. Start with simple left-to-right text and per-character advance widths.
 - **Rasterizer performance.** Pure Python per-pixel loops are slow. Mitigations: work on spans instead of pixels, use `bytearray` slice assignment for fills, cache rendered glyphs, and accept that `ui` backends will usually draw with toolkit primitives instead.
 - How the text backend represents layout features that do not map onto a grid (overlapping boxes, positioned elements).

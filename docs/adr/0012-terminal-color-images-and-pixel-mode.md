@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-02
+- Amended by: [0017](0017-terminal-output-in-renderer.md) (point 2: SGR output, quantization and the image encoders move to `renderer`)
 
 ## Context
 
