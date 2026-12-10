@@ -390,7 +390,10 @@ class BitmapFontMeasurer:
             ascent=ascent,
             descent=descent,
         )
-        _FONT_METRICS_CACHE[key] = metrics
+        # Bounded: a hostile page can ask for any number of huge font
+        # sizes (each its own scale), and this cache lives for the process.
+        if len(_FONT_METRICS_CACHE) < 256:
+            _FONT_METRICS_CACHE[key] = metrics
         return metrics
 
     def snap_inline(self, px: float) -> float:

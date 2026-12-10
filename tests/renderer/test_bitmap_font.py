@@ -120,3 +120,13 @@ def test_font_keys_name_the_bundled_file_and_scale() -> None:
     for bad in ("spleen-16x1", "spleen-8x17@1", "spleen-9x16@1", "other-8x16@1", ""):
         with pytest.raises(ValueError, match="Spleen font key"):
             parse_font_key(bad)
+
+
+def test_font_metrics_cache_stays_bounded() -> None:
+    from fastenough.renderer.fonts import bitmap
+
+    measurer = bitmap.BitmapFontMeasurer()
+    for i in range(1, 2000):
+        measurer.font_metrics({"font-size": 64.0 * i})
+    assert len(bitmap._FONT_METRICS_CACHE) <= 256
+    assert measurer.font_metrics({"font-size": 64.0 * 1999}).height > 0
