@@ -967,11 +967,65 @@ class TextBackend:
                                     if ncx1 is not None
                                     else fr.right,
                                 )
+                                max_y = max(
+                                    max_y,
+                                    min(fr.bottom, ncy1)
+                                    if ncy1 is not None
+                                    else fr.bottom,
+                                )
                             if (
                                 isinstance(frag.box, BlockBox)
                                 and frag.box.is_inline_block
                             ):
                                 pstack.append((frag.box, ncx0, ncy0, ncx1, ncy1))
+                            elif isinstance(frag.box, ReplacedBox):
+                                rbb = frag.box.border_box
+                                if (
+                                    rbb.right > 0.0
+                                    and rbb.bottom > 0.0
+                                    and not (
+                                        (ncx0 is not None and rbb.right <= ncx0)
+                                        or (ncx1 is not None and rbb.x >= ncx1)
+                                        or (ncy0 is not None and rbb.bottom <= ncy0)
+                                        or (ncy1 is not None and rbb.y >= ncy1)
+                                    )
+                                ):
+                                    max_x = max(
+                                        max_x,
+                                        min(rbb.right, ncx1)
+                                        if ncx1 is not None
+                                        else rbb.right,
+                                    )
+                                    max_y = max(
+                                        max_y,
+                                        min(rbb.bottom, ncy1)
+                                        if ncy1 is not None
+                                        else rbb.bottom,
+                                    )
+                        for ibf in line.inline_boxes:
+                            ir = ibf.rect
+                            if (
+                                ir.right > 0.0
+                                and ir.bottom > 0.0
+                                and not (
+                                    (ncx0 is not None and ir.right <= ncx0)
+                                    or (ncx1 is not None and ir.x >= ncx1)
+                                    or (ncy0 is not None and ir.bottom <= ncy0)
+                                    or (ncy1 is not None and ir.y >= ncy1)
+                                )
+                            ):
+                                max_x = max(
+                                    max_x,
+                                    min(ir.right, ncx1)
+                                    if ncx1 is not None
+                                    else ir.right,
+                                )
+                                max_y = max(
+                                    max_y,
+                                    min(ir.bottom, ncy1)
+                                    if ncy1 is not None
+                                    else ir.bottom,
+                                )
                     if box.marker is not None and box.marker.is_outside:
                         mb = box.marker.border_box
                         if (
@@ -1196,45 +1250,90 @@ class TextBackend:
             child_clip: tuple[int, int, int, int],
             *,
             skip_stacking: bool = False,
+            only_inline: InlineBox | None = None,
+            line_indices: list[int] | None = None,
         ) -> None:
             lines = box.lines
+            n_lines = len(line_indices) if line_indices is not None else len(lines)
             clip_c0, clip_r0, clip_c1, clip_r1 = child_clip
-            while line_idx < len(lines):
-                line = lines[line_idx]
+            while line_idx < n_lines:
+                actual_line_idx = (
+                    line_indices[line_idx] if line_indices is not None else line_idx
+                )
+                line = lines[actual_line_idx]
                 if frag_idx == 0 and line.inline_boxes:
                     for ibf in line.inline_boxes:
-                        ib_bg = _cached_bg(ibf.box.style)
-                        if ib_bg is None or ibf.rect.width <= 0 or ibf.rect.height <= 0:
+                        if (
+                            skip_stacking
+                            and inline_owners.get(id(ibf.box)) is not only_inline
+                        ):
+                            continue
+                        if ibf.rect.width <= 0 or ibf.rect.height <= 0:
                             continue
                         r = round(ibf.baseline / ch) - 1
                         c0 = max(clip_c0, round(ibf.rect.x / cw))
                         c1 = min(clip_c1, round(ibf.rect.right / cw))
-                        if clip_r0 <= r < clip_r1 and c1 > c0:
-                            touched_rows[r] = 1
-                            row = rows[r]
-                            c1 = min(
-                                c1,
-                                _extend_row(
-                                    row, link_keys[r], c1, default_cell, budget
-                                ),
-                            )
-                            for c in range(c0, c1):
-                                prev = row[c]
-                                row[c] = Cell(
-                                    prev.char,
-                                    prev.fg,
-                                    ib_bg,
-                                    prev.bold,
-                                    prev.italic,
-                                    prev.underline,
-                                    prev.strike,
-                                    prev.link,
+                        if not (clip_r0 <= r < clip_r1 and c1 > c0):
+                            continue
+                        if skip_stacking:
+                            rgba = color_to_rgba(ibf.box.style["background-color"])
+                            if rgba is None:
+                                continue
+                            if rgba[3] == 255:
+                                rgb = (rgba[0], rgba[1], rgba[2])
+                                ib_bg_cell = Cell(
+                                    bg=None if rgb == (255, 255, 255) else rgb
                                 )
+                                row = rows[r]
+                                krow = link_keys[r]
+                                c1 = min(
+                                    c1,
+                                    _extend_row(row, krow, c1, default_cell, budget),
+                                )
+                                if c1 > c0:
+                                    if touched_rows[r]:
+                                        _clear_wide_half(row, krow, c0)
+                                        _clear_wide_half(row, krow, c1 - 1)
+                                        row[c0:c1] = [ib_bg_cell] * (c1 - c0)
+                                        krow[c0:c1] = [0] * (c1 - c0)
+                                    else:
+                                        row[c0:c1] = [ib_bg_cell] * (c1 - c0)
+                                continue
+                        ib_bg = _cached_bg(ibf.box.style)
+                        if ib_bg is None:
+                            continue
+                        touched_rows[r] = 1
+                        row = rows[r]
+                        c1 = min(
+                            c1,
+                            _extend_row(row, link_keys[r], c1, default_cell, budget),
+                        )
+                        for c in range(c0, c1):
+                            prev = row[c]
+                            row[c] = Cell(
+                                prev.char,
+                                prev.fg,
+                                ib_bg,
+                                prev.bold,
+                                prev.italic,
+                                prev.underline,
+                                prev.strike,
+                                prev.link,
+                            )
 
                 frags = line.fragments
                 n_frags = len(frags)
                 while frag_idx < n_frags:
                     frag = frags[frag_idx]
+                    if skip_stacking:
+                        frag_owner = (
+                            inline_owners.get(id(frag.ancestors[-1]))
+                            if frag.ancestors
+                            else None
+                        )
+                        if frag_owner is not only_inline:
+                            frag_idx += 1
+                            continue
                     fr = frag.rect
                     r = round(frag.baseline / ch) - 1
                     c = round(fr.x / cw)
@@ -1303,6 +1402,8 @@ class TextBackend:
                                 cur_lkey,
                                 cur_lurl,
                                 child_clip,
+                                only_inline,
+                                line_indices,
                             )
                         )
                         paint_stack.append(
@@ -1542,6 +1643,34 @@ class TextBackend:
                 return (c0, r0, max(c0, c1), max(r0, r1))
 
             root_sc = build_stacking_tree(root)
+            inline_owners = root_sc.inline_owners or {}
+            inline_line_index: dict[int, dict[int, list[int]]] = {}
+
+            def _lines_for_inline(owner_block: BlockBox, ib: InlineBox) -> list[int]:
+                bid = id(owner_block)
+                by_ib = inline_line_index.get(bid)
+                if by_ib is None:
+                    by_ib = {}
+                    for li, ln in enumerate(owner_block.lines):
+                        seen_in_line: set[int] = set()
+                        for ibf in ln.inline_boxes:
+                            own = inline_owners.get(id(ibf.box))
+                            if own is not None:
+                                oid = id(own)
+                                if oid not in seen_in_line:
+                                    seen_in_line.add(oid)
+                                    by_ib.setdefault(oid, []).append(li)
+                        for frag in ln.fragments:
+                            if frag.ancestors:
+                                own = inline_owners.get(id(frag.ancestors[-1]))
+                                if own is not None:
+                                    oid = id(own)
+                                    if oid not in seen_in_line:
+                                        seen_in_line.add(oid)
+                                        by_ib.setdefault(oid, []).append(li)
+                    inline_line_index[bid] = by_ib
+                return by_ib.get(id(ib), [])
+
             paint_stack = [("sc_enter", root_sc, False, False, 0, None, full_clip)]
 
         while paint_stack:
@@ -1597,6 +1726,38 @@ class TextBackend:
                     paint_stack.append(
                         ("block_children_enter", sbox, cur_lkey, cur_lurl, clip)
                     )
+                elif isinstance(sbox, InlineBox):
+                    if sc.owner_block is not None:
+                        oblock = sc.owner_block
+                        bdecor = oblock.style["text-decoration-line"]
+                        ib_ul = anc_ul or ("underline" in bdecor)
+                        ib_st = anc_st or ("line-through" in bdecor)
+                        line_clip = (
+                            _intersect_cell_clip(clip, oblock)
+                            if oblock.overflow_clip
+                            else clip
+                        )
+                        idxs = _lines_for_inline(oblock, sbox)
+                        if idxs:
+                            paint_stack.append(
+                                (
+                                    "lines",
+                                    oblock,
+                                    0,
+                                    0,
+                                    ib_ul,
+                                    ib_st,
+                                    anc_lkey,
+                                    anc_lurl,
+                                    line_clip,
+                                    sbox,
+                                    idxs,
+                                )
+                            )
+                    if sbox.has_paint_float:
+                        paint_stack.append(
+                            ("float_enter", sbox, cur_lkey, cur_lurl, clip)
+                        )
                 if sc.is_real_sc:
                     for c in reversed(sc.neg_children):
                         paint_stack.append(
@@ -1645,6 +1806,8 @@ class TextBackend:
                     cur_lkey,
                     cur_lurl,
                     child_clip,
+                    only_inline,
+                    line_indices,
                 ) = frame
                 _paint_box_lines(
                     box,
@@ -1656,6 +1819,8 @@ class TextBackend:
                     cur_lurl,
                     child_clip,
                     skip_stacking=is_stacking_tree,
+                    only_inline=only_inline,
+                    line_indices=line_indices,
                 )
                 continue
 

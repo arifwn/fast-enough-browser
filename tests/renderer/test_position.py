@@ -88,7 +88,7 @@ def test_abs_horizontal_10_3_7_cases() -> None:
 
     c4 = _find_by_id(root, "c4")
     assert c4.border_box.x == 30.0
-    assert 0.0 < c4.border_box.width < 190.0  # shrink-to-fit
+    assert c4.border_box.width == 32.0  # shrink-to-fit ("wide")
 
     c5 = _find_by_id(root, "c5")
     assert c5.border_box.right == 190.0  # 220 - 30
@@ -169,7 +169,7 @@ def test_abs_replaced_img_alt_and_pseudo() -> None:
     assert altim.is_abs_pos
     assert altim.border_box.x == 10.0
     assert altim.border_box.y == 10.0
-    assert altim.border_box.width > 0.0
+    assert altim.border_box.width == 32.0
 
     cb = _find_by_id(root, "cb")
     after_boxes = [
@@ -208,11 +208,11 @@ def test_static_positions_inline_block_and_float() -> None:
     )
     inl = _find_by_id(root, "inl")
     assert inl.border_box.y == 0.0
-    assert inl.border_box.x > 0.0
+    assert inl.border_box.x == 24.0
 
     blk = _find_by_id(root, "blk")
     assert blk.border_box.x == 0.0
-    assert blk.border_box.y >= 16.0
+    assert blk.border_box.y == 32.0
 
     betw = _find_by_id(root, "betw")
     assert betw.border_box.y == 62.0  # 16 + 16 + 20 + 10
@@ -234,8 +234,8 @@ def test_inline_containing_block_and_relative_offsets() -> None:
         """
     )
     a = _find_by_id(root, "a")
-    assert a.border_box.right > 10.0
-    assert a.border_box.bottom >= 21.0
+    assert a.border_box.right == 98.0
+    assert a.border_box.bottom == 21.0
 
     rel = _find_by_id(root, "rel")
     assert rel.border_box.x == 20.0
@@ -291,7 +291,8 @@ def test_clip_follows_containing_block() -> None:
     out = grid.to_string()
     assert "esc" in out
     assert "fx" in out
-    assert page.content_size().width >= 140.0
+    assert page.content_size().width == 400.0
+    assert page.content_size(width=100.0).width == 200.0
 
     # When overflow:hidden IS on the CB, abs is clipped.
     page2, _ = _layout(
@@ -416,15 +417,264 @@ def test_complete_page_golden_patterns() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Step 2c review fixes: atomic inlines, abspos shrink-to-fit, relative inlines
+# ---------------------------------------------------------------------------
+
+
+def test_atomic_inlines_shifted_once_under_relative_blocks() -> None:
+    img_url = _png_data_url(2, 2, (255, 0, 0, 255))
+    prefix = "<style>body{margin:0}p{margin:0}</style>"
+
+    # Inline <img> in relative block (8px "a" + 30px left = 38px)
+    p_img, r_img = _layout(
+        prefix
+        + f'<div style="position:relative;left:30px">a<img id="a" src="{img_url}" width="10" height="10"></div>'
+    )
+    img_box = _find_by_id(r_img, "a")
+    assert img_box.border_box == renderer.Rect(38.0, 2.0, 10.0, 10.0)
+    img_text = renderer.TextBackend(columns=20).render(p_img)
+    assert len(img_text.images) == 1
+    assert img_text.images[0].column == 5
+
+    # Inline <img> inside a <span> inside a relative block
+    _, r_span_img = _layout(
+        prefix
+        + f'<div style="position:relative;left:30px"><span>a<img id="a" src="{img_url}" width="10" height="10"></span></div>'
+    )
+    assert _find_by_id(r_span_img, "a").border_box == renderer.Rect(
+        38.0, 2.0, 10.0, 10.0
+    )
+
+    # Block <img style="display:block"> in relative block
+    _, r_blk_img = _layout(
+        prefix
+        + f'<div style="position:relative;left:30px"><img id="a" src="{img_url}" style="display:block" width="10" height="10"></div>'
+    )
+    assert _find_by_id(r_blk_img, "a").border_box == renderer.Rect(
+        30.0, 0.0, 10.0, 10.0
+    )
+
+    # Inline-block in relative block (both horizontal and vertical)
+    p_ib1, r_ib1 = _layout(
+        prefix
+        + '<div style="position:relative;left:30px"><span id="a" style="display:inline-block">q</span></div>'
+    )
+    assert _find_by_id(r_ib1, "a").border_box == renderer.Rect(30.0, 0.0, 8.0, 16.0)
+    out_ib1 = renderer.TextBackend(columns=40).render(p_ib1).to_string()
+    assert out_ib1.splitlines()[0] == "    q"
+
+    _, r_ib2 = _layout(
+        prefix
+        + '<div style="position:relative;top:30px">x<span id="a" style="display:inline-block;width:20px;height:20px"></span></div>'
+    )
+    assert _find_by_id(r_ib2, "a").border_box == renderer.Rect(8.0, 30.0, 20.0, 20.0)
+
+    # Relative inline-block itself
+    _, r_ib3 = _layout(
+        prefix
+        + '<span id="a" style="display:inline-block;position:relative;left:10px">q</span>'
+    )
+    assert _find_by_id(r_ib3, "a").border_box == renderer.Rect(10.0, 0.0, 8.0, 16.0)
+
+    # Abspos child inside relative inline-block
+    _, r_abs_ib = _layout(
+        prefix
+        + '<div style="padding-left:40px"><span style="display:inline-block;position:relative;left:10px">q<b id="a" style="position:absolute;left:0;top:0">X</b></span></div>'
+    )
+    assert _find_by_id(r_abs_ib, "a").border_box == renderer.Rect(50.0, 0.0, 8.0, 16.0)
+
+    # Nested relative blocks
+    _, r_nested = _layout(
+        prefix
+        + '<div style="position:relative;left:10px;top:5px"><div style="position:relative;left:20px;top:15px">a<span id="a" style="display:inline-block">q</span></div></div>'
+    )
+    assert _find_by_id(r_nested, "a").border_box == renderer.Rect(38.0, 20.0, 8.0, 16.0)
+
+    # Inline-block inside inline-block inside relative block
+    _, r_ib_in_ib = _layout(
+        prefix
+        + '<div style="position:relative;left:30px;top:10px"><span style="display:inline-block">a<span id="a" style="display:inline-block">q</span></span></div>'
+    )
+    assert _find_by_id(r_ib_in_ib, "a").border_box == renderer.Rect(
+        38.0, 10.0, 8.0, 16.0
+    )
+
+
+def test_abspos_shrink_to_fit_and_keyword_widths_with_chrome() -> None:
+    prefix = "<style>body{margin:0}p{margin:0}</style>"
+
+    # Exact repro: border:1px solid -> 64px text + 2px border = 66x18 (one line)
+    _, r1 = _layout(
+        prefix
+        + '<div style="position:relative;width:200px;margin:10px"><div id="a" style="position:absolute;top:24px;left:0;border:1px solid">Item one</div></div>'
+    )
+    assert _find_by_id(r1, "a").border_box == renderer.Rect(10.0, 34.0, 66.0, 18.0)
+
+    # padding:10px with content-box vs border-box (shrink-to-fit width:auto)
+    _, r2 = _layout(
+        prefix
+        + '<div style="position:relative;width:200px;height:100px">'
+        + '<div id="cb" style="position:absolute;top:0;left:0;padding:10px;box-sizing:content-box">Item one</div>'
+        + '<div id="bb" style="position:absolute;top:50px;left:0;padding:10px;box-sizing:border-box">Item one</div>'
+        + "</div>"
+    )
+    assert _find_by_id(r2, "cb").border_box == renderer.Rect(0.0, 0.0, 84.0, 36.0)
+    assert _find_by_id(r2, "bb").border_box == renderer.Rect(0.0, 50.0, 84.0, 36.0)
+
+    # width: max-content and fit-content with padding
+    _, r3 = _layout(
+        prefix
+        + '<div style="position:relative;width:200px;height:100px">'
+        + '<div id="mc" style="position:absolute;top:0;left:0;width:max-content;padding:10px">Item one</div>'
+        + '<div id="fc" style="position:absolute;top:50px;left:0;width:fit-content;padding:10px">Item one</div>'
+        + "</div>"
+    )
+    assert _find_by_id(r3, "mc").border_box == renderer.Rect(0.0, 0.0, 84.0, 36.0)
+    assert _find_by_id(r3, "fc").border_box == renderer.Rect(0.0, 50.0, 84.0, 36.0)
+
+    # Available width smaller than max-content: wraps to available width (not narrower)
+    _, r4 = _layout(
+        prefix
+        + '<div style="position:relative;width:80px;height:100px">'
+        + '<div id="wrap" style="position:absolute;top:0;left:0;padding:10px;border:1px solid">Item one two</div>'
+        + "</div>"
+    )
+    # avail = 80 - 22 = 58 -> border_box width = 58 + 22 = 80; wraps into 2 lines -> 32 + 22 = 54
+    assert _find_by_id(r4, "wrap").border_box == renderer.Rect(0.0, 0.0, 80.0, 54.0)
+
+
+def test_relative_inline_boxes_in_text_mode_and_stacking_order() -> None:
+    prefix = "<style>body{margin:0}p{margin:0}</style>"
+
+    # Repro with left:16px
+    p1, _ = _layout(
+        prefix + '<p>ab<span style="position:relative;left:16px">cd</span>ef</p>'
+    )
+    assert [c.text for c in p1.display_list() if isinstance(c, DrawText)] == [
+        "ab",
+        "ef",
+        "cd",
+    ]
+    assert renderer.TextBackend(columns=20).render(p1).to_string() == "ab  cd"
+
+    # Repro with top:16px
+    p2, _ = _layout(
+        prefix + '<p>ab<span style="position:relative;top:16px">cd</span>ef</p>'
+    )
+    assert renderer.TextBackend(columns=20).render(p2).to_string() == "ab  ef\n  cd"
+
+    # Relative <a href> preserves link reference
+    p3, _ = _layout(
+        prefix
+        + '<p>ab<a href="https://example.com" style="position:relative;left:16px">cd</a>ef</p>'
+    )
+    g3 = renderer.TextBackend(columns=20).render(p3)
+    assert (
+        g3.to_string(references=True)
+        == "ab  cd[1]\n\nReferences\n\n1. https://example.com"
+    )
+
+    # Relative span holding <b> and an inline-block
+    p4, _ = _layout(
+        prefix
+        + '<p>a<span style="position:relative;left:16px"><b>b</b><span style="display:inline-block">c</span></span>d</p>'
+    )
+    assert renderer.TextBackend(columns=20).render(p4).to_string() == "a  bc"
+
+    # Static span with opacity < 1 creates a stacking context; text still appears
+    p5, _ = _layout(prefix + '<p>ab<span style="opacity:0.5">cd</span>ef</p>')
+    assert renderer.TextBackend(columns=20).render(p5).to_string() == "abcdef"
+
+    # Relative span wrapping across two lines
+    p6, _ = _layout(
+        prefix
+        + '<div style="width:48px"><span style="position:relative;left:8px">aaa bbb</span></div>'
+    )
+    assert renderer.TextBackend(columns=20).render(p6).to_string() == " aaa\n bbb"
+
+
+def test_static_position_inside_inline_boxes() -> None:
+    prefix = "<style>body{margin:0}p{margin:0}</style>"
+
+    # Repro
+    _, r1 = _layout(
+        prefix
+        + '<div style="position:relative;left:30px;top:20px"><p>abc <span>d<b id="a" style="position:absolute">X</b></span></p></div>'
+    )
+    assert _find_by_id(r1, "a").border_box == renderer.Rect(70.0, 20.0, 8.0, 16.0)
+
+    # Deeper variant
+    _, r2 = _layout(
+        prefix
+        + '<div style="position:relative;left:30px;top:20px"><div><p>abc <span>d<b id="a" style="position:absolute">X</b></span></p></div></div>'
+    )
+    assert _find_by_id(r2, "a").border_box == renderer.Rect(70.0, 20.0, 8.0, 16.0)
+
+    # Abspos inside relative span inside relative block (both offsets apply once)
+    _, r3 = _layout(
+        prefix
+        + '<div style="position:relative;left:30px;top:20px"><p>abc <span style="position:relative;left:10px;top:5px">d<b id="a" style="position:absolute">X</b></span></p></div>'
+    )
+    assert _find_by_id(r3, "a").border_box == renderer.Rect(80.0, 25.0, 8.0, 16.0)
+
+
+def test_content_size_includes_relative_inline_offsets() -> None:
+    prefix = "<style>body{margin:0}p{margin:0}</style>"
+
+    p1, _ = _layout(
+        prefix + '<p>ab<span style="position:relative;top:16px">cd</span>ef</p>'
+    )
+    assert p1.content_size() == renderer.Size(400.0, 32.0)
+
+    # Negative coordinates do not expand extent
+    p2, _ = _layout(
+        prefix
+        + '<p>ab<span style="position:relative;top:-32px;left:-100px">cd</span>ef</p>'
+    )
+    assert p2.content_size() == renderer.Size(400.0, 16.0)
+
+    # Overflow hidden clips relative inline extent
+    p3, _ = _layout(
+        prefix
+        + '<div style="width:40px;height:16px;overflow:hidden"><span style="position:relative;top:16px;left:40px">cd</span></div>'
+    )
+    assert p3.content_size(width=40.0) == renderer.Size(40.0, 16.0)
+
+
+def test_10000_nested_relative_blocks_with_inline_block_linear() -> None:
+    import time
+
+    n = 10_000
+    html = (
+        '<body style="margin:0">'
+        + '<div style="position:relative;left:1px">' * n
+        + '<span id="a" style="display:inline-block">q</span>'
+        + "</div>" * n
+        + "</body>"
+    )
+    t0 = time.perf_counter()
+    _, root = _layout(html, width=400.0)
+    dt = time.perf_counter() - t0
+    assert dt < 5.0
+    # Walk down to the leaf inline-block iteratively
+    cur: renderer.Box = root
+    while cur.children and not getattr(cur, "is_inline_block", False):
+        cur = cur.children[0]
+    assert cur.border_box.x == float(n)
+
+
+# ---------------------------------------------------------------------------
 # Seeded random-page hang test in a subprocess
 # ---------------------------------------------------------------------------
 
 
 def test_random_positioned_pages_terminate_in_subprocess() -> None:
     script = """
+import base64
 import random
 from fastenough import dom, renderer
 from fastenough.renderer.fonts.bitmap import BitmapFontMeasurer
+from fastenough.renderer.images import encode_png
 
 rng = random.Random(20260411)
 positions = ["static", "relative", "absolute", "fixed", "sticky"]
@@ -432,6 +682,9 @@ insets = ["auto", "0px", "10px", "-20px", "25%", "calc(10px + 5%)"]
 zs = ["auto", "-5", "0", "3"]
 overflows = ["visible", "hidden"]
 bm = BitmapFontMeasurer()
+img_url = "data:image/png;base64," + base64.b64encode(
+    encode_png(4, 4, b"\\xff\\x00\\x00\\xff" * 16)
+).decode("ascii")
 
 for _ in range(80):
     parts = ['<body style="margin:0">']
@@ -446,7 +699,14 @@ for _ in range(80):
         parts.append(
             f'<div style="position:{pos};top:{top};left:{left};right:{right};'
             f'z-index:{z};overflow:{ov};float:{fl};width:60px;height:20px;'
-            f'background:#eee">box{i}'
+            f'padding:2px;border:1px solid #000;background:#eee">box{i}'
+            f'<span style="position:relative;left:{rng.choice(["0px", "8px"])};'
+            f'top:{rng.choice(["0px", "4px"])};z-index:{rng.choice(zs)};'
+            f'opacity:{rng.choice(["1", "0.5"])}">'
+            f'<span style="display:inline-block;padding:1px">ib</span>'
+            f'<img src="{img_url}" width="4" height="4">'
+            f'<b style="position:absolute;padding:2px;border:1px solid">ab</b>'
+            f'</span>'
         )
     parts.append("</div>" * 6 + "</body>")
     html = "".join(parts)

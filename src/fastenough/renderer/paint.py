@@ -510,6 +510,8 @@ def _paint_line_resume(
     block_lines: list[LineBox] | None = None,
     slice_cache: list[tuple[dict[int, float], dict[int, float]] | None] | None = None,
     skip_stacking: bool = False,
+    inline_owners: dict[int, InlineBox] | None = None,
+    only_inline: InlineBox | None = None,
 ) -> tuple[int, set[int] | None, dict[int, InlineBoxFragment] | None] | None:
     """Paint ``line`` from ``start_idx``; return resume state if an inline-block is hit."""
     has_inline_boxes = bool(line.inline_boxes)
@@ -632,6 +634,15 @@ def _paint_line_resume(
     frags = line.fragments
     for idx in range(start_idx, len(frags)):
         frag = frags[idx]
+        if skip_stacking:
+            frag_owner = (
+                inline_owners.get(id(frag.ancestors[-1]))
+                if (inline_owners and frag.ancestors)
+                else None
+            )
+            if frag_owner is not only_inline:
+                _flush_run()
+                continue
         fr = frag.rect
         frag_decs = box_decs
         if frag.ancestors:
@@ -642,9 +653,13 @@ def _paint_line_resume(
                     assert ibf_by_id is not None
                     if aid not in painted_inline:
                         painted_inline.add(aid)
-                        ibf = ibf_by_id.get(aid)
-                        if ibf is not None:
-                            _paint_inline_box(ibf)
+                        if not skip_stacking or (
+                            (inline_owners.get(aid) if inline_owners else None)
+                            is only_inline
+                        ):
+                            ibf = ibf_by_id.get(aid)
+                            if ibf is not None:
+                                _paint_inline_box(ibf)
                 astyle = anc.style
                 if astyle["text-decoration-line"]:
                     frag_decs = _extend_decorations(frag_decs, astyle, measurer)
@@ -719,7 +734,10 @@ def _paint_line_resume(
             aid = id(ibf.box)
             if aid not in painted_inline:
                 painted_inline.add(aid)
-                _paint_inline_box(ibf)
+                if not skip_stacking or (
+                    (inline_owners.get(aid) if inline_owners else None) is only_inline
+                ):
+                    _paint_inline_box(ibf)
     return None
 
 
@@ -815,10 +833,16 @@ def paint_box_tree(
         *,
         skip_stacking: bool = False,
         target_stack: list[Any] | None = None,
+        inline_owners: dict[int, InlineBox] | None = None,
+        only_inline: InlineBox | None = None,
+        line_indices: list[int] | None = None,
     ) -> None:
-        n_lines = len(lines)
+        n_lines = len(line_indices) if line_indices is not None else len(lines)
         while line_idx < n_lines:
-            line = lines[line_idx]
+            actual_line_idx = (
+                line_indices[line_idx] if line_indices is not None else line_idx
+            )
+            line = lines[actual_line_idx]
             paused = _paint_line_resume(
                 commands,
                 line,
@@ -833,6 +857,8 @@ def paint_box_tree(
                 block_lines=lines,
                 slice_cache=slice_cache,
                 skip_stacking=skip_stacking,
+                inline_owners=inline_owners,
+                only_inline=only_inline,
             )
             if paused is not None:
                 ib_idx, next_painted, next_ibf_by_id = paused
@@ -849,6 +875,8 @@ def paint_box_tree(
                         next_painted,
                         next_ibf_by_id,
                         slice_cache,
+                        only_inline,
+                        line_indices,
                     )
                 )
                 stack_ref.append(("subtree", ib_box, None, ()))
@@ -864,6 +892,34 @@ def paint_box_tree(
         or root.style["transform"] != "none"
     ):
         root_sc = build_stacking_tree(root)
+        inline_owners = root_sc.inline_owners or {}
+        inline_line_index: dict[int, dict[int, list[int]]] = {}
+
+        def _lines_for_inline(owner_block: BlockBox, ib: InlineBox) -> list[int]:
+            bid = id(owner_block)
+            by_ib = inline_line_index.get(bid)
+            if by_ib is None:
+                by_ib = {}
+                for li, ln in enumerate(owner_block.lines):
+                    seen_in_line: set[int] = set()
+                    for ibf in ln.inline_boxes:
+                        own = inline_owners.get(id(ibf.box))
+                        if own is not None:
+                            oid = id(own)
+                            if oid not in seen_in_line:
+                                seen_in_line.add(oid)
+                                by_ib.setdefault(oid, []).append(li)
+                    for frag in ln.fragments:
+                        if frag.ancestors:
+                            own = inline_owners.get(id(frag.ancestors[-1]))
+                            if own is not None:
+                                oid = id(own)
+                                if oid not in seen_in_line:
+                                    seen_in_line.add(oid)
+                                    by_ib.setdefault(oid, []).append(li)
+                inline_line_index[bid] = by_ib
+            return by_ib.get(id(ib), [])
+
         sc_stack: list[Any] = [("sc_enter", root_sc, skip_bg_box, ())]
         while sc_stack:
             frame = sc_stack.pop()
@@ -907,6 +963,15 @@ def paint_box_tree(
                     if sbox.has_paint_float:
                         sc_stack.append(("float_enter", sbox))
                     sc_stack.append(("block_children_enter", sbox, sub_skip))
+                elif isinstance(sbox, InlineBox):
+                    if sc.owner_block is not None:
+                        idxs = _lines_for_inline(sc.owner_block, sbox)
+                        if idxs:
+                            sc_stack.append(
+                                ("inline_box_enter", sc.owner_block, sbox, idxs)
+                            )
+                    if sbox.has_paint_float:
+                        sc_stack.append(("float_enter", sbox))
                 if sc.is_real_sc:
                     for c in reversed(sc.neg_children):
                         sc_stack.append(("sc_enter", c, None, ()))
@@ -995,6 +1060,37 @@ def paint_box_tree(
                         sc_stack.append(("float_enter", child))
                 continue
 
+            if kind == "inline_box_enter":
+                _, oblock, sbox, idxs = frame
+                assert isinstance(oblock, BlockBox)
+                bstyle = oblock.style
+                box_decs = (
+                    _extend_decorations((), bstyle, measurer)
+                    if bstyle["text-decoration-line"]
+                    else ()
+                )
+                if oblock.overflow_clip:
+                    clip_rect = _overflow_clip_rect(oblock)
+                    if clip_rect is not None:
+                        _push_clip(commands, clip_rect)
+                        sc_stack.append(("pop_clip",))
+                _paint_lines_from(
+                    oblock,
+                    oblock.lines,
+                    0,
+                    0,
+                    box_decs,
+                    None,
+                    None,
+                    [None],
+                    skip_stacking=True,
+                    target_stack=sc_stack,
+                    inline_owners=inline_owners,
+                    only_inline=sbox,
+                    line_indices=idxs,
+                )
+                continue
+
             if kind == "inline_enter":
                 _, box, parent_decs = frame
                 assert isinstance(box, BlockBox)
@@ -1030,6 +1126,7 @@ def paint_box_tree(
                         [None],
                         skip_stacking=True,
                         target_stack=sc_stack,
+                        inline_owners=inline_owners,
                     )
                 continue
 
@@ -1043,6 +1140,8 @@ def paint_box_tree(
                     painted_inline,
                     ibf_by_id,
                     slice_cache,
+                    only_inline,
+                    line_indices,
                 ) = frame
                 _paint_lines_from(
                     box,
@@ -1055,6 +1154,9 @@ def paint_box_tree(
                     slice_cache,
                     skip_stacking=True,
                     target_stack=sc_stack,
+                    inline_owners=inline_owners,
+                    only_inline=only_inline,
+                    line_indices=line_indices,
                 )
         return DisplayList(commands)
 
@@ -1195,6 +1297,8 @@ def paint_box_tree(
                 painted_inline,
                 ibf_by_id,
                 slice_cache,
+                _only_inline,
+                _line_indices,
             ) = frame
             _paint_lines_from(
                 box,

@@ -46,8 +46,10 @@ class StackingContext:
 
     __slots__ = (
         "box",
+        "inline_owners",
         "is_real_sc",
         "neg_children",
+        "owner_block",
         "paint_clip",
         "pos_children",
         "z_index",
@@ -61,11 +63,14 @@ class StackingContext:
         paint_clip: ClipRect | None,
         *,
         is_real_sc: bool,
+        owner_block: BlockBox | None = None,
     ) -> None:
         self.box = box
         self.z_index = z_index
         self.paint_clip = paint_clip
         self.is_real_sc = is_real_sc
+        self.owner_block = owner_block
+        self.inline_owners: dict[int, InlineBox] | None = None
         self.neg_children: list[StackingContext] = []
         self.zero_children: list[StackingContext] = []
         self.pos_children: list[StackingContext] = []
@@ -74,23 +79,31 @@ class StackingContext:
 def build_stacking_tree(root: BlockBox) -> StackingContext:
     """Build the Appendix E stacking context tree iteratively from ``root``."""
     root_sc = StackingContext(root, 0, root.paint_clip, is_real_sc=True)
-    # Stack entries: (box, enclosing_real_sc)
-    stack: list[tuple[Box, StackingContext]] = [
-        (child, root_sc) for child in reversed(root.children)
+    # Stack entries: (box, enclosing_real_sc, owner_block, inline_owner)
+    stack: list[tuple[Box, StackingContext, BlockBox, InlineBox | None]] = [
+        (child, root_sc, root, None) for child in reversed(root.children)
     ]
     all_real_scs: list[StackingContext] = [root_sc]
+    inline_owners: dict[int, InlineBox] = {}
 
     while stack:
-        box, parent_sc = stack.pop()
+        box, parent_sc, owner_block, inline_owner = stack.pop()
         if not isinstance(box, (BlockBox, InlineBox, ReplacedBox)):
             continue
 
         next_sc = parent_sc
-        if is_stacking_participant(box):
+        is_part = is_stacking_participant(box)
+        if is_part:
             real_sc = creates_stacking_context(box)
             raw_z = box.style["z-index"]
             z = raw_z if isinstance(raw_z, int) else 0
-            node = StackingContext(box, z, box.paint_clip, is_real_sc=real_sc)
+            node = StackingContext(
+                box,
+                z,
+                box.paint_clip,
+                is_real_sc=real_sc,
+                owner_block=owner_block if isinstance(box, InlineBox) else None,
+            )
             if not real_sc or z == 0:
                 parent_sc.zero_children.append(node)
             elif z < 0:
@@ -101,10 +114,18 @@ def build_stacking_tree(root: BlockBox) -> StackingContext:
                 all_real_scs.append(node)
                 next_sc = node
 
-        if isinstance(box, (BlockBox, InlineBox)) and box.children:
+        if isinstance(box, InlineBox):
+            next_inline_owner = box if is_part else inline_owner
+            if next_inline_owner is not None:
+                inline_owners[id(box)] = next_inline_owner
+            if box.children:
+                for child in reversed(box.children):
+                    if isinstance(child, (BlockBox, InlineBox, ReplacedBox)):
+                        stack.append((child, next_sc, owner_block, next_inline_owner))
+        elif isinstance(box, BlockBox) and box.children:
             for child in reversed(box.children):
                 if isinstance(child, (BlockBox, InlineBox, ReplacedBox)):
-                    stack.append((child, next_sc))
+                    stack.append((child, next_sc, box, None))
 
     for sc in all_real_scs:
         if len(sc.neg_children) > 1:
@@ -112,6 +133,7 @@ def build_stacking_tree(root: BlockBox) -> StackingContext:
         if len(sc.pos_children) > 1:
             sc.pos_children.sort(key=_sc_z)
 
+    root_sc.inline_owners = inline_owners
     return root_sc
 
 

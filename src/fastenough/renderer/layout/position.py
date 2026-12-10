@@ -156,9 +156,8 @@ def _shift_box_geometry(
     box: Box,
     dx: float,
     dy: float,
-    static_pos: dict[int, tuple[float, float]],
 ) -> None:
-    """Shift ``box``'s border_box, lines, marker, and direct abs-pos static positions."""
+    """Shift ``box``'s border_box, lines, and marker."""
     if dx == 0.0 and dy == 0.0:
         return
     rb = box.border_box
@@ -176,19 +175,9 @@ def _shift_box_geometry(
                 fr = frag.rect
                 frag.rect = Rect(fr.x + dx, fr.y + dy, fr.width, fr.height)
                 frag.baseline += dy
-                if isinstance(frag.box, ReplacedBox):
-                    frb = frag.box.border_box
-                    frag.box.border_box = Rect(
-                        frb.x + dx, frb.y + dy, frb.width, frb.height
-                    )
         if box.marker is not None:
             mb = box.marker.border_box
             box.marker.border_box = Rect(mb.x + dx, mb.y + dy, mb.width, mb.height)
-    for child in box.children:
-        if child.is_abs_pos:
-            sp = static_pos.get(id(child))
-            if sp is not None:
-                static_pos[id(child)] = (sp[0] + dx, sp[1] + dy)
 
 
 def _solve_abs_horizontal(
@@ -250,16 +239,16 @@ def _solve_abs_horizontal(
         elif raw_w in ("min-content", "max-content", "fit-content"):
             intr = compute_intrinsic_sizes(box, measurer, intrinsic_cache)
             if raw_w == "min-content":
-                spec_w = max(0.0, intr.min_content - chrome)
+                spec_w = max(0.0, intr.min_content)
             elif raw_w == "max-content":
-                spec_w = max(0.0, intr.max_content - chrome)
+                spec_w = max(0.0, intr.max_content)
             else:
                 avail_fc = max(0.0, cb_w - chrome)
                 spec_w = max(
                     0.0,
                     min(
-                        intr.max_content - chrome,
-                        max(intr.min_content - chrome, avail_fc),
+                        intr.max_content,
+                        max(intr.min_content, avail_fc),
                     ),
                 )
         else:
@@ -319,8 +308,8 @@ def _solve_abs_horizontal(
             return x_cb, cw, u_ml, u_mr
 
         intr = compute_intrinsic_sizes(box, measurer, intrinsic_cache)
-        min_c = max(0.0, intr.min_content - chrome)
-        max_c = max(0.0, intr.max_content - chrome)
+        min_c = max(0.0, intr.min_content)
+        max_c = max(0.0, intr.max_content)
         if left is not None:
             cw = min(max(min_c, avail - left), max_c)
             x_cb = left + u_ml
@@ -557,10 +546,9 @@ def _apply_inline_relative_offsets(
                             static_pos[id(c)] = (sp[0] + ndx, sp[1] + ndy)
                 elif isinstance(c, InlineBox):
                     stack.append((c, ndx, ndy))
-                elif isinstance(c, ReplacedBox):
+                elif isinstance(c, ReplacedBox) and not c.out_of_flow:
                     if ndx != 0.0 or ndy != 0.0:
-                        rb = c.border_box
-                        c.border_box = Rect(rb.x + ndx, rb.y + ndy, rb.width, rb.height)
+                        ib_extra_offsets[id(c)] = (ndx, ndy)
                 elif (
                     isinstance(c, BlockBox)
                     and c.is_inline_block
@@ -716,6 +704,10 @@ def layout_positioned_tree(
                 ) = walk.pop()
 
                 if box.is_abs_pos and box is not sub_root:
+                    if acc_dx != 0.0 or acc_dy != 0.0:
+                        sp = static_pos.get(id(box))
+                        if sp is not None:
+                            static_pos[id(box)] = (sp[0] + acc_dx, sp[1] + acc_dy)
                     is_fixed = box.style["position"] == "fixed"
                     eff_cb = fixed_cb if is_fixed else (inline_abs_cb or abs_cb)
                     eff_dir = abs_dir
@@ -797,9 +789,7 @@ def layout_positioned_tree(
                     box.paint_clip = inflow_clip
 
                 extra_dx, extra_dy = ib_extra_offsets.get(id(box), (0.0, 0.0))
-                _shift_box_geometry(
-                    box, acc_dx + extra_dx, acc_dy + extra_dy, static_pos
-                )
+                _shift_box_geometry(box, acc_dx + extra_dx, acc_dy + extra_dy)
 
                 odx, ody = 0.0, 0.0
                 if not is_doc_root and box is not sub_root:
@@ -821,7 +811,7 @@ def layout_positioned_tree(
                         measurer,
                     )
 
-                _shift_box_geometry(box, odx, ody, static_pos)
+                _shift_box_geometry(box, odx, ody)
                 ndx = acc_dx + extra_dx + odx
                 ndy = acc_dy + extra_dy + ody
 
@@ -881,28 +871,7 @@ def layout_positioned_tree(
                     else sticky_view
                 )
 
-                # Walk inline-blocks in lines, then regular children.
-                for line in reversed(box.lines):
-                    for frag in reversed(line.fragments):
-                        fb = frag.box
-                        if isinstance(fb, BlockBox) and fb.is_inline_block:
-                            walk.append(
-                                (
-                                    fb,
-                                    ndx,
-                                    ndy,
-                                    cur_abs_cb,
-                                    cur_abs_dir,
-                                    cur_abs_clip,
-                                    child_inflow_clip,
-                                    cur_fixed_cb,
-                                    cur_fixed_clip,
-                                    cur_sticky_view,
-                                    cb,
-                                    None,
-                                )
-                            )
-
+                # Walk regular children (including inline-blocks and inline replaced boxes).
                 for child in reversed(box.children):
                     walk.append(
                         (

@@ -376,8 +376,56 @@ class Page:
                                 max_x,
                                 min(fr.right, ncx1) if ncx1 is not None else fr.right,
                             )
+                            max_y = max(
+                                max_y,
+                                min(fr.bottom, ncy1) if ncy1 is not None else fr.bottom,
+                            )
                         if isinstance(frag.box, BlockBox) and frag.box.is_inline_block:
                             pstack.append((frag.box, ncx0, ncy0, ncx1, ncy1))
+                        elif isinstance(frag.box, ReplacedBox):
+                            rbb = frag.box.border_box
+                            if (
+                                rbb.right > 0.0
+                                and rbb.bottom > 0.0
+                                and not (
+                                    (ncx0 is not None and rbb.right <= ncx0)
+                                    or (ncx1 is not None and rbb.x >= ncx1)
+                                    or (ncy0 is not None and rbb.bottom <= ncy0)
+                                    or (ncy1 is not None and rbb.y >= ncy1)
+                                )
+                            ):
+                                max_x = max(
+                                    max_x,
+                                    min(rbb.right, ncx1)
+                                    if ncx1 is not None
+                                    else rbb.right,
+                                )
+                                max_y = max(
+                                    max_y,
+                                    min(rbb.bottom, ncy1)
+                                    if ncy1 is not None
+                                    else rbb.bottom,
+                                )
+                    for ibf in line.inline_boxes:
+                        ir = ibf.rect
+                        if (
+                            ir.right > 0.0
+                            and ir.bottom > 0.0
+                            and not (
+                                (ncx0 is not None and ir.right <= ncx0)
+                                or (ncx1 is not None and ir.x >= ncx1)
+                                or (ncy0 is not None and ir.bottom <= ncy0)
+                                or (ncy1 is not None and ir.y >= ncy1)
+                            )
+                        ):
+                            max_x = max(
+                                max_x,
+                                min(ir.right, ncx1) if ncx1 is not None else ir.right,
+                            )
+                            max_y = max(
+                                max_y,
+                                min(ir.bottom, ncy1) if ncy1 is not None else ir.bottom,
+                            )
                 if box.marker is not None and box.marker.is_outside:
                     mb = box.marker.border_box
                     if (
