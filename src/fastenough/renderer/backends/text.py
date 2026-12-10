@@ -628,6 +628,99 @@ def _draw_text(
         c += w
 
 
+_TABLE_INTERNAL_BG_ROLES = frozenset(
+    {
+        "row-group",
+        "header-group",
+        "footer-group",
+        "row",
+        "cell",
+        "column-group",
+        "column",
+    }
+)
+
+_BOX_DRAW_MAP: dict[tuple[int, int, int, int], str] = {
+    (0, 1, 0, 1): "─",
+    (0, 1, 0, 0): "─",
+    (0, 0, 0, 1): "─",
+    (0, 2, 0, 2): "═",
+    (0, 2, 0, 0): "═",
+    (0, 0, 0, 2): "═",
+    (1, 0, 1, 0): "│",
+    (1, 0, 0, 0): "│",
+    (0, 0, 1, 0): "│",
+    (2, 0, 2, 0): "║",
+    (2, 0, 0, 0): "║",
+    (0, 0, 2, 0): "║",
+    (0, 1, 1, 0): "┌",
+    (0, 2, 2, 0): "╔",
+    (0, 2, 1, 0): "╒",
+    (0, 1, 2, 0): "╓",
+    (0, 0, 1, 1): "┐",
+    (0, 0, 2, 2): "╗",
+    (0, 0, 1, 2): "╕",
+    (0, 0, 2, 1): "╖",
+    (1, 1, 0, 0): "└",
+    (2, 2, 0, 0): "╚",
+    (1, 2, 0, 0): "╘",
+    (2, 1, 0, 0): "╙",
+    (1, 0, 0, 1): "┘",
+    (2, 0, 0, 2): "╝",
+    (1, 0, 0, 2): "╛",
+    (2, 0, 0, 1): "╜",
+    (1, 1, 1, 0): "├",
+    (2, 2, 2, 0): "╠",
+    (1, 2, 1, 0): "╞",
+    (2, 1, 2, 0): "╟",
+    (1, 0, 1, 1): "┤",
+    (2, 0, 2, 2): "╣",
+    (1, 0, 1, 2): "╡",
+    (2, 0, 2, 1): "╢",
+    (0, 1, 1, 1): "┬",
+    (0, 2, 2, 2): "╦",
+    (0, 2, 1, 2): "╤",
+    (0, 1, 2, 1): "╥",
+    (1, 1, 0, 1): "┴",
+    (2, 2, 0, 2): "╩",
+    (1, 2, 0, 2): "╧",
+    (2, 1, 0, 1): "╨",
+    (1, 1, 1, 1): "┼",
+    (2, 2, 2, 2): "╬",
+    (1, 2, 1, 2): "╪",
+    (2, 1, 2, 1): "╫",
+}
+
+
+def _box_draw_char(u: int, r: int, d: int, l: int, *, ascii_mode: bool) -> str:
+    """Select the box-drawing glyph for arms ``(up, right, down, left)`` in ``{0, 1, 2}``."""
+    if ascii_mode:
+        if (u or d) and (r or l):
+            return "+"
+        if r or l:
+            return "-"
+        return "|"
+    ch = _BOX_DRAW_MAP.get((u, r, d, l))
+    if ch is not None:
+        return ch
+    # Normalize mixed single/double along the same axis to the dominant/light style.
+    v = (
+        2
+        if (u == 2 and d == 2) or (u == 2 and d == 0) or (u == 0 and d == 2)
+        else (1 if (u or d) else 0)
+    )
+    h = (
+        2
+        if (l == 2 and r == 2) or (l == 2 and r == 0) or (l == 0 and r == 2)
+        else (1 if (l or r) else 0)
+    )
+    nu = v if u else 0
+    nd = v if d else 0
+    nl = h if l else 0
+    nr = h if r else 0
+    return _BOX_DRAW_MAP.get((nu, nr, nd, nl), "┼")
+
+
 class TextBackend:
     """Render a :class:`~fastenough.renderer.page.Page` to a :class:`TextGrid`.
 
@@ -1537,6 +1630,205 @@ class TextBackend:
                                     prev.link,
                                 )
 
+        def _fill_rect_bg(
+            rx0: float,
+            ry0: float,
+            rx1: float,
+            ry1: float,
+            bg: tuple[int, int, int] | None,
+            clip: tuple[int, int, int, int],
+        ) -> None:
+            if bg is None or rx1 <= rx0 or ry1 <= ry0:
+                return
+            c0 = max(clip[0], round(rx0 / cw))
+            c1 = min(clip[2], round(rx1 / cw))
+            r0 = max(clip[1], round(ry0 / ch))
+            r1 = min(clip[3], round(ry1 / ch))
+            if c1 <= c0 or r1 <= r0:
+                return
+            bg_cell = Cell(bg=bg)
+            for r in range(r0, r1):
+                row = rows[r]
+                c1_r = min(c1, _extend_row(row, link_keys[r], c1, default_cell, budget))
+                if c1_r <= c0:
+                    continue
+                if not touched_rows[r]:
+                    row[c0:c1_r] = [bg_cell] * (c1_r - c0)
+                else:
+                    for c in range(c0, c1_r):
+                        prev = row[c]
+                        row[c] = Cell(
+                            prev.char,
+                            prev.fg,
+                            bg,
+                            prev.bold,
+                            prev.italic,
+                            prev.underline,
+                            prev.strike,
+                            prev.link,
+                        )
+
+        def _paint_table_bg_and_borders(
+            table_box: BlockBox,
+            clip: tuple[int, int, int, int],
+            *,
+            overlap_opaque: bool = False,
+        ) -> None:
+            tdata = table_box.table_data
+            if tdata is None:
+                return
+            # Layer 1: table background
+            if table_box.style["visibility"] == "visible":
+                _fill_block_bg(table_box, clip, overlap_opaque=overlap_opaque)
+
+            inner_clip = (
+                _intersect_cell_clip(clip, table_box)
+                if table_box.overflow_clip
+                else clip
+            )
+            tx = table_box.border_box.x
+            ty = table_box.border_box.y
+            collapsed_rows = tdata.collapsed_rows
+            collapsed_cols = tdata.collapsed_cols
+            empty_hidden = tdata.empty_hidden_cells
+
+            # Layers 2-5: colgroup, col, rowgroup, row backgrounds clipped to visible cells.
+            if tdata.bg_layers and tdata.cells:
+                for layer in tdata.bg_layers:
+                    lbg = _cached_bg(layer.style)
+                    if lbg is None:
+                        continue
+                    lr = layer.rect
+                    lx0, ly0, lx1, ly1 = (
+                        tx + lr.x,
+                        ty + lr.y,
+                        tx + lr.right,
+                        ty + lr.bottom,
+                    )
+                    is_col = layer.kind in ("colgroup", "col")
+                    for cell in tdata.cells:
+                        if cell.row in collapsed_rows or cell.col in collapsed_cols:
+                            continue
+                        if (
+                            id(cell.box) in empty_hidden
+                            or cell.box.style["visibility"] != "visible"
+                        ):
+                            continue
+                        if is_col:
+                            if (
+                                cell.col + cell.colspan <= layer.idx0
+                                or cell.col >= layer.idx1
+                            ):
+                                continue
+                        else:
+                            if (
+                                cell.row + cell.rowspan <= layer.idx0
+                                or cell.row >= layer.idx1
+                            ):
+                                continue
+                        cbb = cell.box.border_box
+                        ix0 = max(lx0, cbb.x)
+                        iy0 = max(ly0, cbb.y)
+                        ix1 = min(lx1, cbb.right)
+                        iy1 = min(ly1, cbb.bottom)
+                        _fill_rect_bg(ix0, iy0, ix1, iy1, lbg, inner_clip)
+
+            # Layer 6: cell backgrounds.
+            for cell in tdata.cells:
+                cbox = cell.box
+                if cell.row in collapsed_rows or cell.col in collapsed_cols:
+                    continue
+                if id(cbox) in empty_hidden or cbox.style["visibility"] != "visible":
+                    continue
+                cbg = _cached_bg(cbox.style)
+                if cbg is not None:
+                    cbb = cbox.border_box
+                    _fill_rect_bg(cbb.x, cbb.y, cbb.right, cbb.bottom, cbg, inner_clip)
+
+            # Box-drawing borders (collapsed or outer table border).
+            if tdata.collapsed_borders:
+                base_r = round(ty / ch)
+                base_c = round(tx / cw)
+                # (r, c) -> [up, right, down, left, color_rgb]
+                junctions: dict[tuple[int, int], list[Any]] = {}
+                for seg in tdata.collapsed_borders:
+                    w_arm = 2 if seg.style == "double" else 1
+                    seg_rgb: tuple[int, int, int] | None = None
+                    if seg.color is not None:
+                        rgb = (seg.color[0], seg.color[1], seg.color[2])
+                        if rgb != (0, 0, 0):
+                            seg_rgb = rgb
+                    if seg.is_horizontal:
+                        r = base_r + seg.r0
+                        if r < inner_clip[1] or r >= inner_clip[3]:
+                            continue
+                        c_a = base_c + seg.c0
+                        c_b = base_c + seg.c1
+                        c_start = max(inner_clip[0], c_a)
+                        c_end = min(inner_clip[2] - 1, c_b)
+                        for c in range(c_start, c_end + 1):
+                            j = junctions.get((r, c))
+                            if j is None:
+                                j = [0, 0, 0, 0, seg_rgb]
+                                junctions[(r, c)] = j
+                            elif seg_rgb is not None:
+                                j[4] = seg_rgb
+                            if c_a == c_b:
+                                j[1] = max(j[1], w_arm)
+                                j[3] = max(j[3], w_arm)
+                            else:
+                                if c > c_a and w_arm > j[3]:
+                                    j[3] = w_arm
+                                if c < c_b and w_arm > j[1]:
+                                    j[1] = w_arm
+                    else:
+                        c = base_c + seg.c0
+                        if c < inner_clip[0] or c >= inner_clip[2]:
+                            continue
+                        r_a = base_r + seg.r0
+                        r_b = base_r + seg.r1
+                        r_start = max(inner_clip[1], r_a)
+                        r_end = min(inner_clip[3] - 1, r_b)
+                        for r in range(r_start, r_end + 1):
+                            j = junctions.get((r, c))
+                            if j is None:
+                                j = [0, 0, 0, 0, seg_rgb]
+                                junctions[(r, c)] = j
+                            elif seg_rgb is not None:
+                                j[4] = seg_rgb
+                            if r_a == r_b:
+                                j[0] = max(j[0], w_arm)
+                                j[2] = max(j[2], w_arm)
+                            else:
+                                if r > r_a and w_arm > j[0]:
+                                    j[0] = w_arm
+                                if r < r_b and w_arm > j[2]:
+                                    j[2] = w_arm
+
+                for (r, c), j in junctions.items():
+                    if r < 0 or r >= num_rows or c < 0:
+                        continue
+                    row = rows[r]
+                    krow = link_keys[r]
+                    avail_c = _extend_row(row, krow, c + 1, default_cell, budget)
+                    if c >= avail_c:
+                        continue
+                    touched_rows[r] = 1
+                    _clear_wide_half(row, krow, c)
+                    prev = row[c]
+                    glyph = _box_draw_char(
+                        j[0], j[1], j[2], j[3], ascii_mode=self.ascii
+                    )
+                    fg = j[4]
+                    if fg is None and prev.bg is not None:
+                        fg = (0, 0, 0)
+                    row[c] = Cell(
+                        char=glyph,
+                        fg=fg,
+                        bg=prev.bg,
+                        link=prev.link,
+                    )
+
         def _draw_hr_and_marker(
             box: BlockBox,
             cur_ul: bool,
@@ -1840,7 +2132,22 @@ class TextBackend:
                     _draw_replaced(box, cur_lkey, cur_lurl, clip)
                     continue
                 assert isinstance(box, BlockBox)
-                _fill_block_bg(box, clip, overlap_opaque=is_stacking_tree)
+                if box.table_role == "table" and box.table_data is not None:
+                    _paint_table_bg_and_borders(
+                        box, clip, overlap_opaque=is_stacking_tree
+                    )
+                elif box.table_role not in _TABLE_INTERNAL_BG_ROLES:
+                    _fill_block_bg(box, clip, overlap_opaque=is_stacking_tree)
+                if (
+                    box.table_role
+                    in ("row", "row-group", "header-group", "footer-group")
+                    and box.style["visibility"] == "collapse"
+                ):
+                    continue
+                if box.table_role == "cell" and (
+                    box.border_box.width <= 0.0 or box.border_box.height <= 0.0
+                ):
+                    continue
                 child_clip = (
                     _intersect_cell_clip(clip, box) if box.overflow_clip else clip
                 )
@@ -1916,6 +2223,16 @@ class TextBackend:
             if kind == "inline_enter":
                 _, box, anc_ul, anc_st, anc_lkey, anc_lurl, clip = frame
                 assert isinstance(box, BlockBox)
+                if (
+                    box.table_role
+                    in ("row", "row-group", "header-group", "footer-group")
+                    and box.style["visibility"] == "collapse"
+                ):
+                    continue
+                if box.table_role == "cell" and (
+                    box.border_box.width <= 0.0 or box.border_box.height <= 0.0
+                ):
+                    continue
                 decor = box.style["text-decoration-line"]
                 cur_ul = anc_ul or ("underline" in decor)
                 cur_st = anc_st or ("line-through" in decor)
@@ -1995,11 +2312,14 @@ class TextBackend:
                 continue
             assert isinstance(box, BlockBox)
 
-            if box.has_paint_float:
+            if box.has_paint_float or (
+                box.table_role == "table" and box.table_data is not None
+            ):
                 paint_stack.append(
                     ("inline_enter", box, anc_ul, anc_st, anc_lkey, anc_lurl, clip)
                 )
-                paint_stack.append(("float_enter", box, anc_lkey, anc_lurl, clip))
+                if box.has_paint_float:
+                    paint_stack.append(("float_enter", box, anc_lkey, anc_lurl, clip))
                 paint_stack.append(("block_enter", box, anc_lkey, anc_lurl, clip))
                 continue
 

@@ -741,6 +741,153 @@ def _paint_line_resume(
     return None
 
 
+_TABLE_INTERNAL_BG_ROLES = frozenset(
+    {
+        "row-group",
+        "header-group",
+        "footer-group",
+        "row",
+        "cell",
+        "column-group",
+        "column",
+    }
+)
+
+
+_ZERO_EDGES = Edges()
+
+
+def _intersect_rects(a: Rect, b: Rect) -> Rect | None:
+    x0 = max(a.x, b.x)
+    y0 = max(a.y, b.y)
+    x1 = min(a.right, b.right)
+    y1 = min(a.bottom, b.bottom)
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return Rect(x0, y0, x1 - x0, y1 - y0)
+
+
+def _emit_table_backgrounds_and_borders(
+    commands: list[DisplayCommand],
+    table_box: BlockBox,
+    cur_skip: BlockBox | None,
+    image_loader: Callable[[str, str | None], Image | None] | None,
+) -> None:
+    """Paint table layers 1-6 (CSS 2.2 §17.5.1) and collapsed borders (§17.6.2)."""
+    tdata = table_box.table_data
+    if tdata is None:
+        return
+    tstyle = table_box.style
+    is_separate = tdata.border_collapse == "separate"
+    if tstyle["visibility"] == "visible":
+        if table_box is not cur_skip:
+            bg = color_to_rgba(tstyle["background-color"])
+            if bg is not None:
+                bg_rect = _bg_color_clip_rect(table_box, tstyle)
+                if bg_rect.width > 0.0 and bg_rect.height > 0.0:
+                    commands.append(FillRect(bg_rect, bg))
+            if image_loader is not None:
+                _emit_background_layers(commands, table_box, tstyle, image_loader)
+        if is_separate:
+            _emit_box_border(commands, table_box.border_box, table_box.border, tstyle)
+
+    pushed_clip = False
+    if table_box.overflow_clip:
+        clip_rect = _overflow_clip_rect(table_box)
+        if clip_rect is not None:
+            _push_clip(commands, clip_rect)
+            pushed_clip = True
+
+    tx = table_box.border_box.x
+    ty = table_box.border_box.y
+    collapsed_rows = tdata.collapsed_rows
+    collapsed_cols = tdata.collapsed_cols
+    empty_hidden = tdata.empty_hidden_cells
+
+    # Layers 2-5: colgroup, col, rowgroup, row backgrounds clipped to visible cells.
+    if tdata.bg_layers and tdata.cells:
+        for layer in tdata.bg_layers:
+            lstyle = layer.style
+            lbg = color_to_rgba(lstyle["background-color"])
+            has_limg = image_loader is not None and _has_bg_image(lstyle)
+            if lbg is None and not has_limg:
+                continue
+            lr = layer.rect
+            lrect = Rect(tx + lr.x, ty + lr.y, lr.width, lr.height)
+            is_col = layer.kind in ("colgroup", "col")
+            for cell in tdata.cells:
+                if cell.row in collapsed_rows or cell.col in collapsed_cols:
+                    continue
+                if (
+                    id(cell.box) in empty_hidden
+                    or cell.box.style["visibility"] != "visible"
+                ):
+                    continue
+                if is_col:
+                    if cell.col + cell.colspan <= layer.idx0 or cell.col >= layer.idx1:
+                        continue
+                else:
+                    if cell.row + cell.rowspan <= layer.idx0 or cell.row >= layer.idx1:
+                        continue
+                inter = _intersect_rects(lrect, cell.box.border_box)
+                if inter is None:
+                    continue
+                if lbg is not None:
+                    commands.append(FillRect(inter, lbg))
+                if has_limg:
+                    _emit_background_layers(
+                        commands,
+                        None,
+                        lstyle,
+                        image_loader,
+                        pos_rects=(lrect, _ZERO_EDGES, _ZERO_EDGES),
+                        clip_rects=(inter, _ZERO_EDGES, _ZERO_EDGES),
+                    )
+
+    # Layer 6: cell backgrounds and separate-model cell borders.
+    for cell in tdata.cells:
+        cbox = cell.box
+        if cell.row in collapsed_rows or cell.col in collapsed_cols:
+            continue
+        if id(cbox) in empty_hidden or cbox.style["visibility"] != "visible":
+            continue
+        cstyle = cbox.style
+        bg = color_to_rgba(cstyle["background-color"])
+        if bg is not None:
+            bg_rect = _bg_color_clip_rect(cbox, cstyle)
+            if bg_rect.width > 0.0 and bg_rect.height > 0.0:
+                commands.append(FillRect(bg_rect, bg))
+        if image_loader is not None:
+            _emit_background_layers(commands, cbox, cstyle, image_loader)
+        if is_separate:
+            _emit_box_border(commands, cbox.border_box, cbox.border, cstyle)
+
+    # Collapsed borders painted after all cell backgrounds and before cell contents.
+    if not is_separate and tdata.collapsed_borders:
+        for seg in tdata.collapsed_borders:
+            if seg.color is None or seg.width <= 0.0:
+                continue
+            hw = seg.width * 0.5
+            if seg.is_horizontal:
+                rect = Rect(
+                    tx + seg.x0 - hw,
+                    ty + seg.y0 - hw,
+                    (seg.x1 - seg.x0) + seg.width,
+                    seg.width,
+                )
+            else:
+                rect = Rect(
+                    tx + seg.x0 - hw,
+                    ty + seg.y0 - hw,
+                    seg.width,
+                    (seg.y1 - seg.y0) + seg.width,
+                )
+            commands.append(FillRect(rect, seg.color))
+
+    if pushed_clip:
+        _pop_clip(commands)
+
+
 def paint_box_tree(
     root: BlockBox,
     canvas_size: Size,
@@ -1020,7 +1167,22 @@ def paint_box_tree(
                     _emit_replaced_box(commands, box, image_loader)
                     continue
                 assert isinstance(box, BlockBox)
-                _emit_block_bg_and_border(box, cur_skip)
+                if box.table_role == "table" and box.table_data is not None:
+                    _emit_table_backgrounds_and_borders(
+                        commands, box, cur_skip, image_loader
+                    )
+                elif box.table_role not in _TABLE_INTERNAL_BG_ROLES:
+                    _emit_block_bg_and_border(box, cur_skip)
+                if (
+                    box.table_role
+                    in ("row", "row-group", "header-group", "footer-group")
+                    and box.style["visibility"] == "collapse"
+                ):
+                    continue
+                if box.table_role == "cell" and (
+                    box.border_box.width <= 0.0 or box.border_box.height <= 0.0
+                ):
+                    continue
                 if box.overflow_clip:
                     clip_rect = _overflow_clip_rect(box)
                     if clip_rect is not None:
@@ -1109,6 +1271,16 @@ def paint_box_tree(
                     if bstyle["text-decoration-line"]
                     else parent_decs
                 )
+                if (
+                    box.table_role
+                    in ("row", "row-group", "header-group", "footer-group")
+                    and box.style["visibility"] == "collapse"
+                ):
+                    continue
+                if box.table_role == "cell" and (
+                    box.border_box.width <= 0.0 or box.border_box.height <= 0.0
+                ):
+                    continue
                 if box.overflow_clip:
                     clip_rect = _overflow_clip_rect(box)
                     if clip_rect is not None:
@@ -1219,17 +1391,21 @@ def paint_box_tree(
                 _emit_replaced_box(commands, box, image_loader)
                 continue
             assert isinstance(box, BlockBox)
-            bstyle = box.style
-            if bstyle["visibility"] == "visible":
-                if box is not cur_skip:
-                    bg = color_to_rgba(bstyle["background-color"])
-                    if bg is not None:
-                        bg_rect = _bg_color_clip_rect(box, bstyle)
-                        if bg_rect.width > 0.0 and bg_rect.height > 0.0:
-                            commands.append(FillRect(bg_rect, bg))
-                    if image_loader is not None:
-                        _emit_background_layers(commands, box, bstyle, image_loader)
-                _emit_box_border(commands, box.border_box, box.border, bstyle)
+            if box.table_role == "table" and box.table_data is not None:
+                _emit_table_backgrounds_and_borders(
+                    commands, box, cur_skip, image_loader
+                )
+            elif box.table_role not in _TABLE_INTERNAL_BG_ROLES:
+                _emit_block_bg_and_border(box, cur_skip)
+            if (
+                box.table_role in ("row", "row-group", "header-group", "footer-group")
+                and box.style["visibility"] == "collapse"
+            ):
+                continue
+            if box.table_role == "cell" and (
+                box.border_box.width <= 0.0 or box.border_box.height <= 0.0
+            ):
+                continue
 
             if box.overflow_clip:
                 clip_rect = _overflow_clip_rect(box)
@@ -1254,6 +1430,16 @@ def paint_box_tree(
                 if bstyle["text-decoration-line"]
                 else parent_decs
             )
+
+            if (
+                box.table_role in ("row", "row-group", "header-group", "footer-group")
+                and box.style["visibility"] == "collapse"
+            ):
+                continue
+            if box.table_role == "cell" and (
+                box.border_box.width <= 0.0 or box.border_box.height <= 0.0
+            ):
+                continue
 
             if box.overflow_clip:
                 clip_rect = _overflow_clip_rect(box)

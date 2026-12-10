@@ -811,3 +811,166 @@ def test_hostile_flex_values_bounded_and_finite() -> None:
     elapsed = time.monotonic() - t0
     assert elapsed < 2.0
     assert len(grid.rows) <= 200
+
+
+# ---------------------------------------------------------------------------
+# Step 4: Table linear scaling & hostile values
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.slow
+def test_10000_table_rows_3_cells_linear() -> None:
+    def make_doc(n: int) -> dom.Document:
+        rows = "<tr><td>a</td><td>b</td><td>c</td></tr>" * n
+        return dom.parse(f'<body style="margin:0"><table>{rows}</table></body>')
+
+    small_doc = make_doc(1_000)
+    large_doc = make_doc(4_000)
+
+    def run(doc: dom.Document) -> None:
+        page = renderer.Page(doc)
+        page.layout(width=400.0)
+        page.display_list(width=400.0)
+
+    small_t, large_t = _best_times(run, small_doc, large_doc)
+    assert large_t < small_t * 8.0, (
+        f"4x table rows took {large_t / small_t:.2f}x as long"
+    )
+    run(make_doc(10_000))
+
+
+@pytest.mark.slow
+def test_1_row_10000_table_cells_linear() -> None:
+    def make_doc(n: int) -> dom.Document:
+        cells = "<td>x</td>" * n
+        return dom.parse(
+            f'<body style="margin:0"><table><tr>{cells}</tr></table></body>'
+        )
+
+    small_doc = make_doc(1_000)
+    large_doc = make_doc(4_000)
+
+    def run(doc: dom.Document) -> None:
+        page = renderer.Page(doc)
+        page.layout(width=400.0)
+        page.display_list(width=400.0)
+
+    small_t, large_t = _best_times(run, small_doc, large_doc)
+    assert large_t < small_t * 8.0, (
+        f"4x table cells in one row took {large_t / small_t:.2f}x as long"
+    )
+    run(make_doc(10_000))
+
+
+@pytest.mark.slow
+def test_10000_nested_tables_linear() -> None:
+    def make_doc(n: int) -> dom.Document:
+        return dom.parse(
+            '<body style="margin:0">'
+            + "<table><tr><td>" * n
+            + "leaf"
+            + "</td></tr></table>" * n
+            + "</body>"
+        )
+
+    small_doc = make_doc(1_000)
+    large_doc = make_doc(4_000)
+
+    def run(doc: dom.Document) -> None:
+        renderer.Page(doc).layout(width=400.0)
+
+    small_t, large_t = _best_times(run, small_doc, large_doc)
+    assert large_t < small_t * 8.0, (
+        f"4x nested tables took {large_t / small_t:.2f}x as long"
+    )
+    grid = renderer.TextBackend(columns=40).render(renderer.Page(make_doc(10_000)))
+    assert "leaf" in grid.to_string()
+
+
+def test_2000_rows_colspan_1000_and_1000_cells_rowspan_65534_bounded() -> None:
+    t0 = time.monotonic()
+    rows_cs = '<tr><td colspan="1000">x</td></tr>' * 2_000
+    doc_cs = dom.parse(f'<body style="margin:0"><table>{rows_cs}</table></body>')
+    p_cs = renderer.Page(doc_cs)
+    p_cs.layout(width=400.0)
+    p_cs.display_list(width=400.0)
+
+    cells_rs = '<td rowspan="65534">y</td>' * 1_000
+    doc_rs = dom.parse(
+        f'<body style="margin:0"><table><tr>{cells_rs}</tr><tr><td>z</td></tr></table></body>'
+    )
+    p_rs = renderer.Page(doc_rs)
+    p_rs.layout(width=400.0)
+    p_rs.display_list(width=400.0)
+    assert time.monotonic() - t0 < 5.0
+
+
+@pytest.mark.slow
+def test_10000_table_cells_random_spans_linear() -> None:
+    def make_doc(n: int) -> dom.Document:
+        rng = random.Random(20261212)
+        rows = []
+        count = 0
+        while count < n:
+            row_cells = []
+            for _ in range(5):
+                if count >= n:
+                    break
+                cs = rng.randint(1, 5)
+                rs = rng.randint(1, 5)
+                row_cells.append(f'<td colspan="{cs}" rowspan="{rs}">c</td>')
+                count += 1
+            rows.append(f"<tr>{''.join(row_cells)}</tr>")
+        return dom.parse(
+            f'<body style="margin:0"><table>{"".join(rows)}</table></body>'
+        )
+
+    small_doc = make_doc(1_000)
+    large_doc = make_doc(4_000)
+
+    def run(doc: dom.Document) -> None:
+        page = renderer.Page(doc)
+        page.layout(width=400.0)
+        page.display_list(width=400.0)
+
+    small_t, large_t = _best_times(run, small_doc, large_doc)
+    assert large_t < small_t * 8.0, (
+        f"4x random-span table took {large_t / small_t:.2f}x as long"
+    )
+    run(make_doc(10_000))
+
+
+def test_hostile_table_values_bounded_and_finite() -> None:
+    import math
+
+    html = """
+    <body style="margin:0">
+      <table width="100000000" style="border-spacing: 1e9px;">
+        <tr style="height: 1e9px;">
+          <td style="width: 1e9px;">big</td>
+        </tr>
+      </table>
+      <table style="border-collapse: collapse; border: 1e9px solid #000;">
+        <tr><td style="border: 1e9px solid #f00;">huge-border</td></tr>
+      </table>
+    </body>
+    """
+    t0 = time.monotonic()
+    page = renderer.Page(dom.parse(html), viewport_width=200.0, viewport_height=200.0)
+    root = page.layout(width=200.0)
+    stack = [root]
+    while stack:
+        box = stack.pop()
+        bb = box.border_box
+        assert all(math.isfinite(v) for v in (bb.x, bb.y, bb.width, bb.height))
+        if hasattr(box, "children"):
+            stack.extend(box.children)
+    buf = renderer.RasterBackend(200, 200)
+    page.paint(buf)
+    grid = renderer.TextBackend(
+        columns=40, max_rows=200, max_width=200, max_cells=10_000
+    ).render(page)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 2.0
+    assert grid.truncated is True
+    assert len(grid.rows) <= 200

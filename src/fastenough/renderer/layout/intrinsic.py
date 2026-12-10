@@ -492,6 +492,42 @@ def compute_intrinsic_sizes(
             if not isinstance(cur, BlockBox):
                 cache[cid] = IntrinsicSizes(0.0, 0.0)
                 continue
+            if cur.table_role == "wrapper":
+                stack.append(("exit", cur))
+                for tc in reversed(cur.children):
+                    if isinstance(tc, BlockBox):
+                        if tc.table_role == "caption" and id(tc) not in cache:
+                            stack.append(("enter", tc))
+                        elif tc.table_role == "table":
+                            for tchild in reversed(tc.children):
+                                if not isinstance(tchild, BlockBox):
+                                    continue
+                                if tchild.table_role == "row":
+                                    for cell in reversed(tchild.children):
+                                        if (
+                                            isinstance(cell, BlockBox)
+                                            and cell.table_role == "cell"
+                                            and id(cell) not in cache
+                                        ):
+                                            stack.append(("enter", cell))
+                                elif tchild.table_role in (
+                                    "row-group",
+                                    "header-group",
+                                    "footer-group",
+                                ):
+                                    for r in reversed(tchild.children):
+                                        if (
+                                            isinstance(r, BlockBox)
+                                            and r.table_role == "row"
+                                        ):
+                                            for cell in reversed(r.children):
+                                                if (
+                                                    isinstance(cell, BlockBox)
+                                                    and cell.table_role == "cell"
+                                                    and id(cell) not in cache
+                                                ):
+                                                    stack.append(("enter", cell))
+                continue
             if cur.is_flex:
                 stack.append(("exit", cur))
                 for item in reversed(cur.flex_items):
@@ -516,6 +552,11 @@ def compute_intrinsic_sizes(
         if cid in cache:
             continue
         assert isinstance(cur, BlockBox)
+        if cur.table_role == "wrapper":
+            from .table import compute_table_intrinsic_sizes
+
+            cache[cid] = compute_table_intrinsic_sizes(cur, measurer, cache)
+            continue
         if cur.is_flex:
             is_row = cur.style["flex-direction"] in ("row", "row-reverse")
             is_wrap = cur.style["flex-wrap"] in ("wrap", "wrap-reverse")

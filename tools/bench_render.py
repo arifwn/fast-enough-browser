@@ -337,6 +337,44 @@ def main(argv: list[str] | None = None) -> int:
         f"Flex:        {flex_t * 1000:7.2f} ms (40 navs + 240 wrapped cards + nested)"
     )
 
+    # Table-heavy benchmark (step 4): large data table + nested layout tables.
+    data_rows = "".join(
+        f'<tr class="{"even" if i % 2 == 0 else "odd"}">'
+        f"<td>Row {i}</td><td>Col B</td><td>Col C</td>"
+        f'<td class="num">{i * 17}</td><td>Notes {i}</td></tr>'
+        for i in range(200)
+    )
+    nested_tbls = "".join(
+        f'<table class="lay" width="100%"><tr><td>'
+        f'<table class="lay"><tr><td width="40">{i}.</td><td>Item {i}</td></tr></table>'
+        f"</td></tr></table>"
+        for i in range(30)
+    )
+    table_html = (
+        "<!doctype html><html><head><style>"
+        "body{margin:8px}"
+        ".data{border-collapse:collapse;width:100%}"
+        ".data th,.data td{border:1px solid #999;padding:4px}"
+        ".data .even{background:#f7f7f7}"
+        ".data .num{text-align:right}"
+        ".lay{border-spacing:0}"
+        f'</style></head><body><table class="data"><thead><tr>'
+        f"<th>Name</th><th>B</th><th>C</th><th>Num</th><th>Notes</th>"
+        f"</tr></thead><tbody>{data_rows}</tbody></table>{nested_tbls}</body></html>"
+    )
+    table_doc = dom.parse(table_html)
+    table_page = renderer.Page(
+        table_doc, viewport_width=1024.0, viewport_height=768.0, measurer=bmp_measurer
+    )
+    table_t, _ = _best_of(
+        lambda: (
+            table_page._layouts.clear(),
+            table_page._display_lists.clear(),
+            table_page.display_list(width=1024.0, measurer=bmp_measurer),
+        )
+    )
+    print(f"Tables:      {table_t * 1000:7.2f} ms (200x5 data + 30 nested layout)")
+
     if args.profile or layout_t > cascade_t or text_t > cascade_t:
         print("\nProfiling layout + text render:")
         prof = cProfile.Profile()

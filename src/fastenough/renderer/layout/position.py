@@ -233,8 +233,14 @@ def _solve_abs_horizontal(
     if fixed_width is not None:
         spec_w: float | None = fixed_width
     else:
-        raw_w = style["width"]
-        is_bb = style["box-sizing"] == "border-box"
+        w_style = style
+        if isinstance(box, BlockBox) and box.table_role == "wrapper":
+            for tc in box.children:
+                if isinstance(tc, BlockBox) and tc.table_role == "table":
+                    w_style = tc.style
+                    break
+        raw_w = w_style["width"]
+        is_bb = w_style["box-sizing"] == "border-box"
         if raw_w == "auto":
             spec_w = None
         elif raw_w in ("min-content", "max-content", "fit-content"):
@@ -399,7 +405,14 @@ def _solve_abs_vertical(
     if fixed_height is not None:
         spec_h: float | None = fixed_height
     else:
-        raw_h = style["height"]
+        h_style = style
+        if isinstance(box, BlockBox) and box.table_role == "wrapper":
+            for tc in box.children:
+                if isinstance(tc, BlockBox) and tc.table_role == "table":
+                    h_style = tc.style
+                    break
+            is_bb = h_style["box-sizing"] == "border-box"
+        raw_h = h_style["height"]
         if raw_h in ("auto", "min-content", "max-content", "fit-content"):
             spec_h = None
         else:

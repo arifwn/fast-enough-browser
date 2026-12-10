@@ -27,6 +27,7 @@ from .inline import layout_inline
 from .intrinsic import IntrinsicSizes, compute_intrinsic_sizes, resolve_fit_content
 from .position import layout_positioned_tree
 from .replaced import compute_replaced_size
+from .table import layout_table_wrapper
 
 __all__ = ["layout_block_tree"]
 
@@ -70,6 +71,8 @@ def _establishes_bfc(box: BlockBox, is_root: bool, *, overflow_bfc: bool) -> boo
     """Whether ``box`` establishes a block formatting context (CSS 2.2 §9.4.1)."""
     # Floats, abspos, table-cell, and flex/grid items will slot in here in steps 2b-5.
     if is_root or box.is_inline_block or box.out_of_flow:
+        return True
+    if box.table_role in ("wrapper", "table", "cell", "caption"):
         return True
     if box.is_anonymous:
         return False
@@ -849,6 +852,7 @@ class _Ctx:
         "record_pos",
         "states",
         "static_pos",
+        "table_cell_cache",
     )
 
     def __init__(
@@ -873,6 +877,9 @@ class _Ctx:
         ] = {}
         self.static_pos: dict[int, tuple[float, float]] = {}
         self.cb_info: dict[int, tuple[float, float | None]] = {}
+        self.table_cell_cache: dict[
+            tuple[int, float, float | None], tuple[Any, float, float | None]
+        ] = {}
 
 
 class _Frame:
@@ -1565,7 +1572,13 @@ def _frame(
             st.is_bfc = _establishes_bfc(box, is_root, overflow_bfc=overflow_bfc)
         if (
             st.is_bfc
-            and (box.has_float or (isinstance(box, BlockBox) and box.is_flex))
+            and (
+                box.has_float
+                or (
+                    isinstance(box, BlockBox)
+                    and (box.is_flex or box.table_role == "wrapper")
+                )
+            )
             and box is not root
         ):
             job_frames[id(box)] = yield _frame(
@@ -1685,6 +1698,15 @@ def _frame(
             oy = st.mar_t if (is_root and abs_size is None) else 0.0
             return (
                 yield layout_flex_container(
+                    ctx, box, st, ox, oy, is_root, _Frame, _frame
+                )
+            )
+
+        if box is root and isinstance(box, BlockBox) and box.table_role == "wrapper":
+            ox = st.mar_l if (is_root and abs_size is None) else 0.0
+            oy = st.mar_t if (is_root and abs_size is None) else 0.0
+            return (
+                yield layout_table_wrapper(
                     ctx, box, st, ox, oy, is_root, _Frame, _frame
                 )
             )

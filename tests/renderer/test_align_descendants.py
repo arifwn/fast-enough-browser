@@ -142,7 +142,7 @@ def test_table_cell_align_right_aligns_block_children() -> None:
         width=400.0,
     )
     d = _find_by_id(root, "d")
-    assert d.border_box.x == 200.0
+    assert d.border_box.x == 202.0
 
 
 def test_div_align_justify_aligns_blocks_left() -> None:

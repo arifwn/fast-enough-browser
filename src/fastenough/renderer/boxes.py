@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastenough import css, dom
 from fastenough.css import values
+from fastenough.utils.microsyntax import parse_non_negative_integer
 
 from .geometry import Edges, Rect
 
@@ -65,6 +66,30 @@ _INLINE_BLOCK_DISPLAYS = frozenset(
     {"inline-block", "inline-flex", "inline-grid", "inline-table"}
 )
 _FLEX_DISPLAYS = frozenset({"flex", "inline-flex"})
+_TABLE_ROLE_MAP: dict[str, str] = {
+    "table": "table",
+    "inline-table": "table",
+    "table-caption": "caption",
+    "table-row-group": "row-group",
+    "table-header-group": "header-group",
+    "table-footer-group": "footer-group",
+    "table-row": "row",
+    "table-cell": "cell",
+    "table-column-group": "column-group",
+    "table-column": "column",
+}
+_TABLE_INTERNAL_ROLES = frozenset(
+    {
+        "caption",
+        "row-group",
+        "header-group",
+        "footer-group",
+        "row",
+        "cell",
+        "column-group",
+        "column",
+    }
+)
 _INLINE_LEVEL_DISPLAYS = frozenset(
     {"inline", "inline-block", "inline-table", "inline-flex", "inline-grid"}
 )
@@ -170,6 +195,89 @@ class _AnonymousStyle(Mapping[str, Any]):
 
     def __len__(self) -> int:
         return len(self._parent)
+
+
+_TABLE_WRAPPER_OVERRIDES: dict[str, Any] = {
+    "padding-top": 0.0,
+    "padding-right": 0.0,
+    "padding-bottom": 0.0,
+    "padding-left": 0.0,
+    "border-top-width": 0.0,
+    "border-right-width": 0.0,
+    "border-bottom-width": 0.0,
+    "border-left-width": 0.0,
+    "border-top-style": "none",
+    "border-right-style": "none",
+    "border-bottom-style": "none",
+    "border-left-style": "none",
+    "background-color": _TRANSPARENT,
+    "background-image": None,
+    "width": "auto",
+    "height": "auto",
+    "min-width": "auto",
+    "max-width": "none",
+    "min-height": "auto",
+    "max-height": "none",
+    "overflow-x": "visible",
+    "overflow-y": "visible",
+    "box-sizing": "content-box",
+}
+
+_TABLE_INNER_OVERRIDES: dict[str, Any] = {
+    "margin-top": 0.0,
+    "margin-right": 0.0,
+    "margin-bottom": 0.0,
+    "margin-left": 0.0,
+    "float": "none",
+    "clear": "none",
+    "position": "static",
+    "z-index": "auto",
+    "opacity": 1.0,
+    "transform": "none",
+    "isolation": "auto",
+    "mix-blend-mode": "normal",
+    "filter": "none",
+}
+
+
+class _TableWrapperStyle(Mapping[str, Any]):
+    """Read-only style wrapper for a table wrapper box (CSS 2.2 §17.4)."""
+
+    __slots__ = ("_table_style",)
+
+    def __init__(self, table_style: Mapping[str, Any]) -> None:
+        self._table_style = table_style
+
+    def __getitem__(self, key: str) -> Any:
+        if key in _TABLE_WRAPPER_OVERRIDES:
+            return _TABLE_WRAPPER_OVERRIDES[key]
+        return self._table_style[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._table_style)
+
+    def __len__(self) -> int:
+        return len(self._table_style)
+
+
+class _TableInnerStyle(Mapping[str, Any]):
+    """Read-only style wrapper for the inner table box (CSS 2.2 §17.4)."""
+
+    __slots__ = ("_table_style",)
+
+    def __init__(self, table_style: Mapping[str, Any]) -> None:
+        self._table_style = table_style
+
+    def __getitem__(self, key: str) -> Any:
+        if key in _TABLE_INNER_OVERRIDES:
+            return _TABLE_INNER_OVERRIDES[key]
+        return self._table_style[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._table_style)
+
+    def __len__(self) -> int:
+        return len(self._table_style)
 
 
 class Box:
@@ -351,6 +459,10 @@ class BlockBox(Box):
         "overflow_clip",
         "overflow_propagated",
         "pseudo_element",
+        "table_data",
+        "table_role",
+        "table_rowspan",
+        "table_span",
     )
 
     def __init__(
@@ -362,6 +474,9 @@ class BlockBox(Box):
         is_inline_block: bool = False,
         is_flex: bool = False,
         pseudo_element: str | None = None,
+        table_role: str | None = None,
+        table_span: int = 1,
+        table_rowspan: int = 1,
         children: list[Box] | None = None,
     ) -> None:
         super().__init__(element, style, children)
@@ -370,6 +485,10 @@ class BlockBox(Box):
         self.is_flex = is_flex
         self.flex_items: list[Box] = []
         self.pseudo_element = pseudo_element
+        self.table_role = table_role
+        self.table_span = table_span
+        self.table_rowspan = table_rowspan
+        self.table_data: Any = None
         self.lines: list[LineBox] = []
         self.marker: MarkerBox | None = None
         self.overflow_clip: int = 0
@@ -522,6 +641,8 @@ def _always_bfc(box: Box) -> bool:
     if box.is_flex_item:
         return True
     if isinstance(box, BlockBox):
+        if box.table_role in ("wrapper", "table", "cell", "caption"):
+            return True
         return box.is_inline_block or box.style["display"] in _ALWAYS_BFC_DISPLAYS
     return isinstance(box, ReplacedBox)
 
@@ -693,12 +814,17 @@ def _pseudo_box(
             floated.has_stacking = True
         return floated
     is_flex_pseudo = pdisplay in _FLEX_DISPLAYS
+    raw_table_role = _TABLE_ROLE_MAP.get(pdisplay)
+    pseudo_table_role = (
+        raw_table_role if raw_table_role is not None and not parent_is_flex else None
+    )
     if pdisplay in _BLOCK_DISPLAYS or parent_is_flex:
         b: Box = BlockBox(
             element,
             pstyle,
             is_flex=is_flex_pseudo,
             pseudo_element=pseudo,
+            table_role=pseudo_table_role,
             children=[text_box],
         )
     elif pdisplay in _INLINE_BLOCK_DISPLAYS:
@@ -708,6 +834,7 @@ def _pseudo_box(
             is_inline_block=True,
             is_flex=is_flex_pseudo,
             pseudo_element=pseudo,
+            table_role=pseudo_table_role,
             children=[text_box],
         )
     else:
@@ -720,6 +847,8 @@ def _pseudo_box(
         or (parent_is_flex and pstyle["z-index"] != "auto")
     ):
         b.has_stacking = True
+    if isinstance(b, BlockBox) and b.table_role == "table":
+        return _wrap_table_box(b, is_inline_table=(pdisplay == "inline-table"))
     return b
 
 
@@ -815,11 +944,334 @@ def _finalize_flex_children(block: BlockBox) -> None:
     block.flex_items = items
 
 
+def _is_irrelevant_table_ws(box: Box) -> bool:
+    """Whether ``box`` is collapsible whitespace-only text inside a table."""
+    return (
+        isinstance(box, TextBox)
+        and box.style["white-space"] in _COLLAPSIBLE_WS
+        and not box.text.strip(" \t\r\n\f")
+    )
+
+
+def _is_table_ws_only_run(run: list[Box]) -> bool:
+    """Whether a run inside a table/row-group/row has only collapsible whitespace."""
+    return all(_is_irrelevant_table_ws(b) for b in run)
+
+
+def _propagate_table_child_flags(target: Box, children: list[Box]) -> None:
+    """Propagate out-of-flow and stacking flags from table children."""
+    for c in children:
+        if c.is_float or (c.has_float and not _always_bfc(c)):
+            target.has_float = True
+        if c.is_float or (
+            c.has_paint_float and not (isinstance(c, BlockBox) and c.is_inline_block)
+        ):
+            target.has_paint_float = True
+        if c.is_abs_pos or c.has_abs_pos:
+            target.has_abs_pos = True
+        if c.has_stacking:
+            target.has_stacking = True
+
+
+def _finalize_table_column(col: BlockBox) -> None:
+    """Discard any children of a ``table-column`` box (CSS 2.2 §17.2)."""
+    col.children = []
+    col.has_float = False
+    col.has_paint_float = False
+    col.has_abs_pos = False
+
+
+def _finalize_table_colgroup(cg: BlockBox) -> None:
+    """Keep only ``table-column`` children inside a ``table-column-group``."""
+    if not cg.children:
+        return
+    cg.children = [
+        c for c in cg.children if isinstance(c, BlockBox) and c.table_role == "column"
+    ]
+    cg.has_float = False
+    cg.has_paint_float = False
+    cg.has_abs_pos = False
+
+
+def _finalize_table_row(row: BlockBox) -> None:
+    """Wrap misparented non-cell children of a row in anonymous ``table-cell``s."""
+    children = row.children
+    if not children:
+        return
+    needs_fixup = False
+    for c in children:
+        if not (c.is_abs_pos or (isinstance(c, BlockBox) and c.table_role == "cell")):
+            needs_fixup = True
+            break
+    if not needs_fixup:
+        return
+
+    new_children: list[Box] = []
+    run: list[Box] = []
+    anon_style: Mapping[str, Any] | None = None
+
+    def _flush_cell_run() -> None:
+        nonlocal anon_style
+        if not run:
+            return
+        if not _is_table_ws_only_run(run):
+            if anon_style is None:
+                anon_style = _AnonymousStyle(row.style)
+            cell = BlockBox(
+                None,
+                anon_style,
+                is_anonymous=True,
+                table_role="cell",
+                children=list(run),
+            )
+            _finalize_block_children(cell)
+            _propagate_table_child_flags(cell, cell.children)
+            new_children.append(cell)
+        run.clear()
+
+    for c in children:
+        if c.is_abs_pos or (isinstance(c, BlockBox) and c.table_role == "cell"):
+            _flush_cell_run()
+            new_children.append(c)
+        else:
+            run.append(c)
+    _flush_cell_run()
+    row.children = new_children
+    row.has_float = False
+    row.has_paint_float = False
+    row.has_abs_pos = False
+    _propagate_table_child_flags(row, new_children)
+
+
+def _finalize_table_row_group(rg: BlockBox) -> None:
+    """Wrap misparented non-row children of a row group in anonymous ``table-row``s."""
+    children = rg.children
+    if not children:
+        return
+    needs_fixup = False
+    for c in children:
+        if not (c.is_abs_pos or (isinstance(c, BlockBox) and c.table_role == "row")):
+            needs_fixup = True
+            break
+    if not needs_fixup:
+        return
+
+    new_children: list[Box] = []
+    run: list[Box] = []
+    anon_style: Mapping[str, Any] | None = None
+
+    def _flush_row_run() -> None:
+        nonlocal anon_style
+        if not run:
+            return
+        if not _is_table_ws_only_run(run):
+            if anon_style is None:
+                anon_style = _AnonymousStyle(rg.style)
+            row = BlockBox(
+                None,
+                anon_style,
+                is_anonymous=True,
+                table_role="row",
+                children=list(run),
+            )
+            _finalize_table_row(row)
+            new_children.append(row)
+        run.clear()
+
+    for c in children:
+        if c.is_abs_pos or (isinstance(c, BlockBox) and c.table_role == "row"):
+            _flush_row_run()
+            new_children.append(c)
+        else:
+            run.append(c)
+    _flush_row_run()
+    rg.children = new_children
+    rg.has_float = False
+    rg.has_paint_float = False
+    rg.has_abs_pos = False
+    _propagate_table_child_flags(rg, new_children)
+
+
+_TABLE_PROPER_CHILD_ROLES = frozenset(
+    {
+        "row-group",
+        "header-group",
+        "footer-group",
+        "row",
+        "column-group",
+        "column",
+    }
+)
+
+
+def _finalize_table_box(table_box: BlockBox) -> list[BlockBox]:
+    """Fix up table children per CSS 2.2 §17.2.1 and return extracted captions."""
+    children = table_box.children
+    if not children:
+        return []
+    captions: list[BlockBox] = []
+    new_children: list[Box] = []
+    run: list[Box] = []
+    anon_style: Mapping[str, Any] | None = None
+
+    def _flush_table_run() -> None:
+        nonlocal anon_style
+        if not run:
+            return
+        if not _is_table_ws_only_run(run):
+            if anon_style is None:
+                anon_style = _AnonymousStyle(table_box.style)
+            row = BlockBox(
+                None,
+                anon_style,
+                is_anonymous=True,
+                table_role="row",
+                children=list(run),
+            )
+            _finalize_table_row(row)
+            new_children.append(row)
+        run.clear()
+
+    for c in children:
+        if isinstance(c, BlockBox) and c.table_role == "caption":
+            _flush_table_run()
+            captions.append(c)
+        elif c.is_abs_pos or (
+            isinstance(c, BlockBox) and c.table_role in _TABLE_PROPER_CHILD_ROLES
+        ):
+            _flush_table_run()
+            new_children.append(c)
+        else:
+            run.append(c)
+    _flush_table_run()
+
+    table_box.children = new_children
+    table_box.has_float = False
+    table_box.has_paint_float = False
+    table_box.has_abs_pos = False
+    _propagate_table_child_flags(table_box, new_children)
+    return captions
+
+
+def _wrap_table_box(
+    table_box: BlockBox,
+    *,
+    is_inline_table: bool,
+    block_align: str | None = None,
+) -> BlockBox:
+    """Wrap ``table_box`` and its captions in a table wrapper box (CSS 2.2 §17.4)."""
+    captions = _finalize_table_box(table_box)
+    orig_style = table_box.style
+    wrapper_style = _TableWrapperStyle(orig_style)
+    inner_style = _TableInnerStyle(orig_style)
+
+    wrapper = BlockBox(
+        None,
+        wrapper_style,
+        is_anonymous=True,
+        is_inline_block=is_inline_table,
+        table_role="wrapper",
+    )
+    wrapper.is_float = table_box.is_float
+    wrapper.is_abs_pos = table_box.is_abs_pos
+    wrapper.is_flex_item = table_box.is_flex_item
+    wrapper.abs_static_inline = table_box.abs_static_inline
+    wrapper.block_align = block_align
+
+    table_box.style = inner_style
+    table_box.is_inline_block = False
+    table_box.is_float = False
+    table_box.is_abs_pos = False
+    table_box.is_flex_item = False
+    table_box.abs_static_inline = False
+    table_box.block_align = None
+    # Stacking/positioning properties moved to the wrapper.
+    table_box.has_stacking = any(c.has_stacking for c in table_box.children)
+
+    if captions:
+        top_caps = [c for c in captions if c.style["caption-side"] != "bottom"]
+        bot_caps = [c for c in captions if c.style["caption-side"] == "bottom"]
+        wrapper.children = [*top_caps, table_box, *bot_caps]
+    else:
+        wrapper.children = [table_box]
+
+    wrapper.has_float = False
+    wrapper.has_paint_float = False
+    wrapper.has_abs_pos = False
+    wrapper.has_stacking = (
+        wrapper.is_abs_pos
+        or (wrapper.is_flex_item and orig_style["z-index"] != "auto")
+        or orig_style["position"] != "static"
+        or _creates_stacking_context_style(orig_style)
+    )
+    _propagate_table_child_flags(wrapper, wrapper.children)
+    return wrapper
+
+
+def _wrap_misparented_table_children(
+    children: list[Box], parent_style: Mapping[str, Any], *, is_inline: bool
+) -> list[Box]:
+    """Wrap contiguous runs of internal table boxes in an anonymous table."""
+    has_internal = False
+    for c in children:
+        if isinstance(c, BlockBox) and c.table_role in _TABLE_INTERNAL_ROLES:
+            has_internal = True
+            break
+    if not has_internal:
+        return children
+
+    new_children: list[Box] = []
+    run: list[Box] = []
+    ws_buf: list[Box] = []
+
+    def _flush_table_run() -> None:
+        if not run:
+            if ws_buf:
+                new_children.extend(ws_buf)
+                ws_buf.clear()
+            return
+        anon_style = _AnonymousStyle(parent_style)
+        anon_tbl = BlockBox(
+            None,
+            anon_style,
+            is_anonymous=True,
+            table_role="table",
+            children=list(run),
+        )
+        new_children.append(_wrap_table_box(anon_tbl, is_inline_table=is_inline))
+        run.clear()
+        if ws_buf:
+            new_children.extend(ws_buf)
+            ws_buf.clear()
+
+    for c in children:
+        if isinstance(c, BlockBox) and c.table_role in _TABLE_INTERNAL_ROLES:
+            if ws_buf:
+                if run:
+                    run.extend(ws_buf)
+                else:
+                    new_children.extend(ws_buf)
+                ws_buf.clear()
+            run.append(c)
+        elif run and _is_irrelevant_table_ws(c):
+            ws_buf.append(c)
+        else:
+            _flush_table_run()
+            new_children.append(c)
+    _flush_table_run()
+    return new_children
+
+
 def _finalize_block_children(block: BlockBox) -> None:
     """Wrap inline runs in anonymous ``BlockBox``es when ``block`` also has blocks."""
     children = block.children
     if not children:
         return
+    if block.table_role is None or block.table_role in ("cell", "caption"):
+        children = _wrap_misparented_table_children(
+            children, block.style, is_inline=False
+        )
+        block.children = children
     has_block = False
     for child in children:
         if _is_block_level(child):
@@ -979,6 +1431,27 @@ def _has_applicable_align(el: Any) -> bool:
     return False
 
 
+def _parse_html_table_spans(el: Any, role: str) -> tuple[int, int]:
+    """Read HTML ``colspan``/``rowspan``/``span`` attributes, clamped per HTML spec."""
+    if not _is_html_element(el):
+        return 1, 1
+    tag = el.local_name
+    if role == "cell" and tag in ("td", "th"):
+        raw_cs = el.get_attribute("colspan")
+        cs = parse_non_negative_integer(raw_cs) if raw_cs is not None else None
+        colspan = 1 if cs is None or cs == 0 else min(cs, 1000)
+        raw_rs = el.get_attribute("rowspan")
+        rs = parse_non_negative_integer(raw_rs) if raw_rs is not None else None
+        rowspan = 1 if rs is None else min(rs, 65534)
+        return colspan, rowspan
+    if role in ("column", "column-group") and tag in ("col", "colgroup"):
+        raw_sp = el.get_attribute("span")
+        sp = parse_non_negative_integer(raw_sp) if raw_sp is not None else None
+        span = 1 if sp is None or sp == 0 else min(sp, 1000)
+        return span, 1
+    return 1, 1
+
+
 def build_box_tree(
     document: Any,
     resolver: css.StyleResolver,
@@ -1031,10 +1504,36 @@ def build_box_tree(
             if isinstance(box, BlockBox):
                 if box.is_flex:
                     _finalize_flex_children(box)
+                elif box.table_role == "column":
+                    _finalize_table_column(box)
+                elif box.table_role == "column-group":
+                    _finalize_table_colgroup(box)
+                elif box.table_role == "row":
+                    _finalize_table_row(box)
+                elif box.table_role in ("row-group", "header-group", "footer-group"):
+                    _finalize_table_row_group(box)
+                elif box.table_role == "table":
+                    is_inline_tbl = (
+                        box.is_inline_block
+                        and not box.is_float
+                        and not box.is_abs_pos
+                        and not (
+                            isinstance(parent_box, BlockBox) and parent_box.is_flex
+                        )
+                    )
+                    b_align = box.block_align
+                    box.block_align = None
+                    box = _wrap_table_box(
+                        box, is_inline_table=is_inline_tbl, block_align=b_align
+                    )
                 else:
                     _finalize_block_children(box)
                 _adopt(parent_box, box)
             elif isinstance(box, InlineBox):
+                if box.children:
+                    box.children = _wrap_misparented_table_children(
+                        box.children, box.style, is_inline=True
+                    )
                 parent_box.children.extend(_split_inline_around_blocks(box))
                 if box.has_float:
                     parent_box.has_float = True
@@ -1183,6 +1682,16 @@ def build_box_tree(
         is_block = display in _BLOCK_DISPLAYS
         is_inline_block = display in _INLINE_BLOCK_DISPLAYS
         is_flex = display in _FLEX_DISPLAYS
+        raw_table_role = _TABLE_ROLE_MAP.get(display)
+        if raw_table_role is not None and (
+            raw_table_role == "table"
+            or (not is_float and not is_abs_pos and not parent_is_flex)
+        ):
+            table_role: str | None = raw_table_role
+            table_span, table_rowspan = _parse_html_table_spans(node, raw_table_role)
+        else:
+            table_role = None
+            table_span, table_rowspan = 1, 1
         box: Box = (
             BlockBox(
                 node,
@@ -1194,6 +1703,9 @@ def build_box_tree(
                     and not parent_is_flex
                 ),
                 is_flex=is_flex,
+                table_role=table_role,
+                table_span=table_span,
+                table_rowspan=table_rowspan,
             )
             if (is_block or is_inline_block or is_float or is_abs_pos or parent_is_flex)
             else InlineBox(node, el_style)
