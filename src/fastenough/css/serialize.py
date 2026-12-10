@@ -1173,7 +1173,7 @@ def _single_value_text(value):
         return serialize_number(value)
     if isinstance(value, values.Color):
         return values.serialize_color(value)
-    if isinstance(value, (values.ColorFunction, values.ColorMix)):
+    if isinstance(value, (values.ColorFunction, values.ColorMix, values.LightDark)):
         return values.serialize_color(value)
     if isinstance(value, values.Calc):
         return serialize_math_function(value)
@@ -1634,6 +1634,8 @@ def serialize_specified(name: str, value: Any) -> str:
             return _text_overflow_text(value, computed=False)
         if name == "will-change":
             return _will_change_text(value)
+        if name == "color-scheme":
+            return " ".join(serialize_identifier(item) for item in value)
         if name == "font-family":
             return ", ".join(_family_text(family) for family in value)
         if name == "border-spacing":
@@ -1770,6 +1772,8 @@ def serialize_computed(name: str, value: Any) -> str:
             return _text_overflow_text(value, computed=True)
         if name == "will-change":
             return _will_change_text(value)
+        if name == "color-scheme":
+            return " ".join(serialize_identifier(item) for item in value)
         if name == "font-family":
             return ", ".join(_family_text(family) for family in value)
         if name == "border-spacing":
@@ -1844,7 +1848,7 @@ def serialize_computed(name: str, value: Any) -> str:
         return value
     if isinstance(value, values.Color):
         return values.serialize_color(value)
-    if isinstance(value, (values.ColorFunction, values.ColorMix)):
+    if isinstance(value, (values.ColorFunction, values.ColorMix, values.LightDark)):
         return values.serialize_color(value)
     if isinstance(value, values.GenericFamily):
         return serialize_identifier(value.keyword)
@@ -2208,9 +2212,9 @@ def _values_match(first, second):
         )
     if isinstance(first, values.Color) and isinstance(second, values.Color):
         return values.serialize_color(first) == values.serialize_color(second)
-    if isinstance(first, (values.ColorFunction, values.ColorMix)) and isinstance(
-        second, (values.ColorFunction, values.ColorMix)
-    ):
+    if isinstance(
+        first, (values.ColorFunction, values.ColorMix, values.LightDark)
+    ) and isinstance(second, (values.ColorFunction, values.ColorMix, values.LightDark)):
         return values.serialize_color(first) == values.serialize_color(second)
     if isinstance(first, values.URL) and isinstance(second, values.URL):
         # Compare through the URL text so an inlined import's rebased form

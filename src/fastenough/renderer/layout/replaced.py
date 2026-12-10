@@ -1,8 +1,6 @@
 """Replaced elements, starting with ``<img>`` (step 1c).
 
-Implements HTML dimension-attribute parsing (used as a renderer-side
-stand-in for presentational hints until ``css`` applies them directly),
-CSS 2.2 §10.3.2 / §10.6.2 intrinsic sizing, the §10.4 min/max constraint
+Implements CSS 2.2 §10.3.2 / §10.6.2 intrinsic sizing, the §10.4 min/max constraint
 table, and CSS Images 3 ``object-fit`` / ``object-position`` placement.
 """
 
@@ -21,41 +19,7 @@ from ..images import Image
 __all__ = [
     "compute_image_draw_rect",
     "compute_replaced_size",
-    "parse_html_dimension",
 ]
-
-_ASCII_WS = " \t\n\f\r"
-
-
-def parse_html_dimension(raw: str | None) -> float | values.Percentage | None:
-    """Parse an HTML dimension attribute value per HTML's dimension rules.
-
-    Returns a non-negative ``float`` (pixels), a :class:`values.Percentage`,
-    or ``None`` if ``raw`` is missing or invalid.
-    """
-    if raw is None:
-        return None
-    s = raw.lstrip(_ASCII_WS)
-    if not s or not ("0" <= s[0] <= "9"):
-        return None
-    i = 0
-    n = len(s)
-    while i < n and "0" <= s[i] <= "9":
-        i += 1
-    if i < n and s[i] == ".":
-        j = i + 1
-        while j < n and "0" <= s[j] <= "9":
-            j += 1
-        i = j
-    try:
-        val = float(s[:i])
-    except ValueError:
-        return None
-    if val < 0.0:
-        return None
-    if i < n and s[i] == "%":
-        return values.Percentage(val)
-    return val
 
 
 def _has_percentage(val: Any) -> bool:
@@ -78,12 +42,11 @@ def _resolve_length(val: Any, basis: float) -> float:
 
 def _resolve_dim(
     css_val: Any,
-    attr_val: float | values.Percentage | None,
     basis: float | None,
     chrome: float,
     is_border_box: bool,
 ) -> float | None:
-    raw = css_val if css_val != "auto" else attr_val
+    raw = css_val
     if raw is None or raw == "auto":
         return None
     if _has_percentage(raw) and basis is None:
@@ -131,23 +94,8 @@ def compute_replaced_size(
     chrome_v = pad_t + pad_b + bor_t + bor_b
     is_border_box = style["box-sizing"] == "border-box"
 
-    attr_w = (
-        parse_html_dimension(box.element.get_attribute("width"))
-        if box.element is not None
-        else None
-    )
-    attr_h = (
-        parse_html_dimension(box.element.get_attribute("height"))
-        if box.element is not None
-        else None
-    )
-
-    spec_w = _resolve_dim(
-        style["width"], attr_w, containing_width, chrome_h, is_border_box
-    )
-    spec_h = _resolve_dim(
-        style["height"], attr_h, containing_height, chrome_v, is_border_box
-    )
+    spec_w = _resolve_dim(style["width"], containing_width, chrome_h, is_border_box)
+    spec_h = _resolve_dim(style["height"], containing_height, chrome_v, is_border_box)
 
     if spec_w is None and spec_h is None:
         w, h = iw, ih

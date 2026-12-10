@@ -303,8 +303,6 @@ def _assert_color(actual, expected, abs=1e-9):
         # Relative colors are not implemented yet (stretch item 5).
         "rgb(from red r g b)",
         "oklch(from red l c h)",
-        # Color 5 functions not implemented yet.
-        "light-dark(red, blue)",
     ],
 )
 def test_modern_color_forms_reject_invalid(text):

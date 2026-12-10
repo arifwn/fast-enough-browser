@@ -40,6 +40,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0015](0015-document-stylesheets-protocol.md) | Document stylesheets protocol | Accepted |
 | [0016](0016-renderer-bitmap-font-first.md) | Renderer fonts: a bundled bitmap font first | Accepted |
 | [0017](0017-terminal-output-in-renderer.md) | Terminal output encoders in the renderer | Accepted |
+| [0018](0018-presentational-hints-in-the-cascade.md) | Presentational hints in the cascade | Accepted |
 
 ## Template
 

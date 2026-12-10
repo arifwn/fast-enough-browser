@@ -2344,6 +2344,34 @@ class ComputeContext:
     is_root: bool
     element: object = None
     pseudo_element: str | None = None
+    # The user's preferred color scheme is dark (``MediaContext``); with the
+    # computed ``color-scheme`` it decides what ``light-dark()`` picks.
+    prefers_dark: bool = False
+
+    @property
+    def dark(self) -> bool:
+        """Whether the element's used color scheme is dark (CSS Color Adjust 1).
+
+        The used scheme is the user's preference when the computed
+        ``color-scheme`` lists it, otherwise the first scheme it lists;
+        ``normal`` (and a list naming neither ``light`` nor ``dark``) is
+        light, this engine's only page scheme.
+        """
+        scheme = self.computed.get("color-scheme")
+        if scheme is None:
+            scheme = (
+                self.parent["color-scheme"] if self.parent is not None else "normal"
+            )
+        if not isinstance(scheme, tuple):
+            return False
+        supported = [item for item in scheme if item in ("light", "dark")]
+        if not supported:
+            return False
+        if self.prefers_dark and "dark" in supported:
+            return True
+        if not self.prefers_dark and "light" in supported:
+            return False
+        return supported[0] == "dark"
 
     @property
     def font_size(self) -> float:
@@ -2430,16 +2458,16 @@ def _compute_length_percentage(value, context):
 def _compute_own_color(value, context):
     if value == "currentcolor":
         return context.parent_color
-    if isinstance(value, values.ColorMix):
-        return values.resolve_color(value, context.parent_color)
+    if isinstance(value, (values.ColorMix, values.LightDark)):
+        return values.resolve_color(value, context.parent_color, dark=context.dark)
     return value
 
 
 def _compute_color(value, context):
     if value == "currentcolor":
         return context.color
-    if isinstance(value, values.ColorMix):
-        return values.resolve_color(value, context.color)
+    if isinstance(value, (values.ColorMix, values.LightDark)):
+        return values.resolve_color(value, context.color, dark=context.dark)
     return value
 
 
@@ -3225,6 +3253,45 @@ def _parse_will_change(items):
     if not features:
         return None
     return tuple(features)
+
+
+_COLOR_SCHEME_EXCLUDED = CSS_WIDE_KEYWORDS | {"default", "normal", "only"}
+
+
+def _parse_color_scheme(items):
+    """``normal | [ light | dark | <custom-ident> ]+ && only?`` (Color Adjust 1).
+
+    The computed value is ``"normal"`` or the tuple of scheme names in order
+    (``light`` and ``dark`` lowercased, custom idents as written), with
+    ``"only"`` last when given.
+    """
+    components = _significant(items)
+    if not components or not all(
+        isinstance(item, tokenizer.IdentToken) for item in components
+    ):
+        return None
+    words = [item.value for item in components]
+    lowered = [_ascii_lower(word) for word in words]
+    if lowered == ["normal"]:
+        return "normal"
+    only = lowered.count("only")
+    if only > 1 or (only and lowered[0] != "only" and lowered[-1] != "only"):
+        return None
+    schemes = []
+    for word, low in zip(words, lowered, strict=True):
+        if low == "only":
+            continue
+        if low in ("light", "dark"):
+            schemes.append(low)
+        elif low in _COLOR_SCHEME_EXCLUDED:
+            return None
+        else:
+            schemes.append(word)
+    if not schemes:
+        return None
+    if only:
+        schemes.append("only")
+    return tuple(schemes)
 
 
 _APPEARANCE_KEYWORDS = (
@@ -5239,6 +5306,7 @@ def _build_longhands():
         _property("caret-color", True, "auto", _parse_caret_color, _compute_caret_color)
     )
     add(_property("accent-color", True, "auto", _parse_auto_color, _compute_color))
+    add(_property("color-scheme", True, "normal", _parse_color_scheme))
     add(_property("appearance", False, "none", _keyword_set(*_APPEARANCE_KEYWORDS)))
     add(_property("touch-action", False, "auto", _parse_touch_action))
     add(_property("table-layout", False, "auto", _keyword_set(*_TABLE_LAYOUTS)))

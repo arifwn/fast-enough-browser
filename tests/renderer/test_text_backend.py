@@ -381,3 +381,23 @@ def test_cell_budget_is_not_hit_by_normal_pages() -> None:
     assert renderer.TextBackend(max_cells=None).max_cells is None
     with pytest.raises(ValueError, match="max_cells"):
         renderer.TextBackend(max_cells=0)
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        ("<ol start=5><li>a<li>b</ol>", ["5. a", "6. b"]),
+        ("<ol reversed><li>a<li>b<li>c</ol>", ["3. a", "2. b", "1. c"]),
+        ("<ol reversed start=10><li>a<li>b</ol>", ["10. a", "9. b"]),
+        ("<ol><li>a<li value=7>b<li>c</ol>", ["1. a", "7. b", "8. c"]),
+        ("<ol type=A start=3><li>a</ol>", ["C. a"]),
+        ("<ol type=i start=-1><li>a<li>b<li>c</ol>", ["-1. a", "0. b", "i. c"]),
+        (
+            "<style>ol { counter-reset: list-item 9 }</style><ol><li>a</ol>",
+            ["10. a"],
+        ),
+    ],
+)
+def test_list_numbering_follows_list_item_counter(render_text, html, expected):
+    lines = [line.strip() for line in render_text(html).splitlines() if line.strip()]
+    assert lines == expected

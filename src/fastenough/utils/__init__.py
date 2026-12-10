@@ -1,5 +1,5 @@
 """Shared utilities for ``fastenough``."""
 
-from . import encoding, url
+from . import encoding, microsyntax, url
 
-__all__ = ["encoding", "url"]
+__all__ = ["encoding", "microsyntax", "url"]

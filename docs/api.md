@@ -94,10 +94,10 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 
 | Name | Description | Stability |
 | --- | --- | --- |
-| `URL`, `Angle`, `AttrValue`, `Calc`, `Color`, `ColorFunction`, `ColorHint`, `ColorMix`, `ColorStop`, `ConicGradient`, `CubicBezier`, `Flex`, `GenericFamily`, `GridLine`, `GridSubgrid`, `GridTrackList`, `Length`, `LinearEasing`, `LinearGradient`, `Number`, `Percentage`, `Position`, `QuoteKeyword`, `RadialGradient`, `Steps`, `Time`, `TrackFitContent`, `TrackMinMax`, `TrackRepeat`, `TransformFunction` | Immutable CSS value types produced by property parsing and the cascade. | 0.x |
+| `URL`, `Angle`, `AttrValue`, `Calc`, `Color`, `ColorFunction`, `ColorHint`, `ColorMix`, `ColorStop`, `ConicGradient`, `CubicBezier`, `Flex`, `GenericFamily`, `GridLine`, `GridSubgrid`, `GridTrackList`, `Length`, `LightDark`, `LinearEasing`, `LinearGradient`, `Number`, `Percentage`, `Position`, `QuoteKeyword`, `RadialGradient`, `Steps`, `Time`, `TrackFitContent`, `TrackMinMax`, `TrackRepeat`, `TransformFunction` | Immutable CSS value types produced by property parsing and the cascade. | 0.x |
 | `parse_angle`, `parse_angle_percentage`, `parse_color`, `parse_easing_function`, `parse_image`, `parse_length`, `parse_length_percentage`, `parse_number`, `parse_position`, `parse_time`, `parse_transform_function`, `parse_transform_list`, `parse_transform_origin` | Parse component values into typed CSS value objects (or `None`). | 0.x |
 | `angle_to_degrees`, `time_to_seconds` | Convert `Angle` / `Time` values to canonical degrees / seconds. | 0.x |
-| `is_color`, `convert_color`, `mix_colors`, `resolve_color`, `serialize_color` | Inspect, convert, mix, resolve, and serialize CSS color values. | 0.x |
+| `is_color`, `convert_color`, `mix_colors`, `resolve_color`, `serialize_color` | Inspect, convert, mix, resolve (`dark=` picks `light-dark()`'s second color), and serialize CSS color values. | 0.x |
 
 ## `fastenough.css.properties`
 
@@ -162,6 +162,14 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | `decode_with_bom` | Decode bytes, honoring any BOM before falling back to a given encoding. | 0.x |
 | `utf8_decode` | Decode UTF-8 bytes, stripping a leading UTF-8 BOM if present. | 0.x |
 | `utf8_decode_without_bom` | Decode UTF-8 bytes without stripping a leading BOM. | 0.x |
+
+## `fastenough.utils.microsyntax`
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `parse_integer`, `parse_non_negative_integer` | HTML's rules for parsing (non-negative) integers, or `None`. | 0.x |
+| `parse_dimension`, `parse_nonzero_dimension` | HTML's rules for parsing (nonzero) dimension values: `(number, is_percentage)` or `None`. | 0.x |
+| `parse_legacy_color` | HTML's rules for parsing a legacy color value: `(r, g, b)` or `None`, given a named-color table. | 0.x |
 
 ## `fastenough.utils.url`
 

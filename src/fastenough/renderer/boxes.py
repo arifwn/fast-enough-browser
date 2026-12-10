@@ -399,6 +399,32 @@ def _to_roman(index: int, *, upper: bool) -> str:
     return result if upper else result.lower()
 
 
+def _list_counter(node: Any, style: Any) -> list[int]:
+    """The ``[value, step]`` a list container starts its ``list-item`` counter at.
+
+    Reads ``counter-reset: list-item N`` and ``reversed(list-item)`` (which
+    ``<ol start>`` and ``<ol reversed>`` produce as presentational hints). A
+    reversed counter without a value starts at the number of list items
+    plus one, counted here as the container's ``li`` children (CSS Lists 3
+    counts every list item the counter scope reaches).
+    """
+    reset = style["counter-reset"]
+    if isinstance(reset, tuple):
+        for name, value, is_reversed in reset:
+            if name != "list-item":
+                continue
+            if not is_reversed:
+                return [0 if value is None else value, 1]
+            if value is None:
+                value = 1 + sum(
+                    1
+                    for child in node.child_nodes
+                    if getattr(child, "local_name", None) == "li"
+                )
+            return [value, -1]
+    return [0, 1]
+
+
 def _format_marker_text(list_style_type: str, index: int) -> str:
     """Format the default marker string for ``list_style_type`` and 1-based ``index``."""
     if list_style_type == "none":
@@ -606,7 +632,9 @@ def build_box_tree(
     #   ("exit", element, box_or_none, parent_box, element_style, is_list_container)
     dummy_parent = BlockBox(None, root_style, is_anonymous=True)
     quote_depth = [0]
-    list_counters: list[int] = [0]
+    # One ``[value, step]`` per list container: the ``list-item`` counter
+    # and its increment (-1 for ``reversed(list-item)``).
+    list_counters: list[list[int]] = [[0, 1]]
     stack: list[Any] = [("enter", doc_el, dummy_parent, root_style)]
 
     while stack:
@@ -653,7 +681,7 @@ def build_box_tree(
             children = list(node.child_nodes)
             pushed_list = local_name in ("ul", "ol", "menu")
             if pushed_list:
-                list_counters.append(0)
+                list_counters.append(_list_counter(node, el_style))
             before_box = _pseudo_box(node, resolver, "::before", quote_depth)
             if before_box is not None:
                 parent_box.children.append(before_box)
@@ -691,8 +719,14 @@ def build_box_tree(
         box: Box = BlockBox(node, el_style) if is_block else InlineBox(node, el_style)
 
         if display == "list-item" and isinstance(box, BlockBox):
-            list_counters[-1] += 1
-            idx = list_counters[-1]
+            counter = list_counters[-1]
+            counter[0] += counter[1]
+            counter_set = el_style["counter-set"]
+            if isinstance(counter_set, tuple):
+                for name, value in counter_set:
+                    if name == "list-item":
+                        counter[0] = value
+            idx = counter[0]
             marker_style = resolver.computed_style(node, "::marker")
             marker_content = marker_style["content"]
             list_style_type = marker_style["list-style-type"]
@@ -723,7 +757,7 @@ def build_box_tree(
 
         pushed_list = local_name in ("ul", "ol", "menu")
         if pushed_list:
-            list_counters.append(0)
+            list_counters.append(_list_counter(node, el_style))
 
         before_box = _pseudo_box(node, resolver, "::before", quote_depth)
         if before_box is not None:

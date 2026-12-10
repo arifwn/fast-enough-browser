@@ -114,6 +114,7 @@ __all__ = [
     "GridTrackList",
     "InsetShape",
     "Length",
+    "LightDark",
     "LinearEasing",
     "LinearGradient",
     "MarkerString",
@@ -363,6 +364,24 @@ class ColorMix:
 
     def __repr__(self) -> str:
         return f"ColorMix({self.space!r}, {self.hue!r}, {self.items!r})"
+
+
+@dataclass(frozen=True, slots=True)
+class LightDark:
+    """The specified value of ``light-dark(<color>, <color>)`` (CSS Color 5).
+
+    ``light`` and ``dark`` are specified colors (possibly ``currentcolor``,
+    a :class:`ColorMix` or another ``LightDark``). The computed value is the
+    one the element's used color scheme picks, which depends on the
+    ``color-scheme`` property and the user's preference, so it is resolved
+    at computed-value time by :func:`resolve_color`.
+    """
+
+    light: Any
+    dark: Any
+
+    def __repr__(self) -> str:
+        return f"LightDark({self.light!r}, {self.dark!r})"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1428,9 +1447,9 @@ MAX_COLOR_FUNCTION_DEPTH = 32
 
 def parse_color(
     component_values: Sequence[Any], _depth: int = 0
-) -> Color | ColorFunction | ColorMix | str | None:
+) -> Color | ColorFunction | ColorMix | LightDark | str | None:
     """Parse a ``<color>``; return ``Color``, ``ColorFunction``, ``ColorMix``,
-    ``"currentcolor"`` or ``None``.
+    ``LightDark``, ``"currentcolor"`` or ``None``.
 
     ``currentcolor`` is returned as the keyword string because it depends on
     the element's computed ``color``; the cascade resolves it. Nested color
@@ -1468,7 +1487,29 @@ def parse_color(
             return _parse_color_function(item)
         if name == "color-mix":
             return _parse_color_mix(item, _depth)
+        if name == "light-dark":
+            return _parse_light_dark(item, _depth)
     return None
+
+
+def _parse_light_dark(function, depth):
+    """``light-dark(<color>, <color>)``; nesting counts against the depth cap."""
+    arguments = []
+    current = []
+    for token in function.arguments:
+        if getattr(token, "type", None) == "comma":
+            arguments.append(current)
+            current = []
+        else:
+            current.append(token)
+    arguments.append(current)
+    if len(arguments) != 2:
+        return None
+    light = parse_color(arguments[0], depth + 1)
+    dark = parse_color(arguments[1], depth + 1)
+    if light is None or dark is None:
+        return None
+    return LightDark(light, dark)
 
 
 # -- CSS Color 4 and 5: modern colors and color-mix() (road map step 9c) --------
@@ -2013,7 +2054,7 @@ def _from_space(channels, alpha, space):
 
 def is_color(value: Any) -> bool:
     """Whether ``value`` is a color this engine understands."""
-    return isinstance(value, (Color, ColorFunction, ColorMix)) or (
+    return isinstance(value, (Color, ColorFunction, ColorMix, LightDark)) or (
         value == "currentcolor"
     )
 
@@ -2110,15 +2151,18 @@ def _interpolate(a, b, progress, space, hue_method):
 
 
 def mix_colors(
-    mix: ColorMix, currentcolor: Color | None = None
+    mix: ColorMix, currentcolor: Color | None = None, *, dark: bool = False
 ) -> Color | ColorFunction | None:
-    """Resolve a :class:`ColorMix` to a plain color (CSS Color 5 §3.3)."""
+    """Resolve a :class:`ColorMix` to a plain color (CSS Color 5 §3.3).
+
+    ``dark`` picks the second color of any ``light-dark()`` argument.
+    """
     assert isinstance(mix, ColorMix)
     items = []
     for color, percent in mix.items:
-        color = resolve_color(color, currentcolor)
+        color = resolve_color(color, currentcolor, dark=dark)
         if isinstance(color, ColorMix):
-            color = mix_colors(color, currentcolor)
+            color = mix_colors(color, currentcolor, dark=dark)
         items.append((color, percent))
     percentages, alpha_mult = _normalize_mix(items)
     prepared = [_channels_in_space(color, mix.space) for color, _percent in items]
@@ -2160,18 +2204,22 @@ def _mix_result(channels, alpha, space):
 
 
 def resolve_color(
-    color: Any, currentcolor: Color | None = None
+    color: Any, currentcolor: Color | None = None, *, dark: bool = False
 ) -> Color | ColorFunction | None:
     """The computed form of a specified color.
 
-    ``currentcolor`` becomes the element's computed color, and a
+    ``currentcolor`` becomes the element's computed color, a
+    :class:`LightDark` picks its light color, or its dark one when ``dark``
+    is true (the element's used color scheme is dark), and a
     :class:`ColorMix` is mixed. Legacy colors and :class:`ColorFunction`
     values are returned unchanged.
     """
+    while isinstance(color, LightDark):
+        color = color.dark if dark else color.light
     if color == "currentcolor":
         return currentcolor
     if isinstance(color, ColorMix):
-        return mix_colors(color, currentcolor)
+        return mix_colors(color, currentcolor, dark=dark)
     return color
 
 
@@ -2517,7 +2565,7 @@ def _serialize_color_mix(mix) -> str:
     return f"color-mix({prefix}{', '.join(arguments)})"
 
 
-def serialize_color(color: Color | ColorFunction | ColorMix | str) -> str:
+def serialize_color(color: Color | ColorFunction | ColorMix | LightDark | str) -> str:
     """Serialize a color the way CSSOM serializes an sRGB value.
 
     Integer channels print without a decimal point; alpha 1 uses ``rgb()``,
@@ -2532,6 +2580,10 @@ def serialize_color(color: Color | ColorFunction | ColorMix | str) -> str:
         return _serialize_color_function(color)
     if isinstance(color, ColorMix):
         return _serialize_color_mix(color)
+    if isinstance(color, LightDark):
+        return (
+            f"light-dark({serialize_color(color.light)}, {serialize_color(color.dark)})"
+        )
     r, g, b = (
         _format_number(_rounded(_clamp(channel, 0.0, 255.0)))
         for channel in (color.r, color.g, color.b)

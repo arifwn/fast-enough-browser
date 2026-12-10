@@ -7,6 +7,15 @@ Implements the cascade sorting order of CSS Cascade 5 for this subset:
    agent important (animations and transitions are ignored);
 2. the ``style`` attribute, which is author origin and beats every selector
    in its origin and importance tier;
+2a. presentational hints (HTML attributes such as ``bgcolor`` and ``width``,
+   computed by the private ``_hints`` module) form CSS Cascade 5's author
+   presentational hint origin between user normal and author normal: every
+   author declaration of a property, ``revert`` and ``revert-layer``
+   included, beats a hint, and a hint beats every non-important user and
+   user-agent declaration. A ``revert`` or a ``revert-layer`` that falls off
+   the author origin therefore lands on the user origin, not on the hint
+   (Cascade 5 counts hints as author for ``revert``; for ``revert-layer``,
+   which it does not, this engine still does, a documented simplification);
 3. cascade layer, from lowest to highest precedence: for normal declarations
    a layer declared later wins, and unlayered rules win over every layer; for
    important declarations the order is reversed, so an earlier layer wins and
@@ -123,6 +132,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import parser, properties, selectors, values
+from ._hints import presentational_hints
 from ._states import is_html
 from .media import MediaContext
 from .protocols import SelectableElement
@@ -384,13 +394,29 @@ def _merge_flat_candidates(cand_a, inline_a, cand_b, inline_b):
     return merged, merged_inline
 
 
+def _invert(l2p):
+    collected = {}
+    for logical_name, physical_name in l2p.items():
+        collected.setdefault(physical_name, []).append(logical_name)
+    return {name: tuple(names) for name, names in collected.items()}
+
+
+# ``{(writing-mode, direction): {physical name: logical names mapping to it}}``,
+# used to re-apply presentational hints after logical pairing.
+_LOGICAL_TWINS = {
+    key: _invert(l2p) for key, l2p in properties.LOGICAL_TO_PHYSICAL.items()
+}
+
+
 # Properties whose computed value depends on another property computed first.
 # outline-color and outline-width read the computed outline-style (as the
 # border widths read the border styles, and for the same reason: a none or
 # auto outline style zeroes the width, and an auto style keeps the color's
 # auto keyword). writing-mode and direction are computed before logical
-# properties are paired with their physical counterparts.
+# properties are paired with their physical counterparts, and color-scheme
+# before every color, because it decides what light-dark() picks.
 _FIRST = (
+    "color-scheme",
     "color",
     "font-size",
     "font-weight",
@@ -823,6 +849,7 @@ class StyleResolver:
             )
         self.media = media
         self.viewport = (media.width, media.height)
+        self._prefers_dark = media.prefers_color_scheme == "dark"
         self._index = {}
         # Rules whose selector ends in a pseudo-element, indexed by the
         # pseudo-element's lowercase name. The element path never reads
@@ -861,6 +888,9 @@ class StyleResolver:
         # element. The entry holds the signature and a matched tuple that
         # produced it, keeping every id in the key alive.
         self._signature_cache = {}
+        # Presentational hint declarations per distinct hint tuple (the
+        # tuple is plain strings, so it is its own stable key).
+        self._hint_cache = {}
         # Computed styles keyed by (cascade signature, parent style
         # identity, rootness): a hit skips the cascade and the compute
         # entirely, and the same ComputedStyle object is shared by every
@@ -1416,9 +1446,15 @@ class StyleResolver:
                         longhands=validated.longhands,
                     )
                 )
+            hints = presentational_hints(element)
         else:
             style = None
-        signature = (ids, style, pseudo_element)
+            hints = None
+        # The hints name the attribute values they came from (already
+        # resolved for ancestor-dependent ones such as a cell's
+        # cellpadding), so elements that differ only in a presentational
+        # attribute never share a signature.
+        signature = (ids, style, pseudo_element, hints)
         canonical = self._signature_cache.get(signature)
         if canonical is None:
             self._signature_cache[signature] = (signature, tuple(result))
@@ -1521,7 +1557,14 @@ class StyleResolver:
         return self._cascaded_values_cached(element, name)
 
     def _cascaded_entry(self, element, name):
-        """Return ``(winners, matched, logical_info)`` from the signature cache."""
+        """Return ``(winners, matched, logical_info, hint_info)``, cached.
+
+        ``hint_info`` is ``None`` or ``(hints, author_names)``: the
+        presentational hint declarations by longhand name and the names of
+        every longhand any author declaration (rule or inline) set, which
+        :meth:`_compute_style` needs to re-apply hints after logical
+        properties are paired with physical ones.
+        """
         matched, signature = self._matched_with_signature(element, name)
         entry = self._cascaded_cache.get(signature)
         if entry is None:
@@ -1531,12 +1574,45 @@ class StyleResolver:
                 winners, logical_info = self._cascaded_from_matched_without_layers(
                     matched
                 )
+            hint_info = None
+            if signature[3] is not None:
+                hints = self._hint_declarations(signature[3])
+                author_names = {
+                    declaration.name
+                    for entry in matched
+                    if entry.origin is Origin.AUTHOR
+                    for declaration in entry.longhands
+                }
+                for hint_name, declaration in hints.items():
+                    if hint_name in author_names:
+                        continue
+                    current = winners.get(hint_name)
+                    if current is not None and current.important:
+                        continue
+                    winners[hint_name] = declaration
+                hint_info = (hints, author_names)
             # The entry holds the matched tuple, keeping every object whose
             # id is in the signature alive, like the other identity-keyed
             # caches in this module.
-            entry = (winners, matched, logical_info)
+            entry = (winners, matched, logical_info, hint_info)
             self._cascaded_cache[signature] = entry
         return entry
+
+    def _hint_declarations(self, hints):
+        """``{longhand: LonghandDeclaration}`` for one hint tuple, cached."""
+        declarations = self._hint_cache.get(hints)
+        if declarations is None:
+            declarations = {}
+            for index, (hint_name, text) in enumerate(hints):
+                parsed = properties.parse_declaration(hint_name, text)
+                if parsed is None:
+                    continue
+                for longhand, value in parsed.items():
+                    declarations[longhand] = properties.LonghandDeclaration(
+                        longhand, value, False, index
+                    )
+            self._hint_cache[hints] = declarations
+        return declarations
 
     def _cascaded_values_cached(self, element, name):
         """The winning declarations, through the signature cache.
@@ -1991,7 +2067,9 @@ class StyleResolver:
         return values, sizes
 
     def _compute_style(self, element, parent, is_root, pseudo_element=None):
-        cascaded, _, logical_info = self._cascaded_entry(element, pseudo_element)
+        cascaded, _, logical_info, hint_info = self._cascaded_entry(
+            element, pseudo_element
+        )
         inherited_custom = parent is not None and parent._has_custom
         if inherited_custom or any(name.startswith("--") for name in cascaded):
             custom, custom_sizes = self._custom_properties(cascaded, parent)
@@ -2017,6 +2095,7 @@ class StyleResolver:
             # the pseudo-element); only ``content`` reads these today.
             element=element,
             pseudo_element=pseudo_element,
+            prefers_dark=self._prefers_dark,
         )
         computed = {}
         for name in _FIRST:
@@ -2052,6 +2131,25 @@ class StyleResolver:
                     effective_cascaded.pop(physical_name, None)
                 else:
                     effective_cascaded[physical_name] = winner
+            if hint_info is not None:
+                # A user-agent logical declaration (``margin-inline: auto``)
+                # just replaced its physical twin, which may have been a
+                # hint; a hint loses only to author declarations of either
+                # name and to important ones.
+                hints, author_names = hint_info
+                twins = _LOGICAL_TWINS[
+                    (computed["writing-mode"], computed["direction"])
+                ]
+                for physical_name, declaration in hints.items():
+                    logical_names = twins.get(physical_name)
+                    if logical_names is None or physical_name in author_names:
+                        continue
+                    if any(name in author_names for name in logical_names):
+                        continue
+                    current = effective_cascaded.get(physical_name)
+                    if current is not None and current.important:
+                        continue
+                    effective_cascaded[physical_name] = declaration
 
         for name in _REST:
             computed[name] = self._resolve(
