@@ -492,6 +492,12 @@ def compute_intrinsic_sizes(
             if not isinstance(cur, BlockBox):
                 cache[cid] = IntrinsicSizes(0.0, 0.0)
                 continue
+            if cur.is_flex:
+                stack.append(("exit", cur))
+                for item in reversed(cur.flex_items):
+                    if id(item) not in cache:
+                        stack.append(("enter", item))
+                continue
             block_children = [c for c in cur.children if _is_block_level(c)]
             stack.append(("exit", cur))
             if block_children:
@@ -510,6 +516,34 @@ def compute_intrinsic_sizes(
         if cid in cache:
             continue
         assert isinstance(cur, BlockBox)
+        if cur.is_flex:
+            is_row = cur.style["flex-direction"] in ("row", "row-reverse")
+            is_wrap = cur.style["flex-wrap"] in ("wrap", "wrap-reverse")
+            raw_gap = cur.style["column-gap"]
+            col_gap = 0.0
+            if raw_gap != "normal" and not _has_percentage(raw_gap):
+                g = _resolve_non_pct_length(raw_gap)
+                if g is not None and g > 0.0:
+                    col_gap = max(0.0, measurer.snap_inline(g))
+            contribs = [
+                _flex_item_intrinsic_contribution(item, measurer, cache, is_row=is_row)
+                for item in cur.flex_items
+            ]
+            if is_row:
+                max_c = sum(c.max_content for c in contribs) + col_gap * max(
+                    0, len(contribs) - 1
+                )
+                min_c = (
+                    max((c.min_content for c in contribs), default=0.0)
+                    if is_wrap
+                    else sum(c.min_content for c in contribs)
+                    + col_gap * max(0, len(contribs) - 1)
+                )
+            else:
+                min_c = max((c.min_content for c in contribs), default=0.0)
+                max_c = max((c.max_content for c in contribs), default=0.0)
+            cache[cid] = IntrinsicSizes(min_c, max_c)
+            continue
         block_children = [c for c in cur.children if _is_block_level(c)]
         if block_children:
             min_c = 0.0
@@ -535,6 +569,44 @@ def compute_intrinsic_sizes(
             cache[cid] = _measure_ifc_intrinsic(cur, measurer, cache)
 
     return cache[bid]
+
+
+def _flex_item_intrinsic_contribution(
+    item: Box,
+    measurer: TextMeasurer,
+    cache: dict[int, IntrinsicSizes],
+    *,
+    is_row: bool,
+) -> IntrinsicSizes:
+    """Return outer margin-box intrinsic contribution of a flex item."""
+    contrib = compute_intrinsic_contribution(item, measurer, cache)
+    if not is_row:
+        return contrib
+    raw_basis = item.style["flex-basis"]
+    if raw_basis in ("auto", "content", "fit-content") or _has_percentage(raw_basis):
+        return contrib
+    pad_l, pad_r, bor_l, bor_r, mar_l, mar_r = _inline_chrome(item.style, measurer)
+    chrome_h = pad_l + pad_r + bor_l + bor_r
+    extra = chrome_h + mar_l + mar_r
+    if raw_basis == "min-content":
+        basis_outer = compute_intrinsic_sizes(item, measurer, cache).min_content + extra
+    elif raw_basis == "max-content":
+        basis_outer = contrib.max_content
+    else:
+        b = _resolve_non_pct_length(raw_basis)
+        if b is None:
+            return contrib
+        b = measurer.snap_inline(b)
+        if item.style["box-sizing"] == "border-box":
+            b -= chrome_h
+        basis_outer = max(0.0, b) + extra
+    c_max = basis_outer
+    c_min = (
+        basis_outer
+        if item.style["flex-shrink"] == 0
+        else min(contrib.min_content, basis_outer)
+    )
+    return IntrinsicSizes(max(0.0, c_min), max(0.0, c_max))
 
 
 def compute_intrinsic_contribution(

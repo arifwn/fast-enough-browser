@@ -1275,3 +1275,95 @@ def test_overflow_fixup_on_an_inherited_value():
         "#p { overflow-y: scroll } #t { overflow-x: inherit; overflow-y: visible }",
     )
     assert (style["overflow-x"], style["overflow-y"]) == ("auto", "auto")
+
+
+@pytest.mark.parametrize(
+    "container_display", ["flex", "inline-flex", "grid", "inline-grid"]
+)
+@pytest.mark.parametrize(
+    ("child_display", "expected"),
+    [
+        ("inline", "block"),
+        ("inline-block", "block"),
+        ("inline-flex", "flex"),
+        ("inline-grid", "grid"),
+        ("inline-table", "table"),
+    ],
+)
+def test_flex_and_grid_children_blockify(container_display, child_display, expected):
+    style = _style_of_t(
+        '<div id="c"><span id="t">x</span></div>',
+        f"#c {{ display: {container_display}; }} #t {{ display: {child_display}; }}",
+    )
+    assert style["display"] == expected
+
+
+def test_flex_and_grid_contents_preserves_and_blockifies_descendants():
+    html = (
+        '<div id="flex"><div id="c1" style="display:contents">'
+        '<div id="c2" style="display:contents"><span id="s1">a</span></div>'
+        "</div></div>"
+        '<div id="blk"><div id="c3" style="display:contents">'
+        '<span id="s2">b</span></div></div>'
+    )
+    document, resolver = resolve(
+        html,
+        "#flex { display: flex; } #blk { display: block; }",
+    )
+    c1 = resolver.computed_style(document.query_selector("#c1"))
+    c3 = resolver.computed_style(document.query_selector("#c3"))
+    s1 = resolver.computed_style(document.query_selector("#s1"))
+    s2 = resolver.computed_style(document.query_selector("#s2"))
+    assert c1["display"] == "contents"
+    assert c3["display"] == "contents"
+    assert c1 is not c3
+    assert s1["display"] == "block"
+    assert s2["display"] == "inline"
+
+
+def test_flex_pseudo_elements_blockify_and_none_contents_do_not():
+    html = (
+        '<div id="flex">'
+        '<span id="none">x</span>'
+        '<span id="contents"><em id="inner">y</em></span>'
+        "</div>"
+        '<div id="blk"><span id="bspan">z</span></div>'
+    )
+    document, resolver = resolve(
+        html,
+        "#flex { display: flex; }"
+        "#flex::before { content: 'a'; display: inline; }"
+        "#flex::after { content: 'b'; display: inline-flex; }"
+        "#none { display: none; }"
+        "#contents { display: contents; }"
+        "#contents::before { content: 'c'; display: inline-block; }"
+        "#blk { display: block; }",
+    )
+    assert (
+        resolver.computed_style(document.query_selector("#none"))["display"] == "none"
+    )
+    assert (
+        resolver.computed_style(document.query_selector("#contents"))["display"]
+        == "contents"
+    )
+    assert (
+        resolver.computed_style(document.query_selector("#inner"))["display"] == "block"
+    )
+    assert (
+        resolver.computed_style(document.query_selector("#flex"), "::before")["display"]
+        == "block"
+    )
+    assert (
+        resolver.computed_style(document.query_selector("#flex"), "::after")["display"]
+        == "flex"
+    )
+    assert (
+        resolver.computed_style(document.query_selector("#contents"), "::before")[
+            "display"
+        ]
+        == "block"
+    )
+    assert (
+        resolver.computed_style(document.query_selector("#bspan"))["display"]
+        == "inline"
+    )

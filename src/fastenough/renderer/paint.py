@@ -998,16 +998,20 @@ def paint_box_tree(
                     if clip_rect is not None:
                         _push_clip(commands, clip_rect)
                         sc_stack.append(("pop_clip",))
-                for child in reversed(box.children):
-                    if (
-                        not child.out_of_flow
-                        and not is_stacking_participant(child)
-                        and (
-                            (isinstance(child, BlockBox) and not child.is_inline_block)
-                            or (isinstance(child, ReplacedBox) and child.is_block)
-                        )
-                    ):
-                        sc_stack.append(("block_enter", child, cur_skip))
+                if not box.is_flex:
+                    for child in reversed(box.children):
+                        if (
+                            not child.out_of_flow
+                            and not is_stacking_participant(child)
+                            and (
+                                (
+                                    isinstance(child, BlockBox)
+                                    and not child.is_inline_block
+                                )
+                                or (isinstance(child, ReplacedBox) and child.is_block)
+                            )
+                        ):
+                            sc_stack.append(("block_enter", child, cur_skip))
                 continue
 
             if kind == "block_enter":
@@ -1022,16 +1026,20 @@ def paint_box_tree(
                     if clip_rect is not None:
                         _push_clip(commands, clip_rect)
                         sc_stack.append(("pop_clip",))
-                for child in reversed(box.children):
-                    if (
-                        not child.out_of_flow
-                        and not is_stacking_participant(child)
-                        and (
-                            (isinstance(child, BlockBox) and not child.is_inline_block)
-                            or (isinstance(child, ReplacedBox) and child.is_block)
-                        )
-                    ):
-                        sc_stack.append(("block_enter", child, cur_skip))
+                if not box.is_flex:
+                    for child in reversed(box.children):
+                        if (
+                            not child.out_of_flow
+                            and not is_stacking_participant(child)
+                            and (
+                                (
+                                    isinstance(child, BlockBox)
+                                    and not child.is_inline_block
+                                )
+                                or (isinstance(child, ReplacedBox) and child.is_block)
+                            )
+                        ):
+                            sc_stack.append(("block_enter", child, cur_skip))
                 continue
 
             if kind == "float_enter":
@@ -1041,23 +1049,24 @@ def paint_box_tree(
                     if clip_rect is not None:
                         _push_clip(commands, clip_rect)
                         sc_stack.append(("pop_clip",))
-                for child in reversed(box.children):
-                    if child.is_float:
-                        if not is_stacking_participant(child):
-                            sc_stack.append(("subtree", child, None, ()))
-                    elif (
-                        not child.is_abs_pos
-                        and not is_stacking_participant(child)
-                        and (
-                            isinstance(child, InlineBox)
-                            or (
-                                isinstance(child, BlockBox)
-                                and not child.is_inline_block
+                if not (isinstance(box, BlockBox) and box.is_flex):
+                    for child in reversed(box.children):
+                        if child.is_float:
+                            if not is_stacking_participant(child):
+                                sc_stack.append(("subtree", child, None, ()))
+                        elif (
+                            not child.is_abs_pos
+                            and not is_stacking_participant(child)
+                            and (
+                                isinstance(child, InlineBox)
+                                or (
+                                    isinstance(child, BlockBox)
+                                    and not child.is_inline_block
+                                )
                             )
-                        )
-                        and child.has_paint_float
-                    ):
-                        sc_stack.append(("float_enter", child))
+                            and child.has_paint_float
+                        ):
+                            sc_stack.append(("float_enter", child))
                 continue
 
             if kind == "inline_box_enter":
@@ -1106,14 +1115,19 @@ def paint_box_tree(
                         _push_clip(commands, clip_rect)
                         sc_stack.append(("pop_clip",))
                 _emit_outside_marker(box)
-                for child in reversed(box.children):
-                    if (
-                        not child.out_of_flow
-                        and not is_stacking_participant(child)
-                        and isinstance(child, BlockBox)
-                        and not child.is_inline_block
-                    ):
-                        sc_stack.append(("inline_enter", child, box_decs))
+                if box.is_flex:
+                    for item in reversed(box.flex_items):
+                        if not is_stacking_participant(item):
+                            sc_stack.append(("subtree", item, None, ()))
+                else:
+                    for child in reversed(box.children):
+                        if (
+                            not child.out_of_flow
+                            and not is_stacking_participant(child)
+                            and isinstance(child, BlockBox)
+                            and not child.is_inline_block
+                        ):
+                            sc_stack.append(("inline_enter", child, box_decs))
                 if box.lines:
                     _paint_lines_from(
                         box,
@@ -1188,14 +1202,15 @@ def paint_box_tree(
                 if clip_rect is not None:
                     _push_clip(commands, clip_rect)
                     work_stack.append(("pop_clip",))
-            for child in reversed(box.children):
-                if child.is_float:
-                    work_stack.append(("subtree", child, None, ()))
-                elif (
-                    isinstance(child, InlineBox)
-                    or (isinstance(child, BlockBox) and not child.is_inline_block)
-                ) and child.has_paint_float:
-                    work_stack.append(("float_enter", child))
+            if not (isinstance(box, BlockBox) and box.is_flex):
+                for child in reversed(box.children):
+                    if child.is_float:
+                        work_stack.append(("subtree", child, None, ()))
+                    elif (
+                        isinstance(child, InlineBox)
+                        or (isinstance(child, BlockBox) and not child.is_inline_block)
+                    ) and child.has_paint_float:
+                        work_stack.append(("float_enter", child))
             continue
 
         if kind == "block_enter":
@@ -1221,12 +1236,13 @@ def paint_box_tree(
                 if clip_rect is not None:
                     _push_clip(commands, clip_rect)
                     work_stack.append(("pop_clip",))
-            for child in reversed(box.children):
-                if not child.is_float and (
-                    (isinstance(child, BlockBox) and not child.is_inline_block)
-                    or (isinstance(child, ReplacedBox) and child.is_block)
-                ):
-                    work_stack.append(("block_enter", child, cur_skip))
+            if not box.is_flex:
+                for child in reversed(box.children):
+                    if not child.is_float and (
+                        (isinstance(child, BlockBox) and not child.is_inline_block)
+                        or (isinstance(child, ReplacedBox) and child.is_block)
+                    ):
+                        work_stack.append(("block_enter", child, cur_skip))
             continue
 
         if kind == "inline_enter":
@@ -1276,13 +1292,17 @@ def paint_box_tree(
                             )
                         )
 
-            for child in reversed(box.children):
-                if (
-                    not child.is_float
-                    and isinstance(child, BlockBox)
-                    and not child.is_inline_block
-                ):
-                    work_stack.append(("inline_enter", child, box_decs))
+            if box.is_flex:
+                for item in reversed(box.flex_items):
+                    work_stack.append(("subtree", item, None, ()))
+            else:
+                for child in reversed(box.children):
+                    if (
+                        not child.is_float
+                        and isinstance(child, BlockBox)
+                        and not child.is_inline_block
+                    ):
+                        work_stack.append(("inline_enter", child, box_decs))
             if box.lines:
                 _paint_lines_from(box, box.lines, 0, 0, box_decs, None, None, [None])
             continue

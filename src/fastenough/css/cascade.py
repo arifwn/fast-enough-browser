@@ -665,6 +665,7 @@ class ComputedStyle(Mapping[str, Any]):
         "_custom_sizes",
         "_element_dependent",
         "_has_custom",
+        "_layout_display",
         "_root_font_size",
         "_values",
     )
@@ -684,6 +685,8 @@ class ComputedStyle(Mapping[str, Any]):
         # ``rem``. The default is the initial font size, which is also
         # what a root element computes with.
         self._root_font_size = 16.0
+        disp = values.get("display")
+        self._layout_display = None if disp == "contents" else disp
         # Set by ``StyleResolver._compute_style``: whether a computed value
         # depends on the element's own attributes (a ``content`` value that
         # holds or may produce ``attr()``). Such a style is cached per
@@ -2179,6 +2182,12 @@ class StyleResolver:
         style._root_font_size = (
             ordered["font-size"] if is_root else parent._root_font_size
         )
+        disp = ordered["display"]
+        style._layout_display = (
+            (None if parent is None else parent._layout_display)
+            if disp == "contents"
+            else disp
+        )
         style._element_dependent = _content_depends_on_element(cascaded)
         return style
 
@@ -2294,6 +2303,7 @@ class StyleResolver:
                     (name, type(value), value) for name, value in style._values.items()
                 ),
                 style._root_font_size,
+                style._layout_display,
             )
             interned = self._style_intern_cache.get(key)
         except TypeError:

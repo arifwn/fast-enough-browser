@@ -17,6 +17,7 @@ from ..boxes import (
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
 from ._lengths import resolve_non_pct_length
+from .flex import compute_alignment_offset
 from .intrinsic import IntrinsicSizes, compute_intrinsic_sizes
 from .replaced import compute_replaced_size
 
@@ -574,6 +575,67 @@ def _apply_inline_relative_offsets(
     del acc_dx, acc_dy
 
 
+def _apply_flex_static(
+    flex_parent: BlockBox | None,
+    abox: BlockBox | ReplacedBox,
+    measurer: TextMeasurer,
+    cur_bx: float,
+    cur_by: float,
+    bw: float,
+    bh: float,
+    ml_v: float,
+    mr_v: float,
+    mt_v: float,
+    mb_v: float,
+) -> tuple[float, float]:
+    """Adjust auto-inset static position for an abs-pos child of a flex container."""
+    if flex_parent is None:
+        return cur_bx, cur_by
+    fstyle = flex_parent.style
+    fdir = fstyle["flex-direction"]
+    is_row = fdir in ("row", "row-reverse")
+    is_rev = fdir in ("row-reverse", "column-reverse")
+    wrap_rev = fstyle["flex-wrap"] == "wrap-reverse"
+    wdir = fstyle["direction"]
+    fc = flex_parent.content_box
+    jc = fstyle["justify-content"]
+    raw_a = abox.style["align-self"]
+    al = fstyle["align-items"] if raw_a == "auto" else raw_a
+
+    if abox.style["left"] == "auto" and abox.style["right"] == "auto":
+        outer_w = bw + ml_v + mr_v
+        h_align = jc if is_row else al
+        h_rev = (wdir == "rtl") ^ (is_rev if is_row else wrap_rev)
+        free_x = fc.width - outer_w
+        off_x = compute_alignment_offset(
+            h_align,
+            free_x,
+            is_reverse_axis=h_rev,
+            is_horizontal=True,
+            writing_dir=wdir,
+            is_content_align=is_row,
+        )
+        mx = fc.x + (free_x - off_x if h_rev else off_x)
+        cur_bx = measurer.snap_inline(mx + ml_v)
+
+    if abox.style["top"] == "auto" and abox.style["bottom"] == "auto":
+        outer_h = bh + mt_v + mb_v
+        v_align = al if is_row else jc
+        v_rev = wrap_rev if is_row else is_rev
+        free_y = fc.height - outer_h
+        off_y = compute_alignment_offset(
+            v_align,
+            free_y,
+            is_reverse_axis=v_rev,
+            is_horizontal=False,
+            writing_dir=wdir,
+            is_content_align=not is_row,
+        )
+        my = fc.y + (free_y - off_y if v_rev else off_y)
+        cur_by = measurer.snap_block(my + mt_v)
+    return cur_bx, cur_by
+
+
 def layout_positioned_tree(
     root: BlockBox,
     icb_rect: Rect,
@@ -626,7 +688,7 @@ def layout_positioned_tree(
         ]
     )
 
-    # abs_queue entries: (abox, cb_rect, cb_dir, paint_clip, fixed_cb, fixed_clip, sticky_view)
+    # abs_queue entries: (abox, cb_rect, cb_dir, paint_clip, fixed_cb, fixed_clip, sticky_view, flex_parent)
     abs_queue: deque[
         tuple[
             BlockBox | ReplacedBox,
@@ -636,6 +698,7 @@ def layout_positioned_tree(
             Rect,
             ClipRect | None,
             Rect,
+            BlockBox | None,
         ]
     ] = deque()
 
@@ -669,6 +732,7 @@ def layout_positioned_tree(
                     Rect,
                     Rect,
                     Rect | None,
+                    BlockBox | None,
                 ]
             ] = [
                 (
@@ -683,6 +747,7 @@ def layout_positioned_tree(
                     init_fixed_clip,
                     init_sticky_view,
                     init_parent_cb,
+                    None,
                     None,
                 )
             ]
@@ -701,6 +766,7 @@ def layout_positioned_tree(
                     sticky_view,
                     parent_cb,
                     inline_abs_cb,
+                    flex_parent,
                 ) = walk.pop()
 
                 if box.is_abs_pos and box is not sub_root:
@@ -722,6 +788,7 @@ def layout_positioned_tree(
                             fixed_cb,
                             fixed_clip,
                             sticky_view,
+                            flex_parent,
                         )
                     )
                     continue
@@ -764,6 +831,7 @@ def layout_positioned_tree(
                                 sticky_view,
                                 parent_cb,
                                 cur_inline_cb,
+                                None,
                             )
                         )
                     continue
@@ -872,6 +940,9 @@ def layout_positioned_tree(
                 )
 
                 # Walk regular children (including inline-blocks and inline replaced boxes).
+                child_flex_parent = (
+                    box if isinstance(box, BlockBox) and box.is_flex else None
+                )
                 for child in reversed(box.children):
                     walk.append(
                         (
@@ -887,12 +958,15 @@ def layout_positioned_tree(
                             cur_sticky_view,
                             cb,
                             None,
+                            child_flex_parent if child.is_abs_pos else None,
                         )
                     )
             continue
 
         # Process next absolutely/fixed positioned box.
-        abox, cb_rect, cb_dir, p_clip, f_cb, f_clip, s_view = abs_queue.popleft()
+        abox, cb_rect, cb_dir, p_clip, f_cb, f_clip, s_view, flex_parent = (
+            abs_queue.popleft()
+        )
         abox.paint_clip = p_clip
         sx, sy = static_pos.get(id(abox), (cb_rect.x, cb_rect.y))
 
@@ -917,15 +991,15 @@ def layout_positioned_tree(
                 lambda _dh, _h=rep_h: _h,
                 fixed_height=rep_h,
             )
+            bw = bl + pl + cw + pr + br
+            bh = bt + pt + ch + pb_pad + bb_w
+            bx, by = _apply_flex_static(
+                flex_parent, abox, measurer, bx, by, bw, bh, ml, mr, mt, mb
+            )
             abox.padding = Edges(pt, pr, pb_pad, pl)
             abox.border = Edges(bt, br, bb_w, bl)
             abox.margin = Edges(mt, mr, mb, ml)
-            abox.border_box = Rect(
-                bx,
-                by,
-                bl + pl + cw + pr + br,
-                bt + pt + ch + pb_pad + bb_w,
-            )
+            abox.border_box = Rect(bx, by, bw, bh)
             continue
 
         bx, cw, ml, mr, pl, pr, bl, br = _solve_abs_horizontal(
@@ -943,6 +1017,9 @@ def layout_positioned_tree(
         abox.margin = Edges(mt, mr, mb, ml)
         bw = bl + pl + cw + pr + br
         bh = bt + pt + ch + pb_pad + bb_w
+        bx, by = _apply_flex_static(
+            flex_parent, abox, measurer, bx, by, bw, bh, ml, mr, mt, mb
+        )
         shift_subtree(abox, bx, by)
         abox.border_box = Rect(bx, by, bw, bh)
 

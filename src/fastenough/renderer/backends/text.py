@@ -1781,18 +1781,22 @@ class TextBackend:
                 child_clip = (
                     _intersect_cell_clip(clip, box) if box.overflow_clip else clip
                 )
-                for child in reversed(box.children):
-                    if (
-                        not child.out_of_flow
-                        and not is_stacking_participant(child)
-                        and (
-                            (isinstance(child, BlockBox) and not child.is_inline_block)
-                            or (isinstance(child, ReplacedBox) and child.is_block)
-                        )
-                    ):
-                        paint_stack.append(
-                            ("block_enter", child, cur_lkey, cur_lurl, child_clip)
-                        )
+                if not box.is_flex:
+                    for child in reversed(box.children):
+                        if (
+                            not child.out_of_flow
+                            and not is_stacking_participant(child)
+                            and (
+                                (
+                                    isinstance(child, BlockBox)
+                                    and not child.is_inline_block
+                                )
+                                or (isinstance(child, ReplacedBox) and child.is_block)
+                            )
+                        ):
+                            paint_stack.append(
+                                ("block_enter", child, cur_lkey, cur_lurl, child_clip)
+                            )
                 continue
 
             if kind == "lines":
@@ -1840,18 +1844,24 @@ class TextBackend:
                 child_clip = (
                     _intersect_cell_clip(clip, box) if box.overflow_clip else clip
                 )
-                for child in reversed(box.children):
-                    if (
-                        not child.out_of_flow
-                        and not (is_stacking_tree and is_stacking_participant(child))
-                        and (
-                            (isinstance(child, BlockBox) and not child.is_inline_block)
-                            or (isinstance(child, ReplacedBox) and child.is_block)
-                        )
-                    ):
-                        paint_stack.append(
-                            ("block_enter", child, cur_lkey, cur_lurl, child_clip)
-                        )
+                if not box.is_flex:
+                    for child in reversed(box.children):
+                        if (
+                            not child.out_of_flow
+                            and not (
+                                is_stacking_tree and is_stacking_participant(child)
+                            )
+                            and (
+                                (
+                                    isinstance(child, BlockBox)
+                                    and not child.is_inline_block
+                                )
+                                or (isinstance(child, ReplacedBox) and child.is_block)
+                            )
+                        ):
+                            paint_stack.append(
+                                ("block_enter", child, cur_lkey, cur_lurl, child_clip)
+                            )
                 continue
 
             if kind == "float_enter":
@@ -1867,35 +1877,40 @@ class TextBackend:
                     if isinstance(box, BlockBox) and box.overflow_clip
                     else clip
                 )
-                for child in reversed(box.children):
-                    if child.is_float:
-                        if not (is_stacking_tree and is_stacking_participant(child)):
-                            paint_stack.append(
-                                (
-                                    "subtree",
-                                    child,
-                                    False,
-                                    False,
-                                    cur_lkey,
-                                    cur_lurl,
-                                    child_clip,
+                if not (isinstance(box, BlockBox) and box.is_flex):
+                    for child in reversed(box.children):
+                        if child.is_float:
+                            if not (
+                                is_stacking_tree and is_stacking_participant(child)
+                            ):
+                                paint_stack.append(
+                                    (
+                                        "subtree",
+                                        child,
+                                        False,
+                                        False,
+                                        cur_lkey,
+                                        cur_lurl,
+                                        child_clip,
+                                    )
+                                )
+                        elif (
+                            not child.is_abs_pos
+                            and not (
+                                is_stacking_tree and is_stacking_participant(child)
+                            )
+                            and (
+                                isinstance(child, InlineBox)
+                                or (
+                                    isinstance(child, BlockBox)
+                                    and not child.is_inline_block
                                 )
                             )
-                    elif (
-                        not child.is_abs_pos
-                        and not (is_stacking_tree and is_stacking_participant(child))
-                        and (
-                            isinstance(child, InlineBox)
-                            or (
-                                isinstance(child, BlockBox)
-                                and not child.is_inline_block
+                            and child.has_paint_float
+                        ):
+                            paint_stack.append(
+                                ("float_enter", child, cur_lkey, cur_lurl, child_clip)
                             )
-                        )
-                        and child.has_paint_float
-                    ):
-                        paint_stack.append(
-                            ("float_enter", child, cur_lkey, cur_lurl, child_clip)
-                        )
                 continue
 
             if kind == "inline_enter":
@@ -1914,24 +1929,41 @@ class TextBackend:
                     _intersect_cell_clip(clip, box) if box.overflow_clip else clip
                 )
                 _draw_hr_and_marker(box, cur_ul, cur_st, cur_lkey, cur_lurl, child_clip)
-                for child in reversed(box.children):
-                    if (
-                        not child.out_of_flow
-                        and not (is_stacking_tree and is_stacking_participant(child))
-                        and isinstance(child, BlockBox)
-                        and not child.is_inline_block
-                    ):
-                        paint_stack.append(
-                            (
-                                "inline_enter",
-                                child,
-                                cur_ul,
-                                cur_st,
-                                cur_lkey,
-                                cur_lurl,
-                                child_clip,
+                if box.is_flex:
+                    for item in reversed(box.flex_items):
+                        if not (is_stacking_tree and is_stacking_participant(item)):
+                            paint_stack.append(
+                                (
+                                    "subtree",
+                                    item,
+                                    False,
+                                    False,
+                                    cur_lkey,
+                                    cur_lurl,
+                                    child_clip,
+                                )
                             )
-                        )
+                else:
+                    for child in reversed(box.children):
+                        if (
+                            not child.out_of_flow
+                            and not (
+                                is_stacking_tree and is_stacking_participant(child)
+                            )
+                            and isinstance(child, BlockBox)
+                            and not child.is_inline_block
+                        ):
+                            paint_stack.append(
+                                (
+                                    "inline_enter",
+                                    child,
+                                    cur_ul,
+                                    cur_st,
+                                    cur_lkey,
+                                    cur_lurl,
+                                    child_clip,
+                                )
+                            )
                 if box.lines:
                     _paint_box_lines(
                         box,
@@ -1975,7 +2007,21 @@ class TextBackend:
             child_clip = _intersect_cell_clip(clip, box) if box.overflow_clip else clip
             _draw_hr_and_marker(box, cur_ul, cur_st, cur_lkey, cur_lurl, child_clip)
 
-            if box.children:
+            if box.is_flex:
+                for item in reversed(box.flex_items):
+                    if not (is_stacking_tree and is_stacking_participant(item)):
+                        paint_stack.append(
+                            (
+                                "subtree",
+                                item,
+                                False,
+                                False,
+                                cur_lkey,
+                                cur_lurl,
+                                child_clip,
+                            )
+                        )
+            elif box.children:
                 for child in reversed(box.children):
                     if (
                         not child.out_of_flow

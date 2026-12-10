@@ -298,6 +298,45 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(f"Positioned:  {pos_t * 1000:7.2f} ms (400 abs+z-index + relative)")
 
+    # Flex-heavy benchmark (step 3): nav bars, wrapped card grids, nested row/column.
+    flex_blocks = []
+    for i in range(40):
+        cards = "".join(
+            f'<div class="card"><h4>Card {i}.{j}</h4><p>Summary text.</p></div>'
+            for j in range(6)
+        )
+        flex_blocks.append(
+            f'<nav class="nav"><span>Logo {i}</span>'
+            f'<a href="#a" style="margin-left:auto">Docs</a><a href="#b">Blog</a></nav>'
+            f'<div class="row"><div class="col"><div class="grid">{cards}</div></div>'
+            f'<aside class="side">Side {i}</aside></div>'
+        )
+    flex_html = (
+        "<!doctype html><html><head><style>"
+        "body{margin:8px}"
+        ".nav{display:flex;align-items:center;gap:12px;padding:4px 8px;background:#eee}"
+        ".row{display:flex;gap:12px;margin:8px 0}"
+        ".col{display:flex;flex-direction:column;flex:1}"
+        ".grid{display:flex;flex-wrap:wrap;gap:8px}"
+        ".card{flex:1 1 200px;padding:6px;border:1px solid #ccc}"
+        ".side{width:140px;padding:6px;background:#f7f7f7}"
+        f"</style></head><body>{''.join(flex_blocks)}</body></html>"
+    )
+    flex_doc = dom.parse(flex_html)
+    flex_page = renderer.Page(
+        flex_doc, viewport_width=1024.0, viewport_height=768.0, measurer=bmp_measurer
+    )
+    flex_t, _ = _best_of(
+        lambda: (
+            flex_page._layouts.clear(),
+            flex_page._display_lists.clear(),
+            flex_page.display_list(width=1024.0, measurer=bmp_measurer),
+        )
+    )
+    print(
+        f"Flex:        {flex_t * 1000:7.2f} ms (40 navs + 240 wrapped cards + nested)"
+    )
+
     if args.profile or layout_t > cascade_t or text_t > cascade_t:
         print("\nProfiling layout + text render:")
         prof = cProfile.Profile()

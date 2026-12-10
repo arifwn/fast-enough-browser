@@ -64,6 +64,7 @@ _BLOCK_DISPLAYS = frozenset(
 _INLINE_BLOCK_DISPLAYS = frozenset(
     {"inline-block", "inline-flex", "inline-grid", "inline-table"}
 )
+_FLEX_DISPLAYS = frozenset({"flex", "inline-flex"})
 _INLINE_LEVEL_DISPLAYS = frozenset(
     {"inline", "inline-block", "inline-table", "inline-flex", "inline-grid"}
 )
@@ -116,6 +117,18 @@ _ANONYMOUS_OVERRIDES: dict[str, Any] = {
     "filter": "none",
     "overflow-x": "visible",
     "overflow-y": "visible",
+    "flex-direction": "row",
+    "flex-wrap": "nowrap",
+    "flex-grow": 0.0,
+    "flex-shrink": 1.0,
+    "flex-basis": "auto",
+    "order": 0,
+    "justify-content": "normal",
+    "align-items": "normal",
+    "align-self": "auto",
+    "align-content": "normal",
+    "row-gap": "normal",
+    "column-gap": "normal",
 }
 
 _FALLBACK_STYLE_DICT: dict[str, Any] = {
@@ -174,6 +187,7 @@ class Box:
         "has_paint_float",
         "has_stacking",
         "is_abs_pos",
+        "is_flex_item",
         "is_float",
         "margin",
         "padding",
@@ -198,6 +212,7 @@ class Box:
         # but takes no space in its parent's flow.
         self.is_float: bool = False
         self.is_abs_pos: bool = False
+        self.is_flex_item: bool = False
         self.abs_static_inline: bool = False
         # Whether a float lives in this box's subtree without crossing a
         # box that always establishes a block formatting context.
@@ -327,7 +342,9 @@ class BlockBox(Box):
     """A block-level or atomic inline-level block container box."""
 
     __slots__ = (
+        "flex_items",
         "is_anonymous",
+        "is_flex",
         "is_inline_block",
         "lines",
         "marker",
@@ -343,12 +360,15 @@ class BlockBox(Box):
         *,
         is_anonymous: bool = False,
         is_inline_block: bool = False,
+        is_flex: bool = False,
         pseudo_element: str | None = None,
         children: list[Box] | None = None,
     ) -> None:
         super().__init__(element, style, children)
         self.is_anonymous = is_anonymous
         self.is_inline_block = is_inline_block
+        self.is_flex = is_flex
+        self.flex_items: list[Box] = []
         self.pseudo_element = pseudo_element
         self.lines: list[LineBox] = []
         self.marker: MarkerBox | None = None
@@ -439,6 +459,8 @@ def _creates_stacking_context_style(style: Mapping[str, Any]) -> bool:
 def _box_needs_stacking(box: Box) -> bool:
     if box.has_stacking or box.is_abs_pos:
         return True
+    if box.is_flex_item and box.style["z-index"] != "auto":
+        return True
     if isinstance(box, (BlockBox, InlineBox, ReplacedBox)):
         if box.style["position"] != "static":
             return True
@@ -485,17 +507,20 @@ def _adopt(parent: Box, child: Box) -> None:
         parent.has_float = True
     if child.is_float or (
         child.has_paint_float
+        and not child.is_flex_item
         and not (isinstance(child, BlockBox) and child.is_inline_block)
     ):
         parent.has_paint_float = True
     if child.is_abs_pos or child.has_abs_pos:
         parent.has_abs_pos = True
-    if child.has_stacking:
+    if child.has_stacking or (child.is_flex_item and child.style["z-index"] != "auto"):
         parent.has_stacking = True
 
 
 def _always_bfc(box: Box) -> bool:
     """Whether ``box`` always establishes a BFC, so floats inside stay inside."""
+    if box.is_flex_item:
+        return True
     if isinstance(box, BlockBox):
         return box.is_inline_block or box.style["display"] in _ALWAYS_BFC_DISPLAYS
     return isinstance(box, ReplacedBox)
@@ -641,6 +666,7 @@ def _pseudo_box(
     pseudo: str,
     quote_depth: list[int],
     parent_style: Mapping[str, Any] | None = None,
+    parent_is_flex: bool = False,
 ) -> Box | None:
     """Build a ``::before`` or ``::after`` box if ``content`` generates one."""
     pstyle = resolver.computed_style(element, pseudo)
@@ -660,25 +686,39 @@ def _pseudo_box(
                 resolver, element, parent_style, pseudo
             )
         return abs_box
-    if pstyle["float"] != "none":
+    if pstyle["float"] != "none" and not parent_is_flex:
         floated = BlockBox(element, pstyle, pseudo_element=pseudo, children=[text_box])
         floated.is_float = True
         if pstyle["position"] != "static" or _creates_stacking_context_style(pstyle):
             floated.has_stacking = True
         return floated
-    if pdisplay in _BLOCK_DISPLAYS:
-        b = BlockBox(element, pstyle, pseudo_element=pseudo, children=[text_box])
+    is_flex_pseudo = pdisplay in _FLEX_DISPLAYS
+    if pdisplay in _BLOCK_DISPLAYS or parent_is_flex:
+        b: Box = BlockBox(
+            element,
+            pstyle,
+            is_flex=is_flex_pseudo,
+            pseudo_element=pseudo,
+            children=[text_box],
+        )
     elif pdisplay in _INLINE_BLOCK_DISPLAYS:
         b = BlockBox(
             element,
             pstyle,
             is_inline_block=True,
+            is_flex=is_flex_pseudo,
             pseudo_element=pseudo,
             children=[text_box],
         )
     else:
         b = InlineBox(element, pstyle, pseudo_element=pseudo, children=[text_box])
-    if pstyle["position"] != "static" or _creates_stacking_context_style(pstyle):
+    if parent_is_flex:
+        b.is_flex_item = True
+    if (
+        pstyle["position"] != "static"
+        or _creates_stacking_context_style(pstyle)
+        or (parent_is_flex and pstyle["z-index"] != "auto")
+    ):
         b.has_stacking = True
     return b
 
@@ -713,6 +753,66 @@ def _propagate_inline_run_flags(target: Box, run: list[Box]) -> None:
     )
     target.has_abs_pos = any(b.is_abs_pos or b.has_abs_pos for b in run)
     target.has_stacking = any(b.has_stacking for b in run)
+
+
+def _finalize_flex_children(block: BlockBox) -> None:
+    """Wrap inline runs in anonymous block flex items and record ``flex_items``."""
+    children = block.children
+    if not children:
+        block.flex_items = []
+        return
+
+    new_children: list[Box] = []
+    inline_run: list[Box] = []
+    anon_style: Mapping[str, Any] | None = None
+
+    def _flush_run() -> None:
+        nonlocal anon_style
+        if not inline_run:
+            return
+        if not _is_whitespace_only_inline_run(inline_run):
+            if anon_style is None:
+                anon_style = _AnonymousStyle(block.style)
+            wrapper = BlockBox(
+                None,
+                anon_style,
+                is_anonymous=True,
+                children=list(inline_run),
+            )
+            wrapper.is_flex_item = True
+            _propagate_inline_run_flags(wrapper, wrapper.children)
+            new_children.append(wrapper)
+        inline_run.clear()
+
+    for child in children:
+        if child.is_abs_pos:
+            new_children.append(child)
+        elif isinstance(child, (BlockBox, ReplacedBox)) and child.is_flex_item:
+            _flush_run()
+            new_children.append(child)
+        else:
+            inline_run.append(child)
+
+    _flush_run()
+
+    items: list[Box] = []
+    has_nonzero_order = False
+    for child in new_children:
+        if child.is_abs_pos:
+            continue
+        child.is_flex_item = True
+        if child.style["z-index"] != "auto":
+            child.has_stacking = True
+            block.has_stacking = True
+        if child.style["order"] != 0:
+            has_nonzero_order = True
+        items.append(child)
+
+    if has_nonzero_order and len(items) > 1:
+        items.sort(key=lambda item: item.style["order"])
+
+    block.children = new_children
+    block.flex_items = items
 
 
 def _finalize_block_children(block: BlockBox) -> None:
@@ -912,17 +1012,27 @@ def build_box_tree(
 
         if kind == "exit":
             _, element, box, parent_box, el_style, pushed_list = frame
+            target_parent = box if box is not None else parent_box
             after_box = _pseudo_box(
-                element, resolver, "::after", quote_depth, parent_style=el_style
+                element,
+                resolver,
+                "::after",
+                quote_depth,
+                parent_style=el_style,
+                parent_is_flex=isinstance(target_parent, BlockBox)
+                and target_parent.is_flex,
             )
             if after_box is not None:
-                _adopt(box if box is not None else parent_box, after_box)
+                _adopt(target_parent, after_box)
 
             if pushed_list:
                 list_counters.pop()
 
             if isinstance(box, BlockBox):
-                _finalize_block_children(box)
+                if box.is_flex:
+                    _finalize_flex_children(box)
+                else:
+                    _finalize_block_children(box)
                 _adopt(parent_box, box)
             elif isinstance(box, InlineBox):
                 parent_box.children.extend(_split_inline_around_blocks(box))
@@ -963,18 +1073,27 @@ def build_box_tree(
 
         local_name = node.local_name
 
+        parent_is_flex = isinstance(parent_box, BlockBox) and parent_box.is_flex
+
         if display == "contents":
             children = list(node.child_nodes)
             pushed_list = local_name in ("ul", "ol", "menu")
             if pushed_list:
                 list_counters.append(_list_counter(node, el_style))
             before_box = _pseudo_box(
-                node, resolver, "::before", quote_depth, parent_style=parent_style
+                node,
+                resolver,
+                "::before",
+                quote_depth,
+                parent_style=parent_style,
+                parent_is_flex=parent_is_flex,
             )
             if before_box is not None:
                 _adopt(parent_box, before_box)
             stack.append(("exit", node, None, parent_box, el_style, pushed_list))
-            child_align = _align_for_element(node) or block_align
+            child_align = (
+                None if parent_is_flex else (_align_for_element(node) or block_align)
+            )
             for child in reversed(children):
                 stack.append(("enter", child, parent_box, el_style, child_align))
             continue
@@ -985,11 +1104,22 @@ def build_box_tree(
         )
         is_float = (
             not is_abs_pos
+            and not parent_is_flex
             and el_style["float"] != "none"
             and parent_box is not dummy_parent
         )
         if local_name == "br":
-            parent_box.children.append(LineBreakBox(node, el_style))
+            if parent_is_flex and not is_abs_pos:
+                br_box = BlockBox(
+                    node,
+                    el_style,
+                    children=[LineBreakBox(node, el_style)],
+                )
+                br_box.is_flex_item = True
+                br_box.has_stacking = style_stacking or (el_style["z-index"] != "auto")
+                _adopt(parent_box, br_box)
+            else:
+                parent_box.children.append(LineBreakBox(node, el_style))
             continue
 
         if local_name == "img":
@@ -1003,11 +1133,17 @@ def build_box_tree(
                     node,
                     el_style,
                     img,
-                    is_block=(display in _BLOCK_DISPLAYS) or is_float or is_abs_pos,
+                    is_block=(display in _BLOCK_DISPLAYS)
+                    or is_float
+                    or is_abs_pos
+                    or parent_is_flex,
                 )
                 replaced.is_float = is_float
                 replaced.is_abs_pos = is_abs_pos
-                replaced.has_stacking = style_stacking
+                replaced.is_flex_item = parent_is_flex and not is_abs_pos
+                replaced.has_stacking = style_stacking or (
+                    replaced.is_flex_item and el_style["z-index"] != "auto"
+                )
                 if is_abs_pos:
                     replaced.abs_static_inline = _pre_blockify_inline(
                         resolver, node, parent_style
@@ -1016,6 +1152,7 @@ def build_box_tree(
                     replaced.is_block
                     and not is_float
                     and not is_abs_pos
+                    and not replaced.is_flex_item
                     and block_align is not None
                     and not _has_applicable_align(node)
                 ):
@@ -1025,11 +1162,14 @@ def build_box_tree(
                 alt = node.get_attribute("alt")
                 if alt:
                     alt_text = TextBox(node, el_style, f"[{alt}]")
-                    if is_float or is_abs_pos:
+                    if is_float or is_abs_pos or (parent_is_flex and not is_abs_pos):
                         alt_box = BlockBox(node, el_style)
                         alt_box.is_float = is_float
                         alt_box.is_abs_pos = is_abs_pos
-                        alt_box.has_stacking = style_stacking
+                        alt_box.is_flex_item = parent_is_flex and not is_abs_pos
+                        alt_box.has_stacking = style_stacking or (
+                            alt_box.is_flex_item and el_style["z-index"] != "auto"
+                        )
                         if is_abs_pos:
                             alt_box.abs_static_inline = _pre_blockify_inline(
                                 resolver, node, parent_style
@@ -1042,18 +1182,28 @@ def build_box_tree(
 
         is_block = display in _BLOCK_DISPLAYS
         is_inline_block = display in _INLINE_BLOCK_DISPLAYS
+        is_flex = display in _FLEX_DISPLAYS
         box: Box = (
             BlockBox(
                 node,
                 el_style,
-                is_inline_block=is_inline_block and not is_float and not is_abs_pos,
+                is_inline_block=(
+                    is_inline_block
+                    and not is_float
+                    and not is_abs_pos
+                    and not parent_is_flex
+                ),
+                is_flex=is_flex,
             )
-            if (is_block or is_inline_block or is_float or is_abs_pos)
+            if (is_block or is_inline_block or is_float or is_abs_pos or parent_is_flex)
             else InlineBox(node, el_style)
         )
         box.is_float = is_float
         box.is_abs_pos = is_abs_pos
-        box.has_stacking = style_stacking
+        box.is_flex_item = parent_is_flex and not is_abs_pos
+        box.has_stacking = style_stacking or (
+            box.is_flex_item and el_style["z-index"] != "auto"
+        )
         if is_abs_pos:
             box.abs_static_inline = _pre_blockify_inline(resolver, node, parent_style)
         if (
@@ -1061,6 +1211,7 @@ def build_box_tree(
             and not box.is_inline_block
             and not is_float
             and not is_abs_pos
+            and not box.is_flex_item
             and block_align is not None
             and not _has_applicable_align(node)
         ):
@@ -1108,13 +1259,18 @@ def build_box_tree(
             list_counters.append(_list_counter(node, el_style))
 
         before_box = _pseudo_box(
-            node, resolver, "::before", quote_depth, parent_style=el_style
+            node,
+            resolver,
+            "::before",
+            quote_depth,
+            parent_style=el_style,
+            parent_is_flex=is_flex,
         )
         if before_box is not None:
             _adopt(box, before_box)
 
         stack.append(("exit", node, box, parent_box, el_style, pushed_list))
-        child_align = _align_for_element(node) or block_align
+        child_align = None if is_flex else (_align_for_element(node) or block_align)
         for child in reversed(list(node.child_nodes)):
             stack.append(("enter", child, box, el_style, child_align))
 

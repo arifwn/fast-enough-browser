@@ -688,3 +688,126 @@ def test_hostile_position_values_bounded() -> None:
     assert elapsed < 2.0
     assert grid.truncated
     assert len(grid.rows) <= 200
+
+
+@pytest.mark.parametrize("wrap_mode", ["nowrap", "wrap"])
+def test_10000_flex_items_in_one_row_linear(wrap_mode: str) -> None:
+    def make_doc(n: int) -> dom.Document:
+        items = "".join(
+            '<div style="flex:0 1 20px;height:10px"></div>' for _ in range(n)
+        )
+        return dom.parse(
+            f'<body style="margin:0"><div style="display:flex;flex-wrap:{wrap_mode};width:400px">{items}</div></body>'
+        )
+
+    small_doc = make_doc(1_000)
+    large_doc = make_doc(4_000)
+
+    def run(doc: dom.Document) -> None:
+        page = renderer.Page(doc, viewport_width=400.0, viewport_height=400.0)
+        page.layout(width=400.0)
+        page.display_list(width=400.0)
+
+    small_t, large_t = _best_times(run, small_doc, large_doc)
+    assert large_t < small_t * 8.0, (
+        f"4x flex items ({wrap_mode}) took {large_t / small_t:.2f}x as long"
+    )
+    run(make_doc(10_000))
+
+
+@pytest.mark.parametrize("mode", ["row", "column", "alternating"])
+def test_10000_nested_flex_containers_linear(mode: str) -> None:
+    def make_doc(n: int) -> dom.Document:
+        parts = ['<body style="margin:0">']
+        for i in range(n):
+            fdir = (
+                "row"
+                if mode == "row"
+                else (
+                    "column"
+                    if mode == "column"
+                    else ("row" if i % 2 == 0 else "column")
+                )
+            )
+            parts.append(
+                f'<div style="display:flex;flex-direction:{fdir};align-items:stretch;flex:1">'
+            )
+        parts.append('<div style="flex:1;height:10px">leaf</div>')
+        parts.append("</div>" * n + "</body>")
+        return dom.parse("".join(parts))
+
+    small_doc = make_doc(1_000)
+    large_doc = make_doc(4_000)
+
+    def run(doc: dom.Document) -> None:
+        page = renderer.Page(doc, viewport_width=400.0, viewport_height=400.0)
+        page.layout(width=400.0)
+        page.display_list(width=400.0)
+
+    small_t, large_t = _best_times(run, small_doc, large_doc)
+    assert large_t < small_t * 8.0, (
+        f"4x nested flex ({mode}) took {large_t / small_t:.2f}x as long"
+    )
+    doc_10k = make_doc(10_000)
+    grid = renderer.TextBackend(columns=40).render(renderer.Page(doc_10k))
+    assert "leaf" in grid.to_string()
+
+
+def test_10000_flex_items_random_order_and_z_index_linear() -> None:
+    import random
+
+    def make_doc(n: int) -> dom.Document:
+        rng = random.Random(20261211)
+        items = "".join(
+            f'<div style="order:{rng.randint(-50, 50)};z-index:{rng.randint(-10, 10)};width:10px;height:10px"></div>'
+            for _ in range(n)
+        )
+        return dom.parse(
+            f'<body style="margin:0"><div style="display:flex;flex-wrap:wrap;width:400px">{items}</div></body>'
+        )
+
+    small_doc = make_doc(1_000)
+    large_doc = make_doc(4_000)
+
+    def run(doc: dom.Document) -> None:
+        page = renderer.Page(doc, viewport_width=400.0, viewport_height=400.0)
+        page.layout(width=400.0)
+        page.display_list(width=400.0)
+
+    small_t, large_t = _best_times(run, small_doc, large_doc)
+    assert large_t < small_t * 8.0, (
+        f"4x random order/z-index flex took {large_t / small_t:.2f}x as long"
+    )
+    run(make_doc(10_000))
+
+
+def test_hostile_flex_values_bounded_and_finite() -> None:
+    import math
+
+    html = """
+    <body style="margin:0">
+      <div style="display:flex;width:200px;gap:1e9px">
+        <div style="flex-grow:1e300;flex-basis:10px;order:2147483647;height:20px">a</div>
+        <div style="flex-shrink:1e-300;flex-basis:1e9px;order:-2147483648;height:20px">b</div>
+        <div style="flex:1;height:20px">c</div>
+      </div>
+    </body>
+    """
+    t0 = time.monotonic()
+    page = renderer.Page(dom.parse(html), viewport_width=200.0, viewport_height=200.0)
+    root = page.layout(width=200.0)
+    stack = [root]
+    while stack:
+        box = stack.pop()
+        bb = box.border_box
+        assert all(math.isfinite(v) for v in (bb.x, bb.y, bb.width, bb.height))
+        if hasattr(box, "children"):
+            stack.extend(box.children)
+    buf = renderer.RasterBackend(200, 200)
+    page.paint(buf)
+    grid = renderer.TextBackend(
+        columns=40, max_rows=200, max_width=200, max_cells=10_000
+    ).render(page)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 2.0
+    assert len(grid.rows) <= 200

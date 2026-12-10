@@ -21,6 +21,7 @@ from ..boxes import BlockBox, Box, InlineBox, ReplacedBox
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
 from ._lengths import has_percentage as _has_percentage
+from .flex import layout_flex_container
 from .float import FloatContext, FloatEnv, logical_float_side
 from .inline import layout_inline
 from .intrinsic import IntrinsicSizes, compute_intrinsic_sizes, resolve_fit_content
@@ -491,6 +492,7 @@ class _BlockState:
         "content_h",
         "content_w",
         "definite_h",
+        "first_line_baseline",
         "inline_h",
         "is_bfc",
         "is_root",
@@ -516,6 +518,7 @@ class _BlockState:
         self.box = box
         self.is_root = is_root
         self.is_bfc = False
+        self.first_line_baseline: float | None = None
         self.last_line_baseline: float | None = None
         self.content_w = 0.0
         self.content_h = 0.0
@@ -649,6 +652,9 @@ def _finalize_block_container(
             inline_block_baselines=inline_block_baselines,
             static_pos=static_pos,
         )
+        st.first_line_baseline = (
+            st.bor_t + st.pad_t + box.lines[0].baseline if box.lines else None
+        )
         st.last_line_baseline = (
             st.bor_t + st.pad_t + box.lines[-1].baseline if box.lines else None
         )
@@ -778,6 +784,12 @@ def _finalize_block_container(
 
     raw_h = auto_h if st.definite_h is None else st.definite_h
     st.content_h = _clamp_height(st, raw_h)
+    for idx, cst in enumerate(child_states):
+        if cst.first_line_baseline is not None:
+            st.first_line_baseline = (
+                st.bor_t + st.pad_t + st.child_rel_y[idx] + cst.first_line_baseline
+            )
+            break
     for idx in range(len(child_states) - 1, -1, -1):
         cst = child_states[idx]
         if cst.last_line_baseline is not None:
@@ -826,9 +838,12 @@ class _Ctx:
 
     __slots__ = (
         "cb_info",
+        "first_baselines",
+        "flex_measure_cache",
         "force_wrap",
         "ib_baselines",
         "intrinsic_cache",
+        "last_baselines",
         "measurer",
         "overflow_prop",
         "record_pos",
@@ -850,6 +865,12 @@ class _Ctx:
         self.states: dict[int, _BlockState] = {}
         self.intrinsic_cache: dict[int, IntrinsicSizes] = {}
         self.ib_baselines: dict[int, float] = {}
+        self.first_baselines: dict[int, float] = {}
+        self.last_baselines: dict[int, float] = {}
+        self.flex_measure_cache: dict[
+            tuple[int, float, float | None],
+            tuple[Any, float, float, float | None, float | None],
+        ] = {}
         self.static_pos: dict[int, tuple[float, float]] = {}
         self.cb_info: dict[int, tuple[float, float | None]] = {}
 
@@ -1106,6 +1127,7 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
     chain: list[_BlockState] = []
     y = 0.0
     pending: tuple[float, float] | None = None
+    first_bl: float | None = None
     last_bl: float | None = None
     root_ct = rst.bor_t + rst.pad_t
 
@@ -1332,6 +1354,8 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
             kst = states[id(kid)]
             subframes.append((fr, left + kst.mar_l + ox0, y_try + oy0))
             kh = kst.bor_t + kst.pad_t + kst.content_h + kst.pad_b + kst.bor_b
+            if kst.first_line_baseline is not None and first_bl is None:
+                first_bl = y_try + kst.first_line_baseline
             if kst.last_line_baseline is not None:
                 last_bl = y_try + kst.last_line_baseline
             y = y_try + kh
@@ -1402,6 +1426,8 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
         st.inline_h = ih
         ifcs.append((kid, st, jframes))
         if kid.lines:
+            if first_bl is None:
+                first_bl = ty + kid.lines[0].baseline
             last_bl = ty + kid.lines[-1].baseline
         finish(kid, st, True, ih)
 
@@ -1436,7 +1462,13 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
                 content_x - marker_w, marker_y, marker_w, marker_h
             )
 
+    rst.first_line_baseline = first_bl
     rst.last_line_baseline = last_bl
+    if root.overflow_clip == 0:
+        if first_bl is not None:
+            ctx.first_baselines[id(root)] = first_bl
+        if last_bl is not None:
+            ctx.last_baselines[id(root)] = last_bl
     if root.is_inline_block:
         border_h = rst.bor_t + rst.pad_t + rst.content_h + rst.pad_b + rst.bor_b
         if root.overflow_clip == 0 and last_bl is not None:
@@ -1497,6 +1529,11 @@ def _frame(
                 inline_block_baselines=ib_baselines,
                 static_pos=ctx.static_pos if ctx.record_pos else None,
             )
+            if box.overflow_clip == 0:
+                if st.first_line_baseline is not None:
+                    ctx.first_baselines[id(box)] = st.first_line_baseline
+                if st.last_line_baseline is not None:
+                    ctx.last_baselines[id(box)] = st.last_line_baseline
             if box.is_inline_block:
                 border_w = st.bor_l + st.pad_l + st.content_w + st.pad_r + st.bor_r
                 border_h = st.bor_t + st.pad_t + st.content_h + st.pad_b + st.bor_b
@@ -1526,7 +1563,11 @@ def _frame(
                 "clip",
             )
             st.is_bfc = _establishes_bfc(box, is_root, overflow_bfc=overflow_bfc)
-        if st.is_bfc and box.has_float and box is not root:
+        if (
+            st.is_bfc
+            and (box.has_float or (isinstance(box, BlockBox) and box.is_flex))
+            and box is not root
+        ):
             job_frames[id(box)] = yield _frame(
                 ctx, box, containing_w, parent_def_h, parent_align, parent_dir, False
             )
@@ -1633,10 +1674,20 @@ def _frame(
             st.definite_h = abs_size[1]
             st.mar_t = 0.0
             st.mar_b = 0.0
-            st.min_h = 0.0
-            st.max_h = None
+            if abs_size[1] is not None:
+                st.min_h = 0.0
+                st.max_h = None
 
         states[id(box)] = st
+
+        if box is root and isinstance(box, BlockBox) and box.is_flex:
+            ox = st.mar_l if (is_root and abs_size is None) else 0.0
+            oy = st.mar_t if (is_root and abs_size is None) else 0.0
+            return (
+                yield layout_flex_container(
+                    ctx, box, st, ox, oy, is_root, _Frame, _frame
+                )
+            )
 
         if box is root and box.has_float:
             ox = st.mar_l if (is_root and abs_size is None) else 0.0

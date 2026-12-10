@@ -2909,12 +2909,19 @@ def _compute_float(value, context):
     return value
 
 
+_BLOCKIFYING_CONTAINERS = frozenset({"flex", "inline-flex", "grid", "inline-grid"})
+
+
 def _compute_display(value, context):
     if value not in _BLOCKIFY:
         return value
     out_of_flow = context.computed.get("position") in ("absolute", "fixed")
     floating = context.computed.get("float", "none") != "none"
-    if context.is_root or out_of_flow or floating:
+    in_flex_or_grid = (
+        context.parent is not None
+        and getattr(context.parent, "_layout_display", None) in _BLOCKIFYING_CONTAINERS
+    )
+    if context.is_root or out_of_flow or floating or in_flex_or_grid:
         return _BLOCKIFY[value]
     return value
 

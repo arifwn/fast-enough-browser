@@ -20,6 +20,8 @@ def creates_stacking_context(box: Box, *, is_root: bool = False) -> bool:
     if not isinstance(box, (BlockBox, InlineBox, ReplacedBox)):
         return False
     style = box.style
+    if box.is_flex_item and style["z-index"] != "auto":
+        return True
     pos = style["position"]
     if pos in ("fixed", "sticky"):
         return True
@@ -123,7 +125,15 @@ def build_stacking_tree(root: BlockBox) -> StackingContext:
                     if isinstance(child, (BlockBox, InlineBox, ReplacedBox)):
                         stack.append((child, next_sc, owner_block, next_inline_owner))
         elif isinstance(box, BlockBox) and box.children:
-            for child in reversed(box.children):
+            children = box.children
+            if box.is_flex and any(
+                not c.is_abs_pos and c.style["order"] != 0 for c in children
+            ):
+                children = sorted(
+                    children,
+                    key=lambda c: 0 if c.is_abs_pos else c.style["order"],
+                )
+            for child in reversed(children):
                 if isinstance(child, (BlockBox, InlineBox, ReplacedBox)):
                     stack.append((child, next_sc, box, None))
 
