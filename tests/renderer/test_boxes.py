@@ -152,7 +152,5 @@ def test_marker_inside_and_custom_content() -> None:
 def test_fallback_display_types(display: str) -> None:
     root = _build(f"<div style='display: {display}'>x</div>")
     el = root.children[0].children[0]
-    if display.startswith("inline"):
-        assert isinstance(el, renderer.InlineBox)
-    else:
-        assert isinstance(el, renderer.BlockBox)
+    assert isinstance(el, renderer.BlockBox)
+    assert el.is_inline_block is display.startswith("inline")

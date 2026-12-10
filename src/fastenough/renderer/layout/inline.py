@@ -77,7 +77,9 @@ def _collect_inline_items(
             stack.append(("exit", box, ancestors))
             for child in reversed(box.children):
                 stack.append(("enter", child, next_ancestors))
-        elif isinstance(box, (TextBox, MarkerBox, LineBreakBox, ReplacedBox)):
+        elif isinstance(box, (TextBox, MarkerBox, LineBreakBox, ReplacedBox)) or (
+            isinstance(box, BlockBox) and box.is_inline_block
+        ):
             items.append(("leaf", box, ancestors))
     return items
 
@@ -139,6 +141,7 @@ def _flush_line(
     is_last_line: bool,
     measurer: TextMeasurer,
     extents_cache: dict[int, tuple[float, float]] | None = None,
+    inline_block_baselines: Mapping[int, float] | None = None,
 ) -> tuple[LineBox, float]:
     """Finalize one ``LineBox`` at vertical offset ``y`` with alignment applied."""
     # Trim trailing collapsible spaces (even if followed by inline_end chrome).
@@ -168,6 +171,19 @@ def _flush_line(
             assert isinstance(it.box, ReplacedBox)
             above = it.box.margin.top + it.box.border_box.height + it.box.margin.bottom
             max_above = max(max_above, above)
+        elif it.kind == "inline_block":
+            assert isinstance(it.box, BlockBox)
+            total_h = (
+                it.box.margin.top + it.box.border_box.height + it.box.margin.bottom
+            )
+            above = (
+                inline_block_baselines.get(id(it.box), total_h)
+                if inline_block_baselines is not None
+                else total_h
+            )
+            below = total_h - above
+            max_above = max(max_above, above)
+            max_below = max(max_below, below)
         else:
             sid = id(it.style)
             if sid not in seen_styles:
@@ -305,6 +321,38 @@ def _flush_line(
             cx = it_end
             continue
 
+        if it.kind == "inline_block":
+            assert isinstance(it.box, BlockBox)
+            if pending_box is not None:
+                _emit_pending()
+                pending_box = None
+            ib = it.box
+            rb = ib.border_box
+            total_h = ib.margin.top + rb.height + ib.margin.bottom
+            above = (
+                inline_block_baselines.get(id(ib), total_h)
+                if inline_block_baselines is not None
+                else total_h
+            )
+            ib.border_box = Rect(
+                cx + ib.margin.left,
+                baseline - above + ib.margin.top,
+                rb.width,
+                rb.height,
+            )
+            fragments.append(
+                InlineFragment(
+                    "",
+                    ib.border_box,
+                    it.style,
+                    ib,
+                    it.ancestors,
+                    baseline=baseline,
+                )
+            )
+            cx = it_end
+            continue
+
         if it.is_tab or it.is_space:
             if pending_box is not None:
                 _emit_pending()
@@ -375,6 +423,7 @@ def layout_inline(
     resolved_align: str,
     *,
     force_wrap: bool = False,
+    inline_block_baselines: Mapping[int, float] | None = None,
 ) -> float:
     """Lay out ``block``'s inline children into ``block.lines``.
 
@@ -435,6 +484,7 @@ def layout_inline(
             is_last_line=is_last_line,
             measurer=measurer,
             extents_cache=extents_cache,
+            inline_block_baselines=inline_block_baselines,
         )
         lines.append(line_box)
         y += lh
@@ -642,6 +692,24 @@ def layout_inline(
             _commit_run()
             _flush_current(forced_break=True, is_last_line=False)
             prev_was_space = True
+            prev_char = ""
+            continue
+
+        if isinstance(box, BlockBox) and box.is_inline_block:
+            total_w = box.margin.left + box.border_box.width + box.margin.right
+            run_items.append(
+                _LineItem(
+                    "",
+                    total_w,
+                    box.style,
+                    box,
+                    ancestors,
+                    is_space=False,
+                    kind="inline_block",
+                )
+            )
+            run_width += total_w
+            prev_was_space = False
             prev_char = ""
             continue
 

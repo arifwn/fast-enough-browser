@@ -10,6 +10,9 @@ CSS pixel page coordinates:
 - :class:`DrawText`: text run positioned at its baseline start, carrying a
   :class:`FontSpec` with enough metadata for raster and PDF backends.
 - :class:`DrawLine`: line segment (used for text decorations).
+- :class:`DrawImage`: single image rectangle (with optional source crop).
+- :class:`DrawTiledImage`: tiled background image layer (clip rect, tile origin,
+  tile size, spacing, and repeat flags).
 - :class:`PushClip` / :class:`PopClip`: axis-aligned clip rectangle stack.
 
 Colors are ``(r, g, b, a)`` integer tuples in ``0..255`` with straight
@@ -25,7 +28,7 @@ from typing import Any, TypeAlias
 
 from fastenough.css import values
 
-from .geometry import Edges, Point, Rect
+from .geometry import Edges, Point, Rect, Size
 from .images import Image
 
 RGBA: TypeAlias = tuple[int, int, int, int]
@@ -38,6 +41,7 @@ __all__ = [
     "DrawImage",
     "DrawLine",
     "DrawText",
+    "DrawTiledImage",
     "FillCanvas",
     "FillRect",
     "FontSpec",
@@ -84,6 +88,9 @@ def _fmt_color(c: RGBA | None) -> str:
     if c is None:
         return "none"
     return f"rgba({c[0]}, {c[1]}, {c[2]}, {c[3]})"
+
+
+_ZERO_SIZE = Size(0.0, 0.0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,6 +163,19 @@ class DrawImage:
 
 
 @dataclass(frozen=True, slots=True)
+class DrawTiledImage:
+    """Draw ``image`` as a tiled background layer inside ``clip_rect`` (or canvas)."""
+
+    image: Image
+    clip_rect: Rect | None
+    origin: Point
+    tile_size: Size
+    spacing: Size = _ZERO_SIZE
+    repeat_x: bool = True
+    repeat_y: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class PushClip:
     """Push an axis-aligned clip rectangle onto the clip stack."""
 
@@ -174,6 +194,7 @@ DisplayCommand: TypeAlias = (
     | DrawText
     | DrawLine
     | DrawImage
+    | DrawTiledImage
     | PushClip
     | PopClip
 )
@@ -210,6 +231,15 @@ def _dump_command(cmd: DisplayCommand) -> str:
         if cmd.source_rect is not None:
             return f"{base} src={_fmt_rect(cmd.source_rect)}"
         return base
+    if isinstance(cmd, DrawTiledImage):
+        clip_s = "canvas" if cmd.clip_rect is None else _fmt_rect(cmd.clip_rect)
+        return (
+            f"DrawTiledImage {cmd.image.width}x{cmd.image.height} clip={clip_s} "
+            f"origin=({_fmt_num(cmd.origin.x)}, {_fmt_num(cmd.origin.y)}) "
+            f"tile=({_fmt_num(cmd.tile_size.width)}, {_fmt_num(cmd.tile_size.height)}) "
+            f"spacing=({_fmt_num(cmd.spacing.width)}, {_fmt_num(cmd.spacing.height)}) "
+            f"repeat=({cmd.repeat_x}, {cmd.repeat_y})"
+        )
     if isinstance(cmd, PushClip):
         return f"PushClip {_fmt_rect(cmd.rect)}"
     return "PopClip"

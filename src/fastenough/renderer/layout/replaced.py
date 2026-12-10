@@ -21,6 +21,8 @@ __all__ = [
     "compute_replaced_size",
 ]
 
+_SIZING_KEYWORDS = frozenset({"min-content", "max-content", "fit-content"})
+
 
 def _has_percentage(val: Any) -> bool:
     if isinstance(val, values.Percentage):
@@ -47,7 +49,7 @@ def _resolve_dim(
     is_border_box: bool,
 ) -> float | None:
     raw = css_val
-    if raw is None or raw == "auto":
+    if raw is None or raw == "auto" or raw in _SIZING_KEYWORDS:
         return None
     if _has_percentage(raw) and basis is None:
         return None
@@ -111,29 +113,33 @@ def compute_replaced_size(
         w, h = spec_w, spec_h
 
     raw_min_w = style["min-width"]
-    min_w = (
-        0.0
-        if raw_min_w == "auto"
-        else max(
+    if raw_min_w == "auto":
+        min_w = 0.0
+    elif raw_min_w in _SIZING_KEYWORDS:
+        min_w = iw
+    else:
+        min_w = max(
             0.0,
             _resolve_length(raw_min_w, containing_width)
             - (chrome_h if is_border_box else 0.0),
         )
-    )
     raw_max_w = style["max-width"]
-    max_w: float | None = (
-        None
-        if raw_max_w == "none"
-        else max(
+    if raw_max_w == "none":
+        max_w: float | None = None
+    elif raw_max_w in _SIZING_KEYWORDS:
+        max_w = iw
+    else:
+        max_w = max(
             0.0,
             _resolve_length(raw_max_w, containing_width)
             - (chrome_h if is_border_box else 0.0),
         )
-    )
 
     raw_min_h = style["min-height"]
-    if raw_min_h == "auto" or (
-        _has_percentage(raw_min_h) and containing_height is None
+    if (
+        raw_min_h == "auto"
+        or raw_min_h in _SIZING_KEYWORDS
+        or (_has_percentage(raw_min_h) and containing_height is None)
     ):
         min_h = 0.0
     else:
@@ -146,8 +152,10 @@ def compute_replaced_size(
         )
 
     raw_max_h = style["max-height"]
-    if raw_max_h == "none" or (
-        _has_percentage(raw_max_h) and containing_height is None
+    if (
+        raw_max_h == "none"
+        or raw_max_h in _SIZING_KEYWORDS
+        or (_has_percentage(raw_max_h) and containing_height is None)
     ):
         max_h: float | None = None
     else:

@@ -186,7 +186,7 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | `BitmapFontMeasurer` | `TextMeasurer` backed by the bundled Spleen bitmap font. | 0.x |
 | `DisplayList` | Immutable, backend-independent sequence of drawing commands with `.dump()`. | 0.x |
 | `FontSpec` | Font metadata (`size`, `weight`, `style`, `key`) attached to `DrawText`. | 0.x |
-| `FillCanvas`, `FillRect`, `DrawBorder`, `DrawText`, `DrawLine`, `DrawImage`, `PushClip`, `PopClip` | Immutable display list command classes. | 0.x |
+| `FillCanvas`, `FillRect`, `DrawBorder`, `DrawText`, `DrawLine`, `DrawImage`, `DrawTiledImage`, `PushClip`, `PopClip` | Immutable display list command classes. | 0.x |
 | `RasterBackend` | Deterministic software rasterizer into a straight-alpha RGBA `bytearray`, with `.to_image()`. | 0.x |
 | `Image`, `ImageDecodeError`, `scale_image`, `decode_png`, `encode_png`, `write_png` | Pure Python PNG decoder/encoder (`zlib` + `struct`), deterministic integer image scaling, and immutable RGBA `Image`. | 0.x |
 | `TextBackend` | Render a `Page` into a `TextGrid` of styled character cells (`overflow="grow"` or `"wrap"`, `images=`, `max_rows`, `max_width`, `max_cells`, `max_image_cells`). | 0.x |

@@ -123,11 +123,11 @@ class Page:
         self._display_lists: dict[tuple[Any, float, bool], DisplayList] = {}
         self._image_cache: dict[str, Image | None] = {}
 
-    def _load_image(self, src: str) -> Image | None:
+    def _load_image_url(self, src: str, base: str | None = None) -> Image | None:
         cleaned = src.strip(" \t\n\f\r")
         if not cleaned:
             return None
-        resolved = resolve_url(self.base_url, cleaned)
+        resolved = resolve_url(base or self.base_url, cleaned)
         if resolved in self._image_cache:
             return self._image_cache[resolved]
 
@@ -154,6 +154,9 @@ class Page:
 
         self._image_cache[resolved] = img
         return img
+
+    def _load_image(self, src: str) -> Image | None:
+        return self._load_image_url(src, None)
 
     def resolver_for_width(self, width: float) -> css.StyleResolver:
         """Return the ``css.StyleResolver`` for ``width``."""
@@ -254,11 +257,13 @@ class Page:
                     max_y = max(max_y, line.rect.bottom)
                     for frag in line.fragments:
                         max_x = max(max_x, frag.rect.right)
+                        if isinstance(frag.box, BlockBox) and frag.box.is_inline_block:
+                            stack.append(frag.box)
                 if box.marker is not None and box.marker.is_outside:
                     max_x = max(max_x, box.marker.border_box.right)
                     max_y = max(max_y, box.marker.border_box.bottom)
                 for child in box.children:
-                    if isinstance(child, BlockBox) or (
+                    if (isinstance(child, BlockBox) and not child.is_inline_block) or (
                         isinstance(child, ReplacedBox) and child.is_block
                     ):
                         stack.append(child)
@@ -278,7 +283,12 @@ class Page:
             return cached
         root = self.layout(width=w, measurer=m, force_wrap=force_wrap)
         size = self.content_size(width=w, measurer=m, force_wrap=force_wrap)
-        dl = paint_box_tree(root, Size(max(w, size.width), size.height), m)
+        dl = paint_box_tree(
+            root,
+            Size(max(w, size.width), size.height),
+            m,
+            image_loader=self._load_image_url,
+        )
         self._display_lists[cache_key] = dl
         return dl
 

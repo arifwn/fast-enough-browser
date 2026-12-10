@@ -397,3 +397,79 @@ def test_hostile_presentational_numbers_render():
     renderer.TextBackend().render(page)
     page.paint(RasterBackend(400, 300))
     assert time.perf_counter() - start < 10
+
+
+def test_10000_nested_inline_blocks_and_bfcs() -> None:
+    ib_html = "<div style='display:inline-block'>" * 10_000 + "ok" + "</div>" * 10_000
+    doc_ib = dom.parse(ib_html)
+    page_ib = renderer.Page(doc_ib)
+    grid_ib = renderer.TextBackend(columns=40).render(page_ib)
+    assert "ok" in grid_ib.to_string()
+    dl_ib = page_ib.display_list(width=320.0)
+    assert len(dl_ib) > 0
+
+    bfc_html = "<div style='display:flow-root'>" * 10_000 + "bfc" + "</div>" * 10_000
+    doc_bfc = dom.parse(bfc_html)
+    page_bfc = renderer.Page(doc_bfc)
+    grid_bfc = renderer.TextBackend(columns=40).render(page_bfc)
+    assert "bfc" in grid_bfc.to_string()
+
+
+@pytest.mark.slow
+def test_nested_shrink_to_fit_scales_linearly() -> None:
+    def make_doc(n: int) -> dom.Document:
+        html = "<div style='display:inline-block'>" * n + "word " + "</div>" * n
+        return dom.parse(html)
+
+    small_doc = make_doc(500)
+    large_doc = make_doc(2_000)
+
+    def run(doc: dom.Document) -> None:
+        renderer.Page(doc).layout(width=640.0)
+
+    small_t, large_t = _best_times(run, small_doc, large_doc)
+    assert large_t < small_t * 6.0, (
+        f"4x nested shrink-to-fit took {large_t / small_t:.2f}x as long"
+    )
+
+
+def test_1x1_background_tile_over_large_page_fast() -> None:
+    from fastenough.renderer.images import encode_png
+
+    tile = encode_png(1, 1, b"\x10\x20\x30\xff")
+    html = (
+        "<style>body{margin:0}"
+        "div{width:1024px;height:16384px;background-image:url('https://ex/p.png')}"
+        "</style><div></div>"
+    )
+    doc = dom.parse(html)
+    page = renderer.Page(doc, viewport_width=1024.0, loader=lambda _u: tile)
+    dl = page.display_list(width=1024.0)
+    assert len(dl) < 10
+    buf = renderer.RasterBackend(1024, 16_384)
+    t0 = time.perf_counter()
+    buf.draw(dl)
+    dt = time.perf_counter() - t0
+    assert buf.rgba[0:4] == bytearray((0x10, 0x20, 0x30, 255))
+    assert dt < 2.0, f"1x1 tile over 1024x16384 took {dt:.3f}s"
+
+
+def test_huge_background_size_and_position_bounded() -> None:
+    from fastenough.renderer.images import encode_png
+
+    tile = encode_png(2, 2, b"\xff\x00\x00\xff" * 4)
+    html = (
+        "<style>body{margin:0}"
+        "div{width:200px;height:200px;background-image:url('https://ex/p.png');"
+        "background-size:1000000000px 1000000000px;"
+        "background-position:-500000px -500000px;background-repeat:no-repeat}"
+        "</style><div></div>"
+    )
+    doc = dom.parse(html)
+    page = renderer.Page(doc, viewport_width=200.0, loader=lambda _u: tile)
+    buf = renderer.RasterBackend(200, 200)
+    t0 = time.perf_counter()
+    page.paint(buf)
+    dt = time.perf_counter() - t0
+    assert buf.rgba[0:4] == bytearray((255, 0, 0, 255))
+    assert dt < 0.5, f"1e9px background-size took {dt:.3f}s"

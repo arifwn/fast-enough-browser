@@ -61,6 +61,10 @@ _BLOCK_DISPLAYS = frozenset(
     }
 )
 
+_INLINE_BLOCK_DISPLAYS = frozenset(
+    {"inline-block", "inline-flex", "inline-grid", "inline-table"}
+)
+
 _COLLAPSIBLE_WS = frozenset({"normal", "nowrap", "pre-line"})
 # English typographic quotes for ``quotes: auto``; per-language quotes are a gap.
 _DEFAULT_QUOTES: tuple[tuple[str, str], ...] = (
@@ -273,9 +277,9 @@ class MarkerBox(Box):
 
 
 class BlockBox(Box):
-    """A block-level box (block container or anonymous block)."""
+    """A block-level or atomic inline-level block container box."""
 
-    __slots__ = ("is_anonymous", "lines", "marker", "pseudo_element")
+    __slots__ = ("is_anonymous", "is_inline_block", "lines", "marker", "pseudo_element")
 
     def __init__(
         self,
@@ -283,11 +287,13 @@ class BlockBox(Box):
         style: Mapping[str, Any],
         *,
         is_anonymous: bool = False,
+        is_inline_block: bool = False,
         pseudo_element: str | None = None,
         children: list[Box] | None = None,
     ) -> None:
         super().__init__(element, style, children)
         self.is_anonymous = is_anonymous
+        self.is_inline_block = is_inline_block
         self.pseudo_element = pseudo_element
         self.lines: list[LineBox] = []
         self.marker: MarkerBox | None = None
@@ -350,7 +356,9 @@ class ReplacedBox(Box):
 
 
 def _is_block_level(box: Box) -> bool:
-    return isinstance(box, BlockBox) or (isinstance(box, ReplacedBox) and box.is_block)
+    return (isinstance(box, BlockBox) and not box.is_inline_block) or (
+        isinstance(box, ReplacedBox) and box.is_block
+    )
 
 
 def _to_alpha(index: int, *, upper: bool) -> str:
@@ -504,6 +512,14 @@ def _pseudo_box(
     text_box = TextBox(element, pstyle, text)
     if pdisplay in _BLOCK_DISPLAYS:
         return BlockBox(element, pstyle, pseudo_element=pseudo, children=[text_box])
+    if pdisplay in _INLINE_BLOCK_DISPLAYS:
+        return BlockBox(
+            element,
+            pstyle,
+            is_inline_block=True,
+            pseudo_element=pseudo,
+            children=[text_box],
+        )
     return InlineBox(element, pstyle, pseudo_element=pseudo, children=[text_box])
 
 
@@ -716,7 +732,12 @@ def build_box_tree(
             continue
 
         is_block = display in _BLOCK_DISPLAYS
-        box: Box = BlockBox(node, el_style) if is_block else InlineBox(node, el_style)
+        is_inline_block = display in _INLINE_BLOCK_DISPLAYS
+        box: Box = (
+            BlockBox(node, el_style, is_inline_block=is_inline_block)
+            if (is_block or is_inline_block)
+            else InlineBox(node, el_style)
+        )
 
         if display == "list-item" and isinstance(box, BlockBox):
             counter = list_counters[-1]

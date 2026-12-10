@@ -16,19 +16,63 @@ from typing import Any
 
 from fastenough.css import values
 
-from ..boxes import BlockBox, Box, ReplacedBox
+from ..boxes import BlockBox, Box, InlineBox, ReplacedBox
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
 from .inline import layout_inline
+from .intrinsic import IntrinsicSizes, compute_intrinsic_sizes, resolve_fit_content
 from .replaced import compute_replaced_size
 
 __all__ = ["layout_block_tree"]
 
 _ZERO_GROUP: tuple[float, float] = (0.0, 0.0)
+_SIZING_KEYWORDS = frozenset({"min-content", "max-content", "fit-content"})
+_BFC_DISPLAYS = frozenset(
+    {
+        "flow-root",
+        "flex",
+        "grid",
+        "table",
+        "inline-block",
+        "inline-flex",
+        "inline-grid",
+        "inline-table",
+    }
+)
+
+
+def _establishes_bfc(box: BlockBox, is_root: bool) -> bool:
+    """Whether ``box`` establishes a block formatting context (CSS 2.2 §9.4.1)."""
+    # Floats, abspos, table-cell, and flex/grid items will slot in here in steps 2b-5.
+    if is_root or box.is_inline_block:
+        return True
+    if box.is_anonymous:
+        return False
+    style = box.style
+    if style["display"] in _BFC_DISPLAYS:
+        return True
+    return style["overflow-x"] not in ("visible", "clip") or style[
+        "overflow-y"
+    ] not in ("visible", "clip")
 
 
 def _is_block_level(box: Box) -> bool:
-    return isinstance(box, BlockBox) or (isinstance(box, ReplacedBox) and box.is_block)
+    return (isinstance(box, BlockBox) and not box.is_inline_block) or (
+        isinstance(box, ReplacedBox) and box.is_block
+    )
+
+
+def _collect_inline_blocks(children: list[Box]) -> list[BlockBox]:
+    """Iteratively collect ``is_inline_block`` descendants of an IFC."""
+    result: list[BlockBox] = []
+    stack: list[Box] = list(reversed(children))
+    while stack:
+        box = stack.pop()
+        if isinstance(box, InlineBox):
+            stack.extend(reversed(box.children))
+        elif isinstance(box, BlockBox) and box.is_inline_block:
+            result.append(box)
+    return result
 
 
 def _has_percentage(val: Any) -> bool:
@@ -155,10 +199,42 @@ def _solve_horizontal(
     return ml, content_w, mr
 
 
+def _resolve_width_keyword(
+    keyword: str,
+    box: BlockBox,
+    containing_width: float,
+    raw_ml: Any,
+    raw_mr: Any,
+    pad_h: float,
+    bor_h: float,
+    measurer: TextMeasurer,
+    intrinsic_cache: dict[int, IntrinsicSizes],
+) -> float:
+    intrinsic = compute_intrinsic_sizes(box, measurer, intrinsic_cache)
+    if keyword == "min-content":
+        return intrinsic.min_content
+    if keyword == "max-content":
+        return intrinsic.max_content
+    ml_known = (
+        0.0
+        if raw_ml == "auto"
+        else measurer.snap_inline(_resolve_length(raw_ml, containing_width))
+    )
+    mr_known = (
+        0.0
+        if raw_mr == "auto"
+        else measurer.snap_inline(_resolve_length(raw_mr, containing_width))
+    )
+    avail = max(0.0, containing_width - ml_known - mr_known - pad_h - bor_h)
+    return resolve_fit_content(intrinsic, avail)
+
+
 def _compute_horizontal_geometry(
+    box: BlockBox,
     style: Mapping[str, Any],
     containing_width: float,
     measurer: TextMeasurer,
+    intrinsic_cache: dict[int, IntrinsicSizes],
 ) -> tuple[float, float, float, float, float, float, float]:
     """Compute horizontal padding, borders, margins, and content width.
 
@@ -179,9 +255,24 @@ def _compute_horizontal_geometry(
     bor_h = bor_l + bor_r
     is_border_box = style["box-sizing"] == "border-box"
 
+    raw_ml = style["margin-left"]
+    raw_mr = style["margin-right"]
+
     raw_w = style["width"]
     if raw_w == "auto":
         spec_w: float | None = None
+    elif raw_w in _SIZING_KEYWORDS:
+        spec_w = _resolve_width_keyword(
+            raw_w,
+            box,
+            containing_width,
+            raw_ml,
+            raw_mr,
+            pad_h,
+            bor_h,
+            measurer,
+            intrinsic_cache,
+        )
     else:
         w = measurer.snap_inline(_resolve_length(raw_w, containing_width))
         if is_border_box:
@@ -191,6 +282,18 @@ def _compute_horizontal_geometry(
     raw_min_w = style["min-width"]
     if raw_min_w == "auto":
         min_w = 0.0
+    elif raw_min_w in _SIZING_KEYWORDS:
+        min_w = _resolve_width_keyword(
+            raw_min_w,
+            box,
+            containing_width,
+            raw_ml,
+            raw_mr,
+            pad_h,
+            bor_h,
+            measurer,
+            intrinsic_cache,
+        )
     else:
         mw = measurer.snap_inline(_resolve_length(raw_min_w, containing_width))
         if is_border_box:
@@ -200,14 +303,24 @@ def _compute_horizontal_geometry(
     raw_max_w = style["max-width"]
     if raw_max_w == "none":
         max_w: float | None = None
+    elif raw_max_w in _SIZING_KEYWORDS:
+        max_w = _resolve_width_keyword(
+            raw_max_w,
+            box,
+            containing_width,
+            raw_ml,
+            raw_mr,
+            pad_h,
+            bor_h,
+            measurer,
+            intrinsic_cache,
+        )
     else:
         xw = measurer.snap_inline(_resolve_length(raw_max_w, containing_width))
         if is_border_box:
             xw -= pad_h + bor_h
         max_w = max(0.0, xw)
 
-    raw_ml = style["margin-left"]
-    raw_mr = style["margin-right"]
     direction = style["direction"]
 
     ml, content_w, mr = _solve_horizontal(
@@ -226,6 +339,118 @@ def _compute_horizontal_geometry(
     return pad_l, pad_r, bor_l, bor_r, ml, content_w, mr
 
 
+def _compute_inline_block_horizontal_geometry(
+    box: BlockBox,
+    style: Mapping[str, Any],
+    containing_width: float,
+    measurer: TextMeasurer,
+    intrinsic_cache: dict[int, IntrinsicSizes],
+) -> tuple[float, float, float, float, float, float, float]:
+    """Compute horizontal geometry for an ``inline-block`` (CSS 2.2 §10.3.9)."""
+    pad_l = max(
+        0.0,
+        measurer.snap_inline(_resolve_length(style["padding-left"], containing_width)),
+    )
+    pad_r = max(
+        0.0,
+        measurer.snap_inline(_resolve_length(style["padding-right"], containing_width)),
+    )
+    bor_l = max(0.0, measurer.snap_inline(float(style["border-left-width"])))
+    bor_r = max(0.0, measurer.snap_inline(float(style["border-right-width"])))
+
+    raw_ml = style["margin-left"]
+    raw_mr = style["margin-right"]
+    ml = (
+        0.0
+        if raw_ml == "auto"
+        else measurer.snap_inline(_resolve_length(raw_ml, containing_width))
+    )
+    mr = (
+        0.0
+        if raw_mr == "auto"
+        else measurer.snap_inline(_resolve_length(raw_mr, containing_width))
+    )
+
+    pad_h = pad_l + pad_r
+    bor_h = bor_l + bor_r
+    is_border_box = style["box-sizing"] == "border-box"
+
+    raw_w = style["width"]
+    if raw_w == "auto" or raw_w == "fit-content":
+        content_w = _resolve_width_keyword(
+            "fit-content",
+            box,
+            containing_width,
+            raw_ml,
+            raw_mr,
+            pad_h,
+            bor_h,
+            measurer,
+            intrinsic_cache,
+        )
+    elif raw_w in _SIZING_KEYWORDS:
+        content_w = _resolve_width_keyword(
+            raw_w,
+            box,
+            containing_width,
+            raw_ml,
+            raw_mr,
+            pad_h,
+            bor_h,
+            measurer,
+            intrinsic_cache,
+        )
+    else:
+        w = measurer.snap_inline(_resolve_length(raw_w, containing_width))
+        if is_border_box:
+            w -= pad_h + bor_h
+        content_w = max(0.0, w)
+
+    raw_max_w = style["max-width"]
+    if raw_max_w != "none":
+        if raw_max_w in _SIZING_KEYWORDS:
+            max_w = _resolve_width_keyword(
+                raw_max_w,
+                box,
+                containing_width,
+                raw_ml,
+                raw_mr,
+                pad_h,
+                bor_h,
+                measurer,
+                intrinsic_cache,
+            )
+        else:
+            xw = measurer.snap_inline(_resolve_length(raw_max_w, containing_width))
+            if is_border_box:
+                xw -= pad_h + bor_h
+            max_w = max(0.0, xw)
+        content_w = min(content_w, max_w)
+
+    raw_min_w = style["min-width"]
+    if raw_min_w != "auto":
+        if raw_min_w in _SIZING_KEYWORDS:
+            min_w = _resolve_width_keyword(
+                raw_min_w,
+                box,
+                containing_width,
+                raw_ml,
+                raw_mr,
+                pad_h,
+                bor_h,
+                measurer,
+                intrinsic_cache,
+            )
+        else:
+            mw = measurer.snap_inline(_resolve_length(raw_min_w, containing_width))
+            if is_border_box:
+                mw -= pad_h + bor_h
+            min_w = max(0.0, mw)
+        content_w = max(content_w, min_w)
+
+    return pad_l, pad_r, bor_l, bor_r, ml, content_w, mr
+
+
 class _BlockState:
     """Intermediate layout state for a ``BlockBox`` during the two-pass walk."""
 
@@ -240,7 +465,9 @@ class _BlockState:
         "content_h",
         "content_w",
         "definite_h",
+        "is_bfc",
         "is_root",
+        "last_line_baseline",
         "mar_b",
         "mar_l",
         "mar_r",
@@ -259,6 +486,8 @@ class _BlockState:
     def __init__(self, box: BlockBox | ReplacedBox, is_root: bool) -> None:
         self.box = box
         self.is_root = is_root
+        self.is_bfc = False
+        self.last_line_baseline: float | None = None
         self.content_w = 0.0
         self.content_h = 0.0
         self.definite_h: float | None = None
@@ -319,7 +548,11 @@ def _resolve_vertical_box_props(
     vert_chrome = st.pad_t + st.pad_b + st.bor_t + st.bor_b
 
     raw_h = style["height"]
-    if raw_h == "auto" or (_has_percentage(raw_h) and parent_definite_h is None):
+    if (
+        raw_h == "auto"
+        or raw_h in _SIZING_KEYWORDS
+        or (_has_percentage(raw_h) and parent_definite_h is None)
+    ):
         st.definite_h = None
     else:
         basis = parent_definite_h if parent_definite_h is not None else 0.0
@@ -329,8 +562,10 @@ def _resolve_vertical_box_props(
         st.definite_h = max(0.0, h)
 
     raw_min_h = style["min-height"]
-    if raw_min_h == "auto" or (
-        _has_percentage(raw_min_h) and parent_definite_h is None
+    if (
+        raw_min_h == "auto"
+        or raw_min_h in _SIZING_KEYWORDS
+        or (_has_percentage(raw_min_h) and parent_definite_h is None)
     ):
         st.min_h = 0.0
     else:
@@ -341,8 +576,10 @@ def _resolve_vertical_box_props(
         st.min_h = max(0.0, mh)
 
     raw_max_h = style["max-height"]
-    if raw_max_h == "none" or (
-        _has_percentage(raw_max_h) and parent_definite_h is None
+    if (
+        raw_max_h == "none"
+        or raw_max_h in _SIZING_KEYWORDS
+        or (_has_percentage(raw_max_h) and parent_definite_h is None)
     ):
         st.max_h = None
     else:
@@ -366,6 +603,7 @@ def _finalize_block_container(
     measurer: TextMeasurer,
     *,
     force_wrap: bool = False,
+    inline_block_baselines: Mapping[int, float] | None = None,
 ) -> None:
     """Compute inline/block heights and collapse margins for ``st`` (post-order)."""
     box = st.box
@@ -373,7 +611,15 @@ def _finalize_block_container(
 
     if not has_block_children:
         inline_h = layout_inline(
-            box, st.content_w, measurer, st.resolved_align, force_wrap=force_wrap
+            box,
+            st.content_w,
+            measurer,
+            st.resolved_align,
+            force_wrap=force_wrap,
+            inline_block_baselines=inline_block_baselines,
+        )
+        st.last_line_baseline = (
+            st.bor_t + st.pad_t + box.lines[-1].baseline if box.lines else None
         )
         # Special case: <hr> whose 1px border snapped to 0 still occupies 1 row in text mode.
         if (
@@ -411,9 +657,9 @@ def _finalize_block_container(
         return
 
     # Block container with block children: collapse margins per CSS 2.2 §8.3.1.
-    has_top_sep = st.is_root or st.bor_t > 0.0 or st.pad_t > 0.0
+    has_top_sep = st.is_bfc or st.bor_t > 0.0 or st.pad_t > 0.0
     has_bot_sep = (
-        st.is_root or st.bor_b > 0.0 or st.pad_b > 0.0 or st.definite_h is not None
+        st.is_bfc or st.bor_b > 0.0 or st.pad_b > 0.0 or st.definite_h is not None
     )
 
     cur_y = 0.0
@@ -455,7 +701,7 @@ def _finalize_block_container(
 
     if (
         not saw_non_collapsing
-        and not st.is_root
+        and not st.is_bfc
         and st.bor_t == 0.0
         and st.bor_b == 0.0
         and st.pad_t == 0.0
@@ -485,9 +731,21 @@ def _finalize_block_container(
 
     raw_h = auto_h if st.definite_h is None else st.definite_h
     st.content_h = _clamp_height(st, raw_h)
+    for idx in range(len(child_states) - 1, -1, -1):
+        cst = child_states[idx]
+        if cst.last_line_baseline is not None:
+            st.last_line_baseline = (
+                st.bor_t + st.pad_t + st.child_rel_y[idx] + cst.last_line_baseline
+            )
+            break
 
 
-def _shift_lines(box: BlockBox, dx: float, dy: float) -> None:
+def _shift_lines(
+    box: BlockBox,
+    dx: float,
+    dy: float,
+    pos_stack: list[tuple[BlockBox | ReplacedBox, float, float]] | None = None,
+) -> None:
     """Translate ``box.lines`` and their fragments from local to page coordinates."""
     if not box.lines:
         return
@@ -507,6 +765,13 @@ def _shift_lines(box: BlockBox, dx: float, dy: float) -> None:
             if isinstance(frag.box, ReplacedBox):
                 rb = frag.box.border_box
                 frag.box.border_box = Rect(rb.x + dx, rb.y + dy, rb.width, rb.height)
+            elif isinstance(frag.box, BlockBox) and frag.box.is_inline_block:
+                rb = frag.box.border_box
+                nx = rb.x + dx
+                ny = rb.y + dy
+                frag.box.border_box = Rect(nx, ny, rb.width, rb.height)
+                if pos_stack is not None:
+                    pos_stack.append((frag.box, nx, ny))
 
 
 def layout_block_tree(
@@ -518,6 +783,8 @@ def layout_block_tree(
 ) -> None:
     """Lay out the box tree rooted at ``root`` in place (strictly iterative)."""
     states: dict[int, _BlockState] = {}
+    intrinsic_cache: dict[int, IntrinsicSizes] = {}
+    ib_baselines: dict[int, float] = {}
 
     # Pass 1: Iterative pre-order + post-order sizing and margin collapsing.
     # Frame: ("enter", box, containing_w, parent_def_h, parent_align, parent_dir, is_root)
@@ -530,11 +797,33 @@ def layout_block_tree(
             box: BlockBox = frame[1]
             st = states[id(box)]
             cstates = [states[id(c)] for c in box.children if _is_block_level(c)]
-            _finalize_block_container(st, cstates, measurer, force_wrap=force_wrap)
+            _finalize_block_container(
+                st,
+                cstates,
+                measurer,
+                force_wrap=force_wrap,
+                inline_block_baselines=ib_baselines,
+            )
+            if box.is_inline_block:
+                border_w = st.bor_l + st.pad_l + st.content_w + st.pad_r + st.bor_r
+                border_h = st.bor_t + st.pad_t + st.content_h + st.pad_b + st.bor_b
+                box.border_box = Rect(0.0, 0.0, border_w, border_h)
+                bstyle = box.style
+                if (
+                    bstyle["overflow-x"] == "visible"
+                    and bstyle["overflow-y"] == "visible"
+                    and st.last_line_baseline is not None
+                ):
+                    ib_baselines[id(box)] = st.mar_t + st.last_line_baseline
+                else:
+                    ib_baselines[id(box)] = st.mar_t + border_h + st.mar_b
             continue
 
         _, box, containing_w, parent_def_h, parent_align, parent_dir, is_root = frame
         st = _BlockState(box, is_root)
+        st.is_bfc = (
+            True if isinstance(box, ReplacedBox) else _establishes_bfc(box, is_root)
+        )
         style = box.style
         st.resolved_align = _resolve_text_align(
             style["text-align"], style["direction"], parent_align, parent_dir
@@ -584,9 +873,16 @@ def layout_block_tree(
             states[id(box)] = st
             continue
 
-        pad_l, pad_r, bor_l, bor_r, ml, cw, mr = _compute_horizontal_geometry(
-            style, containing_w, measurer
-        )
+        if box.is_inline_block:
+            pad_l, pad_r, bor_l, bor_r, ml, cw, mr = (
+                _compute_inline_block_horizontal_geometry(
+                    box, style, containing_w, measurer, intrinsic_cache
+                )
+            )
+        else:
+            pad_l, pad_r, bor_l, bor_r, ml, cw, mr = _compute_horizontal_geometry(
+                box, style, containing_w, measurer, intrinsic_cache
+            )
         st.pad_l = pad_l
         st.pad_r = pad_r
         st.bor_l = bor_l
@@ -605,18 +901,35 @@ def layout_block_tree(
         child_blocks: list[Box] = [c for c in box.children if _is_block_level(c)]
         stack.append(("exit", box))
         child_dir = style["direction"]
-        for cbox in reversed(child_blocks):
-            stack.append(
-                (
-                    "enter",
-                    cbox,
-                    st.content_w,
-                    st.definite_h,
-                    st.resolved_align,
-                    child_dir,
-                    False,
+        if child_blocks:
+            for cbox in reversed(child_blocks):
+                stack.append(
+                    (
+                        "enter",
+                        cbox,
+                        st.content_w,
+                        st.definite_h,
+                        st.resolved_align,
+                        child_dir,
+                        False,
+                    )
                 )
-            )
+        elif box.children and not (
+            len(box.children) == 1
+            and not isinstance(box.children[0], (InlineBox, BlockBox))
+        ):
+            for ib in reversed(_collect_inline_blocks(box.children)):
+                stack.append(
+                    (
+                        "enter",
+                        ib,
+                        st.content_w,
+                        st.definite_h,
+                        st.resolved_align,
+                        child_dir,
+                        False,
+                    )
+                )
 
     # Pass 2: Iterative pre-order positioning (absolute CSS px coordinates).
     root_st = states[id(root)]
@@ -638,7 +951,7 @@ def layout_block_tree(
         content_y = border_y + st.bor_t + st.pad_t
 
         if box.lines:
-            _shift_lines(box, content_x, content_y)
+            _shift_lines(box, content_x, content_y, pos_stack)
 
         if box.marker is not None and box.marker.is_outside:
             marker_w = measurer.measure_width(box.marker.text, box.marker.style)

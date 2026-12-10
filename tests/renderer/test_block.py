@@ -97,6 +97,56 @@ def test_box_sizing_and_min_max_width_height() -> None:
             "<div style='height:16px;margin-bottom:16px'></div><div style='margin-top:32px;margin-bottom:48px'></div><div id='t' style='height:16px;margin-top:16px'></div>",
             64.0,
         ),
+        (
+            "bfc_flow_root_stops_child_collapse",
+            "<div style='display:flow-root;margin-top:16px'><div id='t' style='height:16px;margin-top:32px'></div></div>",
+            48.0,
+        ),
+        (
+            "bfc_overflow_hidden_stops_child_collapse",
+            "<div style='overflow:hidden;margin-top:16px'><div id='t' style='height:16px;margin-top:32px'></div></div>",
+            48.0,
+        ),
+        (
+            "bfc_overflow_auto_stops_child_collapse",
+            "<div style='overflow:auto;margin-top:16px'><div id='t' style='height:16px;margin-top:32px'></div></div>",
+            48.0,
+        ),
+        (
+            "bfc_overflow_scroll_stops_child_collapse",
+            "<div style='overflow:scroll;margin-top:16px'><div id='t' style='height:16px;margin-top:32px'></div></div>",
+            48.0,
+        ),
+        (
+            "overflow_clip_does_not_establish_bfc",
+            "<div style='overflow:clip;margin-top:16px'><div id='t' style='height:16px;margin-top:32px'></div></div>",
+            32.0,
+        ),
+        (
+            "bfc_flex_stops_child_collapse",
+            "<div style='display:flex;margin-top:16px'><div id='t' style='height:16px;margin-top:32px'></div></div>",
+            48.0,
+        ),
+        (
+            "bfc_grid_stops_child_collapse",
+            "<div style='display:grid;margin-top:16px'><div id='t' style='height:16px;margin-top:32px'></div></div>",
+            48.0,
+        ),
+        (
+            "bfc_table_stops_child_collapse",
+            "<div style='display:table;margin-top:16px'><div id='t' style='height:16px;margin-top:32px'></div></div>",
+            48.0,
+        ),
+        (
+            "bfc_siblings_still_collapse",
+            "<div style='display:flow-root;height:16px;margin-bottom:32px'></div><div id='t' style='display:flow-root;height:16px;margin-top:16px'></div>",
+            48.0,
+        ),
+        (
+            "bfc_bottom_margin_does_not_collapse_with_child",
+            "<div style='display:flow-root;margin-bottom:16px'><div style='height:16px;margin-bottom:32px'></div></div><div id='t' style='height:16px;margin-top:0'></div>",
+            64.0,
+        ),
     ],
 )
 def test_margin_collapsing_cases(

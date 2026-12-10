@@ -218,6 +218,43 @@ def main(argv: list[str] | None = None) -> int:
     assert isinstance(sixel_b, bytes)
     print(f"Sixel:       {sixel_t * 1000:7.2f} ms (640x480, {len(sixel_b):,} bytes)")
 
+    # Inline-block-heavy benchmark (step 2a).
+    ib_items = "".join(f'<span class="ib">Tag {i}</span> ' for i in range(400))
+    ib_html = (
+        "<!doctype html><html><head><style>"
+        "body{margin:8px}.ib{display:inline-block;padding:4px 8px;margin:2px;border:1px solid #333}"
+        f"</style></head><body><div>{ib_items}</div></body></html>"
+    )
+    ib_doc = dom.parse(ib_html)
+    ib_page = renderer.Page(ib_doc, viewport_width=1024.0, measurer=bmp_measurer)
+    ib_t, _ = _best_of(
+        lambda: (
+            ib_page._layouts.clear(),
+            ib_page.layout(width=1024.0, measurer=bmp_measurer),
+        )
+    )
+    print(f"InlineBlock: {ib_t * 1000:7.2f} ms (400 inline-blocks)")
+
+    # Tiled background-image raster benchmark (step 2a).
+    bg_tile = renderer.encode_png(16, 16, b"\x20\x40\x60\xff" * (16 * 16))
+    bg_html = (
+        "<style>body{margin:0}"
+        "div{width:1024px;height:768px;background-image:url('https://ex/tile.png')}"
+        "</style><div></div>"
+    )
+    bg_page = renderer.Page(
+        dom.parse(bg_html), viewport_width=1024.0, loader=lambda _u: bg_tile
+    )
+    bg_dl = bg_page.display_list(width=1024.0)
+
+    def run_bg_raster() -> renderer.RasterBackend:
+        buf = renderer.RasterBackend(1024, 768)
+        buf.draw(bg_dl)
+        return buf
+
+    bg_t, _ = _best_of(run_bg_raster)
+    print(f"BgImage(vp): {bg_t * 1000:7.2f} ms (1024x768, 16x16 tile)")
+
     if args.profile or layout_t > cascade_t or text_t > cascade_t:
         print("\nProfiling layout + text render:")
         prof = cProfile.Profile()

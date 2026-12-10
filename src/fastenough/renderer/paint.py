@@ -25,6 +25,7 @@ selected bitmap font's integer scale factor).
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -40,6 +41,7 @@ from .display_list import (
     DrawImage,
     DrawLine,
     DrawText,
+    DrawTiledImage,
     FillCanvas,
     FillRect,
     FontSpec,
@@ -50,12 +52,14 @@ from .display_list import (
 from .fonts.bitmap import font_key, select_font_size
 from .fonts.metrics import TextMeasurer
 from .geometry import Edges, Point, Rect, Size
+from .images import Image
 from .layout.replaced import compute_image_draw_rect
 
 __all__ = ["paint_box_tree"]
 
 _HTML_NAMESPACE = "http://www.w3.org/1999/xhtml"
 _NO_BORDER_STYLES = frozenset({"none", "hidden"})
+_UNCLIPPED_BOUND = 1e9
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,12 +84,17 @@ def _font_spec(style: Mapping[str, Any]) -> tuple[FontSpec, int]:
     ), scale
 
 
+def _has_bg_image(style: Mapping[str, Any]) -> bool:
+    bg_imgs = style.get("background-image", ())
+    return isinstance(bg_imgs, tuple) and any(item != "none" for item in bg_imgs)
+
+
 def _resolve_canvas_background(
     root: BlockBox,
 ) -> tuple[RGBA | None, BlockBox | None]:
     """Resolve canvas background per CSS Backgrounds 3 §2.11.2."""
     bg = color_to_rgba(root.style["background-color"])
-    if bg is not None:
+    if bg is not None or _has_bg_image(root.style):
         return bg, root
     for child in root.children:
         if isinstance(child, BlockBox) and child.element is not None:
@@ -93,14 +102,194 @@ def _resolve_canvas_background(
             ns = getattr(el, "namespace_uri", _HTML_NAMESPACE)
             if (ns is None or ns == _HTML_NAMESPACE) and el.local_name == "body":
                 body_bg = color_to_rgba(child.style["background-color"])
-                if body_bg is not None:
+                if body_bg is not None or _has_bg_image(child.style):
                     return body_bg, child
                 break
     return None, None
 
 
-def _has_overflow_clip(style: Mapping[str, Any]) -> bool:
-    return style["overflow-x"] != "visible" or style["overflow-y"] != "visible"
+def _box_area(box: Box, area_kw: str) -> Rect:
+    if area_kw == "content-box":
+        return box.content_box
+    if area_kw == "padding-box":
+        return box.padding_box
+    return box.border_box
+
+
+def _bg_color_clip_rect(box: Box, style: Mapping[str, Any]) -> Rect:
+    clips = style.get("background-clip", ("border-box",))
+    clip_kw = clips[-1] if isinstance(clips, tuple) and clips else "border-box"
+    return _box_area(box, clip_kw)
+
+
+def _resolve_bg_length(val: Any, basis: float) -> float:
+    if isinstance(val, (int, float)):
+        return float(val)
+    if isinstance(val, values.Percentage):
+        return val.value / 100.0 * basis
+    if isinstance(val, values.Calc):
+        return float(val.resolve(basis))
+    return 0.0
+
+
+def _emit_background_layers(
+    commands: list[DisplayCommand],
+    box: Box,
+    style: Mapping[str, Any],
+    image_loader: Callable[[str, str | None], Image | None] | None,
+    *,
+    pos_box: Box | None = None,
+    is_canvas: bool = False,
+) -> None:
+    """Emit ``DrawTiledImage`` commands for ``url()`` layers, bottom-to-top."""
+    if image_loader is None:
+        return
+    bg_images = style.get("background-image", ())
+    if not isinstance(bg_images, tuple) or not any(
+        isinstance(it, values.URL) for it in bg_images
+    ):
+        return
+
+    positions = style["background-position"]
+    sizes = style["background-size"]
+    repeats = style["background-repeat"]
+    origins = style["background-origin"]
+    clips = style["background-clip"]
+    area_box = pos_box if pos_box is not None else box
+
+    for i in range(len(bg_images) - 1, -1, -1):
+        item = bg_images[i]
+        if not isinstance(item, values.URL):
+            continue
+        img = image_loader(item.value, item.base)
+        if img is None or img.width <= 0 or img.height <= 0:
+            continue
+
+        origin_kw = origins[i % len(origins)]
+        clip_kw = clips[i % len(clips)]
+        pos_area = _box_area(area_box, origin_kw)
+        paint_area = None if is_canvas else _box_area(box, clip_kw)
+        if paint_area is not None and (
+            paint_area.width <= 0.0 or paint_area.height <= 0.0
+        ):
+            continue
+
+        aw, ah = pos_area.width, pos_area.height
+        iw, ih = float(img.width), float(img.height)
+        size_spec = sizes[i % len(sizes)]
+        sx_is_auto = False
+        sy_is_auto = False
+
+        if size_spec == "cover":
+            if aw <= 0.0 or ah <= 0.0:
+                continue
+            s = max(aw / iw, ah / ih)
+            tile_w, tile_h = iw * s, ih * s
+        elif size_spec == "contain":
+            if aw <= 0.0 or ah <= 0.0:
+                continue
+            s = min(aw / iw, ah / ih)
+            tile_w, tile_h = iw * s, ih * s
+        else:
+            sx, sy = size_spec
+            sx_is_auto = sx == "auto"
+            sy_is_auto = sy == "auto"
+            rw = None if sx_is_auto else max(0.0, _resolve_bg_length(sx, aw))
+            rh = None if sy_is_auto else max(0.0, _resolve_bg_length(sy, ah))
+            if rw is None and rh is None:
+                tile_w, tile_h = iw, ih
+            elif rw is not None and rh is None:
+                tile_w = rw
+                tile_h = rw * (ih / iw)
+            elif rw is None and rh is not None:
+                tile_h = rh
+                tile_w = rh * (iw / ih)
+            else:
+                assert rw is not None
+                assert rh is not None
+                tile_w, tile_h = rw, rh
+
+        rep_x, rep_y = repeats[i % len(repeats)]
+        if rep_x == "round" and aw > 0.0 and tile_w > 0.0:
+            nx = max(1, int(aw / tile_w + 0.5))
+            new_w = aw / nx
+            if rep_y != "round" and sy_is_auto:
+                tile_h = tile_h * (new_w / tile_w)
+            tile_w = new_w
+        if rep_y == "round" and ah > 0.0 and tile_h > 0.0:
+            ny = max(1, int(ah / tile_h + 0.5))
+            new_h = ah / ny
+            if rep_x != "round" and sx_is_auto:
+                tile_w = tile_w * (new_h / tile_h)
+            tile_h = new_h
+
+        if tile_w <= 0.0 or tile_h <= 0.0:
+            continue
+
+        pos = positions[i % len(positions)]
+        ox = pos_area.x + _resolve_bg_length(pos.x, aw - tile_w)
+        oy = pos_area.y + _resolve_bg_length(pos.y, ah - tile_h)
+
+        if rep_x == "no-repeat":
+            repeat_x = False
+            sp_x = 0.0
+        elif rep_x == "space":
+            n_fit = math.floor(aw / tile_w + 1e-9)
+            if n_fit >= 2:
+                ox = pos_area.x
+                sp_x = (aw - n_fit * tile_w) / (n_fit - 1)
+                repeat_x = True
+            else:
+                ox = pos_area.x + (aw - tile_w) * 0.5
+                sp_x = 0.0
+                repeat_x = False
+        else:
+            repeat_x = True
+            sp_x = 0.0
+
+        if rep_y == "no-repeat":
+            repeat_y = False
+            sp_y = 0.0
+        elif rep_y == "space":
+            n_fit = math.floor(ah / tile_h + 1e-9)
+            if n_fit >= 2:
+                oy = pos_area.y
+                sp_y = (ah - n_fit * tile_h) / (n_fit - 1)
+                repeat_y = True
+            else:
+                oy = pos_area.y + (ah - tile_h) * 0.5
+                sp_y = 0.0
+                repeat_y = False
+        else:
+            repeat_y = True
+            sp_y = 0.0
+
+        commands.append(
+            DrawTiledImage(
+                image=img,
+                clip_rect=paint_area,
+                origin=Point(ox, oy),
+                tile_size=Size(tile_w, tile_h),
+                spacing=Size(sp_x, sp_y),
+                repeat_x=repeat_x,
+                repeat_y=repeat_y,
+            )
+        )
+
+
+def _overflow_clip_rect(box: BlockBox) -> Rect | None:
+    """Return the padding-box clip rect when ``overflow-x`` or ``overflow-y`` clips."""
+    style = box.style
+    clip_x = style["overflow-x"] != "visible"
+    clip_y = style["overflow-y"] != "visible"
+    if not clip_x and not clip_y:
+        return None
+    pb = box.padding_box
+    x = pb.x if clip_x else -_UNCLIPPED_BOUND
+    w = pb.width if clip_x else 2.0 * _UNCLIPPED_BOUND
+    y = pb.y if clip_y else -_UNCLIPPED_BOUND
+    h = pb.height if clip_y else 2.0 * _UNCLIPPED_BOUND
+    return Rect(x, y, w, h)
 
 
 def _box_border_payload(
@@ -232,13 +421,17 @@ def _emit_decoration_lines(
 def _emit_replaced_box(
     commands: list[DisplayCommand],
     box: ReplacedBox,
+    image_loader: Callable[[str, str | None], Image | None] | None = None,
 ) -> None:
     rstyle = box.style
     if rstyle["visibility"] != "visible":
         return
     bg = color_to_rgba(rstyle["background-color"])
-    if bg is not None and box.border_box.width > 0.0 and box.border_box.height > 0.0:
-        commands.append(FillRect(box.border_box, bg))
+    if bg is not None:
+        bg_rect = _bg_color_clip_rect(box, rstyle)
+        if bg_rect.width > 0.0 and bg_rect.height > 0.0:
+            commands.append(FillRect(bg_rect, bg))
+    _emit_background_layers(commands, box, rstyle, image_loader)
     _emit_box_border(commands, box.border_box, box.border, rstyle)
     cbox = box.content_box
     if cbox.width <= 0.0 or cbox.height <= 0.0:
@@ -253,18 +446,23 @@ def _emit_replaced_box(
         _pop_clip(commands)
 
 
-def _paint_line(
+def _paint_line_resume(
     commands: list[DisplayCommand],
     line: LineBox,
     box_decs: tuple[_ActiveDecoration, ...],
     measurer: TextMeasurer,
     cached_fg: Callable[[Mapping[str, Any]], RGBA | None],
     cached_font_spec: Callable[[Mapping[str, Any]], FontSpec],
-) -> None:
-    ibf_by_id: dict[int, InlineBoxFragment] = {
-        id(ibf.box): ibf for ibf in line.inline_boxes
-    }
-    painted_inline: set[int] = set()
+    start_idx: int = 0,
+    painted_inline: set[int] | None = None,
+    ibf_by_id: dict[int, InlineBoxFragment] | None = None,
+    image_loader: Callable[[str, str | None], Image | None] | None = None,
+) -> tuple[int, set[int], dict[int, InlineBoxFragment]] | None:
+    """Paint ``line`` from ``start_idx``; return resume state if an inline-block is hit."""
+    if ibf_by_id is None:
+        ibf_by_id = {id(ibf.box): ibf for ibf in line.inline_boxes}
+    if painted_inline is None:
+        painted_inline = set()
 
     run_parts: list[str] = []
     run_x = 0.0
@@ -332,7 +530,9 @@ def _paint_line(
             if border_cmd is not None:
                 commands.append(border_cmd)
 
-    for frag in line.fragments:
+    frags = line.fragments
+    for idx in range(start_idx, len(frags)):
+        frag = frags[idx]
         fr = frag.rect
         frag_decs = box_decs
         for anc in frag.ancestors:
@@ -348,8 +548,11 @@ def _paint_line(
         frag_decs = _extend_decorations(frag_decs, fstyle, measurer)
         if isinstance(frag.box, ReplacedBox):
             _flush_run()
-            _emit_replaced_box(commands, frag.box)
+            _emit_replaced_box(commands, frag.box, image_loader)
             continue
+        if isinstance(frag.box, BlockBox) and frag.box.is_inline_block:
+            _flush_run()
+            return idx, painted_inline, ibf_by_id
         if fstyle["visibility"] != "visible":
             _flush_run()
             continue
@@ -406,12 +609,15 @@ def _paint_line(
         if aid not in painted_inline:
             painted_inline.add(aid)
             _paint_inline_box(ibf)
+    return None
 
 
 def paint_box_tree(
     root: BlockBox,
     canvas_size: Size,
     measurer: TextMeasurer,
+    *,
+    image_loader: Callable[[str, str | None], Image | None] | None = None,
 ) -> DisplayList:
     """Paint the laid-out box tree rooted at ``root`` into a :class:`DisplayList`."""
     commands: list[DisplayCommand] = []
@@ -436,98 +642,137 @@ def paint_box_tree(
     canvas_bg, skip_bg_box = _resolve_canvas_background(root)
     if canvas_bg is not None:
         commands.append(FillCanvas(canvas_bg))
+    if skip_bg_box is not None:
+        _emit_background_layers(
+            commands,
+            skip_bg_box,
+            skip_bg_box.style,
+            image_loader,
+            pos_box=root,
+            is_canvas=True,
+        )
 
-    # 2. Block backgrounds, borders, and block-level replaced boxes (iterative pre-order).
-    # Stack frame: ("enter", box) | ("pop_clip",)
-    block_stack: list[tuple[str, Box | None]] = [("enter", root)]
-    while block_stack:
-        kind, box = block_stack.pop()
+    # 2-3. Iterative work stack supporting atomic inline-blocks in Appendix E order.
+    work_stack: list[Any] = [("subtree", root, skip_bg_box, ())]
+    while work_stack:
+        frame = work_stack.pop()
+        kind = frame[0]
+
         if kind == "pop_clip":
             _pop_clip(commands)
             continue
-        assert box is not None
-        if isinstance(box, ReplacedBox):
-            _emit_replaced_box(commands, box)
+
+        if kind == "subtree":
+            _, sub_root, sub_skip, sub_decs = frame
+            work_stack.append(("inline_enter", sub_root, sub_decs))
+            work_stack.append(("block_enter", sub_root, sub_skip))
             continue
-        assert isinstance(box, BlockBox)
-        bstyle = box.style
-        if bstyle["visibility"] == "visible":
-            if box is not skip_bg_box:
-                bg = color_to_rgba(bstyle["background-color"])
-                if (
-                    bg is not None
-                    and box.border_box.width > 0.0
-                    and box.border_box.height > 0.0
+
+        if kind == "block_enter":
+            _, box, cur_skip = frame
+            if isinstance(box, ReplacedBox):
+                _emit_replaced_box(commands, box, image_loader)
+                continue
+            assert isinstance(box, BlockBox)
+            bstyle = box.style
+            if bstyle["visibility"] == "visible":
+                if box is not cur_skip:
+                    bg = color_to_rgba(bstyle["background-color"])
+                    if bg is not None:
+                        bg_rect = _bg_color_clip_rect(box, bstyle)
+                        if bg_rect.width > 0.0 and bg_rect.height > 0.0:
+                            commands.append(FillRect(bg_rect, bg))
+                    _emit_background_layers(commands, box, bstyle, image_loader)
+                _emit_box_border(commands, box.border_box, box.border, bstyle)
+
+            clip_rect = _overflow_clip_rect(box)
+            if clip_rect is not None:
+                _push_clip(commands, clip_rect)
+                work_stack.append(("pop_clip",))
+            for child in reversed(box.children):
+                if (isinstance(child, BlockBox) and not child.is_inline_block) or (
+                    isinstance(child, ReplacedBox) and child.is_block
                 ):
-                    commands.append(FillRect(box.border_box, bg))
-            _emit_box_border(commands, box.border_box, box.border, bstyle)
-
-        clipped = _has_overflow_clip(bstyle)
-        if clipped:
-            _push_clip(commands, box.padding_box)
-            block_stack.append(("pop_clip", None))
-        for child in reversed(box.children):
-            if isinstance(child, BlockBox) or (
-                isinstance(child, ReplacedBox) and child.is_block
-            ):
-                block_stack.append(("enter", child))
-
-    # 3. Inline content, markers, and propagated text decorations (iterative pre-order).
-    # Stack frame: ("enter", box, inherited_decs) | ("pop_clip",)
-    inline_stack: list[tuple[str, BlockBox | None, tuple[_ActiveDecoration, ...]]] = [
-        ("enter", root, ())
-    ]
-    while inline_stack:
-        kind, box, parent_decs = inline_stack.pop()
-        if kind == "pop_clip":
-            _pop_clip(commands)
+                    work_stack.append(("block_enter", child, cur_skip))
             continue
-        assert box is not None
-        bstyle = box.style
-        box_decs = _extend_decorations(parent_decs, bstyle, measurer)
 
-        clipped = _has_overflow_clip(bstyle)
-        if clipped:
-            _push_clip(commands, box.padding_box)
-            inline_stack.append(("pop_clip", None, ()))
+        if kind == "inline_enter":
+            _, box, parent_decs = frame
+            assert isinstance(box, BlockBox)
+            bstyle = box.style
+            box_decs = _extend_decorations(parent_decs, bstyle, measurer)
 
-        # Outside ::marker.
-        if box.marker is not None and box.marker.is_outside:
-            m: MarkerBox = box.marker
-            mstyle = m.style
-            if mstyle["visibility"] == "visible":
-                m_fg = color_to_rgba(mstyle["color"])
-                m_spec, _ = _font_spec(mstyle)
-                m_fm = measurer.font_metrics(mstyle)
-                m_baseline = (
-                    box.lines[0].baseline if box.lines else m.border_box.y + m_fm.ascent
-                )
-                m_bg = color_to_rgba(mstyle["background-color"])
-                if (
-                    m_bg is not None
-                    and m.border_box.width > 0.0
-                    and m.border_box.height > 0.0
-                ):
-                    commands.append(FillRect(m.border_box, m_bg))
-                _emit_box_border(commands, m.border_box, m.border, mstyle)
-                if m.text and m_fg is not None:
-                    commands.append(
-                        DrawText(
-                            origin=Point(m.border_box.x, m_baseline),
-                            text=m.text,
-                            font=m_spec,
-                            color=m_fg,
-                        )
+            clip_rect = _overflow_clip_rect(box)
+            if clip_rect is not None:
+                _push_clip(commands, clip_rect)
+                work_stack.append(("pop_clip",))
+
+            # Outside ::marker.
+            if box.marker is not None and box.marker.is_outside:
+                m: MarkerBox = box.marker
+                mstyle = m.style
+                if mstyle["visibility"] == "visible":
+                    m_fg = color_to_rgba(mstyle["color"])
+                    m_spec, _ = _font_spec(mstyle)
+                    m_fm = measurer.font_metrics(mstyle)
+                    m_baseline = (
+                        box.lines[0].baseline
+                        if box.lines
+                        else m.border_box.y + m_fm.ascent
                     )
+                    m_bg = color_to_rgba(mstyle["background-color"])
+                    if (
+                        m_bg is not None
+                        and m.border_box.width > 0.0
+                        and m.border_box.height > 0.0
+                    ):
+                        commands.append(FillRect(m.border_box, m_bg))
+                    _emit_box_border(commands, m.border_box, m.border, mstyle)
+                    if m.text and m_fg is not None:
+                        commands.append(
+                            DrawText(
+                                origin=Point(m.border_box.x, m_baseline),
+                                text=m.text,
+                                font=m_spec,
+                                color=m_fg,
+                            )
+                        )
 
-        # Lines and fragments.
-        for line in box.lines:
-            _paint_line(
-                commands, line, box_decs, measurer, _cached_fg, _cached_font_spec
+            for child in reversed(box.children):
+                if isinstance(child, BlockBox) and not child.is_inline_block:
+                    work_stack.append(("inline_enter", child, box_decs))
+            for line in reversed(box.lines):
+                work_stack.append(("paint_line", line, box_decs, 0, None, None))
+            continue
+
+        if kind == "paint_line":
+            _, line, box_decs, start_idx, painted_inline, ibf_by_id = frame
+            paused = _paint_line_resume(
+                commands,
+                line,
+                box_decs,
+                measurer,
+                _cached_fg,
+                _cached_font_spec,
+                start_idx=start_idx,
+                painted_inline=painted_inline,
+                ibf_by_id=ibf_by_id,
+                image_loader=image_loader,
             )
-
-        for child in reversed(box.children):
-            if isinstance(child, BlockBox):
-                inline_stack.append(("enter", child, box_decs))
+            if paused is not None:
+                ib_idx, next_painted, next_ibf_by_id = paused
+                ib_box = line.fragments[ib_idx].box
+                assert isinstance(ib_box, BlockBox)
+                work_stack.append(
+                    (
+                        "paint_line",
+                        line,
+                        box_decs,
+                        ib_idx + 1,
+                        next_painted,
+                        next_ibf_by_id,
+                    )
+                )
+                work_stack.append(("subtree", ib_box, None, ()))
 
     return DisplayList(commands)

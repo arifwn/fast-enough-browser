@@ -1,0 +1,554 @@
+"""Intrinsic size contributions (CSS Sizing 3 §5, CSS 2.2 §10.3.5/§10.3.9).
+
+Provides iterative, memoized min-content and max-content inline-size
+calculations for block containers, inline formatting contexts, replaced
+elements, and atomic inline-level boxes (``inline-block``). Designed as a
+shared layout service for sizing keywords, ``inline-block``, and later floats,
+tables, flexbox, and grid.
+"""
+
+from __future__ import annotations
+
+import unicodedata
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from fastenough.css import values
+
+from ..boxes import (
+    BlockBox,
+    Box,
+    InlineBox,
+    LineBreakBox,
+    MarkerBox,
+    ReplacedBox,
+    TextBox,
+)
+from ..fonts.metrics import TextMeasurer
+from .text import (
+    apply_text_transform,
+    collapse_inline_text,
+    is_cjk_break_between,
+    is_wrapping_ws,
+    split_clusters,
+    tab_advance,
+)
+
+__all__ = [
+    "IntrinsicSizes",
+    "compute_intrinsic_contribution",
+    "compute_intrinsic_sizes",
+    "resolve_fit_content",
+]
+
+_COLLAPSIBLE_WS = frozenset({"normal", "nowrap", "pre-line"})
+_ZERO_WIDTH_CATS = frozenset({"Mn", "Me", "Cf"})
+_SIZING_KEYWORDS = frozenset({"min-content", "max-content", "fit-content"})
+
+
+@dataclass(frozen=True, slots=True)
+class IntrinsicSizes:
+    """Min-content and max-content inline sizes in CSS pixels."""
+
+    min_content: float
+    max_content: float
+
+
+def resolve_fit_content(intrinsic: IntrinsicSizes, available: float) -> float:
+    """Resolve ``fit-content`` / shrink-to-fit width against ``available``."""
+    return max(0.0, min(intrinsic.max_content, max(intrinsic.min_content, available)))
+
+
+def _is_block_level(box: Box) -> bool:
+    return (
+        isinstance(box, BlockBox) and not getattr(box, "is_inline_block", False)
+    ) or (isinstance(box, ReplacedBox) and box.is_block)
+
+
+def _is_atomic_inline(box: Box) -> bool:
+    return isinstance(box, ReplacedBox) or (
+        isinstance(box, BlockBox) and getattr(box, "is_inline_block", False)
+    )
+
+
+def _has_percentage(val: Any) -> bool:
+    if isinstance(val, values.Percentage):
+        return True
+    if isinstance(val, values.Calc):
+        return val.has_percentage
+    return False
+
+
+def _resolve_non_pct_length(val: Any) -> float | None:
+    if isinstance(val, (int, float)):
+        return float(val)
+    if isinstance(val, values.Calc) and not val.has_percentage:
+        return float(val.resolve(0.0))
+    return None
+
+
+def _inline_chrome(
+    style: Mapping[str, Any], measurer: TextMeasurer
+) -> tuple[float, float, float, float, float, float]:
+    """Return non-percentage ``(pad_l, pad_r, bor_l, bor_r, mar_l, mar_r)``."""
+    raw_pl = style["padding-left"]
+    raw_pr = style["padding-right"]
+    pad_l = (
+        0.0
+        if raw_pl == 0.0 or _has_percentage(raw_pl)
+        else max(0.0, measurer.snap_inline(_resolve_non_pct_length(raw_pl) or 0.0))
+    )
+    pad_r = (
+        0.0
+        if raw_pr == 0.0 or _has_percentage(raw_pr)
+        else max(0.0, measurer.snap_inline(_resolve_non_pct_length(raw_pr) or 0.0))
+    )
+    raw_bl = style["border-left-width"]
+    raw_br = style["border-right-width"]
+    bor_l = 0.0 if raw_bl == 0.0 else max(0.0, measurer.snap_inline(float(raw_bl)))
+    bor_r = 0.0 if raw_br == 0.0 else max(0.0, measurer.snap_inline(float(raw_br)))
+
+    raw_ml = style["margin-left"]
+    raw_mr = style["margin-right"]
+    mar_l = (
+        0.0
+        if raw_ml == 0.0 or raw_ml == "auto" or _has_percentage(raw_ml)
+        else measurer.snap_inline(_resolve_non_pct_length(raw_ml) or 0.0)
+    )
+    mar_r = (
+        0.0
+        if raw_mr == 0.0 or raw_mr == "auto" or _has_percentage(raw_mr)
+        else measurer.snap_inline(_resolve_non_pct_length(raw_mr) or 0.0)
+    )
+    return pad_l, pad_r, bor_l, bor_r, mar_l, mar_r
+
+
+def _replaced_intrinsic_sizes(
+    box: ReplacedBox, measurer: TextMeasurer
+) -> IntrinsicSizes:
+    style = box.style
+    iw = float(max(1, box.image.width))
+    ih = float(max(1, box.image.height))
+    ratio = iw / ih
+
+    raw_w = style["width"]
+    raw_h = style["height"]
+    w = iw
+    if (raw_w == "auto" or raw_w in _SIZING_KEYWORDS or _has_percentage(raw_w)) and (
+        raw_h != "auto" and raw_h not in _SIZING_KEYWORDS and not _has_percentage(raw_h)
+    ):
+        h_val = _resolve_non_pct_length(raw_h)
+        if h_val is not None:
+            if style["box-sizing"] == "border-box":
+                pt = _resolve_non_pct_length(style["padding-top"]) or 0.0
+                pb = _resolve_non_pct_length(style["padding-bottom"]) or 0.0
+                bt = float(style["border-top-width"])
+                bb = float(style["border-bottom-width"])
+                h_val -= (
+                    max(0.0, measurer.snap_block(pt))
+                    + max(0.0, measurer.snap_block(pb))
+                    + max(0.0, measurer.snap_block(bt))
+                    + max(0.0, measurer.snap_block(bb))
+                )
+            w = max(0.0, h_val) * ratio
+    snapped = max(0.0, measurer.snap_inline(w))
+    return IntrinsicSizes(snapped, snapped)
+
+
+def _collect_ifc_items(
+    children: list[Box],
+) -> list[tuple[str, Box]]:
+    """Iteratively flatten inline-level items without descending into atomic inline boxes."""
+    items: list[tuple[str, Box]] = []
+    stack: list[tuple[str, Box]] = [("enter", child) for child in reversed(children)]
+    while stack:
+        ev, box = stack.pop()
+        if ev == "exit":
+            items.append(("exit_inline", box))
+            continue
+        if isinstance(box, InlineBox):
+            items.append(("enter_inline", box))
+            stack.append(("exit", box))
+            for child in reversed(box.children):
+                stack.append(("enter", child))
+        elif isinstance(box, (TextBox, MarkerBox, LineBreakBox)) or _is_atomic_inline(
+            box
+        ):
+            items.append(("leaf", box))
+    return items
+
+
+def _collect_ifc_atomics(children: list[Box]) -> list[Box]:
+    """Iteratively collect atomic inline descendants of an IFC."""
+    atomics: list[Box] = []
+    stack: list[Box] = list(reversed(children))
+    while stack:
+        box = stack.pop()
+        if isinstance(box, InlineBox):
+            stack.extend(reversed(box.children))
+        elif _is_atomic_inline(box):
+            atomics.append(box)
+    return atomics
+
+
+def _measure_ifc_intrinsic(
+    block: BlockBox,
+    measurer: TextMeasurer,
+    cache: dict[int, IntrinsicSizes],
+) -> IntrinsicSizes:
+    """Measure min-content and max-content widths for an inline formatting context."""
+    items = _collect_ifc_items(block.children)
+    if not items:
+        return IntrinsicSizes(0.0, 0.0)
+
+    raw_indent = block.style["text-indent"]
+    indent = (
+        0.0
+        if _has_percentage(raw_indent)
+        else measurer.snap_inline(_resolve_non_pct_length(raw_indent) or 0.0)
+    )
+
+    max_line_w = 0.0
+    min_run_w = 0.0
+    line_w = indent
+    run_w = max(0.0, indent)
+    pending_space_w = 0.0
+    prev_was_space = True
+    prev_char = ""
+    prev_wrap = False
+    prev_word_break = "normal"
+
+    inline_end_chrome: dict[int, float] = {}
+
+    for ev, box in items:
+        if ev == "enter_inline":
+            assert isinstance(box, InlineBox)
+            pad_l, pad_r, bor_l, bor_r, mar_l, mar_r = _inline_chrome(
+                box.style, measurer
+            )
+            start_chrome = mar_l + bor_l + pad_l
+            inline_end_chrome[id(box)] = pad_r + bor_r + mar_r
+            if start_chrome != 0.0:
+                line_w += pending_space_w + start_chrome
+                pending_space_w = 0.0
+                run_w += start_chrome
+            continue
+
+        if ev == "exit_inline":
+            end_chrome = inline_end_chrome.get(id(box), 0.0)
+            if end_chrome != 0.0:
+                line_w += end_chrome
+                run_w += end_chrome
+            continue
+
+        if isinstance(box, LineBreakBox):
+            min_run_w = max(min_run_w, run_w)
+            run_w = 0.0
+            max_line_w = max(max_line_w, line_w)
+            line_w = 0.0
+            pending_space_w = 0.0
+            prev_was_space = True
+            prev_char = ""
+            continue
+
+        if _is_atomic_inline(box):
+            contrib = compute_intrinsic_contribution(box, measurer, cache)
+            line_w += pending_space_w + contrib.max_content
+            pending_space_w = 0.0
+            run_w += contrib.min_content
+            min_run_w = max(min_run_w, run_w)
+            prev_was_space = False
+            prev_char = ""
+            continue
+
+        assert isinstance(box, (TextBox, MarkerBox))
+        style = box.style
+        ws = style["white-space"]
+        transform = style["text-transform"]
+        word_break = style["word-break"]
+        overflow_wrap = style["overflow-wrap"]
+        space_w = measurer.space_width(style)
+
+        collapsed, prev_was_space = collapse_inline_text(box.text, ws, prev_was_space)
+        transformed = apply_text_transform(collapsed, transform)
+        if not transformed:
+            continue
+
+        wrap = is_wrapping_ws(ws)
+        break_anywhere = wrap and (
+            word_break == "break-all" or overflow_wrap == "anywhere"
+        )
+        n = len(transformed)
+        i = 0
+
+        while i < n:
+            ch = transformed[i]
+
+            if ch == "\n":
+                min_run_w = max(min_run_w, run_w)
+                run_w = 0.0
+                max_line_w = max(max_line_w, line_w)
+                line_w = 0.0
+                pending_space_w = 0.0
+                prev_char = ""
+                i += 1
+                continue
+
+            if ch == "\t":
+                line_w += pending_space_w
+                pending_space_w = 0.0
+                tw = tab_advance(line_w, style["tab-size"], space_w)
+                line_w += tw
+                if wrap:
+                    min_run_w = max(min_run_w, run_w)
+                    run_w = 0.0
+                else:
+                    run_w += tw
+                prev_char = ""
+                i += 1
+                continue
+
+            if ch == " ":
+                if wrap:
+                    min_run_w = max(min_run_w, run_w)
+                    run_w = 0.0
+                    if ws in _COLLAPSIBLE_WS:
+                        pending_space_w += space_w
+                    else:
+                        line_w += pending_space_w + space_w
+                        pending_space_w = 0.0
+                else:
+                    line_w += pending_space_w + space_w
+                    pending_space_w = 0.0
+                    run_w += space_w
+                prev_char = ""
+                i += 1
+                continue
+
+            if ch == "\u00ad":
+                if wrap:
+                    shy_w = measurer.measure_width("-", style)
+                    min_run_w = max(min_run_w, run_w + shy_w)
+                    run_w = 0.0
+                    prev_char = ""
+                i += 1
+                continue
+
+            if ch == "\u200b":
+                if wrap:
+                    min_run_w = max(min_run_w, run_w)
+                    run_w = 0.0
+                    prev_char = ""
+                i += 1
+                continue
+
+            if (
+                prev_char
+                and wrap
+                and prev_wrap
+                and word_break != "keep-all"
+                and prev_word_break != "keep-all"
+                and is_cjk_break_between(prev_char, ch)
+            ):
+                min_run_w = max(min_run_w, run_w)
+                run_w = 0.0
+
+            if ch < "\x80" and ch != "-" and not break_anywhere:
+                j = i + 1
+                last_base = ch
+                while j < n:
+                    nj = transformed[j]
+                    if nj < "\x80":
+                        if nj in ("\n", "\t", " ", "-"):
+                            break
+                        last_base = nj
+                        j += 1
+                    elif (
+                        nj not in ("\u00ad", "\u200b")
+                        and unicodedata.category(nj) in _ZERO_WIDTH_CATS
+                    ):
+                        j += 1
+                    else:
+                        break
+                seg = transformed[i:j]
+                i = j
+                w = measurer.measure_width(seg, style)
+                line_w += pending_space_w + w
+                pending_space_w = 0.0
+                run_w += w
+                prev_char = last_base
+                prev_wrap = wrap
+                prev_word_break = word_break
+                continue
+
+            # Single cluster (non-ASCII, hyphen, break-all, or overflow-wrap: anywhere).
+            j = i + 1
+            while j < n:
+                nj = transformed[j]
+                if (
+                    nj not in ("\u00ad", "\u200b")
+                    and unicodedata.category(nj) in _ZERO_WIDTH_CATS
+                ):
+                    j += 1
+                else:
+                    break
+            cluster = transformed[i:j]
+            i = j
+            if break_anywhere:
+                min_run_w = max(min_run_w, run_w)
+                run_w = 0.0
+                for sub in split_clusters(cluster):
+                    cw = measurer.measure_width(sub, style)
+                    line_w += pending_space_w + cw
+                    pending_space_w = 0.0
+                    min_run_w = max(min_run_w, cw)
+                prev_char = ""
+            else:
+                cw = measurer.measure_width(cluster, style)
+                line_w += pending_space_w + cw
+                pending_space_w = 0.0
+                run_w += cw
+                if wrap and ch == "-":
+                    min_run_w = max(min_run_w, run_w)
+                    run_w = 0.0
+                    prev_char = ""
+                else:
+                    prev_char = ch
+                    prev_wrap = wrap
+                    prev_word_break = word_break
+
+    min_run_w = max(min_run_w, run_w)
+    max_line_w = max(max_line_w, line_w)
+    return IntrinsicSizes(max(0.0, min_run_w), max(0.0, max_line_w))
+
+
+def compute_intrinsic_sizes(
+    box: Box,
+    measurer: TextMeasurer,
+    cache: dict[int, IntrinsicSizes] | None = None,
+) -> IntrinsicSizes:
+    """Return content-box ``IntrinsicSizes`` for ``box`` (iterative & memoized)."""
+    if cache is None:
+        cache = {}
+    bid = id(box)
+    cached = cache.get(bid)
+    if cached is not None:
+        return cached
+
+    # Post-order iterative traversal: ("enter", box) / ("exit", box).
+    stack: list[tuple[str, Box]] = [("enter", box)]
+    while stack:
+        ev, cur = stack.pop()
+        cid = id(cur)
+        if ev == "enter":
+            if cid in cache:
+                continue
+            if isinstance(cur, ReplacedBox):
+                cache[cid] = _replaced_intrinsic_sizes(cur, measurer)
+                continue
+            if not isinstance(cur, BlockBox):
+                cache[cid] = IntrinsicSizes(0.0, 0.0)
+                continue
+            block_children = [c for c in cur.children if _is_block_level(c)]
+            stack.append(("exit", cur))
+            if block_children:
+                for child in reversed(block_children):
+                    if id(child) not in cache:
+                        stack.append(("enter", child))
+            else:
+                for atomic in reversed(_collect_ifc_atomics(cur.children)):
+                    if id(atomic) not in cache:
+                        stack.append(("enter", atomic))
+            continue
+
+        # ev == "exit"
+        if cid in cache:
+            continue
+        assert isinstance(cur, BlockBox)
+        block_children = [c for c in cur.children if _is_block_level(c)]
+        if block_children:
+            min_c = 0.0
+            max_c = 0.0
+            for child in block_children:
+                contrib = compute_intrinsic_contribution(child, measurer, cache)
+                min_c = max(min_c, contrib.min_content)
+                max_c = max(max_c, contrib.max_content)
+            cache[cid] = IntrinsicSizes(min_c, max_c)
+        else:
+            cache[cid] = _measure_ifc_intrinsic(cur, measurer, cache)
+
+    return cache[bid]
+
+
+def compute_intrinsic_contribution(
+    box: Box,
+    measurer: TextMeasurer,
+    cache: dict[int, IntrinsicSizes] | None = None,
+) -> IntrinsicSizes:
+    """Return outer margin-box intrinsic contribution of ``box`` (CSS Sizing 3 §5.2)."""
+    if cache is None:
+        cache = {}
+    inner = compute_intrinsic_sizes(box, measurer, cache)
+    style = box.style
+    pad_l, pad_r, bor_l, bor_r, mar_l, mar_r = _inline_chrome(style, measurer)
+    chrome_h = pad_l + pad_r + bor_l + bor_r
+    is_border_box = style["box-sizing"] == "border-box"
+
+    raw_w = style["width"]
+    if raw_w == "min-content":
+        c_min = c_max = inner.min_content
+    elif raw_w == "max-content":
+        c_min = c_max = inner.max_content
+    elif raw_w in ("auto", "fit-content") or _has_percentage(raw_w):
+        c_min, c_max = inner.min_content, inner.max_content
+    else:
+        w = _resolve_non_pct_length(raw_w)
+        if w is not None:
+            w = measurer.snap_inline(w)
+            if is_border_box:
+                w -= chrome_h
+            w = max(0.0, w)
+            c_min = c_max = w
+        else:
+            c_min, c_max = inner.min_content, inner.max_content
+
+    raw_max_w = style["max-width"]
+    if raw_max_w == "min-content":
+        c_min = min(c_min, inner.min_content)
+        c_max = min(c_max, inner.min_content)
+    elif raw_max_w == "max-content":
+        c_min = min(c_min, inner.max_content)
+        c_max = min(c_max, inner.max_content)
+    elif raw_max_w not in ("none", "fit-content") and not _has_percentage(raw_max_w):
+        xw = _resolve_non_pct_length(raw_max_w)
+        if xw is not None:
+            xw = measurer.snap_inline(xw)
+            if is_border_box:
+                xw -= chrome_h
+            xw = max(0.0, xw)
+            c_min = min(c_min, xw)
+            c_max = min(c_max, xw)
+
+    raw_min_w = style["min-width"]
+    if raw_min_w == "min-content":
+        c_min = max(c_min, inner.min_content)
+        c_max = max(c_max, inner.min_content)
+    elif raw_min_w == "max-content":
+        c_min = max(c_min, inner.max_content)
+        c_max = max(c_max, inner.max_content)
+    elif raw_min_w not in ("auto", "fit-content") and not _has_percentage(raw_min_w):
+        mw = _resolve_non_pct_length(raw_min_w)
+        if mw is not None:
+            mw = measurer.snap_inline(mw)
+            if is_border_box:
+                mw -= chrome_h
+            mw = max(0.0, mw)
+            c_min = max(c_min, mw)
+            c_max = max(c_max, mw)
+
+    outer_extra = chrome_h + mar_l + mar_r
+    return IntrinsicSizes(
+        max(0.0, c_min + outer_extra),
+        max(0.0, c_max + outer_extra),
+    )

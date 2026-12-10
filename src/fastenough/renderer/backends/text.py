@@ -534,6 +534,7 @@ def _draw_text(
     link_key: int,
     fill: Cell = _DEFAULT_CELL,
     budget: _CellBudget | None = None,
+    clip: tuple[int, int, int, int] | None = None,
 ) -> None:
     """Write ``text`` onto ``rows[row_idx]`` starting at ``col_idx``.
 
@@ -543,6 +544,12 @@ def _draw_text(
     """
     if row_idx < 0 or row_idx >= len(rows):
         return
+    if clip is not None:
+        clip_c0, clip_r0, clip_c1, clip_r1 = clip
+        if row_idx < clip_r0 or row_idx >= clip_r1:
+            return
+    else:
+        clip_c0, clip_c1 = 0, columns
     row = rows[row_idx]
     krow = link_keys[row_idx]
     c = col_idx
@@ -553,7 +560,7 @@ def _draw_text(
             prev_c = c - 1
             while prev_c >= 0 and prev_c < len(row) and row[prev_c].char == "":
                 prev_c -= 1
-            if 0 <= prev_c < len(row):
+            if clip_c0 <= prev_c < clip_c1 and 0 <= prev_c < len(row):
                 prev = row[prev_c]
                 row[prev_c] = Cell(
                     prev.char + ch,
@@ -567,12 +574,12 @@ def _draw_text(
                 )
             continue
 
-        if c >= columns:
+        if c >= columns or c >= clip_c1:
             break
-        if w == 2 and c + 1 >= columns:
+        if w == 2 and (c + 1 >= columns or c + 1 >= clip_c1):
             break
 
-        if c >= 0:
+        if c >= 0 and c >= clip_c0:
             if _extend_row(row, krow, c + w, fill, budget) < c + w:
                 break
             cell_bg = bg_override if bg_override is not None else row[c].bg
@@ -683,25 +690,83 @@ class TextBackend:
         # Iterative pre-order pass 1: find total row count and actual grid width.
         max_y = 0.0
         max_x = 0.0
-        stack: list[Box] = [root]
+        stack: list[
+            tuple[Box, float | None, float | None, float | None, float | None]
+        ] = [(root, None, None, None, None)]
         while stack:
-            box = stack.pop()
-            max_y = max(max_y, box.border_box.bottom)
-            max_x = max(max_x, box.border_box.right)
+            box, cx0, cy0, cx1, cy1 = stack.pop()
+            bb = box.border_box
+            if not (
+                (cx0 is not None and bb.right <= cx0)
+                or (cx1 is not None and bb.x >= cx1)
+                or (cy0 is not None and bb.bottom <= cy0)
+                or (cy1 is not None and bb.y >= cy1)
+            ):
+                max_x = max(max_x, min(bb.right, cx1) if cx1 is not None else bb.right)
+                max_y = max(
+                    max_y, min(bb.bottom, cy1) if cy1 is not None else bb.bottom
+                )
             if isinstance(box, BlockBox):
+                bstyle = box.style
+                ncx0, ncy0, ncx1, ncy1 = cx0, cy0, cx1, cy1
+                if bstyle["overflow-x"] != "visible":
+                    pb = box.padding_box
+                    ncx0 = pb.x if ncx0 is None else max(ncx0, pb.x)
+                    ncx1 = pb.right if ncx1 is None else min(ncx1, pb.right)
+                if bstyle["overflow-y"] != "visible":
+                    pb = box.padding_box
+                    ncy0 = pb.y if ncy0 is None else max(ncy0, pb.y)
+                    ncy1 = pb.bottom if ncy1 is None else min(ncy1, pb.bottom)
+
                 for line in box.lines:
-                    max_y = max(max_y, line.rect.bottom)
-                    max_x = max(max_x, line.rect.right)
+                    lr = line.rect
+                    if not (
+                        (ncx0 is not None and lr.right <= ncx0)
+                        or (ncx1 is not None and lr.x >= ncx1)
+                        or (ncy0 is not None and lr.bottom <= ncy0)
+                        or (ncy1 is not None and lr.y >= ncy1)
+                    ):
+                        max_x = max(
+                            max_x, min(lr.right, ncx1) if ncx1 is not None else lr.right
+                        )
+                        max_y = max(
+                            max_y,
+                            min(lr.bottom, ncy1) if ncy1 is not None else lr.bottom,
+                        )
                     for frag in line.fragments:
-                        max_x = max(max_x, frag.rect.right)
+                        fr = frag.rect
+                        if not (
+                            (ncx0 is not None and fr.right <= ncx0)
+                            or (ncx1 is not None and fr.x >= ncx1)
+                            or (ncy0 is not None and fr.bottom <= ncy0)
+                            or (ncy1 is not None and fr.y >= ncy1)
+                        ):
+                            max_x = max(
+                                max_x,
+                                min(fr.right, ncx1) if ncx1 is not None else fr.right,
+                            )
+                        if isinstance(frag.box, BlockBox) and frag.box.is_inline_block:
+                            stack.append((frag.box, ncx0, ncy0, ncx1, ncy1))
                 if box.marker is not None and box.marker.is_outside:
-                    max_y = max(max_y, box.marker.border_box.bottom)
-                    max_x = max(max_x, box.marker.border_box.right)
+                    mb = box.marker.border_box
+                    if not (
+                        (ncx0 is not None and mb.right <= ncx0)
+                        or (ncx1 is not None and mb.x >= ncx1)
+                        or (ncy0 is not None and mb.bottom <= ncy0)
+                        or (ncy1 is not None and mb.y >= ncy1)
+                    ):
+                        max_x = max(
+                            max_x, min(mb.right, ncx1) if ncx1 is not None else mb.right
+                        )
+                        max_y = max(
+                            max_y,
+                            min(mb.bottom, ncy1) if ncy1 is not None else mb.bottom,
+                        )
                 for child in box.children:
-                    if isinstance(child, BlockBox) or (
+                    if (isinstance(child, BlockBox) and not child.is_inline_block) or (
                         isinstance(child, ReplacedBox) and child.is_block
                     ):
-                        stack.append(child)
+                        stack.append((child, ncx0, ncy0, ncx1, ncy1))
 
         raw_rows = max(1, int((max_y + ch - 1e-6) // ch))
         raw_width = max(self.columns, int((max_x + cw - 1e-6) // cw))
@@ -768,6 +833,7 @@ class TextBackend:
             rbox: ReplacedBox,
             lkey: int,
             lurl: str | None,
+            clip: tuple[int, int, int, int],
         ) -> None:
             if rbox.style["visibility"] != "visible":
                 return
@@ -785,10 +851,11 @@ class TextBackend:
             if full_cols <= 0 or full_rows <= 0:
                 return
             # Visible cells: clipped to the content box when object-fit
-            # overflows it, and to the grid.
-            c0, r0 = max(0, fc0), max(0, fr0)
-            c1 = min(grid_width, fc0 + full_cols)
-            r1 = min(num_rows, fr0 + full_rows)
+            # overflows it, to the active overflow clip, and to the grid.
+            c0 = max(clip[0], fc0)
+            r0 = max(clip[1], fr0)
+            c1 = min(clip[2], fc0 + full_cols)
+            r1 = min(clip[3], fr0 + full_rows)
             if needs_clip:
                 c0 = max(c0, round(cbox.x / cw))
                 r0 = max(r0, round(cbox.y / ch))
@@ -852,13 +919,226 @@ class TextBackend:
                     )
                     key_row[cc] = lkey
 
+        def _intersect_cell_clip(
+            clip: tuple[int, int, int, int], box: BlockBox
+        ) -> tuple[int, int, int, int]:
+            bstyle = box.style
+            cx = bstyle["overflow-x"] != "visible"
+            cy = bstyle["overflow-y"] != "visible"
+            if not cx and not cy:
+                return clip
+            pb = box.padding_box
+            c0, r0, c1, r1 = clip
+            if cx:
+                c0 = max(c0, round(pb.x / cw))
+                c1 = min(c1, round(pb.right / cw))
+            if cy:
+                r0 = max(r0, round(pb.y / ch))
+                r1 = min(r1, round(pb.bottom / ch))
+            return (c0, r0, max(c0, c1), max(r0, r1))
+
         # Iterative pre-order pass 2: paint backgrounds, <hr>, markers, and lines.
-        # Tuple: (box, anc_underline, anc_strike, anc_link_key, anc_link_url)
-        paint_stack: list[tuple[Box, bool, bool, int, str | None]] = [
-            (root, False, False, 0, None)
-        ]
+        # Frames:
+        #   ("box", box, anc_ul, anc_st, anc_lkey, anc_lurl, clip)
+        #   ("lines", box, line_idx, frag_idx, cur_ul, cur_st, cur_lkey, cur_lurl, clip, paint_children)
+        #   ("children", box, cur_ul, cur_st, cur_lkey, cur_lurl, clip)
+        full_clip = (0, 0, grid_width, num_rows)
+        paint_stack: list[Any] = [("box", root, False, False, 0, None, full_clip)]
         while paint_stack:
-            box, anc_ul, anc_st, anc_lkey, anc_lurl = paint_stack.pop()
+            frame = paint_stack.pop()
+            kind = frame[0]
+
+            if kind == "children":
+                _, box, cur_ul, cur_st, cur_lkey, cur_lurl, child_clip = frame
+                for child in reversed(box.children):
+                    if (isinstance(child, BlockBox) and not child.is_inline_block) or (
+                        isinstance(child, ReplacedBox) and child.is_block
+                    ):
+                        paint_stack.append(
+                            (
+                                "box",
+                                child,
+                                cur_ul,
+                                cur_st,
+                                cur_lkey,
+                                cur_lurl,
+                                child_clip,
+                            )
+                        )
+                continue
+
+            if kind == "lines":
+                (
+                    _,
+                    box,
+                    line_idx,
+                    frag_idx,
+                    cur_ul,
+                    cur_st,
+                    cur_lkey,
+                    cur_lurl,
+                    child_clip,
+                ) = frame
+                paused_ib = False
+                lines = box.lines
+                while line_idx < len(lines):
+                    line = lines[line_idx]
+                    if frag_idx == 0:
+                        for ibf in line.inline_boxes:
+                            ib_bg = _bg_color(ibf.box.style)
+                            if (
+                                ib_bg is None
+                                or ibf.rect.width <= 0
+                                or ibf.rect.height <= 0
+                            ):
+                                continue
+                            r = round(ibf.baseline / ch) - 1
+                            c0 = max(child_clip[0], round(ibf.rect.x / cw))
+                            c1 = min(child_clip[2], round(ibf.rect.right / cw))
+                            if child_clip[1] <= r < child_clip[3] and c1 > c0:
+                                touched_rows[r] = 1
+                                row = rows[r]
+                                c1 = min(
+                                    c1,
+                                    _extend_row(
+                                        row, link_keys[r], c1, default_cell, budget
+                                    ),
+                                )
+                                for c in range(c0, c1):
+                                    prev = row[c]
+                                    row[c] = Cell(
+                                        prev.char,
+                                        prev.fg,
+                                        ib_bg,
+                                        prev.bold,
+                                        prev.italic,
+                                        prev.underline,
+                                        prev.strike,
+                                        prev.link,
+                                    )
+
+                    frags = line.fragments
+                    while frag_idx < len(frags):
+                        frag = frags[frag_idx]
+                        fr = frag.rect
+                        r = round(frag.baseline / ch) - 1
+                        c = round(fr.x / cw)
+                        fstyle = frag.style
+                        fg_raw = _raw_fg_color(fstyle)
+                        bold = fstyle["font-weight"] >= 600
+                        italic = fstyle["font-style"] in ("italic", "oblique")
+                        frag_ul = cur_ul
+                        frag_st = cur_st
+                        frag_lkey = cur_lkey
+                        frag_lurl = cur_lurl
+                        frag_bg: tuple[int, int, int] | None = None
+
+                        for anc in frag.ancestors:
+                            astyle = anc.style
+                            adecor = astyle["text-decoration-line"]
+                            if "underline" in adecor:
+                                frag_ul = True
+                            if "line-through" in adecor:
+                                frag_st = True
+                            abg = _bg_color(astyle)
+                            if abg is not None:
+                                frag_bg = abg
+                            frag_lkey, frag_lurl = _link_for_element(
+                                anc.element, frag_lkey, frag_lurl
+                            )
+
+                        fdecor = fstyle["text-decoration-line"]
+                        if "underline" in fdecor:
+                            frag_ul = True
+                        if "line-through" in fdecor:
+                            frag_st = True
+                        fbg = _bg_color(fstyle)
+                        if fbg is not None:
+                            frag_bg = fbg
+                        frag_lkey, frag_lurl = _link_for_element(
+                            frag.box.element, frag_lkey, frag_lurl
+                        )
+
+                        if isinstance(frag.box, ReplacedBox):
+                            _draw_replaced(frag.box, frag_lkey, frag_lurl, child_clip)
+                            frag_idx += 1
+                            continue
+
+                        if isinstance(frag.box, BlockBox) and frag.box.is_inline_block:
+                            paint_stack.append(
+                                (
+                                    "lines",
+                                    box,
+                                    line_idx,
+                                    frag_idx + 1,
+                                    cur_ul,
+                                    cur_st,
+                                    cur_lkey,
+                                    cur_lurl,
+                                    child_clip,
+                                )
+                            )
+                            paint_stack.append(
+                                (
+                                    "box",
+                                    frag.box,
+                                    False,
+                                    False,
+                                    frag_lkey,
+                                    frag_lurl,
+                                    child_clip,
+                                )
+                            )
+                            paused_ib = True
+                            break
+
+                        if child_clip[1] <= r < child_clip[3]:
+                            touched_rows[r] = 1
+                        if frag.text == "\t":
+                            tab_cols = max(0, round(fr.width / cw))
+                            text = " " * tab_cols
+                        elif isinstance(frag.box, MarkerBox):
+                            text = _format_marker_fragment_text(
+                                frag.text, frag.box, self.ascii
+                            )
+                        else:
+                            text = frag.text
+                            if (
+                                self.ascii
+                                and fstyle["quotes"] == "auto"
+                                and _has_quote_keyword(fstyle["content"])
+                            ):
+                                text = text.translate(_ASCII_QUOTES_TRANS)
+
+                        _draw_text(
+                            rows,
+                            link_keys,
+                            grid_width,
+                            r,
+                            c,
+                            text,
+                            fg_raw,
+                            frag_bg,
+                            bold,
+                            italic,
+                            frag_ul,
+                            frag_st,
+                            frag_lurl,
+                            frag_lkey,
+                            fill=default_cell,
+                            budget=budget,
+                            clip=child_clip,
+                        )
+                        frag_idx += 1
+
+                    if paused_ib:
+                        break
+                    line_idx += 1
+                    frag_idx = 0
+                continue
+
+            # kind == "box"
+            _, box, anc_ul, anc_st, anc_lkey, anc_lurl, clip = frame
             bstyle = box.style
             decor = bstyle["text-decoration-line"]
             cur_ul = anc_ul or ("underline" in decor)
@@ -866,7 +1146,7 @@ class TextBackend:
             cur_lkey, cur_lurl = _link_for_element(box.element, anc_lkey, anc_lurl)
 
             if isinstance(box, ReplacedBox):
-                _draw_replaced(box, cur_lkey, cur_lurl)
+                _draw_replaced(box, cur_lkey, cur_lurl, clip)
                 continue
             assert isinstance(box, BlockBox)
 
@@ -877,10 +1157,10 @@ class TextBackend:
                 and box.border_box.width > 0
                 and box.border_box.height > 0
             ):
-                c0 = max(0, round(box.border_box.x / cw))
-                c1 = min(grid_width, round(box.border_box.right / cw))
-                r0 = max(0, round(box.border_box.y / ch))
-                r1 = min(num_rows, round(box.border_box.bottom / ch))
+                c0 = max(clip[0], round(box.border_box.x / cw))
+                c1 = min(clip[2], round(box.border_box.right / cw))
+                r0 = max(clip[1], round(box.border_box.y / ch))
+                r1 = min(clip[3], round(box.border_box.bottom / ch))
                 if c1 > c0 and r1 > r0:
                     bg_cell = Cell(bg=bg)
                     for r in range(r0, r1):
@@ -907,6 +1187,8 @@ class TextBackend:
                                     prev.link,
                                 )
 
+            child_clip = _intersect_cell_clip(clip, box)
+
             # <hr> special case.
             if (
                 box.element is not None
@@ -914,9 +1196,9 @@ class TextBackend:
             ):
                 r = round(box.border_box.y / ch)
                 cb = box.content_box
-                c0 = max(0, round(cb.x / cw))
-                c1 = min(grid_width, round(cb.right / cw))
-                if 0 <= r < num_rows and c1 > c0:
+                c0 = max(child_clip[0], round(cb.x / cw))
+                c1 = min(child_clip[2], round(cb.right / cw))
+                if child_clip[1] <= r < child_clip[3] and c1 > c0:
                     touched_rows[r] = 1
                     hr_char = "-" if self.ascii else "─"
                     hr_fg = _raw_fg_color(bstyle)
@@ -937,6 +1219,7 @@ class TextBackend:
                         cur_lkey,
                         fill=default_cell,
                         budget=budget,
+                        clip=child_clip,
                     )
 
             # Outside ::marker.
@@ -944,7 +1227,7 @@ class TextBackend:
                 m = box.marker
                 mr = round(m.border_box.y / ch)
                 mc = round(m.border_box.x / cw)
-                if 0 <= mr < num_rows:
+                if child_clip[1] <= mr < child_clip[3]:
                     touched_rows[mr] = 1
                 m_text = _format_text_for_marker(m, self.ascii)
                 mstyle = m.style
@@ -965,126 +1248,35 @@ class TextBackend:
                     cur_lkey,
                     fill=default_cell,
                     budget=budget,
+                    clip=child_clip,
                 )
 
-            # Inline lines.
-            for line in box.lines:
-                for ibf in line.inline_boxes:
-                    ib_bg = _bg_color(ibf.box.style)
-                    if ib_bg is None or ibf.rect.width <= 0 or ibf.rect.height <= 0:
-                        continue
-                    # The row of the box's text: its baseline minus the cell
-                    # ascent (one row), not the line box's top, which is
-                    # higher when a taller inline image shares the line.
-                    r = round(ibf.baseline / ch) - 1
-                    c0 = max(0, round(ibf.rect.x / cw))
-                    c1 = min(grid_width, round(ibf.rect.right / cw))
-                    if 0 <= r < num_rows and c1 > c0:
-                        touched_rows[r] = 1
-                        row = rows[r]
-                        c1 = min(
-                            c1,
-                            _extend_row(row, link_keys[r], c1, default_cell, budget),
-                        )
-                        for c in range(c0, c1):
-                            prev = row[c]
-                            row[c] = Cell(
-                                prev.char,
-                                prev.fg,
-                                ib_bg,
-                                prev.bold,
-                                prev.italic,
-                                prev.underline,
-                                prev.strike,
-                                prev.link,
-                            )
-
-                for frag in line.fragments:
-                    fr = frag.rect
-                    r = round(frag.baseline / ch) - 1
-                    c = round(fr.x / cw)
-                    if 0 <= r < num_rows:
-                        touched_rows[r] = 1
-                    fstyle = frag.style
-                    fg_raw = _raw_fg_color(fstyle)
-                    bold = fstyle["font-weight"] >= 600
-                    italic = fstyle["font-style"] in ("italic", "oblique")
-                    frag_ul = cur_ul
-                    frag_st = cur_st
-                    frag_lkey = cur_lkey
-                    frag_lurl = cur_lurl
-                    frag_bg: tuple[int, int, int] | None = None
-
-                    for anc in frag.ancestors:
-                        astyle = anc.style
-                        adecor = astyle["text-decoration-line"]
-                        if "underline" in adecor:
-                            frag_ul = True
-                        if "line-through" in adecor:
-                            frag_st = True
-                        abg = _bg_color(astyle)
-                        if abg is not None:
-                            frag_bg = abg
-                        frag_lkey, frag_lurl = _link_for_element(
-                            anc.element, frag_lkey, frag_lurl
-                        )
-
-                    fdecor = fstyle["text-decoration-line"]
-                    if "underline" in fdecor:
-                        frag_ul = True
-                    if "line-through" in fdecor:
-                        frag_st = True
-                    fbg = _bg_color(fstyle)
-                    if fbg is not None:
-                        frag_bg = fbg
-                    frag_lkey, frag_lurl = _link_for_element(
-                        frag.box.element, frag_lkey, frag_lurl
+            if box.children:
+                paint_stack.append(
+                    (
+                        "children",
+                        box,
+                        cur_ul,
+                        cur_st,
+                        cur_lkey,
+                        cur_lurl,
+                        child_clip,
                     )
-
-                    if isinstance(frag.box, ReplacedBox):
-                        _draw_replaced(frag.box, frag_lkey, frag_lurl)
-                        continue
-
-                    if frag.text == "\t":
-                        tab_cols = max(0, round(fr.width / cw))
-                        text = " " * tab_cols
-                    elif isinstance(frag.box, MarkerBox):
-                        text = _format_marker_fragment_text(
-                            frag.text, frag.box, self.ascii
-                        )
-                    else:
-                        text = frag.text
-                        if (
-                            self.ascii
-                            and fstyle["quotes"] == "auto"
-                            and _has_quote_keyword(fstyle["content"])
-                        ):
-                            text = text.translate(_ASCII_QUOTES_TRANS)
-
-                    _draw_text(
-                        rows,
-                        link_keys,
-                        grid_width,
-                        r,
-                        c,
-                        text,
-                        fg_raw,
-                        frag_bg,
-                        bold,
-                        italic,
-                        frag_ul,
-                        frag_st,
-                        frag_lurl,
-                        frag_lkey,
-                        fill=default_cell,
-                        budget=budget,
+                )
+            if box.lines:
+                paint_stack.append(
+                    (
+                        "lines",
+                        box,
+                        0,
+                        0,
+                        cur_ul,
+                        cur_st,
+                        cur_lkey,
+                        cur_lurl,
+                        child_clip,
                     )
-
-            for child in reversed(box.children):
-                if isinstance(child, BlockBox) or (
-                    isinstance(child, ReplacedBox) and child.is_block
-                ):
-                    paint_stack.append((child, cur_ul, cur_st, cur_lkey, cur_lurl))
+                )
 
         # Spaces that hang past the requested width (preserved trailing
         # spaces of a pre-wrap line, CSS Text 3 section 4.1.3) are invisible

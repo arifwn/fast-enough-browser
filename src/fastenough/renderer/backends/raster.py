@@ -38,6 +38,7 @@ from ..display_list import (
     DrawImage,
     DrawLine,
     DrawText,
+    DrawTiledImage,
     FillCanvas,
     FillRect,
     PopClip,
@@ -102,6 +103,56 @@ def _glyph_spans(
     result = tuple(row_runs)
     _GLYPH_SPAN_CACHE[cache_key] = result
     return result
+
+
+def _blit_row(
+    dst: bytearray,
+    d_start: int,
+    row_slice: bytes | bytearray,
+    rw: int,
+    opaque_alpha: bytes,
+) -> None:
+    """Blit or source-over blend ``rw`` RGBA pixels from ``row_slice`` into ``dst``."""
+    row_bytes = rw * 4
+    if row_slice[3::4] == opaque_alpha:
+        dst[d_start : d_start + row_bytes] = row_slice
+        return
+    for px in range(rw):
+        sp = px * 4
+        sa = row_slice[sp + 3]
+        if sa == 0:
+            continue
+        dp = d_start + px * 4
+        sr = row_slice[sp]
+        sg = row_slice[sp + 1]
+        sb = row_slice[sp + 2]
+        if sa == 255:
+            dst[dp] = sr
+            dst[dp + 1] = sg
+            dst[dp + 2] = sb
+            dst[dp + 3] = 255
+            continue
+        da = dst[dp + 3]
+        if da == 0:
+            dst[dp] = sr
+            dst[dp + 1] = sg
+            dst[dp + 2] = sb
+            dst[dp + 3] = sa
+        elif da == 255:
+            inv_sa = 255 - sa
+            dst[dp] = (sr * sa + dst[dp] * inv_sa + 127) // 255
+            dst[dp + 1] = (sg * sa + dst[dp + 1] * inv_sa + 127) // 255
+            dst[dp + 2] = (sb * sa + dst[dp + 2] * inv_sa + 127) // 255
+        else:
+            inv_sa = 255 - sa
+            da_inv = da * inv_sa
+            sa_255 = sa * 255
+            out_a_255 = sa_255 + da_inv
+            half = out_a_255 >> 1
+            dst[dp] = (sr * sa_255 + dst[dp] * da_inv + half) // out_a_255
+            dst[dp + 1] = (sg * sa_255 + dst[dp + 1] * da_inv + half) // out_a_255
+            dst[dp + 2] = (sb * sa_255 + dst[dp + 2] * da_inv + half) // out_a_255
+            dst[dp + 3] = (out_a_255 + 127) // 255
 
 
 class RasterBackend:
@@ -355,50 +406,149 @@ class RasterBackend:
             s_start = (src_y0 + row_i) * src_stride + src_x0
             s_end = s_start + row_bytes
             d_start = (vy0 + row_i) * dst_stride + dst_x0
-            row_slice = src_buf[s_start:s_end]
-            if row_slice[3::4] == opaque_alpha:
-                dst[d_start : d_start + row_bytes] = row_slice
-                continue
-            for px in range(rw):
-                sp = px * 4
-                sa = row_slice[sp + 3]
-                if sa == 0:
+            _blit_row(dst, d_start, src_buf[s_start:s_end], rw, opaque_alpha)
+
+    def _draw_tiled_image(
+        self,
+        cmd: DrawTiledImage,
+        ox: float,
+        oy: float,
+        clip: tuple[int, int, int, int],
+        scale_cache: dict[tuple[int, int, int, tuple[int, int, int, int]], bytes],
+    ) -> None:
+        vx0, vy0, vx1, vy1 = clip
+        if cmd.clip_rect is not None:
+            cr = cmd.clip_rect
+            vx0 = max(vx0, _snap(cr.x - ox))
+            vy0 = max(vy0, _snap(cr.y - oy))
+            vx1 = min(vx1, _snap(cr.right - ox))
+            vy1 = min(vy1, _snap(cr.bottom - oy))
+        if vx1 <= vx0 or vy1 <= vy0:
+            return
+
+        tw = max(0, _snap(cmd.tile_size.width))
+        th = max(0, _snap(cmd.tile_size.height))
+        if tw <= 0 or th <= 0:
+            return
+        img = cmd.image
+        iw, ih = img.width, img.height
+        if iw <= 0 or ih <= 0:
+            return
+
+        tx0 = _snap(cmd.origin.x - ox)
+        ty0 = _snap(cmd.origin.y - oy)
+        sx = max(0, _snap(cmd.spacing.width))
+        sy = max(0, _snap(cmd.spacing.height))
+
+        if not cmd.repeat_x:
+            vx0 = max(vx0, tx0)
+            vx1 = min(vx1, tx0 + tw)
+        if not cmd.repeat_y:
+            vy0 = max(vy0, ty0)
+            vy1 = min(vy1, ty0 + th)
+        if vx1 <= vx0 or vy1 <= vy0:
+            return
+
+        step_x = tw + sx
+        step_y = th + sy
+        vw = vx1 - vx0
+        dst = self.rgba
+        dst_stride = self.width * 4
+        dst_x0 = vx0 * 4
+        max_cache_pixels = max(65_536, self.width * self.height * 2)
+
+        if tw * th <= max_cache_pixels:
+            ckey = (id(img), tw, th, (0, 0, iw, ih))
+            scaled = scale_cache.get(ckey)
+            if scaled is None:
+                scaled = bytes(
+                    _resample_region(img.rgba, iw, 0, 0, iw, ih, tw, th, 0, 0, tw, th)
+                )
+                scale_cache[ckey] = scaled
+
+            opaque_alpha = b"\xff" * vw
+            row_strips: dict[int, tuple[bytes, bool]] = {}
+            tile_stride = tw * 4
+            gap_bytes = b"\x00" * (sx * 4) if sx > 0 else b""
+            phase = (vx0 - tx0) % step_x if cmd.repeat_x else (vx0 - tx0)
+
+            for y in range(vy0, vy1):
+                dy_mod = (y - ty0) % step_y if cmd.repeat_y else (y - ty0)
+                if dy_mod >= th:
                     continue
-                dp = d_start + px * 4
-                sr = row_slice[sp]
-                sg = row_slice[sp + 1]
-                sb = row_slice[sp + 2]
-                if sa == 255:
-                    dst[dp] = sr
-                    dst[dp + 1] = sg
-                    dst[dp + 2] = sb
-                    dst[dp + 3] = 255
-                    continue
-                da = dst[dp + 3]
-                if da == 0:
-                    dst[dp] = sr
-                    dst[dp + 1] = sg
-                    dst[dp + 2] = sb
-                    dst[dp + 3] = sa
-                elif da == 255:
-                    inv_sa = 255 - sa
-                    dst[dp] = (sr * sa + dst[dp] * inv_sa + 127) // 255
-                    dst[dp + 1] = (sg * sa + dst[dp + 1] * inv_sa + 127) // 255
-                    dst[dp + 2] = (sb * sa + dst[dp + 2] * inv_sa + 127) // 255
+                cached_row = row_strips.get(dy_mod)
+                if cached_row is None:
+                    t_start = dy_mod * tile_stride
+                    tile_row = scaled[t_start : t_start + tile_stride]
+                    if not cmd.repeat_x:
+                        strip = tile_row[phase * 4 : (phase + vw) * 4]
+                    else:
+                        period = tile_row + gap_bytes
+                        reps = (phase + vw + step_x - 1) // step_x
+                        strip = (period * reps)[phase * 4 : (phase + vw) * 4]
+                    cached_row = (strip, strip[3::4] == opaque_alpha)
+                    row_strips[dy_mod] = cached_row
+                strip, is_opaque = cached_row
+                d_start = y * dst_stride + dst_x0
+                if is_opaque:
+                    dst[d_start : d_start + vw * 4] = strip
                 else:
-                    inv_sa = 255 - sa
-                    da_inv = da * inv_sa
-                    sa_255 = sa * 255
-                    out_a_255 = sa_255 + da_inv
-                    half = out_a_255 >> 1
-                    dst[dp] = (sr * sa_255 + dst[dp] * da_inv + half) // out_a_255
-                    dst[dp + 1] = (
-                        sg * sa_255 + dst[dp + 1] * da_inv + half
-                    ) // out_a_255
-                    dst[dp + 2] = (
-                        sb * sa_255 + dst[dp + 2] * da_inv + half
-                    ) // out_a_255
-                    dst[dp + 3] = (out_a_255 + 127) // 255
+                    _blit_row(dst, d_start, strip, vw, opaque_alpha)
+            return
+
+        # Huge tile: resample only the visible sub-region(s).
+        if cmd.repeat_x:
+            kx_start = (vx0 - tx0) // step_x
+            kx_end = (vx1 - 1 - tx0) // step_x
+        else:
+            kx_start = kx_end = 0
+        if cmd.repeat_y:
+            ky_start = (vy0 - ty0) // step_y
+            ky_end = (vy1 - 1 - ty0) // step_y
+        else:
+            ky_start = ky_end = 0
+
+        for ky in range(ky_start, ky_end + 1):
+            tile_y0 = ty0 + ky * step_y
+            iy0 = max(vy0, tile_y0)
+            iy1 = min(vy1, tile_y0 + th)
+            if iy1 <= iy0:
+                continue
+            rh = iy1 - iy0
+            for kx in range(kx_start, kx_end + 1):
+                tile_x0 = tx0 + kx * step_x
+                ix0 = max(vx0, tile_x0)
+                ix1 = min(vx1, tile_x0 + tw)
+                if ix1 <= ix0:
+                    continue
+                rw = ix1 - ix0
+                src_buf = _resample_region(
+                    img.rgba,
+                    iw,
+                    0,
+                    0,
+                    iw,
+                    ih,
+                    tw,
+                    th,
+                    ix0 - tile_x0,
+                    iy0 - tile_y0,
+                    rw,
+                    rh,
+                )
+                opaque_alpha = b"\xff" * rw
+                src_stride = rw * 4
+                row_bytes = rw * 4
+                for row_i in range(rh):
+                    s_start = row_i * src_stride
+                    d_start = (iy0 + row_i) * dst_stride + ix0 * 4
+                    _blit_row(
+                        dst,
+                        d_start,
+                        src_buf[s_start : s_start + row_bytes],
+                        rw,
+                        opaque_alpha,
+                    )
 
     def draw(
         self,
@@ -465,6 +615,8 @@ class RasterBackend:
                 self._draw_text(cmd, ox, oy, clip, fonts)
             elif isinstance(cmd, DrawImage):
                 self._draw_image(cmd, ox, oy, clip, scale_cache)
+            elif isinstance(cmd, DrawTiledImage):
+                self._draw_tiled_image(cmd, ox, oy, clip, scale_cache)
             elif isinstance(cmd, PushClip):
                 r = cmd.rect
                 nx0 = max(clip[0], _snap(r.x - ox))
