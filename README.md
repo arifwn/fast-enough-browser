@@ -1,6 +1,6 @@
 # fastenough
 
-A pure Python HTML parser, DOM tree, and CSS engine with **no runtime dependencies outside the Python standard library**.
+A pure Python HTML parser, DOM tree, CSS engine and page renderer (PNG and terminal output) with **no runtime dependencies outside the Python standard library**.
 
 `fastenough` is part of an in-progress web browser. Today it ships the HTML/DOM, CSS, and rendering subsystems (`fastenough.dom`, `fastenough.css`, `fastenough.renderer`, and `fastenough.utils`).
 
@@ -142,7 +142,9 @@ grid = renderer.TextBackend(columns=40).render(page)
 print(grid.to_string(references=True))
 ```
 
-### Render HTML to an RGBA buffer and PNG
+### Render a web page to PNG
+
+`Page` takes a `loader`, a function that returns the bytes of a URL (or `None` when it cannot). The page uses it for `<link rel="stylesheet">` sheets and `<img>` images (PNG for now); `data:` URLs are decoded without it. `fastenough` never touches the network on its own, so the loader decides where files come from: a dictionary, a directory, a cache, or HTTP.
 
 ```python
 import pathlib
@@ -150,19 +152,123 @@ import tempfile
 
 from fastenough import dom, renderer
 
-doc = dom.parse("<body style='background:#f5f7fa'><h1>Hello</h1><p>World</p></body>")
-page = renderer.Page(doc, viewport_width=320)
-buf = renderer.RasterBackend(320, 120)
-page.paint(buf)
+# A tiny 2x2 PNG to stand in for real image files.
+logo = renderer.encode_png(2, 2, bytes([220, 40, 40, 255] * 4))
+files = {
+    "https://example.com/site.css": b"body { background: #f5f7fa; font-size: 16px }"
+    b" .card { border: 2px solid #446; padding: 8px; background: white }",
+    "https://example.com/logo.png": logo,
+}
+
+html = """<!doctype html>
+<link rel=stylesheet href=site.css>
+<h1><img src=logo.png width=32 height=32 alt=Logo> Hello</h1>
+<div class=card>Pages render with block and inline layout, borders, backgrounds and images.</div>
+"""
+page = renderer.Page(
+    dom.parse(html),
+    viewport_width=480,
+    url="https://example.com/",
+    loader=files.get,
+)
+
 with tempfile.TemporaryDirectory() as tmp:
-    out = pathlib.Path(tmp) / "page.png"
-    renderer.write_png(buf, out)
-    assert out.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    # A 480x320 "screenshot" of the viewport.
+    viewport = renderer.RasterBackend(480, 320)
+    page.paint(viewport)
+    renderer.write_png(viewport, pathlib.Path(tmp) / "viewport.png")
+
+    # The whole page, as tall as its content.
+    size = page.content_size()
+    full = renderer.RasterBackend(480, max(1, int(size.height)))
+    page.paint(full)
+    renderer.write_png(full, pathlib.Path(tmp) / "full-page.png")
+
+    # Scroll down 100 CSS pixels before painting.
+    scrolled = renderer.RasterBackend(480, 200)
+    page.paint(scrolled, scroll_y=100)
 ```
+
+To render a live page, give `Page` a loader that fetches over HTTP, for example with the standard library:
+
+```py
+import urllib.request
+
+from fastenough import dom, renderer
+
+
+def fetch(url):
+    try:
+        with urllib.request.urlopen(url, timeout=10) as response:
+            return response.read()
+    except OSError:
+        return None  # the image or stylesheet is skipped, alt text shows instead
+
+
+url = "https://example.com/"
+page = renderer.Page(
+    dom.parse_bytes(fetch(url)), viewport_width=1024, url=url, loader=fetch
+)
+buf = renderer.RasterBackend(1024, 768)
+page.paint(buf)
+renderer.write_png(buf, "example.png")
+```
+
+`tools/render.py` in the repository does the same from the command line for local files: `python tools/render.py page.html --png page.png --full-page`.
+
+### Render a web page to the terminal, images included
+
+The text backend lays the page out on a character grid. Images become character-cell art: `images=` picks `"halfblocks"` (the default), `"quadrants"`, `"sextants"`, `"braille"` or `"ascii"` (the default with `ascii=True`), and `to_ansi()` writes the colors as escape sequences at the depth your terminal supports (`"truecolor"`, `"256"`, `"16"` or `"none"`).
+
+```python
+from fastenough import dom, renderer
+from fastenough.renderer import terminal
+
+photo = bytes(
+    channel
+    for y in range(32)
+    for x in range(64)
+    for channel in (x * 4, y * 8, 160, 255)
+)
+files = {"https://example.com/photo.png": renderer.encode_png(64, 32, photo)}
+page = renderer.Page(
+    dom.parse("<h1>Gallery</h1><p><img src=photo.png alt=Photo> A gradient.</p>"),
+    url="https://example.com/",
+    loader=files.get,
+)
+
+grid = renderer.TextBackend(columns=60, images="halfblocks").render(page)
+ansi = grid.to_ansi("256")  # print(ansi) shows the page with colors
+plain = renderer.TextBackend(columns=60, ascii=True).render(page).to_string()
+
+# Real pixels for terminals with a graphics protocol: "kitty" (kitty, Ghostty,
+# WezTerm, Konsole), "iterm2" (iTerm2, WezTerm) or "sixel" (foot, xterm,
+# Windows Terminal, mlterm). The image replaces its cell art.
+data = terminal.grid_to_terminal(grid, protocol="kitty", depth="truecolor")
+assert b"\x1b_G" in data  # kitty graphics escape sequences
+print(len(grid.images), "image placed at row", grid.images[0].row)
+```
+
+To show it, write the bytes to the terminal. `fastenough` does not detect what your terminal supports; pick the protocol yourself (or let the `feb` terminal shell do it once it exists). For sixel, pass the terminal's cell size in pixels as `cell_size=`.
+
+```py
+import sys
+
+sys.stdout.buffer.write(terminal.grid_to_terminal(grid, protocol="kitty"))
+sys.stdout.buffer.write(b"\n")
+
+# Or the whole page as one picture (a "pixel mode" screenshot in the terminal):
+buf = renderer.RasterBackend(640, 480)
+page.paint(buf)
+sys.stdout.buffer.write(terminal.encode_kitty(buf.to_image(), columns=80, rows=30))
+```
+
+From the command line: `python tools/render.py page.html --text --images braille --ansi 256`, or `--terminal kitty` (`iterm2`, `sixel`), or `--terminal kitty --pixel` for one picture of the page.
 
 ## What is not there yet
 
-- `<img>` image decoding and terminal image encoders (`renderer` steps 1c–1d)
+- Image formats other than PNG (GIF, JPEG, WebP, SVG), `background-image` painting
+- Floats, positioning, tables, flexbox and grid layout (they lay out as plain blocks for now), TrueType fonts (text uses the bundled Spleen bitmap font)
 - JavaScript engine (`js`)
 - Networking (`net`)
 - Presentational HTML hints
@@ -178,6 +284,6 @@ The `feb` command and platform UI shells (`terminal`, `gnome`, `macos`, `windows
 
 ## License
 
-`fastenough` is licensed under the [Mozilla Public License 2.0](https://github.com/arifwn/fast-enough-browser/blob/master/LICENSE). Release `0.0.1` on PyPI was a name reservation under `GPL-3.0-only`.
+`fastenough` is licensed under the [Mozilla Public License 2.0](https://github.com/arifwn/fast-enough-browser/blob/master/LICENSE).
 
 Bundled WHATWG specification material (the user-agent stylesheet and encoding tables) is licensed under the BSD 3-Clause License, and the bundled Spleen bitmap font is licensed under the BSD 2-Clause License; see [THIRD_PARTY_NOTICES](https://github.com/arifwn/fast-enough-browser/blob/master/THIRD_PARTY_NOTICES).

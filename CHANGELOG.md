@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-10
+
+### Added
+
+- **Page renderer (`fastenough.renderer`)**: renders a parsed document with its styles to pixels or to terminal text, standard library only.
+  - `Page(document, viewport_width=..., url=..., loader=...)`: box tree generation (anonymous boxes, `display: none`/`contents`, `::before`/`::after` text, list markers), block layout with margin collapsing and min/max sizes, inline layout with line breaking at break opportunities (including CJK), the inline box model, `text-align`, `text-indent` and `white-space`. One `loader` callable fetches `<link rel="stylesheet">` sheets and images; `data:` URLs are decoded without it.
+  - `<img>` as a replaced element: intrinsic and attribute sizes, CSS sizes with `max-width: 100%`, `object-fit`/`object-position`, baseline alignment, and `alt` text when an image fails.
+  - `RasterBackend`: a deterministic RGBA rasterizer (backgrounds, borders, text decorations, clipping, scaled images) with the bundled Spleen bitmap font, `encode_png`/`write_png`, and `to_image()`.
+  - A display list (`FillCanvas`, `FillRect`, `DrawBorder`, `DrawText`, `DrawLine`, `DrawImage`, `PushClip`, `PopClip`) between layout and the backends.
+  - `TextBackend`: lynx-style text output on a character grid with styled cells, link references (`to_string(references=True)`), ANSI colors at four depths (`to_ansi()`), `overflow="grow"` or `"wrap"`, and limits against hostile pages (`max_rows`, `max_width`, `max_cells`, `max_image_cells`).
+  - Images in text mode as half-block, quadrant, sextant, braille or ASCII art (`images=`), with `TextGrid.images` placements.
+  - `decode_png` for every PNG color type, bit depth and interlacing, bounded against decompression bombs, and `scale_image`.
+  - `fastenough.renderer.terminal`: kitty, iTerm2 and sixel image encoders, and `grid_to_terminal()` to print a page with real images in terminals that support a graphics protocol.
+- **CSS**: filters, counters (`counter-reset`/`-increment`/`-set`, `counter()`/`counters()` in `content`), the remaining font longhands and `font-variant`/`font-synthesis`, `@font-face` (`StyleResolver.font_faces()`), overflow and scroll-snap properties, `clip-path` and basic shapes, `shape-outside`, and the `mask` properties.
+- `tools/render.py` (render a local HTML file to PNG, text, ANSI or terminal images) and `tools/bench_render.py`.
+
+### Changed
+
+- The package now bundles the Spleen 2.3.0 bitmap font (BSD 2-Clause), and the license expression is `MPL-2.0 AND BSD-3-Clause AND BSD-2-Clause`.
+- `overflow: visible` computes to `auto` when the other overflow axis is scrollable, as CSS Overflow 3 requires.
+
 ## [0.1.0] - 2026-12-09
 
 ### Added
