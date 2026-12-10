@@ -80,7 +80,7 @@ def _has_percentage(val: Any) -> bool:
     if isinstance(val, values.Percentage):
         return True
     if isinstance(val, values.Calc):
-        stack: list[Any] = [val.tree]
+        stack: list[Any] = [val.expression]
         while stack:
             node = stack.pop()
             if isinstance(node, values.Percentage):

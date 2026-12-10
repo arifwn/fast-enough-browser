@@ -28,7 +28,15 @@ def _has_percentage(val: Any) -> bool:
     if isinstance(val, values.Percentage):
         return True
     if isinstance(val, values.Calc):
-        return val.has_percentage
+        stack: list[Any] = [val.expression]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, values.Percentage):
+                return True
+            if isinstance(node, tuple):
+                for item in node:
+                    if isinstance(item, (values.Percentage, tuple)):
+                        stack.append(item)
     return False
 
 

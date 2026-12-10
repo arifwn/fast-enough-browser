@@ -206,3 +206,11 @@ def test_caller_supplied_resolver_is_used_for_every_width() -> None:
     grid = renderer.TextBackend(columns=80).render(page)
     # Because caller resolver was at 1024px, margin-left: 32px did not match
     assert grid.to_string() == "\n hi"
+
+
+def test_calc_height_with_percentage_on_auto_height_parent() -> None:
+    doc = dom.parse(
+        "<style>body{margin:0}</style><div style='height:calc(50% + 10px)'></div>"
+    )
+    root = renderer.Page(doc).layout(width=320.0)
+    assert root.children[0].children[0].border_box.height == 0.0
