@@ -18,7 +18,7 @@ from typing import Any
 from fastenough.css import values
 from fastenough.utils.url import resolve_url
 
-from ..boxes import BlockBox, MarkerBox, ReplacedBox
+from ..boxes import BlockBox, InlineBox, MarkerBox, ReplacedBox
 from ..display_list import color_to_rgba
 from ..fonts.metrics import CellMeasurer, char_cell_width
 from ..geometry import Rect
@@ -697,6 +697,13 @@ class TextBackend:
             entry = stack.pop()
             if type(entry) is tuple:
                 box, cx0, cy0, cx1, cy1 = entry
+                if isinstance(box, InlineBox):
+                    for child in box.children:
+                        if child.is_float or (
+                            isinstance(child, InlineBox) and child.has_paint_float
+                        ):
+                            stack.append((child, cx0, cy0, cx1, cy1))
+                    continue
                 bb = box.border_box
                 if not (
                     (cx0 is not None and bb.right <= cx0)
@@ -775,11 +782,20 @@ class TextBackend:
                             )
                     for child in box.children:
                         if (
-                            isinstance(child, BlockBox) and not child.is_inline_block
-                        ) or (isinstance(child, ReplacedBox) and child.is_block):
+                            (isinstance(child, BlockBox) and not child.is_inline_block)
+                            or (isinstance(child, ReplacedBox) and child.is_block)
+                            or (isinstance(child, InlineBox) and child.has_paint_float)
+                        ):
                             stack.append((child, ncx0, ncy0, ncx1, ncy1))
             else:
                 box = entry
+                if isinstance(box, InlineBox):
+                    for child in box.children:
+                        if child.is_float or (
+                            isinstance(child, InlineBox) and child.has_paint_float
+                        ):
+                            stack.append(child)
+                    continue
                 if isinstance(box, BlockBox) and box.overflow_clip:
                     stack.append((box, None, None, None, None))
                     continue
@@ -805,8 +821,10 @@ class TextBackend:
                         max_y = max(max_y, mb.bottom)
                     for child in box.children:
                         if (
-                            isinstance(child, BlockBox) and not child.is_inline_block
-                        ) or (isinstance(child, ReplacedBox) and child.is_block):
+                            (isinstance(child, BlockBox) and not child.is_inline_block)
+                            or (isinstance(child, ReplacedBox) and child.is_block)
+                            or (isinstance(child, InlineBox) and child.has_paint_float)
+                        ):
                             stack.append(child)
 
         raw_rows = max(1, int((max_y + ch - 1e-6) // ch))
@@ -1107,7 +1125,7 @@ class TextBackend:
                         )
                         paint_stack.append(
                             (
-                                "box",
+                                "subtree",
                                 fbox,
                                 False,
                                 False,
@@ -1158,57 +1176,8 @@ class TextBackend:
                 line_idx += 1
                 frag_idx = 0
 
-        # Iterative pre-order pass 2: paint backgrounds, <hr>, markers, and lines.
-        # Frames:
-        #   ("box", box, anc_ul, anc_st, anc_lkey, anc_lurl, clip)
-        #   ("lines", box, line_idx, frag_idx, cur_ul, cur_st, cur_lkey, cur_lurl, clip)
-        full_clip = (0, 0, grid_width, num_rows)
-        paint_stack: list[Any] = [("box", root, False, False, 0, None, full_clip)]
-        while paint_stack:
-            frame = paint_stack.pop()
-            if frame[0] == "lines":
-                (
-                    _,
-                    box,
-                    line_idx,
-                    frag_idx,
-                    cur_ul,
-                    cur_st,
-                    cur_lkey,
-                    cur_lurl,
-                    child_clip,
-                ) = frame
-                _paint_box_lines(
-                    box,
-                    line_idx,
-                    frag_idx,
-                    cur_ul,
-                    cur_st,
-                    cur_lkey,
-                    cur_lurl,
-                    child_clip,
-                )
-                continue
-
-            # kind == "box"
-            _, box, anc_ul, anc_st, anc_lkey, anc_lurl, clip = frame
-            bstyle = box.style
-            decor = bstyle["text-decoration-line"]
-            cur_ul = anc_ul or ("underline" in decor)
-            cur_st = anc_st or ("line-through" in decor)
-            bel = box.element
-            if bel is not None:
-                cur_lkey, cur_lurl = _link_for_element(bel, anc_lkey, anc_lurl)
-            else:
-                cur_lkey, cur_lurl = anc_lkey, anc_lurl
-
-            if isinstance(box, ReplacedBox):
-                _draw_replaced(box, cur_lkey, cur_lurl, clip)
-                continue
-            assert isinstance(box, BlockBox)
-
-            # Fill block background over border box (skipping canvas background box).
-            bg = None if box is skip_bg_box else _cached_bg(bstyle)
+        def _fill_block_bg(box: BlockBox, clip: tuple[int, int, int, int]) -> None:
+            bg = None if box is skip_bg_box else _cached_bg(box.style)
             if (
                 bg is not None
                 and box.border_box.width > 0
@@ -1244,9 +1213,16 @@ class TextBackend:
                                     prev.link,
                                 )
 
-            child_clip = _intersect_cell_clip(clip, box) if box.overflow_clip else clip
-
-            # <hr> special case.
+        def _draw_hr_and_marker(
+            box: BlockBox,
+            cur_ul: bool,
+            cur_st: bool,
+            cur_lkey: int,
+            cur_lurl: str | None,
+            child_clip: tuple[int, int, int, int],
+        ) -> None:
+            bel = box.element
+            bstyle = box.style
             if bel is not None and getattr(bel, "local_name", None) == "hr":
                 r = round(box.border_box.y / ch)
                 cb = box.content_box
@@ -1276,7 +1252,6 @@ class TextBackend:
                         clip=child_clip,
                     )
 
-            # Outside ::marker.
             if box.marker is not None and box.marker.is_outside:
                 m = box.marker
                 mr = round(m.border_box.y / ch)
@@ -1305,14 +1280,180 @@ class TextBackend:
                     clip=child_clip,
                 )
 
-            if box.children:
+        # Iterative pre-order pass 2: paint backgrounds, <hr>, markers, and lines.
+        # Frames:
+        #   ("subtree", box, anc_ul, anc_st, anc_lkey, anc_lurl, clip)
+        #   ("block_enter", box, anc_lkey, anc_lurl, clip)
+        #   ("float_enter", box, anc_lkey, anc_lurl, clip)
+        #   ("inline_enter", box, anc_ul, anc_st, anc_lkey, anc_lurl, clip)
+        #   ("lines", box, line_idx, frag_idx, cur_ul, cur_st, cur_lkey, cur_lurl, clip)
+        full_clip = (0, 0, grid_width, num_rows)
+        paint_stack: list[Any] = [("subtree", root, False, False, 0, None, full_clip)]
+        while paint_stack:
+            frame = paint_stack.pop()
+            kind = frame[0]
+            if kind == "lines":
+                (
+                    _,
+                    box,
+                    line_idx,
+                    frag_idx,
+                    cur_ul,
+                    cur_st,
+                    cur_lkey,
+                    cur_lurl,
+                    child_clip,
+                ) = frame
+                _paint_box_lines(
+                    box,
+                    line_idx,
+                    frag_idx,
+                    cur_ul,
+                    cur_st,
+                    cur_lkey,
+                    cur_lurl,
+                    child_clip,
+                )
+                continue
+
+            if kind == "block_enter":
+                _, box, anc_lkey, anc_lurl, clip = frame
+                bel = box.element
+                cur_lkey, cur_lurl = (
+                    _link_for_element(bel, anc_lkey, anc_lurl)
+                    if bel is not None
+                    else (anc_lkey, anc_lurl)
+                )
+                if isinstance(box, ReplacedBox):
+                    _draw_replaced(box, cur_lkey, cur_lurl, clip)
+                    continue
+                assert isinstance(box, BlockBox)
+                _fill_block_bg(box, clip)
+                child_clip = (
+                    _intersect_cell_clip(clip, box) if box.overflow_clip else clip
+                )
                 for child in reversed(box.children):
-                    if (isinstance(child, BlockBox) and not child.is_inline_block) or (
-                        isinstance(child, ReplacedBox) and child.is_block
+                    if not child.is_float and (
+                        (isinstance(child, BlockBox) and not child.is_inline_block)
+                        or (isinstance(child, ReplacedBox) and child.is_block)
+                    ):
+                        paint_stack.append(
+                            ("block_enter", child, cur_lkey, cur_lurl, child_clip)
+                        )
+                continue
+
+            if kind == "float_enter":
+                _, box, anc_lkey, anc_lurl, clip = frame
+                bel = box.element
+                cur_lkey, cur_lurl = (
+                    _link_for_element(bel, anc_lkey, anc_lurl)
+                    if bel is not None
+                    else (anc_lkey, anc_lurl)
+                )
+                child_clip = (
+                    _intersect_cell_clip(clip, box)
+                    if isinstance(box, BlockBox) and box.overflow_clip
+                    else clip
+                )
+                for child in reversed(box.children):
+                    if child.is_float:
+                        paint_stack.append(
+                            (
+                                "subtree",
+                                child,
+                                False,
+                                False,
+                                cur_lkey,
+                                cur_lurl,
+                                child_clip,
+                            )
+                        )
+                    elif (
+                        isinstance(child, InlineBox)
+                        or (isinstance(child, BlockBox) and not child.is_inline_block)
+                    ) and child.has_paint_float:
+                        paint_stack.append(
+                            ("float_enter", child, cur_lkey, cur_lurl, child_clip)
+                        )
+                continue
+
+            if kind == "inline_enter":
+                _, box, anc_ul, anc_st, anc_lkey, anc_lurl, clip = frame
+                assert isinstance(box, BlockBox)
+                decor = box.style["text-decoration-line"]
+                cur_ul = anc_ul or ("underline" in decor)
+                cur_st = anc_st or ("line-through" in decor)
+                bel = box.element
+                cur_lkey, cur_lurl = (
+                    _link_for_element(bel, anc_lkey, anc_lurl)
+                    if bel is not None
+                    else (anc_lkey, anc_lurl)
+                )
+                child_clip = (
+                    _intersect_cell_clip(clip, box) if box.overflow_clip else clip
+                )
+                _draw_hr_and_marker(box, cur_ul, cur_st, cur_lkey, cur_lurl, child_clip)
+                for child in reversed(box.children):
+                    if (
+                        not child.is_float
+                        and isinstance(child, BlockBox)
+                        and not child.is_inline_block
                     ):
                         paint_stack.append(
                             (
-                                "box",
+                                "inline_enter",
+                                child,
+                                cur_ul,
+                                cur_st,
+                                cur_lkey,
+                                cur_lurl,
+                                child_clip,
+                            )
+                        )
+                if box.lines:
+                    _paint_box_lines(
+                        box, 0, 0, cur_ul, cur_st, cur_lkey, cur_lurl, child_clip
+                    )
+                continue
+
+            # kind == "subtree" (fast path when subtree has no floats).
+            _, box, anc_ul, anc_st, anc_lkey, anc_lurl, clip = frame
+            bstyle = box.style
+            decor = bstyle["text-decoration-line"]
+            cur_ul = anc_ul or ("underline" in decor)
+            cur_st = anc_st or ("line-through" in decor)
+            bel = box.element
+            if bel is not None:
+                cur_lkey, cur_lurl = _link_for_element(bel, anc_lkey, anc_lurl)
+            else:
+                cur_lkey, cur_lurl = anc_lkey, anc_lurl
+
+            if isinstance(box, ReplacedBox):
+                _draw_replaced(box, cur_lkey, cur_lurl, clip)
+                continue
+            assert isinstance(box, BlockBox)
+
+            if box.has_paint_float:
+                paint_stack.append(
+                    ("inline_enter", box, anc_ul, anc_st, anc_lkey, anc_lurl, clip)
+                )
+                paint_stack.append(("float_enter", box, anc_lkey, anc_lurl, clip))
+                paint_stack.append(("block_enter", box, anc_lkey, anc_lurl, clip))
+                continue
+
+            _fill_block_bg(box, clip)
+            child_clip = _intersect_cell_clip(clip, box) if box.overflow_clip else clip
+            _draw_hr_and_marker(box, cur_ul, cur_st, cur_lkey, cur_lurl, child_clip)
+
+            if box.children:
+                for child in reversed(box.children):
+                    if not child.is_float and (
+                        (isinstance(child, BlockBox) and not child.is_inline_block)
+                        or (isinstance(child, ReplacedBox) and child.is_block)
+                    ):
+                        paint_stack.append(
+                            (
+                                "subtree",
                                 child,
                                 cur_ul,
                                 cur_st,

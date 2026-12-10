@@ -32,7 +32,15 @@ from typing import Any
 
 from fastenough.css import values
 
-from .boxes import BlockBox, Box, InlineBoxFragment, LineBox, MarkerBox, ReplacedBox
+from .boxes import (
+    BlockBox,
+    Box,
+    InlineBox,
+    InlineBoxFragment,
+    LineBox,
+    MarkerBox,
+    ReplacedBox,
+)
 from .display_list import (
     RGBA,
     DisplayCommand,
@@ -812,8 +820,30 @@ def paint_box_tree(
 
         if kind == "subtree":
             _, sub_root, sub_skip, sub_decs = frame
+            if isinstance(sub_root, ReplacedBox):
+                _emit_replaced_box(commands, sub_root, image_loader)
+                continue
             work_stack.append(("inline_enter", sub_root, sub_decs))
+            if sub_root.has_paint_float:
+                work_stack.append(("float_enter", sub_root))
             work_stack.append(("block_enter", sub_root, sub_skip))
+            continue
+
+        if kind == "float_enter":
+            _, box = frame
+            if isinstance(box, BlockBox) and box.overflow_clip:
+                clip_rect = _overflow_clip_rect(box)
+                if clip_rect is not None:
+                    _push_clip(commands, clip_rect)
+                    work_stack.append(("pop_clip",))
+            for child in reversed(box.children):
+                if child.is_float:
+                    work_stack.append(("subtree", child, None, ()))
+                elif (
+                    isinstance(child, InlineBox)
+                    or (isinstance(child, BlockBox) and not child.is_inline_block)
+                ) and child.has_paint_float:
+                    work_stack.append(("float_enter", child))
             continue
 
         if kind == "block_enter":
@@ -840,8 +870,9 @@ def paint_box_tree(
                     _push_clip(commands, clip_rect)
                     work_stack.append(("pop_clip",))
             for child in reversed(box.children):
-                if (isinstance(child, BlockBox) and not child.is_inline_block) or (
-                    isinstance(child, ReplacedBox) and child.is_block
+                if not child.is_float and (
+                    (isinstance(child, BlockBox) and not child.is_inline_block)
+                    or (isinstance(child, ReplacedBox) and child.is_block)
                 ):
                     work_stack.append(("block_enter", child, cur_skip))
             continue
@@ -894,7 +925,11 @@ def paint_box_tree(
                         )
 
             for child in reversed(box.children):
-                if isinstance(child, BlockBox) and not child.is_inline_block:
+                if (
+                    not child.is_float
+                    and isinstance(child, BlockBox)
+                    and not child.is_inline_block
+                ):
                     work_stack.append(("inline_enter", child, box_decs))
             if box.lines:
                 _paint_lines_from(box, box.lines, 0, 0, box_decs, None, None, [None])

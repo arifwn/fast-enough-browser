@@ -12,7 +12,7 @@ from fastenough import css
 from fastenough.css.media import MediaContext
 from fastenough.utils.url import document_base_url, resolve_url
 
-from .boxes import BlockBox, Box, ReplacedBox, build_box_tree
+from .boxes import BlockBox, Box, InlineBox, ReplacedBox, build_box_tree
 from .display_list import DisplayList
 from .fonts.bitmap import BitmapFontMeasurer
 from .fonts.metrics import TextMeasurer
@@ -249,6 +249,13 @@ class Page:
         stack: list[Box] = [root]
         while stack:
             box = stack.pop()
+            if isinstance(box, InlineBox):
+                for child in box.children:
+                    if child.is_float or (
+                        isinstance(child, InlineBox) and child.has_paint_float
+                    ):
+                        stack.append(child)
+                continue
             max_x = max(max_x, box.border_box.right)
             max_y = max(max_y, box.border_box.bottom)
             if isinstance(box, BlockBox):
@@ -263,8 +270,10 @@ class Page:
                     max_x = max(max_x, box.marker.border_box.right)
                     max_y = max(max_y, box.marker.border_box.bottom)
                 for child in box.children:
-                    if (isinstance(child, BlockBox) and not child.is_inline_block) or (
-                        isinstance(child, ReplacedBox) and child.is_block
+                    if (
+                        (isinstance(child, BlockBox) and not child.is_inline_block)
+                        or (isinstance(child, ReplacedBox) and child.is_block)
+                        or (isinstance(child, InlineBox) and child.has_paint_float)
                     ):
                         stack.append(child)
         return Size(max(0.0, max_x), max(0.0, max_y))

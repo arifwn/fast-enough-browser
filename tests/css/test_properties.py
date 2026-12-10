@@ -840,7 +840,7 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
             ):
                 dropped[declaration.name] += 1
 
-    assert total == 219
+    assert total == 226
     assert sum(dropped.values()) == 6
     # Step 9a made ten of the 23 previously dropped declarations valid:
     # cursor (line 170), outline (171), the three align-content values
@@ -853,6 +853,7 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
     # counter-increment valid (10 -> 8). Step 9i made overflow-clip-margin
     # (393, 396) valid (8 -> 6). Everything still dropped is an
     # unsupported property name.
+    # Step 2b added seven img[align] rules (219 -> 226 declarations).
     assert sorted(dropped) == [
         "contain",
         "contain-intrinsic-size",

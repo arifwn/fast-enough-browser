@@ -473,3 +473,85 @@ def test_huge_background_size_and_position_bounded() -> None:
     dt = time.perf_counter() - t0
     assert buf.rgba[0:4] == bytearray((255, 0, 0, 255))
     assert dt < 0.5, f"1e9px background-size took {dt:.3f}s"
+
+
+@pytest.mark.slow
+def test_10000_left_floats_in_one_paragraph_linear() -> None:
+    def make_doc(n: int) -> dom.Document:
+        floats = '<span style="float:left;width:20px;height:10px"></span>' * n
+        return dom.parse(f"<p style='width:200px'>{floats}end</p>")
+
+    small_doc = make_doc(1_000)
+    large_doc = make_doc(4_000)
+
+    def run(doc: dom.Document) -> None:
+        renderer.Page(doc).layout(width=200.0)
+
+    small_t, large_t = _best_times(run, small_doc, large_doc)
+    assert large_t < small_t * 8.0, f"4x floats took {large_t / small_t:.2f}x as long"
+
+    doc_10k = make_doc(10_000)
+    page = renderer.Page(doc_10k)
+    root = page.layout(width=200.0)
+    assert page.content_size(width=200.0).height >= 10_000.0
+    assert root is not None
+
+
+@pytest.mark.slow
+def test_10000_lines_beside_one_tall_float_linear() -> None:
+    def make_doc(n: int) -> dom.Document:
+        lines = "<br>".join(["line"] * n)
+        return dom.parse(
+            f"<div style='float:left;width:40px;height:{n * 20}px'></div>"
+            f"<p style='margin:0'>{lines}</p>"
+        )
+
+    small_doc = make_doc(1_000)
+    large_doc = make_doc(4_000)
+
+    def run(doc: dom.Document) -> None:
+        renderer.Page(doc).layout(width=200.0)
+
+    small_t, large_t = _best_times(run, small_doc, large_doc)
+    assert large_t < small_t * 8.0, (
+        f"4x lines beside float took {large_t / small_t:.2f}x as long"
+    )
+
+    doc_10k = make_doc(10_000)
+    root = renderer.Page(doc_10k).layout(width=200.0)
+    assert root is not None
+
+
+@pytest.mark.slow
+def test_10000_nested_blocks_each_with_float_linear() -> None:
+    def make_doc(n: int) -> dom.Document:
+        open_tag = '<div><div style="float:left;width:10px;height:10px"></div>'
+        return dom.parse(open_tag * n + "x" + "</div>" * n)
+
+    small_doc = make_doc(1_000)
+    large_doc = make_doc(4_000)
+
+    def run(doc: dom.Document) -> None:
+        renderer.Page(doc).layout(width=200.0)
+
+    small_t, large_t = _best_times(run, small_doc, large_doc)
+    assert large_t < small_t * 8.0, (
+        f"4x nested float blocks took {large_t / small_t:.2f}x as long"
+    )
+
+    doc_10k = make_doc(10_000)
+    root = renderer.Page(doc_10k).layout(width=200.0)
+    assert root is not None
+
+
+def test_10000_deep_nesting_inside_float() -> None:
+    html = (
+        '<div style="float:left;width:100px">'
+        + "<div>" * 10_000
+        + "deep"
+        + "</div>" * 10_000
+        + "</div>"
+    )
+    doc = dom.parse(html)
+    grid = renderer.TextBackend(columns=40).render(renderer.Page(doc))
+    assert "deep" in grid.to_string()

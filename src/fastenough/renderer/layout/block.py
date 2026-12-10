@@ -11,6 +11,7 @@ All tree traversals are strictly iterative.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -20,6 +21,7 @@ from ..boxes import BlockBox, Box, InlineBox, ReplacedBox
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
 from ._lengths import has_percentage as _has_percentage
+from .float import FloatContext, FloatEnv, logical_float_side
 from .inline import layout_inline
 from .intrinsic import IntrinsicSizes, compute_intrinsic_sizes, resolve_fit_content
 from .replaced import compute_replaced_size
@@ -65,7 +67,7 @@ def _resolve_overflow_propagation(root: BlockBox) -> BlockBox:
 def _establishes_bfc(box: BlockBox, is_root: bool, *, overflow_bfc: bool) -> bool:
     """Whether ``box`` establishes a block formatting context (CSS 2.2 §9.4.1)."""
     # Floats, abspos, table-cell, and flex/grid items will slot in here in steps 2b-5.
-    if is_root or box.is_inline_block:
+    if is_root or box.is_inline_block or box.is_float:
         return True
     if box.is_anonymous:
         return False
@@ -75,6 +77,8 @@ def _establishes_bfc(box: BlockBox, is_root: bool, *, overflow_bfc: bool) -> boo
 
 
 def _is_block_level(box: Box) -> bool:
+    if box.is_float:
+        return False
     return (isinstance(box, BlockBox) and not box.is_inline_block) or (
         isinstance(box, ReplacedBox) and box.is_block
     )
@@ -152,6 +156,7 @@ def _solve_horizontal(
     bor_h: float,
     direction: str,
     measurer: TextMeasurer,
+    block_align: str | None = None,
 ) -> tuple[float, float, float]:
     """Solve CSS 2.2 §10.3.3 horizontal constraint equation.
 
@@ -192,8 +197,19 @@ def _solve_horizontal(
     elif mr_auto:
         mr = remaining - ml
     else:
-        # Over-constrained: ignore right margin in LTR, left margin in RTL.
-        if direction == "rtl":
+        # Over-constrained: apply HTML "align descendants" when positive space
+        # remains, otherwise ignore right margin in LTR, left margin in RTL.
+        extra = remaining - (ml + mr)
+        if extra > 0.0 and block_align is not None:
+            if block_align == "center":
+                half = measurer.snap_inline(extra / 2.0)
+                ml += half
+                mr += extra - half
+            elif block_align == "right":
+                ml += extra
+            elif block_align == "left":
+                mr += extra
+        elif direction == "rtl":
             ml = remaining - mr
         else:
             mr = remaining - ml
@@ -236,10 +252,15 @@ def _compute_horizontal_geometry(
     containing_width: float,
     measurer: TextMeasurer,
     intrinsic_cache: dict[int, IntrinsicSizes],
+    eq_width: float | None = None,
 ) -> tuple[float, float, float, float, float, float, float]:
     """Compute horizontal padding, borders, margins, and content width.
 
     Returns ``(pad_l, pad_r, bor_l, bor_r, mar_l, content_w, mar_r)``.
+    ``eq_width`` replaces the containing block's width in the margin equation
+    of §10.3.3 (a block that establishes a BFC and sits beside floats solves
+    it against the space the floats leave; percentages still resolve against
+    the containing block).
     """
     pad_l = max(
         0.0,
@@ -323,18 +344,20 @@ def _compute_horizontal_geometry(
         max_w = max(0.0, xw)
 
     direction = style["direction"]
+    eq = containing_width if eq_width is None else eq_width
 
+    block_align = box.block_align
     ml, content_w, mr = _solve_horizontal(
-        containing_width, spec_w, raw_ml, raw_mr, pad_h, bor_h, direction, measurer
+        eq, spec_w, raw_ml, raw_mr, pad_h, bor_h, direction, measurer, block_align
     )
 
     if max_w is not None and content_w > max_w:
         ml, content_w, mr = _solve_horizontal(
-            containing_width, max_w, raw_ml, raw_mr, pad_h, bor_h, direction, measurer
+            eq, max_w, raw_ml, raw_mr, pad_h, bor_h, direction, measurer, block_align
         )
     if content_w < min_w:
         ml, content_w, mr = _solve_horizontal(
-            containing_width, min_w, raw_ml, raw_mr, pad_h, bor_h, direction, measurer
+            eq, min_w, raw_ml, raw_mr, pad_h, bor_h, direction, measurer, block_align
         )
 
     return pad_l, pad_r, bor_l, bor_r, ml, content_w, mr
@@ -463,9 +486,11 @@ class _BlockState:
         "bottom_group",
         "box",
         "child_rel_y",
+        "cleared",
         "content_h",
         "content_w",
         "definite_h",
+        "inline_h",
         "is_bfc",
         "is_root",
         "last_line_baseline",
@@ -482,6 +507,8 @@ class _BlockState:
         "resolved_align",
         "self_collapsing",
         "top_group",
+        "x",
+        "y",
     )
 
     def __init__(self, box: BlockBox | ReplacedBox, is_root: bool) -> None:
@@ -775,24 +802,615 @@ def _shift_lines(
                     pos_stack.append((frag.box, nx, ny))
 
 
-def layout_block_tree(
-    root: BlockBox,
-    viewport_width: float,
-    measurer: TextMeasurer,
-    *,
-    force_wrap: bool = False,
-) -> None:
-    """Lay out the box tree rooted at ``root`` in place (strictly iterative)."""
-    states: dict[int, _BlockState] = {}
-    intrinsic_cache: dict[int, IntrinsicSizes] = {}
-    ib_baselines: dict[int, float] = {}
-    overflow_prop = _resolve_overflow_propagation(root)
-    root.overflow_propagated = overflow_prop
+class _Ctx:
+    """Layout-wide state shared by every frame job."""
+
+    __slots__ = (
+        "force_wrap",
+        "ib_baselines",
+        "intrinsic_cache",
+        "measurer",
+        "overflow_prop",
+        "states",
+    )
+
+    def __init__(
+        self, measurer: TextMeasurer, force_wrap: bool, overflow_prop: BlockBox
+    ) -> None:
+        self.measurer = measurer
+        self.force_wrap = force_wrap
+        self.overflow_prop = overflow_prop
+        self.states: dict[int, _BlockState] = {}
+        self.intrinsic_cache: dict[int, IntrinsicSizes] = {}
+        self.ib_baselines: dict[int, float] = {}
+
+
+class _Frame:
+    """An isolated layout: a BFC root (float, inline-block, ...) and its subtree.
+
+    Coordinates inside are relative to the root's border box until
+    :func:`_absolutize` places the frame. ``members`` lists the boxes whose
+    geometry needs that translation; ``subframes`` are nested frames with the
+    offset of their root's border box in this frame.
+    """
+
+    __slots__ = ("members", "root", "subframes")
+
+    def __init__(self, root: Box) -> None:
+        self.root = root
+        self.members: list[Box] = []
+        self.subframes: list[tuple[_Frame, float, float]] = []
+
+
+def _drive(job: Any) -> Any:
+    """Run a job generator, and the jobs it yields, without recursion."""
+    stack = [job]
+    send: Any = None
+    while True:
+        try:
+            request = stack[-1].send(send)
+        except StopIteration as stop:
+            stack.pop()
+            send = stop.value
+            if not stack:
+                return send
+            continue
+        stack.append(request)
+        send = None
+
+
+def _translate_lines(box: BlockBox, dx: float, dy: float) -> None:
+    """Shift a block's line boxes (and inline replaced boxes) by ``(dx, dy)``."""
+    for line in box.lines:
+        lr = line.rect
+        line.rect = Rect(lr.x + dx, lr.y + dy, lr.width, lr.height)
+        line.baseline += dy
+        for ibf in line.inline_boxes:
+            ir = ibf.rect
+            ibf.rect = Rect(ir.x + dx, ir.y + dy, ir.width, ir.height)
+            ibf.baseline += dy
+        for frag in line.fragments:
+            fr = frag.rect
+            frag.rect = Rect(fr.x + dx, fr.y + dy, fr.width, fr.height)
+            frag.baseline += dy
+            if isinstance(frag.box, ReplacedBox):
+                rb = frag.box.border_box
+                frag.box.border_box = Rect(rb.x + dx, rb.y + dy, rb.width, rb.height)
+
+
+def _absolutize(frame: _Frame) -> None:
+    """Turn the frame-relative coordinates of every nested frame into page ones."""
+    stack = [(sf, dx, dy) for sf, dx, dy in frame.subframes]
+    while stack:
+        fr, ax, ay = stack.pop()
+        root = fr.root
+        for box in fr.members:
+            if box is not root:
+                rb = box.border_box
+                box.border_box = Rect(rb.x + ax, rb.y + ay, rb.width, rb.height)
+            if isinstance(box, BlockBox) and box.lines:
+                _translate_lines(box, ax, ay)
+            if isinstance(box, BlockBox) and box.marker is not None:
+                mb = box.marker.border_box
+                box.marker.border_box = Rect(mb.x + ax, mb.y + ay, mb.width, mb.height)
+        rb = root.border_box
+        root.border_box = Rect(ax, ay, rb.width, rb.height)
+        for sf, dx, dy in fr.subframes:
+            stack.append((sf, ax + dx, ay + dy))
+
+
+def _bfc_info(ctx: _Ctx, box: Box) -> bool:
+    """Set ``overflow_clip`` and return whether ``box`` establishes a BFC."""
+    if isinstance(box, ReplacedBox):
+        return True
+    assert isinstance(box, BlockBox)
+    if box is ctx.overflow_prop or box.is_anonymous:
+        box.overflow_clip = 0
+        return _establishes_bfc(box, False, overflow_bfc=False)
+    style = box.style
+    ox = style["overflow-x"]
+    oy = style["overflow-y"]
+    box.overflow_clip = (1 if ox != "visible" else 0) | (2 if oy != "visible" else 0)
+    overflow_bfc = ox not in ("visible", "clip") or oy not in ("visible", "clip")
+    return _establishes_bfc(box, False, overflow_bfc=overflow_bfc)
+
+
+def _new_state(
+    ctx: _Ctx,
+    box: BlockBox,
+    containing_w: float,
+    parent_def_h: float | None,
+    parent_align: str,
+    parent_dir: str,
+) -> _BlockState:
+    """State of an in-flow block that does not establish a BFC (engine)."""
+    measurer = ctx.measurer
+    style = box.style
+    st = _BlockState(box, False)
+    st.resolved_align = _resolve_text_align(
+        style["text-align"], style["direction"], parent_align, parent_dir
+    )
+    pad_l, pad_r, bor_l, bor_r, ml, cw, mr = _compute_horizontal_geometry(
+        box, style, containing_w, measurer, ctx.intrinsic_cache
+    )
+    st.pad_l, st.pad_r, st.bor_l, st.bor_r = pad_l, pad_r, bor_l, bor_r
+    st.mar_l, st.mar_r, st.content_w = ml, mr, cw
+    _resolve_vertical_box_props(st, containing_w, parent_def_h, measurer)
+    box.padding = Edges(st.pad_t, st.pad_r, st.pad_b, st.pad_l)
+    box.border = Edges(st.bor_t, st.bor_r, st.bor_b, st.bor_l)
+    box.margin = Edges(st.mar_t, st.mar_r, st.mar_b, st.mar_l)
+    st.x = 0.0
+    st.y = None  # type: ignore[assignment]
+    st.cleared = False
+    st.inline_h = 0.0
+    ctx.states[id(box)] = st
+    return st
+
+
+def _bfc_need(ctx: _Ctx, box: Box, cw: float) -> tuple[bool, float]:
+    """Margin-box width a BFC root needs beside floats (CSS 2.2 §9.5).
+
+    Returns ``(is_auto, need)``: for an auto width ``need`` is the smallest
+    margin box (min-content plus chrome), otherwise the margin box of the
+    resolved width, with auto margins counted as zero.
+    """
+    measurer = ctx.measurer
+    style = box.style
+    raw_ml = style["margin-left"]
+    raw_mr = style["margin-right"]
+    ml = 0.0 if raw_ml == "auto" else measurer.snap_inline(_resolve_length(raw_ml, cw))
+    mr = 0.0 if raw_mr == "auto" else measurer.snap_inline(_resolve_length(raw_mr, cw))
+    if isinstance(box, ReplacedBox):
+        pad = max(
+            0.0, measurer.snap_inline(_resolve_length(style["padding-left"], cw))
+        ) + max(0.0, measurer.snap_inline(_resolve_length(style["padding-right"], cw)))
+        bor = max(0.0, measurer.snap_inline(float(style["border-left-width"]))) + max(
+            0.0, measurer.snap_inline(float(style["border-right-width"]))
+        )
+        rep_w, _ = compute_replaced_size(box, cw, None, measurer)
+        return False, rep_w + pad + bor + ml + mr
+    assert isinstance(box, BlockBox)
+    pad_l, pad_r, bor_l, bor_r, _ml, content_w, _mr = _compute_horizontal_geometry(
+        box, style, cw, measurer, ctx.intrinsic_cache
+    )
+    chrome = pad_l + pad_r + bor_l + bor_r
+    if style["width"] == "auto":
+        intrinsic = compute_intrinsic_sizes(box, measurer, ctx.intrinsic_cache)
+        return True, intrinsic.min_content + chrome + ml + mr
+    return False, content_w + chrome + ml + mr
+
+
+def _collect_ifc_jobs(children: list[Box]) -> list[Box]:
+    """Inline-blocks and floats in an inline formatting context, in source order."""
+    result: list[Box] = []
+    stack: list[Box] = list(reversed(children))
+    while stack:
+        box = stack.pop()
+        if box.is_float:
+            result.append(box)
+        elif isinstance(box, InlineBox):
+            stack.extend(reversed(box.children))
+        elif isinstance(box, BlockBox) and box.is_inline_block:
+            result.append(box)
+    return result
+
+
+class _Walk:
+    """A block container being walked in order by the float-aware engine."""
+
+    __slots__ = ("align", "box", "cw", "cx", "dir", "idx", "kids", "st")
+
+    def __init__(
+        self,
+        box: BlockBox | None,
+        st: _BlockState | None,
+        cx: float,
+        cw: float,
+        kids: list[Box],
+        align: str,
+        direction: str,
+    ) -> None:
+        self.box = box
+        self.st = st
+        self.cx = cx
+        self.cw = cw
+        self.kids = kids
+        self.idx = 0
+        self.align = align
+        self.dir = direction
+
+
+def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float) -> Any:
+    """Lay out the block formatting context rooted at ``root`` in order.
+
+    Used for BFC roots whose subtree holds floats (``has_float``): vertical
+    positions depend on the floats placed so far, so heights cannot be
+    computed bottom-up as the float-free pass does. Coordinates are those of
+    ``root``'s border box (BFC coordinates); isolated children (floats,
+    inline-blocks, blocks that establish BFCs) are separate frames laid out
+    by yielded jobs. Margin collapsing follows CSS 2.2 §8.3.1 with a "chain"
+    of boxes whose top margins still collapse with the pending margin: their
+    position is decided when the first non-collapsing content is met.
+    """
+    measurer = ctx.measurer
+    states = ctx.states
+    fc = FloatContext(rst.content_w)
+    frame = _Frame(root)
+    members = frame.members
+    members.append(root)
+    subframes = frame.subframes
+    region: list[tuple[BlockBox, _BlockState]] = []
+    ifcs: list[tuple[BlockBox, _BlockState, dict[int, _Frame]]] = []
+    ufl: list[tuple[Box, _BlockState, str, float, float, str, _Frame]] = []
+    chain: list[_BlockState] = []
+    y = 0.0
+    pending: tuple[float, float] | None = None
+    last_bl: float | None = None
+    root_ct = rst.bor_t + rst.pad_t
+
+    def tentative() -> float:
+        return y if pending is None else y + pending[0] - pending[1]
+
+    def place_float(
+        fb: Box,
+        fst: _BlockState,
+        side: str,
+        cl: float,
+        cr: float,
+        clr: str,
+        fr: _Frame,
+        ymin: float,
+    ) -> None:
+        bw = fst.bor_l + fst.pad_l + fst.content_w + fst.pad_r + fst.bor_r
+        bh = fst.bor_t + fst.pad_t + fst.content_h + fst.pad_b + fst.bor_b
+        mw = fst.mar_l + bw + fst.mar_r
+        mh = fst.mar_t + bh + fst.mar_b
+        if clr != "none":
+            cy = fc.clear_y(clr)
+            ymin = max(ymin, cy)
+        fx, fy = fc.place(side, mw, mh, cl, cr, ymin)
+        subframes.append((fr, fx + fst.mar_l + ox0, fy + fst.mar_t + oy0))
+
+    def flush() -> None:
+        if not ufl:
+            return
+        ty = tentative()
+        for entry in ufl:
+            place_float(*entry, ty)
+        ufl.clear()
+
+    def resolve() -> None:
+        nonlocal y, pending
+        if pending is not None:
+            y += pending[0] - pending[1]
+            pending = None
+        for c in chain:
+            c.y = y
+        chain.clear()
+        flush()
+        if fc.count:
+            fc.prune(y)
+
+    def top_edge(kid: Box, mt: float, direction: str) -> float | None:
+        """Join ``kid``'s top margin to the pending one, or apply clearance.
+
+        Returns the border-edge position when clearance is introduced
+        (CSS 2.2 §9.5.2): the margins collapsed so far are then resolved
+        without ``kid``'s own top margin, which no longer collapses with them.
+        """
+        nonlocal pending
+        mg = _margin_group(mt)
+        merged = mg if pending is None else _merge_groups(pending, mg)
+        clr = logical_float_side(kid.style["clear"], direction)
+        if clr != "none":
+            if ufl:
+                flush()
+            if fc.count:
+                cy = fc.clear_y(clr)
+                if cy > y + merged[0] - merged[1]:
+                    resolve()
+                    return cy
+        pending = merged
+        return None
+
+    def finish(box: BlockBox, st: _BlockState, is_ifc: bool, ih: float) -> None:
+        nonlocal y, pending
+        is_root = st is rst
+        top_sep = st.bor_t > 0.0 or st.pad_t > 0.0
+        bot_sep = st.bor_b > 0.0 or st.pad_b > 0.0
+        if not is_root and not st.cleared and not top_sep and not bot_sep:
+            if is_ifc:
+                raw = 0.0 if st.definite_h is None else st.definite_h
+                collapsible = ih == 0.0 and _clamp_height(st, raw) == 0.0
+            else:
+                collapsible = (
+                    st.y is None
+                    and (st.definite_h is None or st.definite_h == 0.0)
+                    and st.min_h == 0.0
+                )
+            if collapsible:
+                st.content_h = 0.0
+                st.self_collapsing = True
+                mg = _margin_group(st.mar_b)
+                pending = mg if pending is None else _merge_groups(pending, mg)
+                region.append((box, st))
+                return
+        st.self_collapsing = False
+        if st.y is None or is_root:
+            resolve()
+        ct = st.y + st.bor_t + st.pad_t
+        if is_root:
+            auto = ih if is_ifc else y - ct
+            if fc.count and fc.max_bottom - ct > auto:
+                auto = fc.max_bottom - ct
+            st.content_h = _clamp_height(
+                st, auto if st.definite_h is None else st.definite_h
+            )
+        elif is_ifc:
+            st.content_h = _clamp_height(
+                st, ih if st.definite_h is None else st.definite_h
+            )
+            y = ct + st.content_h + st.pad_b + st.bor_b
+            pending = _margin_group(st.mar_b)
+        elif bot_sep or st.definite_h is not None:
+            y_end = y if pending is None else y + pending[0] - pending[1]
+            if chain:
+                for c in chain:
+                    c.y = y_end
+                chain.clear()
+            auto = y_end - ct
+            st.content_h = _clamp_height(
+                st, auto if st.definite_h is None else st.definite_h
+            )
+            y = ct + st.content_h + st.pad_b + st.bor_b
+            pending = _margin_group(st.mar_b)
+        else:
+            auto = y - ct
+            st.content_h = _clamp_height(st, auto)
+            mg = _margin_group(st.mar_b)
+            pending = mg if pending is None else _merge_groups(pending, mg)
+            y = ct + st.content_h
+        st.top_group = _margin_group(st.mar_t)
+        st.bottom_group = _margin_group(st.mar_b)
+        region.append((box, st))
+
+    rst.x = 0.0
+    rst.y = 0.0
+    rst.cleared = False
+    rst.inline_h = 0.0
+    walks: list[_Walk] = [
+        _Walk(None, None, 0.0, 0.0, [root], rst.resolved_align, "ltr")
+    ]
+    while walks:
+        w = walks[-1]
+        if w.idx >= len(w.kids):
+            walks.pop()
+            if w.box is not None and w.st is not None:
+                finish(w.box, w.st, False, 0.0)
+            continue
+        kid = w.kids[w.idx]
+        w.idx += 1
+        kstyle = kid.style
+
+        if kid is root:
+            st = rst
+            y = root_ct
+            pending = None
+            cx = rst.bor_l + rst.pad_l
+        elif kid.is_float:
+            fr = yield _frame(ctx, kid, w.cw, None, w.align, w.dir, False)
+            fst = states[id(kid)]
+            side = logical_float_side(kstyle["float"], w.dir)
+            clr = logical_float_side(kstyle["clear"], w.dir)
+            entry = (
+                kid,
+                fst,
+                "right" if side == "right" else "left",
+                w.cx,
+                w.cx + w.cw,
+                clr,
+                fr,
+            )
+            if pending is not None or chain:
+                ufl.append(entry)
+            else:
+                place_float(*entry, y)
+            continue
+        elif not isinstance(kid, (BlockBox, ReplacedBox)) or not _is_block_level(kid):
+            continue
+        elif _bfc_info(ctx, kid):
+            cw = w.cw
+            raw_mt = kstyle["margin-top"]
+            mt = (
+                0.0
+                if raw_mt == "auto"
+                else measurer.snap_block(_resolve_length(raw_mt, cw))
+            )
+            cy = top_edge(kid, mt, w.dir)
+            if cy is None:
+                resolve()
+                ytop = y
+            else:
+                ytop = cy
+            auto_w, need = _bfc_need(ctx, kid, cw)
+            del auto_w
+            y_try = ytop
+            eq: float | None = None
+            left = w.cx
+            while True:
+                lx, rx = fc.band(y_try, 0.0)
+                if lx == -math.inf and rx == math.inf:
+                    break
+                lo = max(lx, w.cx)
+                hi = min(rx, w.cx + cw)
+                if hi - lo + 1e-6 >= need:
+                    if lo > w.cx or hi < w.cx + cw:
+                        left = lo
+                        eq = hi - lo
+                    break
+                ny = fc.next_change(y_try, 0.0)
+                if ny == math.inf:
+                    break
+                y_try = ny
+            fr = yield _frame(
+                ctx,
+                kid,
+                cw,
+                w.st.definite_h if w.st is not None else None,
+                w.align,
+                w.dir,
+                False,
+                eq,
+            )
+            kst = states[id(kid)]
+            subframes.append((fr, left + kst.mar_l + ox0, y_try + oy0))
+            kh = kst.bor_t + kst.pad_t + kst.content_h + kst.pad_b + kst.bor_b
+            if kst.last_line_baseline is not None:
+                last_bl = y_try + kst.last_line_baseline
+            y = y_try + kh
+            pending = _margin_group(kst.mar_b)
+            if fc.count and not chain and kst.mar_b >= 0.0:
+                fc.prune(y)
+            continue
+        else:
+            assert isinstance(kid, BlockBox)
+            st = _new_state(
+                ctx,
+                kid,
+                w.cw,
+                w.st.definite_h if w.st is not None else None,
+                w.align,
+                w.dir,
+            )
+            st.x = w.cx + st.mar_l
+            cy = top_edge(kid, st.mar_t, w.dir)
+            if cy is not None:
+                st.cleared = True
+                st.y = cy
+            else:
+                chain.append(st)
+                if st.bor_t > 0.0 or st.pad_t > 0.0:
+                    resolve()
+            if st.y is not None:
+                y = st.y + st.bor_t + st.pad_t
+            cx = st.x + st.bor_l + st.pad_l
+        assert isinstance(kid, BlockBox)
+
+        kdir = kstyle["direction"]
+        if any(_is_block_level(c) for c in kid.children):
+            walks.append(
+                _Walk(kid, st, cx, st.content_w, kid.children, st.resolved_align, kdir)
+            )
+            continue
+
+        # Inline formatting context: isolated children first, then the lines.
+        jframes: dict[int, _Frame] = {}
+        for jb in _collect_ifc_jobs(kid.children):
+            jframes[id(jb)] = yield _frame(
+                ctx, jb, st.content_w, st.definite_h, st.resolved_align, kdir, False
+            )
+        flush()
+        ty = tentative()
+        env = (
+            FloatEnv(fc, cx, ty, cx, cx + st.content_w)
+            if (kid.has_float or fc.count)
+            else None
+        )
+        ih = layout_inline(
+            kid,
+            st.content_w,
+            measurer,
+            st.resolved_align,
+            force_wrap=ctx.force_wrap,
+            inline_block_baselines=ctx.ib_baselines,
+            floats=env,
+        )
+        if env is not None:
+            for fb, fx, fy in env.placed:
+                fst = states[id(fb)]
+                subframes.append(
+                    (jframes[id(fb)], fx + fst.mar_l + ox0, fy + fst.mar_t + oy0)
+                )
+        st.inline_h = ih
+        ifcs.append((kid, st, jframes))
+        if kid.lines:
+            last_bl = ty + kid.lines[-1].baseline
+        finish(kid, st, True, ih)
+
+    for kid, st, jframes in ifcs:
+        if not kid.lines:
+            continue
+        cxl = st.x + st.bor_l + st.pad_l + ox0
+        cyl = st.y + st.bor_t + st.pad_t + oy0
+        _shift_lines(kid, cxl, cyl)
+        for line in kid.lines:
+            for frag in line.fragments:
+                fb = frag.box
+                if isinstance(fb, BlockBox) and fb.is_inline_block:
+                    rb = fb.border_box
+                    subframes.append((jframes[id(fb)], rb.x, rb.y))
+
+    for box, st in region:
+        bw = st.bor_l + st.pad_l + st.content_w + st.pad_r + st.bor_r
+        bh = st.bor_t + st.pad_t + st.content_h + st.pad_b + st.bor_b
+        box.border_box = Rect(st.x + ox0, st.y + oy0, bw, bh)
+        if box is not root:
+            members.append(box)
+        if box.marker is not None and box.marker.is_outside:
+            content_x = st.x + ox0 + st.bor_l + st.pad_l
+            content_y = st.y + oy0 + st.bor_t + st.pad_t
+            marker_w = measurer.measure_width(box.marker.text, box.marker.style)
+            marker_h = measurer.line_height(box.marker.style)
+            marker_y = box.lines[0].rect.y if box.lines else content_y
+            box.marker.border_box = Rect(
+                content_x - marker_w, marker_y, marker_w, marker_h
+            )
+
+    rst.last_line_baseline = last_bl
+    if root.is_inline_block:
+        border_h = rst.bor_t + rst.pad_t + rst.content_h + rst.pad_b + rst.bor_b
+        if root.overflow_clip == 0 and last_bl is not None:
+            ctx.ib_baselines[id(root)] = rst.mar_t + last_bl
+        else:
+            ctx.ib_baselines[id(root)] = rst.mar_t + border_h + rst.mar_b
+    return frame
+
+
+def _frame(
+    ctx: _Ctx,
+    root_box: BlockBox | ReplacedBox,
+    containing_w: float,
+    parent_def_h: float | None,
+    parent_align: str,
+    parent_dir: str,
+    is_root: bool,
+    eq_width: float | None = None,
+) -> Any:
+    """Job: lay out the subtree of ``root_box`` and return its :class:`_Frame`.
+
+    The float-free pass: pass 1 sizes boxes top-down and finishes heights and
+    margin collapsing bottom-up, pass 2 positions them top-down. A subtree
+    that holds floats and establishes a BFC is a job of its own (a nested
+    frame), and the BFC root of this frame goes to :func:`_engine` when it
+    holds floats itself. Only the document frame (``is_root``) positions in
+    page coordinates; the others are translated by :func:`_absolutize`.
+    """
+    measurer = ctx.measurer
+    states = ctx.states
+    intrinsic_cache = ctx.intrinsic_cache
+    ib_baselines = ctx.ib_baselines
+    overflow_prop = ctx.overflow_prop
+    force_wrap = ctx.force_wrap
+    job_frames: dict[int, _Frame] = {}
+    result = _Frame(root_box)
+    root: Any = root_box
 
     # Pass 1: Iterative pre-order + post-order sizing and margin collapsing.
     # Frame: ("enter", box, containing_w, parent_def_h, parent_align, parent_dir, is_root)
     #        ("exit", box)
-    stack: list[Any] = [("enter", root, viewport_width, None, "start", "ltr", True)]
+    stack: list[Any] = [
+        ("enter", root, containing_w, parent_def_h, parent_align, parent_dir, is_root)
+    ]
 
     while stack:
         frame = stack.pop()
@@ -836,6 +1454,11 @@ def layout_block_tree(
                 "clip",
             )
             st.is_bfc = _establishes_bfc(box, is_root, overflow_bfc=overflow_bfc)
+        if st.is_bfc and box.has_float and box is not root:
+            job_frames[id(box)] = yield _frame(
+                ctx, box, containing_w, parent_def_h, parent_align, parent_dir, False
+            )
+            continue
         st.resolved_align = _resolve_text_align(
             style["text-align"], style["direction"], parent_align, parent_dir
         )
@@ -858,16 +1481,33 @@ def layout_block_tree(
             rep_w, rep_h = compute_replaced_size(
                 box, containing_w, parent_def_h, measurer
             )
-            ml, cw, mr = _solve_horizontal(
-                containing_w,
-                rep_w,
-                style["margin-left"],
-                style["margin-right"],
-                pad_l + pad_r,
-                bor_l + bor_r,
-                style["direction"],
-                measurer,
-            )
+            if box.is_float:
+                raw_ml = style["margin-left"]
+                raw_mr = style["margin-right"]
+                ml = (
+                    0.0
+                    if raw_ml == "auto"
+                    else measurer.snap_inline(_resolve_length(raw_ml, containing_w))
+                )
+                mr = (
+                    0.0
+                    if raw_mr == "auto"
+                    else measurer.snap_inline(_resolve_length(raw_mr, containing_w))
+                )
+                cw = rep_w
+            else:
+                eq = eq_width if box is root and eq_width is not None else containing_w
+                ml, cw, mr = _solve_horizontal(
+                    eq,
+                    rep_w,
+                    style["margin-left"],
+                    style["margin-right"],
+                    pad_l + pad_r,
+                    bor_l + bor_r,
+                    style["direction"],
+                    measurer,
+                    box.block_align,
+                )
             st.pad_l, st.pad_r = pad_l, pad_r
             st.bor_l, st.bor_r = bor_l, bor_r
             st.mar_l, st.mar_r = ml, mr
@@ -884,7 +1524,7 @@ def layout_block_tree(
             states[id(box)] = st
             continue
 
-        if box.is_inline_block:
+        if box.is_inline_block or box.is_float:
             pad_l, pad_r, bor_l, bor_r, ml, cw, mr = (
                 _compute_inline_block_horizontal_geometry(
                     box, style, containing_w, measurer, intrinsic_cache
@@ -892,7 +1532,12 @@ def layout_block_tree(
             )
         else:
             pad_l, pad_r, bor_l, bor_r, ml, cw, mr = _compute_horizontal_geometry(
-                box, style, containing_w, measurer, intrinsic_cache
+                box,
+                style,
+                containing_w,
+                measurer,
+                intrinsic_cache,
+                eq_width if box is root else None,
             )
         st.pad_l = pad_l
         st.pad_r = pad_r
@@ -908,6 +1553,11 @@ def layout_block_tree(
         box.margin = Edges(st.mar_t, st.mar_r, st.mar_b, st.mar_l)
 
         states[id(box)] = st
+
+        if box is root and box.has_float:
+            ox = st.mar_l if is_root else 0.0
+            oy = st.mar_t if is_root else 0.0
+            return (yield _engine(ctx, box, st, ox, oy))
 
         child_blocks: list[Box] = [c for c in box.children if _is_block_level(c)]
         stack.append(("exit", box))
@@ -945,12 +1595,19 @@ def layout_block_tree(
     # Pass 2: Iterative pre-order positioning (absolute CSS px coordinates).
     root_st = states[id(root)]
     pos_stack: list[tuple[BlockBox | ReplacedBox, float, float]] = [
-        (root, root_st.mar_l, root_st.mar_t)
+        (root, root_st.mar_l, root_st.mar_t) if is_root else (root, 0.0, 0.0)
     ]
+    members = result.members
+    collect = not is_root
 
     while pos_stack:
         box, border_x, border_y = pos_stack.pop()
+        if job_frames and id(box) in job_frames:
+            result.subframes.append((job_frames[id(box)], border_x, border_y))
+            continue
         st = states[id(box)]
+        if collect:
+            members.append(box)
         border_w = st.bor_l + st.pad_l + st.content_w + st.pad_r + st.bor_r
         border_h = st.bor_t + st.pad_t + st.content_h + st.pad_b + st.bor_b
         box.border_box = Rect(border_x, border_y, border_w, border_h)
@@ -979,3 +1636,19 @@ def layout_block_tree(
                 cst = states[id(cbox)]
                 rel_y = st.child_rel_y[idx] if idx < len(st.child_rel_y) else 0.0
                 pos_stack.append((cbox, content_x + cst.mar_l, content_y + rel_y))
+    return result
+
+
+def layout_block_tree(
+    root: BlockBox,
+    viewport_width: float,
+    measurer: TextMeasurer,
+    *,
+    force_wrap: bool = False,
+) -> None:
+    """Lay out the box tree rooted at ``root`` in place (strictly iterative)."""
+    overflow_prop = _resolve_overflow_propagation(root)
+    root.overflow_propagated = overflow_prop
+    ctx = _Ctx(measurer, force_wrap, overflow_prop)
+    frame = _drive(_frame(ctx, root, viewport_width, None, "start", "ltr", True))
+    _absolutize(frame)

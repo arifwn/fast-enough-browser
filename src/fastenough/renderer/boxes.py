@@ -150,10 +150,14 @@ class Box:
     """Base class for all nodes in the layout box tree."""
 
     __slots__ = (
+        "block_align",
         "border",
         "border_box",
         "children",
         "element",
+        "has_float",
+        "has_paint_float",
+        "is_float",
         "margin",
         "padding",
         "style",
@@ -172,6 +176,22 @@ class Box:
         self.margin: Edges = _ZERO_EDGES
         self.border: Edges = _ZERO_EDGES
         self.padding: Edges = _ZERO_EDGES
+        # Out of flow (CSS 2.2 §9.5): the box keeps its place in the tree but
+        # takes no space in its parent's flow. Step 2c's absolutely
+        # positioned boxes extend ``out_of_flow``.
+        self.is_float: bool = False
+        # Whether a float lives in this box's subtree without crossing a
+        # box that always establishes a block formatting context.
+        self.has_float: bool = False
+        # Whether a float lives in this box's subtree without crossing an
+        # atomic paint boundary (float or inline-block).
+        self.has_paint_float: bool = False
+        self.block_align: str | None = None
+
+    @property
+    def out_of_flow(self) -> bool:
+        """Whether the box is taken out of normal flow (a float today)."""
+        return self.is_float
 
     @property
     def padding_box(self) -> Rect:
@@ -366,9 +386,44 @@ class ReplacedBox(Box):
 
 
 def _is_block_level(box: Box) -> bool:
+    if box.is_float:
+        return False
     return (isinstance(box, BlockBox) and not box.is_inline_block) or (
         isinstance(box, ReplacedBox) and box.is_block
     )
+
+
+_ALWAYS_BFC_DISPLAYS = frozenset(
+    {
+        "flow-root",
+        "flex",
+        "grid",
+        "table",
+        "inline-block",
+        "inline-flex",
+        "inline-grid",
+        "inline-table",
+    }
+)
+
+
+def _adopt(parent: Box, child: Box) -> None:
+    """Append ``child`` to ``parent`` and propagate float subtree flags."""
+    parent.children.append(child)
+    if child.is_float or (child.has_float and not _always_bfc(child)):
+        parent.has_float = True
+    if child.is_float or (
+        child.has_paint_float
+        and not (isinstance(child, BlockBox) and child.is_inline_block)
+    ):
+        parent.has_paint_float = True
+
+
+def _always_bfc(box: Box) -> bool:
+    """Whether ``box`` always establishes a BFC, so floats inside stay inside."""
+    if isinstance(box, BlockBox):
+        return box.is_inline_block or box.style["display"] in _ALWAYS_BFC_DISPLAYS
+    return isinstance(box, ReplacedBox)
 
 
 def _to_alpha(index: int, *, upper: bool) -> str:
@@ -520,6 +575,10 @@ def _pseudo_box(
     if text is None:
         return None
     text_box = TextBox(element, pstyle, text)
+    if pstyle["float"] != "none":
+        floated = BlockBox(element, pstyle, pseudo_element=pseudo, children=[text_box])
+        floated.is_float = True
+        return floated
     if pdisplay in _BLOCK_DISPLAYS:
         return BlockBox(element, pstyle, pseudo_element=pseudo, children=[text_box])
     if pdisplay in _INLINE_BLOCK_DISPLAYS:
@@ -534,8 +593,13 @@ def _pseudo_box(
 
 
 def _is_whitespace_only_inline_run(run: list[Box]) -> bool:
-    """Whether an inline run consists solely of collapsible whitespace text."""
+    """Whether an inline run consists solely of collapsible whitespace text.
+
+    Floats are out of flow and do not count as content.
+    """
     for box in run:
+        if box.is_float:
+            continue
         if isinstance(box, TextBox):
             if box.style["white-space"] not in _COLLAPSIBLE_WS:
                 return False
@@ -566,33 +630,60 @@ def _finalize_block_children(block: BlockBox) -> None:
     for child in children:
         if _is_block_level(child):
             if inline_run:
-                if not _is_whitespace_only_inline_run(inline_run):
+                if _is_whitespace_only_inline_run(inline_run):
+                    # Floats between blocks stay direct children (no wrapper).
+                    new_children.extend(b for b in inline_run if b.is_float)
+                else:
                     if anon_style is None:
                         anon_style = _AnonymousStyle(block.style)
-                    new_children.append(
-                        BlockBox(
-                            None,
-                            anon_style,
-                            is_anonymous=True,
-                            children=inline_run,
-                        )
+                    wrapper = BlockBox(
+                        None,
+                        anon_style,
+                        is_anonymous=True,
+                        children=inline_run,
                     )
+                    wrapper.has_float = any(
+                        b.is_float or (b.has_float and not _always_bfc(b))
+                        for b in inline_run
+                    )
+                    wrapper.has_paint_float = any(
+                        b.is_float
+                        or (
+                            b.has_paint_float
+                            and not (isinstance(b, BlockBox) and b.is_inline_block)
+                        )
+                        for b in inline_run
+                    )
+                    new_children.append(wrapper)
                 inline_run = []
             new_children.append(child)
         else:
             inline_run.append(child)
 
-    if inline_run and not _is_whitespace_only_inline_run(inline_run):
-        if anon_style is None:
-            anon_style = _AnonymousStyle(block.style)
-        new_children.append(
-            BlockBox(
+    if inline_run:
+        if _is_whitespace_only_inline_run(inline_run):
+            new_children.extend(b for b in inline_run if b.is_float)
+        else:
+            if anon_style is None:
+                anon_style = _AnonymousStyle(block.style)
+            wrapper = BlockBox(
                 None,
                 anon_style,
                 is_anonymous=True,
                 children=inline_run,
             )
-        )
+            wrapper.has_float = any(
+                b.is_float or (b.has_float and not _always_bfc(b)) for b in inline_run
+            )
+            wrapper.has_paint_float = any(
+                b.is_float
+                or (
+                    b.has_paint_float
+                    and not (isinstance(b, BlockBox) and b.is_inline_block)
+                )
+                for b in inline_run
+            )
+            new_children.append(wrapper)
 
     block.children = new_children
 
@@ -613,28 +704,116 @@ def _split_inline_around_blocks(inline_box: InlineBox) -> list[Box]:
     for child in children:
         if _is_block_level(child):
             if inline_run:
-                result.append(
-                    InlineBox(
-                        inline_box.element,
-                        inline_box.style,
-                        pseudo_element=inline_box.pseudo_element,
-                        children=inline_run,
-                    )
+                split_ib = InlineBox(
+                    inline_box.element,
+                    inline_box.style,
+                    pseudo_element=inline_box.pseudo_element,
+                    children=inline_run,
                 )
+                split_ib.has_float = any(
+                    b.is_float or (b.has_float and not _always_bfc(b))
+                    for b in inline_run
+                )
+                split_ib.has_paint_float = any(
+                    b.is_float
+                    or (
+                        b.has_paint_float
+                        and not (isinstance(b, BlockBox) and b.is_inline_block)
+                    )
+                    for b in inline_run
+                )
+                result.append(split_ib)
                 inline_run = []
             result.append(child)
         else:
             inline_run.append(child)
     if inline_run:
-        result.append(
-            InlineBox(
-                inline_box.element,
-                inline_box.style,
-                pseudo_element=inline_box.pseudo_element,
-                children=inline_run,
-            )
+        split_ib = InlineBox(
+            inline_box.element,
+            inline_box.style,
+            pseudo_element=inline_box.pseudo_element,
+            children=inline_run,
         )
+        split_ib.has_float = any(
+            b.is_float or (b.has_float and not _always_bfc(b)) for b in inline_run
+        )
+        split_ib.has_paint_float = any(
+            b.is_float
+            or (
+                b.has_paint_float
+                and not (isinstance(b, BlockBox) and b.is_inline_block)
+            )
+            for b in inline_run
+        )
+        result.append(split_ib)
     return result
+
+
+_HTML_NAMESPACE = "http://www.w3.org/1999/xhtml"
+_ALIGNING_ATTR_TAGS = frozenset({"div", "thead", "tbody", "tfoot", "tr", "td", "th"})
+_ALIGN_MAP: dict[str, str] = {
+    "center": "center",
+    "middle": "center",
+    "left": "left",
+    "justify": "left",
+    "right": "right",
+}
+
+
+def _is_html_element(el: Any) -> bool:
+    ns = getattr(el, "namespace_uri", _HTML_NAMESPACE)
+    return ns is None or ns == _HTML_NAMESPACE
+
+
+def _align_for_element(el: Any) -> str | None:
+    """Return the HTML 'align descendants' mode introduced by ``el``, if any."""
+    if not _is_html_element(el):
+        return None
+    tag = el.local_name
+    if tag == "center":
+        return "center"
+    if tag in _ALIGNING_ATTR_TAGS:
+        raw = el.get_attribute("align")
+        if raw is not None and raw.isascii():
+            return _ALIGN_MAP.get(raw.lower())
+    return None
+
+
+def _has_applicable_align(el: Any) -> bool:
+    """Whether ``el`` has an HTML ``align`` attribute that applies to it."""
+    if not _is_html_element(el):
+        return False
+    raw = el.get_attribute("align")
+    if raw is None or not raw.isascii():
+        return False
+    val = raw.lower()
+    tag = el.local_name
+    if tag in ("thead", "tbody", "tfoot", "tr", "td", "th"):
+        return val in ("left", "right", "center", "middle", "justify", "absmiddle")
+    if tag == "div":
+        return val in ("left", "right", "center", "middle", "justify")
+    if tag in ("p", "h1", "h2", "h3", "h4", "h5", "h6"):
+        return val in ("left", "right", "center", "justify")
+    if tag in ("table", "hr", "legend"):
+        return val in ("left", "right", "center")
+    if tag == "caption":
+        return val in ("top", "bottom", "left", "right")
+    if tag in ("embed", "iframe", "img", "object") or (
+        tag == "input" and (el.get_attribute("type") or "").lower() == "image"
+    ):
+        return val in (
+            "left",
+            "right",
+            "top",
+            "baseline",
+            "texttop",
+            "absmiddle",
+            "abscenter",
+            "bottom",
+            "center",
+            "middle",
+        )
+    return False
 
 
 def build_box_tree(
@@ -654,14 +833,14 @@ def build_box_tree(
 
     # Iterative pre-order / post-order stack.
     # Frame kinds:
-    #   ("enter", node, parent_box, parent_style, is_list_container)
+    #   ("enter", node, parent_box, parent_style, block_align)
     #   ("exit", element, box_or_none, parent_box, element_style, is_list_container)
     dummy_parent = BlockBox(None, root_style, is_anonymous=True)
     quote_depth = [0]
     # One ``[value, step]`` per list container: the ``list-item`` counter
     # and its increment (-1 for ``reversed(list-item)``).
     list_counters: list[list[int]] = [[0, 1]]
-    stack: list[Any] = [("enter", doc_el, dummy_parent, root_style)]
+    stack: list[Any] = [("enter", doc_el, dummy_parent, root_style, None)]
 
     while stack:
         frame = stack.pop()
@@ -671,21 +850,24 @@ def build_box_tree(
             _, element, box, parent_box, el_style, pushed_list = frame
             after_box = _pseudo_box(element, resolver, "::after", quote_depth)
             if after_box is not None:
-                target = box if box is not None else parent_box
-                target.children.append(after_box)
+                _adopt(box if box is not None else parent_box, after_box)
 
             if pushed_list:
                 list_counters.pop()
 
             if isinstance(box, BlockBox):
                 _finalize_block_children(box)
-                parent_box.children.append(box)
+                _adopt(parent_box, box)
             elif isinstance(box, InlineBox):
                 parent_box.children.extend(_split_inline_around_blocks(box))
+                if box.has_float:
+                    parent_box.has_float = True
+                if box.has_paint_float:
+                    parent_box.has_paint_float = True
             continue
 
         # kind == "enter"
-        _, node, parent_box, parent_style = frame
+        _, node, parent_box, parent_style, block_align = frame
 
         if isinstance(node, dom.Text):
             if node.data:
@@ -710,12 +892,14 @@ def build_box_tree(
                 list_counters.append(_list_counter(node, el_style))
             before_box = _pseudo_box(node, resolver, "::before", quote_depth)
             if before_box is not None:
-                parent_box.children.append(before_box)
+                _adopt(parent_box, before_box)
             stack.append(("exit", node, None, parent_box, el_style, pushed_list))
+            child_align = _align_for_element(node) or block_align
             for child in reversed(children):
-                stack.append(("enter", child, parent_box, el_style))
+                stack.append(("enter", child, parent_box, el_style, child_align))
             continue
 
+        is_float = el_style["float"] != "none" and parent_box is not dummy_parent
         if local_name == "br":
             parent_box.children.append(LineBreakBox(node, el_style))
             continue
@@ -727,14 +911,21 @@ def build_box_tree(
                 if src is not None:
                     img = image_loader(src)
             if img is not None:
-                parent_box.children.append(
-                    ReplacedBox(
-                        node,
-                        el_style,
-                        img,
-                        is_block=(display in _BLOCK_DISPLAYS),
-                    )
+                replaced = ReplacedBox(
+                    node,
+                    el_style,
+                    img,
+                    is_block=(display in _BLOCK_DISPLAYS) or is_float,
                 )
+                replaced.is_float = is_float
+                if (
+                    replaced.is_block
+                    and not is_float
+                    and block_align is not None
+                    and not _has_applicable_align(node)
+                ):
+                    replaced.block_align = block_align
+                _adopt(parent_box, replaced)
             else:
                 alt = node.get_attribute("alt")
                 if alt:
@@ -744,10 +935,19 @@ def build_box_tree(
         is_block = display in _BLOCK_DISPLAYS
         is_inline_block = display in _INLINE_BLOCK_DISPLAYS
         box: Box = (
-            BlockBox(node, el_style, is_inline_block=is_inline_block)
-            if (is_block or is_inline_block)
+            BlockBox(node, el_style, is_inline_block=is_inline_block and not is_float)
+            if (is_block or is_inline_block or is_float)
             else InlineBox(node, el_style)
         )
+        box.is_float = is_float
+        if (
+            isinstance(box, BlockBox)
+            and not box.is_inline_block
+            and not is_float
+            and block_align is not None
+            and not _has_applicable_align(node)
+        ):
+            box.block_align = block_align
 
         if display == "list-item" and isinstance(box, BlockBox):
             counter = list_counters[-1]
@@ -792,11 +992,12 @@ def build_box_tree(
 
         before_box = _pseudo_box(node, resolver, "::before", quote_depth)
         if before_box is not None:
-            box.children.append(before_box)
+            _adopt(box, before_box)
 
         stack.append(("exit", node, box, parent_box, el_style, pushed_list))
+        child_align = _align_for_element(node) or block_align
         for child in reversed(list(node.child_nodes)):
-            stack.append(("enter", child, box, el_style))
+            stack.append(("enter", child, box, el_style, child_align))
 
     if dummy_parent.children and isinstance(dummy_parent.children[0], BlockBox):
         return dummy_parent.children[0]

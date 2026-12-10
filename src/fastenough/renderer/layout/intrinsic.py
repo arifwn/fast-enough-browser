@@ -3,8 +3,14 @@
 Provides iterative, memoized min-content and max-content inline-size
 calculations for block containers, inline formatting contexts, replaced
 elements, and atomic inline-level boxes (``inline-block``). Designed as a
-shared layout service for sizing keywords, ``inline-block``, and later floats,
+shared layout service for sizing keywords, ``inline-block``, floats, and later
 tables, flexbox, and grid.
+
+Floats contribute to their containing block's intrinsic sizes using the standard
+browser approximation: ``min-content`` is the maximum of the floats'
+min-content contributions (and any in-flow min-content), while ``max-content``
+sums adjacent float max-content contributions together with the inline or
+block content beside them, resetting the float accumulator on ``clear``.
 """
 
 from __future__ import annotations
@@ -65,6 +71,8 @@ def resolve_fit_content(intrinsic: IntrinsicSizes, available: float) -> float:
 
 
 def _is_block_level(box: Box) -> bool:
+    if box.is_float:
+        return False
     return (
         isinstance(box, BlockBox) and not getattr(box, "is_inline_block", False)
     ) or (isinstance(box, ReplacedBox) and box.is_block)
@@ -155,6 +163,9 @@ def _collect_ifc_items(
         if ev == "exit":
             items.append(("exit_inline", box))
             continue
+        if box.is_float:
+            items.append(("float", box))
+            continue
         if isinstance(box, InlineBox):
             items.append(("enter_inline", box))
             stack.append(("exit", box))
@@ -173,10 +184,10 @@ def _collect_ifc_atomics(children: list[Box]) -> list[Box]:
     stack: list[Box] = list(reversed(children))
     while stack:
         box = stack.pop()
-        if isinstance(box, InlineBox):
-            stack.extend(reversed(box.children))
-        elif _is_atomic_inline(box):
+        if box.is_float or _is_atomic_inline(box):
             atomics.append(box)
+        elif isinstance(box, InlineBox):
+            stack.extend(reversed(box.children))
     return atomics
 
 
@@ -199,6 +210,7 @@ def _measure_ifc_intrinsic(
 
     max_line_w = 0.0
     min_run_w = 0.0
+    float_max_sum = 0.0
     line_w = indent
     run_w = max(0.0, indent)
     pending_space_w = 0.0
@@ -237,10 +249,23 @@ def _measure_ifc_intrinsic(
                 at_line_start = False
             continue
 
+        if ev == "float":
+            contrib = compute_intrinsic_contribution(box, measurer, cache)
+            min_run_w = max(min_run_w, contrib.min_content)
+            if box.style["clear"] != "none":
+                max_line_w = max(max_line_w, line_w + float_max_sum)
+                float_max_sum = contrib.max_content
+                max_line_w = max(max_line_w, float_max_sum)
+            else:
+                float_max_sum += contrib.max_content
+            continue
+
         if isinstance(box, LineBreakBox):
             min_run_w = max(min_run_w, run_w)
             run_w = 0.0
-            max_line_w = max(max_line_w, line_w)
+            max_line_w = max(max_line_w, line_w + float_max_sum)
+            if box.style["clear"] != "none":
+                float_max_sum = 0.0
             line_w = 0.0
             pending_space_w = 0.0
             prev_was_space = True
@@ -296,7 +321,7 @@ def _measure_ifc_intrinsic(
             if ch == "\n":
                 min_run_w = max(min_run_w, run_w)
                 run_w = 0.0
-                max_line_w = max(max_line_w, line_w)
+                max_line_w = max(max_line_w, line_w + float_max_sum)
                 line_w = 0.0
                 pending_space_w = 0.0
                 prev_char = ""
@@ -432,7 +457,7 @@ def _measure_ifc_intrinsic(
             at_line_start = False
 
     min_run_w = max(min_run_w, run_w)
-    max_line_w = max(max_line_w, line_w)
+    max_line_w = max(max_line_w, line_w + float_max_sum)
     return IntrinsicSizes(max(0.0, min_run_w), max(0.0, max_line_w))
 
 
@@ -466,8 +491,10 @@ def compute_intrinsic_sizes(
             block_children = [c for c in cur.children if _is_block_level(c)]
             stack.append(("exit", cur))
             if block_children:
-                for child in reversed(block_children):
-                    if id(child) not in cache:
+                for child in reversed(cur.children):
+                    if (child.is_float or _is_block_level(child)) and id(
+                        child
+                    ) not in cache:
                         stack.append(("enter", child))
             else:
                 for atomic in reversed(_collect_ifc_atomics(cur.children)):
@@ -483,10 +510,22 @@ def compute_intrinsic_sizes(
         if block_children:
             min_c = 0.0
             max_c = 0.0
-            for child in block_children:
-                contrib = compute_intrinsic_contribution(child, measurer, cache)
-                min_c = max(min_c, contrib.min_content)
-                max_c = max(max_c, contrib.max_content)
+            float_max_sum = 0.0
+            for child in cur.children:
+                if child.is_float:
+                    contrib = compute_intrinsic_contribution(child, measurer, cache)
+                    min_c = max(min_c, contrib.min_content)
+                    if child.style["clear"] != "none":
+                        float_max_sum = contrib.max_content
+                    else:
+                        float_max_sum += contrib.max_content
+                    max_c = max(max_c, float_max_sum)
+                elif _is_block_level(child):
+                    contrib = compute_intrinsic_contribution(child, measurer, cache)
+                    min_c = max(min_c, contrib.min_content)
+                    if child.style["clear"] != "none":
+                        float_max_sum = 0.0
+                    max_c = max(max_c, contrib.max_content + float_max_sum)
             cache[cid] = IntrinsicSizes(min_c, max_c)
         else:
             cache[cid] = _measure_ifc_intrinsic(cur, measurer, cache)

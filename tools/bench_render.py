@@ -255,6 +255,26 @@ def main(argv: list[str] | None = None) -> int:
     bg_t, _ = _best_of(run_bg_raster)
     print(f"BgImage(vp): {bg_t * 1000:7.2f} ms (1024x768, 16x16 tile)")
 
+    # Float-heavy benchmark (step 2b).
+    fl_items = "".join(
+        f'<div class="fl">Float {i}</div><p>Text wrapping beside float {i} in the band.</p>'
+        for i in range(400)
+    )
+    fl_html = (
+        "<!doctype html><html><head><style>"
+        "body{margin:8px}.fl{float:left;width:80px;height:32px;margin:2px;background:#ccc}"
+        f"</style></head><body><div>{fl_items}</div></body></html>"
+    )
+    fl_doc = dom.parse(fl_html)
+    fl_page = renderer.Page(fl_doc, viewport_width=1024.0, measurer=bmp_measurer)
+    fl_t, _ = _best_of(
+        lambda: (
+            fl_page._layouts.clear(),
+            fl_page.layout(width=1024.0, measurer=bmp_measurer),
+        )
+    )
+    print(f"Floats:      {fl_t * 1000:7.2f} ms (400 floats + paragraphs)")
+
     if args.profile or layout_t > cascade_t or text_t > cascade_t:
         print("\nProfiling layout + text render:")
         prof = cProfile.Profile()
