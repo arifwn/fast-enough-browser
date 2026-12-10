@@ -929,7 +929,14 @@ def build_box_tree(
             else:
                 alt = node.get_attribute("alt")
                 if alt:
-                    parent_box.children.append(TextBox(node, el_style, f"[{alt}]"))
+                    alt_text = TextBox(node, el_style, f"[{alt}]")
+                    if is_float:
+                        alt_box = BlockBox(node, el_style)
+                        alt_box.is_float = True
+                        alt_box.children.append(alt_text)
+                        _adopt(parent_box, alt_box)
+                    else:
+                        parent_box.children.append(alt_text)
             continue
 
         is_block = display in _BLOCK_DISPLAYS

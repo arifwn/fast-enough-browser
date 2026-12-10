@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import random
+import time
 
 from fastenough import dom, renderer
 from fastenough.renderer.display_list import DrawText, FillRect
@@ -562,3 +564,226 @@ def test_hn_like_complete_page_golden() -> None:
     assert "Show HN: Pure Python browser" in out
     assert "1. /newest" in out
     assert len(grid.images) == 1
+
+
+# ---------------------------------------------------------------------------
+# Step 2b review regression tests (phases 1-4)
+# ---------------------------------------------------------------------------
+
+
+def test_fractional_float_step_down_does_not_hang() -> None:
+    _, root1 = _layout(
+        '<body style="margin:0">'
+        '<div style="float:left;width:390px;height:0.9px"></div>'
+        '<div id="d" style="padding-top:0.2px">longword</div>',
+        width=400.0,
+    )
+    d1 = _find_by_id(root1, "d")
+    assert isinstance(d1, renderer.BlockBox)
+    assert d1.lines[0].rect.y >= 0.9 - 1e-6
+
+    _, root2 = _layout(
+        '<body style="margin:0;font-size:13px">'
+        '<div style="float:left;width:95%;height:5.3em"></div>'
+        '<div id="d" style="padding-top:0.15em;margin-top:1.3em">'
+        "averyveryverylongunbreakableword</div>",
+        width=400.0,
+    )
+    d2 = _find_by_id(root2, "d")
+    assert isinstance(d2, renderer.BlockBox)
+    assert d2.lines[0].rect.y >= 5.3 * 13.0 - 1e-6
+
+
+def test_fractional_br_clear_and_tall_line_replace_do_not_hang() -> None:
+    _, root1 = _layout(
+        '<body style="margin:0">'
+        '<div style="float:left;width:100px;height:0.9px"></div>'
+        '<div id="d" style="padding-top:0.2px">a<br clear="all">b</div>',
+        width=400.0,
+    )
+    d1 = _find_by_id(root1, "d")
+    assert isinstance(d1, renderer.BlockBox)
+    assert len(d1.lines) == 2
+    assert d1.lines[1].rect.y >= 0.9 - 1e-6
+    assert d1.lines[1].rect.x == 0.0
+
+    # Tall line in _flush_current hits a lower float whose end is fractional.
+    _, root2 = _layout(
+        '<body style="margin:0">'
+        '<div style="float:left;width:100px;height:1.1px"></div>'
+        '<div style="float:left;clear:left;width:390px;height:1.9px"></div>'
+        '<div id="d" style="padding-top:0.2px">'
+        'longunbreakableword <span style="font-size:32px">tall</span>'
+        "</div>",
+        width=400.0,
+    )
+    d2 = _find_by_id(root2, "d")
+    assert isinstance(d2, renderer.BlockBox)
+    assert d2.lines
+
+
+def test_negative_text_indent_beside_wide_float_moves_below() -> None:
+    html = (
+        '<body style="margin:0">'
+        '<div style="width:100px">'
+        '<div id="f" style="float:left;width:150px;height:20px"></div>'
+        '<p id="p" style="margin:0;text-indent:-9999px">Logo</p>'
+        "</div>"
+    )
+    _, root = _layout(html, width=800.0)
+    f = _find_by_id(root, "f")
+    p = _find_by_id(root, "p")
+    assert isinstance(p, renderer.BlockBox)
+    assert p.lines[0].rect.y >= f.border_box.bottom - 1e-6
+
+    for cols in (80, 10):
+        page = renderer.Page(dom.parse(html))
+        grid = renderer.TextBackend(columns=cols).render(page)
+        # text-indent: -9999px places "Logo" off-screen to the left, so
+        # TextBackend clips it out while still finishing and placing the line
+        # below the float.
+        assert grid.to_string() == ""
+        p_txt = _find_by_id(
+            page.layout(width=float(cols * 8), measurer=CellMeasurer()), "p"
+        )
+        assert isinstance(p_txt, renderer.BlockBox)
+        assert p_txt.lines[0].rect.y >= 16.0 - 1e-6
+
+
+def test_negative_text_indent_beside_fitting_float_stays_beside() -> None:
+    _, root = _layout(
+        '<body style="margin:0">'
+        '<div style="width:200px">'
+        '<div style="float:left;width:80px;height:40px"></div>'
+        '<p id="p" style="margin:0;text-indent:-20px">Logo</p>'
+        "</div>",
+        width=400.0,
+    )
+    p = _find_by_id(root, "p")
+    assert isinstance(p, renderer.BlockBox)
+    assert p.lines[0].rect.y == 0.0
+    assert p.lines[0].rect.x == 60.0
+
+
+def test_negative_text_indent_tall_line_hitting_wider_lower_float_moves_below() -> None:
+    _, root = _layout(
+        '<body style="margin:0">'
+        '<div style="width:100px">'
+        '<div style="float:left;width:20px;height:5px"></div>'
+        '<div id="f2" style="float:left;clear:left;width:150px;height:20px"></div>'
+        '<p id="p" style="margin:0;text-indent:-9999px">'
+        '<span style="font-size:32px">Logo</span></p>'
+        "</div>",
+        width=400.0,
+    )
+    f2 = _find_by_id(root, "f2")
+    p = _find_by_id(root, "p")
+    assert isinstance(p, renderer.BlockBox)
+    assert p.lines[0].rect.y >= f2.border_box.bottom - 1e-6
+
+
+def test_floated_img_alt_text_floats() -> None:
+    _, root = _layout(
+        '<body style="margin:0">'
+        '<img id="im" style="float:left" alt="hello">'
+        '<p id="p" style="margin:0">text</p>',
+        width=400.0,
+    )
+    im = _find_by_id(root, "im")
+    p = _find_by_id(root, "p")
+    assert isinstance(im, renderer.BlockBox)
+    assert im.is_float
+    assert im.border_box.width > 0.0
+    assert isinstance(p, renderer.BlockBox)
+    assert p.lines[0].rect.y == 0.0
+    assert p.lines[0].rect.x >= im.border_box.right - 1e-6
+
+
+def test_img_align_left_alt_text_floats() -> None:
+    _, root = _layout(
+        '<body style="margin:0">'
+        '<img id="im" align="left" alt="hello">'
+        '<p id="p" style="margin:0">text</p>',
+        width=400.0,
+    )
+    im = _find_by_id(root, "im")
+    p = _find_by_id(root, "p")
+    assert isinstance(im, renderer.BlockBox)
+    assert im.is_float
+    assert isinstance(p, renderer.BlockBox)
+    assert p.lines[0].rect.y == 0.0
+    assert p.lines[0].rect.x >= im.border_box.right - 1e-6
+
+
+def test_floated_img_empty_alt_generates_nothing() -> None:
+    _, root = _layout(
+        '<body style="margin:0">'
+        '<img style="float:left" alt="">'
+        '<p id="p" style="margin:0">text</p>',
+        width=400.0,
+    )
+    p = _find_by_id(root, "p")
+    assert isinstance(p, renderer.BlockBox)
+    assert p.lines[0].rect.x == 0.0
+    assert p.lines[0].rect.y == 0.0
+
+
+def test_random_float_pages_terminate_fast() -> None:
+    rng = random.Random(20260410)
+    float_sides = ["left", "right", "inline-start", "inline-end"]
+    clears = ["none", "left", "right", "both", "inline-start", "inline-end"]
+    dirs = ["ltr", "rtl"]
+    lengths = ["0.1px", "0.9px", "1.3px", "0.15em", "1.3em", "5.3em", "20px", "95%"]
+    neg_lengths = ["0px", "-0.2px", "-1.3em", "-20px", "-9999px"]
+    words = [
+        "hi",
+        "word",
+        "averyveryverylongunbreakableword",
+        '<span style="font-size:28px">tall</span>',
+        '<br clear="all">',
+        '<img style="float:left" alt="alt">',
+    ]
+
+    bm = BitmapFontMeasurer()
+    cm = CellMeasurer()
+    widths = (0.0, 40.0, 400.0, 1024.0)
+
+    for idx in range(150):
+        bdir = rng.choice(dirs)
+        cw = rng.choice(["40px", "100px", "300px", "auto"])
+        parts: list[str] = [
+            f'<body style="margin:0;direction:{bdir};font-size:{rng.choice(["12px", "13px", "16px"])}">',
+            f'<div style="width:{cw};padding-top:{rng.choice(lengths)};margin-top:{rng.choice(neg_lengths)}">',
+        ]
+        for _ in range(rng.randint(1, 4)):
+            fs = rng.choice(float_sides)
+            fc = rng.choice(clears)
+            fw = rng.choice(["0.5px", "20px", "95%", "150px", "390px"])
+            fh = rng.choice(lengths)
+            parts.append(
+                f'<div style="float:{fs};clear:{fc};width:{fw};height:{fh};'
+                f'margin:{rng.choice(neg_lengths)}"></div>'
+            )
+        for _ in range(rng.randint(1, 3)):
+            pt = rng.choice(lengths)
+            mt = rng.choice(neg_lengths)
+            ti = rng.choice(neg_lengths)
+            clr = rng.choice(clears)
+            txt = " ".join(rng.choices(words, k=rng.randint(1, 3)))
+            parts.append(
+                f'<p style="margin-top:{mt};padding-top:{pt};text-indent:{ti};clear:{clr}">'
+                f"{txt}</p>"
+            )
+        parts.append("</div></body>")
+        html = "".join(parts)
+        doc = dom.parse(html)
+
+        t0 = time.perf_counter()
+        page = renderer.Page(doc)
+        for w in widths:
+            page.layout(width=w, measurer=bm)
+            page.layout(width=w, measurer=cm)
+        if idx % 3 == 0:
+            renderer.TextBackend(columns=40).render(page)
+        dt = time.perf_counter() - t0
+        assert dt < 1.0, f"Page {idx} took {dt:.3f}s:\n{html}"

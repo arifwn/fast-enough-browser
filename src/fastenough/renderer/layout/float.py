@@ -226,7 +226,7 @@ class FloatContext:
             if margin_w <= right - left + _EPS:
                 break
             ny = self.next_change(y, margin_h)
-            if ny == _INF:
+            if ny == _INF or ny <= y:
                 break
             y = ny
         x = left if side == "left" else right - margin_w

@@ -478,30 +478,34 @@ def layout_inline(
     # uses the whole content width and none of this code runs).
     avail_w = content_width
     band_left = 0.0
+    bfc_y = 0.0
     deferred: list[Box] = []
-    clear_mark: tuple[int, float] | None = None
+    clear_mark: tuple[int, float, float] | None = None
     if floats is not None:
         fc = floats.context
         ox = floats.origin_x
         oy = floats.origin_y
+        bfc_y = oy
         cb_l = floats.cb_left
         cb_r = floats.cb_right
         block_dir = block.style["direction"]
         strut_h = measurer.line_height(block.style)
 
+    def _query_band(y_bfc: float, h: float) -> tuple[float, float]:
+        lx, rx = fc.band(y_bfc, h)
+        left = max(lx, cb_l) - ox
+        right = min(rx, cb_r) - ox
+        return left, (right - left if right > left else 0.0)
+
     def _band() -> None:
         nonlocal avail_w, band_left
-        lx, rx = fc.band(oy + y, strut_h)
-        left = (max(lx, cb_l)) - ox
-        right = (min(rx, cb_r)) - ox
-        band_left = left
-        avail_w = right - left if right > left else 0.0
+        band_left, avail_w = _query_band(bfc_y, strut_h)
 
     def _place_float(fbox: Box) -> None:
         side = logical_float_side(fbox.style["float"], block_dir)
         mw = fbox.margin.left + fbox.border_box.width + fbox.margin.right
         mh = fbox.margin.top + fbox.border_box.height + fbox.margin.bottom
-        ymin = oy + y
+        ymin = bfc_y
         clr = logical_float_side(fbox.style["clear"], block_dir)
         if clr != "none":
             cy = fc.clear_y(clr)
@@ -519,7 +523,7 @@ def layout_inline(
         _band()
 
     def _flush_current(forced_break: bool, is_last_line: bool) -> None:
-        nonlocal current_items, y, line_start_x, cursor_x, pending_shy
+        nonlocal current_items, y, bfc_y, line_start_x, cursor_x, pending_shy
         nonlocal avail_w, band_left
         if not forced_break and not is_last_line and pending_shy is not None:
             shy_box, shy_style, shy_anc, shy_w = pending_shy
@@ -553,22 +557,21 @@ def layout_inline(
             # The line grew taller than the strut used to find its band: a
             # lower float may now intersect it. Re-place the line: narrower
             # if its content still fits, else below that float.
-            lx, rx = fc.band(oy + y, lh)
-            nl = (max(lx, cb_l)) - ox
-            nr = (min(rx, cb_r)) - ox
-            if nl <= band_left + 1e-6 and nr >= band_left + avail_w - 1e-6:
+            nl, new_w = _query_band(bfc_y, lh)
+            if nl <= band_left + 1e-6 and nl + new_w >= band_left + avail_w - 1e-6:
                 break
             if saved_widths is not None:
                 for it, w0 in zip(current_items, saved_widths, strict=False):
                     it.width = w0
             used_w = line_start_x + sum(it.width for it in current_items)
-            if used_w <= nr - nl + 1e-6:
+            if new_w > 0.0 and used_w <= new_w + 1e-6:
                 band_left = nl
-                avail_w = nr - nl if nr > nl else 0.0
+                avail_w = new_w
                 continue
-            ny = fc.next_change(oy + y, lh)
-            if ny == float("inf"):
+            ny = fc.next_change(bfc_y, lh)
+            if ny == float("inf") or ny <= bfc_y:
                 break
+            bfc_y = ny
             y = ny - oy
             _band()
         lines.append(line_box)
@@ -577,7 +580,8 @@ def layout_inline(
         line_start_x = 0.0
         cursor_x = 0.0
         if floats is not None:
-            fc.prune(oy + y)
+            bfc_y += lh
+            fc.prune(bfc_y)
             _begin_line()
 
     def _can_break_within_run() -> bool:
@@ -604,20 +608,23 @@ def layout_inline(
                 pending_shy = ends_with_shy
             return
 
-        nonlocal y
+        nonlocal y, bfc_y
         extra_w = ends_with_shy[3] if ends_with_shy is not None else 0.0
         if (
             floats is not None
             and not current_items
-            and cursor_x + run_width > avail_w + 1e-6
+            and (cursor_x + run_width > avail_w + 1e-6 or avail_w <= 0.0)
             and avail_w < content_width
         ):
             # Nothing fits beside the floats: the line goes down to where the
             # unbreakable run fits (or below all the floats).
-            while cursor_x + run_width > avail_w + 1e-6 and avail_w < content_width:
-                ny = fc.next_change(oy + y, strut_h)
-                if ny == float("inf"):
+            while (
+                cursor_x + run_width > avail_w + 1e-6 or avail_w <= 0.0
+            ) and avail_w < content_width:
+                ny = fc.next_change(bfc_y, strut_h)
+                if ny == float("inf") or ny <= bfc_y:
                     break
+                bfc_y = ny
                 y = ny - oy
                 _band()
         if current_items and cursor_x + run_width + extra_w > avail_w + 1e-6:
@@ -815,10 +822,11 @@ def layout_inline(
             if floats is not None:
                 clr = logical_float_side(box.style["clear"], block_dir)
                 if clr != "none":
-                    cy = fc.clear_y(clr) - oy
-                    if cy > y:
-                        clear_mark = (len(lines), y)
-                        y = cy
+                    cy = fc.clear_y(clr)
+                    if cy > bfc_y:
+                        clear_mark = (len(lines), y, bfc_y)
+                        bfc_y = cy
+                        y = cy - oy
                         _band()
             continue
 
@@ -1096,6 +1104,7 @@ def layout_inline(
         if clear_mark is not None and clear_mark[0] == len(lines):
             # ``<br clear>`` with nothing after it clears nothing.
             y = clear_mark[1]
+            bfc_y = clear_mark[2]
 
     # Mark first/last line slice for each InlineBox across lines.
     first_line_idx: dict[int, int] = {}

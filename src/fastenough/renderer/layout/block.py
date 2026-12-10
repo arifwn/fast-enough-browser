@@ -1243,13 +1243,13 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
                     break
                 lo = max(lx, w.cx)
                 hi = min(rx, w.cx + cw)
-                if hi - lo + 1e-6 >= need:
+                if hi >= lo and hi - lo + 1e-6 >= need:
                     if lo > w.cx or hi < w.cx + cw:
                         left = lo
                         eq = hi - lo
                     break
                 ny = fc.next_change(y_try, 0.0)
-                if ny == math.inf:
+                if ny == math.inf or ny <= y_try:
                     break
                 y_try = ny
             fr = yield _frame(
