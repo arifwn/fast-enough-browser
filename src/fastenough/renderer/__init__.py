@@ -10,7 +10,7 @@ and 0017.
 
 Public API (steps 1a-1c)::
 
-    page = renderer.Page(document, viewport_width=1024, url=None, measurer=None, resolver=None)
+    page = renderer.Page(document, viewport_width=1024, viewport_height=720, url=None, measurer=None, resolver=None)
     root = page.layout(width=None, measurer=None, force_wrap=False)
     dl = page.display_list(width=None, measurer=None, force_wrap=False)
     buf = renderer.RasterBackend(1024, 768)

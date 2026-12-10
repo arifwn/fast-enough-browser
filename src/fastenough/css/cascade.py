@@ -424,7 +424,7 @@ _FIRST = (
     "writing-mode",
     "direction",
 )
-_LAST = ("display", *_BORDER_WIDTHS, "outline-color", "outline-width")
+_LAST = ("float", "display", *_BORDER_WIDTHS, "outline-color", "outline-width")
 _REST = (
     tuple(
         name

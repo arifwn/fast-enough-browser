@@ -75,6 +75,9 @@ def _collect_inline_items(
         if box.is_float:
             items.append(("float", box, ancestors))
             continue
+        if box.is_abs_pos:
+            items.append(("abs_pos", box, ancestors))
+            continue
         if isinstance(box, InlineBox):
             items.append(("enter_inline", box, ancestors))
             next_ancestors = (*ancestors, box)
@@ -430,6 +433,7 @@ def layout_inline(
     force_wrap: bool = False,
     inline_block_baselines: Mapping[int, float] | None = None,
     floats: FloatEnv | None = None,
+    static_pos: dict[int, tuple[float, float]] | None = None,
 ) -> float:
     """Lay out ``block``'s inline children into ``block.lines``.
 
@@ -488,6 +492,9 @@ def layout_inline(
         bfc_y = oy
         cb_l = floats.cb_left
         cb_r = floats.cb_right
+        block_dir = block.style["direction"]
+        strut_h = measurer.line_height(block.style)
+    elif static_pos is not None:
         block_dir = block.style["direction"]
         strut_h = measurer.line_height(block.style)
 
@@ -799,6 +806,21 @@ def layout_inline(
                     )
                 )
                 run_width += end_chrome
+            continue
+
+        if ev == "abs_pos":
+            if static_pos is not None:
+                if box.abs_static_inline:
+                    sx = (
+                        band_left + avail_w - (cursor_x + run_width)
+                        if block_dir == "rtl"
+                        else band_left + cursor_x + run_width
+                    )
+                    static_pos[id(box)] = (sx, y)
+                else:
+                    sx = content_width if block_dir == "rtl" else 0.0
+                    sy = y + strut_h if (current_items or run_items) else y
+                    static_pos[id(box)] = (sx, sy)
             continue
 
         if ev == "float":

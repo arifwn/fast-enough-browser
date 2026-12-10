@@ -32,6 +32,7 @@ from typing import Any
 
 from fastenough.css import values
 
+from ._stacking import StackingContext, build_stacking_tree, is_stacking_participant
 from .boxes import (
     BlockBox,
     Box,
@@ -508,6 +509,7 @@ def _paint_line_resume(
     image_loader: Callable[[str, str | None], Image | None] | None = None,
     block_lines: list[LineBox] | None = None,
     slice_cache: list[tuple[dict[int, float], dict[int, float]] | None] | None = None,
+    skip_stacking: bool = False,
 ) -> tuple[int, set[int] | None, dict[int, InlineBoxFragment] | None] | None:
     """Paint ``line`` from ``start_idx``; return resume state if an inline-block is hit."""
     has_inline_boxes = bool(line.inline_boxes)
@@ -652,10 +654,13 @@ def _paint_line_resume(
             frag_decs = _extend_decorations(frag_decs, fstyle, measurer)
         if isinstance(frag.box, ReplacedBox):
             _flush_run()
-            _emit_replaced_box(commands, frag.box, image_loader)
+            if not (skip_stacking and is_stacking_participant(frag.box)):
+                _emit_replaced_box(commands, frag.box, image_loader)
             continue
         if isinstance(frag.box, BlockBox) and frag.box.is_inline_block:
             _flush_run()
+            if skip_stacking and is_stacking_participant(frag.box):
+                continue
             return idx, painted_inline, ibf_by_id
         if fstyle["visibility"] != "visible":
             _flush_run()
@@ -758,6 +763,46 @@ def paint_box_tree(
             is_canvas=True,
         )
 
+    def _emit_block_bg_and_border(box: BlockBox, cur_skip: BlockBox | None) -> None:
+        bstyle = box.style
+        if bstyle["visibility"] == "visible":
+            if box is not cur_skip:
+                bg = color_to_rgba(bstyle["background-color"])
+                if bg is not None:
+                    bg_rect = _bg_color_clip_rect(box, bstyle)
+                    if bg_rect.width > 0.0 and bg_rect.height > 0.0:
+                        commands.append(FillRect(bg_rect, bg))
+                if image_loader is not None:
+                    _emit_background_layers(commands, box, bstyle, image_loader)
+            _emit_box_border(commands, box.border_box, box.border, bstyle)
+
+    def _emit_outside_marker(box: BlockBox) -> None:
+        if box.marker is None or not box.marker.is_outside:
+            return
+        m: MarkerBox = box.marker
+        mstyle = m.style
+        if mstyle["visibility"] != "visible":
+            return
+        m_fg = color_to_rgba(mstyle["color"])
+        m_spec, _ = _font_spec(mstyle)
+        m_fm = measurer.font_metrics(mstyle)
+        m_baseline = (
+            box.lines[0].baseline if box.lines else m.border_box.y + m_fm.ascent
+        )
+        m_bg = color_to_rgba(mstyle["background-color"])
+        if m_bg is not None and m.border_box.width > 0.0 and m.border_box.height > 0.0:
+            commands.append(FillRect(m.border_box, m_bg))
+        _emit_box_border(commands, m.border_box, m.border, mstyle)
+        if m.text and m_fg is not None:
+            commands.append(
+                DrawText(
+                    origin=Point(m.border_box.x, m_baseline),
+                    text=m.text,
+                    font=m_spec,
+                    color=m_fg,
+                )
+            )
+
     def _paint_lines_from(
         box: BlockBox,
         lines: list[LineBox],
@@ -767,6 +812,9 @@ def paint_box_tree(
         painted_inline: set[int] | None,
         ibf_by_id: dict[int, InlineBoxFragment] | None,
         slice_cache: list[tuple[dict[int, float], dict[int, float]] | None],
+        *,
+        skip_stacking: bool = False,
+        target_stack: list[Any] | None = None,
     ) -> None:
         n_lines = len(lines)
         while line_idx < n_lines:
@@ -784,12 +832,14 @@ def paint_box_tree(
                 image_loader=image_loader,
                 block_lines=lines,
                 slice_cache=slice_cache,
+                skip_stacking=skip_stacking,
             )
             if paused is not None:
                 ib_idx, next_painted, next_ibf_by_id = paused
                 ib_box = line.fragments[ib_idx].box
                 assert isinstance(ib_box, BlockBox)
-                work_stack.append(
+                stack_ref = work_stack if target_stack is None else target_stack
+                stack_ref.append(
                     (
                         "resume_lines",
                         box,
@@ -801,12 +851,212 @@ def paint_box_tree(
                         slice_cache,
                     )
                 )
-                work_stack.append(("subtree", ib_box, None, ()))
+                stack_ref.append(("subtree", ib_box, None, ()))
                 return
             line_idx += 1
             start_idx = 0
             painted_inline = None
             ibf_by_id = None
+
+    if (
+        root.has_stacking
+        or root.style["position"] != "static"
+        or root.style["transform"] != "none"
+    ):
+        root_sc = build_stacking_tree(root)
+        sc_stack: list[Any] = [("sc_enter", root_sc, skip_bg_box, ())]
+        while sc_stack:
+            frame = sc_stack.pop()
+            kind = frame[0]
+
+            if kind == "pop_clip":
+                _pop_clip(commands)
+                continue
+
+            if kind == "sc_enter":
+                _, sc, sub_skip, sub_decs = frame
+                assert isinstance(sc, StackingContext)
+                if sc.paint_clip is not None:
+                    x0, y0, x1, y1 = sc.paint_clip
+                    if (
+                        x0 is not None
+                        or y0 is not None
+                        or x1 is not None
+                        or y1 is not None
+                    ):
+                        rx0 = -1e9 if x0 is None else x0
+                        ry0 = -1e9 if y0 is None else y0
+                        rx1 = 1e9 if x1 is None else x1
+                        ry1 = 1e9 if y1 is None else y1
+                        _push_clip(
+                            commands,
+                            Rect(rx0, ry0, max(0.0, rx1 - rx0), max(0.0, ry1 - ry0)),
+                        )
+                        sc_stack.append(("pop_clip",))
+                sbox = sc.box
+                if isinstance(sbox, ReplacedBox):
+                    _emit_replaced_box(commands, sbox, image_loader)
+                    continue
+                if sc.is_real_sc:
+                    for c in reversed(sc.pos_children):
+                        sc_stack.append(("sc_enter", c, None, ()))
+                    for c in reversed(sc.zero_children):
+                        sc_stack.append(("sc_enter", c, None, ()))
+                if isinstance(sbox, BlockBox):
+                    sc_stack.append(("inline_enter", sbox, sub_decs))
+                    if sbox.has_paint_float:
+                        sc_stack.append(("float_enter", sbox))
+                    sc_stack.append(("block_children_enter", sbox, sub_skip))
+                if sc.is_real_sc:
+                    for c in reversed(sc.neg_children):
+                        sc_stack.append(("sc_enter", c, None, ()))
+                if isinstance(sbox, BlockBox):
+                    _emit_block_bg_and_border(sbox, sub_skip)
+                continue
+
+            if kind == "subtree":
+                _, sub_root, sub_skip, sub_decs = frame
+                if isinstance(sub_root, ReplacedBox):
+                    _emit_replaced_box(commands, sub_root, image_loader)
+                    continue
+                sc_stack.append(("inline_enter", sub_root, sub_decs))
+                if sub_root.has_paint_float:
+                    sc_stack.append(("float_enter", sub_root))
+                sc_stack.append(("block_enter", sub_root, sub_skip))
+                continue
+
+            if kind == "block_children_enter":
+                _, box, cur_skip = frame
+                assert isinstance(box, BlockBox)
+                if box.overflow_clip:
+                    clip_rect = _overflow_clip_rect(box)
+                    if clip_rect is not None:
+                        _push_clip(commands, clip_rect)
+                        sc_stack.append(("pop_clip",))
+                for child in reversed(box.children):
+                    if (
+                        not child.out_of_flow
+                        and not is_stacking_participant(child)
+                        and (
+                            (isinstance(child, BlockBox) and not child.is_inline_block)
+                            or (isinstance(child, ReplacedBox) and child.is_block)
+                        )
+                    ):
+                        sc_stack.append(("block_enter", child, cur_skip))
+                continue
+
+            if kind == "block_enter":
+                _, box, cur_skip = frame
+                if isinstance(box, ReplacedBox):
+                    _emit_replaced_box(commands, box, image_loader)
+                    continue
+                assert isinstance(box, BlockBox)
+                _emit_block_bg_and_border(box, cur_skip)
+                if box.overflow_clip:
+                    clip_rect = _overflow_clip_rect(box)
+                    if clip_rect is not None:
+                        _push_clip(commands, clip_rect)
+                        sc_stack.append(("pop_clip",))
+                for child in reversed(box.children):
+                    if (
+                        not child.out_of_flow
+                        and not is_stacking_participant(child)
+                        and (
+                            (isinstance(child, BlockBox) and not child.is_inline_block)
+                            or (isinstance(child, ReplacedBox) and child.is_block)
+                        )
+                    ):
+                        sc_stack.append(("block_enter", child, cur_skip))
+                continue
+
+            if kind == "float_enter":
+                _, box = frame
+                if isinstance(box, BlockBox) and box.overflow_clip:
+                    clip_rect = _overflow_clip_rect(box)
+                    if clip_rect is not None:
+                        _push_clip(commands, clip_rect)
+                        sc_stack.append(("pop_clip",))
+                for child in reversed(box.children):
+                    if child.is_float:
+                        if not is_stacking_participant(child):
+                            sc_stack.append(("subtree", child, None, ()))
+                    elif (
+                        not child.is_abs_pos
+                        and not is_stacking_participant(child)
+                        and (
+                            isinstance(child, InlineBox)
+                            or (
+                                isinstance(child, BlockBox)
+                                and not child.is_inline_block
+                            )
+                        )
+                        and child.has_paint_float
+                    ):
+                        sc_stack.append(("float_enter", child))
+                continue
+
+            if kind == "inline_enter":
+                _, box, parent_decs = frame
+                assert isinstance(box, BlockBox)
+                bstyle = box.style
+                box_decs = (
+                    _extend_decorations(parent_decs, bstyle, measurer)
+                    if bstyle["text-decoration-line"]
+                    else parent_decs
+                )
+                if box.overflow_clip:
+                    clip_rect = _overflow_clip_rect(box)
+                    if clip_rect is not None:
+                        _push_clip(commands, clip_rect)
+                        sc_stack.append(("pop_clip",))
+                _emit_outside_marker(box)
+                for child in reversed(box.children):
+                    if (
+                        not child.out_of_flow
+                        and not is_stacking_participant(child)
+                        and isinstance(child, BlockBox)
+                        and not child.is_inline_block
+                    ):
+                        sc_stack.append(("inline_enter", child, box_decs))
+                if box.lines:
+                    _paint_lines_from(
+                        box,
+                        box.lines,
+                        0,
+                        0,
+                        box_decs,
+                        None,
+                        None,
+                        [None],
+                        skip_stacking=True,
+                        target_stack=sc_stack,
+                    )
+                continue
+
+            if kind == "resume_lines":
+                (
+                    _,
+                    box,
+                    line_idx,
+                    start_idx,
+                    box_decs,
+                    painted_inline,
+                    ibf_by_id,
+                    slice_cache,
+                ) = frame
+                _paint_lines_from(
+                    box,
+                    box.lines,
+                    line_idx,
+                    start_idx,
+                    box_decs,
+                    painted_inline,
+                    ibf_by_id,
+                    slice_cache,
+                    skip_stacking=True,
+                    target_stack=sc_stack,
+                )
+        return DisplayList(commands)
 
     # 2-3. Iterative work stack supporting atomic inline-blocks in Appendix E order.
     work_stack: list[Any] = [("subtree", root, skip_bg_box, ())]

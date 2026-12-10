@@ -18,7 +18,8 @@ from typing import Any
 from fastenough.css import values
 from fastenough.utils.url import resolve_url
 
-from ..boxes import BlockBox, InlineBox, MarkerBox, ReplacedBox
+from .._stacking import StackingContext, build_stacking_tree, is_stacking_participant
+from ..boxes import BlockBox, Box, InlineBox, MarkerBox, ReplacedBox
 from ..display_list import color_to_rgba
 from ..fonts.metrics import CellMeasurer, char_cell_width
 from ..geometry import Rect
@@ -517,6 +518,23 @@ def _extend_row(
     return len(row)
 
 
+def _clear_wide_half(row: list[Cell], krow: list[int], idx: int) -> None:
+    """If ``idx`` hits either half of a wide character, clear the partner half."""
+    n = len(row)
+    if idx < 0 or idx >= n:
+        return
+    if row[idx].char == "" and idx > 0 and char_cell_width(row[idx - 1].char) == 2:
+        p = row[idx - 1]
+        row[idx - 1] = Cell(" ", bg=p.bg)
+        krow[idx - 1] = 0
+    elif (
+        char_cell_width(row[idx].char) == 2 and idx + 1 < n and row[idx + 1].char == ""
+    ):
+        p = row[idx + 1]
+        row[idx + 1] = Cell(" ", bg=p.bg)
+        krow[idx + 1] = 0
+
+
 def _draw_text(
     rows: list[list[Cell]],
     link_keys: list[list[int]],
@@ -584,6 +602,14 @@ def _draw_text(
         if c >= clip_c0:
             if _extend_row(row, krow, c + w, fill, budget) < c + w:
                 break
+            if row[c].char == "" and c > 0:
+                p = row[c - 1]
+                row[c - 1] = Cell(" ", bg=p.bg)
+                krow[c - 1] = 0
+            if c + w < len(row) and row[c + w].char == "":
+                p = row[c + w]
+                row[c + w] = Cell(" ", bg=p.bg)
+                krow[c + w] = 0
             cell_bg = bg_override if bg_override is not None else row[c].bg
             cell_fg = None if (fg_raw == (0, 0, 0) and cell_bg is None) else fg_raw
             row[c] = Cell(
@@ -692,24 +718,199 @@ class TextBackend:
         # Iterative pre-order pass 1: find total row count and actual grid width.
         max_y = 0.0
         max_x = 0.0
-        stack: list[Any] = [root]
-        while stack:
-            entry = stack.pop()
-            if type(entry) is tuple:
-                box, cx0, cy0, cx1, cy1 = entry
+        if not root.has_stacking and not root.has_abs_pos:
+            stack: list[Any] = [root]
+            while stack:
+                entry = stack.pop()
+                if type(entry) is tuple:
+                    box, cx0, cy0, cx1, cy1 = entry
+                    if isinstance(box, InlineBox):
+                        for child in box.children:
+                            if child.is_float or (
+                                isinstance(child, InlineBox) and child.has_paint_float
+                            ):
+                                stack.append((child, cx0, cy0, cx1, cy1))
+                        continue
+                    bb = box.border_box
+                    if not (
+                        (cx0 is not None and bb.right <= cx0)
+                        or (cx1 is not None and bb.x >= cx1)
+                        or (cy0 is not None and bb.bottom <= cy0)
+                        or (cy1 is not None and bb.y >= cy1)
+                    ):
+                        max_x = max(
+                            max_x, min(bb.right, cx1) if cx1 is not None else bb.right
+                        )
+                        max_y = max(
+                            max_y, min(bb.bottom, cy1) if cy1 is not None else bb.bottom
+                        )
+                    if isinstance(box, BlockBox):
+                        mask = box.overflow_clip
+                        ncx0, ncy0, ncx1, ncy1 = cx0, cy0, cx1, cy1
+                        if mask:
+                            pb = box.padding_box
+                            if mask & 1:
+                                ncx0 = pb.x if ncx0 is None else max(ncx0, pb.x)
+                                ncx1 = pb.right if ncx1 is None else min(ncx1, pb.right)
+                            if mask & 2:
+                                ncy0 = pb.y if ncy0 is None else max(ncy0, pb.y)
+                                ncy1 = (
+                                    pb.bottom if ncy1 is None else min(ncy1, pb.bottom)
+                                )
+
+                        for line in box.lines:
+                            lr = line.rect
+                            if not (
+                                (ncx0 is not None and lr.right <= ncx0)
+                                or (ncx1 is not None and lr.x >= ncx1)
+                                or (ncy0 is not None and lr.bottom <= ncy0)
+                                or (ncy1 is not None and lr.y >= ncy1)
+                            ):
+                                max_x = max(
+                                    max_x,
+                                    min(lr.right, ncx1)
+                                    if ncx1 is not None
+                                    else lr.right,
+                                )
+                                max_y = max(
+                                    max_y,
+                                    min(lr.bottom, ncy1)
+                                    if ncy1 is not None
+                                    else lr.bottom,
+                                )
+                            for frag in line.fragments:
+                                fr = frag.rect
+                                if not (
+                                    (ncx0 is not None and fr.right <= ncx0)
+                                    or (ncx1 is not None and fr.x >= ncx1)
+                                    or (ncy0 is not None and fr.bottom <= ncy0)
+                                    or (ncy1 is not None and fr.y >= ncy1)
+                                ):
+                                    max_x = max(
+                                        max_x,
+                                        min(fr.right, ncx1)
+                                        if ncx1 is not None
+                                        else fr.right,
+                                    )
+                                if (
+                                    isinstance(frag.box, BlockBox)
+                                    and frag.box.is_inline_block
+                                ):
+                                    stack.append((frag.box, ncx0, ncy0, ncx1, ncy1))
+                        if box.marker is not None and box.marker.is_outside:
+                            mb = box.marker.border_box
+                            if not (
+                                (ncx0 is not None and mb.right <= ncx0)
+                                or (ncx1 is not None and mb.x >= ncx1)
+                                or (ncy0 is not None and mb.bottom <= ncy0)
+                                or (ncy1 is not None and mb.y >= ncy1)
+                            ):
+                                max_x = max(
+                                    max_x,
+                                    min(mb.right, ncx1)
+                                    if ncx1 is not None
+                                    else mb.right,
+                                )
+                                max_y = max(
+                                    max_y,
+                                    min(mb.bottom, ncy1)
+                                    if ncy1 is not None
+                                    else mb.bottom,
+                                )
+                        for child in box.children:
+                            if (
+                                (
+                                    isinstance(child, BlockBox)
+                                    and not child.is_inline_block
+                                )
+                                or (isinstance(child, ReplacedBox) and child.is_block)
+                                or (
+                                    isinstance(child, InlineBox)
+                                    and child.has_paint_float
+                                )
+                            ):
+                                stack.append((child, ncx0, ncy0, ncx1, ncy1))
+                else:
+                    box = entry
+                    if isinstance(box, InlineBox):
+                        for child in box.children:
+                            if child.is_float or (
+                                isinstance(child, InlineBox) and child.has_paint_float
+                            ):
+                                stack.append(child)
+                        continue
+                    if isinstance(box, BlockBox) and box.overflow_clip:
+                        stack.append((box, None, None, None, None))
+                        continue
+                    bb = box.border_box
+                    max_x = max(max_x, bb.right)
+                    max_y = max(max_y, bb.bottom)
+                    if isinstance(box, BlockBox):
+                        for line in box.lines:
+                            lr = line.rect
+                            max_x = max(max_x, lr.right)
+                            max_y = max(max_y, lr.bottom)
+                            for frag in line.fragments:
+                                fr = frag.rect
+                                max_x = max(max_x, fr.right)
+                                if (
+                                    isinstance(frag.box, BlockBox)
+                                    and frag.box.is_inline_block
+                                ):
+                                    stack.append(frag.box)
+                        if box.marker is not None and box.marker.is_outside:
+                            mb = box.marker.border_box
+                            max_x = max(max_x, mb.right)
+                            max_y = max(max_y, mb.bottom)
+                        for child in box.children:
+                            if (
+                                (
+                                    isinstance(child, BlockBox)
+                                    and not child.is_inline_block
+                                )
+                                or (isinstance(child, ReplacedBox) and child.is_block)
+                                or (
+                                    isinstance(child, InlineBox)
+                                    and child.has_paint_float
+                                )
+                            ):
+                                stack.append(child)
+        else:
+            vp_w = self.columns * cw
+            vp_h = self._measurer.snap_block(page.viewport_height)
+            pstack: list[
+                tuple[Box, float | None, float | None, float | None, float | None]
+            ] = [(root, None, None, None, None)]
+            while pstack:
+                box, cx0, cy0, cx1, cy1 = pstack.pop()
+                if box.is_abs_pos:
+                    pc = box.paint_clip
+                    cx0, cy0, cx1, cy1 = (
+                        pc if pc is not None else (None, None, None, None)
+                    )
+                    if box.style["position"] == "fixed":
+                        cx0 = 0.0 if cx0 is None else max(cx0, 0.0)
+                        cy0 = 0.0 if cy0 is None else max(cy0, 0.0)
+                        cx1 = vp_w if cx1 is None else min(cx1, vp_w)
+                        cy1 = vp_h if cy1 is None else min(cy1, vp_h)
                 if isinstance(box, InlineBox):
                     for child in box.children:
-                        if child.is_float or (
-                            isinstance(child, InlineBox) and child.has_paint_float
+                        if child.out_of_flow or (
+                            isinstance(child, InlineBox)
+                            and (child.has_paint_float or child.has_abs_pos)
                         ):
-                            stack.append((child, cx0, cy0, cx1, cy1))
+                            pstack.append((child, cx0, cy0, cx1, cy1))
                     continue
                 bb = box.border_box
-                if not (
-                    (cx0 is not None and bb.right <= cx0)
-                    or (cx1 is not None and bb.x >= cx1)
-                    or (cy0 is not None and bb.bottom <= cy0)
-                    or (cy1 is not None and bb.y >= cy1)
+                if (
+                    bb.right > 0.0
+                    and bb.bottom > 0.0
+                    and not (
+                        (cx0 is not None and bb.right <= cx0)
+                        or (cx1 is not None and bb.x >= cx1)
+                        or (cy0 is not None and bb.bottom <= cy0)
+                        or (cy1 is not None and bb.y >= cy1)
+                    )
                 ):
                     max_x = max(
                         max_x, min(bb.right, cx1) if cx1 is not None else bb.right
@@ -718,8 +919,8 @@ class TextBackend:
                         max_y, min(bb.bottom, cy1) if cy1 is not None else bb.bottom
                     )
                 if isinstance(box, BlockBox):
-                    mask = box.overflow_clip
                     ncx0, ncy0, ncx1, ncy1 = cx0, cy0, cx1, cy1
+                    mask = box.overflow_clip
                     if mask:
                         pb = box.padding_box
                         if mask & 1:
@@ -728,14 +929,17 @@ class TextBackend:
                         if mask & 2:
                             ncy0 = pb.y if ncy0 is None else max(ncy0, pb.y)
                             ncy1 = pb.bottom if ncy1 is None else min(ncy1, pb.bottom)
-
                     for line in box.lines:
                         lr = line.rect
-                        if not (
-                            (ncx0 is not None and lr.right <= ncx0)
-                            or (ncx1 is not None and lr.x >= ncx1)
-                            or (ncy0 is not None and lr.bottom <= ncy0)
-                            or (ncy1 is not None and lr.y >= ncy1)
+                        if (
+                            lr.right > 0.0
+                            and lr.bottom > 0.0
+                            and not (
+                                (ncx0 is not None and lr.right <= ncx0)
+                                or (ncx1 is not None and lr.x >= ncx1)
+                                or (ncy0 is not None and lr.bottom <= ncy0)
+                                or (ncy1 is not None and lr.y >= ncy1)
+                            )
                         ):
                             max_x = max(
                                 max_x,
@@ -747,11 +951,15 @@ class TextBackend:
                             )
                         for frag in line.fragments:
                             fr = frag.rect
-                            if not (
-                                (ncx0 is not None and fr.right <= ncx0)
-                                or (ncx1 is not None and fr.x >= ncx1)
-                                or (ncy0 is not None and fr.bottom <= ncy0)
-                                or (ncy1 is not None and fr.y >= ncy1)
+                            if (
+                                fr.right > 0.0
+                                and fr.bottom > 0.0
+                                and not (
+                                    (ncx0 is not None and fr.right <= ncx0)
+                                    or (ncx1 is not None and fr.x >= ncx1)
+                                    or (ncy0 is not None and fr.bottom <= ncy0)
+                                    or (ncy1 is not None and fr.y >= ncy1)
+                                )
                             ):
                                 max_x = max(
                                     max_x,
@@ -763,14 +971,18 @@ class TextBackend:
                                 isinstance(frag.box, BlockBox)
                                 and frag.box.is_inline_block
                             ):
-                                stack.append((frag.box, ncx0, ncy0, ncx1, ncy1))
+                                pstack.append((frag.box, ncx0, ncy0, ncx1, ncy1))
                     if box.marker is not None and box.marker.is_outside:
                         mb = box.marker.border_box
-                        if not (
-                            (ncx0 is not None and mb.right <= ncx0)
-                            or (ncx1 is not None and mb.x >= ncx1)
-                            or (ncy0 is not None and mb.bottom <= ncy0)
-                            or (ncy1 is not None and mb.y >= ncy1)
+                        if (
+                            mb.right > 0.0
+                            and mb.bottom > 0.0
+                            and not (
+                                (ncx0 is not None and mb.right <= ncx0)
+                                or (ncx1 is not None and mb.x >= ncx1)
+                                or (ncy0 is not None and mb.bottom <= ncy0)
+                                or (ncy1 is not None and mb.y >= ncy1)
+                            )
                         ):
                             max_x = max(
                                 max_x,
@@ -784,48 +996,12 @@ class TextBackend:
                         if (
                             (isinstance(child, BlockBox) and not child.is_inline_block)
                             or (isinstance(child, ReplacedBox) and child.is_block)
-                            or (isinstance(child, InlineBox) and child.has_paint_float)
+                            or (
+                                isinstance(child, InlineBox)
+                                and (child.has_paint_float or child.has_abs_pos)
+                            )
                         ):
-                            stack.append((child, ncx0, ncy0, ncx1, ncy1))
-            else:
-                box = entry
-                if isinstance(box, InlineBox):
-                    for child in box.children:
-                        if child.is_float or (
-                            isinstance(child, InlineBox) and child.has_paint_float
-                        ):
-                            stack.append(child)
-                    continue
-                if isinstance(box, BlockBox) and box.overflow_clip:
-                    stack.append((box, None, None, None, None))
-                    continue
-                bb = box.border_box
-                max_x = max(max_x, bb.right)
-                max_y = max(max_y, bb.bottom)
-                if isinstance(box, BlockBox):
-                    for line in box.lines:
-                        lr = line.rect
-                        max_x = max(max_x, lr.right)
-                        max_y = max(max_y, lr.bottom)
-                        for frag in line.fragments:
-                            fr = frag.rect
-                            max_x = max(max_x, fr.right)
-                            if (
-                                isinstance(frag.box, BlockBox)
-                                and frag.box.is_inline_block
-                            ):
-                                stack.append(frag.box)
-                    if box.marker is not None and box.marker.is_outside:
-                        mb = box.marker.border_box
-                        max_x = max(max_x, mb.right)
-                        max_y = max(max_y, mb.bottom)
-                    for child in box.children:
-                        if (
-                            (isinstance(child, BlockBox) and not child.is_inline_block)
-                            or (isinstance(child, ReplacedBox) and child.is_block)
-                            or (isinstance(child, InlineBox) and child.has_paint_float)
-                        ):
-                            stack.append(child)
+                            pstack.append((child, ncx0, ncy0, ncx1, ncy1))
 
         raw_rows = max(1, int((max_y + ch - 1e-6) // ch))
         raw_width = max(self.columns, int((max_x + cw - 1e-6) // cw))
@@ -1018,6 +1194,8 @@ class TextBackend:
             cur_lkey: int,
             cur_lurl: str | None,
             child_clip: tuple[int, int, int, int],
+            *,
+            skip_stacking: bool = False,
         ) -> None:
             lines = box.lines
             clip_c0, clip_r0, clip_c1, clip_r1 = child_clip
@@ -1105,11 +1283,15 @@ class TextBackend:
 
                     fbox = frag.box
                     if isinstance(fbox, ReplacedBox):
-                        _draw_replaced(fbox, frag_lkey, frag_lurl, child_clip)
+                        if not (skip_stacking and is_stacking_participant(fbox)):
+                            _draw_replaced(fbox, frag_lkey, frag_lurl, child_clip)
                         frag_idx += 1
                         continue
 
                     if isinstance(fbox, BlockBox) and fbox.is_inline_block:
+                        if skip_stacking and is_stacking_participant(fbox):
+                            frag_idx += 1
+                            continue
                         paint_stack.append(
                             (
                                 "lines",
@@ -1176,8 +1358,49 @@ class TextBackend:
                 line_idx += 1
                 frag_idx = 0
 
-        def _fill_block_bg(box: BlockBox, clip: tuple[int, int, int, int]) -> None:
-            bg = None if box is skip_bg_box else _cached_bg(box.style)
+        def _fill_block_bg(
+            box: BlockBox,
+            clip: tuple[int, int, int, int],
+            *,
+            overlap_opaque: bool = False,
+        ) -> None:
+            if box is skip_bg_box:
+                return
+            if overlap_opaque:
+                rgba = color_to_rgba(box.style["background-color"])
+                if rgba is None:
+                    return
+                if rgba[3] == 255:
+                    pb = box.padding_box
+                    if pb.width <= 0 or pb.height <= 0:
+                        return
+                    c0 = max(clip[0], round(pb.x / cw))
+                    c1 = min(clip[2], round(pb.right / cw))
+                    r0 = max(clip[1], round(pb.y / ch))
+                    r1 = min(clip[3], round(pb.bottom / ch))
+                    if c1 > c0 and r1 > r0:
+                        rgb = (rgba[0], rgba[1], rgba[2])
+                        bg = None if rgb == (255, 255, 255) else rgb
+                        bg_cell = Cell(bg=bg)
+                        for r in range(r0, r1):
+                            row = rows[r]
+                            krow = link_keys[r]
+                            c1 = min(
+                                c1,
+                                _extend_row(row, krow, c1, default_cell, budget),
+                            )
+                            if c1 <= c0:
+                                continue
+                            if touched_rows[r]:
+                                _clear_wide_half(row, krow, c0)
+                                _clear_wide_half(row, krow, c1 - 1)
+                                row[c0:c1] = [bg_cell] * (c1 - c0)
+                                krow[c0:c1] = [0] * (c1 - c0)
+                            else:
+                                row[c0:c1] = [bg_cell] * (c1 - c0)
+                    return
+
+            bg = _cached_bg(box.style)
             if (
                 bg is not None
                 and box.border_box.width > 0
@@ -1288,10 +1511,129 @@ class TextBackend:
         #   ("inline_enter", box, anc_ul, anc_st, anc_lkey, anc_lurl, clip)
         #   ("lines", box, line_idx, frag_idx, cur_ul, cur_st, cur_lkey, cur_lurl, clip)
         full_clip = (0, 0, grid_width, num_rows)
-        paint_stack: list[Any] = [("subtree", root, False, False, 0, None, full_clip)]
+        is_stacking_tree = (
+            root.has_stacking
+            or root.style["position"] != "static"
+            or root.style["transform"] != "none"
+        )
+        if not is_stacking_tree:
+            paint_stack: list[Any] = [
+                ("subtree", root, False, False, 0, None, full_clip)
+            ]
+        else:
+
+            def _clip_to_cells(
+                pc: tuple[float | None, float | None, float | None, float | None]
+                | None,
+                base: tuple[int, int, int, int],
+            ) -> tuple[int, int, int, int]:
+                if pc is None:
+                    return base
+                x0, y0, x1, y1 = pc
+                c0, r0, c1, r1 = base
+                if x0 is not None:
+                    c0 = max(c0, round(x0 / cw))
+                if y0 is not None:
+                    r0 = max(r0, round(y0 / ch))
+                if x1 is not None:
+                    c1 = min(c1, round(x1 / cw))
+                if y1 is not None:
+                    r1 = min(r1, round(y1 / ch))
+                return (c0, r0, max(c0, c1), max(r0, r1))
+
+            root_sc = build_stacking_tree(root)
+            paint_stack = [("sc_enter", root_sc, False, False, 0, None, full_clip)]
+
         while paint_stack:
             frame = paint_stack.pop()
             kind = frame[0]
+            if kind == "sc_enter":
+                _, sc, anc_ul, anc_st, anc_lkey, anc_lurl, base_clip = frame
+                assert isinstance(sc, StackingContext)
+                clip = _clip_to_cells(sc.paint_clip, base_clip)
+                sbox = sc.box
+                bel = sbox.element
+                cur_lkey, cur_lurl = (
+                    _link_for_element(bel, anc_lkey, anc_lurl)
+                    if bel is not None
+                    else (anc_lkey, anc_lurl)
+                )
+                if isinstance(sbox, ReplacedBox):
+                    _draw_replaced(sbox, cur_lkey, cur_lurl, clip)
+                    continue
+                if sc.is_real_sc:
+                    for c in reversed(sc.pos_children):
+                        paint_stack.append(
+                            (
+                                "sc_enter",
+                                c,
+                                anc_ul,
+                                anc_st,
+                                cur_lkey,
+                                cur_lurl,
+                                full_clip,
+                            )
+                        )
+                    for c in reversed(sc.zero_children):
+                        paint_stack.append(
+                            (
+                                "sc_enter",
+                                c,
+                                anc_ul,
+                                anc_st,
+                                cur_lkey,
+                                cur_lurl,
+                                full_clip,
+                            )
+                        )
+                if isinstance(sbox, BlockBox):
+                    paint_stack.append(
+                        ("inline_enter", sbox, anc_ul, anc_st, anc_lkey, anc_lurl, clip)
+                    )
+                    if sbox.has_paint_float:
+                        paint_stack.append(
+                            ("float_enter", sbox, anc_lkey, anc_lurl, clip)
+                        )
+                    paint_stack.append(
+                        ("block_children_enter", sbox, cur_lkey, cur_lurl, clip)
+                    )
+                if sc.is_real_sc:
+                    for c in reversed(sc.neg_children):
+                        paint_stack.append(
+                            (
+                                "sc_enter",
+                                c,
+                                anc_ul,
+                                anc_st,
+                                cur_lkey,
+                                cur_lurl,
+                                full_clip,
+                            )
+                        )
+                if isinstance(sbox, BlockBox):
+                    _fill_block_bg(sbox, clip, overlap_opaque=True)
+                continue
+
+            if kind == "block_children_enter":
+                _, box, cur_lkey, cur_lurl, clip = frame
+                assert isinstance(box, BlockBox)
+                child_clip = (
+                    _intersect_cell_clip(clip, box) if box.overflow_clip else clip
+                )
+                for child in reversed(box.children):
+                    if (
+                        not child.out_of_flow
+                        and not is_stacking_participant(child)
+                        and (
+                            (isinstance(child, BlockBox) and not child.is_inline_block)
+                            or (isinstance(child, ReplacedBox) and child.is_block)
+                        )
+                    ):
+                        paint_stack.append(
+                            ("block_enter", child, cur_lkey, cur_lurl, child_clip)
+                        )
+                continue
+
             if kind == "lines":
                 (
                     _,
@@ -1313,6 +1655,7 @@ class TextBackend:
                     cur_lkey,
                     cur_lurl,
                     child_clip,
+                    skip_stacking=is_stacking_tree,
                 )
                 continue
 
@@ -1328,14 +1671,18 @@ class TextBackend:
                     _draw_replaced(box, cur_lkey, cur_lurl, clip)
                     continue
                 assert isinstance(box, BlockBox)
-                _fill_block_bg(box, clip)
+                _fill_block_bg(box, clip, overlap_opaque=is_stacking_tree)
                 child_clip = (
                     _intersect_cell_clip(clip, box) if box.overflow_clip else clip
                 )
                 for child in reversed(box.children):
-                    if not child.is_float and (
-                        (isinstance(child, BlockBox) and not child.is_inline_block)
-                        or (isinstance(child, ReplacedBox) and child.is_block)
+                    if (
+                        not child.out_of_flow
+                        and not (is_stacking_tree and is_stacking_participant(child))
+                        and (
+                            (isinstance(child, BlockBox) and not child.is_inline_block)
+                            or (isinstance(child, ReplacedBox) and child.is_block)
+                        )
                     ):
                         paint_stack.append(
                             ("block_enter", child, cur_lkey, cur_lurl, child_clip)
@@ -1357,21 +1704,30 @@ class TextBackend:
                 )
                 for child in reversed(box.children):
                     if child.is_float:
-                        paint_stack.append(
-                            (
-                                "subtree",
-                                child,
-                                False,
-                                False,
-                                cur_lkey,
-                                cur_lurl,
-                                child_clip,
+                        if not (is_stacking_tree and is_stacking_participant(child)):
+                            paint_stack.append(
+                                (
+                                    "subtree",
+                                    child,
+                                    False,
+                                    False,
+                                    cur_lkey,
+                                    cur_lurl,
+                                    child_clip,
+                                )
+                            )
+                    elif (
+                        not child.is_abs_pos
+                        and not (is_stacking_tree and is_stacking_participant(child))
+                        and (
+                            isinstance(child, InlineBox)
+                            or (
+                                isinstance(child, BlockBox)
+                                and not child.is_inline_block
                             )
                         )
-                    elif (
-                        isinstance(child, InlineBox)
-                        or (isinstance(child, BlockBox) and not child.is_inline_block)
-                    ) and child.has_paint_float:
+                        and child.has_paint_float
+                    ):
                         paint_stack.append(
                             ("float_enter", child, cur_lkey, cur_lurl, child_clip)
                         )
@@ -1395,7 +1751,8 @@ class TextBackend:
                 _draw_hr_and_marker(box, cur_ul, cur_st, cur_lkey, cur_lurl, child_clip)
                 for child in reversed(box.children):
                     if (
-                        not child.is_float
+                        not child.out_of_flow
+                        and not (is_stacking_tree and is_stacking_participant(child))
                         and isinstance(child, BlockBox)
                         and not child.is_inline_block
                     ):
@@ -1412,7 +1769,15 @@ class TextBackend:
                         )
                 if box.lines:
                     _paint_box_lines(
-                        box, 0, 0, cur_ul, cur_st, cur_lkey, cur_lurl, child_clip
+                        box,
+                        0,
+                        0,
+                        cur_ul,
+                        cur_st,
+                        cur_lkey,
+                        cur_lurl,
+                        child_clip,
+                        skip_stacking=is_stacking_tree,
                     )
                 continue
 
@@ -1441,15 +1806,19 @@ class TextBackend:
                 paint_stack.append(("block_enter", box, anc_lkey, anc_lurl, clip))
                 continue
 
-            _fill_block_bg(box, clip)
+            _fill_block_bg(box, clip, overlap_opaque=is_stacking_tree)
             child_clip = _intersect_cell_clip(clip, box) if box.overflow_clip else clip
             _draw_hr_and_marker(box, cur_ul, cur_st, cur_lkey, cur_lurl, child_clip)
 
             if box.children:
                 for child in reversed(box.children):
-                    if not child.is_float and (
-                        (isinstance(child, BlockBox) and not child.is_inline_block)
-                        or (isinstance(child, ReplacedBox) and child.is_block)
+                    if (
+                        not child.out_of_flow
+                        and not (is_stacking_tree and is_stacking_participant(child))
+                        and (
+                            (isinstance(child, BlockBox) and not child.is_inline_block)
+                            or (isinstance(child, ReplacedBox) and child.is_block)
+                        )
                     ):
                         paint_stack.append(
                             (
@@ -1464,7 +1833,15 @@ class TextBackend:
                         )
             if box.lines:
                 _paint_box_lines(
-                    box, 0, 0, cur_ul, cur_st, cur_lkey, cur_lurl, child_clip
+                    box,
+                    0,
+                    0,
+                    cur_ul,
+                    cur_st,
+                    cur_lkey,
+                    cur_lurl,
+                    child_clip,
+                    skip_stacking=is_stacking_tree,
                 )
 
         # Spaces that hang past the requested width (preserved trailing

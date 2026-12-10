@@ -182,7 +182,7 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 
 | Name | Description | Stability |
 | --- | --- | --- |
-| `Page` | Document prepared with stylesheets, `loader=`, per-width `StyleResolver`s, cached layouts, image cache, and cached `DisplayList`s (`BitmapFontMeasurer` by default). | 0.x |
+| `Page` | Document prepared with stylesheets, `viewport_width`/`viewport_height`, `loader=`, per-width `StyleResolver`s, cached layouts, image cache, and cached `DisplayList`s (`BitmapFontMeasurer` by default). | 0.x |
 | `BitmapFontMeasurer` | `TextMeasurer` backed by the bundled Spleen bitmap font. | 0.x |
 | `DisplayList` | Immutable, backend-independent sequence of drawing commands with `.dump()`. | 0.x |
 | `FontSpec` | Font metadata (`size`, `weight`, `style`, `key`) attached to `DrawText`. | 0.x |

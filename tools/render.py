@@ -126,7 +126,11 @@ def main(argv: list[str] | None = None) -> int:
 
     doc = dom.parse_bytes(raw, transport_encoding=args.encoding)
     page = renderer.Page(
-        doc, viewport_width=float(args.width), url=page_url, loader=_local_file_loader
+        doc,
+        viewport_width=float(args.width),
+        viewport_height=float(args.height),
+        url=page_url,
+        loader=_local_file_loader,
     )
 
     if args.terminal is not None and not args.pixel:

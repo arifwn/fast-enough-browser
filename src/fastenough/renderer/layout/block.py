@@ -24,6 +24,7 @@ from ._lengths import has_percentage as _has_percentage
 from .float import FloatContext, FloatEnv, logical_float_side
 from .inline import layout_inline
 from .intrinsic import IntrinsicSizes, compute_intrinsic_sizes, resolve_fit_content
+from .position import layout_positioned_tree
 from .replaced import compute_replaced_size
 
 __all__ = ["layout_block_tree"]
@@ -67,7 +68,7 @@ def _resolve_overflow_propagation(root: BlockBox) -> BlockBox:
 def _establishes_bfc(box: BlockBox, is_root: bool, *, overflow_bfc: bool) -> bool:
     """Whether ``box`` establishes a block formatting context (CSS 2.2 §9.4.1)."""
     # Floats, abspos, table-cell, and flex/grid items will slot in here in steps 2b-5.
-    if is_root or box.is_inline_block or box.is_float:
+    if is_root or box.is_inline_block or box.out_of_flow:
         return True
     if box.is_anonymous:
         return False
@@ -77,7 +78,7 @@ def _establishes_bfc(box: BlockBox, is_root: bool, *, overflow_bfc: bool) -> boo
 
 
 def _is_block_level(box: Box) -> bool:
-    if box.is_float:
+    if box.out_of_flow:
         return False
     return (isinstance(box, BlockBox) and not box.is_inline_block) or (
         isinstance(box, ReplacedBox) and box.is_block
@@ -632,6 +633,7 @@ def _finalize_block_container(
     *,
     force_wrap: bool = False,
     inline_block_baselines: Mapping[int, float] | None = None,
+    static_pos: dict[int, tuple[float, float]] | None = None,
 ) -> None:
     """Compute inline/block heights and collapse margins for ``st`` (post-order)."""
     box = st.box
@@ -645,6 +647,7 @@ def _finalize_block_container(
             st.resolved_align,
             force_wrap=force_wrap,
             inline_block_baselines=inline_block_baselines,
+            static_pos=static_pos,
         )
         st.last_line_baseline = (
             st.bor_t + st.pad_t + box.lines[-1].baseline if box.lines else None
@@ -698,7 +701,23 @@ def _finalize_block_container(
     resolved_top_group = _margin_group(st.mar_t)
     child_rel_y: list[float] = []
 
-    for cst in child_states:
+    record_abs = static_pos is not None and box.has_abs_pos
+    abs_static_x = st.content_w if box.style["direction"] == "rtl" else 0.0
+    c_idx = 0
+    for child in box.children:
+        if record_abs and child.is_abs_pos:
+            assert static_pos is not None
+            sy = (
+                0.0
+                if not saw_non_collapsing and not has_top_sep
+                else cur_y + (_collapse_value(pending) if pending is not None else 0.0)
+            )
+            static_pos[id(child)] = (abs_static_x, sy)
+            continue
+        if c_idx >= len(child_states) or child is not child_states[c_idx].box:
+            continue
+        cst = child_states[c_idx]
+        c_idx += 1
         c_border_h = cst.bor_t + cst.pad_t + cst.content_h + cst.pad_b + cst.bor_b
         if cst.self_collapsing:
             cm = _merge_groups(cst.top_group, cst.bottom_group)
@@ -806,23 +825,33 @@ class _Ctx:
     """Layout-wide state shared by every frame job."""
 
     __slots__ = (
+        "cb_info",
         "force_wrap",
         "ib_baselines",
         "intrinsic_cache",
         "measurer",
         "overflow_prop",
+        "record_pos",
         "states",
+        "static_pos",
     )
 
     def __init__(
-        self, measurer: TextMeasurer, force_wrap: bool, overflow_prop: BlockBox
+        self,
+        measurer: TextMeasurer,
+        force_wrap: bool,
+        overflow_prop: BlockBox,
+        record_pos: bool = False,
     ) -> None:
         self.measurer = measurer
         self.force_wrap = force_wrap
         self.overflow_prop = overflow_prop
+        self.record_pos = record_pos
         self.states: dict[int, _BlockState] = {}
         self.intrinsic_cache: dict[int, IntrinsicSizes] = {}
         self.ib_baselines: dict[int, float] = {}
+        self.static_pos: dict[int, tuple[float, float]] = {}
+        self.cb_info: dict[int, tuple[float, float | None]] = {}
 
 
 class _Frame:
@@ -834,12 +863,13 @@ class _Frame:
     offset of their root's border box in this frame.
     """
 
-    __slots__ = ("members", "root", "subframes")
+    __slots__ = ("abs_static", "members", "root", "subframes")
 
     def __init__(self, root: Box) -> None:
         self.root = root
         self.members: list[Box] = []
         self.subframes: list[tuple[_Frame, float, float]] = []
+        self.abs_static: list[Box] = []
 
 
 def _drive(job: Any) -> Any:
@@ -878,7 +908,31 @@ def _translate_lines(box: BlockBox, dx: float, dy: float) -> None:
                 frag.box.border_box = Rect(rb.x + dx, rb.y + dy, rb.width, rb.height)
 
 
-def _absolutize(frame: _Frame) -> None:
+def _shift_ifc_static_pos(
+    box: BlockBox,
+    dx: float,
+    dy: float,
+    static_pos: dict[int, tuple[float, float]],
+    abs_static: list[Box] | None = None,
+) -> None:
+    """Shift recorded static positions of abs-pos descendants in an IFC block."""
+    stack: list[Box] = list(box.children)
+    while stack:
+        c = stack.pop()
+        if c.is_abs_pos:
+            sp = static_pos.get(id(c))
+            if sp is not None:
+                static_pos[id(c)] = (sp[0] + dx, sp[1] + dy)
+                if abs_static is not None:
+                    abs_static.append(c)
+        elif isinstance(c, InlineBox) and c.has_abs_pos:
+            stack.extend(c.children)
+
+
+def _absolutize(
+    frame: _Frame,
+    static_pos: dict[int, tuple[float, float]] | None = None,
+) -> None:
     """Turn the frame-relative coordinates of every nested frame into page ones."""
     stack = [(sf, dx, dy) for sf, dx, dy in frame.subframes]
     while stack:
@@ -893,6 +947,11 @@ def _absolutize(frame: _Frame) -> None:
             if isinstance(box, BlockBox) and box.marker is not None:
                 mb = box.marker.border_box
                 box.marker.border_box = Rect(mb.x + ax, mb.y + ay, mb.width, mb.height)
+        if static_pos is not None and fr.abs_static:
+            for ab in fr.abs_static:
+                sp = static_pos.get(id(ab))
+                if sp is not None:
+                    static_pos[id(ab)] = (sp[0] + ax, sp[1] + ay)
         rb = root.border_box
         root.border_box = Rect(ax, ay, rb.width, rb.height)
         for sf, dx, dy in fr.subframes:
@@ -944,6 +1003,8 @@ def _new_state(
     st.cleared = False
     st.inline_h = 0.0
     ctx.states[id(box)] = st
+    if ctx.record_pos and style["position"] == "relative":
+        ctx.cb_info[id(box)] = (containing_w, parent_def_h)
     return st
 
 
@@ -1216,6 +1277,12 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
             else:
                 place_float(*entry, y)
             continue
+        elif kid.is_abs_pos:
+            if ctx.record_pos:
+                sx = w.cx + w.cw if w.dir == "rtl" else w.cx
+                ctx.static_pos[id(kid)] = (sx, tentative())
+                frame.abs_static.append(kid)
+            continue
         elif not isinstance(kid, (BlockBox, ReplacedBox)) or not _is_block_level(kid):
             continue
         elif _bfc_info(ctx, kid):
@@ -1324,6 +1391,7 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
             force_wrap=ctx.force_wrap,
             inline_block_baselines=ctx.ib_baselines,
             floats=env,
+            static_pos=ctx.static_pos if ctx.record_pos else None,
         )
         if env is not None:
             for fb, fx, fy in env.placed:
@@ -1343,6 +1411,8 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
         cxl = st.x + st.bor_l + st.pad_l + ox0
         cyl = st.y + st.bor_t + st.pad_t + oy0
         _shift_lines(kid, cxl, cyl)
+        if ctx.record_pos and kid.has_abs_pos:
+            _shift_ifc_static_pos(kid, cxl, cyl, ctx.static_pos, frame.abs_static)
         for line in kid.lines:
             for frag in line.fragments:
                 fb = frag.box
@@ -1385,6 +1455,7 @@ def _frame(
     parent_dir: str,
     is_root: bool,
     eq_width: float | None = None,
+    abs_size: tuple[float, float | None] | None = None,
 ) -> Any:
     """Job: lay out the subtree of ``root_box`` and return its :class:`_Frame`.
 
@@ -1424,6 +1495,7 @@ def _frame(
                 measurer,
                 force_wrap=force_wrap,
                 inline_block_baselines=ib_baselines,
+                static_pos=ctx.static_pos if ctx.record_pos else None,
             )
             if box.is_inline_block:
                 border_w = st.bor_l + st.pad_l + st.content_w + st.pad_r + st.bor_r
@@ -1462,6 +1534,8 @@ def _frame(
         st.resolved_align = _resolve_text_align(
             style["text-align"], style["direction"], parent_align, parent_dir
         )
+        if ctx.record_pos and style["position"] == "relative":
+            ctx.cb_info[id(box)] = (containing_w, parent_def_h)
 
         if isinstance(box, ReplacedBox):
             pad_l = max(
@@ -1552,11 +1626,21 @@ def _frame(
         box.border = Edges(st.bor_t, st.bor_r, st.bor_b, st.bor_l)
         box.margin = Edges(st.mar_t, st.mar_r, st.mar_b, st.mar_l)
 
+        if box is root and abs_size is not None:
+            st.content_w = abs_size[0]
+            st.mar_l = 0.0
+            st.mar_r = 0.0
+            st.definite_h = abs_size[1]
+            st.mar_t = 0.0
+            st.mar_b = 0.0
+            st.min_h = 0.0
+            st.max_h = None
+
         states[id(box)] = st
 
         if box is root and box.has_float:
-            ox = st.mar_l if is_root else 0.0
-            oy = st.mar_t if is_root else 0.0
+            ox = st.mar_l if (is_root and abs_size is None) else 0.0
+            oy = st.mar_t if (is_root and abs_size is None) else 0.0
             return (yield _engine(ctx, box, st, ox, oy))
 
         child_blocks: list[Box] = [c for c in box.children if _is_block_level(c)]
@@ -1595,7 +1679,9 @@ def _frame(
     # Pass 2: Iterative pre-order positioning (absolute CSS px coordinates).
     root_st = states[id(root)]
     pos_stack: list[tuple[BlockBox | ReplacedBox, float, float]] = [
-        (root, root_st.mar_l, root_st.mar_t) if is_root else (root, 0.0, 0.0)
+        (root, root_st.mar_l, root_st.mar_t)
+        if (is_root and abs_size is None)
+        else (root, 0.0, 0.0)
     ]
     members = result.members
     collect = not is_root
@@ -1630,6 +1716,21 @@ def _frame(
             )
 
         child_blocks = [c for c in box.children if _is_block_level(c)]
+        if ctx.record_pos and box.has_abs_pos:
+            if not child_blocks:
+                _shift_ifc_static_pos(
+                    box, content_x, content_y, ctx.static_pos, result.abs_static
+                )
+            else:
+                for cbox in box.children:
+                    if cbox.is_abs_pos:
+                        sp = ctx.static_pos.get(id(cbox))
+                        if sp is not None:
+                            ctx.static_pos[id(cbox)] = (
+                                sp[0] + content_x,
+                                sp[1] + content_y,
+                            )
+                            result.abs_static.append(cbox)
         if child_blocks:
             for idx in range(len(child_blocks) - 1, -1, -1):
                 cbox = child_blocks[idx]
@@ -1639,16 +1740,90 @@ def _frame(
     return result
 
 
+def _shift_abs_subtree(
+    root_box: Box,
+    dx: float,
+    dy: float,
+    static_pos: dict[int, tuple[float, float]],
+) -> None:
+    """Shift an abs-pos subtree laid out at (0, 0) to ``(dx, dy)`` iteratively."""
+    if dx == 0.0 and dy == 0.0:
+        return
+    stack: list[Box] = [root_box]
+    while stack:
+        box = stack.pop()
+        if box is not root_box and box.is_abs_pos:
+            sp = static_pos.get(id(box))
+            if sp is not None:
+                static_pos[id(box)] = (sp[0] + dx, sp[1] + dy)
+            continue
+        if isinstance(box, InlineBox):
+            for c in box.children:
+                if c.is_abs_pos or isinstance(c, InlineBox):
+                    stack.append(c)
+            continue
+        if not isinstance(box, (BlockBox, ReplacedBox)):
+            continue
+        rb = box.border_box
+        box.border_box = Rect(rb.x + dx, rb.y + dy, rb.width, rb.height)
+        if isinstance(box, BlockBox):
+            _translate_lines(box, dx, dy)
+            if box.marker is not None:
+                mb = box.marker.border_box
+                box.marker.border_box = Rect(mb.x + dx, mb.y + dy, mb.width, mb.height)
+            for line in box.lines:
+                for frag in line.fragments:
+                    if isinstance(frag.box, BlockBox) and frag.box.is_inline_block:
+                        stack.append(frag.box)
+            stack.extend(box.children)
+
+
 def layout_block_tree(
     root: BlockBox,
     viewport_width: float,
     measurer: TextMeasurer,
     *,
+    viewport_height: float = 720.0,
     force_wrap: bool = False,
 ) -> None:
     """Lay out the box tree rooted at ``root`` in place (strictly iterative)."""
     overflow_prop = _resolve_overflow_propagation(root)
     root.overflow_propagated = overflow_prop
-    ctx = _Ctx(measurer, force_wrap, overflow_prop)
+    record_pos = (
+        root.has_stacking
+        or root.has_abs_pos
+        or root.style["position"] != "static"
+        or root.style["transform"] != "none"
+    )
+    ctx = _Ctx(measurer, force_wrap, overflow_prop, record_pos=record_pos)
     frame = _drive(_frame(ctx, root, viewport_width, None, "start", "ltr", True))
-    _absolutize(frame)
+    _absolutize(frame, ctx.static_pos if record_pos else None)
+    if record_pos:
+        icb = Rect(0.0, 0.0, viewport_width, measurer.snap_block(viewport_height))
+
+        def _lay_out_abs(abox: BlockBox, cw: float, def_h: float | None) -> float:
+            sub = _drive(
+                _frame(
+                    ctx,
+                    abox,
+                    cw,
+                    def_h,
+                    "start",
+                    abox.style["direction"],
+                    True,
+                    abs_size=(cw, def_h),
+                )
+            )
+            _absolutize(sub, ctx.static_pos)
+            return ctx.states[id(abox)].content_h
+
+        layout_positioned_tree(
+            root,
+            icb,
+            measurer,
+            ctx.static_pos,
+            ctx.cb_info,
+            ctx.intrinsic_cache,
+            _lay_out_abs,
+            lambda b, dx, dy: _shift_abs_subtree(b, dx, dy, ctx.static_pos),
+        )

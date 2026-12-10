@@ -275,6 +275,29 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(f"Floats:      {fl_t * 1000:7.2f} ms (400 floats + paragraphs)")
 
+    pos_items = "".join(
+        f'<div class="abs" style="left:{(i * 17) % 800}px;top:{(i * 7) % 400}px;z-index:{(i * 31) % 20 - 10}">P{i}</div>'
+        for i in range(400)
+    )
+    pos_html = (
+        "<!doctype html><html><head><style>"
+        "body{margin:8px}.rel{position:relative;left:4px;top:4px;width:960px;height:500px}"
+        ".abs{position:absolute;width:60px;height:20px;background:#eee}"
+        f"</style></head><body><div class='rel'>{pos_items}</div></body></html>"
+    )
+    pos_doc = dom.parse(pos_html)
+    pos_page = renderer.Page(
+        pos_doc, viewport_width=1024.0, viewport_height=768.0, measurer=bmp_measurer
+    )
+    pos_t, _ = _best_of(
+        lambda: (
+            pos_page._layouts.clear(),
+            pos_page._display_lists.clear(),
+            pos_page.display_list(width=1024.0, measurer=bmp_measurer),
+        )
+    )
+    print(f"Positioned:  {pos_t * 1000:7.2f} ms (400 abs+z-index + relative)")
+
     if args.profile or layout_t > cascade_t or text_t > cascade_t:
         print("\nProfiling layout + text render:")
         prof = cProfile.Profile()

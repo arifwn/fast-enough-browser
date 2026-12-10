@@ -71,7 +71,7 @@ def resolve_fit_content(intrinsic: IntrinsicSizes, available: float) -> float:
 
 
 def _is_block_level(box: Box) -> bool:
-    if box.is_float:
+    if box.out_of_flow:
         return False
     return (
         isinstance(box, BlockBox) and not getattr(box, "is_inline_block", False)
@@ -163,6 +163,8 @@ def _collect_ifc_items(
         if ev == "exit":
             items.append(("exit_inline", box))
             continue
+        if box.is_abs_pos:
+            continue
         if box.is_float:
             items.append(("float", box))
             continue
@@ -184,6 +186,8 @@ def _collect_ifc_atomics(children: list[Box]) -> list[Box]:
     stack: list[Box] = list(reversed(children))
     while stack:
         box = stack.pop()
+        if box.is_abs_pos:
+            continue
         if box.is_float or _is_atomic_inline(box):
             atomics.append(box)
         elif isinstance(box, InlineBox):

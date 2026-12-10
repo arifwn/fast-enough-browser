@@ -5,7 +5,7 @@ from collections.abc import Mapping
 import pytest
 
 from fastenough import css
-from fastenough.css import values
+from fastenough.css import serialize, values
 from fastenough.dom import parse
 
 
@@ -292,6 +292,48 @@ def test_floats_and_absolute_positioning_blockify_display():
     )
     assert (
         resolver.computed_style(document.query_selector(".row"))["display"] == "block"
+    )
+
+
+def test_position_absolute_and_fixed_force_float_none():
+    style = """
+      .abs-left { position: absolute; float: left; display: inline }
+      .abs-start { position: absolute; float: inline-start; display: inline }
+      .fix-right { position: fixed; float: right; display: inline-block }
+      .fix-end { position: fixed; float: inline-end; display: inline }
+      .rel-left { position: relative; float: left }
+      .sticky-start { position: sticky; float: inline-start }
+      .static-end { position: static; float: inline-end }
+      .rtl { direction: rtl }
+    """
+    document, resolver = resolve(
+        '<div class="abs-left"></div><div class="abs-start"></div>'
+        '<div class="fix-right"></div><div class="fix-end"></div>'
+        '<div class="rel-left"></div><div class="sticky-start"></div>'
+        '<div class="static-end"></div>'
+        '<div class="rtl"><div class="abs-start"></div></div>',
+        style,
+    )
+    for cls in (".abs-left", ".abs-start", ".fix-right", ".fix-end"):
+        st = resolver.computed_style(document.query_selector(cls))
+        assert st["float"] == "none"
+        assert st["display"] == "block"
+        assert serialize.serialize_computed("float", st["float"]) == "none"
+
+    rtl_abs = resolver.computed_style(document.query_selector(".rtl .abs-start"))
+    assert rtl_abs["float"] == "none"
+    assert rtl_abs["display"] == "block"
+
+    assert (
+        resolver.computed_style(document.query_selector(".rel-left"))["float"] == "left"
+    )
+    assert (
+        resolver.computed_style(document.query_selector(".sticky-start"))["float"]
+        == "inline-start"
+    )
+    assert (
+        resolver.computed_style(document.query_selector(".static-end"))["float"]
+        == "inline-end"
     )
 
 

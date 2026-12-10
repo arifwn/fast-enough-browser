@@ -2903,6 +2903,12 @@ _BLOCKIFY = {
 }
 
 
+def _compute_float(value, context):
+    if context.computed.get("position") in ("absolute", "fixed"):
+        return "none"
+    return value
+
+
 def _compute_display(value, context):
     if value not in _BLOCKIFY:
         return value
@@ -4755,7 +4761,7 @@ def _build_longhands():
         )
     )
     add(_property("position", False, "static", _keyword_set(*_POSITIONS)))
-    add(_property("float", False, "none", _keyword_set(*_FLOATS)))
+    add(_property("float", False, "none", _keyword_set(*_FLOATS), _compute_float))
     add(_property("clear", False, "none", _keyword_set(*_CLEARS)))
     add(_property("visibility", True, "visible", _keyword_set(*_VISIBILITIES)))
     add(_property("box-sizing", False, "content-box", _keyword_set(*_BOX_SIZINGS)))

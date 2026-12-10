@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import random
 import time
 
 import pytest
@@ -555,3 +556,135 @@ def test_10000_deep_nesting_inside_float() -> None:
     doc = dom.parse(html)
     grid = renderer.TextBackend(columns=40).render(renderer.Page(doc))
     assert "deep" in grid.to_string()
+
+
+@pytest.mark.slow
+def test_10000_abs_pos_siblings_random_z_linear() -> None:
+    rng = random.Random(2026)
+
+    def make_doc(n: int) -> dom.Document:
+        items = "".join(
+            f'<div style="position:absolute;left:{i % 100}px;top:0;width:20px;height:16px;'
+            f'z-index:{rng.randint(-1000, 1000)}">a</div>'
+            for i in range(n)
+        )
+        return dom.parse(
+            f'<body style="margin:0"><div style="position:relative">{items}</div></body>'
+        )
+
+    small_doc = make_doc(1_000)
+    large_doc = make_doc(4_000)
+
+    def run(doc: dom.Document) -> None:
+        p = renderer.Page(doc)
+        p.display_list(width=400.0)
+        renderer.TextBackend(columns=50).render(p)
+
+    small_t, large_t = _best_times(run, small_doc, large_doc)
+    assert large_t < small_t * 10.0, (
+        f"4x abs-pos siblings took {large_t / small_t:.2f}x as long"
+    )
+
+    doc_10k = make_doc(10_000)
+    p10k = renderer.Page(doc_10k)
+    dl = p10k.display_list(width=400.0)
+    assert len(dl) > 0
+
+
+@pytest.mark.slow
+def test_10000_deep_relative_nesting_linear() -> None:
+    def make_doc(n: int) -> dom.Document:
+        open_tag = '<div style="position:relative;left:1px;top:1px">'
+        return dom.parse(open_tag * n + "x" + "</div>" * n)
+
+    small_doc = make_doc(1_000)
+    large_doc = make_doc(4_000)
+
+    def run(doc: dom.Document) -> None:
+        p = renderer.Page(doc)
+        p.layout(width=400.0)
+        p.display_list(width=400.0)
+
+    small_t, large_t = _best_times(run, small_doc, large_doc)
+    assert large_t < small_t * 8.0, (
+        f"4x deep relative nesting took {large_t / small_t:.2f}x as long"
+    )
+
+    doc_10k = make_doc(10_000)
+    grid = renderer.TextBackend(columns=40).render(renderer.Page(doc_10k))
+    assert "x" in grid.to_string()
+
+
+@pytest.mark.slow
+def test_10000_deep_abs_pos_chain_linear() -> None:
+    def make_doc(n: int) -> dom.Document:
+        open_tag = (
+            '<div style="position:absolute;left:1px;top:1px;width:100px;height:20px">'
+        )
+        return dom.parse(open_tag * n + "deep" + "</div>" * n)
+
+    small_doc = make_doc(1_000)
+    large_doc = make_doc(4_000)
+
+    def run(doc: dom.Document) -> None:
+        p = renderer.Page(doc)
+        p.layout(width=400.0)
+
+    small_t, large_t = _best_times(run, small_doc, large_doc)
+    assert large_t < small_t * 8.0, (
+        f"4x deep abs-pos chain took {large_t / small_t:.2f}x as long"
+    )
+
+    doc_10k = make_doc(10_000)
+    root = renderer.Page(doc_10k).layout(width=400.0)
+    assert root is not None
+
+
+@pytest.mark.slow
+def test_10000_nested_stacking_contexts_linear() -> None:
+    def make_doc(n: int) -> dom.Document:
+        opens = "".join(
+            f'<div style="position:relative;z-index:{-1 if i % 2 else 1}">'
+            for i in range(n)
+        )
+        return dom.parse(opens + "leaf" + "</div>" * n)
+
+    small_doc = make_doc(1_000)
+    large_doc = make_doc(4_000)
+
+    def run(doc: dom.Document) -> None:
+        p = renderer.Page(doc)
+        p.display_list(width=400.0)
+        renderer.TextBackend(columns=40).render(p)
+
+    small_t, large_t = _best_times(run, small_doc, large_doc)
+    assert large_t < small_t * 8.0, (
+        f"4x nested stacking contexts took {large_t / small_t:.2f}x as long"
+    )
+
+    doc_10k = make_doc(10_000)
+    grid = renderer.TextBackend(columns=40).render(renderer.Page(doc_10k))
+    assert "leaf" in grid.to_string()
+
+
+def test_hostile_position_values_bounded() -> None:
+    html = """
+    <body style="margin:0">
+      <div style="position:relative;width:100px;height:100px">
+        <div style="position:absolute;z-index:2147483647;top:1e9px;left:0;width:20px;height:20px;background:#f00">hi</div>
+        <div style="position:absolute;z-index:-2147483648;left:-1e9px;top:0;width:20px;height:20px;background:#0f0">lo</div>
+        <div style="position:absolute;inset:0;width:1e9px;height:20px;background:#00f">wide</div>
+      </div>
+    </body>
+    """
+    t0 = time.monotonic()
+    page = renderer.Page(dom.parse(html), viewport_width=200.0, viewport_height=200.0)
+    buf = renderer.RasterBackend(200, 200)
+    page.paint(buf)
+    grid = renderer.TextBackend(
+        columns=40, max_rows=200, max_width=200, max_cells=10_000
+    ).render(page)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 2.0
+    assert grid.truncated
+    assert len(grid.rows) <= 200
