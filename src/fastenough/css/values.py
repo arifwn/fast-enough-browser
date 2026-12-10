@@ -526,12 +526,25 @@ class TransformFunction:
 
 @dataclass(frozen=True, slots=True)
 class URL:
-    """A CSS ``url()`` resource reference; ``value`` is the URL string as written."""
+    """A CSS ``url()`` resource reference; ``value`` is the URL string as written.
+
+    ``base`` is the URL of the style sheet the reference was declared in,
+    when that sheet had one (``parse_stylesheet`` sets it from the sheet's
+    base URL), so a consumer can resolve ``value`` against the right base:
+    CSS Values 4 resolves a ``url()`` against its style sheet, not the
+    document. It is ``None`` for an inline ``style`` attribute, a
+    presentational hint, a value produced by ``var()`` substitution and a
+    sheet without a URL; resolve those against the document's base URL.
+    Serialization always writes ``value``.
+    """
 
     value: str
+    base: str | None = None
 
     def __repr__(self) -> str:
-        return f"URL({self.value!r})"
+        if self.base is None:
+            return f"URL({self.value!r})"
+        return f"URL({self.value!r}, base={self.base!r})"
 
 
 @dataclass(frozen=True, slots=True)

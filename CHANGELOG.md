@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Presentational hints** (ADR 0018): HTML attributes such as `bgcolor`, `text`, `width`, `height`, `cellpadding`, `cellspacing`, table `border`, `<font color face size>`, `<body marginwidth>`, `<hr size>`, `<img hspace vspace border>`, list `type`, `<ol start reversed>`, `<li value>` and `<br clear>` now reach the cascade, ranked between user and author styles as CSS Cascade 5 specifies, so any author rule overrides them.
 - `fastenough.utils.microsyntax`: HTML's integer, dimension and legacy color parsers (`"chucknorris"` included).
 - `light-dark()` colors and the `color-scheme` property, resolved against `MediaContext.prefers_color_scheme`.
+- `values.URL.base`: a `url()` remembers the URL of the style sheet that declared it, so relative URLs in linked and imported sheets resolve against the sheet, not the document.
 - List markers follow `counter-reset`/`counter-set` on `list-item`, so `<ol start=5>`, `<ol reversed>` and `<li value>` number correctly.
 
 ### Fixed

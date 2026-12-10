@@ -48,6 +48,7 @@ store a quadratic number of names.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 from collections.abc import Iterator, Sequence
 from enum import Enum
@@ -57,7 +58,7 @@ from urllib.parse import urljoin
 
 from fastenough.utils.encoding import bom_sniff, decode, get_encoding
 
-from . import media, parser, properties, selectors, supports, tokenizer
+from . import media, parser, properties, selectors, supports, tokenizer, values
 from .protocols import StylesheetLoader
 
 __all__ = [
@@ -750,8 +751,54 @@ def _group_block_contents(items):
     return groups
 
 
-def _prepare_declarations(declarations):
-    """Lowercase property names and expand declarations into longhands."""
+def _mentions_url(component_values):
+    """Whether a declaration value contains a ``url()`` anywhere, iteratively."""
+    stack = [component_values]
+    while stack:
+        for item in stack.pop():
+            if isinstance(item, tokenizer.URLToken):
+                return True
+            if isinstance(item, parser.Function):
+                if item.name.lower() in ("url", "src"):
+                    return True
+                stack.append(item.arguments)
+            elif isinstance(item, parser.SimpleBlock):
+                stack.append(item.content)
+    return False
+
+
+def _with_base(value, base):
+    """``value`` with every :class:`values.URL` inside it given ``base``.
+
+    Walks tuples and frozen dataclasses (gradients, content items, font
+    sources) and rebuilds only the containers that changed.
+    """
+    if isinstance(value, values.URL):
+        return value if value.base is not None else values.URL(value.value, base)
+    if type(value) is tuple:
+        rebuilt = tuple(_with_base(item, base) for item in value)
+        return (
+            value
+            if all(a is b for a, b in zip(rebuilt, value, strict=True))
+            else rebuilt
+        )
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        changes = {}
+        for field in dataclasses.fields(value):
+            current = getattr(value, field.name)
+            rebuilt = _with_base(current, base)
+            if rebuilt is not current:
+                changes[field.name] = rebuilt
+        return dataclasses.replace(value, **changes) if changes else value
+    return value
+
+
+def _prepare_declarations(declarations, base=None):
+    """Lowercase property names and expand declarations into longhands.
+
+    With ``base`` (the sheet's base URL), every ``url()`` in a longhand
+    value records it, so the reference resolves against its own sheet.
+    """
     for declaration in declarations:
         declaration.name = normalize_property_name(declaration.name)
     longhands = []
@@ -759,6 +806,8 @@ def _prepare_declarations(declarations):
         parsed = properties.parse_declaration(declaration.name, declaration.value)
         if parsed is None:
             continue
+        if base is not None and _mentions_url(declaration.value):
+            parsed = {name: _with_base(value, base) for name, value in parsed.items()}
         for longhand_name, longhand_value in parsed.items():
             longhands.append(
                 properties.LonghandDeclaration(
@@ -1590,7 +1639,9 @@ def _parse_stylesheet(
             if groups and isinstance(groups[0], _DeclarationRun):
                 run = groups.pop(0)
                 rule.declarations = list(run.declarations)
-                rule.longhands = _prepare_declarations(rule.declarations)
+                rule.longhands = _prepare_declarations(
+                    rule.declarations, state.base_url
+                )
             if groups:
                 stack.append([groups, 0, rule.rules, rule, layer, state, rule])
         elif _is_keyframes_at_rule(raw) and style_rule is None:
@@ -1623,7 +1674,7 @@ def _parse_stylesheet(
                 style_rule,
                 declarations,
                 position,
-                _prepare_declarations(declarations),
+                _prepare_declarations(declarations, state.base_url),
                 source_order,
                 parent,
                 layer,
