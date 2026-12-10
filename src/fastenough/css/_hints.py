@@ -251,7 +251,10 @@ def _font_size(raw):
         end += 1
     if end == 0:
         return None
-    value = int(text[:end])
+    digits = text[:end].lstrip("0")
+    # Anything past three digits clamps to 7 below; never call int() on a
+    # huge run (CPython limits int conversion to 4,300 digits).
+    value = int(digits[:4] or "0")
     if mode == 1:
         value += 3
     elif mode == -1:

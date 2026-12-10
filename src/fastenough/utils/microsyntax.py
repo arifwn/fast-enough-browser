@@ -19,6 +19,10 @@ __all__ = [
 ]
 
 _ASCII_WHITESPACE = " \t\n\f\r"
+# Integers with more significant digits than this are treated as parse
+# errors, as browsers reject values outside their integer range; it also
+# keeps ``int()`` away from CPython's 4,300-digit conversion limit.
+_MAX_INTEGER_DIGITS = 18
 _DIGITS = "0123456789"
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 
@@ -28,6 +32,8 @@ def parse_integer(value: str) -> int | None:
 
     Leading ASCII whitespace and one sign are allowed, at least one digit is
     required, and anything after the digits is ignored (``"12px"`` is 12).
+    A value with more than 18 significant digits is an error, as an
+    out-of-range integer is in browsers.
     """
     text = value.lstrip(_ASCII_WHITESPACE)
     sign = 1
@@ -41,7 +47,10 @@ def parse_integer(value: str) -> int | None:
         end += 1
     if end == 0:
         return None
-    return sign * int(text[:end])
+    digits = text[:end].lstrip("0")
+    if len(digits) > _MAX_INTEGER_DIGITS:
+        return None
+    return sign * int(digits or "0")
 
 
 def parse_non_negative_integer(value: str) -> int | None:
@@ -66,15 +75,15 @@ def parse_dimension(value: str) -> tuple[float, bool] | None:
         end += 1
     if end == 0:
         return None
-    number = float(int(text[:end]))
     if end < len(text) and text[end] == ".":
-        start = end + 1
-        stop = start
-        while stop < len(text) and text[stop] in _DIGITS:
-            stop += 1
-        if stop > start:
-            number += int(text[start:stop]) / 10 ** (stop - start)
-        end = stop
+        end += 1
+        while end < len(text) and text[end] in _DIGITS:
+            end += 1
+    # ``float`` of the digit text (not of an ``int``) has no digit limit and
+    # gives ``inf`` past the float range, which is rejected.
+    number = float(text[:end])
+    if number == float("inf"):
+        return None
     return number, end < len(text) and text[end] == "%"
 
 

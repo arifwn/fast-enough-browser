@@ -373,3 +373,27 @@ def test_terminal_encoders_scale_linearly_with_pixels() -> None:
     assert s_large < s_small * 8.0, (
         f"4x pixel sixel took {s_large / s_small:.2f}x as long"
     )
+
+
+def test_hostile_presentational_numbers_render():
+    """Huge attribute numbers parse as errors or clamp; both backends finish."""
+    import time
+
+    from fastenough.renderer.backends.raster import RasterBackend
+
+    big = "9" * 5000
+    html = (
+        f"<body marginwidth={big} bgcolor={'f' * 100_000}>"
+        f"<table width={big} height={'9' * 300} cellpadding={big} border={big}"
+        f" cellspacing={big}><tr><td width={big}>x</table>"
+        f"<ol start={big} reversed><li value={big}>a</ol>"
+        f"<font size=+{big}>f</font><hr noshade size={big}>"
+        f"<img hspace={'9' * 300} width={'9' * 300} height=1>"
+        "<table width=99999999999999999 cellpadding=999999999999999999>"
+        "<tr><td>y</table>"
+    )
+    start = time.perf_counter()
+    page = renderer.Page(dom.parse(html))
+    renderer.TextBackend().render(page)
+    page.paint(RasterBackend(400, 300))
+    assert time.perf_counter() - start < 10

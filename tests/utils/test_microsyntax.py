@@ -83,3 +83,23 @@ def test_parse_nonzero_dimension_rejects_zero():
 )
 def test_parse_legacy_color(text, expected):
     assert parse_legacy_color(text, NAMED) == expected
+
+
+@pytest.mark.parametrize(
+    "text", ["9" * 19, "9" * 5000, "-" + "9" * 5000, "1" + "0" * 18]
+)
+def test_parse_integer_rejects_out_of_range(text):
+    assert parse_integer(text) is None
+
+
+def test_parse_integer_ignores_leading_zeros():
+    assert parse_integer("0" * 5000 + "42") == 42
+
+
+@pytest.mark.parametrize("text", ["9" * 400, "9" * 5000, "9" * 5000 + "%"])
+def test_parse_dimension_rejects_overflow(text):
+    assert parse_dimension(text) is None
+
+
+def test_parse_dimension_long_fraction():
+    assert parse_dimension("1." + "5" * 5000) == (1.5555555555555556, False)

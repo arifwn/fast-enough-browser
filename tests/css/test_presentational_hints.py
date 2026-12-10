@@ -239,3 +239,54 @@ def test_foreign_elements_get_no_hints():
     cell = document.query_selector("td")
     assert cell.namespace_uri != "http://www.w3.org/1999/xhtml"
     assert resolver.computed_style(cell)["background-color"] == TRANSPARENT
+
+
+def ua_resolver(html, user_agent_css, user_css=None):
+    from fastenough.css import Origin, parse_stylesheet
+
+    document = dom.parse(html)
+    user = () if user_css is None else (parse_stylesheet(user_css, Origin.USER),)
+    resolver = StyleResolver(
+        user_agent=(parse_stylesheet(user_agent_css, Origin.USER_AGENT),),
+        user=user,
+        author=document_stylesheets(document),
+    )
+    return document, resolver
+
+
+@pytest.mark.parametrize("direction", ["ltr", "rtl"])
+def test_hint_beats_user_agent_logical_rule_after_pairing(direction):
+    # The re-apply step in _compute_style: a UA margin-inline maps onto the
+    # hint's physical margins after logical pairing and must still lose.
+    document, resolver = ua_resolver(
+        f"<img hspace=3 style='direction: {direction}'>",
+        "img { margin-inline: 1px; margin-block-start: 2px }",
+    )
+    style = resolver.computed_style(document.query_selector("img"))
+    assert style["margin-left"] == 3.0
+    assert style["margin-right"] == 3.0
+    assert style["margin-top"] == 2.0
+
+
+def test_user_normal_loses_and_user_important_wins():
+    document, resolver = ua_resolver(
+        "<img hspace=3 vspace=4>",
+        "",
+        "img { margin-left: 1px; margin-top: 1px !important }",
+    )
+    style = resolver.computed_style(document.query_selector("img"))
+    assert style["margin-left"] == 3.0
+    assert style["margin-top"] == 1.0
+
+
+def test_hostile_numbers_do_not_raise():
+    big = "9" * 5000
+    document, resolver = resolver_for(
+        f"<table width={big} cellpadding={big} border={big}><tr><td width={big}>x"
+        f"</table><ol start={big}><li value={big}>a</ol><font size=+{big}>f</font>"
+        f"<hr noshade size={big}><img hspace={'9' * 400} width={'9' * 400}>"
+    )
+    for element in document.query_selector_all("*"):
+        resolver.computed_style(element)
+    font = resolver.computed_style(document.query_selector("font"))
+    assert font["font-size"] == 48.0

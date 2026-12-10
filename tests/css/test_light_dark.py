@@ -117,3 +117,42 @@ def test_serialize():
     )
     scheme = properties.parse_declaration("color-scheme", "only dark")["color-scheme"]
     assert css_serialize.serialize_specified("color-scheme", scheme) == "dark only"
+
+
+def _contains_unresolved(value):
+    if isinstance(value, (values.LightDark, values.ColorMix)):
+        return True
+    if isinstance(value, tuple):
+        return any(_contains_unresolved(item) for item in value)
+    if hasattr(value, "__dataclass_fields__"):
+        return any(
+            _contains_unresolved(getattr(value, name))
+            for name in value.__dataclass_fields__
+        )
+    return False
+
+
+def test_every_color_property_resolves_light_dark():
+    from fastenough.css import Origin, parse_stylesheet
+
+    names = [
+        name
+        for name in properties.LONGHANDS
+        if properties.parse_declaration(name, "light-dark(red, blue)") is not None
+        or properties.parse_declaration(name, "1px 1px light-dark(red, blue)")
+        is not None
+    ]
+    assert "color" in names
+    assert "border-top-color" in names
+    declarations = []
+    for name in names:
+        value = "light-dark(red, blue)"
+        if properties.parse_declaration(name, value) is None:
+            value = "1px 1px light-dark(red, blue)"
+        declarations.append(f"{name}: {value}")
+    document = dom.parse("<p>x")
+    sheet = parse_stylesheet("p { " + "; ".join(declarations) + " }", Origin.AUTHOR)
+    resolver = StyleResolver(author=(sheet,))
+    style = resolver.computed_style(document.query_selector("p"))
+    unresolved = [name for name in names if _contains_unresolved(style[name])]
+    assert unresolved == []
