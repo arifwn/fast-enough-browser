@@ -241,3 +241,66 @@ def test_canvas_background_image_from_body_and_root() -> None:
     # Positioning area is the root element's border-box (starts at 0,0), NOT body's (20,20).
     assert _pixel(buf, 2, 2) == (0, 128, 255, 255)
     assert _pixel(buf, 22, 22) == (255, 255, 255, 255)
+
+
+def test_inline_background_image_two_lines_slice_offset() -> None:
+    # 64x16 image: left half (x=0..32) red, right half (x=32..64) blue.
+    row = bytes([255, 0, 0, 255] * 32 + [0, 0, 255, 255] * 32)
+    img = encode_png(64, 16, row * 16)
+    html = """
+    <style>body { margin: 0; }</style>
+    <div style="width:32px">
+      <span style="color:transparent;background-image:url('https://ex/split.png');background-repeat:no-repeat">abcd efgh</span>
+    </div>
+    """
+    doc = dom.parse(html)
+    page = renderer.Page(doc, loader=lambda _u: img)
+    root = page.layout(width=64.0, measurer=renderer.fonts.metrics.CellMeasurer())
+    div = root.children[0].children[0]
+    assert len(div.lines) == 2
+    ibf1 = div.lines[0].inline_boxes[0]
+    ibf2 = div.lines[1].inline_boxes[0]
+
+    dl = page.display_list(width=64.0)
+    tiled = [cmd for cmd in dl if isinstance(cmd, renderer.display_list.DrawTiledImage)]
+    assert len(tiled) == 2
+    assert tiled[0].origin.x == ibf1.rect.x
+    assert tiled[1].origin.x == ibf2.rect.x - ibf1.rect.width
+
+    buf = renderer.RasterBackend(64, 40)
+    buf.draw(dl)
+    # Line 1 fragment shows left half (red); line 2 fragment shows right half (blue).
+    assert _pixel(buf, int(ibf1.rect.x + 2), int(ibf1.rect.y + 2)) == (255, 0, 0, 255)
+    assert _pixel(buf, int(ibf2.rect.x + 2), int(ibf2.rect.y + 2)) == (0, 0, 255, 255)
+
+
+def test_inline_background_image_no_repeat_single_fragment() -> None:
+    img = _solid_png(8, 8, (0, 200, 0, 255))
+    html = """
+    <style>body { margin: 0; }</style>
+    <a href="https://ex" style="color:transparent;background:url('https://ex/icon.png') no-repeat">link</a>
+    """
+    doc = dom.parse(html)
+    page = renderer.Page(doc, loader=lambda _u: img)
+    dl = page.display_list(width=100.0)
+    tiled = [cmd for cmd in dl if isinstance(cmd, renderer.display_list.DrawTiledImage)]
+    assert len(tiled) == 1
+    assert not tiled[0].repeat_x
+    assert not tiled[0].repeat_y
+    buf = renderer.RasterBackend(100, 30)
+    buf.draw(dl)
+    assert _pixel(buf, 2, 2) == (0, 200, 0, 255)
+    assert _pixel(buf, 20, 2) == (255, 255, 255, 255)
+
+
+def test_tiny_tile_under_half_pixel_still_paints() -> None:
+    img = _solid_png(4, 4, (255, 128, 0, 255))
+    html = """
+    <style>body { margin: 0; }</style>
+    <div style="width:20px;height:20px;background-image:url('https://ex/tiny.png');background-size:0.3px 0.3px"></div>
+    """
+    doc = dom.parse(html)
+    page = renderer.Page(doc, loader=lambda _u: img)
+    buf = renderer.RasterBackend(20, 20)
+    page.paint(buf)
+    assert _pixel(buf, 10, 10) == (255, 128, 0, 255)

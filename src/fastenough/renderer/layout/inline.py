@@ -696,6 +696,11 @@ def layout_inline(
             continue
 
         if isinstance(box, BlockBox) and box.is_inline_block:
+            parent_wrap = is_wrapping_ws(
+                (ancestors[-1].style if ancestors else block.style)["white-space"]
+            )
+            if parent_wrap:
+                _commit_run()
             total_w = box.margin.left + box.border_box.width + box.margin.right
             run_items.append(
                 _LineItem(
@@ -709,11 +714,18 @@ def layout_inline(
                 )
             )
             run_width += total_w
+            if parent_wrap:
+                _commit_run()
             prev_was_space = False
             prev_char = ""
             continue
 
         if isinstance(box, ReplacedBox):
+            parent_wrap = is_wrapping_ws(
+                (ancestors[-1].style if ancestors else block.style)["white-space"]
+            )
+            if parent_wrap:
+                _commit_run()
             rstyle = box.style
             rep_w, rep_h = compute_replaced_size(box, content_width, None, measurer)
             pad_l = max(
@@ -787,6 +799,8 @@ def layout_inline(
                 )
             )
             run_width += total_w
+            if parent_wrap:
+                _commit_run()
             prev_was_space = False
             prev_char = ""
             continue

@@ -93,3 +93,83 @@ def test_text_backend_overflow_clipping_text_bg_and_image() -> None:
     assert (pl.row, pl.column, pl.rows, pl.columns) == (1, 0, 1, 2)
     assert pl.source.width == 16.0
     assert pl.source.height == 16.0
+
+
+def test_body_overflow_propagates_to_viewport_100vh_60_paragraphs() -> None:
+    paragraphs = "".join(f"<p>Paragraph {i}</p>" for i in range(60))
+    html = f"<style>body{{height:100vh;overflow-x:hidden}}</style>{paragraphs}"
+    page = renderer.Page(dom.parse(html))
+    dl = page.display_list()
+    assert not any(isinstance(cmd, renderer.display_list.PushClip) for cmd in dl)
+    text = renderer.TextBackend(columns=40).render(page).to_string()
+    assert "Paragraph 59" in text
+
+
+def test_body_overflow_hidden_propagates_and_does_not_clip_page() -> None:
+    html = (
+        "<style>html,body{margin:0} body{overflow:hidden;height:300px}</style>"
+        '<div style="height:350px;background:#ffffff"></div>'
+        '<div style="height:40px;background:#ff0000">bottom</div>'
+    )
+    page = renderer.Page(dom.parse(html))
+    dl = page.display_list()
+    assert not any(isinstance(cmd, renderer.display_list.PushClip) for cmd in dl)
+    text = renderer.TextBackend(columns=40).render(page).to_string()
+    assert "bottom" in text
+    buf = renderer.RasterBackend(40, 400)
+    buf.draw(dl)
+    assert _pixel(buf, 10, 360) == (255, 0, 0, 255)
+
+
+def test_html_overflow_scroll_propagates_and_does_not_clip_root() -> None:
+    html = (
+        "<style>html{overflow-y:scroll;height:60px} html,body{margin:0}</style>"
+        '<div style="height:80px;background:#ffffff"></div>'
+        '<div style="height:40px;background:#00ff00">below</div>'
+    )
+    page = renderer.Page(dom.parse(html))
+    dl = page.display_list()
+    assert not any(isinstance(cmd, renderer.display_list.PushClip) for cmd in dl)
+    text = renderer.TextBackend(columns=40).render(page).to_string()
+    assert "below" in text
+    buf = renderer.RasterBackend(40, 150)
+    buf.draw(dl)
+    assert _pixel(buf, 10, 90) == (0, 255, 0, 255)
+
+
+def test_body_keeps_clipping_when_html_has_non_visible_overflow() -> None:
+    html = (
+        "<style>html{overflow-y:scroll} html,body{margin:0} "
+        "body{overflow:hidden;height:300px}</style>"
+        '<div style="height:320px;background:#ffffff"></div>'
+        '<div style="height:40px;background:#ff0000">clipped</div>'
+    )
+    page = renderer.Page(dom.parse(html))
+    dl = page.display_list()
+    assert any(isinstance(cmd, renderer.display_list.PushClip) for cmd in dl)
+    text = renderer.TextBackend(columns=40).render(page).to_string()
+    assert "clipped" not in text
+    buf = renderer.RasterBackend(40, 400)
+    buf.draw(dl)
+    assert _pixel(buf, 10, 330) == (255, 255, 255, 255)
+
+
+def test_propagated_body_overflow_does_not_establish_bfc_for_margin_collapse() -> None:
+    # Body propagates overflow:hidden to viewport, so it is not a BFC root and
+    # its first child's top margin collapses through body.
+    doc_prop = dom.parse(
+        "<style>html,body{margin:0} body{overflow:hidden} p{margin:40px 0 0 0}</style>"
+        "<p>hi</p>"
+    )
+    root_prop = renderer.Page(doc_prop).layout()
+    body_prop = root_prop.children[0]
+    assert body_prop.border_box.y == 40.0
+
+    # When html also has non-visible overflow, body keeps overflow:hidden and is a BFC.
+    doc_bfc = dom.parse(
+        "<style>html{overflow-y:scroll} html,body{margin:0} body{overflow:hidden} "
+        "p{margin:40px 0 0 0}</style><p>hi</p>"
+    )
+    root_bfc = renderer.Page(doc_bfc).layout()
+    body_bfc = root_bfc.children[0]
+    assert body_bfc.border_box.y == 0.0

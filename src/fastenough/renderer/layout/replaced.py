@@ -15,6 +15,7 @@ from ..boxes import ReplacedBox
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Rect
 from ..images import Image
+from ._lengths import has_percentage as _has_percentage
 
 __all__ = [
     "compute_image_draw_rect",
@@ -22,22 +23,6 @@ __all__ = [
 ]
 
 _SIZING_KEYWORDS = frozenset({"min-content", "max-content", "fit-content"})
-
-
-def _has_percentage(val: Any) -> bool:
-    if isinstance(val, values.Percentage):
-        return True
-    if isinstance(val, values.Calc):
-        stack: list[Any] = [val.expression]
-        while stack:
-            node = stack.pop()
-            if isinstance(node, values.Percentage):
-                return True
-            if isinstance(node, tuple):
-                for item in node:
-                    if isinstance(item, (values.Percentage, tuple)):
-                        stack.append(item)
-    return False
 
 
 def _resolve_length(val: Any, basis: float) -> float:

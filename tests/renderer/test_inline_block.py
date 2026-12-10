@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import base64
+import random
+
 import pytest
 
 from fastenough import dom, renderer
 from fastenough.renderer.fonts.bitmap import BitmapFontMeasurer
 from fastenough.renderer.fonts.metrics import CellMeasurer
 from fastenough.renderer.geometry import Rect
+from fastenough.renderer.images import encode_png
 
 
 def _find_by_id(root: renderer.BlockBox, target_id: str) -> renderer.Box:
@@ -141,3 +145,103 @@ def test_inline_block_text_mode_golden_and_controls() -> None:
     assert "'B'" in dump
     assert "'OK'" in dump
     assert dump.index("'A '") < dump.index("'B'") < dump.index("' C'")
+
+
+def test_soft_wrap_opportunities_around_atomic_inlines() -> None:
+    b64 = base64.b64encode(encode_png(16, 16, b"\xff\x00\x00\xff" * 256)).decode(
+        "ascii"
+    )
+    # 1. inline-block wraps before and after
+    doc = dom.parse(
+        "<style>body{margin:0}</style>"
+        'aaaa<span style="display:inline-block">bbbb</span>cccc'
+    )
+    lines = (
+        renderer.TextBackend(columns=6)
+        .render(renderer.Page(doc))
+        .to_string()
+        .splitlines()
+    )
+    assert lines == ["aaaa", "bbbb", "cccc"]
+
+    # 2. NBSP adjacent to atomic inline still wraps (CSS Text 3 §5.1)
+    doc_nbsp = dom.parse(
+        "<style>body{margin:0}</style>"
+        f'aaaa\u00a0<img src="data:image/png;base64,{b64}">\u00a0cccc'
+    )
+    page_nbsp = renderer.Page(doc_nbsp)
+    root_nbsp = page_nbsp.layout(width=48.0, measurer=CellMeasurer())
+    body_nbsp = root_nbsp.children[0]
+    assert len(body_nbsp.lines) == 3
+
+    # 3. white-space: nowrap / pre forbid wrapping around atomics even if atomic is normal
+    for ws in ("nowrap", "pre"):
+        doc_no = dom.parse(
+            f"<style>body{{margin:0}}</style>"
+            f'<div style="white-space:{ws}">aaaa'
+            '<span style="display:inline-block;white-space:normal">bbbb</span>cccc</div>'
+        )
+        root_no = renderer.Page(doc_no).layout(width=48.0, measurer=CellMeasurer())
+        div_no = root_no.children[0].children[0]
+        assert len(div_no.lines) == 1
+
+    # 4. inline-block with white-space: nowrap inside normal parent still wraps around it
+    doc_wrap = dom.parse(
+        "<style>body{margin:0}</style>"
+        '<div>aaaa<span style="display:inline-block;white-space:nowrap">bbbb</span>cccc</div>'
+    )
+    lines_wrap = (
+        renderer.TextBackend(columns=6)
+        .render(renderer.Page(doc_wrap))
+        .to_string()
+        .splitlines()
+    )
+    assert lines_wrap == ["aaaa", "bbbb", "cccc"]
+
+
+def test_min_content_matches_zero_width_layout_property() -> None:
+    rng = random.Random(20260401)
+    b64 = base64.b64encode(encode_png(16, 16, b"\x00\x00\xff\xff" * 256)).decode(
+        "ascii"
+    )
+    img_tag = f'<img src="data:image/png;base64,{b64}">'
+    tokens = [
+        "alpha",
+        "beta",
+        "gamma",
+        "日本語",
+        "漢字",
+        "soft\u00adhyphen",
+        " ",
+        "<span>in</span>",
+        "<span>w1 w2</span>",
+        '<span style="white-space:nowrap">no wrap</span>',
+        '<span style="display:inline-block">ib</span>',
+        '<span style="display:inline-block">two words</span>',
+        img_tag,
+    ]
+    measurer = CellMeasurer()
+    for _ in range(50):
+        n_parts = rng.randint(2, 10)
+        inner = "".join(rng.choice(tokens) for _ in range(n_parts))
+        html_min = (
+            "<style>body{margin:0}</style>"
+            f'<div id="t" style="width:min-content">{inner}</div>'
+        )
+        html_zero = (
+            f'<style>body{{margin:0}}</style><div id="t" style="width:0">{inner}</div>'
+        )
+        root_min = renderer.Page(dom.parse(html_min)).layout(
+            width=640.0, measurer=measurer
+        )
+        div_min = root_min.children[0].children[0]
+        min_w = div_min.content_box.width
+        for line in div_min.lines:
+            assert line.rect.width <= min_w + 1e-6
+
+        root_zero = renderer.Page(dom.parse(html_zero)).layout(
+            width=640.0, measurer=measurer
+        )
+        div_zero = root_zero.children[0].children[0]
+        widest_zero = max((line.rect.width for line in div_zero.lines), default=0.0)
+        assert abs(widest_zero - min_w) <= 1e-6

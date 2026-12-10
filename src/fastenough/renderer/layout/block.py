@@ -19,12 +19,14 @@ from fastenough.css import values
 from ..boxes import BlockBox, Box, InlineBox, ReplacedBox
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
+from ._lengths import has_percentage as _has_percentage
 from .inline import layout_inline
 from .intrinsic import IntrinsicSizes, compute_intrinsic_sizes, resolve_fit_content
 from .replaced import compute_replaced_size
 
 __all__ = ["layout_block_tree"]
 
+_HTML_NAMESPACE = "http://www.w3.org/1999/xhtml"
 _ZERO_GROUP: tuple[float, float] = (0.0, 0.0)
 _SIZING_KEYWORDS = frozenset({"min-content", "max-content", "fit-content"})
 _BFC_DISPLAYS = frozenset(
@@ -41,19 +43,35 @@ _BFC_DISPLAYS = frozenset(
 )
 
 
-def _establishes_bfc(box: BlockBox, is_root: bool) -> bool:
+def _resolve_overflow_propagation(root: BlockBox) -> BlockBox:
+    """Return the box whose ``overflow`` propagates to the viewport (CSS Overflow 3 §3.1.4)."""
+    el = root.element
+    if el is not None:
+        ns = getattr(el, "namespace_uri", _HTML_NAMESPACE)
+        if (ns is None or ns == _HTML_NAMESPACE) and el.local_name == "html":
+            rstyle = root.style
+            if rstyle["overflow-x"] == "visible" and rstyle["overflow-y"] == "visible":
+                for child in root.children:
+                    if isinstance(child, BlockBox) and child.element is not None:
+                        cel = child.element
+                        cns = getattr(cel, "namespace_uri", _HTML_NAMESPACE)
+                        if (
+                            cns is None or cns == _HTML_NAMESPACE
+                        ) and cel.local_name == "body":
+                            return child
+    return root
+
+
+def _establishes_bfc(box: BlockBox, is_root: bool, *, overflow_bfc: bool) -> bool:
     """Whether ``box`` establishes a block formatting context (CSS 2.2 §9.4.1)."""
     # Floats, abspos, table-cell, and flex/grid items will slot in here in steps 2b-5.
     if is_root or box.is_inline_block:
         return True
     if box.is_anonymous:
         return False
-    style = box.style
-    if style["display"] in _BFC_DISPLAYS:
+    if box.style["display"] in _BFC_DISPLAYS:
         return True
-    return style["overflow-x"] not in ("visible", "clip") or style[
-        "overflow-y"
-    ] not in ("visible", "clip")
+    return overflow_bfc
 
 
 def _is_block_level(box: Box) -> bool:
@@ -73,23 +91,6 @@ def _collect_inline_blocks(children: list[Box]) -> list[BlockBox]:
         elif isinstance(box, BlockBox) and box.is_inline_block:
             result.append(box)
     return result
-
-
-def _has_percentage(val: Any) -> bool:
-    """Return whether ``val`` is or contains a ``Percentage``."""
-    if isinstance(val, values.Percentage):
-        return True
-    if isinstance(val, values.Calc):
-        stack: list[Any] = [val.expression]
-        while stack:
-            node = stack.pop()
-            if isinstance(node, values.Percentage):
-                return True
-            if isinstance(node, tuple):
-                for item in node:
-                    if isinstance(item, (values.Percentage, tuple)):
-                        stack.append(item)
-    return False
 
 
 def _resolve_length(val: Any, basis: float) -> float:
@@ -785,6 +786,8 @@ def layout_block_tree(
     states: dict[int, _BlockState] = {}
     intrinsic_cache: dict[int, IntrinsicSizes] = {}
     ib_baselines: dict[int, float] = {}
+    overflow_prop = _resolve_overflow_propagation(root)
+    root.overflow_propagated = overflow_prop
 
     # Pass 1: Iterative pre-order + post-order sizing and margin collapsing.
     # Frame: ("enter", box, containing_w, parent_def_h, parent_align, parent_dir, is_root)
@@ -808,12 +811,7 @@ def layout_block_tree(
                 border_w = st.bor_l + st.pad_l + st.content_w + st.pad_r + st.bor_r
                 border_h = st.bor_t + st.pad_t + st.content_h + st.pad_b + st.bor_b
                 box.border_box = Rect(0.0, 0.0, border_w, border_h)
-                bstyle = box.style
-                if (
-                    bstyle["overflow-x"] == "visible"
-                    and bstyle["overflow-y"] == "visible"
-                    and st.last_line_baseline is not None
-                ):
+                if box.overflow_clip == 0 and st.last_line_baseline is not None:
                     ib_baselines[id(box)] = st.mar_t + st.last_line_baseline
                 else:
                     ib_baselines[id(box)] = st.mar_t + border_h + st.mar_b
@@ -821,10 +819,23 @@ def layout_block_tree(
 
         _, box, containing_w, parent_def_h, parent_align, parent_dir, is_root = frame
         st = _BlockState(box, is_root)
-        st.is_bfc = (
-            True if isinstance(box, ReplacedBox) else _establishes_bfc(box, is_root)
-        )
         style = box.style
+        if isinstance(box, ReplacedBox):
+            st.is_bfc = True
+        elif box is overflow_prop or box.is_anonymous:
+            box.overflow_clip = 0
+            st.is_bfc = _establishes_bfc(box, is_root, overflow_bfc=False)
+        else:
+            ox = style["overflow-x"]
+            oy = style["overflow-y"]
+            box.overflow_clip = (1 if ox != "visible" else 0) | (
+                2 if oy != "visible" else 0
+            )
+            overflow_bfc = ox not in ("visible", "clip") or oy not in (
+                "visible",
+                "clip",
+            )
+            st.is_bfc = _establishes_bfc(box, is_root, overflow_bfc=overflow_bfc)
         st.resolved_align = _resolve_text_align(
             style["text-align"], style["direction"], parent_align, parent_dir
         )

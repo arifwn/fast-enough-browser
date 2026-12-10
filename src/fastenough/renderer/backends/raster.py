@@ -426,10 +426,10 @@ class RasterBackend:
         if vx1 <= vx0 or vy1 <= vy0:
             return
 
-        tw = max(0, _snap(cmd.tile_size.width))
-        th = max(0, _snap(cmd.tile_size.height))
-        if tw <= 0 or th <= 0:
+        if cmd.tile_size.width <= 0.0 or cmd.tile_size.height <= 0.0:
             return
+        tw = max(1, _snap(cmd.tile_size.width))
+        th = max(1, _snap(cmd.tile_size.height))
         img = cmd.image
         iw, ih = img.width, img.height
         if iw <= 0 or ih <= 0:

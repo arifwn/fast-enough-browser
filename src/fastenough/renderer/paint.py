@@ -108,6 +108,31 @@ def _resolve_canvas_background(
     return None, None
 
 
+def _rect_for_area(
+    border_rect: Rect, border: Edges, padding: Edges, area_kw: str
+) -> Rect:
+    if area_kw == "content-box":
+        return border_rect.inset(border).inset(padding)
+    if area_kw == "padding-box":
+        return border_rect.inset(border)
+    return border_rect
+
+
+def _compute_inline_slice_metrics(
+    lines: list[LineBox],
+) -> tuple[dict[int, float], dict[int, float]]:
+    """Return ``(offset_by_frag_id, total_width_by_box_id)`` for ``box-decoration-break: slice``."""
+    offsets: dict[int, float] = {}
+    totals: dict[int, float] = {}
+    for ln in lines:
+        for ibf in ln.inline_boxes:
+            bid = id(ibf.box)
+            cur = totals.get(bid, 0.0)
+            offsets[id(ibf)] = cur
+            totals[bid] = cur + ibf.rect.width
+    return offsets, totals
+
+
 def _box_area(box: Box, area_kw: str) -> Rect:
     if area_kw == "content-box":
         return box.content_box
@@ -134,12 +159,14 @@ def _resolve_bg_length(val: Any, basis: float) -> float:
 
 def _emit_background_layers(
     commands: list[DisplayCommand],
-    box: Box,
+    box: Box | None,
     style: Mapping[str, Any],
     image_loader: Callable[[str, str | None], Image | None] | None,
     *,
     pos_box: Box | None = None,
     is_canvas: bool = False,
+    pos_rects: tuple[Rect, Edges, Edges] | None = None,
+    clip_rects: tuple[Rect, Edges, Edges] | None = None,
 ) -> None:
     """Emit ``DrawTiledImage`` commands for ``url()`` layers, bottom-to-top."""
     if image_loader is None:
@@ -167,8 +194,22 @@ def _emit_background_layers(
 
         origin_kw = origins[i % len(origins)]
         clip_kw = clips[i % len(clips)]
-        pos_area = _box_area(area_box, origin_kw)
-        paint_area = None if is_canvas else _box_area(box, clip_kw)
+        if pos_rects is not None:
+            pos_area = _rect_for_area(
+                pos_rects[0], pos_rects[1], pos_rects[2], origin_kw
+            )
+        else:
+            assert area_box is not None
+            pos_area = _box_area(area_box, origin_kw)
+        if is_canvas:
+            paint_area = None
+        elif clip_rects is not None:
+            paint_area = _rect_for_area(
+                clip_rects[0], clip_rects[1], clip_rects[2], clip_kw
+            )
+        else:
+            assert box is not None
+            paint_area = _box_area(box, clip_kw)
         if paint_area is not None and (
             paint_area.width <= 0.0 or paint_area.height <= 0.0
         ):
@@ -279,11 +320,11 @@ def _emit_background_layers(
 
 def _overflow_clip_rect(box: BlockBox) -> Rect | None:
     """Return the padding-box clip rect when ``overflow-x`` or ``overflow-y`` clips."""
-    style = box.style
-    clip_x = style["overflow-x"] != "visible"
-    clip_y = style["overflow-y"] != "visible"
-    if not clip_x and not clip_y:
+    mask = box.overflow_clip
+    if mask == 0:
         return None
+    clip_x = bool(mask & 1)
+    clip_y = bool(mask & 2)
     pb = box.padding_box
     x = pb.x if clip_x else -_UNCLIPPED_BOUND
     w = pb.width if clip_x else 2.0 * _UNCLIPPED_BOUND
@@ -457,12 +498,16 @@ def _paint_line_resume(
     painted_inline: set[int] | None = None,
     ibf_by_id: dict[int, InlineBoxFragment] | None = None,
     image_loader: Callable[[str, str | None], Image | None] | None = None,
-) -> tuple[int, set[int], dict[int, InlineBoxFragment]] | None:
+    block_lines: list[LineBox] | None = None,
+    slice_cache: list[tuple[dict[int, float], dict[int, float]] | None] | None = None,
+) -> tuple[int, set[int] | None, dict[int, InlineBoxFragment] | None] | None:
     """Paint ``line`` from ``start_idx``; return resume state if an inline-block is hit."""
-    if ibf_by_id is None:
-        ibf_by_id = {id(ibf.box): ibf for ibf in line.inline_boxes}
-    if painted_inline is None:
-        painted_inline = set()
+    has_inline_boxes = bool(line.inline_boxes)
+    if has_inline_boxes:
+        if ibf_by_id is None:
+            ibf_by_id = {id(ibf.box): ibf for ibf in line.inline_boxes}
+        if painted_inline is None:
+            painted_inline = set()
 
     run_parts: list[str] = []
     run_x = 0.0
@@ -515,6 +560,12 @@ def _paint_line_resume(
             return
         abg = color_to_rgba(astyle["background-color"])
         has_bg = abg is not None and ibf.rect.width > 0.0 and ibf.rect.height > 0.0
+        has_bg_img = (
+            image_loader is not None
+            and ibf.rect.width > 0.0
+            and ibf.rect.height > 0.0
+            and _has_bg_image(astyle)
+        )
         widths = Edges(
             anc.border.top,
             anc.border.right if ibf.is_last else 0.0,
@@ -522,11 +573,49 @@ def _paint_line_resume(
             anc.border.left if ibf.is_first else 0.0,
         )
         border_cmd = _box_border_payload(ibf.rect, widths, astyle)
-        if has_bg or border_cmd is not None:
+        if has_bg or has_bg_img or border_cmd is not None:
             _flush_run()
+            frag_padding = (
+                Edges(
+                    anc.padding.top,
+                    anc.padding.right if ibf.is_last else 0.0,
+                    anc.padding.bottom,
+                    anc.padding.left if ibf.is_first else 0.0,
+                )
+                if (has_bg or has_bg_img)
+                else anc.padding
+            )
             if has_bg:
                 assert abg is not None
-                commands.append(FillRect(ibf.rect, abg))
+                clips = astyle.get("background-clip", ("border-box",))
+                clip_kw = (
+                    clips[-1] if isinstance(clips, tuple) and clips else "border-box"
+                )
+                bg_rect = _rect_for_area(ibf.rect, widths, frag_padding, clip_kw)
+                if bg_rect.width > 0.0 and bg_rect.height > 0.0:
+                    commands.append(FillRect(bg_rect, abg))
+            if has_bg_img:
+                sc = slice_cache
+                if sc is None:
+                    sc = [None]
+                if sc[0] is None:
+                    sc[0] = _compute_inline_slice_metrics(
+                        block_lines if block_lines is not None else [line]
+                    )
+                offsets, totals = sc[0]
+                offset = offsets.get(id(ibf), 0.0)
+                total_w = totals.get(id(anc), ibf.rect.width)
+                joined_border = Rect(
+                    ibf.rect.x - offset, ibf.rect.y, total_w, ibf.rect.height
+                )
+                _emit_background_layers(
+                    commands,
+                    None,
+                    astyle,
+                    image_loader,
+                    pos_rects=(joined_border, anc.border, anc.padding),
+                    clip_rects=(ibf.rect, widths, frag_padding),
+                )
             if border_cmd is not None:
                 commands.append(border_cmd)
 
@@ -535,17 +624,24 @@ def _paint_line_resume(
         frag = frags[idx]
         fr = frag.rect
         frag_decs = box_decs
-        for anc in frag.ancestors:
-            aid = id(anc)
-            if aid not in painted_inline:
-                painted_inline.add(aid)
-                ibf = ibf_by_id.get(aid)
-                if ibf is not None:
-                    _paint_inline_box(ibf)
-            frag_decs = _extend_decorations(frag_decs, anc.style, measurer)
+        if frag.ancestors:
+            for anc in frag.ancestors:
+                if has_inline_boxes:
+                    aid = id(anc)
+                    assert painted_inline is not None
+                    assert ibf_by_id is not None
+                    if aid not in painted_inline:
+                        painted_inline.add(aid)
+                        ibf = ibf_by_id.get(aid)
+                        if ibf is not None:
+                            _paint_inline_box(ibf)
+                astyle = anc.style
+                if astyle["text-decoration-line"]:
+                    frag_decs = _extend_decorations(frag_decs, astyle, measurer)
 
         fstyle = frag.style
-        frag_decs = _extend_decorations(frag_decs, fstyle, measurer)
+        if fstyle["text-decoration-line"]:
+            frag_decs = _extend_decorations(frag_decs, fstyle, measurer)
         if isinstance(frag.box, ReplacedBox):
             _flush_run()
             _emit_replaced_box(commands, frag.box, image_loader)
@@ -604,11 +700,13 @@ def _paint_line_resume(
         )
 
     _flush_run()
-    for ibf in line.inline_boxes:
-        aid = id(ibf.box)
-        if aid not in painted_inline:
-            painted_inline.add(aid)
-            _paint_inline_box(ibf)
+    if has_inline_boxes:
+        assert painted_inline is not None
+        for ibf in line.inline_boxes:
+            aid = id(ibf.box)
+            if aid not in painted_inline:
+                painted_inline.add(aid)
+                _paint_inline_box(ibf)
     return None
 
 
@@ -642,7 +740,7 @@ def paint_box_tree(
     canvas_bg, skip_bg_box = _resolve_canvas_background(root)
     if canvas_bg is not None:
         commands.append(FillCanvas(canvas_bg))
-    if skip_bg_box is not None:
+    if skip_bg_box is not None and image_loader is not None:
         _emit_background_layers(
             commands,
             skip_bg_box,
@@ -651,6 +749,56 @@ def paint_box_tree(
             pos_box=root,
             is_canvas=True,
         )
+
+    def _paint_lines_from(
+        box: BlockBox,
+        lines: list[LineBox],
+        line_idx: int,
+        start_idx: int,
+        box_decs: tuple[_ActiveDecoration, ...],
+        painted_inline: set[int] | None,
+        ibf_by_id: dict[int, InlineBoxFragment] | None,
+        slice_cache: list[tuple[dict[int, float], dict[int, float]] | None],
+    ) -> None:
+        n_lines = len(lines)
+        while line_idx < n_lines:
+            line = lines[line_idx]
+            paused = _paint_line_resume(
+                commands,
+                line,
+                box_decs,
+                measurer,
+                _cached_fg,
+                _cached_font_spec,
+                start_idx=start_idx,
+                painted_inline=painted_inline,
+                ibf_by_id=ibf_by_id,
+                image_loader=image_loader,
+                block_lines=lines,
+                slice_cache=slice_cache,
+            )
+            if paused is not None:
+                ib_idx, next_painted, next_ibf_by_id = paused
+                ib_box = line.fragments[ib_idx].box
+                assert isinstance(ib_box, BlockBox)
+                work_stack.append(
+                    (
+                        "resume_lines",
+                        box,
+                        line_idx,
+                        ib_idx + 1,
+                        box_decs,
+                        next_painted,
+                        next_ibf_by_id,
+                        slice_cache,
+                    )
+                )
+                work_stack.append(("subtree", ib_box, None, ()))
+                return
+            line_idx += 1
+            start_idx = 0
+            painted_inline = None
+            ibf_by_id = None
 
     # 2-3. Iterative work stack supporting atomic inline-blocks in Appendix E order.
     work_stack: list[Any] = [("subtree", root, skip_bg_box, ())]
@@ -682,13 +830,15 @@ def paint_box_tree(
                         bg_rect = _bg_color_clip_rect(box, bstyle)
                         if bg_rect.width > 0.0 and bg_rect.height > 0.0:
                             commands.append(FillRect(bg_rect, bg))
-                    _emit_background_layers(commands, box, bstyle, image_loader)
+                    if image_loader is not None:
+                        _emit_background_layers(commands, box, bstyle, image_loader)
                 _emit_box_border(commands, box.border_box, box.border, bstyle)
 
-            clip_rect = _overflow_clip_rect(box)
-            if clip_rect is not None:
-                _push_clip(commands, clip_rect)
-                work_stack.append(("pop_clip",))
+            if box.overflow_clip:
+                clip_rect = _overflow_clip_rect(box)
+                if clip_rect is not None:
+                    _push_clip(commands, clip_rect)
+                    work_stack.append(("pop_clip",))
             for child in reversed(box.children):
                 if (isinstance(child, BlockBox) and not child.is_inline_block) or (
                     isinstance(child, ReplacedBox) and child.is_block
@@ -700,12 +850,17 @@ def paint_box_tree(
             _, box, parent_decs = frame
             assert isinstance(box, BlockBox)
             bstyle = box.style
-            box_decs = _extend_decorations(parent_decs, bstyle, measurer)
+            box_decs = (
+                _extend_decorations(parent_decs, bstyle, measurer)
+                if bstyle["text-decoration-line"]
+                else parent_decs
+            )
 
-            clip_rect = _overflow_clip_rect(box)
-            if clip_rect is not None:
-                _push_clip(commands, clip_rect)
-                work_stack.append(("pop_clip",))
+            if box.overflow_clip:
+                clip_rect = _overflow_clip_rect(box)
+                if clip_rect is not None:
+                    _push_clip(commands, clip_rect)
+                    work_stack.append(("pop_clip",))
 
             # Outside ::marker.
             if box.marker is not None and box.marker.is_outside:
@@ -741,38 +896,30 @@ def paint_box_tree(
             for child in reversed(box.children):
                 if isinstance(child, BlockBox) and not child.is_inline_block:
                     work_stack.append(("inline_enter", child, box_decs))
-            for line in reversed(box.lines):
-                work_stack.append(("paint_line", line, box_decs, 0, None, None))
+            if box.lines:
+                _paint_lines_from(box, box.lines, 0, 0, box_decs, None, None, [None])
             continue
 
-        if kind == "paint_line":
-            _, line, box_decs, start_idx, painted_inline, ibf_by_id = frame
-            paused = _paint_line_resume(
-                commands,
-                line,
+        if kind == "resume_lines":
+            (
+                _,
+                box,
+                line_idx,
+                start_idx,
                 box_decs,
-                measurer,
-                _cached_fg,
-                _cached_font_spec,
-                start_idx=start_idx,
-                painted_inline=painted_inline,
-                ibf_by_id=ibf_by_id,
-                image_loader=image_loader,
+                painted_inline,
+                ibf_by_id,
+                slice_cache,
+            ) = frame
+            _paint_lines_from(
+                box,
+                box.lines,
+                line_idx,
+                start_idx,
+                box_decs,
+                painted_inline,
+                ibf_by_id,
+                slice_cache,
             )
-            if paused is not None:
-                ib_idx, next_painted, next_ibf_by_id = paused
-                ib_box = line.fragments[ib_idx].box
-                assert isinstance(ib_box, BlockBox)
-                work_stack.append(
-                    (
-                        "paint_line",
-                        line,
-                        box_decs,
-                        ib_idx + 1,
-                        next_painted,
-                        next_ibf_by_id,
-                    )
-                )
-                work_stack.append(("subtree", ib_box, None, ()))
 
     return DisplayList(commands)

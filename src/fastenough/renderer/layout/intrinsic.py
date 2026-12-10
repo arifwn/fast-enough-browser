@@ -14,8 +14,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from fastenough.css import values
-
 from ..boxes import (
     BlockBox,
     Box,
@@ -26,6 +24,12 @@ from ..boxes import (
     TextBox,
 )
 from ..fonts.metrics import TextMeasurer
+from ._lengths import (
+    has_percentage as _has_percentage,
+)
+from ._lengths import (
+    resolve_non_pct_length as _resolve_non_pct_length,
+)
 from .text import (
     apply_text_transform,
     collapse_inline_text,
@@ -70,30 +74,6 @@ def _is_atomic_inline(box: Box) -> bool:
     return isinstance(box, ReplacedBox) or (
         isinstance(box, BlockBox) and getattr(box, "is_inline_block", False)
     )
-
-
-def _has_percentage(val: Any) -> bool:
-    if isinstance(val, values.Percentage):
-        return True
-    if isinstance(val, values.Calc):
-        stack: list[Any] = [val.expression]
-        while stack:
-            node = stack.pop()
-            if isinstance(node, values.Percentage):
-                return True
-            if isinstance(node, tuple):
-                for item in node:
-                    if isinstance(item, (values.Percentage, tuple)):
-                        stack.append(item)
-    return False
-
-
-def _resolve_non_pct_length(val: Any) -> float | None:
-    if isinstance(val, (int, float)):
-        return float(val)
-    if isinstance(val, values.Calc) and not val.has_percentage:
-        return float(val.resolve(0.0))
-    return None
 
 
 def _inline_chrome(
@@ -228,10 +208,13 @@ def _measure_ifc_intrinsic(
     prev_word_break = "normal"
 
     inline_end_chrome: dict[int, float] = {}
+    inline_stack: list[InlineBox] = []
+    at_line_start = True
 
     for ev, box in items:
         if ev == "enter_inline":
             assert isinstance(box, InlineBox)
+            inline_stack.append(box)
             pad_l, pad_r, bor_l, bor_r, mar_l, mar_r = _inline_chrome(
                 box.style, measurer
             )
@@ -241,13 +224,17 @@ def _measure_ifc_intrinsic(
                 line_w += pending_space_w + start_chrome
                 pending_space_w = 0.0
                 run_w += start_chrome
+                at_line_start = False
             continue
 
         if ev == "exit_inline":
+            if inline_stack:
+                inline_stack.pop()
             end_chrome = inline_end_chrome.get(id(box), 0.0)
             if end_chrome != 0.0:
                 line_w += end_chrome
                 run_w += end_chrome
+                at_line_start = False
             continue
 
         if isinstance(box, LineBreakBox):
@@ -258,14 +245,27 @@ def _measure_ifc_intrinsic(
             pending_space_w = 0.0
             prev_was_space = True
             prev_char = ""
+            at_line_start = True
             continue
 
         if _is_atomic_inline(box):
+            parent_wrap = is_wrapping_ws(
+                (inline_stack[-1].style if inline_stack else block.style)["white-space"]
+            )
             contrib = compute_intrinsic_contribution(box, measurer, cache)
             line_w += pending_space_w + contrib.max_content
             pending_space_w = 0.0
-            run_w += contrib.min_content
-            min_run_w = max(min_run_w, run_w)
+            if parent_wrap:
+                if not at_line_start:
+                    min_run_w = max(min_run_w, run_w)
+                    run_w = 0.0
+                run_w += contrib.min_content
+                min_run_w = max(min_run_w, run_w)
+                run_w = 0.0
+            else:
+                run_w += contrib.min_content
+                min_run_w = max(min_run_w, run_w)
+            at_line_start = False
             prev_was_space = False
             prev_char = ""
             continue
@@ -300,6 +300,7 @@ def _measure_ifc_intrinsic(
                 line_w = 0.0
                 pending_space_w = 0.0
                 prev_char = ""
+                at_line_start = True
                 i += 1
                 continue
 
@@ -313,6 +314,7 @@ def _measure_ifc_intrinsic(
                     run_w = 0.0
                 else:
                     run_w += tw
+                at_line_start = False
                 prev_char = ""
                 i += 1
                 continue
@@ -330,6 +332,7 @@ def _measure_ifc_intrinsic(
                     line_w += pending_space_w + space_w
                     pending_space_w = 0.0
                     run_w += space_w
+                at_line_start = False
                 prev_char = ""
                 i += 1
                 continue
@@ -385,6 +388,7 @@ def _measure_ifc_intrinsic(
                 line_w += pending_space_w + w
                 pending_space_w = 0.0
                 run_w += w
+                at_line_start = False
                 prev_char = last_base
                 prev_wrap = wrap
                 prev_word_break = word_break
@@ -425,6 +429,7 @@ def _measure_ifc_intrinsic(
                     prev_char = ch
                     prev_wrap = wrap
                     prev_word_break = word_break
+            at_line_start = False
 
     min_run_w = max(min_run_w, run_w)
     max_line_w = max(max_line_w, line_w)

@@ -279,7 +279,15 @@ class MarkerBox(Box):
 class BlockBox(Box):
     """A block-level or atomic inline-level block container box."""
 
-    __slots__ = ("is_anonymous", "is_inline_block", "lines", "marker", "pseudo_element")
+    __slots__ = (
+        "is_anonymous",
+        "is_inline_block",
+        "lines",
+        "marker",
+        "overflow_clip",
+        "overflow_propagated",
+        "pseudo_element",
+    )
 
     def __init__(
         self,
@@ -297,6 +305,8 @@ class BlockBox(Box):
         self.pseudo_element = pseudo_element
         self.lines: list[LineBox] = []
         self.marker: MarkerBox | None = None
+        self.overflow_clip: int = 0
+        self.overflow_propagated: BlockBox | None = None
 
 
 class InlineBox(Box):

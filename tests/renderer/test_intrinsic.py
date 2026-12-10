@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+
 import pytest
 
 from fastenough import dom, renderer
@@ -207,3 +209,55 @@ def test_fit_content_clamps_to_narrow_container() -> None:
     root = renderer.Page(doc).layout(width=640.0, measurer=CellMeasurer())
     t = root.children[0].children[0].children[0]
     assert t.border_box.width == 64.0
+
+
+def test_calc_with_percentage_in_inline_block_img_does_not_crash() -> None:
+    b64 = base64.b64encode(encode_png(10, 10, b"\xff\x00\x00\xff" * 100)).decode(
+        "ascii"
+    )
+    html = (
+        '<span style="display:inline-block">'
+        f'<img src="data:image/png;base64,{b64}" '
+        'style="height:40px;box-sizing:border-box;padding-top:calc(10% + 1px)">'
+        "</span>"
+    )
+    page = renderer.Page(dom.parse(html))
+    dl = page.display_list()
+    assert len(dl) > 0
+    grid = renderer.TextBackend(columns=40).render(page)
+    assert len(grid.rows) >= 1
+
+
+@pytest.mark.parametrize("box_sizing", ["content-box", "border-box"])
+@pytest.mark.parametrize(
+    "container_style",
+    [
+        "display:inline-block",
+        "width:fit-content",
+        "display:block",
+    ],
+)
+def test_calc_percentage_all_layout_length_properties(
+    container_style: str, box_sizing: str
+) -> None:
+    b64 = base64.b64encode(encode_png(8, 8, b"\x00\xff\x00\xff" * 64)).decode("ascii")
+    calc_props = (
+        f"box-sizing:{box_sizing};"
+        "padding-top:calc(10% + 1px);padding-right:calc(10% + 1px);"
+        "padding-bottom:calc(10% + 1px);padding-left:calc(10% + 1px);"
+        "margin-top:calc(10% + 1px);margin-right:calc(10% + 1px);"
+        "margin-bottom:calc(10% + 1px);margin-left:calc(10% + 1px);"
+        "width:calc(10% + 1px);height:calc(10% + 1px);"
+        "min-width:calc(10% + 1px);max-width:calc(10% + 1px);"
+        "min-height:calc(10% + 1px);max-height:calc(10% + 1px);"
+        "text-indent:calc(10% + 1px)"
+    )
+    html = (
+        f'<div style="{container_style};{calc_props}">'
+        f'hello <img src="data:image/png;base64,{b64}" style="{calc_props}">'
+        "</div>"
+        f'<span style="{container_style};{calc_props}">world</span>'
+    )
+    page = renderer.Page(dom.parse(html))
+    page.display_list()
+    renderer.TextBackend(columns=40).render(page)
