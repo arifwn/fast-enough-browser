@@ -1676,8 +1676,23 @@ def _frame(
         st.content_w = cw
 
         _resolve_vertical_box_props(st, containing_w, parent_def_h, measurer)
-        box.padding = Edges(st.pad_t, st.pad_r, st.pad_b, st.pad_l)
-        box.border = Edges(st.bor_t, st.bor_r, st.bor_b, st.bor_l)
+        if (
+            box is root
+            and abs_size is not None
+            and isinstance(box, BlockBox)
+            and box.table_role == "cell"
+        ):
+            st.bor_t = box.border.top
+            st.bor_r = box.border.right
+            st.bor_b = box.border.bottom
+            st.bor_l = box.border.left
+            st.pad_t = box.padding.top
+            st.pad_r = box.padding.right
+            st.pad_b = box.padding.bottom
+            st.pad_l = box.padding.left
+        else:
+            box.padding = Edges(st.pad_t, st.pad_r, st.pad_b, st.pad_l)
+            box.border = Edges(st.bor_t, st.bor_r, st.bor_b, st.bor_l)
         box.margin = Edges(st.mar_t, st.mar_r, st.mar_b, st.mar_l)
 
         if box is root and abs_size is not None:
@@ -1705,9 +1720,10 @@ def _frame(
         if box is root and isinstance(box, BlockBox) and box.table_role == "wrapper":
             ox = st.mar_l if (is_root and abs_size is None) else 0.0
             oy = st.mar_t if (is_root and abs_size is None) else 0.0
+            cw_in = eq_width if (is_root and eq_width is not None) else containing_w
             return (
                 yield layout_table_wrapper(
-                    ctx, box, st, ox, oy, is_root, _Frame, _frame
+                    ctx, box, st, ox, oy, is_root, _Frame, _frame, cw_in
                 )
             )
 

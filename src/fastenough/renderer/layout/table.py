@@ -604,13 +604,6 @@ def _compute_table_column_metrics(
                 col_max[c] = max(col_max[c], px)
                 col_fixed[c] = True
 
-    # In text mode, ensure adjacent columns with CSS gap > 0 have at least 1 cell gap.
-    if is_text and not effective_collapse and num_cols > 1:
-        raw_hs = max(0.0, _sanitize(float(table_box.style["border-spacing"][0])))
-        if raw_hs > 0.0 and h_spacing == 0.0:
-            for c in range(num_cols - 1):
-                col_gaps[c] = cw
-
     # Process single-column cells first, then spanning cells in increasing colspan order.
     spanning: list[_GridCell] = []
     for cell in all_cells:
@@ -654,25 +647,6 @@ def _compute_table_column_metrics(
                         measurer.snap_block(float(cstyle["border-bottom-width"]))
                     ),
                 )
-            if is_text and num_cols > 1:
-                c_start = cell.col
-                c_end = min(num_cols, c_start + cell.colspan) - 1
-                if (
-                    c_start > 0
-                    and col_gaps[c_start - 1] == 0.0
-                    and cell.pad_l == 0.0
-                    and cell.bor_l == 0.0
-                    and (raw_pl > 0.0 or raw_bl > 0.0)
-                ):
-                    col_gaps[c_start - 1] = cw
-                if (
-                    c_end < num_cols - 1
-                    and col_gaps[c_end] == 0.0
-                    and cell.pad_r == 0.0
-                    and cell.bor_r == 0.0
-                    and (raw_pr > 0.0 or raw_br > 0.0)
-                ):
-                    col_gaps[c_end] = cw
 
         chrome_h = cell.pad_l + cell.pad_r + cell.bor_l + cell.bor_r
         intr = compute_intrinsic_sizes(cell.box, measurer, intrinsic_cache)
@@ -738,6 +712,16 @@ def _compute_table_column_metrics(
                 )
             for c in range(c0, c1):
                 col_max[c] = max(col_max[c], col_min[c])
+
+    # In text mode, any two adjacent non-zero columns with no border between them
+    # get at least one blank column gap (w3m rule).
+    if is_text and not effective_collapse and num_cols > 1:
+        prev_nz: int | None = None
+        for c in range(num_cols):
+            if measurer.snap_inline(col_max[c]) > 0.0:
+                if prev_nz is not None and sum(col_gaps[prev_nz:c]) == 0.0:
+                    col_gaps[c - 1] = cw
+                prev_nz = c
 
     return col_min, col_max, col_pct, col_fixed, col_gaps
 
@@ -806,7 +790,9 @@ def compute_table_intrinsic_sizes(
     tstyle = table_box.style
     effective_collapse = tstyle["border-collapse"] == "collapse"
     is_text = isinstance(measurer, CellMeasurer)
-    col_specs, grid_rows, all_cells, _, num_cols = _build_grid(table_box)
+    cw_unit = measurer.cell_width if is_text else 0.0
+    col_specs, grid_rows, all_cells, group_ranges, num_cols = _build_grid(table_box)
+    num_rows = len(grid_rows)
 
     if is_text and not effective_collapse:
         for cell in all_cells:
@@ -814,19 +800,41 @@ def compute_table_intrinsic_sizes(
                 effective_collapse = True
                 break
 
+    h_by_line: dict[int, list[tuple[int, int, _BorderCandidate]]] = {}
+    v_by_line: dict[int, list[tuple[int, int, _BorderCandidate]]] = {}
+    if effective_collapse and num_rows > 0 and num_cols > 0:
+        _, h_by_line, v_by_line = _resolve_collapsed_borders(
+            table_box,
+            col_specs,
+            grid_rows,
+            all_cells,
+            group_ranges,
+            num_rows,
+            num_cols,
+            is_text=is_text,
+        )
+        if not is_text:
+            _apply_collapsed_cell_borders(
+                all_cells, num_rows, num_cols, h_by_line, v_by_line
+            )
+
     if effective_collapse:
         t_pad_l = t_pad_r = 0.0
         h_spacing = 0.0
-        t_bor_l = (
-            measurer.cell_width
-            if is_text and tstyle["border-left-style"] not in ("none", "hidden")
-            else 0.0
-        )
-        t_bor_r = (
-            measurer.cell_width
-            if is_text and tstyle["border-right-style"] not in ("none", "hidden")
-            else 0.0
-        )
+        if is_text:
+            t_bor_l = cw_unit if 0 in v_by_line else 0.0
+            t_bor_r = cw_unit if num_cols in v_by_line else 0.0
+        else:
+            t_bor_l = (
+                max((cand[1] for _, _, cand in v_by_line.get(0, ())), default=0.0) * 0.5
+            )
+            t_bor_r = (
+                max(
+                    (cand[1] for _, _, cand in v_by_line.get(num_cols, ())),
+                    default=0.0,
+                )
+                * 0.5
+            )
     else:
         t_pad_l = max(
             0.0, measurer.snap_inline(_resolve_length(tstyle["padding-left"], 0.0))
@@ -1122,6 +1130,97 @@ def _resolve_collapsed_borders(
 # ---------------------------------------------------------------------------
 
 
+def _apply_collapsed_cell_borders(
+    all_cells: list[_GridCell],
+    num_rows: int,
+    num_cols: int,
+    h_by_line: dict[int, list[tuple[int, int, _BorderCandidate]]],
+    v_by_line: dict[int, list[tuple[int, int, _BorderCandidate]]],
+) -> None:
+    """Set each cell's collapsed border half-widths in CSS px."""
+    for cell in all_cells:
+        r0 = cell.row
+        r1 = min(num_rows, r0 + cell.rowspan)
+        c0 = cell.col
+        c1 = min(num_cols, c0 + cell.colspan)
+        cell.bor_l = (
+            max(
+                (
+                    cand[1]
+                    for a, b, cand in v_by_line.get(c0, ())
+                    if not (b <= r0 or a >= r1)
+                ),
+                default=0.0,
+            )
+            * 0.5
+        )
+        cell.bor_r = (
+            max(
+                (
+                    cand[1]
+                    for a, b, cand in v_by_line.get(c1, ())
+                    if not (b <= r0 or a >= r1)
+                ),
+                default=0.0,
+            )
+            * 0.5
+        )
+        cell.bor_t = (
+            max(
+                (
+                    cand[1]
+                    for a, b, cand in h_by_line.get(r0, ())
+                    if not (b <= c0 or a >= c1)
+                ),
+                default=0.0,
+            )
+            * 0.5
+        )
+        cell.bor_b = (
+            max(
+                (
+                    cand[1]
+                    for a, b, cand in h_by_line.get(r1, ())
+                    if not (b <= c0 or a >= c1)
+                ),
+                default=0.0,
+            )
+            * 0.5
+        )
+
+
+def _distribute_table_height(
+    row_h: list[float],
+    grid_rows: list[_GridRow],
+    avail_rows_h: float,
+    measurer: TextMeasurer,
+    *,
+    is_text: bool,
+) -> None:
+    """Distribute extra table height proportionally across non-collapsed rows."""
+    active_rows = [r for r, gr in enumerate(grid_rows) if not gr.collapsed]
+    if not active_rows:
+        return
+    cur_active_h = sum(row_h[r] for r in active_rows)
+    if avail_rows_h > cur_active_h:
+        extra_h = avail_rows_h - cur_active_h
+        if cur_active_h > 0.0:
+            for r in active_rows:
+                row_h[r] += extra_h * (row_h[r] / cur_active_h)
+        else:
+            share = extra_h / len(active_rows)
+            for r in active_rows:
+                row_h[r] += share
+    if is_text:
+        cum = 0.0
+        prev_snapped = 0.0
+        for r in active_rows:
+            cum += row_h[r]
+            cur_snapped = max(prev_snapped, measurer.snap_block(cum))
+            row_h[r] = cur_snapped - prev_snapped
+            prev_snapped = cur_snapped
+
+
 def layout_table_wrapper(
     ctx: Any,
     wrapper: BlockBox,
@@ -1131,6 +1230,7 @@ def layout_table_wrapper(
     is_root: bool,
     frame_cls: Any,
     frame_fn: Any,
+    containing_w: float | None = None,
 ) -> Any:
     """Generator job: lay out a table wrapper (captions + table) and return ``_Frame``."""
     measurer: TextMeasurer = ctx.measurer
@@ -1207,6 +1307,10 @@ def layout_table_wrapper(
             is_text=is_text,
         )
         tdata.collapsed_borders = segs
+        if not is_text:
+            _apply_collapsed_cell_borders(
+                all_cells, num_rows, num_cols, h_by_line, v_by_line
+            )
     else:
         h_by_line = {}
         v_by_line = {}
@@ -1349,7 +1453,86 @@ def layout_table_wrapper(
     if spec_table_w is not None and tstyle["box-sizing"] != "border-box":
         spec_table_w += t_pad_l + t_pad_r + t_bor_l + t_bor_r
 
-    if num_cols == 0 or num_rows == 0:
+    if num_cols == 0:
+        cap_min_w = 0.0
+        for cap in top_captions + bot_captions:
+            ci = compute_intrinsic_sizes(cap, measurer, ctx.intrinsic_cache)
+            cap_min_w = max(cap_min_w, ci.min_content)
+        min_w = max(t_pad_l + t_pad_r + t_bor_l + t_bor_r, cap_min_w)
+        used_w = max(min_w, spec_table_w) if spec_table_w is not None else min_w
+        min_tw = _resolve_px_or_none(
+            tstyle["min-width"], avail_w, measurer, horizontal=True
+        )
+        max_tw = _resolve_px_or_none(
+            tstyle["max-width"], avail_w, measurer, horizontal=True
+        )
+        if min_tw is not None:
+            used_w = max(used_w, min_tw)
+        if max_tw is not None:
+            used_w = min(used_w, max(min_w, max_tw))
+
+        col_w: list[float] = []
+        col_x: list[float] = []
+        col_gaps: list[float] = []
+        spec_h = _resolve_px_or_none(
+            tstyle["height"], wst.definite_h, measurer, horizontal=False
+        )
+        if spec_h is not None and tstyle["box-sizing"] != "border-box":
+            spec_h += t_pad_t + t_pad_b + t_bor_t + t_bor_b
+
+        if num_rows == 0:
+            row_h: list[float] = []
+            row_y: list[float] = []
+            used_h = max(t_pad_t + t_pad_b + t_bor_t + t_bor_b, spec_h or 0.0)
+        else:
+            row_gaps = [0.0 if effective_collapse else v_spacing] * max(0, num_rows - 1)
+            row_h = [0.0] * num_rows
+            for r_idx, gr in enumerate(grid_rows):
+                spec_rh = _resolve_px_or_none(
+                    gr.box.style["height"], spec_h, measurer, horizontal=False
+                )
+                if spec_rh is not None:
+                    row_h[r_idx] = max(row_h[r_idx], spec_rh)
+            if is_text:
+                row_h = [max(0.0, measurer.snap_block(h)) for h in row_h]
+            outer_v_chrome = (
+                t_pad_t
+                + t_pad_b
+                + t_bor_t
+                + t_bor_b
+                + (0.0 if effective_collapse else 2.0 * v_spacing)
+                + sum(row_gaps)
+            )
+            if spec_h is not None:
+                avail_rows_h = max(0.0, spec_h - outer_v_chrome)
+                _distribute_table_height(
+                    row_h, grid_rows, avail_rows_h, measurer, is_text=is_text
+                )
+            collapsed_rows_0: set[int] = set()
+            for r_idx, gr in enumerate(grid_rows):
+                if gr.collapsed:
+                    collapsed_rows_0.add(r_idx)
+                    row_h[r_idx] = 0.0
+                    if r_idx < num_rows - 1:
+                        row_gaps[r_idx] = 0.0
+            tdata.collapsed_rows = collapsed_rows_0
+            row_y = [0.0] * num_rows
+            cur_y = t_bor_t + t_pad_t + (0.0 if effective_collapse else v_spacing)
+            for r in range(num_rows):
+                row_y[r] = cur_y
+                grid_rows[r].y = cur_y
+                grid_rows[r].h = row_h[r]
+                cur_y += row_h[r]
+                if r < num_rows - 1:
+                    cur_y += row_gaps[r]
+            used_h = (
+                cur_y + (0.0 if effective_collapse else v_spacing) + t_pad_b + t_bor_b
+            )
+            for r in range(num_rows):
+                if r not in collapsed_rows_0:
+                    tdata.first_row_baseline = row_y[r] + row_h[r]
+                    break
+    elif num_rows == 0:
         min_w = t_pad_l + t_pad_r + t_bor_l + t_bor_r
         used_w = max(min_w, spec_table_w) if spec_table_w is not None else min_w
         spec_h = _resolve_px_or_none(
@@ -1358,11 +1541,11 @@ def layout_table_wrapper(
         if spec_h is not None and tstyle["box-sizing"] != "border-box":
             spec_h += t_pad_t + t_pad_b + t_bor_t + t_bor_b
         used_h = max(t_pad_t + t_pad_b + t_bor_t + t_bor_b, spec_h or 0.0)
-        col_w: list[float] = []
-        col_x: list[float] = []
-        col_gaps: list[float] = []
-        row_h: list[float] = []
-        row_y: list[float] = []
+        col_w = []
+        col_x = []
+        col_gaps = []
+        row_h = []
+        row_y = []
     else:
         col_min, col_max, col_pct, col_fixed, col_gaps = _compute_table_column_metrics(
             table_box,
@@ -1375,11 +1558,18 @@ def layout_table_wrapper(
             effective_collapse=effective_collapse,
             h_spacing=h_spacing,
         )
-        # In text collapsed mode, interior vertical borders occupy 1 cell column.
+        # In text collapsed mode, interior vertical borders occupy 1 cell column,
+        # and adjacent non-zero columns with no border between them still get a gap.
         if effective_collapse and is_text and num_cols > 1:
             for c in range(num_cols - 1):
                 if (c + 1) in v_by_line:
                     col_gaps[c] = cw_unit
+            prev_nz_c: int | None = None
+            for c in range(num_cols):
+                if measurer.snap_inline(col_max[c]) > 0.0:
+                    if prev_nz_c is not None and sum(col_gaps[prev_nz_c:c]) == 0.0:
+                        col_gaps[c - 1] = cw_unit
+                    prev_nz_c = c
 
         outer_h_chrome = (
             t_pad_l
@@ -1448,62 +1638,6 @@ def layout_table_wrapper(
         # Snap cumulative column edges in text mode so cells align to grid columns.
         if is_text:
             col_w = [max(0.0, measurer.snap_inline(w)) for w in col_w]
-
-        # Resolve collapsed borders' cell-level half-widths in pixel mode.
-        if effective_collapse and not is_text:
-            for cell in all_cells:
-                r0 = cell.row
-                r1 = min(num_rows, r0 + cell.rowspan)
-                c0 = cell.col
-                c1 = min(num_cols, c0 + cell.colspan)
-                hl = (
-                    max(
-                        (
-                            cand[1]
-                            for a, b, cand in v_by_line.get(c0, ())
-                            if not (b <= r0 or a >= r1)
-                        ),
-                        default=0.0,
-                    )
-                    * 0.5
-                )
-                hr = (
-                    max(
-                        (
-                            cand[1]
-                            for a, b, cand in v_by_line.get(c1, ())
-                            if not (b <= r0 or a >= r1)
-                        ),
-                        default=0.0,
-                    )
-                    * 0.5
-                )
-                ht = (
-                    max(
-                        (
-                            cand[1]
-                            for a, b, cand in h_by_line.get(r0, ())
-                            if not (b <= c0 or a >= c1)
-                        ),
-                        default=0.0,
-                    )
-                    * 0.5
-                )
-                hb = (
-                    max(
-                        (
-                            cand[1]
-                            for a, b, cand in h_by_line.get(r1, ())
-                            if not (b <= c0 or a >= c1)
-                        ),
-                        default=0.0,
-                    )
-                    * 0.5
-                )
-                cell.bor_l = hl
-                cell.bor_r = hr
-                cell.bor_t = ht
-                cell.bor_b = hb
 
         # Handle visibility: collapse on columns (§17.5.5).
         if collapsed_cols:
@@ -1667,17 +1801,13 @@ def layout_table_wrapper(
             + (0.0 if effective_collapse else 2.0 * v_spacing)
             + sum(row_gaps)
         )
-        if table_def_h is not None:
-            avail_rows_h = max(0.0, table_def_h - outer_v_chrome)
-            cur_rows_h = sum(row_h)
-            if avail_rows_h > cur_rows_h and num_rows > 0:
-                extra_h = avail_rows_h - cur_rows_h
-                share = extra_h / num_rows
-                for r in range(num_rows):
-                    row_h[r] += share
-
         if is_text:
             row_h = [max(0.0, measurer.snap_block(h)) for h in row_h]
+        if table_def_h is not None:
+            avail_rows_h = max(0.0, table_def_h - outer_v_chrome)
+            _distribute_table_height(
+                row_h, grid_rows, avail_rows_h, measurer, is_text=is_text
+            )
 
         # Handle visibility: collapse on rows/row-groups (§17.5.5).
         collapsed_rows: set[int] = set()
@@ -1811,6 +1941,7 @@ def layout_table_wrapper(
             is_text=is_text,
             cw=cw_unit,
             ch=ch_unit,
+            v_lines=set(v_by_line),
         )
     elif (
         is_text
@@ -1938,7 +2069,11 @@ def layout_table_wrapper(
         cy = oy + table_y_in_wrapper + row_y[cell.row]
         frame.subframes.append((cell.frame, cx, cy))
         if cell.dy_align != 0.0:
-            _shift_frame_contents_y(cell.frame, cell.dy_align)
+            _shift_frame_contents_y(
+                cell.frame,
+                cell.dy_align,
+                ctx.static_pos if ctx.record_pos else None,
+            )
 
     if is_text and num_rows > 0 and num_cols > 0:
         grid_rects: dict[int, tuple[int, int, int, int]] = {}
@@ -1980,27 +2115,33 @@ def layout_table_wrapper(
 
     # Solve wrapper horizontal margins for block-level tables (CSS 2.2 §10.3.3 + §17.4).
     if not wrapper.is_inline_block and not wrapper.is_float and not wrapper.is_abs_pos:
-        containing_w = wst.mar_l + wst.content_w + wst.mar_r
-        raw_ml = tstyle["margin-left"]
-        raw_mr = tstyle["margin-right"]
+        wstyle = wrapper.style
+        avail_cb_w = (
+            containing_w
+            if containing_w is not None
+            else (wst.mar_l + wst.content_w + wst.mar_r)
+        )
+        raw_ml = wstyle["margin-left"]
+        raw_mr = wstyle["margin-right"]
+        w_dir = wstyle["direction"]
         ml_auto = raw_ml == "auto"
         mr_auto = raw_mr == "auto"
         ml = (
             0.0
             if ml_auto
-            else measurer.snap_inline(_resolve_length(raw_ml, containing_w))
+            else measurer.snap_inline(_resolve_length(raw_ml, avail_cb_w))
         )
         mr = (
             0.0
             if mr_auto
-            else measurer.snap_inline(_resolve_length(raw_mr, containing_w))
+            else measurer.snap_inline(_resolve_length(raw_mr, avail_cb_w))
         )
-        rem = containing_w - used_w
+        rem = avail_cb_w - used_w
         if ml_auto and mr_auto:
             if rem >= 0.0:
                 ml = measurer.snap_inline(rem / 2.0)
                 mr = rem - ml
-            elif tstyle["direction"] == "rtl":
+            elif w_dir == "rtl":
                 mr = 0.0
                 ml = rem
             else:
@@ -2021,7 +2162,7 @@ def layout_table_wrapper(
                     ml += extra
                 elif wrapper.block_align == "left":
                     mr += extra
-            elif tstyle["direction"] == "rtl":
+            elif w_dir == "rtl":
                 ml = rem - mr
             else:
                 mr = rem - ml
@@ -2055,33 +2196,46 @@ def layout_table_wrapper(
     return frame
 
 
-def _shift_frame_contents_y(cframe: Any, dy: float) -> None:
-    """Shift a cell's inner contents (lines, child members, subframes) down by ``dy``."""
+def _shift_frame_contents_y(
+    cframe: Any,
+    dy: float,
+    static_pos: dict[int, tuple[float, float]] | None = None,
+) -> None:
+    """Shift a cell's inner contents down by ``dy`` (subframes own inline-blocks)."""
     if dy == 0.0:
         return
     cframe.subframes = [(sf, sx, sy + dy) for sf, sx, sy in cframe.subframes]
+    if static_pos is not None and cframe.abs_static:
+        for ab in cframe.abs_static:
+            sp = static_pos.get(id(ab))
+            if sp is not None:
+                static_pos[id(ab)] = (sp[0], sp[1] + dy)
     for m in cframe.members:
         if m is not cframe.root:
             rb = m.border_box
             m.border_box = Rect(rb.x, rb.y + dy, rb.width, rb.height)
-        if isinstance(m, BlockBox) and m.lines:
-            for line in m.lines:
-                lr = line.rect
-                line.rect = Rect(lr.x, lr.y + dy, lr.width, lr.height)
-                line.baseline += dy
-                for ibf in line.inline_boxes:
-                    ir = ibf.rect
-                    ibf.rect = Rect(ir.x, ir.y + dy, ir.width, ir.height)
-                    ibf.baseline += dy
-                for frag in line.fragments:
-                    fr = frag.rect
-                    frag.rect = Rect(fr.x, fr.y + dy, fr.width, fr.height)
-                    frag.baseline += dy
-                    if isinstance(frag.box, ReplacedBox) or (
-                        isinstance(frag.box, BlockBox) and frag.box.is_inline_block
-                    ):
-                        rb = frag.box.border_box
-                        frag.box.border_box = Rect(rb.x, rb.y + dy, rb.width, rb.height)
+        if isinstance(m, BlockBox):
+            if m.marker is not None:
+                mb = m.marker.border_box
+                m.marker.border_box = Rect(mb.x, mb.y + dy, mb.width, mb.height)
+            if m.lines:
+                for line in m.lines:
+                    lr = line.rect
+                    line.rect = Rect(lr.x, lr.y + dy, lr.width, lr.height)
+                    line.baseline += dy
+                    for ibf in line.inline_boxes:
+                        ir = ibf.rect
+                        ibf.rect = Rect(ir.x, ir.y + dy, ir.width, ir.height)
+                        ibf.baseline += dy
+                    for frag in line.fragments:
+                        fr = frag.rect
+                        frag.rect = Rect(fr.x, fr.y + dy, fr.width, fr.height)
+                        frag.baseline += dy
+                        if isinstance(frag.box, ReplacedBox):
+                            rb = frag.box.border_box
+                            frag.box.border_box = Rect(
+                                rb.x, rb.y + dy, rb.width, rb.height
+                            )
 
 
 def _solve_fixed_columns(
@@ -2111,6 +2265,8 @@ def _solve_fixed_columns(
             cell.box.style["width"], avail_cols, measurer, horizontal=True
         )
         if w is not None:
+            if cell.box.style["box-sizing"] != "border-box":
+                w += cell.pad_l + cell.pad_r + cell.bor_l + cell.bor_r
             per = w / max(1, cell.colspan)
             for c in range(cell.col, min(num_cols, cell.col + cell.colspan)):
                 if widths[c] is None:
@@ -2241,6 +2397,7 @@ def _populate_collapsed_segment_coords(
     is_text: bool,
     cw: float,
     ch: float,
+    v_lines: set[int] | None = None,
 ) -> None:
     """Fill in local CSS px and cell-grid coordinates on ``tdata.collapsed_borders``."""
     num_cols = tdata.num_cols
@@ -2273,6 +2430,7 @@ def _populate_collapsed_segment_coords(
                     round(used_w / cw) - 1
                     if seg.c1 >= num_cols
                     else round((col_x[seg.c1 - 1] + col_w[seg.c1 - 1]) / cw)
+                    - (0 if (v_lines is None or seg.c1 in v_lines) else 1)
                 )
                 seg.r0 = r_cell
                 seg.r1 = r_cell

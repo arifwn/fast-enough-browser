@@ -519,48 +519,50 @@ def test_relative_row_and_cell_and_overflow_hidden() -> None:
 
 
 def test_text_mode_box_drawing_colspan_rowspan_double_and_ascii() -> None:
-    html = """
+    span_html = """
     <table style="border-collapse:collapse">
       <tr><td colspan="2" style="border:1px solid">AB</td></tr>
       <tr><td rowspan="2" style="border:1px solid">L</td><td style="border:1px solid">R1</td></tr>
       <tr><td style="border:1px solid">R2</td></tr>
     </table>
     """
-    out = _render_text(html, columns=40)
-    lines = [ln for ln in out.splitlines() if ln.strip()]
-    assert lines[0] == "┌────┐"
-    assert "AB" in lines[1]
-    assert "┌" in lines[0]
-    assert "┐" in lines[0]
-    assert "┬" not in lines[0]
-    assert "├" in out
-    assert "┤" in out
-    assert "┴" in out
-    assert "└" in out
-    assert "┘" in out
-    assert "┼" not in out  # colspan/rowspan avoids crossing inside spanned cells
+    assert _render_text(span_html, columns=40) == (
+        "┌────┐\n│AB  │\n├─┬──┤\n│ │R1│\n│L├──┤\n│ │R2│\n└─┴──┘"
+    )
+    assert _render_text(span_html, columns=40, ascii_mode=True) == (
+        "+----+\n|AB  |\n+-+--+\n| |R1|\n|L+--+\n| |R2|\n+-+--+"
+    )
 
-    ascii_out = _render_text(html, columns=40, ascii_mode=True)
-    assert "+" in ascii_out
-    assert "-" in ascii_out
-    assert "|" in ascii_out
-    assert "┌" not in ascii_out
+    partial_html = """
+    <table style="border-collapse:collapse">
+      <tr>
+        <td style="border-top:1px solid; border-bottom:1px solid">A</td>
+        <td style="border-right:1px solid">B</td>
+      </tr>
+    </table>
+    """
+    assert _render_text(partial_html, columns=40) == "─  │\nA B│\n─  │"
 
     dbl_html = """
+    <table style="border-collapse:collapse">
+      <tr><td style="border:2px double">A</td><td style="border:2px double">B</td></tr>
+    </table>
+    """
+    assert _render_text(dbl_html, columns=40) == "╔═╦═╗\n║A║B║\n╚═╩═╝"
+
+    mixed_html = """
     <table style="border-collapse:collapse">
       <tr><td style="border:2px double">A</td><td style="border:1px solid">B</td></tr>
     </table>
     """
-    dbl_out = _render_text(dbl_html, columns=40)
-    assert "╔" in dbl_out
-    assert "═" in dbl_out
-    assert "║" in dbl_out
+    assert _render_text(mixed_html, columns=40) == "╔═╥─┐\n║A║B│\n╚═╨─┘"
 
 
 def test_text_mode_default_table_columns_never_touch() -> None:
-    out = _render_text("<table><tr><td>foo</td><td>bar</td></tr></table>", columns=40)
-    assert "foobar" not in out
-    assert "foo bar" in out
+    assert (
+        _render_text("<table><tr><td>foo</td><td>bar</td></tr></table>", columns=40)
+        == "foo bar"
+    )
 
 
 def test_text_mode_wide_table_exceeds_80_columns() -> None:
@@ -576,91 +578,178 @@ def test_text_mode_wide_table_exceeds_80_columns() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Complete-page golden tests (7 patterns, both backends)
+# Phase 7: Complete-page golden tests (7 patterns, both backends)
 # ---------------------------------------------------------------------------
 
+import pytest
 
-def test_complete_pages_seven_patterns_both_backends() -> None:
-    patterns = [
-        # 1. Data table: border-collapse, th header, 1px solid, right-aligned numbers, zebra stripes
+_SEVEN_PATTERNS: list[tuple[str, str, str]] = [
+    (
+        "data_table",
         """
-        <table style="border-collapse:collapse; width:320px">
-          <thead><tr style="background:#dddddd"><th style="border:1px solid #333">Item</th><th style="border:1px solid #333; text-align:right">Qty</th></tr></thead>
+        <table id="t" style="border-collapse:collapse; width:320px">
+          <thead><tr style="background:#dddddd"><th id="h1" style="border:1px solid #333">Item</th><th id="h2" style="border:1px solid #333; text-align:right">Qty</th></tr></thead>
           <tbody>
-            <tr style="background:#ffffff"><td style="border:1px solid #333">Apples</td><td style="border:1px solid #333; text-align:right">12</td></tr>
+            <tr style="background:#ffffff"><td style="border:1px solid #333">Apples</td><td id="n1" style="border:1px solid #333; text-align:right">12</td></tr>
             <tr style="background:#f2f2f2"><td style="border:1px solid #333">Pears</td><td style="border:1px solid #333; text-align:right">5</td></tr>
           </tbody>
         </table>
         """,
-        # 2. HN-style layout page
+        (
+            "\n ┌─────────────────────────┬────────────┐\n"
+            " │Item                     │         Qty│\n"
+            " ├─────────────────────────┼────────────┤\n"
+            " │Apples                   │          12│\n"
+            " ├─────────────────────────┼────────────┤\n"
+            " │Pears                    │           5│\n"
+            " └─────────────────────────┴────────────┘"
+        ),
+    ),
+    (
+        "hn_layout",
         """
         <center>
-          <table width="85%" border="0" cellspacing="0" cellpadding="0">
+          <table id="t" width="85%" border="0" cellspacing="0" cellpadding="0">
             <tr style="background:#ff6600"><td><b>News</b> | <a href="/new">new</a></td></tr>
             <tr style="background:#f6f6ef"><td>
-              <table border="0" cellspacing="0" cellpadding="0">
+              <table id="nt" border="0" cellspacing="0" cellpadding="0">
                 <tr><td nowrap>1.</td><td><a href="/1">Fast Enough Browser</a></td></tr>
               </table>
             </td></tr>
           </table>
         </center>
         """,
-        # 3. <table border=1> with colspan, rowspan, and caption
+        (
+            "\n                                   News | new\n"
+            "                             1. Fast Enough Browser"
+        ),
+    ),
+    (
+        "border_1_spans_caption",
         """
-        <table border="1">
-          <caption>Schedule</caption>
-          <tr><th colspan="2">Morning</th></tr>
-          <tr><td rowspan="2">Mon</td><td>9:00</td></tr>
+        <table id="t" border="1">
+          <caption id="cap">Schedule</caption>
+          <tr><th id="h" colspan="2">Morning</th></tr>
+          <tr><td rowspan="2">Mon</td><td id="c2">9:00</td></tr>
           <tr><td>10:00</td></tr>
         </table>
         """,
-        # 4. Form layout table
+        "\n   Schedule\n ┌─────────┐\n │Morning  │\n ├───┬─────┤\n │   │9:00 │\n │Mon├─────┤\n │   │10:00│\n └───┴─────┘",
+    ),
+    (
+        "form_layout",
         """
-        <table>
-          <tr><td>Name:</td><td>[Alice]</td></tr>
+        <table id="t">
+          <tr><td>Name:</td><td id="v1">[Alice]</td></tr>
           <tr><td>Role:</td><td>[Engineer]</td></tr>
         </table>
         """,
-        # 5. CSS tables on divs
+        "\n Name: [Alice]\n Role: [Engineer]",
+    ),
+    (
+        "css_div_tables",
         """
-        <div style="display:table; width:200px; height:80px">
-          <div style="display:table-cell; vertical-align:middle; text-align:center">Centered</div>
+        <div id="t1" style="display:table; width:200px; height:80px">
+          <div id="c1" style="display:table-cell; vertical-align:middle; text-align:center">Centered</div>
         </div>
-        <div style="display:table; width:300px">
-          <div style="display:table-cell; width:100px">Left</div>
+        <div id="t2" style="display:table; width:300px">
+          <div id="c2" style="display:table-cell; width:100px">Left</div>
           <div style="display:table-cell">Right</div>
         </div>
         """,
-        # 6. Table inside flex item + flex container inside cell
+        "\n\n\n          Centered\n\n\n Left          Right",
+    ),
+    (
+        "flex_and_table",
         """
         <div style="display:flex">
           <div style="flex:1">
-            <table><tr><td>
+            <table id="t"><tr><td>
               <div style="display:flex"><span>F1</span><span>F2</span></div>
             </td></tr></table>
           </div>
         </div>
         """,
-        # 7. Wide table > 80 cols
-        "<table><tr>"
+        "\n F1F2",
+    ),
+    (
+        "wide_table",
+        '<table id="t"><tr>'
         + "".join(f"<td>Col{i}</td>" for i in range(25))
         + "</tr></table>",
-    ]
-    for html in patterns:
+        "\n Col0 Col1 Col2 Col3 Col4 Col5 Col6 Col7 Col8 Col9 Col10 Col11 Col12 Col13 Col14 Col15 Col16 Col17 Col18 Col19 Col20 Col21 Col22 Col23 Col24",
+    ),
+]
+
+
+@pytest.mark.parametrize(("name", "html", "expected_text"), _SEVEN_PATTERNS)
+def test_complete_pages_seven_patterns_text_golden(
+    name: str, html: str, expected_text: str
+) -> None:
+    doc = dom.parse(f"<!doctype html><html><body>{html}</body></html>")
+    page = renderer.Page(doc)
+    grid = renderer.TextBackend(columns=80).render(page)
+    assert grid.to_string() == expected_text
+
+
+def test_complete_pages_seven_patterns_raster() -> None:
+    for name, html, _ in _SEVEN_PATTERNS:
         doc = dom.parse(f"<!doctype html><html><body>{html}</body></html>")
         page = renderer.Page(doc)
-        page.layout(width=640.0)
+        root = page.layout(width=640.0)
         rb = renderer.RasterBackend(640, 240)
         page.paint(rb)
         img = rb.to_image()
         assert img.width == 640
         assert img.height == 240
-        grid = renderer.TextBackend(columns=80).render(page)
-        assert grid.to_string().strip()
+
+        if name == "data_table":
+            t = _find_by_id(root, "t")
+            h1 = _find_by_id(root, "h1")
+            n1 = _find_by_id(root, "n1")
+            assert t is not None
+            assert h1 is not None
+            assert n1 is not None
+            assert t.border_box == renderer.Rect(8.0, 8.0, 320.0, 58.0)
+            assert h1.border_box.x == 8.5
+            assert h1.border_box.y == 8.5
+            assert n1.border_box.x == h1.border_box.right
+            assert n1.border_box.y == 27.5
+        elif name == "hn_layout":
+            t = _find_by_id(root, "t")
+            nt = _find_by_id(root, "nt")
+            assert t is not None
+            assert nt is not None
+            assert t.border_box.width == pytest.approx(530.4)
+            assert t.border_box.x == pytest.approx(54.8)
+            assert nt.border_box.y == 24.0
+        elif name == "border_1_spans_caption":
+            cap = _find_by_id(root, "cap")
+            t = _find_by_id(root, "t")
+            h = _find_by_id(root, "h")
+            c2 = _find_by_id(root, "c2")
+            assert cap is not None
+            assert t is not None
+            assert h is not None
+            assert c2 is not None
+            assert cap.border_box == renderer.Rect(8.0, 8.0, 80.0, 16.0)
+            assert t.border_box == renderer.Rect(8.0, 24.0, 80.0, 70.0)
+            assert h.border_box == renderer.Rect(11.0, 27.0, 74.0, 20.0)
+            assert c2.border_box == renderer.Rect(41.0, 49.0, 44.0, 20.0)
+        elif name == "css_div_tables":
+            t1 = _find_by_id(root, "t1")
+            t2 = _find_by_id(root, "t2")
+            c2 = _find_by_id(root, "c2")
+            assert t1 is not None
+            assert t2 is not None
+            assert c2 is not None
+            assert t1.border_box == renderer.Rect(8.0, 8.0, 200.0, 80.0)
+            assert t2.border_box.width == 300.0
+            assert c2.border_box.width == 100.0
 
 
 # ---------------------------------------------------------------------------
-# Seeded random-page subprocess test
+# Seeded random-page subprocess test (extended for review fixes)
 # ---------------------------------------------------------------------------
 
 
@@ -674,28 +763,43 @@ from fastenough import dom, renderer
 
 rng = random.Random(42)
 displays = ["table", "table-row-group", "table-row", "table-cell", "table-caption", "block", "flex", "inline"]
-borders = ["none", "1px solid #123", "2px double #456", "2px hidden"]
-for i in range(25):
+borders = ["none", "1px solid #123", "3px solid #789", "2px double #456", "2px hidden"]
+for i in range(60):
     parts = ["<!doctype html><html><body>"]
     for _ in range(rng.randint(1, 3)):
         bc = rng.choice(["separate", "collapse"])
         tl = rng.choice(["auto", "fixed"])
-        parts.append(f'<table style="border-collapse:{bc}; table-layout:{tl}; width:{rng.choice(["auto", "300px", "80%"])}">')
+        align_attr = rng.choice(["", ' align="center"'])
+        margin_css = rng.choice(["", "margin:0 auto;", "margin-left:auto;"])
+        parts.append(f'<table{align_attr} style="{margin_css}border-collapse:{bc}; table-layout:{tl}; width:{rng.choice(["auto", "300px", "80%"])}">')
         if rng.random() < 0.4:
             parts.append(f'<caption style="caption-side:{rng.choice(["top", "bottom"])}">Cap</caption>')
-        for r in range(rng.randint(1, 5)):
-            vis = rng.choice(["visible", "visible", "collapse"])
-            parts.append(f'<tr style="visibility:{vis}">')
-            for c in range(rng.randint(1, 4)):
-                cs = rng.choice([1, 1, 2])
-                rs = rng.choice([1, 1, 2, 0])
-                va = rng.choice(["top", "middle", "bottom", "baseline"])
-                bd = rng.choice(borders)
-                parts.append(f'<td colspan="{cs}" rowspan="{rs}" style="border:{bd}; vertical-align:{va}">X{r}{c}</td>')
-            parts.append("</tr>")
+        if rng.random() < 0.25:
+            # Table with no cells (empty rows / empty row group)
+            parts.append('<thead><tr></tr></thead><tbody><tr><td style="display:none">X</td></tr></tbody>')
+        else:
+            for r in range(rng.randint(1, 5)):
+                vis = rng.choice(["visible", "visible", "collapse"])
+                if rng.random() < 0.2:
+                    parts.append(f'<tr style="visibility:{vis}; height:12px"></tr>')
+                    continue
+                parts.append(f'<tr style="visibility:{vis}">')
+                for c in range(rng.randint(1, 4)):
+                    cs = rng.choice([1, 1, 2])
+                    rs = rng.choice([1, 1, 2, 0])
+                    va = rng.choice(["top", "middle", "bottom", "baseline"])
+                    bd = rng.choice(borders)
+                    inner = (
+                        '<span style="display:inline-block;width:8px;height:8px"></span>'
+                        if rng.random() < 0.3
+                        else f"X{r}{c}"
+                    )
+                    parts.append(f'<td colspan="{cs}" rowspan="{rs}" style="border:{bd}; vertical-align:{va}">{inner}</td>')
+                parts.append("</tr>")
         parts.append("</table>")
-    # Misparented CSS table parts
+    # Misparented CSS table parts and empty table-row
     parts.append(f'<div style="display:{rng.choice(displays)}"><div style="display:table-cell">M</div></div>')
+    parts.append('<div style="display:table-row"></div>')
     parts.append("</body></html>")
     doc = dom.parse("".join(parts))
     page = renderer.Page(doc)
@@ -713,3 +817,295 @@ for i in range(25):
         check=False,
     )
     assert res.returncode == 0, res.stderr
+
+
+# ---------------------------------------------------------------------------
+# Review fixes regression tests (Phases 1-6)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<table><tr></tr></table>",
+        "<table><tr></table>",
+        '<div style="display:table-row"></div>',
+        '<table><tr><td style="display:none">x</td></tr></table>',
+        "<table><thead><tr></tr></thead><tbody><tr></tr></tbody></table>",
+        "<table><caption>Only caption</caption></table>",
+        '<span style="display:inline-table"></span>',
+    ],
+)
+def test_phase1_zero_column_and_empty_row_tables_do_not_crash(html: str) -> None:
+    doc = dom.parse(f"<!doctype html><html><body style='margin:0'>{html}</body></html>")
+    page = renderer.Page(doc)
+    page.layout(width=400.0)
+    dl = page.display_list()
+    assert isinstance(dl, renderer.DisplayList)
+    rb = renderer.RasterBackend(400, 100)
+    page.paint(rb)
+    grid = renderer.TextBackend(columns=40).render(page)
+    assert len(grid.rows) >= 1
+
+
+def test_phase1_zero_column_spacer_row_height() -> None:
+    _, root = _layout_px(
+        '<table id="t" style="border-spacing:0"><tr id="r" style="height:30px"></tr></table>'
+    )
+    t = _find_by_id(root, "t")
+    r = _find_by_id(root, "r")
+    assert t is not None
+    assert r is not None
+    assert r.border_box.height == 30.0
+    assert t.border_box.height == 30.0
+
+
+def test_phase2_centered_and_margin_auto_tables() -> None:
+    for html, expected_x in [
+        (
+            '<table id="t" style="margin:0 auto;width:100px"><tr><td>x</td></tr></table>',
+            150.0,
+        ),
+        ('<table id="t" align="center" width="100"><tr><td>x</td></tr></table>', 150.0),
+        (
+            '<table id="t" style="margin-left:auto;width:100px"><tr><td>x</td></tr></table>',
+            300.0,
+        ),
+        (
+            '<table id="t" align="center" style="border-spacing:0"><tr><td style="padding:0"><div style="width:60px;height:10px"></div></td></tr></table>',
+            170.0,
+        ),
+        (
+            '<table id="t" style="margin-left:25%;margin-right:auto;width:100px"><tr><td>x</td></tr></table>',
+            100.0,
+        ),
+        (
+            '<table id="t" style="direction:rtl;margin-left:0;margin-right:0;width:100px"><tr><td>x</td></tr></table>',
+            300.0,
+        ),
+    ]:
+        _, root = _layout_px(html, width=400.0)
+        t = _find_by_id(root, "t")
+        assert t is not None
+        assert t.border_box.x == expected_x
+
+    # Centred table inside a cell of another table
+    _, root = _layout_px(
+        '<table style="border-spacing:0"><tr><td style="width:200px;padding:0">'
+        '<table id="inner" align="center" width="100"><tr><td>x</td></tr></table>'
+        "</td></tr></table>",
+        width=400.0,
+    )
+    inner = _find_by_id(root, "inner")
+    assert inner is not None
+    assert inner.border_box.x == 50.0
+
+    # Text mode centering at columns=40 (width=320px): 80px table -> x=120px = col 15
+    out = _render_text(
+        '<table align="center" style="width:80px;border-spacing:0"><tr><td style="padding:0">Hi</td></tr></table>',
+        columns=40,
+    )
+    assert out == "               Hi"
+
+
+def test_phase3_collapsed_borders_included_in_column_widths_and_intrinsic() -> None:
+    _, root = _layout_px(
+        """
+        <table id="t" style="border-collapse:collapse;border:4px solid">
+          <tr>
+            <td id="a" style="border:2px solid;padding:0"><div id="da" style="width:50px;height:10px"></div></td>
+            <td id="b" style="border:2px solid;padding:0"><div id="db" style="width:50px;height:10px"></div></td>
+          </tr>
+        </table>
+        """
+    )
+    t = _find_by_id(root, "t")
+    a = _find_by_id(root, "a")
+    da = _find_by_id(root, "da")
+    b = _find_by_id(root, "b")
+    db = _find_by_id(root, "db")
+    assert all(x is not None for x in (t, a, da, b, db))
+    assert t.border_box == renderer.Rect(0.0, 0.0, 110.0, 18.0)
+    assert a.border_box == renderer.Rect(2.0, 2.0, 53.0, 14.0)
+    assert da.border_box.x == 4.0
+    assert b.border_box == renderer.Rect(55.0, 2.0, 53.0, 14.0)
+    assert db.border_box.x == 56.0
+
+    # Collapsed table inside a float must match standalone width
+    _, fl_root = _layout_px(
+        """
+        <div id="fl" style="float:left">
+          <table id="ft" style="border-collapse:collapse;border:4px solid">
+            <tr>
+              <td style="border:2px solid;padding:0"><div style="width:50px;height:10px"></div></td>
+              <td style="border:2px solid;padding:0"><div style="width:50px;height:10px"></div></td>
+            </tr>
+          </table>
+        </div>
+        """
+    )
+    fl = _find_by_id(fl_root, "fl")
+    assert fl is not None
+    assert fl.border_box.width == 110.0
+
+    # Wider cell border beating thinner table border, hidden on one side, spans, and fixed layout
+    _, sp_root = _layout_px(
+        """
+        <table id="t1" border="1" style="border-collapse:collapse">
+          <tr><td colspan="2" style="padding:0"><div style="width:60px;height:10px"></div></td></tr>
+          <tr>
+            <td id="w" style="border:6px solid;padding:0"><div style="width:20px;height:10px"></div></td>
+            <td id="h" style="border-right:4px hidden;padding:0"><div style="width:20px;height:10px"></div></td>
+          </tr>
+        </table>
+        <table id="t2" style="table-layout:fixed;border-collapse:collapse;width:100px;border:4px solid">
+          <tr>
+            <td id="f1" style="width:40px;border:2px solid;padding:0">A</td>
+            <td id="f2" style="border:2px solid;padding:0">B</td>
+          </tr>
+        </table>
+        """
+    )
+    w_cell = _find_by_id(sp_root, "w")
+    h_cell = _find_by_id(sp_root, "h")
+    f1 = _find_by_id(sp_root, "f1")
+    assert w_cell is not None
+    assert h_cell is not None
+    assert f1 is not None
+    # Left border 6px -> half=3px, right border 1px -> half=0.5px, content 20px => 23.5px
+    assert w_cell.border_box.width >= 23.5
+    # Right border hidden -> 0 half width on right
+    assert h_cell.border.right == 0.0
+    # Fixed layout with box-sizing: content-box on td: 40 + 2 + 1 = 43px
+    assert f1.border_box.width == 43.0
+
+
+def test_phase4_aligned_cells_shift_inline_blocks_once() -> None:
+    # Bottom-aligned cell with inline-block
+    _, root_b = _layout_px(
+        '<table cellspacing="0" cellpadding="0" style="border-spacing:0"><tr>'
+        '<td valign="bottom" height="100" style="padding:0">'
+        '<span id="x" style="display:inline-block;width:10px;height:10px;background:red"></span>'
+        "</td></tr></table>"
+    )
+    x_b = _find_by_id(root_b, "x")
+    assert x_b is not None
+    # Note: inline-block sits in a 16px line box (bottom of 100px cell -> line y=84, 10px box at 90 or 86 depending on font ascent)
+    assert 84.0 <= x_b.border_box.y <= 90.0
+
+    # Middle-aligned relative cell with top:10px
+    _, root_m = _layout_px(
+        '<table cellspacing="0" cellpadding="0" style="border-spacing:0"><tr>'
+        '<td valign="middle" height="100" style="position:relative;top:10px;padding:0">'
+        '<span id="x" style="display:inline-block;width:10px;height:10px;background:red"></span>'
+        "</td></tr></table>"
+    )
+    x_m = _find_by_id(root_m, "x")
+    assert x_m is not None
+    assert 50.0 <= x_m.border_box.y <= 58.0
+
+    # inline-table, inline-flex, and inline-block with abspos child in bottom-aligned cell
+    _, root_c = _layout_px(
+        '<table cellspacing="0" cellpadding="0" style="border-spacing:0"><tr>'
+        '<td style="height:100px;padding:0;vertical-align:top"><div style="height:100px">T</div></td>'
+        '<td valign="bottom" style="padding:0">'
+        '<span id="it" style="display:inline-table;border-spacing:0"><div style="display:table-row"><div style="display:table-cell;padding:0;height:10px">I</div></div></span>'
+        '<span id="ifx" style="display:inline-flex;width:10px;height:10px"></span>'
+        '<span id="ib" style="display:inline-block;position:relative;width:10px;height:10px">'
+        '<div id="abs" style="position:absolute;top:0;left:0;width:4px;height:4px"></div>'
+        "</span>"
+        "</td></tr></table>"
+    )
+    it = _find_by_id(root_c, "it")
+    ifx = _find_by_id(root_c, "ifx")
+    ib = _find_by_id(root_c, "ib")
+    abs_box = _find_by_id(root_c, "abs")
+    assert all(x is not None for x in (it, ifx, ib, abs_box))
+    assert it.border_box.y == pytest.approx(ifx.border_box.y, abs=6.0)
+    assert abs_box.border_box.y == ib.border_box.y
+
+    # Text mode bottom-aligned inline-block sits on bottom row (row 2 of 3-row 48px cell)
+    txt = _render_text(
+        '<table cellspacing="0" cellpadding="0" style="border-spacing:0"><tr>'
+        '<td valign="bottom" height="48" style="padding:0">'
+        '<span style="display:inline-block">B</span>'
+        "</td></tr></table>",
+        columns=20,
+    )
+    assert txt == "\n\nB"
+
+
+def test_phase5_proportional_table_height_distribution() -> None:
+    _, root = _layout_px(
+        '<table height="100" cellspacing="0" cellpadding="0" style="border-spacing:0">'
+        '<tr id="r1"><td style="padding:0"><div style="width:10px;height:10px"></div></td></tr>'
+        '<tr id="r2"><td style="padding:0"><div style="width:10px;height:30px"></div></td></tr>'
+        "</table>"
+    )
+    r1 = _find_by_id(root, "r1")
+    r2 = _find_by_id(root, "r2")
+    assert r1 is not None
+    assert r2 is not None
+    assert r1.border_box.height == 25.0
+    assert r2.border_box.height == 75.0
+
+    # Collapsed row gets 0 height
+    _, root_col = _layout_px(
+        '<table height="100" cellspacing="0" cellpadding="0" style="border-spacing:0">'
+        '<tr id="r1"><td style="padding:0"><div style="width:10px;height:10px"></div></td></tr>'
+        '<tr id="rc" style="visibility:collapse"><td style="padding:0"><div style="width:10px;height:20px"></div></td></tr>'
+        "</table>"
+    )
+    r1c = _find_by_id(root_col, "r1")
+    rc = _find_by_id(root_col, "rc")
+    assert r1c is not None
+    assert rc is not None
+    assert r1c.border_box.height == 100.0
+    assert rc.border_box.height == 0.0
+
+    # All-empty rows split equally
+    _, root_emp = _layout_px(
+        '<table height="100" cellspacing="0" cellpadding="0" style="border-spacing:0">'
+        '<tr id="e1"><td style="padding:0"></td></tr>'
+        '<tr id="e2"><td style="padding:0"></td></tr>'
+        "</table>"
+    )
+    e1 = _find_by_id(root_emp, "e1")
+    e2 = _find_by_id(root_emp, "e2")
+    assert e1 is not None
+    assert e2 is not None
+    assert e1.border_box.height == 50.0
+    assert e2.border_box.height == 50.0
+
+
+def test_phase6_text_mode_adjacent_columns_always_get_gap() -> None:
+    assert (
+        _render_text(
+            '<table cellspacing="0" cellpadding="0"><tr><td>alpha</td><td>beta</td></tr></table>',
+            columns=40,
+        )
+        == "alpha beta"
+    )
+    assert (
+        _render_text(
+            '<div style="display:table"><div style="display:table-cell">one</div><div style="display:table-cell">two</div></div>',
+            columns=40,
+        )
+        == "one two"
+    )
+    # Zero-width spacer column adds no extra gap between A and B
+    assert (
+        _render_text(
+            '<table cellspacing="0" cellpadding="0"><tr><td>A</td><td style="width:0"></td><td>B</td></tr></table>',
+            columns=40,
+        )
+        == "A B"
+    )
+    # Spanning cell aligns with columns below
+    assert (
+        _render_text(
+            '<table cellspacing="0" cellpadding="0"><tr><td colspan="2">AB_CD</td></tr><tr><td>L</td><td>R</td></tr></table>',
+            columns=40,
+        )
+        == "AB_CD\nL   R"
+    )
