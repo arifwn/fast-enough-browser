@@ -602,7 +602,7 @@ def _apply_flex_static(
     mb_v: float,
 ) -> tuple[float, float]:
     """Adjust auto-inset static position for an abs-pos child of a flex container."""
-    if flex_parent is None:
+    if flex_parent is None or not flex_parent.is_flex:
         return cur_bx, cur_by
     fstyle = flex_parent.style
     fdir = fstyle["flex-direction"]
@@ -953,8 +953,10 @@ def layout_positioned_tree(
                 )
 
                 # Walk regular children (including inline-blocks and inline replaced boxes).
-                child_flex_parent = (
-                    box if isinstance(box, BlockBox) and box.is_flex else None
+                child_fg_parent = (
+                    box
+                    if isinstance(box, BlockBox) and (box.is_flex or box.is_grid)
+                    else None
                 )
                 for child in reversed(box.children):
                     walk.append(
@@ -971,7 +973,7 @@ def layout_positioned_tree(
                             cur_sticky_view,
                             cb,
                             None,
-                            child_flex_parent if child.is_abs_pos else None,
+                            child_fg_parent if child.is_abs_pos else None,
                         )
                     )
             continue
@@ -981,6 +983,18 @@ def layout_positioned_tree(
             abs_queue.popleft()
         )
         abox.paint_clip = p_clip
+        if (
+            flex_parent is not None
+            and flex_parent.is_grid
+            and abox.style["position"] == "absolute"
+            and (
+                flex_parent.style["position"] != "static"
+                or flex_parent.style["transform"] != "none"
+            )
+        ):
+            from .grid import resolve_abspos_grid_area
+
+            cb_rect = resolve_abspos_grid_area(flex_parent, abox)
         sx, sy = static_pos.get(id(abox), (cb_rect.x, cb_rect.y))
 
         if isinstance(abox, ReplacedBox):

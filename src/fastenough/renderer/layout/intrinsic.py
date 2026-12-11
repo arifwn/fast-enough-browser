@@ -528,9 +528,10 @@ def compute_intrinsic_sizes(
                                                 ):
                                                     stack.append(("enter", cell))
                 continue
-            if cur.is_flex:
+            if cur.is_flex or cur.is_grid:
                 stack.append(("exit", cur))
-                for item in reversed(cur.flex_items):
+                items = cur.grid_items if cur.is_grid else cur.flex_items
+                for item in reversed(items):
                     if id(item) not in cache:
                         stack.append(("enter", item))
                 continue
@@ -556,6 +557,11 @@ def compute_intrinsic_sizes(
             from .table import compute_table_intrinsic_sizes
 
             cache[cid] = compute_table_intrinsic_sizes(cur, measurer, cache)
+            continue
+        if cur.is_grid:
+            from .grid import compute_grid_intrinsic_sizes
+
+            cache[cid] = compute_grid_intrinsic_sizes(cur, measurer, cache)
             continue
         if cur.is_flex:
             is_row = cur.style["flex-direction"] in ("row", "row-reverse")

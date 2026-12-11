@@ -2073,7 +2073,7 @@ class TextBackend:
                 child_clip = (
                     _intersect_cell_clip(clip, box) if box.overflow_clip else clip
                 )
-                if not box.is_flex:
+                if not (box.is_flex or box.is_grid):
                     for child in reversed(box.children):
                         if (
                             not child.out_of_flow
@@ -2151,7 +2151,7 @@ class TextBackend:
                 child_clip = (
                     _intersect_cell_clip(clip, box) if box.overflow_clip else clip
                 )
-                if not box.is_flex:
+                if not (box.is_flex or box.is_grid):
                     for child in reversed(box.children):
                         if (
                             not child.out_of_flow
@@ -2184,7 +2184,7 @@ class TextBackend:
                     if isinstance(box, BlockBox) and box.overflow_clip
                     else clip
                 )
-                if not (isinstance(box, BlockBox) and box.is_flex):
+                if not (isinstance(box, BlockBox) and (box.is_flex or box.is_grid)):
                     for child in reversed(box.children):
                         if child.is_float:
                             if not (
@@ -2246,8 +2246,9 @@ class TextBackend:
                     _intersect_cell_clip(clip, box) if box.overflow_clip else clip
                 )
                 _draw_hr_and_marker(box, cur_ul, cur_st, cur_lkey, cur_lurl, child_clip)
-                if box.is_flex:
-                    for item in reversed(box.flex_items):
+                if box.is_flex or box.is_grid:
+                    items = box.grid_items if box.is_grid else box.flex_items
+                    for item in reversed(items):
                         if not (is_stacking_tree and is_stacking_participant(item)):
                             paint_stack.append(
                                 (
@@ -2327,8 +2328,9 @@ class TextBackend:
             child_clip = _intersect_cell_clip(clip, box) if box.overflow_clip else clip
             _draw_hr_and_marker(box, cur_ul, cur_st, cur_lkey, cur_lurl, child_clip)
 
-            if box.is_flex:
-                for item in reversed(box.flex_items):
+            if box.is_flex or box.is_grid:
+                items = box.grid_items if box.is_grid else box.flex_items
+                for item in reversed(items):
                     if not (is_stacking_tree and is_stacking_participant(item)):
                         paint_stack.append(
                             (

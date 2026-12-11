@@ -23,6 +23,7 @@ from ..geometry import Edges, Rect
 from ._lengths import has_percentage as _has_percentage
 from .flex import layout_flex_container
 from .float import FloatContext, FloatEnv, logical_float_side
+from .grid import layout_grid_container
 from .inline import layout_inline
 from .intrinsic import IntrinsicSizes, compute_intrinsic_sizes, resolve_fit_content
 from .position import layout_positioned_tree
@@ -70,7 +71,13 @@ def _resolve_overflow_propagation(root: BlockBox) -> BlockBox:
 def _establishes_bfc(box: BlockBox, is_root: bool, *, overflow_bfc: bool) -> bool:
     """Whether ``box`` establishes a block formatting context (CSS 2.2 §9.4.1)."""
     # Floats, abspos, table-cell, and flex/grid items will slot in here in steps 2b-5.
-    if is_root or box.is_inline_block or box.out_of_flow:
+    if (
+        is_root
+        or box.is_inline_block
+        or box.out_of_flow
+        or box.is_flex_item
+        or box.is_grid_item
+    ):
         return True
     if box.table_role in ("wrapper", "table", "cell", "caption"):
         return True
@@ -1576,7 +1583,7 @@ def _frame(
                 box.has_float
                 or (
                     isinstance(box, BlockBox)
-                    and (box.is_flex or box.table_role == "wrapper")
+                    and (box.is_flex or box.is_grid or box.table_role == "wrapper")
                 )
             )
             and box is not root
@@ -1713,6 +1720,15 @@ def _frame(
             oy = st.mar_t if (is_root and abs_size is None) else 0.0
             return (
                 yield layout_flex_container(
+                    ctx, box, st, ox, oy, is_root, _Frame, _frame
+                )
+            )
+
+        if box is root and isinstance(box, BlockBox) and box.is_grid:
+            ox = st.mar_l if (is_root and abs_size is None) else 0.0
+            oy = st.mar_t if (is_root and abs_size is None) else 0.0
+            return (
+                yield layout_grid_container(
                     ctx, box, st, ox, oy, is_root, _Frame, _frame
                 )
             )

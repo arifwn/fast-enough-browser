@@ -974,3 +974,151 @@ def test_hostile_table_values_bounded_and_finite() -> None:
     assert elapsed < 2.0
     assert grid.truncated is True
     assert len(grid.rows) <= 200
+
+
+@pytest.mark.parametrize("flow", ["row", "row dense"])
+def test_grid_auto_placed_items_scale_linearly(flow: str) -> None:
+    def make_doc(n: int) -> dom.Document:
+        items = "".join(f"<div>{i}</div>" for i in range(n))
+        return dom.parse(
+            f'<body style="margin:0"><div style="display:grid;grid-template-columns:repeat(3,1fr);grid-auto-flow:{flow}">{items}</div></body>'
+        )
+
+    small_doc = make_doc(1_000)
+    large_doc = make_doc(4_000)
+
+    def run(doc: dom.Document) -> None:
+        page = renderer.Page(doc)
+        page.layout(width=300.0)
+        page.display_list(width=300.0)
+
+    small_t, large_t = _best_times(run, small_doc, large_doc)
+    assert large_t < small_t * 8.0, (
+        f"4x grid ({flow}) took {large_t / small_t:.2f}x as long"
+    )
+    run(make_doc(10_000))
+
+
+def test_grid_auto_fill_scales_linearly() -> None:
+    def make_doc(n: int) -> dom.Document:
+        items = "".join(f"<div>{i}</div>" for i in range(n))
+        return dom.parse(
+            f'<body style="margin:0"><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr))">{items}</div></body>'
+        )
+
+    small_doc = make_doc(1_000)
+    large_doc = make_doc(4_000)
+
+    def run(doc: dom.Document) -> None:
+        page = renderer.Page(doc)
+        page.layout(width=500.0)
+        page.display_list(width=500.0)
+
+    small_t, large_t = _best_times(run, small_doc, large_doc)
+    assert large_t < small_t * 8.0, (
+        f"4x auto-fill grid took {large_t / small_t:.2f}x as long"
+    )
+    run(make_doc(10_000))
+
+
+def test_nested_grids_scale_linearly() -> None:
+    def make_doc(n: int) -> dom.Document:
+        open_tags = '<div style="display:grid;grid-template-columns:1fr">' * n
+        close_tags = "</div>" * n
+        return dom.parse(f'<body style="margin:0">{open_tags}leaf{close_tags}</body>')
+
+    small_doc = make_doc(1_000)
+    large_doc = make_doc(4_000)
+
+    def run(doc: dom.Document) -> None:
+        page = renderer.Page(doc)
+        page.layout(width=400.0)
+        page.display_list(width=400.0)
+
+    small_t, large_t = _best_times(run, small_doc, large_doc)
+    assert large_t < small_t * 8.0, (
+        f"4x nested grids took {large_t / small_t:.2f}x as long"
+    )
+    run(make_doc(10_000))
+
+
+def test_grid_random_spans_and_order_scale_linearly() -> None:
+    import random
+
+    def make_doc(n: int) -> dom.Document:
+        rng = random.Random(20261211)
+        items = []
+        for _ in range(n):
+            cs = rng.randint(1, 5)
+            rs = rng.randint(1, 5)
+            ord_v = rng.randint(-50, 50)
+            items.append(
+                f'<div style="grid-column:span {cs};grid-row:span {rs};order:{ord_v}">c</div>'
+            )
+        return dom.parse(
+            f'<body style="margin:0"><div style="display:grid;grid-template-columns:repeat(8,1fr)">{"".join(items)}</div></body>'
+        )
+
+    small_doc = make_doc(1_000)
+    large_doc = make_doc(4_000)
+
+    def run(doc: dom.Document) -> None:
+        page = renderer.Page(doc)
+        page.layout(width=400.0)
+        page.display_list(width=400.0)
+
+    small_t, large_t = _best_times(run, small_doc, large_doc)
+    assert large_t < small_t * 8.0, (
+        f"4x random-span/order grid took {large_t / small_t:.2f}x as long"
+    )
+    run(make_doc(10_000))
+
+
+def test_grid_1000_full_span_items_in_1000_cols() -> None:
+    items = "".join('<div style="grid-column:1 / -1">x</div>' for _ in range(1_000))
+    doc = dom.parse(
+        f'<body style="margin:0"><div style="display:grid;grid-template-columns:repeat(1000,1fr)">{items}</div></body>'
+    )
+    t0 = time.monotonic()
+    page = renderer.Page(doc)
+    page.layout(width=1000.0)
+    page.display_list(width=1000.0)
+    assert time.monotonic() - t0 < 2.0
+
+
+def test_hostile_grid_values_bounded_and_finite() -> None:
+    import math
+
+    html = """
+    <body style="margin:0">
+      <div style="display:grid;grid-template-columns:repeat(100000, 1px);grid-auto-rows:1e9px;gap:1e9px">
+        <div style="grid-row:100000;grid-column:-100000 / 100000">a</div>
+        <div style="grid-area:1 / 1 / 10001 / 10001">b</div>
+        <div style="grid-column:span 100000">c</div>
+      </div>
+      <div style="display:grid;grid-template-columns:1e9px 1e300fr 1e-300fr">
+        <div>d</div><div>e</div><div>f</div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill, 0.001px);width:200px">
+        <div>g</div>
+      </div>
+    </body>
+    """
+    t0 = time.monotonic()
+    page = renderer.Page(dom.parse(html), viewport_width=200.0, viewport_height=200.0)
+    root = page.layout(width=200.0)
+    stack = [root]
+    while stack:
+        box = stack.pop()
+        bb = box.border_box
+        assert all(math.isfinite(v) for v in (bb.x, bb.y, bb.width, bb.height))
+        if hasattr(box, "children"):
+            stack.extend(box.children)
+    buf = renderer.RasterBackend(200, 200)
+    page.paint(buf)
+    grid = renderer.TextBackend(
+        columns=40, max_rows=200, max_width=200, max_cells=10_000
+    ).render(page)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 3.0
+    assert len(grid.rows) <= 200

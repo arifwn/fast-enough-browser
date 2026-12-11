@@ -1145,7 +1145,7 @@ def paint_box_tree(
                     if clip_rect is not None:
                         _push_clip(commands, clip_rect)
                         sc_stack.append(("pop_clip",))
-                if not box.is_flex:
+                if not (box.is_flex or box.is_grid):
                     for child in reversed(box.children):
                         if (
                             not child.out_of_flow
@@ -1188,7 +1188,7 @@ def paint_box_tree(
                     if clip_rect is not None:
                         _push_clip(commands, clip_rect)
                         sc_stack.append(("pop_clip",))
-                if not box.is_flex:
+                if not (box.is_flex or box.is_grid):
                     for child in reversed(box.children):
                         if (
                             not child.out_of_flow
@@ -1211,7 +1211,7 @@ def paint_box_tree(
                     if clip_rect is not None:
                         _push_clip(commands, clip_rect)
                         sc_stack.append(("pop_clip",))
-                if not (isinstance(box, BlockBox) and box.is_flex):
+                if not (isinstance(box, BlockBox) and (box.is_flex or box.is_grid)):
                     for child in reversed(box.children):
                         if child.is_float:
                             if not is_stacking_participant(child):
@@ -1287,8 +1287,9 @@ def paint_box_tree(
                         _push_clip(commands, clip_rect)
                         sc_stack.append(("pop_clip",))
                 _emit_outside_marker(box)
-                if box.is_flex:
-                    for item in reversed(box.flex_items):
+                if box.is_flex or box.is_grid:
+                    items = box.grid_items if box.is_grid else box.flex_items
+                    for item in reversed(items):
                         if not is_stacking_participant(item):
                             sc_stack.append(("subtree", item, None, ()))
                 else:
@@ -1374,7 +1375,7 @@ def paint_box_tree(
                 if clip_rect is not None:
                     _push_clip(commands, clip_rect)
                     work_stack.append(("pop_clip",))
-            if not (isinstance(box, BlockBox) and box.is_flex):
+            if not (isinstance(box, BlockBox) and (box.is_flex or box.is_grid)):
                 for child in reversed(box.children):
                     if child.is_float:
                         work_stack.append(("subtree", child, None, ()))
@@ -1412,7 +1413,7 @@ def paint_box_tree(
                 if clip_rect is not None:
                     _push_clip(commands, clip_rect)
                     work_stack.append(("pop_clip",))
-            if not box.is_flex:
+            if not (box.is_flex or box.is_grid):
                 for child in reversed(box.children):
                     if not child.is_float and (
                         (isinstance(child, BlockBox) and not child.is_inline_block)
@@ -1478,8 +1479,9 @@ def paint_box_tree(
                             )
                         )
 
-            if box.is_flex:
-                for item in reversed(box.flex_items):
+            if box.is_flex or box.is_grid:
+                items = box.grid_items if box.is_grid else box.flex_items
+                for item in reversed(items):
                     work_stack.append(("subtree", item, None, ()))
             else:
                 for child in reversed(box.children):

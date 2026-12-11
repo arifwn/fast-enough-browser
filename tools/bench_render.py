@@ -375,6 +375,48 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(f"Tables:      {table_t * 1000:7.2f} ms (200x5 data + 30 nested layout)")
 
+    # Grid-heavy benchmark (step 5): card grids, areas page, and nested grids.
+    grid_cards = "".join(
+        f'<div class="card"><h4>Card {i}</h4><p>Text {i}</p></div>' for i in range(180)
+    )
+    grid_nested = "".join(
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px">'
+        '<div style="display:grid;grid-template-columns:1fr">L</div>'
+        "<div>R</div></div>"
+        for _ in range(40)
+    )
+    grid_html = (
+        "<!doctype html><html><head><style>"
+        "body{margin:8px}"
+        ".hg{display:grid;grid-template-columns:140px 1fr 140px;grid-template-rows:32px 1fr 32px;"
+        'grid-template-areas:"h h h" "n m a" "f f f";gap:8px;min-height:160px}'
+        ".cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}"
+        ".card{padding:8px;border:1px solid #ccc}"
+        "</style></head><body>"
+        '<div class="hg">'
+        '<header style="grid-area:h">Header</header>'
+        '<nav style="grid-area:n">Nav</nav>'
+        '<main style="grid-area:m">Main</main>'
+        '<aside style="grid-area:a">Aside</aside>'
+        '<footer style="grid-area:f">Footer</footer>'
+        "</div>"
+        f'<div class="cards">{grid_cards}</div>'
+        f"{grid_nested}"
+        "</body></html>"
+    )
+    grid_doc = dom.parse(grid_html)
+    grid_page = renderer.Page(
+        grid_doc, viewport_width=1024.0, viewport_height=768.0, measurer=bmp_measurer
+    )
+    grid_t, _ = _best_of(
+        lambda: (
+            grid_page._layouts.clear(),
+            grid_page._display_lists.clear(),
+            grid_page.display_list(width=1024.0, measurer=bmp_measurer),
+        )
+    )
+    print(f"Grid:        {grid_t * 1000:7.2f} ms (areas + 180 cards + 40 nested)")
+
     if args.profile or layout_t > cascade_t or text_t > cascade_t:
         print("\nProfiling layout + text render:")
         prof = cProfile.Profile()

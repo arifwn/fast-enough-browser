@@ -66,6 +66,7 @@ _INLINE_BLOCK_DISPLAYS = frozenset(
     {"inline-block", "inline-flex", "inline-grid", "inline-table"}
 )
 _FLEX_DISPLAYS = frozenset({"flex", "inline-flex"})
+_GRID_DISPLAYS = frozenset({"grid", "inline-grid"})
 _TABLE_ROLE_MAP: dict[str, str] = {
     "table": "table",
     "inline-table": "table",
@@ -297,6 +298,7 @@ class Box:
         "is_abs_pos",
         "is_flex_item",
         "is_float",
+        "is_grid_item",
         "margin",
         "padding",
         "paint_clip",
@@ -321,6 +323,7 @@ class Box:
         self.is_float: bool = False
         self.is_abs_pos: bool = False
         self.is_flex_item: bool = False
+        self.is_grid_item: bool = False
         self.abs_static_inline: bool = False
         # Whether a float lives in this box's subtree without crossing a
         # box that always establishes a block formatting context.
@@ -451,8 +454,11 @@ class BlockBox(Box):
 
     __slots__ = (
         "flex_items",
+        "grid_geometry",
+        "grid_items",
         "is_anonymous",
         "is_flex",
+        "is_grid",
         "is_inline_block",
         "lines",
         "marker",
@@ -473,6 +479,7 @@ class BlockBox(Box):
         is_anonymous: bool = False,
         is_inline_block: bool = False,
         is_flex: bool = False,
+        is_grid: bool = False,
         pseudo_element: str | None = None,
         table_role: str | None = None,
         table_span: int = 1,
@@ -484,6 +491,9 @@ class BlockBox(Box):
         self.is_inline_block = is_inline_block
         self.is_flex = is_flex
         self.flex_items: list[Box] = []
+        self.is_grid = is_grid
+        self.grid_items: list[Box] = []
+        self.grid_geometry: Any = None
         self.pseudo_element = pseudo_element
         self.table_role = table_role
         self.table_span = table_span
@@ -578,7 +588,7 @@ def _creates_stacking_context_style(style: Mapping[str, Any]) -> bool:
 def _box_needs_stacking(box: Box) -> bool:
     if box.has_stacking or box.is_abs_pos:
         return True
-    if box.is_flex_item and box.style["z-index"] != "auto":
+    if (box.is_flex_item or box.is_grid_item) and box.style["z-index"] != "auto":
         return True
     if isinstance(box, (BlockBox, InlineBox, ReplacedBox)):
         if box.style["position"] != "static":
@@ -626,19 +636,21 @@ def _adopt(parent: Box, child: Box) -> None:
         parent.has_float = True
     if child.is_float or (
         child.has_paint_float
-        and not child.is_flex_item
+        and not (child.is_flex_item or child.is_grid_item)
         and not (isinstance(child, BlockBox) and child.is_inline_block)
     ):
         parent.has_paint_float = True
     if child.is_abs_pos or child.has_abs_pos:
         parent.has_abs_pos = True
-    if child.has_stacking or (child.is_flex_item and child.style["z-index"] != "auto"):
+    if child.has_stacking or (
+        (child.is_flex_item or child.is_grid_item) and child.style["z-index"] != "auto"
+    ):
         parent.has_stacking = True
 
 
 def _always_bfc(box: Box) -> bool:
     """Whether ``box`` always establishes a BFC, so floats inside stay inside."""
-    if box.is_flex_item:
+    if box.is_flex_item or box.is_grid_item:
         return True
     if isinstance(box, BlockBox):
         if box.table_role in ("wrapper", "table", "cell", "caption"):
@@ -788,6 +800,7 @@ def _pseudo_box(
     quote_depth: list[int],
     parent_style: Mapping[str, Any] | None = None,
     parent_is_flex: bool = False,
+    parent_is_grid: bool = False,
 ) -> Box | None:
     """Build a ``::before`` or ``::after`` box if ``content`` generates one."""
     pstyle = resolver.computed_style(element, pseudo)
@@ -807,22 +820,25 @@ def _pseudo_box(
                 resolver, element, parent_style, pseudo
             )
         return abs_box
-    if pstyle["float"] != "none" and not parent_is_flex:
+    parent_is_fg = parent_is_flex or parent_is_grid
+    if pstyle["float"] != "none" and not parent_is_fg:
         floated = BlockBox(element, pstyle, pseudo_element=pseudo, children=[text_box])
         floated.is_float = True
         if pstyle["position"] != "static" or _creates_stacking_context_style(pstyle):
             floated.has_stacking = True
         return floated
     is_flex_pseudo = pdisplay in _FLEX_DISPLAYS
+    is_grid_pseudo = pdisplay in _GRID_DISPLAYS
     raw_table_role = _TABLE_ROLE_MAP.get(pdisplay)
     pseudo_table_role = (
-        raw_table_role if raw_table_role is not None and not parent_is_flex else None
+        raw_table_role if raw_table_role is not None and not parent_is_fg else None
     )
-    if pdisplay in _BLOCK_DISPLAYS or parent_is_flex:
+    if pdisplay in _BLOCK_DISPLAYS or parent_is_fg:
         b: Box = BlockBox(
             element,
             pstyle,
             is_flex=is_flex_pseudo,
+            is_grid=is_grid_pseudo,
             pseudo_element=pseudo,
             table_role=pseudo_table_role,
             children=[text_box],
@@ -833,6 +849,7 @@ def _pseudo_box(
             pstyle,
             is_inline_block=True,
             is_flex=is_flex_pseudo,
+            is_grid=is_grid_pseudo,
             pseudo_element=pseudo,
             table_role=pseudo_table_role,
             children=[text_box],
@@ -841,10 +858,12 @@ def _pseudo_box(
         b = InlineBox(element, pstyle, pseudo_element=pseudo, children=[text_box])
     if parent_is_flex:
         b.is_flex_item = True
+    if parent_is_grid:
+        b.is_grid_item = True
     if (
         pstyle["position"] != "static"
         or _creates_stacking_context_style(pstyle)
-        or (parent_is_flex and pstyle["z-index"] != "auto")
+        or (parent_is_fg and pstyle["z-index"] != "auto")
     ):
         b.has_stacking = True
     if isinstance(b, BlockBox) and b.table_role == "table":
@@ -884,11 +903,15 @@ def _propagate_inline_run_flags(target: Box, run: list[Box]) -> None:
     target.has_stacking = any(b.has_stacking for b in run)
 
 
-def _finalize_flex_children(block: BlockBox) -> None:
-    """Wrap inline runs in anonymous block flex items and record ``flex_items``."""
+def _finalize_flex_or_grid_children(block: BlockBox) -> None:
+    """Wrap inline runs in anonymous block items and record ``flex_items``/``grid_items``."""
     children = block.children
+    is_grid = block.is_grid
     if not children:
-        block.flex_items = []
+        if is_grid:
+            block.grid_items = []
+        else:
+            block.flex_items = []
         return
 
     new_children: list[Box] = []
@@ -908,7 +931,10 @@ def _finalize_flex_children(block: BlockBox) -> None:
                 is_anonymous=True,
                 children=list(inline_run),
             )
-            wrapper.is_flex_item = True
+            if is_grid:
+                wrapper.is_grid_item = True
+            else:
+                wrapper.is_flex_item = True
             _propagate_inline_run_flags(wrapper, wrapper.children)
             new_children.append(wrapper)
         inline_run.clear()
@@ -916,7 +942,9 @@ def _finalize_flex_children(block: BlockBox) -> None:
     for child in children:
         if child.is_abs_pos:
             new_children.append(child)
-        elif isinstance(child, (BlockBox, ReplacedBox)) and child.is_flex_item:
+        elif isinstance(child, (BlockBox, ReplacedBox)) and (
+            child.is_grid_item if is_grid else child.is_flex_item
+        ):
             _flush_run()
             new_children.append(child)
         else:
@@ -929,7 +957,10 @@ def _finalize_flex_children(block: BlockBox) -> None:
     for child in new_children:
         if child.is_abs_pos:
             continue
-        child.is_flex_item = True
+        if is_grid:
+            child.is_grid_item = True
+        else:
+            child.is_flex_item = True
         if child.style["z-index"] != "auto":
             child.has_stacking = True
             block.has_stacking = True
@@ -941,7 +972,10 @@ def _finalize_flex_children(block: BlockBox) -> None:
         items.sort(key=lambda item: item.style["order"])
 
     block.children = new_children
-    block.flex_items = items
+    if is_grid:
+        block.grid_items = items
+    else:
+        block.flex_items = items
 
 
 def _is_irrelevant_table_ws(box: Box) -> bool:
@@ -1175,6 +1209,7 @@ def _wrap_table_box(
     wrapper.is_float = table_box.is_float
     wrapper.is_abs_pos = table_box.is_abs_pos
     wrapper.is_flex_item = table_box.is_flex_item
+    wrapper.is_grid_item = table_box.is_grid_item
     wrapper.abs_static_inline = table_box.abs_static_inline
     wrapper.block_align = block_align
 
@@ -1183,6 +1218,7 @@ def _wrap_table_box(
     table_box.is_float = False
     table_box.is_abs_pos = False
     table_box.is_flex_item = False
+    table_box.is_grid_item = False
     table_box.abs_static_inline = False
     table_box.block_align = None
     # Stacking/positioning properties moved to the wrapper.
@@ -1200,7 +1236,10 @@ def _wrap_table_box(
     wrapper.has_abs_pos = False
     wrapper.has_stacking = (
         wrapper.is_abs_pos
-        or (wrapper.is_flex_item and orig_style["z-index"] != "auto")
+        or (
+            (wrapper.is_flex_item or wrapper.is_grid_item)
+            and orig_style["z-index"] != "auto"
+        )
         or orig_style["position"] != "static"
         or _creates_stacking_context_style(orig_style)
     )
@@ -1494,6 +1533,8 @@ def build_box_tree(
                 parent_style=el_style,
                 parent_is_flex=isinstance(target_parent, BlockBox)
                 and target_parent.is_flex,
+                parent_is_grid=isinstance(target_parent, BlockBox)
+                and target_parent.is_grid,
             )
             if after_box is not None:
                 _adopt(target_parent, after_box)
@@ -1502,8 +1543,8 @@ def build_box_tree(
                 list_counters.pop()
 
             if isinstance(box, BlockBox):
-                if box.is_flex:
-                    _finalize_flex_children(box)
+                if box.is_flex or box.is_grid:
+                    _finalize_flex_or_grid_children(box)
                 elif box.table_role == "column":
                     _finalize_table_column(box)
                 elif box.table_role == "column-group":
@@ -1518,7 +1559,8 @@ def build_box_tree(
                         and not box.is_float
                         and not box.is_abs_pos
                         and not (
-                            isinstance(parent_box, BlockBox) and parent_box.is_flex
+                            isinstance(parent_box, BlockBox)
+                            and (parent_box.is_flex or parent_box.is_grid)
                         )
                     )
                     b_align = box.block_align
@@ -1573,6 +1615,8 @@ def build_box_tree(
         local_name = node.local_name
 
         parent_is_flex = isinstance(parent_box, BlockBox) and parent_box.is_flex
+        parent_is_grid = isinstance(parent_box, BlockBox) and parent_box.is_grid
+        parent_is_fg = parent_is_flex or parent_is_grid
 
         if display == "contents":
             children = list(node.child_nodes)
@@ -1586,12 +1630,13 @@ def build_box_tree(
                 quote_depth,
                 parent_style=parent_style,
                 parent_is_flex=parent_is_flex,
+                parent_is_grid=parent_is_grid,
             )
             if before_box is not None:
                 _adopt(parent_box, before_box)
             stack.append(("exit", node, None, parent_box, el_style, pushed_list))
             child_align = (
-                None if parent_is_flex else (_align_for_element(node) or block_align)
+                None if parent_is_fg else (_align_for_element(node) or block_align)
             )
             for child in reversed(children):
                 stack.append(("enter", child, parent_box, el_style, child_align))
@@ -1603,18 +1648,19 @@ def build_box_tree(
         )
         is_float = (
             not is_abs_pos
-            and not parent_is_flex
+            and not parent_is_fg
             and el_style["float"] != "none"
             and parent_box is not dummy_parent
         )
         if local_name == "br":
-            if parent_is_flex and not is_abs_pos:
+            if parent_is_fg and not is_abs_pos:
                 br_box = BlockBox(
                     node,
                     el_style,
                     children=[LineBreakBox(node, el_style)],
                 )
-                br_box.is_flex_item = True
+                br_box.is_flex_item = parent_is_flex
+                br_box.is_grid_item = parent_is_grid
                 br_box.has_stacking = style_stacking or (el_style["z-index"] != "auto")
                 _adopt(parent_box, br_box)
             else:
@@ -1635,13 +1681,15 @@ def build_box_tree(
                     is_block=(display in _BLOCK_DISPLAYS)
                     or is_float
                     or is_abs_pos
-                    or parent_is_flex,
+                    or parent_is_fg,
                 )
                 replaced.is_float = is_float
                 replaced.is_abs_pos = is_abs_pos
                 replaced.is_flex_item = parent_is_flex and not is_abs_pos
+                replaced.is_grid_item = parent_is_grid and not is_abs_pos
                 replaced.has_stacking = style_stacking or (
-                    replaced.is_flex_item and el_style["z-index"] != "auto"
+                    (replaced.is_flex_item or replaced.is_grid_item)
+                    and el_style["z-index"] != "auto"
                 )
                 if is_abs_pos:
                     replaced.abs_static_inline = _pre_blockify_inline(
@@ -1652,6 +1700,7 @@ def build_box_tree(
                     and not is_float
                     and not is_abs_pos
                     and not replaced.is_flex_item
+                    and not replaced.is_grid_item
                     and block_align is not None
                     and not _has_applicable_align(node)
                 ):
@@ -1661,13 +1710,15 @@ def build_box_tree(
                 alt = node.get_attribute("alt")
                 if alt:
                     alt_text = TextBox(node, el_style, f"[{alt}]")
-                    if is_float or is_abs_pos or (parent_is_flex and not is_abs_pos):
+                    if is_float or is_abs_pos or (parent_is_fg and not is_abs_pos):
                         alt_box = BlockBox(node, el_style)
                         alt_box.is_float = is_float
                         alt_box.is_abs_pos = is_abs_pos
                         alt_box.is_flex_item = parent_is_flex and not is_abs_pos
+                        alt_box.is_grid_item = parent_is_grid and not is_abs_pos
                         alt_box.has_stacking = style_stacking or (
-                            alt_box.is_flex_item and el_style["z-index"] != "auto"
+                            (alt_box.is_flex_item or alt_box.is_grid_item)
+                            and el_style["z-index"] != "auto"
                         )
                         if is_abs_pos:
                             alt_box.abs_static_inline = _pre_blockify_inline(
@@ -1682,10 +1733,11 @@ def build_box_tree(
         is_block = display in _BLOCK_DISPLAYS
         is_inline_block = display in _INLINE_BLOCK_DISPLAYS
         is_flex = display in _FLEX_DISPLAYS
+        is_grid = display in _GRID_DISPLAYS
         raw_table_role = _TABLE_ROLE_MAP.get(display)
         if raw_table_role is not None and (
             raw_table_role == "table"
-            or (not is_float and not is_abs_pos and not parent_is_flex)
+            or (not is_float and not is_abs_pos and not parent_is_fg)
         ):
             table_role: str | None = raw_table_role
             table_span, table_rowspan = _parse_html_table_spans(node, raw_table_role)
@@ -1700,21 +1752,23 @@ def build_box_tree(
                     is_inline_block
                     and not is_float
                     and not is_abs_pos
-                    and not parent_is_flex
+                    and not parent_is_fg
                 ),
                 is_flex=is_flex,
+                is_grid=is_grid,
                 table_role=table_role,
                 table_span=table_span,
                 table_rowspan=table_rowspan,
             )
-            if (is_block or is_inline_block or is_float or is_abs_pos or parent_is_flex)
+            if (is_block or is_inline_block or is_float or is_abs_pos or parent_is_fg)
             else InlineBox(node, el_style)
         )
         box.is_float = is_float
         box.is_abs_pos = is_abs_pos
         box.is_flex_item = parent_is_flex and not is_abs_pos
+        box.is_grid_item = parent_is_grid and not is_abs_pos
         box.has_stacking = style_stacking or (
-            box.is_flex_item and el_style["z-index"] != "auto"
+            (box.is_flex_item or box.is_grid_item) and el_style["z-index"] != "auto"
         )
         if is_abs_pos:
             box.abs_static_inline = _pre_blockify_inline(resolver, node, parent_style)
@@ -1724,6 +1778,7 @@ def build_box_tree(
             and not is_float
             and not is_abs_pos
             and not box.is_flex_item
+            and not box.is_grid_item
             and block_align is not None
             and not _has_applicable_align(node)
         ):
@@ -1777,12 +1832,15 @@ def build_box_tree(
             quote_depth,
             parent_style=el_style,
             parent_is_flex=is_flex,
+            parent_is_grid=is_grid,
         )
         if before_box is not None:
             _adopt(box, before_box)
 
         stack.append(("exit", node, box, parent_box, el_style, pushed_list))
-        child_align = None if is_flex else (_align_for_element(node) or block_align)
+        child_align = (
+            None if (is_flex or is_grid) else (_align_for_element(node) or block_align)
+        )
         for child in reversed(list(node.child_nodes)):
             stack.append(("enter", child, box, el_style, child_align))
 
