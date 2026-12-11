@@ -80,7 +80,7 @@ Development uses the latest CPython (pinned in `.tool-versions`), while the publ
 - Ruff's `target-version` is the oldest supported version (`py311`), so `ruff check .` reports syntax that older interpreters reject, such as `type X = ...` aliases or an unparenthesized `except A, B:`.
 - Every module that has annotations starts with `from __future__ import annotations`. Python 3.11 to 3.13 evaluate annotations when a function or class is defined, so an annotation naming a class defined later in the module raises `NameError` at import time there.
 
-When a CPython version reaches its end of life, raise `requires-python`, ruff's `target-version` and the version classifiers together.
+When a CPython version reaches its end of life, raise `requires-python` and ruff's `target-version` together (the classifiers do not list individual versions; `requires-python = ">=3.11"` is the only place the range lives).
 
 ## Releasing
 
