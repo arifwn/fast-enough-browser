@@ -1356,8 +1356,22 @@ def _size_tracks(
     total_gaps = _span_gap(0, n)
 
     # §11.6 Maximize tracks.
+    maximize_size: float | None = None
     if constraint == "definite" and container_size is not None:
-        free = container_size - sum(t.base_size for t in tracks) - total_gaps
+        maximize_size = container_size
+    elif constraint == "indefinite" and max_size is not None:
+        # The free space is infinite, unless growing every track to its limit
+        # would make the grid larger than its max size (``min-*`` wins over
+        # ``max-*``): then redo with the available space at that max size.
+        limit = max_size if min_size is None else max(max_size, min_size)
+        grown = sum(
+            t.base_size if t.collapsed else max(t.base_size, t.growth_limit)
+            for t in tracks
+        )
+        if grown + total_gaps > limit:
+            maximize_size = limit
+    if maximize_size is not None:
+        free = maximize_size - sum(t.base_size for t in tracks) - total_gaps
         if free > 1e-9:
             grow = [
                 k

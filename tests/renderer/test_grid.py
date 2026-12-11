@@ -808,6 +808,37 @@ def test_min_height_in_track_sizing() -> None:
     assert (g["a"][2], g["b"][2]) == (150.0, 150.0)
 
 
+def test_maximize_tracks_redone_at_max_height() -> None:
+    # §11.6: growing the auto rows of an auto-height grid to their growth
+    # limits (100 each) would pass the max-height, so the free space is
+    # redone at 50 and shared equally.
+    g = _geo(
+        "<div id=g style='display:grid;max-height:50px'>"
+        f"<div id=a style='overflow:hidden'>{_d(1, 100)}</div>"
+        f"<div id=b style='overflow:hidden'>{_d(1, 100)}</div></div>",
+        "gab",
+    )
+    assert g["g"][3] == 50.0
+    assert (g["a"][1], g["a"][3]) == (0.0, 25.0)
+    assert (g["b"][1], g["b"][3]) == (25.0, 25.0)
+    # Under the max-height, every row still reaches its growth limit.
+    g = _geo(
+        "<div id=g style='display:grid;max-height:500px'>"
+        f"<div id=a style='overflow:hidden'>{_d(1, 100)}</div>"
+        f"<div id=b style='overflow:hidden'>{_d(1, 100)}</div></div>",
+        "gab",
+    )
+    assert (g["g"][3], g["a"][3], g["b"][3]) == (200.0, 100.0, 100.0)
+    # A min-height above the max-height wins (CSS 2.2 §10.7).
+    g = _geo(
+        "<div id=g style='display:grid;min-height:120px;max-height:50px'>"
+        f"<div id=a style='overflow:hidden'>{_d(1, 100)}</div>"
+        f"<div id=b style='overflow:hidden'>{_d(1, 100)}</div></div>",
+        "gab",
+    )
+    assert (g["g"][3], g["a"][3], g["b"][3]) == (120.0, 60.0, 60.0)
+
+
 def test_grid_placement_never_fails_at_the_limit() -> None:
     from fastenough import renderer
 
