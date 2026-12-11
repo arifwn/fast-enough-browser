@@ -1122,3 +1122,71 @@ def test_hostile_grid_values_bounded_and_finite() -> None:
     elapsed = time.monotonic() - t0
     assert elapsed < 3.0
     assert len(grid.rows) <= 200
+
+
+def _grid_scaling(make_html, small_n: int, large_n: int, label: str, width=400.0):
+    def make_doc(n: int) -> dom.Document:
+        return dom.parse(f'<body style="margin:0">{make_html(n)}</body>')
+
+    small_doc = make_doc(small_n)
+    large_doc = make_doc(large_n)
+
+    def run(doc: dom.Document) -> None:
+        page = renderer.Page(doc)
+        page.layout(width=width)
+        page.display_list(width=width)
+
+    small_t, large_t = _best_times(run, small_doc, large_doc, runs=3)
+    assert large_t < small_t * 8.0, f"4x {label} took {large_t / small_t:.2f}x as long"
+
+
+@pytest.mark.parametrize("axis", ["row", "column"])
+def test_grid_huge_spans_placement_scales_linearly(axis: str) -> None:
+    # Three items spanning N lines of the primary axis in a 2-track grid.
+    flow = "row" if axis == "row" else "column"
+    tracks = "columns" if axis == "row" else "rows"
+
+    def html(n: int) -> str:
+        item = f'<div style="grid-{axis}:span {n}">x</div>'
+        return (
+            f'<div style="display:grid;grid-auto-flow:{flow};'
+            f'grid-template-{tracks}:1fr 1fr">{item * 3}</div>'
+        )
+
+    _grid_scaling(lambda n: html(n), 2_500, 10_000, f"span-N ({axis})")
+
+
+@pytest.mark.parametrize("axis", ["row", "column"])
+def test_grid_many_big_spans_placement_scales_linearly(axis: str) -> None:
+    flow = "row" if axis == "row" else "column"
+    tracks = "columns" if axis == "row" else "rows"
+
+    def html(n: int) -> str:
+        item = f'<div style="grid-{axis}:span 100">x</div>'
+        return (
+            f'<div style="display:grid;grid-auto-flow:{flow};'
+            f'grid-template-{tracks}:repeat(3,1fr)">{item * n}</div>'
+        )
+
+    _grid_scaling(html, 500, 2_000, f"span-100 items ({axis})")
+
+
+@pytest.mark.parametrize("axis", ["row", "column"])
+def test_grid_dense_locked_items_scale_linearly(axis: str) -> None:
+    # Items locked to a secondary line in dense flow restart at line 0.
+    flow = "row dense" if axis == "row" else "column dense"
+    lock = "column" if axis == "row" else "row"
+
+    def html(n: int) -> str:
+        item = f'<div style="grid-{lock}:2">x</div>'
+        return f'<div style="display:grid;grid-auto-flow:{flow}">{item * n}</div>'
+
+    _grid_scaling(html, 1_000, 4_000, f"dense locked items ({axis})")
+
+
+def test_grid_dense_primary_locked_items_scale_linearly() -> None:
+    def html(n: int) -> str:
+        item = '<div style="grid-row:1">x</div>'
+        return f'<div style="display:grid;grid-auto-flow:row dense">{item * n}</div>'
+
+    _grid_scaling(html, 1_000, 4_000, "dense row-locked items")

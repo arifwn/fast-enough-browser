@@ -582,7 +582,7 @@ def test_grid_complete_page_goldens() -> None:
     r1 = _check(
         "<body style='margin:0'><div id='g' style='display:grid;grid-template-columns:120px 1fr 120px;grid-template-rows:32px 1fr 32px;grid-template-areas:\"hdr hdr hdr\" \"nav main aside\" \"ftr ftr ftr\";gap:8px;min-height:128px'><header id='h' style='grid-area:hdr'>Header</header><nav id='n' style='grid-area:nav'>Nav</nav><main id='m' style='grid-area:main'>Main</main><aside id='a' style='grid-area:aside'>Aside</aside><footer id='f' style='grid-area:ftr'>Footer</footer></div></body>",
         60,
-        "Header\n\n\nNav             Main                         Aside\n\nFooter",
+        "Header\n\n\nNav             Main                         Aside\n\n\nFooter",
     )
     assert _find_by_id(r1, "h").border_box.width == 480.0
     assert _find_by_id(r1, "m").border_box.x == 128.0
@@ -647,6 +647,216 @@ def test_grid_complete_page_goldens() -> None:
     )
 
 
+def _geo(html: str, ids: str, *, width: float = 400.0, height: float = 300.0):
+    """Border boxes ``(x, y, w, h)`` of the elements whose ids are the letters of ``ids``."""
+    root = _layout_raster(html, width=width, height=height)
+    out = {}
+    for ch in ids:
+        box = _find_by_id(root, ch)
+        assert box is not None, ch
+        bb = box.border_box
+        out[ch] = (bb.x, bb.y, bb.width, bb.height)
+    return out
+
+
+def _d(w: int, h: int) -> str:
+    return f"<div style='width:{w}px;height:{h}px'></div>"
+
+
+def test_auto_track_growth_limit_is_max_content() -> None:
+    # 1. Sidebar: auto column is max-content wide, 1fr takes the rest.
+    g = _geo(
+        "<div style='display:grid;grid-template-columns:auto 1fr'>"
+        "<div id=a>hello world</div><div id=b></div></div>",
+        "ab",
+    )
+    assert g["a"][2] == 88.0
+    assert g["b"][2] == 312.0
+    # 2. auto auto with justify-content:start keeps max-content widths.
+    g = _geo(
+        "<div style='display:grid;grid-template-columns:auto auto;justify-content:start'>"
+        "<div id=a>hello world</div><div id=b>x</div></div>",
+        "ab",
+    )
+    assert (g["a"][2], g["b"][2]) == (88.0, 8.0)
+    # 3. Normal alignment: maximize, then stretch the rest equally.
+    g = _geo(
+        "<div style='display:grid;grid-template-columns:auto auto'>"
+        "<div id=a>hello world</div><div id=b>x</div></div>",
+        "ab",
+    )
+    assert (g["a"][2], g["b"][2]) == (240.0, 160.0)
+    # 4. Scroll container in an auto row: the row is as high as its content.
+    g = _geo(
+        "<div style='display:grid;grid-template-columns:1fr 1fr'>"
+        "<div id=a style='overflow:hidden'>line one<br>line two</div><div id=b>x</div></div>",
+        "ab",
+    )
+    assert g["a"][3] == 32.0
+    g = _geo(
+        "<div style='display:grid;grid-template-columns:1fr 1fr'>"
+        "<div id=a style='min-height:0'>line one<br>line two</div><div id=b>x</div></div>",
+        "ab",
+    )
+    assert g["a"][3] == 32.0
+    # 5. A scroll container alone in an auto column is not squashed to 0.
+    g = _geo(
+        "<div style='display:grid;grid-template-columns:auto 1fr'>"
+        "<nav id=n style='overflow:hidden'>Navigation</nav><main id=m>Main</main></div>",
+        "nm",
+    )
+    assert g["n"][2] == 80.0
+    assert g["m"][0] == 80.0
+    # 6. Spanning item over auto columns: the column holding B freezes at 50.
+    g = _geo(
+        "<div style='display:grid;grid-template-columns:auto auto;justify-content:start'>"
+        f"<div id=A style='grid-column:span 2'>{_d(200, 10)}</div>"
+        f"<div id=B style='grid-column:1'>{_d(50, 10)}</div></div>",
+        "AB",
+    )
+    assert g["A"][2] == 200.0
+    assert g["B"][2] == 50.0
+    # 7. Same with rows.
+    g = _geo(
+        "<div style='display:grid;grid-template-columns:100px 100px'>"
+        f"<div id=A style='grid-row:span 2'>{_d(1, 100)}</div>"
+        f"<div id=B>{_d(1, 10)}</div></div>",
+        "AB",
+    )
+    assert g["A"][3] == 100.0
+    assert g["B"][3] == 10.0
+
+
+def test_auto_track_growth_limit_text_and_raster() -> None:
+    from fastenough import renderer
+
+    html = (
+        "<!DOCTYPE html><body style='margin:0'>"
+        "<div style='display:grid;grid-template-columns:auto auto;justify-content:start'>"
+        "<div>hello world</div><div>x</div></div></body>"
+    )
+    page = renderer.Page(dom.parse(html), viewport_width=640.0, viewport_height=240.0)
+    assert renderer.TextBackend(columns=80).render(page).to_string() == "hello worldx"
+
+    html = (
+        "<!DOCTYPE html><body style='margin:0'>"
+        "<div style='display:grid;grid-template-columns:auto 1fr'>"
+        "<nav style='overflow:hidden'>Navigation</nav><main>Main</main></div></body>"
+    )
+    page = renderer.Page(dom.parse(html), viewport_width=640.0, viewport_height=240.0)
+    assert renderer.TextBackend(columns=80).render(page).to_string() == "NavigationMain"
+    buf = renderer.RasterBackend(400, 40)
+    page.paint(buf)
+    img = buf.to_image()
+    row = img.rgba[: 80 * 4 * 1]
+    # Text of the nav is painted in its 80px box (the page is white elsewhere).
+    inked = any(
+        img.rgba[(y * img.width + x) * 4 : (y * img.width + x) * 4 + 3]
+        != b"\xff\xff\xff"
+        for y in range(16)
+        for x in range(80)
+    )
+    assert row
+    assert inked
+
+
+def test_min_height_in_track_sizing() -> None:
+    # 1. Sticky footer: the 1fr row takes the free space of the min-height.
+    g = _geo(
+        "<div id=g style='display:grid;min-height:200px;grid-template-rows:20px 1fr 20px'>"
+        "<div id=a></div><div id=b></div><div id=c></div></div>",
+        "gabc",
+    )
+    assert g["g"][3] == 200.0
+    assert g["b"][3] == 160.0
+    assert g["c"][1] == 180.0
+    # 2. Auto rows stretch to share the min-height.
+    g = _geo(
+        "<div style='display:grid;min-height:200px'>"
+        f"<div id=a>{_d(1, 10)}</div><div id=b>{_d(1, 10)}</div></div>",
+        "ab",
+    )
+    assert (g["a"][3], g["b"][3]) == (100.0, 100.0)
+    assert g["b"][1] == 100.0
+    # 3. Page shell: footer at the bottom of the viewport.
+    g = _geo(
+        "<div id=g style='display:grid;min-height:100vh;grid-template-rows:auto 1fr auto'>"
+        "<div id=a>h</div><div id=b>m</div><div id=c>f</div></div>",
+        "gabc",
+        height=240.0,
+    )
+    assert g["g"][3] == 240.0
+    assert g["c"][1] + g["c"][3] == 240.0
+    assert g["b"][3] == 208.0
+    # 4. max-height redoes the fr step with the max as the definite size.
+    g = _geo(
+        "<div id=g style='display:grid;max-height:100px;"
+        "grid-template-rows:minmax(0,1fr) minmax(0,1fr)'>"
+        f"<div id=a style='overflow:hidden'>{_d(1, 80)}</div>"
+        f"<div id=b style='overflow:hidden'>{_d(1, 80)}</div></div>",
+        "gab",
+    )
+    assert g["g"][3] == 100.0
+    assert (g["a"][3], g["b"][3]) == (50.0, 50.0)
+    # 5. inline-grid with min-width and 1fr columns.
+    g = _geo(
+        "<div id=g style='display:inline-grid;min-width:300px;grid-template-columns:1fr 1fr'>"
+        "<div id=a>x</div><div id=b>y</div></div>",
+        "gab",
+    )
+    assert g["g"][2] == 300.0
+    assert (g["a"][2], g["b"][2]) == (150.0, 150.0)
+
+
+def test_grid_placement_never_fails_at_the_limit() -> None:
+    from fastenough import renderer
+
+    many = "<div style='display:grid'>" + "<div style='grid-row:1'>x</div>" * 10_002
+    spans = (
+        "<div style='display:grid'>"
+        + "<div style='grid-row:1;grid-column:span 10000'>x</div>" * 3
+    )
+    for flow in ("row", "column", "row dense", "column dense"):
+        for body in (many, spans):
+            html = body.replace("display:grid", f"display:grid;grid-auto-flow:{flow}")
+            if flow.startswith("column"):
+                html = html.replace("grid-row:1", "grid-column:1").replace(
+                    "grid-column:span", "grid-row:span"
+                )
+            html = f"<!DOCTYPE html><body style='margin:0'>{html}</div></body>"
+            page = renderer.Page(dom.parse(html), viewport_width=400.0)
+            root = page.layout(width=400.0)
+            assert root.border_box.width == 400.0
+            renderer.TextBackend(columns=40, max_rows=50, max_cells=10_000).render(page)
+            page.paint(renderer.RasterBackend(100, 100))
+
+
+def test_grid_placement_clamps_to_last_position() -> None:
+    from fastenough.renderer.layout.grid import MAX_GRID_TRACKS, _auto_place_items
+
+    root = _build(
+        "<div style='display:grid'>"
+        + "<div style='grid-row:1;grid-column:span 10000'>x</div>" * 3
+        + "</div>"
+    )
+    g = root.children[0] if not getattr(root, "is_grid", False) else root
+    items = [c for c in _walk(g) if getattr(c, "is_grid_item", False)]
+    placed, *_ = _auto_place_items(items, 0, 0, {}, {}, "row")
+    assert [(p.col_start, p.col_end) for p in placed] == [
+        (0, MAX_GRID_TRACKS),
+        (0, MAX_GRID_TRACKS),
+        (0, MAX_GRID_TRACKS),
+    ]
+
+
+def _walk(box):
+    stack = [box]
+    while stack:
+        cur = stack.pop()
+        yield cur
+        stack.extend(getattr(cur, "children", None) or [])
+
+
 def test_random_grid_pages_terminate_in_subprocess() -> None:
     import subprocess
     import sys
@@ -698,6 +908,42 @@ for _ in range(50):
         rb.draw(dl)
         rb.to_image()
         TextBackend(columns=40).render(page)
+
+# Sizing and placement edge cases: auto tracks with scroll containers, min-height
+# containers with fr and auto rows, items locked to a line with huge spans.
+rng2 = random.Random(20261212)
+rows_opts = ["auto 1fr auto", "20px 1fr 20px", "auto auto", "minmax(0,1fr) auto", "1fr 1fr"]
+for _ in range(40):
+    parts = ['<body style="margin:0">']
+    for i in range(2):
+        mh = rng2.choice(["0px", "100px", "100vh", "auto"])
+        xh = rng2.choice(["none", "80px", "none"])
+        parts.append(
+            f'<div style="display:{rng2.choice(["grid", "inline-grid"])};'
+            f'grid-template-columns:{rng2.choice(["auto 1fr", "auto auto", "1fr 1fr", "auto"])};'
+            f'grid-template-rows:{rng2.choice(rows_opts)};min-height:{mh};max-height:{xh};'
+            f'min-width:{rng2.choice(["0px", "200px"])};'
+            f'grid-auto-flow:{rng2.choice(flows)}">'
+        )
+        for j in range(rng2.randint(3, 6)):
+            kind = rng2.choice(["scroll", "min0", "plain", "locked", "locked", "span", "bigcol"])
+            style = {
+                "scroll": "overflow:hidden",
+                "min0": "min-height:0;min-width:0",
+                "plain": "",
+                "locked": f"grid-row:1;grid-column:span {rng2.choice([2, 50, 10000, 10000])}",
+                "span": f"grid-row:span {rng2.choice([2, 100, 2500, 10000])}",
+                "bigcol": f"grid-column:span {rng2.choice([3, 10000])}",
+            }[kind]
+            parts.append(f'<div style="{style}">hello world<br>line {i}{j}</div>')
+        parts.append("</div>")
+    parts.append("</body>")
+    page = renderer.Page(dom.parse("".join(parts)), viewport_width=320.0, viewport_height=240.0)
+    dl = page.display_list(width=320.0, measurer=bm)
+    rb = RasterBackend(width=320, height=240)
+    rb.draw(dl)
+    rb.to_image()
+    TextBackend(columns=40, max_rows=100, max_cells=20000).render(page)
 """
     res = subprocess.run(
         [sys.executable, "-c", script],

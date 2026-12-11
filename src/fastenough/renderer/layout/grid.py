@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
+from operator import itemgetter
 from typing import Any
 
 from ...css import values
@@ -26,6 +28,8 @@ from .intrinsic import IntrinsicSizes, compute_intrinsic_sizes
 from .replaced import compute_replaced_size
 
 MAX_GRID_TRACKS = 10_000
+_BY_START = itemgetter(0)
+_BY_END = itemgetter(1)
 MIN_GRID_LINE = -10_000
 MAX_GRID_LINE = 10_000
 _SCROLL_OVERFLOWS = frozenset({"hidden", "scroll", "auto"})
@@ -461,75 +465,98 @@ def _resolve_item_axis(
 
 
 class _OccupancyGrid:
-    """Sparse interval-based occupancy structure for grid auto-placement (§8.5).
+    """Sparse occupancy structure for grid auto-placement (§8.5).
 
-    Stores sorted merged ``[s0, s1)`` intervals per primary line for items
-    spanning at most 64 primary tracks, plus ``big_rects`` for huge spans, so
-    memory is O(items) even for ``grid-area: 1 / 1 / 10001 / 10001``.
+    The primary axis is stored as breakpoints: segment ``i`` covers primary
+    lines ``[bp[i], bp[i + 1])`` and holds a sorted list of disjoint merged
+    secondary intervals ``(s0, s1, p1)``, where ``p1`` is the smallest primary
+    end of the rects merged into the interval. Every rect boundary is a
+    breakpoint, so a rect covers whole segments. Memory is O(items) and a
+    query or mark costs the number of segments in the primary range, not the
+    span in lines (so ``grid-row: span 10000`` is as cheap as ``span 1``).
+    ``p1`` lets a failed search jump past the area that blocked it.
     """
 
-    __slots__ = (
-        "_big_rects",
-        "_first_free_p",
-        "_rows",
-    )
+    __slots__ = ("_bp", "_first_free_def", "_first_free_p", "_first_free_s", "_segs")
 
     def __init__(self) -> None:
-        self._rows: dict[int, list[tuple[int, int]]] = {}
-        self._big_rects: list[tuple[int, int, int, int]] = []
+        self._bp: list[int] = [-(1 << 40)]
+        self._segs: list[list[tuple[int, int, int]]] = [[]]
         self._first_free_p: dict[tuple[int, int], int] = {}
+        self._first_free_s: dict[tuple[int, int, int], int] = {}
+        self._first_free_def: dict[tuple[int, int, int], int] = {}
+
+    def _split(self, x: int) -> int:
+        bp = self._bp
+        i = bisect_left(bp, x)
+        if i < len(bp) and bp[i] == x:
+            return i
+        bp.insert(i, x)
+        self._segs.insert(i, list(self._segs[i - 1]))
+        return i
 
     def mark(self, p0: int, p1: int, s0: int, s1: int) -> None:
-        if p1 - p0 > 64:
-            self._big_rects.append((p0, p1, s0, s1))
-            self._first_free_p.clear()
-            return
-        rows = self._rows
-        for p in range(p0, p1):
-            lst = rows.get(p)
-            if lst is None:
-                rows[p] = [(s0, s1)]
-            else:
-                _insert_interval(lst, s0, s1)
+        i0 = self._split(p0)
+        i1 = self._split(p1)
+        segs = self._segs
+        for i in range(i0, i1):
+            lst = segs[i]
+            lo = bisect_left(lst, s0, key=_BY_END)
+            hi = bisect_right(lst, s1, key=_BY_START)
+            a, b, e = s0, s1, p1
+            if lo < hi:
+                a = min(a, lst[lo][0])
+                b = max(b, lst[hi - 1][1])
+                for k in range(lo, hi):
+                    e = min(e, lst[k][2])
+            lst[lo:hi] = [(a, b, e)]
 
-    def _first_conflict_end(self, p0: int, p1: int, s0: int, s1: int) -> int | None:
-        """Return the end ``s`` of any overlapping occupied rect, or ``None``."""
-        rows = self._rows
-        max_end: int | None = None
-        for p in range(p0, p1):
-            lst = rows.get(p)
-            if lst is None:
-                continue
-            for a, b in lst:
-                if b <= s0:
-                    continue
-                if a >= s1:
-                    break
-                if max_end is None or b > max_end:
-                    max_end = b
-        for bp0, bp1, bs0, bs1 in self._big_rects:
-            if (
-                bp1 > p0
-                and bp0 < p1
-                and bs1 > s0
-                and bs0 < s1
-                and (max_end is None or bs1 > max_end)
-            ):
-                max_end = bs1
-        return max_end
+    def conflict(self, p0: int, p1: int, s0: int, s1: int) -> tuple[int, int] | None:
+        """Return ``(max s end, min p end)`` of the occupied areas overlapping
+        the candidate ``[p0, p1) x [s0, s1)``, or ``None`` if it is free."""
+        bp = self._bp
+        segs = self._segs
+        i = bisect_right(bp, p0) - 1
+        n = len(bp)
+        max_end = -1
+        min_p1 = 0
+        found = False
+        while i < n and bp[i] < p1:
+            lst = segs[i]
+            if lst:
+                k = bisect_right(lst, s0, key=_BY_END)
+                m = len(lst)
+                while k < m and lst[k][0] < s1:
+                    _, b, e = lst[k]
+                    if not found:
+                        found = True
+                        max_end = b
+                        min_p1 = e
+                    else:
+                        max_end = max(max_end, b)
+                        min_p1 = min(min_p1, e)
+                    k += 1
+            i += 1
+        return (max_end, min_p1) if found else None
 
     def find_fit_in_primary(
         self, p0: int, p_span: int, s_start: int, s_span: int, s_limit: int
-    ) -> int | None:
-        """Find smallest ``s >= s_start`` with ``s + s_span <= s_limit``, or ``None``."""
+    ) -> tuple[int | None, int]:
+        """Find the smallest ``s >= s_start`` with ``s + s_span <= s_limit`` where
+        the area is free. Returns ``(s or None, skip_p)``; when ``s`` is ``None``,
+        no start line below ``skip_p`` can fit either (``skip_p`` is ``p0 + 1`` if
+        nothing blocked the search)."""
         s = s_start
         p1 = p0 + p_span
+        skip = None
         while s + s_span <= s_limit:
-            end = self._first_conflict_end(p0, p1, s, s + s_span)
-            if end is None:
-                return s
-            s = end
-        return None
+            c = self.conflict(p0, p1, s, s + s_span)
+            if c is None:
+                return s, p0 + 1
+            s = c[0]
+            if skip is None or c[1] < skip:
+                skip = c[1]
+        return None, max(p0 + 1, skip if skip is not None else 0)
 
     def find_next_fit(
         self,
@@ -544,41 +571,31 @@ class _OccupancyGrid:
     ) -> tuple[int, int]:
         """Find ``(p, s)`` starting from ``(p_start, s_start)``."""
         if dense:
-            key = (p_span, s_span)
-            p = max(p_start, self._first_free_p.get(key, p_start))
+            p = max(p_start, self._first_free_p.get((p_span, s_span), p_start))
             s = sec_min
         else:
             p = p_start
             s = s_start
 
         while True:
-            found_s = self.find_fit_in_primary(p, p_span, s, s_span, s_limit)
+            found_s, skip = self.find_fit_in_primary(p, p_span, s, s_span, s_limit)
             if found_s is not None:
-                if dense and s == sec_min:
+                if dense:
                     self._first_free_p[(p_span, s_span)] = p
                 return p, found_s
-            p += 1
+            # A search that started at ``sec_min`` failed at every line below
+            # ``skip``, since the areas that blocked it still overlap.
+            p = skip if s == sec_min else p + 1
             s = sec_min
 
-
-def _insert_interval(lst: list[tuple[int, int]], s0: int, s1: int) -> None:
-    """Insert ``[s0, s1)`` into sorted disjoint interval list ``lst``."""
-    out: list[tuple[int, int]] = []
-    inserted = False
-    for a, b in lst:
-        if b < s0:
-            out.append((a, b))
-        elif s1 < a:
-            if not inserted:
-                out.append((s0, s1))
-                inserted = True
-            out.append((a, b))
-        else:
-            s0 = min(s0, a)
-            s1 = max(s1, b)
-    if not inserted:
-        out.append((s0, s1))
-    lst[:] = out
+    def find_free_primary(self, p_start: int, p_span: int, s0: int, s1: int) -> int:
+        """Smallest ``p >= p_start`` where ``[p, p + p_span) x [s0, s1)`` is free."""
+        p = p_start
+        while True:
+            c = self.conflict(p, p + p_span, s0, s1)
+            if c is None:
+                return p
+            p = max(p + 1, c[1])
 
 
 def _auto_place_items(
@@ -661,12 +678,20 @@ def _auto_place_items(
             assert r0 is not None
             assert r1 is not None
             p0, p_span, s_span = r0, r_span, c_span
-        s_start = 0 if dense else prim_cursors.get(p0, 0)
-        found_s = occ.find_fit_in_primary(
-            p0, p_span, s_start, s_span, MAX_GRID_TRACKS + s_span
+        hint_key = (p0, p_span, s_span)
+        s_start = (
+            occ._first_free_s.get(hint_key, 0) if dense else prim_cursors.get(p0, 0)
         )
-        assert found_s is not None
-        s0 = found_s
+        found_s, _ = occ.find_fit_in_primary(
+            p0, p_span, s_start, s_span, MAX_GRID_TRACKS
+        )
+        if found_s is None:
+            # The clamped grid is full: overlap at its last possible position.
+            s0 = max(0, MAX_GRID_TRACKS - s_span)
+        else:
+            s0 = found_s
+            if dense:
+                occ._first_free_s[hint_key] = s0
         s1 = s0 + s_span
         occ.mark(p0, p0 + p_span, s0, s1)
         if not dense:
@@ -710,15 +735,19 @@ def _auto_place_items(
             p_span = r_span
             s_def, s1_def, s_span = c0, c1, c_span
 
-        if s_def is not None:
-            assert s1_def is not None
-            p = 0 if dense else cursor_p
-            if not dense and s_def < cursor_s:
-                p += 1
-            while True:
-                if occ._first_conflict_end(p, p + p_span, s_def, s1_def) is None:
-                    break
-                p += 1
+        prim_lo = min_c if is_col_flow else min_r
+        p_hi = max(prim_lo, prim_lo + MAX_GRID_TRACKS - p_span)
+        if s_def is not None and s1_def is not None:
+            if dense:
+                def_key = (p_span, s_def, s1_def)
+                p = occ.find_free_primary(
+                    occ._first_free_def.get(def_key, 0), p_span, s_def, s1_def
+                )
+                occ._first_free_def[def_key] = p
+            else:
+                p = cursor_p + 1 if s_def < cursor_s else cursor_p
+                p = occ.find_free_primary(p, p_span, s_def, s1_def)
+            p = min(p, p_hi)
             occ.mark(p, p + p_span, s_def, s1_def)
             if not dense:
                 cursor_p = p
@@ -730,6 +759,7 @@ def _auto_place_items(
             p, s0 = occ.find_next_fit(
                 p_start, s_start, sec_min, p_span, s_span, sec_limit, dense=dense
             )
+            p = min(p, p_hi)
             p0, p1 = p, p + p_span
             s1 = s0 + s_span
             occ.mark(p0, p1, s0, s1)
@@ -1134,7 +1164,13 @@ def _size_tracks(
                 val = c.min_content
                 t.growth_limit = val if not t.limit_finite else max(t.growth_limit, val)
                 t.limit_finite = True
-            elif xfn == "max-content":
+            elif (
+                xfn == "max-content"
+                or xfn == "auto"
+                or (container_size is None and _is_pct_fn(xfn))
+            ):
+                # §11.1: ``auto`` as a maximum is ``max-content``; a percentage
+                # against an indefinite size behaves as ``auto``.
                 val = c.max_content
                 t.growth_limit = val if not t.limit_finite else max(t.growth_limit, val)
                 t.limit_finite = True
@@ -1348,7 +1384,8 @@ def _size_tracks(
                     active = next_active
                     if spent <= 1e-12:
                         break
-    elif constraint == "max-content":
+    elif constraint in ("max-content", "indefinite"):
+        # Free space is infinite: every track reaches its growth limit.
         for t in tracks:
             if not t.collapsed and t.growth_limit > t.base_size:
                 t.base_size = t.growth_limit
@@ -1395,18 +1432,38 @@ def _size_tracks(
                         fr_size,
                         _find_size_of_fr(sp_flex, val - sp_non_flex - _span_gap(s, e)),
                     )
-            if max_size is not None:
-                max_fr = _find_size_of_fr(
-                    flex_tracks, max_size - total_gaps - non_flex_sum
+            if constraint == "indefinite":
+                # §11.7: if this flex fraction makes the grid smaller than the
+                # container's min size (or larger than its max size), redo the
+                # step with the free space taken as definite at that size.
+                total = (
+                    non_flex_sum
+                    + total_gaps
+                    + sum(
+                        max(t.base_size, _sanitize(t.flex_factor * fr_size))
+                        for t in flex_tracks
+                    )
                 )
-                fr_size = min(fr_size, max_fr)
+                if min_size is not None and min_size > 0.0 and total < min_size:
+                    fr_size = _find_size_of_fr(
+                        flex_tracks, min_size - total_gaps - non_flex_sum
+                    )
+                elif max_size is not None and total > max_size:
+                    fr_size = _find_size_of_fr(
+                        flex_tracks, max_size - total_gaps - non_flex_sum
+                    )
 
         for t in flex_tracks:
             t.base_size = max(t.base_size, _sanitize(t.flex_factor * fr_size))
 
     # §11.8 Stretch auto tracks.
+    stretch_size: float | None = None
     if constraint == "definite" and container_size is not None:
-        free = container_size - sum(t.base_size for t in tracks) - total_gaps
+        stretch_size = container_size
+    elif constraint == "indefinite" and min_size is not None and min_size > 0.0:
+        stretch_size = min_size
+    if stretch_size is not None:
+        free = stretch_size - sum(t.base_size for t in tracks) - total_gaps
         ac_kw, _ = _parse_alignment(align_content)
         if free > 1e-9 and ac_kw in ("normal", "stretch"):
             auto_t = [
