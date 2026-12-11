@@ -2437,6 +2437,19 @@ def _compute_identity(value, context):
     return value
 
 
+def _compute_text_align(value, context):
+    """Resolve the user-agent-only ``-internal-th-center`` (HTML 15.3.8).
+
+    ``th`` centres when its parent's computed ``text-align`` is the initial
+    value, and otherwise takes the parent's value (what inheritance gives).
+    """
+    if value != INTERNAL_TH_CENTER:
+        return value
+    parent = context.parent
+    parent_value = "start" if parent is None else parent["text-align"]
+    return "center" if parent_value == "start" else parent_value
+
+
 def _compute_length(value, context):
     if isinstance(value, values.Length):
         return length_to_pixels(value, context)
@@ -4947,7 +4960,15 @@ def _build_longhands():
             "line-height", True, "normal", _parse_line_height, _compute_line_height
         )
     )
-    add(_property("text-align", True, "start", _keyword_set(*_TEXT_ALIGNS)))
+    add(
+        _property(
+            "text-align",
+            True,
+            "start",
+            _keyword_set(*_TEXT_ALIGNS),
+            _compute_text_align,
+        )
+    )
     add(
         _property(
             "text-indent",
@@ -7931,6 +7952,32 @@ def parse_declaration(name: str, value: str | Sequence[Any]) -> dict[str, Any] |
         return {name: parsed}
 
     return None
+
+
+# Internal keywords that only a user-agent sheet may write. They are not in
+# any public keyword set; ``parse_user_agent_declaration`` is the one entry
+# point that accepts them, and the compute step resolves each to an ordinary
+# value, so no computed value is ever one of these.
+INTERNAL_TH_CENTER = "-internal-th-center"
+
+
+def parse_user_agent_declaration(
+    name: str, value: str | Sequence[Any]
+) -> dict[str, Any] | None:
+    """:func:`parse_declaration` plus the user-agent-only internal keywords.
+
+    Only the stylesheet parser calls this, and only for ``Origin.USER_AGENT``
+    sheets. ``text-align: -internal-th-center`` is HTML section 15.3.8's
+    rule for ``th``, which cannot be a selector.
+    """
+    if _canonical_name(name) == "text-align":
+        item = _single(_strip(list(_component_list(value))))
+        if (
+            isinstance(item, tokenizer.IdentToken)
+            and _ascii_lower(item.value) == INTERNAL_TH_CENTER
+        ):
+            return {"text-align": INTERNAL_TH_CENTER}
+    return parse_declaration(name, value)
 
 
 def declaration_status(name: str, value: str | Sequence[Any]) -> str | None:

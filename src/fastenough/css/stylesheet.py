@@ -793,17 +793,25 @@ def _with_base(value, base):
     return value
 
 
-def _prepare_declarations(declarations, base=None):
+def _prepare_declarations(declarations, base=None, *, user_agent=False):
     """Lowercase property names and expand declarations into longhands.
 
     With ``base`` (the sheet's base URL), every ``url()`` in a longhand
     value records it, so the reference resolves against its own sheet.
+
+    ``user_agent`` is true only for a user-agent sheet: it alone may use the
+    internal keywords (``text-align: -internal-th-center``).
     """
+    parse = (
+        properties.parse_user_agent_declaration
+        if user_agent
+        else properties.parse_declaration
+    )
     for declaration in declarations:
         declaration.name = normalize_property_name(declaration.name)
     longhands = []
     for position, declaration in enumerate(declarations):
-        parsed = properties.parse_declaration(declaration.name, declaration.value)
+        parsed = parse(declaration.name, declaration.value)
         if parsed is None:
             continue
         if base is not None and _mentions_url(declaration.value):
@@ -1640,7 +1648,9 @@ def _parse_stylesheet(
                 run = groups.pop(0)
                 rule.declarations = list(run.declarations)
                 rule.longhands = _prepare_declarations(
-                    rule.declarations, state.base_url
+                    rule.declarations,
+                    state.base_url,
+                    user_agent=origin is Origin.USER_AGENT,
                 )
             if groups:
                 stack.append([groups, 0, rule.rules, rule, layer, state, rule])
@@ -1674,7 +1684,11 @@ def _parse_stylesheet(
                 style_rule,
                 declarations,
                 position,
-                _prepare_declarations(declarations, state.base_url),
+                _prepare_declarations(
+                    declarations,
+                    state.base_url,
+                    user_agent=origin is Origin.USER_AGENT,
+                ),
                 source_order,
                 parent,
                 layer,

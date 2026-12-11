@@ -597,7 +597,7 @@ _SEVEN_PATTERNS: list[tuple[str, str, str]] = [
         """,
         (
             "\n ┌─────────────────────────┬────────────┐\n"
-            " │Item                     │         Qty│\n"
+            " │           Item          │         Qty│\n"
             " ├─────────────────────────┼────────────┤\n"
             " │Apples                   │          12│\n"
             " ├─────────────────────────┼────────────┤\n"
@@ -634,7 +634,7 @@ _SEVEN_PATTERNS: list[tuple[str, str, str]] = [
           <tr><td>10:00</td></tr>
         </table>
         """,
-        "\n   Schedule\n ┌─────────┐\n │Morning  │\n ├───┬─────┤\n │   │9:00 │\n │Mon├─────┤\n │   │10:00│\n └───┴─────┘",
+        "\n   Schedule\n ┌─────────┐\n │ Morning │\n ├───┬─────┤\n │   │9:00 │\n │Mon├─────┤\n │   │10:00│\n └───┴─────┘",
     ),
     (
         "form_layout",
@@ -1109,3 +1109,33 @@ def test_phase6_text_mode_adjacent_columns_always_get_gap() -> None:
         )
         == "AB_CD\nL   R"
     )
+
+
+_TH_TABLE = (
+    "<table><tr><th>Name</th><th>Age</th></tr>"
+    "<tr><td>Alexander</td><td>3</td></tr></table>"
+)
+
+
+def test_th_text_is_centred_in_text_mode() -> None:
+    grid = renderer.TextBackend(columns=40).render(renderer.Page(dom.parse(_TH_TABLE)))
+
+    assert grid.to_string() == "\n    Name   Age\n Alexander 3"
+
+
+def test_th_text_is_centred_in_pixels() -> None:
+    def text_x(html: str, word: str) -> float:
+        page = renderer.Page(dom.parse(html))
+        return next(
+            cmd.origin.x
+            for cmd in page.display_list()
+            if isinstance(cmd, renderer.DrawText) and word in cmd.text
+        )
+
+    wide = text_x(_TH_TABLE, "Alexander")
+    centred = text_x(_TH_TABLE, "Name")
+    left = text_x(_TH_TABLE.replace("<tr><th>Name", "<tr align=left><th>Name"), "Name")
+    # The header sits in the first column, whose content box is as wide as
+    # "Alexander", so left-aligned it starts where "Alexander" does.
+    assert left == wide
+    assert centred > left

@@ -480,4 +480,4 @@ def test_no_form_pseudo_class_appears_in_the_user_agent_sheet():
     # The five pseudo-element rules compile since step 8a, so nothing is
     # dropped; the form pseudo-classes would raise and show up here.
     assert sheet.dropped_rules == 0
-    assert len(list(sheet.style_rules())) == 155
+    assert len(list(sheet.style_rules())) == 156

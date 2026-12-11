@@ -914,9 +914,16 @@ def test_user_agent_sheet_blocks_round_trip():
     sheet = css.default_stylesheet()
     seen = 0
     for rule in sheet.style_rules():
-        out = serialize.serialize_declaration_block(rule.longhands)
+        # The user-agent-only internal keyword is rejected by the public
+        # parser the round trip re-reads with, by design.
+        longhands = [
+            item
+            for item in rule.longhands
+            if item.value != properties.INTERNAL_TH_CENTER
+        ]
+        out = serialize.serialize_declaration_block(longhands)
         again = _longhands(out)
-        first, second = _mapping(rule.longhands), _mapping(again)
+        first, second = _mapping(longhands), _mapping(again)
         assert set(first) == set(second), (rule.selector_text, out)
         for name in first:
             assert first[name][1] == second[name][1], (rule.selector_text, out, name)

@@ -1367,3 +1367,145 @@ def test_flex_pseudo_elements_blockify_and_none_contents_do_not():
         resolver.computed_style(document.query_selector("#bspan"))["display"]
         == "inline"
     )
+
+
+# -- HTML 15.3.8: th centres unless the parent's text-align was set -----------------
+
+
+def _th_align(html, selector="th", **kwargs):
+    from fastenough import dom
+
+    document = dom.parse(html)
+    resolver = css.StyleResolver(**kwargs)
+    return resolver.computed_style(document.query_selector(selector))["text-align"]
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        ("<table><tr><th>x", "center"),
+        ("<table><tr align=left><th>x", "left"),
+        ('<table style="text-align:right"><tr><th>x', "right"),
+        ("<table><tbody align=right><tr><th>x", "right"),
+        ('<table><tr style="text-align:start"><th>x', "center"),
+        ("<table><tr><th align=right>x", "right"),
+        ('<table><tr><th style="text-align:left">x', "left"),
+        (
+            '<table><tr style="text-align:right"><th style="text-align:inherit">x',
+            "right",
+        ),
+        ('<table><tr style="text-align:right"><th style="text-align:unset">x', "right"),
+        ("<table><tr><th style='text-align:unset'>x", "start"),
+        ("<table><tr><td>x", "start"),
+    ],
+)
+def test_th_text_align(html, expected):
+    assert _th_align(html, "th, td") == expected
+
+
+def test_author_th_rules():
+    from fastenough import dom
+
+    for text, expected in [
+        ("th { text-align: left }", "left"),
+        ("th { text-align: revert }", "center"),
+    ]:
+        document = dom.parse("<table><tr><th>x")
+        resolver = css.StyleResolver(author=css.parse_stylesheet(text))
+        style = resolver.computed_style(document.query_selector("th"))
+        assert style["text-align"] == expected
+
+
+def test_th_pseudo_element_inherits_from_th():
+    from fastenough import dom
+
+    document = dom.parse("<table><tr><th>x")
+    resolver = css.StyleResolver(
+        author=css.parse_stylesheet("th::before { content: 'a' }")
+    )
+    th = document.query_selector("th")
+    assert resolver.computed_style(th, "::before")["text-align"] == "center"
+
+
+def test_th_without_a_parent_style_centres():
+    from fastenough.css import properties
+
+    context = properties.ComputeContext({}, None, 16.0, (800.0, 600.0), True)
+    prop = properties.LONGHANDS["text-align"]
+    assert prop.compute(properties.INTERNAL_TH_CENTER, context) == "center"
+
+
+def test_th_and_td_do_not_share_computed_styles():
+    from fastenough import dom
+
+    document = dom.parse(
+        "<table><tr align=right><th id=a>x<td id=b>y</tr>"
+        "<tr><th id=c>x<td id=d>y</table>"
+    )
+    resolver = css.StyleResolver()
+    values = [
+        resolver.computed_style(document.query_selector("#" + i))["text-align"]
+        for i in "abcd"
+    ]
+    assert values == ["right", "right", "center", "start"]
+
+
+def test_th_stays_start_without_a_user_agent_sheet():
+    assert _th_align("<table><tr><th>x", user_agent=()) == "start"
+
+
+def test_th_parent_computed_from_match_parent_is_compared_by_computed_value():
+    html = '<table><tr style="text-align:match-parent"><th>x'
+    assert _th_align(html) == "match-parent"
+
+
+def test_internal_keyword_is_rejected_outside_user_agent_sheets():
+    from fastenough import dom
+    from fastenough.css import properties, supports
+
+    keyword = "-internal-th-center"
+    assert properties.parse_declaration("text-align", keyword) is None
+    assert properties.declaration_status("text-align", keyword) == "invalid value"
+    assert not supports.supports("text-align", keyword)
+    assert not supports.supports(f"(text-align: {keyword})")
+
+    sheet = css.parse_stylesheet(f"p {{ text-align: {keyword} }}")
+    assert sheet.rules[0].longhands == ()
+    user = css.parse_stylesheet(
+        f"p {{ text-align: {keyword} }}", css.stylesheet.Origin.USER
+    )
+    assert user.rules[0].longhands == ()
+    supports_sheet = css.parse_stylesheet(
+        f"@supports (text-align: {keyword}) {{ p {{ color: red }} }}"
+    )
+    # The @supports condition is false, so the block never applies.
+    document = dom.parse("<p>x")
+    resolver = css.StyleResolver(author=supports_sheet)
+    p = document.query_selector("p")
+    assert (
+        resolver.computed_style(p)["color"]
+        == css.StyleResolver().computed_style(p)["color"]
+    )
+
+    document = dom.parse(f'<table><tr><th style="text-align:{keyword}">x')
+    th = document.query_selector("th")
+    assert css.StyleResolver().computed_style(th)["text-align"] == "center"
+    document = dom.parse(f'<table><tr align=left><th style="text-align:{keyword}">x')
+    th = document.query_selector("th")
+    assert css.StyleResolver().computed_style(th)["text-align"] == "left"
+
+
+def test_th_serializes_as_an_ordinary_value():
+    from fastenough import dom
+
+    document = dom.parse("<table><tr><th>x")
+    th = document.query_selector("th")
+    style = css.StyleResolver().computed_style(th)
+    assert serialize.serialize_computed("text-align", style["text-align"]) == "center"
+
+
+def test_user_agent_sheet_round_trips_with_the_keyword():
+    text = serialize.serialize_stylesheet(css.default_stylesheet())
+    assert "text-align: -internal-th-center" in text
+    again = css.parse_stylesheet(text, css.stylesheet.Origin.USER_AGENT)
+    assert serialize.serialize_stylesheet(again) == text

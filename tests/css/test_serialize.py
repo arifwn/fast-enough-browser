@@ -1361,7 +1361,7 @@ def test_user_agent_sheet_longhands_round_trip():
     for rule in sheet.style_rules():
         for declaration in rule.longhands:
             text = serialize.serialize_specified(declaration.name, declaration.value)
-            parsed = properties.parse_declaration(declaration.name, text)
+            parsed = properties.parse_user_agent_declaration(declaration.name, text)
             assert parsed is not None, (declaration.name, text)
             assert _equal_values(parsed[declaration.name], declaration.value), (
                 declaration.name,

@@ -835,12 +835,14 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
         for declaration in rule.declarations:
             total += 1
             if (
-                properties.parse_declaration(declaration.name, declaration.value)
+                properties.parse_user_agent_declaration(
+                    declaration.name, declaration.value
+                )
                 is None
             ):
                 dropped[declaration.name] += 1
 
-    assert total == 226
+    assert total == 227
     assert sum(dropped.values()) == 6
     # Step 9a made ten of the 23 previously dropped declarations valid:
     # cursor (line 170), outline (171), the three align-content values
@@ -854,6 +856,8 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
     # (393, 396) valid (8 -> 6). Everything still dropped is an
     # unsupported property name.
     # Step 2b added seven img[align] rules (219 -> 226 declarations).
+    # The th text-align rule (HTML 15.3.8) made it 227; it is valid for the
+    # user-agent parser, so the dropped count stays 6.
     assert sorted(dropped) == [
         "contain",
         "contain-intrinsic-size",

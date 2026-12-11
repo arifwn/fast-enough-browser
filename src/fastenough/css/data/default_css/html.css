@@ -236,6 +236,11 @@ table {
 }
 td, th { padding: 1px; }
 th { font-weight: bold; }
+/* HTML 15.3.8: "th elements that have a parent node whose computed value for
+   the 'text-align' property is its initial value" get text-align: center.
+   A selector cannot test the parent's computed value, so this is an internal
+   keyword (user-agent sheets only) that resolves against the parent. */
+th { text-align: -internal-th-center; }
 caption { text-align: center; }
 thead, tbody, tfoot, table > tr { vertical-align: middle; }
 tr, td, th { vertical-align: inherit; }
