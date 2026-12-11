@@ -7,8 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-11
+
 ### Added
 
+- **Layout** in `fastenough.renderer`, in both the raster and the text backends:
+  - Intrinsic sizes (`min-content`, `max-content`, `fit-content`), `inline-block`, block formatting contexts, `overflow` clipping, and `background-image` painting with tiling.
+  - Floats and `clear` (CSS 2.2 §9.5), with lines flowing around floats, `<br clear>`, `<img align>`, `<table align>`, and HTML "align descendants" (`<center>`, `<div align>`).
+  - Positioning: `relative`, `absolute`, `fixed` and `sticky` (at the initial scroll position), and CSS 2.2 Appendix E stacking contexts with `z-index` paint order.
+  - Flexbox (CSS Flexbox 1): single and multi-line, `flex-basis`/`grow`/`shrink`, `order`, Box Alignment, `gap`, automatic minimum sizes, baselines and `inline-flex`.
+  - Tables (CSS 2.2 §17 and CSS Tables 3): anonymous table objects, `colspan`/`rowspan`, automatic and fixed layout, `border-collapse` and `border-spacing`, captions, cell `vertical-align`, and box-drawing borders in text mode.
+  - Grid (CSS Grid 2): explicit and implicit tracks, `repeat()` with `auto-fill`/`auto-fit`, `grid-template-areas`, line and sparse/dense auto-placement, `fr`/`minmax()`/`fit-content()` track sizing with `min-height`/`max-height`, alignment, `gap`, baselines and `inline-grid`. Hostile grids (10,000-track spans, thousands of locked items) stay fast and never fail to place.
+- `Page(..., viewport_height=...)` for `vh` units and fixed positioning, and the `DrawTiledImage` display-list command.
 - **Presentational hints** (ADR 0018): HTML attributes such as `bgcolor`, `text`, `width`, `height`, `cellpadding`, `cellspacing`, table `border`, `<font color face size>`, `<body marginwidth>`, `<hr size>`, `<img hspace vspace border>`, list `type`, `<ol start reversed>`, `<li value>` and `<br clear>` now reach the cascade, ranked between user and author styles as CSS Cascade 5 specifies, so any author rule overrides them.
 - `fastenough.utils.microsyntax`: HTML's integer, dimension and legacy color parsers (`"chucknorris"` included).
 - `light-dark()` colors and the `color-scheme` property, resolved against `MediaContext.prefers_color_scheme`.

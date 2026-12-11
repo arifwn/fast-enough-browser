@@ -144,6 +144,8 @@ print(grid.to_string(references=True))
 
 ### Render a web page to PNG
 
+The layout engine covers block and inline layout, floats, positioning (`relative`, `absolute`, `fixed`, `sticky`) with `z-index` stacking, flexbox, tables and CSS grid, and HTML presentational attributes such as `bgcolor`, `width` and `<center>`.
+
 `Page` takes a `loader`, a function that returns the bytes of a URL (or `None` when it cannot). The page uses it for `<link rel="stylesheet">` sheets and `<img>` images (PNG for now); `data:` URLs are decoded without it. `fastenough` never touches the network on its own, so the loader decides where files come from: a dictionary, a directory, a cache, or HTTP.
 
 ```python
@@ -156,14 +158,19 @@ from fastenough import dom, renderer
 logo = renderer.encode_png(2, 2, bytes([220, 40, 40, 255] * 4))
 files = {
     "https://example.com/site.css": b"body { background: #f5f7fa; font-size: 16px }"
+    b" header { display: flex; align-items: center; gap: 8px }"
+    b" main { display: grid; grid-template-columns: 1fr 2fr; gap: 8px }"
     b" .card { border: 2px solid #446; padding: 8px; background: white }",
     "https://example.com/logo.png": logo,
 }
 
 html = """<!doctype html>
 <link rel=stylesheet href=site.css>
-<h1><img src=logo.png width=32 height=32 alt=Logo> Hello</h1>
-<div class=card>Pages render with block and inline layout, borders, backgrounds and images.</div>
+<header><img src=logo.png width=32 height=32 alt=Logo><h1>Hello</h1></header>
+<main>
+  <nav class=card>Sidebar</nav>
+  <div class=card>A flex header and a two-column grid, with borders, backgrounds and images.</div>
+</main>
 """
 page = renderer.Page(
     dom.parse(html),
@@ -267,11 +274,12 @@ From the command line: `python tools/render.py page.html --text --images braille
 
 ## What is not there yet
 
-- Image formats other than PNG (GIF, JPEG, WebP, SVG), `background-image` painting
-- Floats, positioning, tables, flexbox and grid layout (they lay out as plain blocks for now), TrueType fonts (text uses the bundled Spleen bitmap font)
+- Image formats other than PNG (GIF, JPEG, WebP, SVG), `srcset` and `<picture>`, gradients
+- TrueType fonts and anti-aliased text (text uses the bundled Spleen bitmap font)
+- Painting of `opacity`, `transform`, `filter` and `clip-path` (they create stacking contexts but are not drawn yet), non-solid border styles
+- Grid `subgrid`, vertical writing modes, bidirectional text, fragmentation (paged output)
 - JavaScript engine (`js`)
 - Networking (`net`)
-- Presentational HTML hints
 
 The `feb` command and platform UI shells (`terminal`, `gnome`, `macos`, `windows`, `android`) are placeholders that print `"not implemented yet"`.
 

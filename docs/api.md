@@ -1,17 +1,17 @@
 # Public API reference
 
-This document lists every public name in `fastenough` 0.2.0.
+This document lists every public name in `fastenough` 0.3.0.
 
 ## Stability
 
-- **0.x semantics**: `fastenough` is at version `0.1.x`. Any public name, signature, or return type may change in a minor release (`0.2.0`, etc.).
+- **0.x semantics**: `fastenough` is at version `0.x`. Any public name, signature, or return type may change in a minor release (`0.4.0`, etc.).
 - **Internal modules**: `fastenough.css.tokenizer`, `fastenough.css.parser`, `fastenough.css._calc`, `fastenough.css._states`, `fastenough.dom.html.*`, `fastenough.dom.nodes`, `fastenough.dom.attributes`, `fastenough.dom.namespaces`, `fastenough.dom.elements`, `fastenough.dom.serialize`, `fastenough.browser`, `fastenough.ui`, and any underscore-prefixed name are internal and may change without notice.
 
 ## `fastenough`
 
 | Name | Description | Stability |
 | --- | --- | --- |
-| `__version__` | Package version string (`"0.2.0"`). | 0.x |
+| `__version__` | Package version string (`"0.3.0"`). | 0.x |
 | `execute_from_command_line` | Entry point for the `feb` CLI and `python -m fastenough`. | 0.x |
 
 ## `fastenough.dom`
