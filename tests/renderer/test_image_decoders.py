@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import base64
+import gc
 import logging
+import weakref
 from collections.abc import Callable
+from urllib.parse import quote
 
 import pytest
 
@@ -369,6 +372,38 @@ def test_a_data_url_of_any_media_type_is_sniffed(url: str) -> None:
     assert len(_drawn(_page(f"<img src='{url}'>"))) == 1
 
 
+@pytest.mark.parametrize("width", [6, 1, 2])
+@pytest.mark.parametrize(
+    "write",
+    [
+        lambda text: text,
+        lambda text: quote(text, safe=""),
+        lambda text: text.rstrip("="),
+        lambda text: text + "#fragment",
+        lambda text: f" {text[:9]}\n\t{text[9:]}%0A",
+    ],
+    ids=["plain", "percent-encoded", "unpadded", "fragment", "whitespace"],
+)
+def test_base64_data_urls_decode_as_in_browsers(width: int, write: Callable) -> None:
+    pixels = bytes(i * 37 % 256 for i in range(width * 4 * 4))
+    # The three widths give no padding, one and two padding characters.
+    text = base64.b64encode(encode_png(width, 4, pixels)).decode()
+
+    page = _page(f"<img src='data:image/png;base64,{write(text)}'>")
+
+    assert len(_drawn(page)) == 1
+    assert page.image_errors == {}
+
+
+@pytest.mark.parametrize("text", ["a", "ab=", "ab=c", "ab===", "ab-_", "a%b"])
+def test_invalid_base64_is_a_load_error(text: str) -> None:
+    page = _page(f"<img src='data:image/png;base64,{text}'>")
+    page.layout()
+
+    (error,) = page.image_errors.values()
+    assert isinstance(error, ImageLoadError)
+
+
 def test_no_fallback_from_a_failing_user_decoder(builtin_calls: list) -> None:
     error = OSError("native")
     page = _page(
@@ -503,20 +538,40 @@ def test_image_errors_is_a_copy() -> None:
     assert list(page.image_errors) == ["https://ex/a.png"]
 
 
-def test_stored_errors_do_not_keep_decoder_locals() -> None:
-    class Hog(Fake):
-        def decode(self, data: bytes, request: DecodeRequest) -> DecodedImage:
-            buffer = bytearray(1000)
-            raise OSError(len(buffer))
+def test_a_failed_image_does_not_keep_the_page_alive() -> None:
+    class TrackedPage(renderer.Page):
+        __slots__ = ("__weakref__",)
 
-    page = _page("<img src='a.png'>", lambda url: FAKE, Hog())
+    page = TrackedPage(
+        dom.parse("<img src='a.png'>"),
+        loader=lambda url: FAKE,
+        image_decoders=[Fake(error=OSError("native"))],
+    )
     page.layout()
+    errors = page.image_errors
+    reference = weakref.ref(page)
 
-    trace = page.image_errors["https://ex/a.png"].__cause__.__traceback__
-    while trace.tb_next is not None:
-        trace = trace.tb_next
-    assert trace.tb_frame.f_code.co_name == "decode"
-    assert "buffer" not in trace.tb_frame.f_locals
+    gc.collect()
+    gc.disable()
+    try:
+        del page
+        assert reference() is None
+    finally:
+        gc.enable()
+
+    (error,) = errors.values()
+    assert error.__traceback__ is None
+    assert error.__cause__.__traceback__ is None
+
+
+def test_the_traceback_is_logged_at_debug_level(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="fastenough.renderer")
+    _page("<img src='a.png'>", lambda url: FAKE, Fake(error=OSError("native"))).layout()
+
+    assert "in decode" in caplog.text
+    assert "OSError: native" in caplog.text
 
 
 def test_image_decoders_are_stored_as_given_at_construction() -> None:

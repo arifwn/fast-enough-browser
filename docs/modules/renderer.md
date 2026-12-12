@@ -126,7 +126,7 @@ class Surface(Protocol):
 
 The caller's decoders are asked before the built-in ones. The bytes decide first; the MIME type (from a `Resource` loader result or a `data:` URL) is used only when no decoder's `matches` accepts them. The chosen decoder is final: when it fails, the image is broken, and no other decoder is tried.
 
-`Page.image_errors` maps the resolved URL of each failed image to its exception, and one warning per URL goes to the `fastenough.renderer` logger. It covers decoding errors and unsupported formats (`ImageDecodeError`, `UnsupportedImageError`), loader exceptions, a loader that returns `None` (`ImageLoadError`) or something that is not bytes, and malformed `data:` URLs. An empty `src`, and external images of a page without a loader, are not failures. Images load lazily, so the dictionary is complete after a layout with images (`<img>`) and `display_list()` (background images too).
+`Page.image_errors` maps the resolved URL of each failed image to its exception, and one warning per URL goes to the `fastenough.renderer` logger. The stored exceptions carry no traceback, since its frames would keep the page alive; the logger has it at debug level. It covers decoding errors and unsupported formats (`ImageDecodeError`, `UnsupportedImageError`), loader exceptions, a loader that returns `None` (`ImageLoadError`) or something that is not bytes, and malformed `data:` URLs. An empty `src`, and external images of a page without a loader, are not failures. Images load lazily, so the dictionary is complete after a layout with images (`<img>`) and `display_list()` (background images too).
 
 An example adapter over Pillow, which is not a dependency of `fastenough`:
 
@@ -244,6 +244,7 @@ Steps 1a, 1b, 1c, 1d, 2a, 2b, 2c, 3, 4, and 5 are implemented (`geometry.py`, `f
    - 6c. A GIF decoder with all frames.
    - 6d. A pure Python TrueType parser and anti-aliased rasterizer (ADR 0016 point 5).
    - 6e. Font matching and `@font-face`, with fonts replaceable by the user under the ADR 0019 rule.
+   - 6f. Still video: `<video>` as a replaced element, `poster`, `<source>` selection by what the supplied decoders can play, and a `VideoDecoder` protocol (open a source, then ask for the frame at a given time) under the ADR 0019 rule. No video decoder is built in, so having none is the normal case: the `poster` or an empty box is drawn and nothing is reported, while a supplied decoder's failure is. Without a `poster` the first frame is drawn, with an option for another time. Playback, controls and audio come later with `ui`.
 7. Hit testing and incremental re-layout for `ui`.
 
 ## Consumers outside the browser

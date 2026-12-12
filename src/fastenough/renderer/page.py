@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import logging
-import traceback
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote_to_bytes
@@ -55,9 +54,26 @@ def _find_base_href(document: Any) -> str | None:
     return None
 
 
+def _forgiving_base64(data: bytes) -> bytes:
+    """The Infra Standard's forgiving-base64 decode: padding is optional."""
+    data = data.translate(None, b" \t\n\f\r")
+    if len(data) % 4 == 0:
+        if data.endswith(b"=="):
+            data = data[:-2]
+        elif data.endswith(b"="):
+            data = data[:-1]
+    if b"=" in data:
+        raise ValueError("misplaced base64 padding")
+    return base64.b64decode(data + b"=" * (-len(data) % 4), validate=True)
+
+
 def _parse_data_url(url: str) -> tuple[bytes, str | None]:
-    """Return the payload and media type of a ``data:`` URL (RFC 2397)."""
-    meta, comma, payload = url[5:].partition(",")
+    """Return the payload and media type of a ``data:`` URL.
+
+    As in the Fetch Standard, a fragment is not part of the payload, and the
+    payload is percent-decoded before it is base64-decoded.
+    """
+    meta, comma, payload = url[5:].partition("#")[0].partition(",")
     if not comma:
         raise ImageLoadError("malformed data: URL: no comma")
     parts = [p.strip() for p in meta.split(";") if p.strip()]
@@ -67,10 +83,9 @@ def _parse_data_url(url: str) -> tuple[bytes, str | None]:
         parts.pop()
     mime_type = mime_essence(parts[0]) if parts and "/" in parts[0] else None
     try:
+        raw = unquote_to_bytes(payload)
         if is_base64:
-            raw = base64.b64decode(payload.strip(), validate=False)
-        else:
-            raw = unquote_to_bytes(payload)
+            raw = _forgiving_base64(raw)
     except ValueError as error:
         raise ImageLoadError(f"malformed data: URL: {error}") from error
     return raw, mime_type
@@ -93,10 +108,11 @@ def _image_payload(loaded: object, url: str) -> tuple[bytes, str | None]:
     return bytes(loaded), mime_type
 
 
-def _release_frame_locals(error: BaseException) -> None:
-    """Drop the locals held by the tracebacks of a stored error.
+def _drop_tracebacks(error: BaseException) -> None:
+    """Drop the tracebacks of an error that is about to be stored.
 
-    A failed decode can leave buffers of ``max_pixels`` size in its frames.
+    Their frames reach the page itself (a reference cycle that only the
+    garbage collector frees) and any buffers of the failed decode.
     """
     seen: set[int] = set()
     pending: list[BaseException | None] = [error]
@@ -105,7 +121,7 @@ def _release_frame_locals(error: BaseException) -> None:
         if current is None or id(current) in seen:
             continue
         seen.add(id(current))
-        traceback.clear_frames(current.__traceback__)
+        current.__traceback__ = None
         pending.append(current.__cause__)
         pending.append(current.__context__)
 
@@ -183,7 +199,8 @@ class Page:
 
         Images load lazily: ``<img>`` during layout, background images while
         the display list is built. External images of a page without a loader
-        are not fetched and so are not listed.
+        are not fetched and so are not listed. The errors carry no traceback;
+        the ``fastenough.renderer`` logger has it at debug level.
         """
         return dict(self._image_errors)
 
@@ -224,7 +241,6 @@ class Page:
         return decoded.image
 
     def _report_image_error(self, url: str, error: Exception) -> None:
-        _release_frame_locals(error)
         self._image_errors[url] = error
         _LOG.warning(
             "image %r failed: %s: %.500s",
@@ -232,6 +248,9 @@ class Page:
             type(error).__name__,
             error,
         )
+        # The only place the traceback of a failing decoder can be seen.
+        _LOG.debug("traceback of the failed image", exc_info=error)
+        _drop_tracebacks(error)
 
     def _load_image(self, src: str) -> Image | None:
         return self._load_image_url(src, None)
