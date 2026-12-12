@@ -1,7 +1,9 @@
 """Image codecs in pure Python.
 
 ``png`` holds the PNG decoder and encoder (:func:`decode_png`, :func:`encode_png`,
-:func:`write_png`). GIF and baseline JPEG decoders come later. Decoders produce
+:func:`write_png`). ``decoder`` holds the :class:`ImageDecoder` protocol, through
+which a library user replaces or adds decoders, and :func:`decode_image`, which
+picks one (ADR 0019). Baseline JPEG and GIF decoders come later. Decoders produce
 an immutable :class:`Image` holding straight-alpha RGBA ``bytes``; fetching is the
 caller's loader's job.
 """
@@ -9,8 +11,17 @@ caller's loader's job.
 from __future__ import annotations
 
 __all__ = [
+    "BUILTIN_DECODERS",
+    "DecodeRequest",
+    "DecodedImage",
     "Image",
     "ImageDecodeError",
+    "ImageDecoder",
+    "ImageFrame",
+    "ImageLoadError",
+    "PngDecoder",
+    "UnsupportedImageError",
+    "decode_image",
     "decode_png",
     "encode_png",
     "scale_image",
@@ -20,6 +31,10 @@ __all__ = [
 
 class ImageDecodeError(ValueError):
     """Raised when an encoded image cannot be decoded or fails validation."""
+
+
+class ImageLoadError(Exception):
+    """An image whose data could not be obtained, as in ``Page.image_errors``."""
 
 
 class Image:
@@ -60,5 +75,15 @@ class Image:
         return f"Image({self._width}x{self._height})"
 
 
+from .decoder import (
+    BUILTIN_DECODERS,
+    DecodedImage,
+    DecodeRequest,
+    ImageDecoder,
+    ImageFrame,
+    PngDecoder,
+    UnsupportedImageError,
+    decode_image,
+)
 from .png import decode_png, encode_png, write_png
 from .scale import scale_image

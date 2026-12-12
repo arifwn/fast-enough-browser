@@ -73,7 +73,7 @@ sheet = css.parse_stylesheet(
     text,
     origin=css.Origin.AUTHOR,
     base_url="https://example.com/css/main.css",
-    loader=fetch_stylesheet,  # url -> str | bytes | None; may raise
+    loader=fetch_stylesheet,  # url -> str | bytes | Resource | None; may raise
 )
 sheet.url  # the base URL as given
 import_rule = sheet.rules[0]  # a css.ImportRule when the sheet starts with @import
@@ -225,7 +225,7 @@ fastenough/css/
 ## Roadmap
 
 1. ~~Tokenizer and parser, tested against the [css-parsing-tests](https://github.com/SimonSapin/css-parsing-tests) suite.~~ Done (`css/tokenizer.py` and `css/parser.py`, 125 of 177 run cases pass, 52 grouped expected failures, deep nesting and linear-time scaling tests, `tools/bench_css.py`).
-   Byte stream decoding (`stylesheet_bytes.json` and `parse_stylesheet(bytes)` with `@charset` sniffing, `protocol_encoding`, `environment_encoding`, and `(bytes, protocol_encoding)` loader tuples) was completed in release step 1 using `fastenough.utils.encoding`.
+   Byte stream decoding (`stylesheet_bytes.json` and `parse_stylesheet(bytes)` with `@charset` sniffing, `protocol_encoding`, `environment_encoding`, and `(bytes, protocol_encoding)` loader tuples) was completed in release step 1 using `fastenough.utils.encoding`. A loader may also return a `Resource`, whose `content_type` charset is the protocol encoding (ADR 0019).
 2. ~~Selector engine, then switch `dom` from `cssselect` to it.~~ Done. Remaining: namespace prefixes in selectors.
 3. Cascade and computed values for the properties needed by block and inline layout.
    3a. ~~Token `source_text`, `parser.source_text`, a spec-derived user-agent sheet, the stylesheet object, the cascade, matched rules and the rule index.~~ Done (`css/stylesheet.py`, `css/cascade.py`, `tools/bench_cascade.py`).

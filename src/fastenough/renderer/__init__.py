@@ -21,6 +21,8 @@ Public API (steps 1a-1c)::
 
 from __future__ import annotations
 
+from fastenough.utils.resource import Resource
+
 from .backends.raster import RasterBackend
 from .backends.text import Cell, ImagePlacement, TextBackend, TextGrid
 from .boxes import (
@@ -52,8 +54,17 @@ from .fonts.bitmap import BitmapFontMeasurer
 from .fonts.metrics import CellMeasurer, TextMeasurer, TextMetrics
 from .geometry import Edges, Point, Rect, Size
 from .images import (
+    BUILTIN_DECODERS,
+    DecodedImage,
+    DecodeRequest,
     Image,
     ImageDecodeError,
+    ImageDecoder,
+    ImageFrame,
+    ImageLoadError,
+    PngDecoder,
+    UnsupportedImageError,
+    decode_image,
     decode_png,
     encode_png,
     scale_image,
@@ -62,11 +73,14 @@ from .images import (
 from .page import Page
 
 __all__ = [
+    "BUILTIN_DECODERS",
     "BitmapFontMeasurer",
     "BlockBox",
     "Box",
     "Cell",
     "CellMeasurer",
+    "DecodeRequest",
+    "DecodedImage",
     "DisplayList",
     "DrawBorder",
     "DrawImage",
@@ -79,6 +93,9 @@ __all__ = [
     "FontSpec",
     "Image",
     "ImageDecodeError",
+    "ImageDecoder",
+    "ImageFrame",
+    "ImageLoadError",
     "ImagePlacement",
     "InlineBox",
     "InlineBoxFragment",
@@ -87,18 +104,22 @@ __all__ = [
     "LineBreakBox",
     "MarkerBox",
     "Page",
+    "PngDecoder",
     "Point",
     "PopClip",
     "PushClip",
     "RasterBackend",
     "Rect",
     "ReplacedBox",
+    "Resource",
     "Size",
     "TextBackend",
     "TextBox",
     "TextGrid",
     "TextMeasurer",
     "TextMetrics",
+    "UnsupportedImageError",
+    "decode_image",
     "decode_png",
     "encode_png",
     "scale_image",

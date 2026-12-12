@@ -9,6 +9,8 @@ origin; :func:`fastenough.css.parser.parse_stylesheet` keeps returning the raw p
 rule list.
 """
 
+from fastenough.utils.resource import Resource
+
 from . import serialize, supports
 from .cascade import ComputedStyle, StyleResolver
 from .document import document_stylesheets
@@ -48,6 +50,7 @@ __all__ = [
     "MediaRule",
     "NestedDeclarationsRule",
     "Origin",
+    "Resource",
     "StyleResolver",
     "StyleRule",
     "StyleSheet",

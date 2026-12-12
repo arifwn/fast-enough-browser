@@ -32,10 +32,12 @@ PUBLIC_MODULES = [
     "fastenough.renderer.backends.cellart",
     "fastenough.renderer.backends.raster",
     "fastenough.renderer.images",
+    "fastenough.renderer.images.decoder",
     "fastenough.renderer.images.png",
     "fastenough.renderer.terminal",
     "fastenough.utils.encoding",
     "fastenough.utils.microsyntax",
+    "fastenough.utils.resource",
     "fastenough.utils.url",
 ]
 

@@ -40,13 +40,15 @@ from fastenough import dom, renderer
 
 doc = dom.parse(html)
 # optional keywords: url= (the document URL, for links, stylesheets, and images),
-# measurer= (None defaults to BitmapFontMeasurer()), resolver=, loader=
+# measurer= (None defaults to BitmapFontMeasurer()), resolver=, loader=,
+# image_decoders= (preferred over the built-in ones)
 page = renderer.Page(
     doc,
     viewport_width=1024,
     viewport_height=720,
     url="https://example.com/",
-    loader=loader,
+    loader=loader,  # url -> bytes | str | (bytes, encoding) | Resource | None
+    image_decoders=(),
 )
 # the box tree root; each box keeps its element, computed style and border-box Rect
 # optional keywords: width=, measurer=, force_wrap=False
@@ -80,6 +82,13 @@ png = renderer.encode_png(buf.width, buf.height, buf.rgba)
 img = renderer.decode_png(png)  # Image(width, height, rgba)
 renderer.write_png(buf, "out.png")
 
+# image decoders (step 6a, ADR 0019)
+decoded = renderer.decode_image(
+    data, decoders=(), mime_type=None, max_frames=None, max_pixels=50_000_000
+)  # DecodedImage(frames=(ImageFrame(image, duration_ms), ...), loop_count)
+decoded.width, decoded.height, decoded.image, decoded.is_animated
+page.image_errors  # {resolved URL: exception} for images that failed
+
 # terminal graphics (step 1d, ADR 0017)
 from fastenough.renderer import terminal
 
@@ -92,7 +101,7 @@ term_dump = terminal.grid_to_terminal(grid, protocol="kitty", depth="truecolor")
 element = page.element_at(x=120, y=48)
 ```
 
-A `Page` collects `css.document_stylesheets(document, url=url, loader=loader)` once and keeps one `css.StyleResolver` per layout width, each built with a `css.media.MediaContext` of `(width, viewport_height)` (default `1024×720`), because media queries and viewport units are evaluated when a resolver is built. `viewport_width` is the width `page.layout()` uses by default, and `viewport_height` (snapped via the measurer) sets the initial containing block's height. Layouts and display lists are cached per `(measurer, width, force_wrap)`: `TextBackend.render` asks for the `columns × 8` CSS pixel layout with a `CellMeasurer`, which gets its own resolver, while `Page(measurer=None)` uses `BitmapFontMeasurer()` by default. A caller-supplied `resolver=` is used as is for every width. Images (`<img>`) are resolved against `page.base_url` and loaded lazily at most once per URL (caching both decoded `Image`s and failures), with `data:image/png` URLs decoded directly without invoking `loader`.
+A `Page` collects `css.document_stylesheets(document, url=url, loader=loader)` once and keeps one `css.StyleResolver` per layout width, each built with a `css.media.MediaContext` of `(width, viewport_height)` (default `1024×720`), because media queries and viewport units are evaluated when a resolver is built. `viewport_width` is the width `page.layout()` uses by default, and `viewport_height` (snapped via the measurer) sets the initial containing block's height. Layouts and display lists are cached per `(measurer, width, force_wrap)`: `TextBackend.render` asks for the `columns × 8` CSS pixel layout with a `CellMeasurer`, which gets its own resolver, while `Page(measurer=None)` uses `BitmapFontMeasurer()` by default. A caller-supplied `resolver=` is used as is for every width. Images (`<img>`) are resolved against `page.base_url` and loaded lazily at most once per URL (caching both decoded `Image`s and failures), with `data:` URLs decoded directly without invoking `loader`. A broken image renders as its `alt` text (see [Custom image decoders](#custom-image-decoders) for how it is reported).
 
 `Surface` protocol sketch for `ui` backends:
 
@@ -105,6 +114,50 @@ class Surface(Protocol):
     def pop_clip(self): ...
     # lets ui supply native fonts
     def measure_text(self, text, font) -> TextMetrics: ...
+```
+
+## Custom image decoders
+
+`Page(image_decoders=[...])` and `decode_image(data, decoders=[...])` take objects with the `ImageDecoder` shape ([ADR 0019](../adr/0019-replaceable-components-and-image-decoders.md)):
+
+- `mime_types`: lowercase essences, such as `("image/webp",)`.
+- `matches(header)`: whether the first 1,024 bytes (or fewer) are a format it decodes.
+- `decode(data, request)`: a `DecodedImage` whose frames are the full canvas, already composited. It returns at most `request.max_frames` frames (`Page` asks for one) and at most `request.max_pixels` pixels over all of them.
+
+The caller's decoders are asked before the built-in ones. The bytes decide first; the MIME type (from a `Resource` loader result or a `data:` URL) is used only when no decoder's `matches` accepts them. The chosen decoder is final: when it fails, the image is broken, and no other decoder is tried.
+
+`Page.image_errors` maps the resolved URL of each failed image to its exception, and one warning per URL goes to the `fastenough.renderer` logger. It covers decoding errors and unsupported formats (`ImageDecodeError`, `UnsupportedImageError`), loader exceptions, a loader that returns `None` (`ImageLoadError`) or something that is not bytes, and malformed `data:` URLs. An empty `src`, and external images of a page without a loader, are not failures. Images load lazily, so the dictionary is complete after a layout with images (`<img>`) and `display_list()` (background images too).
+
+An example adapter over Pillow, which is not a dependency of `fastenough`:
+
+```python
+import io
+
+import PIL.Image
+
+from fastenough import renderer
+
+
+class PillowWebPDecoder:
+    mime_types = ("image/webp",)
+
+    def matches(self, header):
+        return header[:4] == b"RIFF" and header[8:12] == b"WEBP"
+
+    def decode(self, data, request):
+        with PIL.Image.open(io.BytesIO(data), formats=["WEBP"]) as source:
+            count = min(source.n_frames, request.max_frames or source.n_frames)
+            if source.width * source.height * count > request.max_pixels:
+                raise renderer.ImageDecodeError("image exceeds max_pixels")
+            frames = []
+            for index in range(count):
+                source.seek(index)
+                rgba = source.convert("RGBA")  # loads the frame and its duration
+                duration = source.info.get("duration", 0) if source.is_animated else 0
+                image = renderer.Image(*rgba.size, rgba.tobytes())
+                frames.append(renderer.ImageFrame(image, int(duration)))
+            loop = source.info.get("loop", 1)
+            return renderer.DecodedImage(tuple(frames), loop)
 ```
 
 ## Text mode
@@ -157,7 +210,8 @@ fastenough/renderer/
     raster.py          RGBA software rasterizer
     surface.py         Surface protocol and the adapter that drives it
   images/
-    png.py             PNG decoder and write_png; GIF and JPEG later
+    decoder.py         ImageDecoder protocol and selection (ADR 0019)
+    png.py             PNG decoder and write_png; JPEG and GIF later
     scale.py           deterministic integer image cropping and scaling
   terminal/            kitty, iTerm2 and sixel encoders (ADR 0017)
     grid.py            grid_to_terminal reserve-and-skip stream serializer
@@ -168,7 +222,7 @@ fastenough/renderer/
 
 ## Current state
 
-Steps 1a, 1b, 1c, 1d, 2a, 2b, 2c, 3, 4, and 5 are implemented (`geometry.py`, `fonts/metrics.py`, `fonts/bitmap.py` with Spleen 2.3.0 `.bdf.gz` data, `boxes.py`, `_stacking.py`, `layout/text.py`, `layout/intrinsic.py`, `layout/float.py`, `layout/position.py`, `layout/flex.py`, `layout/table.py`, `layout/grid.py`, `layout/inline.py`, `layout/replaced.py`, `layout/block.py`, `display_list.py` including `DrawTiledImage`, `paint.py`, `page.py`, `backends/text.py`, `backends/cellart.py`, `backends/raster.py`, `images/png.py`, `images/scale.py`, `terminal/kitty.py`, `terminal/iterm2.py`, `terminal/sixel.py`, `terminal/grid.py`); `backends/surface.py` remains scaffolded with docstrings only. `tests/test_dependencies.py` checks that `renderer` imports nothing outside the standard library, `css`, `dom` and `utils`.
+Steps 1a, 1b, 1c, 1d, 2a, 2b, 2c, 3, 4, and 5 are implemented (`geometry.py`, `fonts/metrics.py`, `fonts/bitmap.py` with Spleen 2.3.0 `.bdf.gz` data, `boxes.py`, `_stacking.py`, `layout/text.py`, `layout/intrinsic.py`, `layout/float.py`, `layout/position.py`, `layout/flex.py`, `layout/table.py`, `layout/grid.py`, `layout/inline.py`, `layout/replaced.py`, `layout/block.py`, `display_list.py` including `DrawTiledImage`, `paint.py`, `page.py`, `backends/text.py`, `backends/cellart.py`, `backends/raster.py`, `images/decoder.py`, `images/png.py`, `images/scale.py`, `terminal/kitty.py`, `terminal/iterm2.py`, `terminal/sixel.py`, `terminal/grid.py`); `backends/surface.py` remains scaffolded with docstrings only. `tests/test_dependencies.py` checks that `renderer` imports nothing outside the standard library, `css`, `dom` and `utils`.
 
 ## Roadmap
 
@@ -184,7 +238,12 @@ Steps 1a, 1b, 1c, 1d, 2a, 2b, 2c, 3, 4, and 5 are implemented (`geometry.py`, `f
 3. ~~Flexbox (CSS Flexbox 1): single and multi-line, `flex-basis`/`grow`/`shrink` resolution, `order`, Box Alignment in flex, `gap`, and `inline-flex`.~~ Done (`css/properties.py`, `css/cascade.py`, `renderer/boxes.py`, `renderer/_stacking.py`, `renderer/layout/flex.py`, `renderer/layout/block.py`, `renderer/layout/intrinsic.py`, `renderer/layout/position.py`, `renderer/paint.py`, `renderer/backends/text.py`, `tools/bench_render.py`, `tests/css/test_computed_style.py`, `tests/renderer/test_flex.py`, `tests/renderer/test_adversarial.py`).
 4. ~~Tables (CSS 2.2 §17 and CSS Tables 3 where it settles behaviour): anonymous table objects, the table grid with `colspan`/`rowspan`, automatic and fixed table layout, `border-collapse` and `border-spacing`, captions, row and cell `vertical-align`, `<col>`/`<colgroup>` widths, and borders drawn with box-drawing characters in text mode. Presentational attributes already reach CSS (ADR 0018).~~ Done (`renderer/boxes.py`, `renderer/layout/table.py`, `renderer/layout/block.py`, `renderer/layout/intrinsic.py`, `renderer/layout/position.py`, `renderer/paint.py`, `renderer/backends/text.py`, `tools/bench_render.py`, `tests/renderer/test_tables.py`, `tests/renderer/test_align_descendants.py`, `tests/renderer/test_adversarial.py`).
 5. ~~Grid (CSS Grid 2): explicit and implicit tracks, line placement, auto-placement, `fr` sizing, `minmax()`/`fit-content()`/`repeat()`, alignment, `gap`, and subgrid last.~~ Done (auto-placement never fails: past the 10,000-track limit items overlap at the last position that fits; an indefinite `min-height`/`min-width` takes part in `fr` expansion and `auto` stretching, and `max-height`/`max-width` caps the maximize step; `renderer/boxes.py`, `renderer/_stacking.py`, `renderer/layout/grid.py`, `renderer/layout/block.py`, `renderer/layout/intrinsic.py`, `renderer/layout/position.py`, `renderer/paint.py`, `renderer/backends/text.py`, `tools/bench_render.py`, `tests/renderer/test_grid.py`, `tests/renderer/test_adversarial.py`).
-6. A pure Python TrueType parser and anti-aliased rasterizer (ADR 0016 point 5); GIF and baseline JPEG decoders. These can move earlier whenever better-looking PNGs matter more than layout coverage.
+6. Images and fonts. These can move earlier whenever better-looking PNGs matter more than layout coverage.
+   - 6a. ~~User-supplied image decoders ([ADR 0019](../adr/0019-replaceable-components-and-image-decoders.md)): the `ImageDecoder` protocol with PNG moved onto it, `Resource` loader results and `Page.image_errors`.~~ Done (`utils/resource.py`, `renderer/images/decoder.py`, `renderer/images/__init__.py`, `renderer/page.py`, `css/stylesheet.py`, `css/protocols.py`, `tests/renderer/test_image_decoders.py`, `tests/utils/test_resource.py`, `tests/css/test_import.py`).
+   - 6b. A baseline JPEG decoder, designed so progressive JPEG can follow.
+   - 6c. A GIF decoder with all frames.
+   - 6d. A pure Python TrueType parser and anti-aliased rasterizer (ADR 0016 point 5).
+   - 6e. Font matching and `@font-face`, with fonts replaceable by the user under the ADR 0019 rule.
 7. Hit testing and incremental re-layout for `ui`.
 
 ## Consumers outside the browser
@@ -198,4 +257,4 @@ The planned sibling projects in [../architecture.md](../architecture.md#planned-
 - **Rasterizer performance.** Pure Python per-pixel loops are slow. Mitigations: work on spans instead of pixels, use `bytearray` slice assignment for fills, cache rendered glyphs, and accept that `ui` backends will usually draw with toolkit primitives instead. On the 800-section benchmark (`tools/bench_render.py`, 7,204 elements, 46,400 display list commands), `RasterBackend` takes ~66 ms for a 1024×768 viewport and ~258 ms for a 1024×16,384 full page, and `encode_png` takes ~309 ms for 1024×768.
 - ~~**How the text backend represents overlapping boxes and positioned elements.**~~ Decided in step 2c: paint in the shared Appendix E stacking order so later boxes overwrite earlier cells; a box with an opaque background replaces cells under its padding box with spaces in its background colour (clearing split wide-character halves), a transparent box only writes its own text and images, and a translucent background tints existing cells without erasing text; cell-art image placements follow paint order, while pixel-mode placements (kitty, iTerm2, sixel) covered by a later box remain a listed gap.
 - **Raster speed for the terminal's pixel mode** ([ADR 0012](../adr/0012-terminal-color-images-and-pixel-mode.md)). Pixel mode rasterizes the whole viewport on every change, so it is the most demanding user of `RasterBackend`. Rasterizing a strip taller than the viewport, painting only damaged regions and caching glyphs all help; whether pure Python is fast enough for comfortable scrolling is not known yet.
-- **Step 1a–5 layout and rendering gaps.** Presentational HTML hints reach CSS through the cascade ([ADR 0018](../adr/0018-presentational-hints-in-the-cascade.md)), list numbering follows the `list-item` counter's `counter-reset`/`counter-set` (so `<ol start>`, `reversed` and `<li value>` work), floats, `clear`, `<br clear>`, `<img align=left|right>`, `<table align=left|right>`, and HTML "align descendants" (`<center>`, `<div align>`, table section/row/cell `align`) are implemented, positioning (`relative`, `absolute`, `fixed`, `sticky` at scroll position 0) and CSS 2.2 Appendix E stacking contexts (`z-index`, `opacity < 1`, `transform`, `isolation`, `mix-blend-mode`, `filter` creating stacking contexts) are implemented, CSS Flexbox 1 (`flex`, `inline-flex`, single/multi-line, `flex-basis`/`grow`/`shrink`, `order`, Box Alignment 3, `gap`, automatic minimum size, baselines, intrinsic sizes, abs-pos static positions, and `z-index` on flex items) is implemented, CSS 2.2 §17 / CSS Tables 3 tables (`table`, `inline-table`, anonymous table fixup, sparse `colspan`/`rowspan` grid, auto/fixed layout, `border-collapse`/`border-spacing`, `empty-cells`, `visibility: collapse`, 6-layer backgrounds, captions, cell `vertical-align`, intrinsic sizes, baselines, and text-mode box-drawing borders) are implemented, and CSS Grid 2 (`grid`, `inline-grid`, explicit/implicit tracks, `repeat()`/`auto-fill`/`auto-fit`, `grid-template-areas`, line resolution and sparse/dense auto-placement, `fr`/intrinsic/`minmax()`/`fit-content()` track sizing, Box Alignment 3, `gap`, baselines, intrinsic sizes, abs-pos grid areas, and `z-index` on grid items) is implemented; unsupported block display types (`ruby*`) lay out as block; `subgrid` is treated as `none`, the §12 column re-resolution step for height-dependent widths is skipped, `justify-*: baseline` acts as `start`, `visibility: collapse` on flex and grid items treats as `visible`, and `-webkit-box` legacy display is out of scope; `opacity`, `transform`, `mix-blend-mode`, `filter`, and `clip-path` visual effects are not painted yet (only stacking-context / containing-block effects apply); sticky at scroll positions other than 0, anchor positioning, `contain`, `will-change`, and top-layer (`dialog`/popover) rendering are out of scope; `shape-outside`, `shape-margin`, floats in vertical writing modes, fragmentation (including repeating table headers across pages), `<td nowrap width>` quirks-mode hints, and `clear` on inline elements other than `<br>` are out of scope, and a negative margin that moves content above an already-expired float can miss it; `list-style-type` values outside `disc`/`circle`/`square`/`decimal`/`lower-alpha`/`upper-alpha`/`lower-roman`/`upper-roman` fall back to `decimal`; `counter()`/`counters()` in `content` are not evaluated; `quotes: auto` uses English typographic quotes (`“ ” ‘ ’`, or `" " ' '` when `ascii=True`) for all languages (per-language quotes are not implemented); `hyphens: auto` hyphenation dictionaries and full UAX 14 / Unicode bidi are out of scope (only spaces, hyphens, soft hyphens, zero-width spaces, and UAX 14 CJK ID/OP/CL/NS rules are implemented); box-drawing borders for non-table boxes in text mode are not implemented; `<hr>` uses a text-backend special case (1 row of `─`/`-` across its content box) because 1px borders snap to 0 cells; pixel-mode terminal image placements (kitty, iTerm2, sixel) covered by a later overlapping box are not clipped/occluded; inline `vertical-align` values other than `baseline` (`sub`, `super`, `top`, `bottom`, `middle`, and lengths) are not implemented yet (table-cell `vertical-align` is implemented); non-solid border styles (`double`, `dashed`, `dotted`, `groove`, `ridge`, `inset`, `outset`) in the raster backend and non-solid `text-decoration-style` values are drawn solid; `BitmapFontMeasurer` ignores `font-family` (single bundled Spleen bitmap family); PNG gamma/ICC color management (`gAMA`, `iCCP`, `sRGB`) is ignored; only `image/png` is decoded (GIF/JPEG/WebP/SVG are out of scope); `srcset` and `<picture>` are not implemented yet; gradients, `background-clip: text`, exact `background-attachment: fixed`, and `background-image` in text mode are not implemented; headless `overflow` output shows the initial scroll position (overflow propagation from root/`<body>` to the viewport is implemented; scrollbars, viewport scrolling, and `overflow-clip-margin` are gaps); terminal capability and cell-size detection as well as tmux/screen passthrough wrapping belong in `ui` (out of scope for `renderer`), and kitty Unicode placeholders, animation frames, and image deletion/full-screen redraws are not implemented.
+- **Step 1a–5 layout and rendering gaps.** Presentational HTML hints reach CSS through the cascade ([ADR 0018](../adr/0018-presentational-hints-in-the-cascade.md)), list numbering follows the `list-item` counter's `counter-reset`/`counter-set` (so `<ol start>`, `reversed` and `<li value>` work), floats, `clear`, `<br clear>`, `<img align=left|right>`, `<table align=left|right>`, and HTML "align descendants" (`<center>`, `<div align>`, table section/row/cell `align`) are implemented, positioning (`relative`, `absolute`, `fixed`, `sticky` at scroll position 0) and CSS 2.2 Appendix E stacking contexts (`z-index`, `opacity < 1`, `transform`, `isolation`, `mix-blend-mode`, `filter` creating stacking contexts) are implemented, CSS Flexbox 1 (`flex`, `inline-flex`, single/multi-line, `flex-basis`/`grow`/`shrink`, `order`, Box Alignment 3, `gap`, automatic minimum size, baselines, intrinsic sizes, abs-pos static positions, and `z-index` on flex items) is implemented, CSS 2.2 §17 / CSS Tables 3 tables (`table`, `inline-table`, anonymous table fixup, sparse `colspan`/`rowspan` grid, auto/fixed layout, `border-collapse`/`border-spacing`, `empty-cells`, `visibility: collapse`, 6-layer backgrounds, captions, cell `vertical-align`, intrinsic sizes, baselines, and text-mode box-drawing borders) are implemented, and CSS Grid 2 (`grid`, `inline-grid`, explicit/implicit tracks, `repeat()`/`auto-fill`/`auto-fit`, `grid-template-areas`, line resolution and sparse/dense auto-placement, `fr`/intrinsic/`minmax()`/`fit-content()` track sizing, Box Alignment 3, `gap`, baselines, intrinsic sizes, abs-pos grid areas, and `z-index` on grid items) is implemented; unsupported block display types (`ruby*`) lay out as block; `subgrid` is treated as `none`, the §12 column re-resolution step for height-dependent widths is skipped, `justify-*: baseline` acts as `start`, `visibility: collapse` on flex and grid items treats as `visible`, and `-webkit-box` legacy display is out of scope; `opacity`, `transform`, `mix-blend-mode`, `filter`, and `clip-path` visual effects are not painted yet (only stacking-context / containing-block effects apply); sticky at scroll positions other than 0, anchor positioning, `contain`, `will-change`, and top-layer (`dialog`/popover) rendering are out of scope; `shape-outside`, `shape-margin`, floats in vertical writing modes, fragmentation (including repeating table headers across pages), `<td nowrap width>` quirks-mode hints, and `clear` on inline elements other than `<br>` are out of scope, and a negative margin that moves content above an already-expired float can miss it; `list-style-type` values outside `disc`/`circle`/`square`/`decimal`/`lower-alpha`/`upper-alpha`/`lower-roman`/`upper-roman` fall back to `decimal`; `counter()`/`counters()` in `content` are not evaluated; `quotes: auto` uses English typographic quotes (`“ ” ‘ ’`, or `" " ' '` when `ascii=True`) for all languages (per-language quotes are not implemented); `hyphens: auto` hyphenation dictionaries and full UAX 14 / Unicode bidi are out of scope (only spaces, hyphens, soft hyphens, zero-width spaces, and UAX 14 CJK ID/OP/CL/NS rules are implemented); box-drawing borders for non-table boxes in text mode are not implemented; `<hr>` uses a text-backend special case (1 row of `─`/`-` across its content box) because 1px borders snap to 0 cells; pixel-mode terminal image placements (kitty, iTerm2, sixel) covered by a later overlapping box are not clipped/occluded; inline `vertical-align` values other than `baseline` (`sub`, `super`, `top`, `bottom`, `middle`, and lengths) are not implemented yet (table-cell `vertical-align` is implemented); non-solid border styles (`double`, `dashed`, `dotted`, `groove`, `ridge`, `inset`, `outset`) in the raster backend and non-solid `text-decoration-style` values are drawn solid; `BitmapFontMeasurer` ignores `font-family` (single bundled Spleen bitmap family); PNG gamma/ICC color management (`gAMA`, `iCCP`, `sRGB`) is ignored; only PNG is decoded without a user decoder (JPEG and GIF are steps 6b and 6c, SVG is out of scope), and only the first frame of an animation is drawn; `srcset` and `<picture>` are not implemented yet; gradients, `background-clip: text`, exact `background-attachment: fixed`, and `background-image` in text mode are not implemented; headless `overflow` output shows the initial scroll position (overflow propagation from root/`<body>` to the viewport is implemented; scrollbars, viewport scrolling, and `overflow-clip-margin` are gaps); terminal capability and cell-size detection as well as tmux/screen passthrough wrapping belong in `ui` (out of scope for `renderer`), and kitty Unicode placeholders, animation frames, and image deletion/full-screen redraws are not implemented.

@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import base64
-import binascii
-from collections.abc import Callable
+import logging
+import traceback
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote_to_bytes
 
 from fastenough import css
 from fastenough.css.media import MediaContext
+from fastenough.utils.resource import Resource, mime_essence
 from fastenough.utils.url import document_base_url, resolve_url
 
 from .boxes import BlockBox, Box, InlineBox, ReplacedBox, build_box_tree
@@ -17,7 +19,12 @@ from .display_list import DisplayList
 from .fonts.bitmap import BitmapFontMeasurer
 from .fonts.metrics import TextMeasurer
 from .geometry import Size
-from .images import Image, ImageDecodeError, decode_png
+from .images import (
+    Image,
+    ImageDecoder,
+    ImageLoadError,
+    decode_image,
+)
 from .layout.block import layout_block_tree
 from .paint import paint_box_tree
 
@@ -27,6 +34,9 @@ if TYPE_CHECKING:
 __all__ = ["Page"]
 
 _HTML_NAMESPACE = "http://www.w3.org/1999/xhtml"
+# A ``data:`` URL can be megabytes long.
+_LOGGED_URL_LENGTH = 200
+_LOG = logging.getLogger("fastenough.renderer")
 
 
 def _find_base_href(document: Any) -> str | None:
@@ -45,30 +55,59 @@ def _find_base_href(document: Any) -> str | None:
     return None
 
 
-def _decode_data_url(url: str) -> Image | None:
-    """Decode a ``data:`` URL containing an ``image/png`` payload (RFC 2397)."""
-    rest = url[5:]
-    comma = rest.find(",")
-    if comma < 0:
-        return None
-    meta = rest[:comma]
-    payload = rest[comma + 1 :]
+def _parse_data_url(url: str) -> tuple[bytes, str | None]:
+    """Return the payload and media type of a ``data:`` URL (RFC 2397)."""
+    meta, comma, payload = url[5:].partition(",")
+    if not comma:
+        raise ImageLoadError("malformed data: URL: no comma")
     parts = [p.strip() for p in meta.split(";") if p.strip()]
     is_base64 = False
     if parts and parts[-1].lower() == "base64":
         is_base64 = True
         parts.pop()
-    mediatype = parts[0].lower() if parts else "text/plain"
-    if mediatype != "image/png":
-        return None
+    mime_type = mime_essence(parts[0]) if parts and "/" in parts[0] else None
     try:
         if is_base64:
             raw = base64.b64decode(payload.strip(), validate=False)
         else:
             raw = unquote_to_bytes(payload)
-        return decode_png(raw)
-    except (ValueError, binascii.Error, ImageDecodeError):
-        return None
+    except ValueError as error:
+        raise ImageLoadError(f"malformed data: URL: {error}") from error
+    return raw, mime_type
+
+
+def _image_payload(loaded: object, url: str) -> tuple[bytes, str | None]:
+    """Return the bytes and MIME type in a loader result."""
+    mime_type = None
+    if loaded is None:
+        raise ImageLoadError(
+            f"the loader returned None for {url[:_LOGGED_URL_LENGTH]!r}"
+        )
+    if isinstance(loaded, Resource):
+        mime_type = mime_essence(loaded.content_type)
+        loaded = loaded.data
+    elif isinstance(loaded, tuple) and loaded:
+        loaded = loaded[0]
+    if not isinstance(loaded, (bytes, bytearray, memoryview)):
+        raise TypeError(f"image loader returned {type(loaded).__name__}, not bytes")
+    return bytes(loaded), mime_type
+
+
+def _release_frame_locals(error: BaseException) -> None:
+    """Drop the locals held by the tracebacks of a stored error.
+
+    A failed decode can leave buffers of ``max_pixels`` size in its frames.
+    """
+    seen: set[int] = set()
+    pending: list[BaseException | None] = [error]
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        traceback.clear_frames(current.__traceback__)
+        pending.append(current.__cause__)
+        pending.append(current.__context__)
 
 
 class Page:
@@ -78,6 +117,11 @@ class Page:
     and caches one ``css.StyleResolver`` per layout width using
     ``fastenough.css.media.MediaContext(width=width, height=viewport_height)``.
     If a caller supplies ``resolver``, that resolver is used as is for every width.
+
+    ``image_decoders`` are preferred over the built-in ones for the formats
+    they handle (:func:`~fastenough.renderer.images.decode_image`). An image
+    that fails to load or decode renders as its ``alt`` text and is listed in
+    :attr:`image_errors`.
     """
 
     __slots__ = (
@@ -85,6 +129,8 @@ class Page:
         "_caller_resolver",
         "_display_lists",
         "_image_cache",
+        "_image_decoders",
+        "_image_errors",
         "_layouts",
         "_loader",
         "_resolvers",
@@ -104,7 +150,10 @@ class Page:
         url: str | None = None,
         measurer: TextMeasurer | None = None,
         resolver: css.StyleResolver | None = None,
-        loader: Callable[[str], bytes | str | tuple[bytes, str] | None] | None = None,
+        loader: Callable[[str], bytes | str | tuple[bytes, str] | Resource | None]
+        | None = None,
+        *,
+        image_decoders: Sequence[ImageDecoder] = (),
     ) -> None:
         self.document = document
         self.viewport_width = float(viewport_width)
@@ -125,38 +174,64 @@ class Page:
         self._layouts: dict[tuple[Any, float, bool, bool], BlockBox] = {}
         self._display_lists: dict[tuple[Any, float, bool], DisplayList] = {}
         self._image_cache: dict[str, Image | None] = {}
+        self._image_decoders = tuple(image_decoders)
+        self._image_errors: dict[str, Exception] = {}
+
+    @property
+    def image_errors(self) -> dict[str, Exception]:
+        """Images that failed to load or decode, by resolved URL (a copy).
+
+        Images load lazily: ``<img>`` during layout, background images while
+        the display list is built. External images of a page without a loader
+        are not fetched and so are not listed.
+        """
+        return dict(self._image_errors)
 
     def _load_image_url(self, src: str, base: str | None = None) -> Image | None:
         cleaned = src.strip(" \t\n\f\r")
         if not cleaned:
             return None
-        resolved = resolve_url(base or self.base_url, cleaned)
+        try:
+            resolved = resolve_url(base or self.base_url, cleaned)
+        except ValueError as error:
+            if cleaned not in self._image_cache:
+                self._image_cache[cleaned] = None
+                self._report_image_error(cleaned, error)
+            return None
         if resolved in self._image_cache:
             return self._image_cache[resolved]
 
         img: Image | None = None
-        if resolved[:5].lower() == "data:":
-            img = _decode_data_url(resolved)
-        elif self._loader is not None:
-            try:
-                loaded = self._loader(resolved)
-            except Exception:  # noqa: BLE001 - caller loader may raise any exception
-                loaded = None
-            raw_bytes: bytes | None = None
-            if isinstance(loaded, tuple) and len(loaded) >= 1:
-                first = loaded[0]
-                if isinstance(first, (bytes, bytearray)):
-                    raw_bytes = bytes(first)
-            elif isinstance(loaded, (bytes, bytearray)):
-                raw_bytes = bytes(loaded)
-            if raw_bytes is not None:
-                try:
-                    img = decode_png(raw_bytes)
-                except ImageDecodeError:
-                    img = None
+        try:
+            img = self._fetch_image(resolved)
+        except Exception as error:  # noqa: BLE001 - a broken image is data
+            self._report_image_error(resolved, error)
 
         self._image_cache[resolved] = img
         return img
+
+    def _fetch_image(self, resolved: str) -> Image | None:
+        """Load and decode one image; ``None`` when it is not to be fetched."""
+        if resolved[:5].lower() == "data:":
+            raw, mime_type = _parse_data_url(resolved)
+        elif self._loader is not None:
+            raw, mime_type = _image_payload(self._loader(resolved), resolved)
+        else:
+            return None
+        decoded = decode_image(
+            raw, decoders=self._image_decoders, mime_type=mime_type, max_frames=1
+        )
+        return decoded.image
+
+    def _report_image_error(self, url: str, error: Exception) -> None:
+        _release_frame_locals(error)
+        self._image_errors[url] = error
+        _LOG.warning(
+            "image %r failed: %s: %.500s",
+            url[:_LOGGED_URL_LENGTH],
+            type(error).__name__,
+            error,
+        )
 
     def _load_image(self, src: str) -> Image | None:
         return self._load_image_url(src, None)

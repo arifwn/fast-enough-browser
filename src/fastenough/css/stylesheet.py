@@ -57,6 +57,7 @@ from typing import Any
 from urllib.parse import urljoin
 
 from fastenough.utils.encoding import bom_sniff, decode, get_encoding
+from fastenough.utils.resource import Resource, mime_charset
 
 from . import media, parser, properties, selectors, supports, tokenizer, values
 from .protocols import StylesheetLoader
@@ -1364,6 +1365,13 @@ def _load_url(resolved, loader, environment_encoding, budget):
         return None, None, loaded
     if loaded is None:
         return None, None, None
+    if isinstance(loaded, Resource):
+        # The charset of the Content-Type is the protocol encoding.
+        loaded = (
+            loaded.data
+            if isinstance(loaded.data, str)
+            else (loaded.data, mime_charset(loaded.content_type))
+        )
     if isinstance(loaded, (bytes, bytearray, memoryview)):
         cache_key = (resolved, environment_encoding)
         cached = budget.decoded_cache.get(cache_key)
@@ -1399,7 +1407,7 @@ def _load_url(resolved, loader, environment_encoding, budget):
         TypeError(
             "stylesheet loader returned "
             f"{type(loaded).__name__}, not str, bytes, "
-            "(bytes, protocol_encoding) or None"
+            "(bytes, protocol_encoding), Resource or None"
         ),
     )
 
@@ -1498,8 +1506,11 @@ def parse_stylesheet(
     read through ``loader(url)``. Without a loader nothing is fetched and the
     :class:`ImportRule` is kept with ``stylesheet`` set to ``None``. The loader
     is called at most once per resolved URL per call, in document order, and
-    may return ``str``, ``bytes``, ``(bytes, protocol_encoding)`` or ``None``;
-    an exception it raises is stored on the rule and parsing continues. Bytes
+    may return ``str``, ``bytes``, ``(bytes, protocol_encoding)``, a
+    :class:`~fastenough.utils.resource.Resource` (the ``charset`` of its
+    ``content_type`` is the protocol encoding; the type itself is not checked)
+    or ``None``; an exception it raises is stored on the rule and parsing
+    continues. Bytes
     are decoded per CSS Syntax 3 §3.2 using the sheet's ``protocol_encoding``,
     ``@charset``, and ``environment_encoding`` (for ``@import``, the importing
     sheet's encoding). A false ``supports()`` condition forbids loading. Each

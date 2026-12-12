@@ -77,7 +77,7 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | `SelectableElement` | Structural protocol for elements matched by selectors and the cascade. | 0.x |
 | `SelectableRoot` | Structural protocol for a tree root passed to `Selector.select`. | 0.x |
 | `DocumentProtocol` | Structural protocol for a document passed to `document_stylesheets`. | 0.x |
-| `StylesheetLoader` | Type alias `Callable[[str], str | bytes | tuple[bytes, str | None] | None]` for stylesheet loaders. | 0.x |
+| `StylesheetLoader` | Type alias `Callable[[str], str | bytes | tuple[bytes, str | None] | Resource | None]` for stylesheet loaders. | 0.x |
 
 ## `fastenough.css.selectors`
 
@@ -171,6 +171,14 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | `parse_dimension`, `parse_nonzero_dimension` | HTML's rules for parsing (nonzero) dimension values: `(number, is_percentage)` or `None`. | 0.x |
 | `parse_legacy_color` | HTML's rules for parsing a legacy color value: `(r, g, b)` or `None`, given a named-color table. | 0.x |
 
+## `fastenough.utils.resource`
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `Resource` | A loader result with its `Content-Type`: `Resource(data, content_type=None)`. Also exported by `fastenough.css` and `fastenough.renderer`. | 0.x |
+| `mime_essence` | The lowercase `type/subtype` of a `Content-Type`, or `None`. | 0.x |
+| `mime_charset` | The `charset` parameter of a `Content-Type`, or `None`. | 0.x |
+
 ## `fastenough.utils.url`
 
 | Name | Description | Stability |
@@ -182,13 +190,18 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 
 | Name | Description | Stability |
 | --- | --- | --- |
-| `Page` | Document prepared with stylesheets, `viewport_width`/`viewport_height`, `loader=`, per-width `StyleResolver`s, cached layouts, image cache, and cached `DisplayList`s (`BitmapFontMeasurer` by default). | 0.x |
+| `Page` | Document prepared with stylesheets, `viewport_width`/`viewport_height`, `loader=`, `image_decoders=`, `image_errors`, per-width `StyleResolver`s, cached layouts, image cache, and cached `DisplayList`s (`BitmapFontMeasurer` by default). | 0.x |
 | `BitmapFontMeasurer` | `TextMeasurer` backed by the bundled Spleen bitmap font. | 0.x |
 | `DisplayList` | Immutable, backend-independent sequence of drawing commands with `.dump()`. | 0.x |
 | `FontSpec` | Font metadata (`size`, `weight`, `style`, `key`) attached to `DrawText`. | 0.x |
 | `FillCanvas`, `FillRect`, `DrawBorder`, `DrawText`, `DrawLine`, `DrawImage`, `DrawTiledImage`, `PushClip`, `PopClip` | Immutable display list command classes. | 0.x |
 | `RasterBackend` | Deterministic software rasterizer into a straight-alpha RGBA `bytearray`, with `.to_image()`. | 0.x |
 | `Image`, `ImageDecodeError`, `scale_image`, `decode_png`, `encode_png`, `write_png` | Pure Python PNG decoder/encoder (`zlib` + `struct`), deterministic integer image scaling, and immutable RGBA `Image`. | 0.x |
+| `ImageDecoder`, `decode_image` | Protocol for replaceable image decoders, and the function that picks one (the caller's first, then `BUILTIN_DECODERS`). | 0.x |
+| `DecodedImage`, `ImageFrame`, `DecodeRequest` | A decoder's result (composited frames and `loop_count`) and its limits and MIME type. | 0.x |
+| `PngDecoder`, `BUILTIN_DECODERS` | The built-in decoders behind the same protocol. | 0.x |
+| `UnsupportedImageError`, `ImageLoadError` | No decoder handles an image; an image's data could not be obtained. | 0.x |
+| `Resource` | See `fastenough.utils.resource`. | 0.x |
 | `TextBackend` | Render a `Page` into a `TextGrid` of styled character cells (`overflow="grow"` or `"wrap"`, `images=`, `max_rows`, `max_width`, `max_cells`, `max_image_cells`). | 0.x |
 | `TextGrid`, `ImagePlacement` | 2D grid of `Cell`s with `.to_string(references=...)`, `.to_ansi(depth=...)`, `.images` (each placement's cells and the `source` part of the image they show), and `.truncated`. | 0.x |
 | `Cell` | Immutable character cell with `fg`, `bg`, `bold`, `italic`, `underline`, `strike`, `link`. | 0.x |

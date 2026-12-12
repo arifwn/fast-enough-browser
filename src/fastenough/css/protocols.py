@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Protocol, TypeAlias
 
+from fastenough.utils.resource import Resource
+
 __all__ = [
     "DocumentProtocol",
     "SelectableElement",
@@ -18,7 +20,7 @@ __all__ = [
 
 # A plain alias, not the 3.12 ``type`` statement, so Python 3.11 can import it.
 StylesheetLoader: TypeAlias = Callable[
-    [str], str | bytes | tuple[bytes, str | None] | None
+    [str], str | bytes | tuple[bytes, str | None] | Resource | None
 ]
 
 

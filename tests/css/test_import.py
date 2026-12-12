@@ -396,6 +396,51 @@ def test_bytes_are_decoded_once_per_url(monkeypatch):
     assert all(rule.stylesheet is not None for rule in imports)
 
 
+_UTF16_SHEET = 'p::after { content: "é" }'.encode("utf-16-le")
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        'p::after { content: "é" }',
+        'p::after { content: "é" }'.encode(),
+        (_UTF16_SHEET, "utf-16le"),
+        css.Resource('p::after { content: "é" }', "text/css; charset=utf-16le"),
+        css.Resource('p::after { content: "é" }'.encode()),
+        css.Resource('p::after { content: "é" }'.encode(), "text/css"),
+        css.Resource(_UTF16_SHEET, "text/css; charset=utf-16le"),
+        css.Resource(_UTF16_SHEET, 'text/plain; charset="UTF-16LE"'),
+    ],
+)
+def test_every_loader_result_form_loads_an_import(result):
+    parsed = sheet('@import "a.css";', loader=Loader({"a.css": result}))
+
+    (rule,) = parsed.rules
+    assert rule.load_error is None
+    (style_rule,) = rule.stylesheet.rules
+    assert style_rule.longhands[0].value == ("é",)
+
+
+def test_a_resource_charset_is_used_for_a_link_and_its_import():
+    files = {
+        "https://ex/main.css": css.Resource(
+            '@import "sub.css";'.encode("utf-16-le"), "text/css;charset=utf-16le"
+        ),
+        "https://ex/sub.css": css.Resource(
+            'p::after { content: "é" }'.encode("cp1252"),
+            "text/css; charset=windows-1252",
+        ),
+    }
+    link = E("link", {"rel": "stylesheet", "href": "main.css"})
+    document = E("html", None, E("head", None, link))
+
+    (linked,) = css.document_stylesheets(document, url="https://ex/", loader=files.get)
+
+    (rule,) = linked.rules
+    (style_rule,) = rule.stylesheet.rules
+    assert style_rule.longhands[0].value == ("é",)
+
+
 def test_a_none_result_keeps_the_rule_without_a_sheet():
     loader = Loader({"a.css": None})
     parsed = sheet('@import "a.css";', loader=loader)
