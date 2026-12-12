@@ -2438,16 +2438,26 @@ def _compute_identity(value, context):
 
 
 def _compute_text_align(value, context):
-    """Resolve the user-agent-only ``-internal-th-center`` (HTML 15.3.8).
+    """Resolve the two keywords that depend on the parent's computed value.
 
-    ``th`` centres when its parent's computed ``text-align`` is the initial
-    value, and otherwise takes the parent's value (what inheritance gives).
+    ``match-parent`` (CSS Text 4) inherits, except that ``start`` and ``end``
+    become ``left`` or ``right`` by the parent's direction; on the root
+    element it computes to ``start``.
+
+    The user-agent-only ``-internal-th-center`` (HTML 15.3.8) centres ``th``
+    when its parent's computed ``text-align`` is the initial value, and
+    otherwise takes the parent's value (what inheritance gives).
     """
-    if value != INTERNAL_TH_CENTER:
+    if value not in ("match-parent", INTERNAL_TH_CENTER):
         return value
     parent = context.parent
     parent_value = "start" if parent is None else parent["text-align"]
-    return "center" if parent_value == "start" else parent_value
+    if value == INTERNAL_TH_CENTER:
+        return "center" if parent_value == "start" else parent_value
+    if parent is None or parent_value not in ("start", "end"):
+        return parent_value
+    is_left = (parent_value == "start") == (parent["direction"] == "ltr")
+    return "left" if is_left else "right"
 
 
 def _compute_length(value, context):

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+import pytest
+
 from fastenough import dom, renderer
 
 
@@ -304,3 +306,33 @@ def test_inline_box_snaps_in_text_mode() -> None:
     assert grid.rows[0][1].bg == (204, 204, 204)
     assert grid.rows[0][2].bg == (204, 204, 204)
     assert grid.rows[0][3].bg is None
+
+
+@pytest.mark.parametrize(
+    "box",
+    [
+        '<table style="width:400px"><tr><td>x</table>',
+        '<div style="display:flex"><div style="width:400px">x</div></div>',
+        '<div style="display:grid;width:400px"><div>x</div></div>',
+        '<div style="display:inline-block;width:400px">x</div>',
+        '<div style="float:left;width:400px">x</div>',
+        '<div style="position:absolute;width:400px">x</div>',
+    ],
+)
+@pytest.mark.parametrize("align", ["center", "right"])
+def test_match_parent_reaches_every_box_type_in_a_list_item(
+    box: str, align: str
+) -> None:
+    def text_x(style: str) -> float:
+        html = f'<!doctype html><ul style="{style}"><li style="width:400px">{box}</ul>'
+        return next(
+            cmd.origin.x
+            for cmd in renderer.Page(dom.parse(html)).display_list()
+            if isinstance(cmd, renderer.DrawText) and cmd.text == "x"
+        )
+
+    # One 8px character in a 400px box; a table cell loses 3px on each side.
+    inset = 3 if "<table" in box else 0
+    free = 400 - 2 * inset - 8
+    shift = free if align == "right" else free / 2
+    assert text_x(f"text-align:{align}") - text_x("") == shift

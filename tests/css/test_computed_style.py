@@ -1455,8 +1455,34 @@ def test_th_stays_start_without_a_user_agent_sheet():
 
 
 def test_th_parent_computed_from_match_parent_is_compared_by_computed_value():
+    # The tr computes to left, which is not the initial value.
     html = '<table><tr style="text-align:match-parent"><th>x'
-    assert _th_align(html) == "match-parent"
+    assert _th_align(html) == "left"
+
+
+@pytest.mark.parametrize(
+    ("parent", "expected"),
+    [
+        ("", "left"),
+        ("direction:rtl", "right"),
+        ("text-align:end", "right"),
+        ("text-align:end;direction:rtl", "left"),
+        ("text-align:center", "center"),
+        ("text-align:right", "right"),
+        ("text-align:justify;direction:rtl", "justify"),
+    ],
+)
+def test_match_parent_resolves_against_the_parent(parent, expected):
+    # li has text-align: match-parent in the user-agent sheet. Its own
+    # direction does not matter, and its children inherit the result.
+    html = f'<ul style="{parent}"><li style="direction:ltr"><p>x'
+    assert _th_align(html, "li") == expected
+    assert _th_align(html, "p") == expected
+
+
+def test_match_parent_on_the_root_computes_to_start():
+    html = '<html style="text-align:match-parent;direction:rtl"><p>x'
+    assert _th_align(html, "html") == "start"
 
 
 def test_internal_keyword_is_rejected_outside_user_agent_sheets():
