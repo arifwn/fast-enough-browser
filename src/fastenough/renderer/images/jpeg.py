@@ -371,8 +371,13 @@ def _decode_sequential_scan(
                 else:
                     block[0] = dc * quant[0]
                     transform(block, plane, offset, stride)
-        if limit - (position * 8 - count) >= 8:
-            raise ImageDecodeError("corrupt JPEG data: extraneous bytes in a scan")
+        # Some encoders pad the end of a scan. Every block has been decoded by
+        # then, so like libjpeg we ignore the rest, although it can also be a
+        # sign of corruption. Before a restart marker it stays an error.
+        if number + 1 < len(intervals) and limit - (position * 8 - count) >= 8:
+            raise ImageDecodeError(
+                "corrupt JPEG data: extraneous bytes before a restart marker"
+            )
 
 
 # -- stage 1: markers --------------------------------------------------------

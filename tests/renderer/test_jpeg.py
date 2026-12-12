@@ -645,10 +645,22 @@ def test_restart_markers_must_be_there_and_in_order() -> None:
     _rejects(_without(data, 0xDD), "unexpected restart")
 
 
-@pytest.mark.parametrize("name", ["s420", "restart1"])
-def test_extraneous_bytes_in_a_scan(name: str) -> None:
-    data = _read(name)
-    _rejects(data[:-2] + b"\x12\x34\xff\xd9", "extraneous")
+@pytest.mark.parametrize("name", ["s420", "restart1", "scans"])
+@pytest.mark.parametrize("extra", [b"\0\0", b"\x12\x34", b"\xff\x00" * 40, bytes(5000)])
+def test_extra_bytes_after_a_complete_scan_are_ignored(name: str, extra: bytes) -> None:
+    parts = _split(_read(name))
+    padded = [(m, body, scan + extra if m == 0xDA else scan) for m, body, scan in parts]
+    _same(decode_jpeg(_join(padded)), _expected(name))
+
+
+def test_extra_bytes_before_a_restart_marker() -> None:
+    data = _read("restart1")
+    _rejects(data.replace(b"\xff\xd1", b"\x12\x34\xff\xd1", 1), "before a restart")
+
+
+def test_extra_bytes_do_not_hide_a_truncated_scan() -> None:
+    data = _read("q100")
+    _rejects(data[: len(data) - 400] + b"\0\0\xff\xd9", "truncated")
 
 
 def test_truncated_scan() -> None:
