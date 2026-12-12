@@ -197,7 +197,7 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | `FillCanvas`, `FillRect`, `DrawBorder`, `DrawText`, `DrawLine`, `DrawImage`, `DrawTiledImage`, `PushClip`, `PopClip` | Immutable display list command classes. | 0.x |
 | `RasterBackend` | Deterministic software rasterizer into a straight-alpha RGBA `bytearray`, with `.to_image()`. | 0.x |
 | `Image`, `ImageDecodeError`, `scale_image`, `decode_png`, `encode_png`, `write_png` | Pure Python PNG decoder/encoder (`zlib` + `struct`), deterministic integer image scaling, and immutable RGBA `Image`. | 0.x |
-| `decode_jpeg` | Pure Python sequential Huffman JPEG decoder (SOF0 and SOF1, 8-bit), with the EXIF orientation applied. | 0.x |
+| `decode_jpeg` | Pure Python Huffman JPEG decoder, sequential and progressive (SOF0, SOF1 and SOF2, 8-bit), with the EXIF orientation applied. | 0.x |
 | `ImageDecoder`, `decode_image` | Protocol for replaceable image decoders, and the function that picks one (the caller's first, then `BUILTIN_DECODERS`). | 0.x |
 | `DecodedImage`, `ImageFrame`, `DecodeRequest` | A decoder's result (composited frames and `loop_count`) and its limits and MIME type. | 0.x |
 | `PngDecoder`, `JpegDecoder`, `BUILTIN_DECODERS` | The built-in decoders behind the same protocol. | 0.x |

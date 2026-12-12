@@ -1,7 +1,7 @@
 """Image codecs in pure Python.
 
 ``png`` holds the PNG decoder and encoder (:func:`decode_png`, :func:`encode_png`,
-:func:`write_png`), ``jpeg`` the sequential JPEG decoder (:func:`decode_jpeg`).
+:func:`write_png`), ``jpeg`` the JPEG decoder (:func:`decode_jpeg`).
 ``decoder`` holds the :class:`ImageDecoder` protocol, through
 which a library user replaces or adds decoders, and :func:`decode_image`, which
 picks one (ADR 0019). A GIF decoder comes later. Decoders produce

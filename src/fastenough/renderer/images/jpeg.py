@@ -1,24 +1,35 @@
-"""A sequential Huffman JPEG decoder (ITU T.81, SOF0 and SOF1, 8-bit samples).
+"""A Huffman JPEG decoder (ITU T.81, SOF0, SOF1 and SOF2, 8-bit samples).
 
 The pixels are those of ``djpeg -dct int -nosmooth`` from libjpeg-turbo: the
 accurate integer inverse DCT (Loeffler, Ligtenberg and Moschytz, 13-bit
 constants, two passes), 16-bit fixed-point YCbCr conversion and chroma
 upsampling by replication. All of it is integer arithmetic, so the result is the
-same on every machine (ADR 0016). The EXIF orientation is applied on top.
+same on every machine (ADR 0016). The EXIF orientation is applied on top. The
+one exception is a progressive file whose scans do not deliver the low AC
+coefficients at full precision: libjpeg then smooths between the blocks, and
+this decoder does not.
 
-The stages are separate, so that progressive JPEG can reuse all but the second:
+The stages:
 
 1. ``_Parser`` reads the markers into a frame description;
-2. ``_decode_sequential_scan`` entropy-decodes a scan into blocks of
-   dequantized coefficients;
-3. ``_inverse_transform`` turns one block into samples;
-4. ``_to_rgba`` upsamples and converts the colour;
-5. ``_orient`` applies the orientation.
+2. a sequential file: ``_decode_sequential_scan`` entropy-decodes a scan into
+   blocks of dequantized coefficients, which are transformed straight away;
+3. a progressive file: the four ``_decode_dc_*`` and ``_decode_ac_*`` functions
+   (T.81 annex G) add each scan to a store of coefficients per component, and
+   ``_transform_coefficients`` dequantizes them after the last one;
+4. ``_inverse_transform`` turns one block into samples;
+5. ``_to_rgba`` upsamples and converts the colour;
+6. ``_orient`` applies the orientation.
+
+The store is an ``array("h")`` in zigzag order, so it takes two bytes per
+sample, and beside it one 64-bit mask per block says which coefficients are not
+zero.
 """
 
 from __future__ import annotations
 
 import re
+from array import array
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -40,7 +51,6 @@ _FILL = re.compile(rb"\xff*")
 _STUFFED_WITH_FILL = re.compile(rb"\xff+\x00")
 
 _UNSUPPORTED_SOF = {
-    0xC2: "progressive JPEG is not supported yet",
     0xC3: "lossless JPEG is not supported",
     0xC5: "hierarchical JPEG is not supported",
     0xC6: "hierarchical JPEG is not supported",
@@ -61,12 +71,25 @@ _UNSUPPORTED_SOF = {
 # coefficients before this one, and the decoded value. When code and extra bits
 # do not fit in 16 bits it is ``(0, run, -(code_length << 8 | size))``.
 _Entry = tuple[int, int, int]
+# Kinds of table. In a progressive AC scan, a symbol of size 0 with a run below
+# 15 is an end-of-band run: its run is the number of extra bits, and the entry's
+# value is the number of blocks, ``(1 << run) + extra bits``.
+_DC, _AC, _PROGRESSIVE_AC = 0, 1, 2
+_MAX_BUILT_TABLES = 8
+# The run of an entry that ends the block.
 _END_OF_BLOCK = 255
 _INVALID: _Entry = (0, 0, 0)
 
 # Zero bytes appended to a restart interval, more than one block can consume
 # (64 codes of at most 31 bits), so that overrunning is checked once a block.
 _PADDING = bytes(272)
+
+# Far more than the 10 or so of an ordinary progressive file. A scan can make the
+# decoder visit every block for a few bytes of data.
+_MAX_SCANS = 100
+
+# One zero coefficient, repeated to make a component's store.
+_ZERO = array("h", [0])
 
 
 @dataclass(slots=True)
@@ -75,9 +98,19 @@ class _Component:
     h: int
     v: int
     quant_id: int
-    # Set when the component's scan is decoded.
+    # Set when the component is decoded: by its scan in a sequential file,
+    # after the last scan in a progressive one.
     plane: bytearray | None = None
     stride: int = 0
+    # The rest is for progressive files and is set by the first DC scan.
+    # ``approx[k]`` is the successive approximation bit that zigzag coefficient
+    # ``k`` has reached (0 is full precision), or -1 before its first scan.
+    approx: list[int] | None = None
+    quant: tuple[int, ...] = ()
+    # 64 coefficients per block of the padded grid, not dequantized.
+    coefficients: array[int] | None = None
+    # Per block, bit ``k`` is set when AC coefficient ``k`` is not zero.
+    nonzero: array[int] | None = None
 
 
 @dataclass(slots=True)
@@ -87,6 +120,7 @@ class _Frame:
     components: list[_Component]
     h_max: int
     v_max: int
+    progressive: bool
 
     @property
     def mcus_across(self) -> int:
@@ -119,14 +153,26 @@ class _Tables:
         if spec is None:
             kind = "AC" if table_class else "DC"
             raise ImageDecodeError(f"JPEG scan uses undefined {kind} table {table_id}")
-        key = (table_class, *spec)
+        return self.built(table_class, *spec)
+
+    def built(self, kind: int, counts: bytes, symbols: bytes) -> list[_Entry]:
+        key = (kind, counts, symbols)
         table = self._built.get(key)
         if table is None:
-            table = self._built[key] = _build_table(table_class, *spec)
+            # Encoders define new tables for every progressive scan.
+            if len(self._built) >= _MAX_BUILT_TABLES:
+                del self._built[next(iter(self._built))]
+            table = self._built[key] = _build_table(kind, counts, symbols)
         return table
 
+    def progressive_ac(self, table_id: int) -> list[_Entry]:
+        spec = self.huffman.get((_AC, table_id))
+        if spec is None:
+            raise ImageDecodeError(f"JPEG scan uses undefined AC table {table_id}")
+        return self.built(_PROGRESSIVE_AC, *spec)
 
-def _build_table(table_class: int, counts: bytes, symbols: bytes) -> list[_Entry]:
+
+def _build_table(kind: int, counts: bytes, symbols: bytes) -> list[_Entry]:
     table = [_INVALID] * 65536
     code = 0
     index = 0
@@ -134,9 +180,13 @@ def _build_table(table_class: int, counts: bytes, symbols: bytes) -> list[_Entry
         for _ in range(counts[length - 1]):
             symbol = symbols[index]
             index += 1
-            if table_class:
+            end_of_band = False
+            if kind:
                 run, size = symbol >> 4, symbol & 15
                 if not size and run != 15:
+                    if kind == _PROGRESSIVE_AC:
+                        end_of_band = True
+                        size = run
                     run = _END_OF_BLOCK
             else:
                 run, size = 0, symbol
@@ -150,7 +200,10 @@ def _build_table(table_class: int, counts: bytes, symbols: bytes) -> list[_Entry
                 span = 1 << (16 - total)
                 half = (1 << size) >> 1
                 for bits in range(1 << size):
-                    value = bits if bits >= half else bits - (1 << size) + 1
+                    if end_of_band:
+                        value = (1 << size) + bits
+                    else:
+                        value = bits if bits >= half else bits - (1 << size) + 1
                     table[start : start + span] = [(total, run, value)] * span
                     start += span
             code += 1
@@ -158,7 +211,7 @@ def _build_table(table_class: int, counts: bytes, symbols: bytes) -> list[_Entry
     return table
 
 
-# -- stage 3: dequantized coefficients to samples ---------------------------
+# -- dequantized coefficients to samples -------------------------------------
 
 # Saturation by libjpeg's rule: the level shift and clamp, over the low 10 bits.
 _LIMIT = bytes(
@@ -254,7 +307,30 @@ def _inverse_transform(
         offset += stride
 
 
-# -- stage 2: one scan's entropy data to coefficient blocks -----------------
+# -- entropy data ------------------------------------------------------------
+
+
+def _unstuff(raw: bytes) -> bytes:
+    """A restart interval without its stuffed zeros and fill bytes."""
+    if b"\xff\xff" in raw:
+        return _STUFFED_WITH_FILL.sub(b"\xff", raw)
+    return raw.replace(b"\xff\x00", b"\xff")
+
+
+def _check_end(number: int, intervals: list[bytes], unused_bits: int) -> None:
+    """Reject whole bytes left over in an interval that a restart marker ends.
+
+    Some encoders pad the end of a scan. Every block has been decoded by then, so
+    like libjpeg we ignore the rest, although it can also be a sign of
+    corruption. Before a restart marker it stays an error.
+    """
+    if number + 1 < len(intervals) and unused_bits >= 8:
+        raise ImageDecodeError(
+            "corrupt JPEG data: extraneous bytes before a restart marker"
+        )
+
+
+# -- a sequential scan --------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
@@ -288,11 +364,7 @@ def _decode_sequential_scan(
     transform = _inverse_transform
     per_interval = restart_interval or mcu_count
     for number, first in enumerate(range(0, mcu_count, per_interval)):
-        raw = intervals[number]
-        if b"\xff\xff" in raw:
-            raw = _STUFFED_WITH_FILL.sub(b"\xff", raw)
-        else:
-            raw = raw.replace(b"\xff\x00", b"\xff")
+        raw = _unstuff(intervals[number])
         data = raw + _PADDING
         limit = len(raw) * 8
         # ``buffer`` holds ``count`` unread bits in its low end.
@@ -371,16 +443,354 @@ def _decode_sequential_scan(
                 else:
                     block[0] = dc * quant[0]
                     transform(block, plane, offset, stride)
-        # Some encoders pad the end of a scan. Every block has been decoded by
-        # then, so like libjpeg we ignore the rest, although it can also be a
-        # sign of corruption. Before a restart marker it stays an error.
-        if number + 1 < len(intervals) and limit - (position * 8 - count) >= 8:
+        _check_end(number, intervals, limit - (position * 8 - count))
+
+
+# -- progressive scans (T.81 annex G) ----------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _DCUnit:
+    """One block of an MCU of a DC scan, and where its coefficient goes."""
+
+    predictor: int
+    table: list[_Entry]
+    coefficients: array[int]
+    offset: int
+    step_x: int
+    step_y: int
+
+
+def _decode_dc_first(
+    intervals: list[bytes],
+    units: list[_DCUnit],
+    mcu_count: int,
+    mcus_across: int,
+    restart_interval: int,
+    low: int,
+) -> None:
+    from_bytes = int.from_bytes
+    per_interval = restart_interval or mcu_count
+    for number, first in enumerate(range(0, mcu_count, per_interval)):
+        raw = _unstuff(intervals[number])
+        data = raw + _PADDING
+        limit = len(raw) * 8
+        buffer = count = position = 0
+        predictors = [0, 0, 0, 0]
+        for mcu in range(first, min(first + per_interval, mcu_count)):
+            row, column = divmod(mcu, mcus_across)
+            for unit in units:
+                if count < 32:
+                    buffer = (buffer & (1 << count) - 1) << 64 | from_bytes(
+                        data[position : position + 8], "big"
+                    )
+                    position += 8
+                    count += 64
+                bits, _, value = unit.table[buffer >> count - 16 & 65535]
+                if bits:
+                    count -= bits
+                else:
+                    if not value:
+                        raise ImageDecodeError("corrupt JPEG data: bad Huffman code")
+                    length, size = divmod(-value, 256)
+                    count -= length + size
+                    value = buffer >> count & (1 << size) - 1
+                    if value < 1 << size - 1:
+                        value -= (1 << size) - 1
+                slot = unit.predictor
+                dc = predictors[slot] = predictors[slot] + value
+                unit.coefficients[
+                    unit.offset + row * unit.step_y + column * unit.step_x
+                ] = dc << low
+            if position * 8 - count > limit:
+                raise ImageDecodeError("truncated or corrupt JPEG data")
+        _check_end(number, intervals, limit - (position * 8 - count))
+
+
+def _decode_dc_refinement(
+    intervals: list[bytes],
+    units: list[_DCUnit],
+    mcu_count: int,
+    mcus_across: int,
+    restart_interval: int,
+    low: int,
+) -> None:
+    """Add one raw bit to the DC coefficient of every block."""
+    bit = 1 << low
+    per_interval = restart_interval or mcu_count
+    for number, first in enumerate(range(0, mcu_count, per_interval)):
+        raw = _unstuff(intervals[number])
+        last = min(first + per_interval, mcu_count)
+        used = (last - first) * len(units)
+        if used > len(raw) * 8:
+            raise ImageDecodeError("truncated or corrupt JPEG data")
+        index = 0
+        for mcu in range(first, last):
+            row, column = divmod(mcu, mcus_across)
+            for unit in units:
+                if raw[index >> 3] & 128 >> (index & 7):
+                    unit.coefficients[
+                        unit.offset + row * unit.step_y + column * unit.step_x
+                    ] |= bit
+                index += 1
+        _check_end(number, intervals, len(raw) * 8 - used)
+
+
+@dataclass(frozen=True, slots=True)
+class _Band:
+    """What an AC scan works on: the blocks and coefficients of one component.
+
+    The scan covers ``count`` blocks, ``across`` to a row, and each row of the
+    store is ``padding`` blocks longer. ``first`` to ``last`` are zigzag
+    positions, and ``low`` is the successive approximation bit.
+    """
+
+    table: list[_Entry]
+    coefficients: array[int]
+    nonzero: array[int]
+    across: int
+    padding: int
+    count: int
+    first: int
+    last: int
+    low: int
+
+
+def _decode_ac_first(
+    intervals: list[bytes], band: _Band, restart_interval: int
+) -> None:
+    from_bytes = int.from_bytes
+    table, coefficients, nonzero = band.table, band.coefficients, band.nonzero
+    across, padding, total = band.across, band.padding, band.count
+    start, end = band.first, band.last
+    scale = 1 << band.low
+    per_interval = restart_interval or total
+    for number, first in enumerate(range(0, total, per_interval)):
+        raw = _unstuff(intervals[number])
+        data = raw + _PADDING
+        limit = len(raw) * 8
+        buffer = count = position = 0
+        # Blocks still to come in which the band is all zero.
+        run_of_blocks = 0
+        mcu = first
+        stop = min(first + per_interval, total)
+        while mcu < stop:
+            if run_of_blocks:
+                skipped = min(run_of_blocks, stop - mcu)
+                mcu += skipped
+                run_of_blocks -= skipped
+                continue
+            block = mcu + mcu // across * padding
+            base = block * 64
+            mask = 0
+            k = start
+            while k <= end:
+                if count < 32:
+                    buffer = (buffer & (1 << count) - 1) << 64 | from_bytes(
+                        data[position : position + 8], "big"
+                    )
+                    position += 8
+                    count += 64
+                bits, run, value = table[buffer >> count - 16 & 65535]
+                if bits:
+                    count -= bits
+                else:
+                    if not value:
+                        raise ImageDecodeError("corrupt JPEG data: bad Huffman code")
+                    length, size = divmod(-value, 256)
+                    count -= length + size
+                    value = buffer >> count & (1 << size) - 1
+                    if run == _END_OF_BLOCK:
+                        value += 1 << size
+                    elif value < 1 << size - 1:
+                        value -= (1 << size) - 1
+                k += run
+                if k > end:
+                    if run != _END_OF_BLOCK:
+                        raise ImageDecodeError(
+                            "corrupt JPEG data: coefficient position past the band"
+                        )
+                    run_of_blocks = value - 1
+                    break
+                if value:
+                    coefficients[base + k] = value * scale
+                    mask |= 1 << k
+                k += 1
+            if mask:
+                nonzero[block] |= mask
+            if position * 8 - count > limit:
+                raise ImageDecodeError("truncated or corrupt JPEG data")
+            mcu += 1
+        if run_of_blocks:
             raise ImageDecodeError(
-                "corrupt JPEG data: extraneous bytes before a restart marker"
+                "corrupt JPEG data: end-of-band run past the last block"
             )
+        _check_end(number, intervals, limit - (position * 8 - count))
 
 
-# -- stage 1: markers --------------------------------------------------------
+def _decode_ac_refinement(
+    intervals: list[bytes], band: _Band, restart_interval: int
+) -> None:
+    """Add one bit of precision to a band (T.81 G.1.2.3).
+
+    Every coefficient that is already nonzero takes one correction bit, as the
+    decoding passes over it, also inside an end-of-band run. The runs of the
+    Huffman symbols count only the zero coefficients. Both kinds are picked out
+    of the block's mask.
+    """
+    from_bytes = int.from_bytes
+    table, coefficients, nonzero = band.table, band.coefficients, band.nonzero
+    across, padding, total = band.across, band.padding, band.count
+    whole = (1 << band.last + 1) - (1 << band.first)
+    step = 1 << band.low
+    per_interval = restart_interval or total
+    for number, first in enumerate(range(0, total, per_interval)):
+        raw = _unstuff(intervals[number])
+        data = raw + _PADDING
+        limit = len(raw) * 8
+        buffer = count = position = 0
+        run_of_blocks = 0
+        for mcu in range(first, min(first + per_interval, total)):
+            block = mcu + mcu // across * padding
+            mask = nonzero[block]
+            # The positions of the band not yet passed.
+            rest = whole
+            added = 0
+            if run_of_blocks:
+                if not mask & whole:
+                    run_of_blocks -= 1
+                    continue
+            else:
+                while rest:
+                    if count < 32:
+                        buffer = (buffer & (1 << count) - 1) << 64 | from_bytes(
+                            data[position : position + 8], "big"
+                        )
+                        position += 8
+                        count += 64
+                    bits, run, value = table[buffer >> count - 16 & 65535]
+                    if bits:
+                        count -= bits
+                    else:
+                        if not value:
+                            raise ImageDecodeError(
+                                "corrupt JPEG data: bad Huffman code"
+                            )
+                        length, size = divmod(-value, 256)
+                        count -= length + size
+                        value = buffer >> count & (1 << size) - 1
+                        if run == _END_OF_BLOCK:
+                            value += 1 << size
+                        elif value < 1 << size - 1:
+                            value -= (1 << size) - 1
+                    if run == _END_OF_BLOCK:
+                        run_of_blocks = value
+                        break
+                    # A size above 1 gives a magnitude above 1.
+                    if value and value != 1 and value != -1:
+                        raise ImageDecodeError(
+                            "corrupt JPEG data: refinement symbol of size above 1"
+                        )
+                    zeros = rest & ~mask
+                    while run and zeros:
+                        zeros &= zeros - 1
+                        run -= 1
+                    target = zeros & -zeros
+                    if not target:
+                        raise ImageDecodeError(
+                            "corrupt JPEG data: coefficient position past the band"
+                        )
+                    passed = rest & mask & target - 1
+                    if passed:
+                        if count < 64:
+                            buffer = (buffer & (1 << count) - 1) << 64 | from_bytes(
+                                data[position : position + 8], "big"
+                            )
+                            position += 8
+                            count += 64
+                        while passed:
+                            lowest = passed & -passed
+                            passed -= lowest
+                            count -= 1
+                            if buffer >> count & 1:
+                                index = block * 64 + lowest.bit_length() - 1
+                                old = coefficients[index]
+                                coefficients[index] = (
+                                    old + step if old > 0 else old - step
+                                )
+                    if value:
+                        coefficients[block * 64 + target.bit_length() - 1] = (
+                            value * step
+                        )
+                        added |= target
+                    rest &= -(target << 1)
+            if run_of_blocks:
+                run_of_blocks -= 1
+                passed = rest & mask
+                if passed:
+                    if count < 64:
+                        buffer = (buffer & (1 << count) - 1) << 64 | from_bytes(
+                            data[position : position + 8], "big"
+                        )
+                        position += 8
+                        count += 64
+                    while passed:
+                        lowest = passed & -passed
+                        passed -= lowest
+                        count -= 1
+                        if buffer >> count & 1:
+                            index = block * 64 + lowest.bit_length() - 1
+                            old = coefficients[index]
+                            coefficients[index] = old + step if old > 0 else old - step
+            if added:
+                nonzero[block] = mask | added
+            if position * 8 - count > limit:
+                raise ImageDecodeError("truncated or corrupt JPEG data")
+        if run_of_blocks:
+            raise ImageDecodeError(
+                "corrupt JPEG data: end-of-band run past the last block"
+            )
+        _check_end(number, intervals, limit - (position * 8 - count))
+
+
+def _transform_coefficients(frame: _Frame) -> None:
+    """Dequantize and transform the stored blocks of a progressive file."""
+    natural = _NATURAL
+    for component in frame.components:
+        coefficients, nonzero = component.coefficients, component.nonzero
+        assert coefficients is not None
+        assert nonzero is not None
+        quant = component.quant
+        own_width, own_height = frame.size_of(component)
+        blocks_across = frame.mcus_across * component.h
+        stride = blocks_across * 8
+        plane = bytearray(stride * frame.mcus_down * component.v * 8)
+        for row in range((own_height + 7) // 8):
+            for column in range((own_width + 7) // 8):
+                index = row * blocks_across + column
+                base = index * 64
+                offset = row * 8 * stride + column * 8
+                dc = coefficients[base] * quant[0]
+                mask = nonzero[index]
+                if not mask:
+                    samples = bytes((_LIMIT[dc + 4 >> 3 & 1023],)) * 8
+                    for start in range(offset, offset + 8 * stride, stride):
+                        plane[start : start + 8] = samples
+                    continue
+                block = [0] * 64
+                block[0] = dc
+                while mask:
+                    lowest = mask & -mask
+                    mask -= lowest
+                    k = lowest.bit_length() - 1
+                    block[natural[k]] = coefficients[base + k] * quant[k]
+                _inverse_transform(block, plane, offset, stride)
+        component.plane = plane
+        component.stride = stride
+        component.coefficients = component.nonzero = None
+
+
+# -- markers -----------------------------------------------------------------
 
 
 class _Parser:
@@ -390,16 +800,24 @@ class _Parser:
         self.tables = _Tables()
         self.frame: _Frame | None = None
         self.scanned = False
+        self.scan_count = 0
         self.jfif = False
         self.adobe_transform: int | None = None
         self.orientation: int | None = None
 
     @property
     def complete(self) -> bool:
-        """Whether every component of the frame has been decoded."""
-        return self.frame is not None and all(
-            component.plane is not None for component in self.frame.components
-        )
+        """Whether every component of the frame has been in a scan.
+
+        In a progressive file, that is its first DC scan, and later scans may
+        still be missing.
+        """
+        frame = self.frame
+        if frame is None:
+            return False
+        if frame.progressive:
+            return all(c.approx is not None for c in frame.components)
+        return all(c.plane is not None for c in frame.components)
 
     def parse(self) -> _Frame:
         data = self.data
@@ -407,6 +825,7 @@ class _Parser:
         if not data.startswith(b"\xff\xd8"):
             raise ImageDecodeError("not a JPEG file: no SOI marker")
         position = 2
+        end_marker = False
         while True:
             fill = _FILL.match(data, position)
             assert fill is not None
@@ -418,6 +837,7 @@ class _Parser:
             marker = data[after]
             position = after + 1
             if marker == 0xD9:
+                end_marker = True
                 break
             if marker == 0x01 or 0xD0 <= marker <= 0xD7:
                 continue
@@ -446,11 +866,21 @@ class _Parser:
                 if not self.scanned
                 else "truncated JPEG: a component is in no scan"
             )
+        if self.frame.progressive:
+            # A file cut between two scans looks like one of lower quality, so
+            # without EOI it must have everything.
+            if not end_marker and any(
+                any(c.approx or ()) for c in self.frame.components
+            ):
+                raise ImageDecodeError(
+                    "truncated JPEG: the progressive scans are incomplete"
+                )
+            _transform_coefficients(self.frame)
         return self.frame
 
     def _segment(self, marker: int, body: bytes) -> None:
-        if marker in (0xC0, 0xC1):
-            self._frame_header(body)
+        if marker in (0xC0, 0xC1, 0xC2):
+            self._frame_header(body, progressive=marker == 0xC2)
         elif marker == 0xC4:
             self._huffman_tables(body)
         elif marker == 0xDB:
@@ -470,7 +900,7 @@ class _Parser:
         elif marker == 0xEE and len(body) >= 12 and body.startswith(b"Adobe"):
             self.adobe_transform = body[11]
 
-    def _frame_header(self, body: bytes) -> None:
+    def _frame_header(self, body: bytes, *, progressive: bool) -> None:
         if self.frame is not None:
             raise ImageDecodeError("JPEG has a second SOF marker")
         if len(body) < 6:
@@ -512,6 +942,7 @@ class _Parser:
             components,
             max(c.h for c in components),
             max(c.v for c in components),
+            progressive,
         )
 
     def _quant_tables(self, body: bytes) -> None:
@@ -579,6 +1010,8 @@ class _Parser:
             if table_ids >> 4 > 3 or table_ids & 15 > 3:
                 raise ImageDecodeError("invalid JPEG Huffman table id in SOS")
             selected.append((component, table_ids >> 4, table_ids & 15))
+        if frame.progressive:
+            return self._progressive_scan(frame, selected, header[-3:], start)
 
         # A scan of one component is not interleaved: its MCU is one block.
         if count == 1:
@@ -635,6 +1068,154 @@ class _Parser:
         _decode_sequential_scan(intervals, units, mcu_count, across, restart)
         return end
 
+    def _progressive_scan(
+        self,
+        frame: _Frame,
+        selected: list[tuple[_Component, int, int]],
+        parameters: bytes,
+        start: int,
+    ) -> int:
+        first, last = parameters[0], parameters[1]
+        high, low = parameters[2] >> 4, parameters[2] & 15
+        count = len(selected)
+        self.scan_count += 1
+        if self.scan_count > _MAX_SCANS:
+            raise ImageDecodeError(f"JPEG has more than {_MAX_SCANS} scans")
+        if first > last or last > 63 or (not first and last):
+            raise ImageDecodeError(
+                f"invalid JPEG progressive band: Ss={first}, Se={last}"
+            )
+        if first and count > 1:
+            raise ImageDecodeError("JPEG AC scan of more than one component")
+        if low > 13 or (high and high != low + 1):
+            raise ImageDecodeError(
+                f"invalid JPEG successive approximation: Ah={high}, Al={low}"
+            )
+        # A first scan needs coefficients that have not arrived, a refinement
+        # the precision that its Ah names.
+        expected = high or -1
+        for component, _, _ in selected:
+            approx = component.approx
+            if first and approx is None:
+                raise ImageDecodeError(
+                    f"JPEG AC scan of component {component.ident} before its DC scan"
+                )
+            reached = [-1] if approx is None else approx[first : last + 1]
+            if any(bit != expected for bit in reached):
+                raise ImageDecodeError(
+                    "invalid JPEG progression: "
+                    + (
+                        "a refinement scan does not follow on"
+                        if high
+                        else "a coefficient has two first scans"
+                    )
+                )
+
+        # A scan of one component is not interleaved: its MCU is one block.
+        if count == 1:
+            own_width, own_height = frame.size_of(selected[0][0])
+            across = (own_width + 7) // 8
+            mcu_count = across * ((own_height + 7) // 8)
+            blocks = mcu_count
+        else:
+            across = frame.mcus_across
+            mcu_count = across * frame.mcus_down
+            per_mcu = sum(c.h * c.v for c, _, _ in selected)
+            if per_mcu > 10:
+                raise ImageDecodeError(f"JPEG MCU of {per_mcu} blocks, at most 10")
+            blocks = mcu_count * per_mcu
+
+        restart = self.tables.restart_interval
+        intervals, end = _split_scan(
+            self.data, start, (mcu_count + restart - 1) // restart if restart else 1
+        )
+        # A DC scan takes at least a bit per block, and each component starts
+        # with one: fail before allocating its store. An AC scan can cover
+        # 32,767 blocks with a few bits.
+        if not first and sum(map(len, intervals)) * 8 < blocks:
+            raise ImageDecodeError("truncated JPEG: too little data for the scan")
+
+        self.scanned = True
+        try:
+            if first:
+                component, _, ac_id = selected[0]
+                table = self.tables.progressive_ac(ac_id)
+                assert component.coefficients is not None
+                assert component.nonzero is not None
+                band = _Band(
+                    table,
+                    component.coefficients,
+                    component.nonzero,
+                    across,
+                    frame.mcus_across * component.h - across,
+                    mcu_count,
+                    first,
+                    last,
+                    low,
+                )
+                decode = _decode_ac_refinement if high else _decode_ac_first
+                decode(intervals, band, restart)
+            else:
+                units = self._dc_units(frame, selected, high)
+                decode_dc = _decode_dc_refinement if high else _decode_dc_first
+                decode_dc(intervals, units, mcu_count, across, restart, low)
+        except OverflowError:
+            raise ImageDecodeError(
+                "corrupt JPEG data: coefficient out of range"
+            ) from None
+
+        for component, _, _ in selected:
+            assert component.approx is not None
+            component.approx[first : last + 1] = [low] * (last + 1 - first)
+        return end
+
+    def _dc_units(
+        self,
+        frame: _Frame,
+        selected: list[tuple[_Component, int, int]],
+        high: int,
+    ) -> list[_DCUnit]:
+        """The blocks of an MCU of a DC scan, allocating stores in a first scan."""
+        # A refinement is raw bits, without a table.
+        tables = [
+            [] if high else self.tables.lookup(_DC, dc_id) for _, dc_id, _ in selected
+        ]
+        if not high:
+            for component, _, _ in selected:
+                quant = self.tables.quant.get(component.quant_id)
+                if quant is None:
+                    raise ImageDecodeError(
+                        "JPEG scan uses undefined quantization table "
+                        f"{component.quant_id}"
+                    )
+                component.quant = quant
+                blocks = frame.mcus_across * component.h * frame.mcus_down * component.v
+                component.coefficients = _ZERO * (blocks * 64)
+                component.nonzero = array("Q", [0]) * blocks
+                component.approx = [-1] * 64
+
+        units: list[_DCUnit] = []
+        for slot, ((component, _, _), table) in enumerate(
+            zip(selected, tables, strict=True)
+        ):
+            coefficients = component.coefficients
+            assert coefficients is not None
+            stride = frame.mcus_across * component.h * 64
+            h, v = (1, 1) if len(selected) == 1 else (component.h, component.v)
+            units.extend(
+                _DCUnit(
+                    slot,
+                    table,
+                    coefficients,
+                    by * stride + bx * 64,
+                    h * 64,
+                    v * stride,
+                )
+                for by in range(v)
+                for bx in range(h)
+            )
+        return units
+
 
 def _split_scan(data: bytes, start: int, expected: int) -> tuple[list[bytes], int]:
     """Cut the entropy data at ``start`` at its restart markers.
@@ -690,7 +1271,7 @@ def _exif_orientation(tiff: bytes) -> int:
     return 1
 
 
-# -- stage 4: upsampling and colour ------------------------------------------
+# -- upsampling and colour ---------------------------------------------------
 
 # ITU-R BT.601 YCbCr to RGB in 16-bit fixed point.
 _CR_R = tuple((91881 * (i - 128) + 32768) >> 16 for i in range(256))
@@ -801,7 +1382,7 @@ def _to_rgba(frame: _Frame, space: str, adobe: bool) -> bytearray:
 _INVERT = bytes(range(255, -1, -1))
 
 
-# -- stage 5: orientation ----------------------------------------------------
+# -- orientation -------------------------------------------------------------
 
 
 def _orient(
@@ -828,14 +1409,18 @@ def _orient(
 
 
 def decode_jpeg(data: bytes, *, max_pixels: int = 50_000_000) -> Image:
-    """Decode a sequential Huffman JPEG into an upright :class:`Image`.
+    """Decode a sequential or progressive Huffman JPEG into an upright :class:`Image`.
 
     Takes 8-bit greyscale, YCbCr, RGB, CMYK and YCCK files. The EXIF
     orientation is applied, so orientations 5 to 8 swap width and height.
 
-    Raises :class:`ImageDecodeError` for progressive, arithmetic-coded,
-    lossless, hierarchical and 12-bit files, for truncated or corrupt data, and
-    when width times height exceeds ``max_pixels``.
+    A progressive file that ends with an EOI marker decodes as soon as every
+    component has had its DC scan. Without one, all its scans must be there.
+
+    Raises :class:`ImageDecodeError` for arithmetic-coded, lossless,
+    hierarchical and 12-bit files, for truncated or corrupt data, for a
+    progressive file of more than 100 scans, and when width times height exceeds
+    ``max_pixels``.
     """
     parser = _Parser(bytes(data), max_pixels)
     frame = parser.parse()

@@ -233,7 +233,9 @@ def test_pixels_equal_djpeg(name: str) -> None:
 
 
 def test_every_expected_file_is_tested() -> None:
-    assert sorted(EXACT) == sorted(path.stem for path in DATA.glob("*.png"))
+    assert sorted([*EXACT, "p-flat"]) == sorted(
+        path.stem for path in DATA.glob("*.png")
+    )
 
 
 def test_the_16_bit_fixture_has_a_16_bit_table() -> None:
@@ -465,7 +467,6 @@ def test_tables_and_restart_interval_redefined_between_scans() -> None:
 @pytest.mark.parametrize(
     ("marker", "message"),
     [
-        (0xC2, "progressive JPEG is not supported yet"),
         (0xC3, "lossless"),
         (0xC5, "hierarchical"),
         (0xC6, "hierarchical"),
@@ -790,3 +791,340 @@ def test_a_user_decoder_wins_over_the_built_in() -> None:
 
     page = _page("<img src=a.jpg>", _read("s420"), image_decoders=[Own()])
     assert _drawn(page).image is own
+
+
+# -- progressive -------------------------------------------------------------
+
+# Progressive rewrites of the sequential files of the same name.
+REWRITTEN = [
+    "grey", "s444", "s422", "s420", "s440", "s411", "s31", "rgb", "q10", "q100",
+    "restart1", "restart3", "size1x1", "size7x9", "size8x8", "size16x16",
+    "size17x33",
+]  # fmt: skip
+# Scan scripts of s420: see the README.
+SCRIPTS = ["spectral", "successive", "deep", "separate"]
+
+
+@pytest.mark.parametrize("name", REWRITTEN)
+def test_progressive_pixels_equal_djpeg(name: str) -> None:
+    data = _read(f"p-{name}")
+    assert b"\xff\xc2" in data
+    _same(decode_jpeg(data), _expected(name))
+
+
+@pytest.mark.parametrize("name", SCRIPTS)
+def test_progressive_scan_scripts(name: str) -> None:
+    _same(decode_jpeg(_read(f"p-{name}")), _expected("s420"))
+
+
+def test_end_of_band_runs_over_a_flat_image() -> None:
+    _same(decode_jpeg(_read("p-flat")), _expected("p-flat"))
+
+
+def test_progressive_cmyk_equals_sequential() -> None:
+    _same(decode_jpeg(_read("p-cmyk")), decode_jpeg(_read("cmyk")))
+
+
+def test_progressive_exif_orientation() -> None:
+    data = _insert(_read("p-s420"), _exif(6, "big"))
+    _same(decode_jpeg(data), _oriented(_expected("s420"), 6))
+
+
+def _scan_indexes(parts: Sequence[tuple[int, bytes, bytes]]) -> list[int]:
+    return [i for i, part in enumerate(parts) if part[0] == 0xDA]
+
+
+def test_scans_that_stop_early_need_eoi() -> None:
+    parts = _split(_read("p-s420"))
+    complete = decode_jpeg(_read("p-s420"))
+    scans = _scan_indexes(parts)
+    # p-s420 starts with the DC scan of all three components.
+    for index in scans[1:]:
+        data = _join(parts[:index])
+        image = decode_jpeg(data)
+        assert (image.width, image.height) == (37, 27)
+        unequal = image.rgba != complete.rgba
+        assert unequal
+        _rejects(data[:-2], "scans are incomplete")
+        _rejects(data[:-2] + b"\xff\xfe\x00\x40cut", "scans are incomplete")
+
+
+def test_every_component_needs_its_dc_scan() -> None:
+    parts = _split(_read("p-separate"))
+    first, second, third = _scan_indexes(parts)[:3]
+    for end in (second, third):
+        _rejects(_join(parts[:end]), "in no scan")
+        _rejects(_join(parts[:end])[:-2], "in no scan")
+    _rejects(_join(parts[:first]), "no image")
+
+
+# -- hand written progressive scans ------------------------------------------
+
+# (Ss, Se, Ah, Al, entropy data) of a grey image.
+_Scan = tuple[int, int, int, int, bytes]
+
+
+def _progressive(
+    scans: Sequence[_Scan],
+    *,
+    symbol: int = 0x00,
+    width: int = 8,
+    height: int = 8,
+) -> bytes:
+    """A grey progressive file whose only AC code, ``0``, means ``symbol``."""
+    data = (
+        b"\xff\xd8"
+        + _segment(0xDB, b"\x00" + b"\x08" * 64)
+        + _segment(0xC2, _sof(width, height, [(1, 1)], (1,)))
+        + _segment(0xC4, _DC_TABLE + _ac_table(symbol))
+    )
+    for ss, se, ah, al, scan in scans:
+        data += _segment(0xDA, bytes((1, 1, 0, ss, se, ah << 4 | al)), scan)
+    return data + b"\xff\xd9"
+
+
+# A DC difference of 0, a refinement bit of 0 and an end of band, padded with ones.
+_DC = (0, 0, 0, 0, b"\x0f")
+_EOB = b"\x7f"
+
+
+@pytest.mark.parametrize(
+    ("scans", "message"),
+    [
+        ([(64, 64, 0, 0, _EOB)], "progressive band"),
+        ([(1, 64, 0, 0, _EOB)], "progressive band"),
+        ([(5, 4, 0, 0, _EOB)], "progressive band"),
+        ([(0, 1, 0, 0, _EOB)], "progressive band"),
+        ([(0, 0, 0, 14, b"\x0f")], "successive approximation"),
+        ([(0, 0, 2, 0, b"\x0f")], "successive approximation"),
+        ([(0, 0, 1, 1, b"\x0f")], "successive approximation"),
+        ([(1, 63, 0, 0, _EOB)], "before its DC scan"),
+        ([(1, 63, 1, 0, _EOB)], "before its DC scan"),
+        ([(0, 0, 1, 0, b"\x7f")], "does not follow on"),
+        ([_DC, _DC], "two first scans"),
+        ([_DC, (1, 9, 0, 0, _EOB), (9, 63, 0, 0, _EOB)], "two first scans"),
+        ([_DC, (1, 63, 1, 0, _EOB)], "does not follow on"),
+        ([(0, 0, 0, 2, b"\x0f"), (0, 0, 1, 0, b"\x7f")], "does not follow on"),
+        ([_DC, (1, 9, 0, 1, _EOB), (1, 10, 1, 0, _EOB)], "does not follow on"),
+    ],
+)
+def test_invalid_progression(scans: list[_Scan], message: str) -> None:
+    _rejects(_progressive(scans), message)
+
+
+def test_an_ac_scan_of_two_components() -> None:
+    # The first scan of p-s420 is DC only: give it an AC band.
+    data = _change(_read("p-s420"), 0xDA, 7, 1, 5)
+    _rejects(data, "more than one component")
+
+
+@pytest.mark.parametrize(
+    ("symbol", "scan", "message"),
+    [
+        # A run of 15 zeros and a coefficient, or 16 zeros, in a band of 5.
+        (0xF1, b"\x7f", "past the band"),
+        (0xF0, b"\x7f", "past the band"),
+        # An end-of-band run of 2 or more blocks in an image of one.
+        (0x10, b"\x3f", "past the last block"),
+    ],
+)
+@pytest.mark.parametrize("refinement", [False, True])
+def test_invalid_ac_symbols(
+    symbol: int, scan: bytes, message: str, refinement: bool
+) -> None:
+    scans = [_DC, (1, 5, 0, int(refinement), _EOB)]
+    if not refinement:
+        scans[1] = (1, 5, 0, 0, scan)
+        _rejects(_progressive(scans, symbol=symbol), message)
+        return
+    # The first scan is an end of band under a table of its own.
+    head = _progressive(scans)[:-2]
+    tail = _segment(0xC4, _ac_table(symbol))
+    tail += _segment(0xDA, bytes((1, 1, 0, 1, 5, 0x10)), scan)
+    _rejects(head + tail + b"\xff\xd9", message)
+
+
+def test_a_refinement_symbol_of_size_2() -> None:
+    head = _progressive([_DC, (1, 5, 0, 1, _EOB)])[:-2]
+    tail = _segment(0xC4, _ac_table(0x02))
+    tail += _segment(0xDA, bytes((1, 1, 0, 1, 5, 0x10)), b"\x7f")
+    _rejects(head + tail + b"\xff\xd9", "size above 1")
+
+
+def test_bad_huffman_code_in_progressive_scans() -> None:
+    _rejects(_progressive([(0, 0, 0, 0, b"\xf0\x00")]), "bad Huffman code")
+    _rejects(_progressive([_DC, (1, 63, 0, 0, b"\x80")]), "bad Huffman code")
+    refinement = [_DC, (1, 63, 0, 1, _EOB), (1, 63, 1, 0, b"\x80")]
+    _rejects(_progressive(refinement), "bad Huffman code")
+
+
+@pytest.mark.parametrize(
+    "scans",
+    [
+        [(0, 0, 0, 0, b"")],
+        [_DC, (0, 63, 0, 0, b"")],
+        [(0, 0, 0, 1, b"\x0f"), (0, 0, 1, 0, b"")],
+        [_DC, (1, 63, 0, 0, b"")],
+        [_DC, (1, 63, 0, 1, _EOB), (1, 63, 1, 0, b"")],
+    ],
+)
+def test_empty_scans(scans: list[_Scan]) -> None:
+    message = "truncated|progressive band"
+    _rejects(_progressive(scans), message)
+
+
+def test_coefficient_out_of_range() -> None:
+    # A DC difference of 2047, shifted by 13 bits.
+    _rejects(_progressive([(0, 0, 0, 13, b"\xb7\xff\x00")]), "out of range")
+    # A coefficient of 3 bits, shifted by 13.
+    scans = [_DC, (1, 1, 0, 13, b"\x7f")]
+    _rejects(_progressive(scans, symbol=0x03), "out of range")
+
+
+def _many_scans(count: int) -> bytes:
+    scans = [_DC]
+    scans += [(k, k, 0, 1, _EOB) for k in range(1, 64)]
+    scans += [(k, k, 1, 0, _EOB) for k in range(1, 64)]
+    return _progressive(scans[:count])
+
+
+def test_at_most_100_scans() -> None:
+    assert _pixel(_many_scans(100)) == (128, 128, 128, 255)
+    _rejects(_many_scans(101), "more than 100 scans")
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        (_without(_read("p-s420"), 0xC4), "undefined DC"),
+        (_without(_read("p-s420"), 0xDB), "undefined quantization"),
+        (_change(_read("p-s420"), 0xC2, 7, 0x44), "blocks, at most 10"),
+        (_change(_read("p-s420"), 0xDA, 3, 1), "two scans"),
+    ],
+)
+def test_invalid_progressive_files(data: bytes, message: str) -> None:
+    _rejects(data, message)
+
+
+def test_ac_scan_with_an_undefined_table() -> None:
+    parts = _split(_read("p-grey"))
+    first_ac = _scan_indexes(parts)[1]
+    kept = [
+        part
+        for i, part in enumerate(parts)
+        if not (part[0] == 0xC4 and i < first_ac and part[1][0] >> 4)
+    ]
+    _rejects(_join(kept), "undefined AC")
+
+
+def test_scans_need_only_their_own_tables() -> None:
+    # No AC table for DC scans, and none at all for a DC refinement.
+    data = (
+        b"\xff\xd8"
+        + _segment(0xDB, b"\x00" + b"\x08" * 64)
+        + _segment(0xC2, _sof(8, 8, [(1, 1)], (1,)))
+        + _segment(0xC4, _DC_TABLE)
+        + _segment(0xDA, bytes((1, 1, 0, 0, 0, 0x01)), b"\x0f")
+    )
+    without_tables = data.replace(_segment(0xC4, _DC_TABLE), b"")
+    assert _pixel(data + b"\xff\xd9") == (128, 128, 128, 255)
+    refinement = _segment(0xDA, bytes((1, 1, 0, 0, 0, 0x10)), b"\xff\x00")
+    # A refinement bit of 1 adds 1 to the DC coefficient of 0, times 8.
+    assert _pixel(data + refinement + b"\xff\xd9") == (129, 129, 129, 255)
+    _rejects(without_tables + b"\xff\xd9", "undefined DC")
+
+
+def test_the_quantization_table_of_the_first_scan_is_used() -> None:
+    parts = _split(_read("p-s420"))
+    second = _scan_indexes(parts)[1]
+    redefined = [(0xDB, bytes((i,)) + b"\x01" * 64, b"") for i in (0, 1)]
+    _same(
+        decode_jpeg(_join(parts[:second] + redefined + parts[second:])),
+        _expected("s420"),
+    )
+
+
+def test_progressive_restart_markers() -> None:
+    data = _read("p-restart1")
+    _rejects(data.replace(b"\xff\xd1", b"\xff\xd2", 1), "misnumbered")
+    _rejects(data.replace(b"\xff\xd1", b"", 1), "misnumbered|missing")
+    _rejects(_without(data, 0xDD), "unexpected restart")
+
+
+@pytest.mark.parametrize("name", ["p-restart1", "p-restart3"])
+def test_extra_bytes_before_a_progressive_restart_marker(name: str) -> None:
+    parts = _split(_read(name))
+    kinds = set()
+    for index in _scan_indexes(parts):
+        marker, body, scan = parts[index]
+        if b"\xff\xd0" not in scan:
+            continue
+        broken = list(parts)
+        broken[index] = (marker, body, scan.replace(b"\xff\xd0", b"ab\xff\xd0"))
+        _rejects(_join(broken), "before a restart")
+        kinds.add((body[-3] > 0, body[-1] >> 4 > 0))
+    # DC and AC, first scans and refinements.
+    assert len(kinds) == 4
+
+
+@pytest.mark.parametrize("name", ["p-restart1", "p-s420", "p-deep"])
+def test_extra_bytes_after_progressive_scans_are_ignored(name: str) -> None:
+    parts = _split(_read(name))
+    padded = [
+        (m, body, scan + b"\x12\x34" if m == 0xDA else scan) for m, body, scan in parts
+    ]
+    source = "restart1" if name == "p-restart1" else "s420"
+    _same(decode_jpeg(_join(padded)), _expected(source))
+
+
+@pytest.mark.parametrize("name", ["p-s420", "p-deep", "p-restart1"])
+def test_each_truncated_scan_is_rejected(name: str) -> None:
+    parts = _split(_read(name))
+    for index in _scan_indexes(parts):
+        marker, body, scan = parts[index]
+        broken = list(parts)
+        broken[index] = (marker, body, scan[: len(scan) // 3])
+        _rejects(_join(broken), "truncated|end-of-band|bad Huffman|past the band")
+
+
+def test_oversized_progressive_dimensions_are_rejected_before_allocating() -> None:
+    for name in ("p-s420", "p-separate", "p-grey"):
+        data = _change(_read(name), 0xC2, 1, *struct.pack(">HH", 700, 65_000))
+        tracemalloc.start()
+        try:
+            start = time.perf_counter()
+            _rejects(data, "too little data")
+            assert time.perf_counter() - start < 0.2
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert peak < 1_000_000
+
+
+@pytest.mark.parametrize("name", ["p-size16x16", "p-restart1", "p-deep"])
+def test_cut_progressive_at_every_byte(name: str) -> None:
+    data = _insert(_read(name), _exif(1, "big"))
+    complete = decode_jpeg(data)
+    for length in range(len(data)):
+        image = _outcome(data[:length])
+        if image is not None:
+            _same(image, complete)
+
+
+@pytest.mark.parametrize(
+    "name", ["p-size16x16", "p-restart3", "p-deep", "p-spectral", "p-separate"]
+)
+def test_flipped_progressive_bytes(name: str) -> None:
+    data = _insert(_read(name), _exif(6, "little"))
+    generator = random.Random(name)
+    for _ in range(1_200):
+        broken = bytearray(data)
+        for _ in range(generator.choice((1, 1, 2, 8))):
+            broken[generator.randrange(2, len(broken))] = generator.randrange(256)
+        _outcome(bytes(broken))
+
+
+def test_page_progressive_img() -> None:
+    command = _drawn(_page("<img src=a.jpg style='display:block'>", _read("p-s420")))
+    assert (command.rect.width, command.rect.height) == (37, 27)
+    _same(command.image, _expected("s420"))

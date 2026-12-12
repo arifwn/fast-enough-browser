@@ -1195,19 +1195,28 @@ def test_grid_dense_primary_locked_items_scale_linearly() -> None:
 
 
 def _tile_jpeg(data: bytes, copies: int) -> bytes:
-    """Stack ``copies`` of a JPEG that has a restart marker after each MCU row."""
-    frame = data.index(b"\xff\xc0")
+    """Stack ``copies`` of a JPEG that has a restart marker after each MCU row.
+
+    A progressive file has them in every scan, and each scan is tiled.
+    """
+    frame = next(i for i in (data.find(b"\xff\xc0"), data.find(b"\xff\xc2")) if i >= 0)
     height = int.from_bytes(data[frame + 5 : frame + 7], "big")
-    scan = data.index(b"\xff\xda")
-    start = scan + 2 + int.from_bytes(data[scan + 2 : scan + 4], "big")
-    intervals = re.split(rb"\xff[\xd0-\xd7]", data[start : data.rindex(b"\xff\xd9")])
-    tiled = bytearray(data[:start])
+    tiled = bytearray()
+    done = 0
+    while (scan := data.find(b"\xff\xda", done)) >= 0:
+        start = scan + 2 + int.from_bytes(data[scan + 2 : scan + 4], "big")
+        end = re.compile(rb"\xff[^\x00\xd0-\xd7\xff]").search(data, start)
+        assert end is not None
+        intervals = re.split(rb"\xff[\xd0-\xd7]", data[start : end.start()])
+        tiled += data[done:start]
+        for index, interval in enumerate(intervals * copies):
+            if index:
+                tiled += bytes((0xFF, 0xD0 + (index - 1) % 8))
+            tiled += interval
+        done = end.start()
+    tiled += data[done:]
     tiled[frame + 5 : frame + 7] = (height * copies).to_bytes(2, "big")
-    for index, interval in enumerate(intervals * copies):
-        if index:
-            tiled += bytes((0xFF, 0xD0 + (index - 1) % 8))
-        tiled += interval
-    return bytes(tiled) + b"\xff\xd9"
+    return bytes(tiled)
 
 
 def test_decode_jpeg_scales_linearly_with_area() -> None:
@@ -1218,4 +1227,15 @@ def test_decode_jpeg_scales_linearly_with_area() -> None:
     small_t, large_t = _best_times(renderer.decode_jpeg, small, large, runs=3)
     assert large_t < small_t * 6.0, (
         f"4x JPEG area decode took {large_t / small_t:.2f}x as long"
+    )
+
+
+def test_decode_progressive_jpeg_scales_linearly_with_area() -> None:
+    photo = (Path(__file__).parent / "data" / "jpeg" / "p-photo.jpg").read_bytes()
+    small = _tile_jpeg(photo, 1)
+    large = _tile_jpeg(photo, 4)
+    assert renderer.decode_jpeg(large).height == 4 * renderer.decode_jpeg(small).height
+    small_t, large_t = _best_times(renderer.decode_jpeg, small, large, runs=3)
+    assert large_t < small_t * 6.0, (
+        f"4x progressive JPEG area decode took {large_t / small_t:.2f}x as long"
     )
