@@ -1,10 +1,11 @@
 """Image codecs in pure Python.
 
 ``png`` holds the PNG decoder and encoder (:func:`decode_png`, :func:`encode_png`,
-:func:`write_png`), ``jpeg`` the JPEG decoder (:func:`decode_jpeg`).
+:func:`write_png`), ``jpeg`` the JPEG decoder (:func:`decode_jpeg`), ``gif`` the
+GIF decoder (:func:`decode_gif`). ``frames`` holds what a decoder returns.
 ``decoder`` holds the :class:`ImageDecoder` protocol, through
 which a library user replaces or adds decoders, and :func:`decode_image`, which
-picks one (ADR 0019). A GIF decoder comes later. Decoders produce
+picks one (ADR 0019). Decoders produce
 an immutable :class:`Image` holding straight-alpha RGBA ``bytes``; fetching is the
 caller's loader's job.
 """
@@ -15,6 +16,7 @@ __all__ = [
     "BUILTIN_DECODERS",
     "DecodeRequest",
     "DecodedImage",
+    "GifDecoder",
     "Image",
     "ImageDecodeError",
     "ImageDecoder",
@@ -23,6 +25,7 @@ __all__ = [
     "JpegDecoder",
     "PngDecoder",
     "UnsupportedImageError",
+    "decode_gif",
     "decode_image",
     "decode_jpeg",
     "decode_png",
@@ -82,6 +85,7 @@ from .decoder import (
     BUILTIN_DECODERS,
     DecodedImage,
     DecodeRequest,
+    GifDecoder,
     ImageDecoder,
     ImageFrame,
     JpegDecoder,
@@ -89,6 +93,7 @@ from .decoder import (
     UnsupportedImageError,
     decode_image,
 )
+from .gif import decode_gif
 from .jpeg import decode_jpeg
 from .png import decode_png, encode_png, write_png
 from .scale import scale_image

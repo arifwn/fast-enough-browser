@@ -1239,3 +1239,55 @@ def test_decode_progressive_jpeg_scales_linearly_with_area() -> None:
     assert large_t < small_t * 6.0, (
         f"4x progressive JPEG area decode took {large_t / small_t:.2f}x as long"
     )
+
+
+def _literal_gif(width: int, height: int, frames: int = 1) -> bytes:
+    """A GIF of noise in literal codes, with a partly transparent second frame."""
+    rng = random.Random(width * height)
+    # With a clear code every 254 pixels all codes stay 9 bits wide.
+    pixels = rng.randbytes(width * height)
+    codes: list[int] = []
+    for start in range(0, len(pixels), 254):
+        codes.append(256)
+        codes.extend(pixels[start : start + 254])
+    codes.append(257)
+    bits = count = 0
+    stream = bytearray()
+    for code in codes:
+        bits |= code << count
+        count += 9
+        while count >= 8:
+            stream.append(bits & 0xFF)
+            bits >>= 8
+            count -= 8
+    stream.append(bits)
+    size = width.to_bytes(2, "little") + height.to_bytes(2, "little")
+    image = bytearray(b"," + bytes(4) + size + b"\x00\x08")
+    for start in range(0, len(stream), 255):
+        block = stream[start : start + 255]
+        image.append(len(block))
+        image += block
+    image.append(0)
+    control = b"!\xf9\x04\x01\x00\x00\x00\x00"
+    header = b"GIF89a" + size + b"\xf7\x00\x00" + rng.randbytes(768)
+    return header + bytes(image) + (control + bytes(image)) * (frames - 1) + b";"
+
+
+def test_decode_gif_scales_linearly_with_area() -> None:
+    small = _literal_gif(256, 128, frames=2)
+    large = _literal_gif(256, 512, frames=2)
+    assert renderer.decode_gif(large).height == 512
+    small_t, large_t = _best_times(renderer.decode_gif, small, large, runs=3)
+    assert large_t < small_t * 6.0, (
+        f"4x GIF area decode took {large_t / small_t:.2f}x as long"
+    )
+
+
+def test_decode_gif_scales_linearly_with_frames() -> None:
+    small = _literal_gif(16, 16, frames=500)
+    large = _literal_gif(16, 16, frames=2000)
+    assert len(renderer.decode_gif(large).frames) == 2000
+    small_t, large_t = _best_times(renderer.decode_gif, small, large, runs=3)
+    assert large_t < small_t * 6.0, (
+        f"4x GIF frames took {large_t / small_t:.2f}x as long"
+    )

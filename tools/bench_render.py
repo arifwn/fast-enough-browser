@@ -25,7 +25,13 @@ from fastenough.renderer.boxes import build_box_tree
 from fastenough.renderer.fonts.bitmap import BitmapFontMeasurer
 from fastenough.renderer.fonts.metrics import CellMeasurer
 from fastenough.renderer.geometry import Size
-from fastenough.renderer.images import Image, decode_jpeg, decode_png
+from fastenough.renderer.images import (
+    DecodedImage,
+    Image,
+    decode_gif,
+    decode_jpeg,
+    decode_png,
+)
 from fastenough.renderer.layout.block import layout_block_tree
 from fastenough.renderer.paint import paint_box_tree
 
@@ -244,6 +250,16 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"Decode(pjp): {jpeg_t * 1000:7.2f} ms "
         f"({decoded.width}x{decoded.height} progressive, {len(jpeg):,} bytes)"
+    )
+
+    # A dithered 144x108 photo in one frame.
+    photo = Path(__file__).parent.parent / "tests/renderer/data/gif/photo.gif"
+    gif = photo.read_bytes()
+    gif_t, animation = _best_of(lambda: decode_gif(gif))
+    assert isinstance(animation, DecodedImage)
+    print(
+        f"Decode(gif): {gif_t * 1000:7.2f} ms "
+        f"({animation.width}x{animation.height}, {len(gif):,} bytes)"
     )
 
     art_img = Image(160, 120, bytes(photo_rgba[: 160 * 120 * 4]))

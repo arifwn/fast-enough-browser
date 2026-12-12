@@ -198,9 +198,10 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | `RasterBackend` | Deterministic software rasterizer into a straight-alpha RGBA `bytearray`, with `.to_image()`. | 0.x |
 | `Image`, `ImageDecodeError`, `scale_image`, `decode_png`, `encode_png`, `write_png` | Pure Python PNG decoder/encoder (`zlib` + `struct`), deterministic integer image scaling, and immutable RGBA `Image`. | 0.x |
 | `decode_jpeg` | Pure Python Huffman JPEG decoder, sequential and progressive (SOF0, SOF1 and SOF2, 8-bit), with the EXIF orientation applied. | 0.x |
+| `decode_gif` | Pure Python GIF87a/GIF89a decoder returning every frame composited, with durations and the loop count. | 0.x |
 | `ImageDecoder`, `decode_image` | Protocol for replaceable image decoders, and the function that picks one (the caller's first, then `BUILTIN_DECODERS`). | 0.x |
 | `DecodedImage`, `ImageFrame`, `DecodeRequest` | A decoder's result (composited frames and `loop_count`) and its limits and MIME type. | 0.x |
-| `PngDecoder`, `JpegDecoder`, `BUILTIN_DECODERS` | The built-in decoders behind the same protocol. | 0.x |
+| `PngDecoder`, `JpegDecoder`, `GifDecoder`, `BUILTIN_DECODERS` | The built-in decoders behind the same protocol. | 0.x |
 | `UnsupportedImageError`, `ImageLoadError` | No decoder handles an image; an image's data could not be obtained. | 0.x |
 | `Resource` | See `fastenough.utils.resource`. | 0.x |
 | `TextBackend` | Render a `Page` into a `TextGrid` of styled character cells (`overflow="grow"` or `"wrap"`, `images=`, `max_rows`, `max_width`, `max_cells`, `max_image_cells`). | 0.x |
