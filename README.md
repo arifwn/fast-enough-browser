@@ -144,7 +144,7 @@ print(grid.to_string(references=True))
 
 ### Render a web page to PNG
 
-The layout engine covers block and inline layout, floats, positioning (`relative`, `absolute`, `fixed`, `sticky`) with `z-index` stacking, flexbox, tables and CSS grid, and HTML presentational attributes such as `bgcolor`, `width` and `<center>`.
+The layout engine covers block and inline layout, floats, positioning (`relative`, `absolute`, `fixed`, `sticky`) with `z-index` stacking, flexbox, tables and CSS grid, HTML presentational attributes such as `bgcolor`, `width` and `<center>`, and form controls (text inputs, buttons, check boxes, radio buttons, `<select>` and `<textarea>`), drawn in the state their attributes describe.
 
 `Page` takes a `loader`, a function that returns the bytes of a URL (or `None` when it cannot). The page uses it for `<link rel="stylesheet">` sheets and `<img>` images (PNG, JPEG and GIF, the first frame of an animation); `data:` URLs are decoded without it. `fastenough` never touches the network on its own, so the loader decides where files come from: a dictionary, a directory, a cache, or HTTP.
 
@@ -278,6 +278,7 @@ From the command line: `python tools/render.py page.html --text --images braille
 - TrueType fonts and anti-aliased text (text uses the bundled Spleen bitmap font)
 - Painting of `opacity`, `transform`, `filter` and `clip-path` (they create stacking contexts but are not drawn yet), non-solid border styles
 - Grid `subgrid`, vertical writing modes, bidirectional text, fragmentation (paged output)
+- Interactive form controls (typing, focus, clicking, opening a list), file, range and color inputs, `<progress>` and `<meter>`
 - JavaScript engine (`js`)
 - Networking (`net`)
 

@@ -23,6 +23,7 @@ from typing import Any
 from ..boxes import (
     BlockBox,
     Box,
+    ControlBox,
     InlineBox,
     LineBreakBox,
     MarkerBox,
@@ -489,6 +490,14 @@ def compute_intrinsic_sizes(
             if isinstance(cur, ReplacedBox):
                 cache[cid] = _replaced_intrinsic_sizes(cur, measurer)
                 continue
+            if isinstance(cur, ControlBox):
+                from .control import natural_size
+
+                width, _ = natural_size(cur, measurer)
+                if width is not None:
+                    width = max(0.0, measurer.snap_inline(width))
+                    cache[cid] = IntrinsicSizes(width, width)
+                    continue
             if not isinstance(cur, BlockBox):
                 cache[cid] = IntrinsicSizes(0.0, 0.0)
                 continue
@@ -721,6 +730,12 @@ def compute_intrinsic_contribution(
             mw = max(0.0, mw)
             c_min = max(c_min, mw)
             c_max = max(c_max, mw)
+
+    if isinstance(box, ControlBox) and (
+        _has_percentage(raw_w) or _has_percentage(raw_max_w)
+    ):
+        # A percentage lets a control shrink to nothing (CSS Sizing 3 §5.2.1).
+        c_min = 0.0
 
     outer_extra = chrome_h + mar_l + mar_r
     return IntrinsicSizes(

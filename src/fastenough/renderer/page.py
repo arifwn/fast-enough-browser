@@ -16,7 +16,7 @@ from fastenough.utils.url import document_base_url, resolve_url
 from .boxes import BlockBox, Box, InlineBox, ReplacedBox, build_box_tree
 from .display_list import DisplayList
 from .fonts.bitmap import BitmapFontMeasurer
-from .fonts.metrics import TextMeasurer
+from .fonts.metrics import CellMeasurer, TextMeasurer
 from .geometry import Size
 from .images import (
     Image,
@@ -295,6 +295,7 @@ class Page:
             self.document,
             resolver,
             image_loader=self._load_image if load_images else None,
+            cells=isinstance(m, CellMeasurer),
         )
         layout_block_tree(
             root,

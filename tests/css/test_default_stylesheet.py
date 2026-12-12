@@ -18,7 +18,8 @@ def test_compiled_and_dropped_rule_counts_are_pinned():
     sheet = css.default_stylesheet()
 
     assert sheet.origin is Origin.USER_AGENT
-    # 155 top-level style rules: the six state-pseudo-class rules
+    # 168 top-level style rules: 13 are our own form control defaults (step
+    # 6c-2); of the other 155, the six state-pseudo-class rules
     # (dialog:modal, [popover]:not(:popover-open):not(dialog[open]),
     # dialog:popover-open, :any-link:active, :focus-visible, :autofill)
     # compile since the selector engine knows the state pseudo-classes, and
@@ -27,8 +28,8 @@ def test_compiled_and_dropped_rule_counts_are_pinned():
     # ::file-selector-button) since it knows pseudo-elements (step 8a).
     # @media (scripting) is a MediaRule, and style_rules() sees the one rule
     # inside it.
-    assert len([rule for rule in sheet.rules if isinstance(rule, StyleRule)]) == 155
-    assert len(list(sheet.style_rules())) == 156
+    assert len([rule for rule in sheet.rules if isinstance(rule, StyleRule)]) == 168
+    assert len(list(sheet.style_rules())) == 169
     assert sheet.dropped_rules == 0
 
 

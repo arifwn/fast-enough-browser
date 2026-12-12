@@ -113,6 +113,60 @@ def _make_replacement_glyph(cell_width: int, ascent: int) -> BitmapGlyph:
     )
 
 
+# List markers Spleen lacks at some or all sizes.
+_BULLET = 0x2022
+_WHITE_BULLET = 0x25E6
+_SMALL_SQUARE = 0x25AA
+
+
+def _add_marker_glyphs(
+    glyphs: dict[int, BitmapGlyph], cell_width: int, cell_height: int, descent: int
+) -> None:
+    """Draw the missing list marker glyphs from the font's own cell size.
+
+    Each is half a cell wide (at least 4 pixels), centered across the cell
+    and at the height of the font's own bullet, or of the middle of the
+    lowercase ``o`` without one. Glyphs the font has stay.
+    """
+    size = max(4, cell_width // 2)
+    ring = max(1, size // 6)
+    guide = glyphs.get(_BULLET) or glyphs.get(ord("o"))
+    inked = [i for i, row in enumerate(guide.rows) if row] if guide else []
+    middle = (inked[0] + inked[-1] + 1) / 2.0 if inked else cell_height / 2.0
+    top = max(0, min(cell_height - size, int(middle - size / 2.0 + 0.5)))
+    left = (cell_width - size) // 2
+
+    def inside(x: int, y: int, diameter: int) -> bool:
+        # Twice the offset of the pixel center from the middle of the marker.
+        dx, dy = 2 * x + 1 - size, 2 * y + 1 - size
+        return dx * dx + dy * dy <= diameter * diameter
+
+    shapes = {
+        _BULLET: lambda x, y: inside(x, y, size),
+        _WHITE_BULLET: lambda x, y: (
+            inside(x, y, size) and not inside(x, y, size - 2 * ring)
+        ),
+        _SMALL_SQUARE: lambda x, y: True,
+    }
+    for codepoint, filled in shapes.items():
+        if codepoint in glyphs:
+            continue
+        rows = [0] * cell_height
+        for y in range(size):
+            for x in range(size):
+                if filled(x, y):
+                    rows[top + y] |= 1 << (cell_width - 1 - left - x)
+        glyphs[codepoint] = BitmapGlyph(
+            encoding=codepoint,
+            width=cell_width,
+            height=cell_height,
+            x_offset=0,
+            y_offset=-descent,
+            dwidth=cell_width,
+            rows=tuple(rows),
+        )
+
+
 def _parse_bdf(text: str, name: str) -> BitmapFont:
     """Parse the subset of BDF used by Spleen into a :class:`BitmapFont`."""
     cell_width = 0
@@ -198,6 +252,7 @@ def _parse_bdf(text: str, name: str) -> BitmapFont:
     if ascent == 0 and descent == 0:
         ascent = cell_height
 
+    _add_marker_glyphs(glyphs, cell_width, cell_height, descent)
     replacement = _make_replacement_glyph(cell_width, ascent)
     return BitmapFont(
         name=name,

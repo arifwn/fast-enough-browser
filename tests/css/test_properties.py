@@ -842,7 +842,7 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
             ):
                 dropped[declaration.name] += 1
 
-    assert total == 227
+    assert total == 265
     assert sum(dropped.values()) == 6
     # Step 9a made ten of the 23 previously dropped declarations valid:
     # cursor (line 170), outline (171), the three align-content values
@@ -857,7 +857,8 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
     # unsupported property name.
     # Step 2b added seven img[align] rules (219 -> 226 declarations).
     # The th text-align rule (HTML 15.3.8) made it 227; it is valid for the
-    # user-agent parser, so the dropped count stays 6.
+    # user-agent parser, so the dropped count stays 6. Renderer step 6c-2
+    # added 38 form control declarations (227 -> 265), all valid.
     assert sorted(dropped) == [
         "contain",
         "contain-intrinsic-size",

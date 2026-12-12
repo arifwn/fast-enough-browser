@@ -17,14 +17,20 @@ from typing import Any
 
 from fastenough.css import values
 
-from ..boxes import BlockBox, Box, InlineBox, ReplacedBox
+from ..boxes import BlockBox, Box, ControlBox, InlineBox, ReplacedBox
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
 from ._lengths import has_percentage as _has_percentage
+from .control import (
+    center_offset,
+    control_baseline,
+    decorate_block_button,
+    layout_content,
+    natural_size,
+)
 from .flex import layout_flex_container
 from .float import FloatContext, FloatEnv, logical_float_side
 from .grid import layout_grid_container
-from .inline import layout_inline
 from .intrinsic import IntrinsicSizes, compute_intrinsic_sizes, resolve_fit_content
 from .position import layout_positioned_tree
 from .replaced import compute_replaced_size
@@ -77,6 +83,7 @@ def _establishes_bfc(box: BlockBox, is_root: bool, *, overflow_bfc: bool) -> boo
         or box.out_of_flow
         or box.is_flex_item
         or box.is_grid_item
+        or isinstance(box, ControlBox)
     ):
         return True
     if box.table_role in ("wrapper", "table", "cell", "caption"):
@@ -293,6 +300,9 @@ def _compute_horizontal_geometry(
     raw_mr = style["margin-right"]
 
     raw_w = style["width"]
+    if raw_w == "auto" and isinstance(box, ControlBox) and box.kind != "option":
+        # A control is as wide as itself, also as a block.
+        raw_w = "fit-content"
     if raw_w == "auto":
         spec_w: float | None = None
     elif raw_w in _SIZING_KEYWORDS:
@@ -647,17 +657,17 @@ def _finalize_block_container(
     force_wrap: bool = False,
     inline_block_baselines: Mapping[int, float] | None = None,
     static_pos: dict[int, tuple[float, float]] | None = None,
+    blocks: dict[ControlBox, None],
 ) -> None:
     """Compute inline/block heights and collapse margins for ``st`` (post-order)."""
     box = st.box
     has_block_children = bool(child_states)
 
     if not has_block_children:
-        inline_h = layout_inline(
+        inline_h = layout_content(
             box,
-            st.content_w,
+            st,
             measurer,
-            st.resolved_align,
             force_wrap=force_wrap,
             inline_block_baselines=inline_block_baselines,
             static_pos=static_pos,
@@ -682,9 +692,11 @@ def _finalize_block_container(
         auto_h = inline_h
         raw_h = auto_h if st.definite_h is None else st.definite_h
         st.content_h = _clamp_height(st, raw_h)
+        control_baseline(box, st)
 
         is_empty = (
             inline_h == 0.0
+            and not isinstance(box, ControlBox)
             and st.bor_t == 0.0
             and st.bor_b == 0.0
             and st.pad_t == 0.0
@@ -792,8 +804,16 @@ def _finalize_block_container(
         gap = _collapse_value(pending) if pending is not None else 0.0
         auto_h = cur_y + gap
 
+    if isinstance(box, ControlBox) and box.kind == "list":
+        auto_h = natural_size(box, measurer)[1]
     raw_h = auto_h if st.definite_h is None else st.definite_h
     st.content_h = _clamp_height(st, raw_h)
+    if isinstance(box, ControlBox):
+        offset = center_offset(box, st.content_h, auto_h, measurer)
+        if offset:
+            st.child_rel_y = [y + offset for y in st.child_rel_y]
+        if box.cells and box.kind == "button-element":
+            blocks[box] = None
     for idx, cst in enumerate(child_states):
         if cst.first_line_baseline is not None:
             st.first_line_baseline = (
@@ -847,6 +867,7 @@ class _Ctx:
     """Layout-wide state shared by every frame job."""
 
     __slots__ = (
+        "block_buttons",
         "cb_info",
         "first_baselines",
         "flex_measure_cache",
@@ -875,6 +896,8 @@ class _Ctx:
         self.record_pos = record_pos
         self.states: dict[int, _BlockState] = {}
         self.intrinsic_cache: dict[int, IntrinsicSizes] = {}
+        # Text-mode buttons whose brackets wait for their final place.
+        self.block_buttons: dict[ControlBox, None] = {}
         self.ib_baselines: dict[int, float] = {}
         self.first_baselines: dict[int, float] = {}
         self.last_baselines: dict[int, float] = {}
@@ -991,6 +1014,12 @@ def _absolutize(
         root.border_box = Rect(ax, ay, rb.width, rb.height)
         for sf, dx, dy in fr.subframes:
             stack.append((sf, ax + dx, ay + dy))
+
+
+def _note_block_button(ctx: _Ctx, box: BlockBox) -> None:
+    """Keep a flex or grid ``<button>`` in text mode for its brackets."""
+    if isinstance(box, ControlBox) and box.cells and box.kind == "button-element":
+        ctx.block_buttons[box] = None
 
 
 def _bfc_info(ctx: _Ctx, box: Box) -> bool:
@@ -1421,11 +1450,10 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
             if (kid.has_float or fc.count)
             else None
         )
-        ih = layout_inline(
+        ih = layout_content(
             kid,
-            st.content_w,
+            st,
             measurer,
-            st.resolved_align,
             force_wrap=ctx.force_wrap,
             inline_block_baselines=ctx.ib_baselines,
             floats=env,
@@ -1437,6 +1465,7 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
                 subframes.append(
                     (jframes[id(fb)], fx + fst.mar_l + ox0, fy + fst.mar_t + oy0)
                 )
+        control_baseline(kid, st)
         st.inline_h = ih
         ifcs.append((kid, st, jframes))
         if kid.lines:
@@ -1542,8 +1571,10 @@ def _frame(
                 force_wrap=force_wrap,
                 inline_block_baselines=ib_baselines,
                 static_pos=ctx.static_pos if ctx.record_pos else None,
+                blocks=ctx.block_buttons,
             )
-            if box.overflow_clip == 0:
+            keeps_baseline = box.overflow_clip == 0 or isinstance(box, ControlBox)
+            if keeps_baseline:
                 if st.first_line_baseline is not None:
                     ctx.first_baselines[id(box)] = st.first_line_baseline
                 if st.last_line_baseline is not None:
@@ -1552,7 +1583,7 @@ def _frame(
                 border_w = st.bor_l + st.pad_l + st.content_w + st.pad_r + st.bor_r
                 border_h = st.bor_t + st.pad_t + st.content_h + st.pad_b + st.bor_b
                 box.border_box = Rect(0.0, 0.0, border_w, border_h)
-                if box.overflow_clip == 0 and st.last_line_baseline is not None:
+                if keeps_baseline and st.last_line_baseline is not None:
                     ib_baselines[id(box)] = st.mar_t + st.last_line_baseline
                 else:
                     ib_baselines[id(box)] = st.mar_t + border_h + st.mar_b
@@ -1718,6 +1749,7 @@ def _frame(
         if box is root and isinstance(box, BlockBox) and box.is_flex:
             ox = st.mar_l if (is_root and abs_size is None) else 0.0
             oy = st.mar_t if (is_root and abs_size is None) else 0.0
+            _note_block_button(ctx, box)
             return (
                 yield layout_flex_container(
                     ctx, box, st, ox, oy, is_root, _Frame, _frame
@@ -1727,6 +1759,7 @@ def _frame(
         if box is root and isinstance(box, BlockBox) and box.is_grid:
             ox = st.mar_l if (is_root and abs_size is None) else 0.0
             oy = st.mar_t if (is_root and abs_size is None) else 0.0
+            _note_block_button(ctx, box)
             return (
                 yield layout_grid_container(
                     ctx, box, st, ox, oy, is_root, _Frame, _frame
@@ -1932,3 +1965,5 @@ def layout_block_tree(
             _lay_out_abs,
             lambda b, dx, dy: _shift_abs_subtree(b, dx, dy, ctx.static_pos),
         )
+    for button in ctx.block_buttons:
+        decorate_block_button(button, measurer)

@@ -21,6 +21,7 @@ from fastenough import css, dom
 from fastenough.css import values
 from fastenough.utils.microsyntax import parse_non_negative_integer
 
+from . import forms
 from .geometry import Edges, Rect
 
 if TYPE_CHECKING:
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
 __all__ = [
     "BlockBox",
     "Box",
+    "ControlBox",
     "InlineBox",
     "InlineBoxFragment",
     "InlineFragment",
@@ -38,6 +40,7 @@ __all__ = [
     "ReplacedBox",
     "TextBox",
     "build_box_tree",
+    "control_part_style",
 ]
 
 _BLOCK_DISPLAYS = frozenset(
@@ -561,6 +564,228 @@ class ReplacedBox(Box):
         self.is_block = is_block
 
 
+class ControlBox(BlockBox):
+    """A form control, or one row of a list box (step 6c-2).
+
+    Its content is built from the control's state, except for a ``<button>``
+    whose children are laid out as they are.
+    """
+
+    __slots__ = (
+        "cells",
+        "checked",
+        "columns",
+        "disabled",
+        "kind",
+        "labels",
+        "natural",
+        "rows",
+    )
+
+    def __init__(
+        self,
+        element: Any,
+        style: Mapping[str, Any],
+        kind: str,
+        *,
+        cells: bool = False,
+        is_anonymous: bool = False,
+        is_inline_block: bool = False,
+        is_flex: bool = False,
+        is_grid: bool = False,
+    ) -> None:
+        super().__init__(
+            element,
+            style,
+            is_anonymous=is_anonymous,
+            is_inline_block=is_inline_block,
+            is_flex=is_flex,
+            is_grid=is_grid,
+        )
+        self.kind = kind
+        # Built for a character grid (``CellMeasurer``).
+        self.cells = cells
+        self.columns = 0
+        self.rows = 1
+        self.checked = False
+        self.disabled = False
+        # ``(label, indent, bold)`` of everything a select can show.
+        self.labels: list[tuple[str, float, bool]] = []
+        # ``(measurer, (width, height))``, filled in by layout.
+        self.natural: tuple[Any, tuple[float | None, float | None]] | None = None
+
+
+class _OverrideStyle(Mapping[str, Any]):
+    """``base`` with some computed values replaced."""
+
+    __slots__ = ("_base", "_overrides")
+
+    def __init__(self, base: Mapping[str, Any], overrides: Mapping[str, Any]) -> None:
+        self._base = base
+        self._overrides = overrides
+
+    def __getitem__(self, key: str) -> Any:
+        if key in self._overrides:
+            return self._overrides[key]
+        return self._base[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._base)
+
+    def __len__(self) -> int:
+        return len(self._base)
+
+
+def control_part_style(
+    style: Mapping[str, Any], overrides: Mapping[str, Any]
+) -> Mapping[str, Any]:
+    """The style of something inside a control: inherited values only."""
+    return _OverrideStyle(_AnonymousStyle(style), overrides)
+
+
+# Text mode is 8 by 16 pixels a cell.
+_CELL = 8.0
+_SELECTED_ROW = values.Color(206, 206, 206)
+_DISABLED_ROW = values.Color(118, 118, 118)
+_MAX_LIST_ROWS = 1000
+_CONTROL_ELEMENTS = frozenset({"input", "button", "textarea", "select"})
+# Displays that leave a control a block; every other one makes it an atomic
+# inline box (a control is never a non-atomic inline box).
+_CONTROL_BLOCK_DISPLAYS = frozenset(
+    {"block", "flow-root", "list-item", "flex", "grid", "table"}
+)
+
+
+def _cell_control_style(style: Mapping[str, Any], kind: str) -> Mapping[str, Any]:
+    """The style of a control in text mode.
+
+    Borders are dropped and the padding becomes the cells the brackets take,
+    so a control is visible and never overlaps its neighbours.
+    """
+    side = 0.0
+    if kind in ("text", "password", "textarea", "select", "list"):
+        side = _CELL
+    elif kind in ("button", "button-element"):
+        side = 2 * _CELL
+    overrides: dict[str, Any] = {
+        "border-top-width": 0.0,
+        "border-right-width": 0.0,
+        "border-bottom-width": 0.0,
+        "border-left-width": 0.0,
+        "padding-top": 0.0,
+        "padding-bottom": 0.0,
+        "padding-left": side,
+        "padding-right": side,
+    }
+    if kind in ("checkbox", "radio"):
+        overrides["width"] = "auto"
+        overrides["height"] = "auto"
+        # A margin narrower than a cell would round up to a whole one.
+        for name in ("margin-left", "margin-right"):
+            margin = style[name]
+            if isinstance(margin, float) and 0.0 < margin < _CELL:
+                overrides[name] = 0.0
+    return _OverrideStyle(style, overrides)
+
+
+def _control_text(box: ControlBox, style: Mapping[str, Any], text: str) -> None:
+    if text:
+        box.children.append(TextBox(box.element, style, text))
+
+
+def _fill_control(box: ControlBox, resolver: css.StyleResolver) -> None:
+    """Build the inside of a control other than ``<button>`` from its state."""
+    element = box.element
+    kind = box.kind
+    single_line = control_part_style(box.style, {"white-space": "pre"})
+
+    def placeholder_style(overrides: Mapping[str, Any]) -> Mapping[str, Any]:
+        return _OverrideStyle(
+            resolver.computed_style(element, "::placeholder"), overrides
+        )
+
+    if kind in ("text", "password", "button"):
+        text, is_placeholder = forms.shown_value(element)
+        if box.cells and kind == "password" and not is_placeholder:
+            text = "*" * len(text)
+        style = (
+            placeholder_style({"white-space": "pre"}) if is_placeholder else single_line
+        )
+        _control_text(box, style, text)
+        if kind != "button":
+            box.columns = forms.size_attribute(element, "size", 20)
+    elif kind == "textarea":
+        text, is_placeholder = forms.text_area_value(element)
+        style = (
+            placeholder_style({})
+            if is_placeholder
+            else control_part_style(box.style, {})
+        )
+        _control_text(box, style, text)
+        box.columns = forms.size_attribute(element, "cols", 20)
+        box.rows = forms.size_attribute(element, "rows", 2)
+    elif kind == "select":
+        options = forms.select_options(element)
+        box.labels = [(o.label, 0.0, False) for o in options if not o.is_group]
+        selected = forms.selected_option(options)
+        if selected is not None:
+            _control_text(box, single_line, selected.label)
+    elif kind == "list":
+        _fill_list_box(box)
+    elif kind in ("checkbox", "radio"):
+        box.checked = forms.is_checked(element)
+        box.disabled = forms.is_disabled(element)
+        if box.cells:
+            if kind == "checkbox":
+                mark = "[x]" if box.checked else "[ ]"
+            else:
+                mark = "(*)" if box.checked else "( )"
+            _control_text(box, single_line, mark)
+
+
+def _fill_list_box(box: ControlBox) -> None:
+    element = box.element
+    box.rows = forms.select_rows(element)
+    options = forms.select_options(element)
+    indent = 2 * _CELL if box.cells else 20.0
+    shown = max(box.rows, _MAX_LIST_ROWS)
+    # Like Chrome, scroll so that the first selected option is in view.
+    first = next((i for i, o in enumerate(options) if o.selected), 0)
+    start = max(0, first - box.rows + 1)
+    for option in options:
+        offset = indent if option.in_group else 0.0
+        box.labels.append((option.label, offset, option.is_group))
+    visible = options[start : start + shown]
+    for number in range(max(box.rows, len(visible))):
+        option = visible[number] if number < len(visible) else None
+        overrides: dict[str, Any] = {
+            "display": "block",
+            "white-space": "pre",
+            "padding-left": 0.0 if box.cells else 2.0,
+            "padding-right": 0.0 if box.cells else 2.0,
+            "padding-bottom": 0.0 if box.cells else 1.0,
+        }
+        if option is not None:
+            if option.in_group:
+                overrides["padding-left"] += indent
+            if option.is_group:
+                overrides["font-weight"] = 700
+            if option.disabled:
+                overrides["color"] = _DISABLED_ROW
+            if option.selected:
+                overrides["background-color"] = _SELECTED_ROW
+        row = ControlBox(
+            element,
+            control_part_style(box.style, overrides),
+            "option",
+            cells=box.cells,
+            is_anonymous=True,
+        )
+        if option is not None:
+            _control_text(row, control_part_style(row.style, {}), option.label)
+        box.children.append(row)
+
+
 def _is_block_level(box: Box) -> bool:
     if box.out_of_flow:
         return False
@@ -650,7 +875,7 @@ def _adopt(parent: Box, child: Box) -> None:
 
 def _always_bfc(box: Box) -> bool:
     """Whether ``box`` always establishes a BFC, so floats inside stay inside."""
-    if box.is_flex_item or box.is_grid_item:
+    if box.is_flex_item or box.is_grid_item or isinstance(box, ControlBox):
         return True
     if isinstance(box, BlockBox):
         if box.table_role in ("wrapper", "table", "cell", "caption"):
@@ -1496,8 +1721,12 @@ def build_box_tree(
     resolver: css.StyleResolver,
     *,
     image_loader: Callable[[str], Image | None] | None = None,
+    cells: bool = False,
 ) -> BlockBox:
-    """Build the layout box tree for ``document`` using ``resolver``."""
+    """Build the layout box tree for ``document`` using ``resolver``.
+
+    ``cells`` builds form controls for a character grid.
+    """
     doc_el = document.document_element
     if doc_el is None:
         return BlockBox(None, _FALLBACK_STYLE_DICT, is_anonymous=True)
@@ -1613,6 +1842,10 @@ def build_box_tree(
             stacking_style_cache[sid] = style_stacking
 
         local_name = node.local_name
+        control = forms.control_kind(node) if local_name in _CONTROL_ELEMENTS else None
+        if control is not None and display == "contents":
+            # ``display: contents`` computes to none on form controls.
+            continue
 
         parent_is_flex = isinstance(parent_box, BlockBox) and parent_box.is_flex
         parent_is_grid = isinstance(parent_box, BlockBox) and parent_box.is_grid
@@ -1667,7 +1900,7 @@ def build_box_tree(
                 parent_box.children.append(LineBreakBox(node, el_style))
             continue
 
-        if local_name == "img":
+        if local_name == "img" or control == "image":
             img = None
             if image_loader is not None:
                 src = node.get_attribute("src")
@@ -1735,6 +1968,14 @@ def build_box_tree(
         is_flex = display in _FLEX_DISPLAYS
         is_grid = display in _GRID_DISPLAYS
         raw_table_role = _TABLE_ROLE_MAP.get(display)
+        if control is not None:
+            is_block = display in _CONTROL_BLOCK_DISPLAYS
+            is_inline_block = not is_block
+            if control != "button-element":
+                is_flex = is_grid = False
+            if cells:
+                el_style = _cell_control_style(el_style, control)
+            raw_table_role = None
         if raw_table_role is not None and (
             raw_table_role == "table"
             or (not is_float and not is_abs_pos and not parent_is_fg)
@@ -1745,7 +1986,22 @@ def build_box_tree(
             table_role = None
             table_span, table_rowspan = 1, 1
         box: Box = (
-            BlockBox(
+            ControlBox(
+                node,
+                el_style,
+                control,
+                cells=cells,
+                is_inline_block=(
+                    is_inline_block
+                    and not is_float
+                    and not is_abs_pos
+                    and not parent_is_fg
+                ),
+                is_flex=is_flex,
+                is_grid=is_grid,
+            )
+            if control is not None
+            else BlockBox(
                 node,
                 el_style,
                 is_inline_block=(
@@ -1820,6 +2076,11 @@ def build_box_tree(
                     box.marker = marker_box
                 else:
                     box.children.append(marker_box)
+
+        if control is not None and control != "button-element":
+            _fill_control(box, resolver)
+            _adopt(parent_box, box)
+            continue
 
         pushed_list = local_name in ("ul", "ol", "menu")
         if pushed_list:
