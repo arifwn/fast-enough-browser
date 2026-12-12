@@ -146,7 +146,7 @@ print(grid.to_string(references=True))
 
 The layout engine covers block and inline layout, floats, positioning (`relative`, `absolute`, `fixed`, `sticky`) with `z-index` stacking, flexbox, tables and CSS grid, and HTML presentational attributes such as `bgcolor`, `width` and `<center>`.
 
-`Page` takes a `loader`, a function that returns the bytes of a URL (or `None` when it cannot). The page uses it for `<link rel="stylesheet">` sheets and `<img>` images (PNG for now); `data:` URLs are decoded without it. `fastenough` never touches the network on its own, so the loader decides where files come from: a dictionary, a directory, a cache, or HTTP.
+`Page` takes a `loader`, a function that returns the bytes of a URL (or `None` when it cannot). The page uses it for `<link rel="stylesheet">` sheets and `<img>` images (PNG and non-progressive JPEG for now); `data:` URLs are decoded without it. `fastenough` never touches the network on its own, so the loader decides where files come from: a dictionary, a directory, a cache, or HTTP.
 
 ```python
 import pathlib
@@ -274,7 +274,7 @@ From the command line: `python tools/render.py page.html --text --images braille
 
 ## What is not there yet
 
-- Image formats other than PNG (GIF, JPEG, WebP, SVG), `srcset` and `<picture>`, gradients
+- Image formats other than PNG and baseline JPEG (GIF, progressive JPEG, WebP, SVG), `srcset` and `<picture>`, gradients
 - TrueType fonts and anti-aliased text (text uses the bundled Spleen bitmap font)
 - Painting of `opacity`, `transform`, `filter` and `clip-path` (they create stacking contexts but are not drawn yet), non-solid border styles
 - Grid `subgrid`, vertical writing modes, bidirectional text, fragmentation (paged output)

@@ -14,6 +14,7 @@ from typing import Protocol
 from fastenough.utils.resource import mime_essence
 
 from . import Image, ImageDecodeError
+from .jpeg import decode_jpeg
 from .png import decode_png
 
 __all__ = [
@@ -22,6 +23,7 @@ __all__ = [
     "DecodedImage",
     "ImageDecoder",
     "ImageFrame",
+    "JpegDecoder",
     "PngDecoder",
     "UnsupportedImageError",
     "decode_image",
@@ -152,7 +154,10 @@ class ImageDecoder(Protocol):
         ...
 
     def decode(self, data: bytes, request: DecodeRequest) -> DecodedImage:
-        """Decode ``data``, raising on a broken or oversized image."""
+        """Decode ``data``, raising on a broken or oversized image.
+
+        Frames are returned upright, with the file's orientation applied.
+        """
         ...
 
 
@@ -171,7 +176,22 @@ class PngDecoder:
         return DecodedImage((ImageFrame(image),))
 
 
-BUILTIN_DECODERS: tuple[ImageDecoder, ...] = (PngDecoder(),)
+class JpegDecoder:
+    """The built-in JPEG decoder, over :func:`decode_jpeg`."""
+
+    mime_types: Collection[str] = ("image/jpeg",)
+
+    def matches(self, header: bytes) -> bool:
+        """Whether ``header`` starts with a JPEG SOI marker."""
+        return header.startswith(b"\xff\xd8\xff")
+
+    def decode(self, data: bytes, request: DecodeRequest) -> DecodedImage:
+        """Decode ``data`` as a single still frame."""
+        image = decode_jpeg(data, max_pixels=request.max_pixels)
+        return DecodedImage((ImageFrame(image),))
+
+
+BUILTIN_DECODERS: tuple[ImageDecoder, ...] = (PngDecoder(), JpegDecoder())
 
 
 def decode_image(

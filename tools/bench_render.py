@@ -13,7 +13,9 @@ import cProfile
 import io
 import math
 import pstats
+import re
 import time
+from pathlib import Path
 
 from fastenough import css, dom, renderer
 from fastenough.css.media import MediaContext
@@ -23,7 +25,7 @@ from fastenough.renderer.boxes import build_box_tree
 from fastenough.renderer.fonts.bitmap import BitmapFontMeasurer
 from fastenough.renderer.fonts.metrics import CellMeasurer
 from fastenough.renderer.geometry import Size
-from fastenough.renderer.images import Image, decode_png
+from fastenough.renderer.images import Image, decode_jpeg, decode_png
 from fastenough.renderer.layout.block import layout_block_tree
 from fastenough.renderer.paint import paint_box_tree
 
@@ -52,6 +54,22 @@ def generate_page_html(sections: int = 800) -> str:
         )
     parts.append("</body></html>")
     return "".join(parts)
+
+
+def _tile_jpeg(data: bytes, copies: int) -> bytes:
+    """Stack ``copies`` of a JPEG that has a restart marker after each MCU row."""
+    frame = data.index(b"\xff\xc0")
+    height = int.from_bytes(data[frame + 5 : frame + 7], "big")
+    scan = data.index(b"\xff\xda")
+    start = scan + 2 + int.from_bytes(data[scan + 2 : scan + 4], "big")
+    intervals = re.split(rb"\xff[\xd0-\xd7]", data[start : data.rindex(b"\xff\xd9")])
+    tiled = bytearray(data[:start])
+    tiled[frame + 5 : frame + 7] = (height * copies).to_bytes(2, "big")
+    for index, interval in enumerate(intervals * copies):
+        if index:
+            tiled += bytes((0xFF, 0xD0 + (index - 1) % 8))
+        tiled += interval
+    return bytes(tiled) + b"\xff\xd9"
 
 
 def _walk_elements(doc: dom.Document) -> list[dom.Element]:
@@ -198,6 +216,16 @@ def main(argv: list[str] | None = None) -> int:
     photo_png = renderer.encode_png(pw, ph, photo_rgba, compress_level=1)
     dec_photo_t, _ = _best_of(lambda: decode_png(photo_png))
     print(f"Decode(pho): {dec_photo_t * 1000:7.2f} ms (1024x768 photo-like)")
+
+    # A 512x1920 4:2:0 photo, just under a megapixel.
+    photo = Path(__file__).parent.parent / "tests/renderer/data/jpeg/photo.jpg"
+    jpeg = _tile_jpeg(photo.read_bytes(), 5)
+    jpeg_t, decoded = _best_of(lambda: decode_jpeg(jpeg))
+    assert isinstance(decoded, Image)
+    print(
+        f"Decode(jpg): {jpeg_t * 1000:7.2f} ms "
+        f"({decoded.width}x{decoded.height}, {len(jpeg):,} bytes)"
+    )
 
     art_img = Image(160, 120, bytes(photo_rgba[: 160 * 120 * 4]))
     art_t, _ = _best_of(
