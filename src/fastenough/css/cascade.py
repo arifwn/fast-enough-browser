@@ -133,6 +133,7 @@ from typing import Any
 
 from . import parser, properties, selectors, values
 from ._hints import presentational_hints
+from ._quirks import margin_quirk, margin_stylesheet, quirks_stylesheet
 from ._states import is_html
 from .media import MediaContext
 from .protocols import SelectableElement
@@ -843,6 +844,10 @@ def _content_depends_on_element(cascaded) -> bool:
 class StyleResolver:
     """Resolve cascaded and computed values for elements against stylesheets.
 
+    ``document_mode`` is the document's mode. ``"quirks"`` adds the rules the
+    HTML Standard gives only that mode, on top of the default user-agent sheet
+    (without that sheet there are none).
+
     ``user_agent``, ``user`` and ``author`` each take a stylesheet, an
     iterable of stylesheets, or ``None``. The argument a sheet is passed under
     decides its precedence, so pass a sheet with the matching ``Origin``;
@@ -900,11 +905,24 @@ class StyleResolver:
         author: StyleSheet | Iterable[StyleSheet] | None = (),
         viewport: tuple[int | float, int | float] | None = None,
         media: MediaContext | None = None,
+        document_mode: str = "no-quirks",
     ) -> None:
         if user_agent is _DEFAULT_USER_AGENT:
             user_agent = default_stylesheet()
+        user_agent_sheets = _as_stylesheets(user_agent)
+        self.document_mode = document_mode
+        # Limited-quirks mode has none of the quirks rules. They extend the
+        # default user-agent sheet, so without it there are none either.
+        self._quirks = document_mode == "quirks" and any(
+            sheet is default_stylesheet() for sheet in user_agent_sheets
+        )
+        if self._quirks:
+            user_agent_sheets = [*user_agent_sheets, quirks_stylesheet()]
+        # Per parent, for the margin quirks, and their three matched rules.
+        self._quirk_siblings: dict = {}
+        self._quirk_matches: dict = {}
         self.stylesheets = {
-            Origin.USER_AGENT: _as_stylesheets(user_agent),
+            Origin.USER_AGENT: user_agent_sheets,
             Origin.USER: _as_stylesheets(user),
             Origin.AUTHOR: _as_stylesheets(author),
         }
@@ -1522,6 +1540,11 @@ class StyleResolver:
                     )
                 )
             hints = presentational_hints(element)
+            if self._quirks:
+                quirk = margin_quirk(element, self._quirk_siblings)
+                if quirk is not None:
+                    self._add_margin_quirk(result, quirk)
+                    ids = tuple(id(entry) for entry in result)
         else:
             style = None
             hints = None
@@ -1674,6 +1697,28 @@ class StyleResolver:
             entry = (winners, matched, logical_info, hint_info)
             self._cascaded_cache[signature] = entry
         return entry
+
+    def _add_margin_quirk(self, result, quirk):
+        """Put a margin quirk after the other user-agent matches."""
+        matched = self._quirk_matches.get(quirk)
+        if matched is None:
+            sheet = margin_stylesheet()
+            rule = sheet.rules[quirk]
+            matched = self._quirk_matches[quirk] = MatchedRule(
+                sheet,
+                rule,
+                rule.index,
+                (0, 1, 0),
+                tuple(rule.declarations),
+                Origin.USER_AGENT,
+                len(self.stylesheets[Origin.USER_AGENT]),
+                longhands=rule.longhands,
+                source_order=rule.source_order,
+            )
+        position = 0
+        while position < len(result) and result[position].origin is Origin.USER_AGENT:
+            position += 1
+        result.insert(position, matched)
 
     def _hint_declarations(self, hints):
         """``{longhand: LonghandDeclaration}`` for one hint tuple, cached."""

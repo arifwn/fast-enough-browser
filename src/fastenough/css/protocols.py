@@ -70,6 +70,10 @@ class DocumentProtocol(Protocol):
 
     Optional attribute: ``character_set: str | None`` (defaults to ``"UTF-8"``
     when absent or ``None``).
+
+    :class:`~fastenough.renderer.Page` also reads an optional ``mode: str``,
+    ``"quirks"``, ``"limited-quirks"`` or ``"no-quirks"`` (the default when
+    missing), and passes it to :class:`~fastenough.css.StyleResolver`.
     """
 
     def element_children(self) -> Iterable[SelectableElement]: ...

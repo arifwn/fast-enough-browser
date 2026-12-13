@@ -267,6 +267,7 @@ class Page:
                 user_agent=css.default_stylesheet(),
                 author=self._author_sheets,
                 media=MediaContext(width=w, height=self.viewport_height),
+                document_mode=getattr(self.document, "mode", "no-quirks"),
             )
             self._resolvers[w] = resolver
         return resolver
@@ -304,6 +305,7 @@ class Page:
             m,
             viewport_height=self.viewport_height,
             force_wrap=force_wrap,
+            quirks=getattr(self.document, "mode", "no-quirks") == "quirks",
         )
         self._layouts[cache_key] = root
         return root

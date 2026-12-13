@@ -41,8 +41,8 @@
  *
  * Deviations from the spec text:
  *
- * - Rules the spec marks "in quirks mode" are omitted: the cascade has no
- *   document mode yet.
+ * - Rules the spec marks "in quirks mode" are in quirks.css and ../../_quirks.py,
+ *   which StyleResolver adds for a quirks document.
  * - Selector lists that mix selectors the engine supports with ones it does
  *   not are split, so the supported part survives (CSS drops a whole rule when
  *   one selector in its list is invalid). Rules whose selectors are all
@@ -241,7 +241,11 @@ th { font-weight: bold; }
    A selector cannot test the parent's computed value, so this is an internal
    keyword (user-agent sheets only) that resolves against the parent. */
 th { text-align: -internal-th-center; }
-caption { text-align: center; }
+/* The alignment of <center> and of align attributes, which the spec gives to
+   descendants, ends at a table, as in Chrome. */
+table { text-align: -internal-table-align; }
+/* The spec says "center"; Chrome also centres the blocks in a caption. */
+caption { text-align: -webkit-center; }
 thead, tbody, tfoot, table > tr { vertical-align: middle; }
 tr, td, th { vertical-align: inherit; }
 thead, tbody, tfoot, tr { border-color: inherit; }

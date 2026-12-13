@@ -28,8 +28,8 @@ def test_compiled_and_dropped_rule_counts_are_pinned():
     # ::file-selector-button) since it knows pseudo-elements (step 8a).
     # @media (scripting) is a MediaRule, and style_rules() sees the one rule
     # inside it.
-    assert len([rule for rule in sheet.rules if isinstance(rule, StyleRule)]) == 185
-    assert len(list(sheet.style_rules())) == 186
+    assert len([rule for rule in sheet.rules if isinstance(rule, StyleRule)]) == 186
+    assert len(list(sheet.style_rules())) == 187
     assert sheet.dropped_rules == 0
 
 

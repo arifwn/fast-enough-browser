@@ -2512,7 +2512,7 @@ def _compute_identity(value, context):
 
 
 def _compute_text_align(value, context):
-    """Resolve the two keywords that depend on the parent's computed value.
+    """Resolve the keywords that depend on the parent's computed value.
 
     ``match-parent`` (CSS Text 4) inherits, except that ``start`` and ``end``
     become ``left`` or ``right`` by the parent's direction; on the root
@@ -2521,11 +2521,17 @@ def _compute_text_align(value, context):
     The user-agent-only ``-internal-th-center`` (HTML 15.3.8) centres ``th``
     when its parent's computed ``text-align`` is the initial value, and
     otherwise takes the parent's value (what inheritance gives).
+
+    The user-agent-only ``-internal-table-align`` is on ``table``: it inherits,
+    but the alignment of ``<center>`` and ``align`` ends there and becomes
+    ``start``, as in Chrome.
     """
-    if value not in ("match-parent", INTERNAL_TH_CENTER):
+    if value not in ("match-parent", INTERNAL_TH_CENTER, INTERNAL_TABLE_ALIGN):
         return value
     parent = context.parent
     parent_value = "start" if parent is None else parent["text-align"]
+    if value == INTERNAL_TABLE_ALIGN:
+        return "start" if parent_value.startswith("-webkit-") else parent_value
     if value == INTERNAL_TH_CENTER:
         return "center" if parent_value == "start" else parent_value
     if parent is None or parent_value not in ("start", "end"):
@@ -4446,6 +4452,11 @@ _TEXT_ALIGNS = (
     "center",
     "justify",
     "match-parent",
+    # Alignment that also moves block descendants (HTML 15.3.3 "align
+    # descendants"): what ``<center>`` and ``<div align>`` compute to.
+    "-webkit-left",
+    "-webkit-right",
+    "-webkit-center",
 )
 _TEXT_TRANSFORMS = (
     "none",
@@ -8507,6 +8518,8 @@ def parse_declaration(name: str, value: str | Sequence[Any]) -> dict[str, Any] |
 # point that accepts them, and the compute step resolves each to an ordinary
 # value, so no computed value is ever one of these.
 INTERNAL_TH_CENTER = "-internal-th-center"
+INTERNAL_TABLE_ALIGN = "-internal-table-align"
+_INTERNAL_TEXT_ALIGNS = frozenset({INTERNAL_TH_CENTER, INTERNAL_TABLE_ALIGN})
 
 
 def parse_user_agent_declaration(
@@ -8516,15 +8529,16 @@ def parse_user_agent_declaration(
 
     Only the stylesheet parser calls this, and only for ``Origin.USER_AGENT``
     sheets. ``text-align: -internal-th-center`` is HTML section 15.3.8's
-    rule for ``th``, which cannot be a selector.
+    rule for ``th``, which cannot be a selector, and
+    ``-internal-table-align`` is where ``align`` stops at a ``table``.
     """
     if _canonical_name(name) == "text-align":
         item = _single(_strip(list(_component_list(value))))
         if (
             isinstance(item, tokenizer.IdentToken)
-            and _ascii_lower(item.value) == INTERNAL_TH_CENTER
+            and _ascii_lower(item.value) in _INTERNAL_TEXT_ALIGNS
         ):
-            return {"text-align": INTERNAL_TH_CENTER}
+            return {"text-align": _ascii_lower(item.value)}
     return parse_declaration(name, value)
 
 

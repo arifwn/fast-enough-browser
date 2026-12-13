@@ -620,8 +620,8 @@ _SEVEN_PATTERNS: list[tuple[str, str, str]] = [
         </center>
         """,
         (
-            "\n                                   News | new\n"
-            "                             1. Fast Enough Browser"
+            # The alignment of <center> ends at the table.
+            "\n       News | new\n       1. Fast Enough Browser"
         ),
     ),
     (

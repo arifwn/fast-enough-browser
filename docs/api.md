@@ -48,7 +48,7 @@ This document lists every public name in `fastenough` 0.3.0.
 | `parse_stylesheet` | Parse CSS text or bytes into a `StyleSheet` with compiled selectors and `@import` resolution. | 0.x |
 | `default_stylesheet` | Return the cached WHATWG user-agent `StyleSheet`. | 0.x |
 | `document_stylesheets` | Collect `<style>` and `<link rel="stylesheet">` sheets from a document. | 0.x |
-| `StyleResolver` | Match rules, cascade declarations, and compute styles for elements. | 0.x |
+| `StyleResolver` | Match rules, cascade declarations, and compute styles for elements. `document_mode="quirks"` adds the quirks-mode user-agent rules; `"limited-quirks"` and `"no-quirks"` (default) do not. | 0.x |
 | `ComputedStyle` | Read-only mapping of computed CSS property values for an element. | 0.x |
 | `StyleSheet` | Parsed CSS stylesheet with rules, origin, media, and metadata. | 0.x |
 | `Origin` | Cascade origin enum (`USER_AGENT`, `USER`, `AUTHOR`). | 0.x |
@@ -196,7 +196,7 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 
 | Name | Description | Stability |
 | --- | --- | --- |
-| `Page` | Document prepared with stylesheets, `viewport_width`/`viewport_height`, `loader=`, `image_decoders=`, `image_errors`, per-width `StyleResolver`s, cached layouts, image cache, and cached `DisplayList`s (`BitmapFontMeasurer` by default). | 0.x |
+| `Page` | Document prepared with stylesheets (quirks rules and layout follow its optional `mode`), `viewport_width`/`viewport_height`, `loader=`, `image_decoders=`, `image_errors`, per-width `StyleResolver`s, cached layouts, image cache, and cached `DisplayList`s (`BitmapFontMeasurer` by default). | 0.x |
 | `BitmapFontMeasurer` | `TextMeasurer` backed by the bundled Spleen bitmap font. | 0.x |
 | `DisplayList` | Immutable, backend-independent sequence of drawing commands with `.dump()`. | 0.x |
 | `FontSpec` | Font metadata (`size`, `weight`, `style`, `key`) attached to `DrawText`. | 0.x |

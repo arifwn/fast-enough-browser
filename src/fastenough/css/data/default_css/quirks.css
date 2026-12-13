@@ -1,0 +1,38 @@
+/*
+ * User-agent rules that apply only to documents in quirks mode, from section 15
+ * (Rendering) of the HTML Standard.
+ *
+ * Copyright (c) WHATWG (Apple, Google, Mozilla, Microsoft). Redistributed under
+ * the BSD 3-Clause License; the full license text is in html.css next to this
+ * file and in THIRD_PARTY_NOTICES.
+ *
+ * The margin collapsing quirks depend on the tree, so css/_quirks.py applies
+ * them. The spec also lets a nowrap cell with a length width wrap; Chrome 158
+ * does not, and neither do we.
+ */
+
+/* 15.3.3 Flow content */
+form { margin-block-end: 1em; }
+
+/* 15.3.7 Lists */
+li { list-style-position: inside; }
+li :is(dir, menu, ol, ul) { list-style-position: outside; }
+:is(dir, menu, ol, ul) :is(dir, menu, ol, ul, li) { list-style-position: unset; }
+
+/* 15.3.8 Tables. Color is inherited into a table, as in Chrome. */
+table {
+  font-weight: initial;
+  font-style: initial;
+  font-variant: initial;
+  font-size: initial;
+  line-height: initial;
+  white-space: initial;
+  text-align: initial;
+}
+
+/* 15.3.10 Form controls */
+input:not([type=image i]), textarea { box-sizing: border-box; }
+
+/* 15.4 Images */
+img[align=left i] { margin-right: 3px; }
+img[align=right i] { margin-left: 3px; }

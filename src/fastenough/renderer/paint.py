@@ -45,6 +45,7 @@ from .boxes import (
     LineBox,
     MarkerBox,
     ReplacedBox,
+    any_table_part_visible,
 )
 from .display_list import (
     RGBA,
@@ -108,6 +109,9 @@ def _resolve_canvas_background(
     root: BlockBox,
 ) -> tuple[RGBA | None, BlockBox | None]:
     """Resolve canvas background per CSS Backgrounds 3 §2.11.2."""
+    # ``opacity: 0`` on the root hides the canvas too; on ``body`` it does not.
+    if root.style["opacity"] == 0:
+        return None, None
     bg = color_to_rgba(root.style["background-color"])
     if bg is not None or _has_bg_image(root.style):
         return bg, root
@@ -956,7 +960,11 @@ def _emit_table_backgrounds_and_borders(
             _emit_box_border(commands, cbox.border_box, cbox.border, cstyle)
 
     # Collapsed borders painted after all cell backgrounds and before cell contents.
-    if not is_separate and tdata.collapsed_borders:
+    if (
+        not is_separate
+        and tdata.collapsed_borders
+        and any_table_part_visible(table_box, tdata)
+    ):
         for seg in tdata.collapsed_borders:
             if seg.color is None or seg.width <= 0.0:
                 continue

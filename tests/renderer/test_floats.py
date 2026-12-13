@@ -441,7 +441,7 @@ def test_fit_content_and_inline_block_size_around_floats() -> None:
 
 def test_img_align_left_wraps_text_and_crops_in_text_mode() -> None:
     img_url = _png_data_url(32, 32, (255, 0, 0, 255))
-    html = f"""
+    html = f"""<!DOCTYPE html>
     <style>body {{ margin: 0; }}</style>
     <p id="p" style="margin: 0;"><img id="im" align="left" src="{img_url}">hello world wrapped text</p>
     """

@@ -1387,11 +1387,11 @@ def _th_align(html, selector="th", **kwargs):
     ("html", "expected"),
     [
         ("<table><tr><th>x", "center"),
-        ("<table><tr align=left><th>x", "left"),
+        ("<table><tr align=left><th>x", "-webkit-left"),
         ('<table style="text-align:right"><tr><th>x', "right"),
-        ("<table><tbody align=right><tr><th>x", "right"),
+        ("<table><tbody align=right><tr><th>x", "-webkit-right"),
         ('<table><tr style="text-align:start"><th>x', "center"),
-        ("<table><tr><th align=right>x", "right"),
+        ("<table><tr><th align=right>x", "-webkit-right"),
         ('<table><tr><th style="text-align:left">x', "left"),
         (
             '<table><tr style="text-align:right"><th style="text-align:inherit">x',
@@ -1450,7 +1450,7 @@ def test_th_and_td_do_not_share_computed_styles():
         resolver.computed_style(document.query_selector("#" + i))["text-align"]
         for i in "abcd"
     ]
-    assert values == ["right", "right", "center", "start"]
+    assert values == ["-webkit-right", "-webkit-right", "center", "start"]
 
 
 def test_th_stays_start_without_a_user_agent_sheet():
@@ -1488,11 +1488,11 @@ def test_match_parent_on_the_root_computes_to_start():
     assert _th_align(html, "html") == "start"
 
 
-def test_internal_keyword_is_rejected_outside_user_agent_sheets():
+@pytest.mark.parametrize("keyword", ["-internal-th-center", "-internal-table-align"])
+def test_internal_keyword_is_rejected_outside_user_agent_sheets(keyword):
     from fastenough import dom
     from fastenough.css import properties, supports
 
-    keyword = "-internal-th-center"
     assert properties.parse_declaration("text-align", keyword) is None
     assert properties.declaration_status("text-align", keyword) == "invalid value"
     assert not supports.supports("text-align", keyword)
@@ -1521,7 +1521,7 @@ def test_internal_keyword_is_rejected_outside_user_agent_sheets():
     assert css.StyleResolver().computed_style(th)["text-align"] == "center"
     document = dom.parse(f'<table><tr align=left><th style="text-align:{keyword}">x')
     th = document.query_selector("th")
-    assert css.StyleResolver().computed_style(th)["text-align"] == "left"
+    assert css.StyleResolver().computed_style(th)["text-align"] == "-webkit-left"
 
 
 def test_th_serializes_as_an_ordinary_value():

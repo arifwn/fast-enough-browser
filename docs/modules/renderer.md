@@ -238,6 +238,8 @@ Steps 1a, 1b, 1c, 1d, 2a, 2b, 2c, 3, 4, and 5 are implemented (`geometry.py`, `f
 
 ## Roadmap
 
+Since css step 11d: percentage heights on the root resolve against the viewport height; an element with a computed `opacity` of 0 and its descendants are laid out and not painted (other opacities are still opaque until step 6d-2), and an `html` with it has no canvas background either; block alignment follows the parent's computed `-webkit-` `text-align`; and in quirks mode percentage heights look past `auto` ancestors and `html` and `body` fill the viewport (`layout_block_tree(quirks=True)`).
+
 1. A headless "render a simple page" milestone, as text and as pixels.
    - 1a. ~~Box tree, block and inline layout through the `TextMeasurer` protocol, `CellMeasurer`, and `TextBackend` with plain text, styled cells, lynx-style link references and `to_ansi`.~~ Done (`renderer/__init__.py`, `renderer/geometry.py`, `renderer/fonts/metrics.py`, `renderer/boxes.py`, `renderer/layout/text.py`, `renderer/layout/inline.py`, `renderer/layout/block.py`, `renderer/page.py`, `renderer/backends/text.py`, `utils/url.py`, `tests/renderer/*`, `tests/utils/test_url.py`).
    - 1b. ~~Display list, paint (backgrounds, solid borders, text runs, text decorations), the bundled Spleen bitmap font ([ADR 0016](../adr/0016-renderer-bitmap-font-first.md)), `RasterBackend` and `write_png`.~~ Done (`renderer/fonts/bitmap.py`, `renderer/fonts/data/spleen-*.bdf.gz`, `renderer/display_list.py`, `renderer/paint.py`, `renderer/backends/raster.py`, `renderer/images/png.py`, `tools/render.py`, `tests/renderer/test_bitmap_font.py`, `tests/renderer/test_display_list.py`, `tests/renderer/test_raster.py`, `tests/renderer/test_png.py`).

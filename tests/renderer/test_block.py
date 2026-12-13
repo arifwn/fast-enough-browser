@@ -16,7 +16,7 @@ def _layout_80(html: str) -> renderer.BlockBox:
 
 
 def test_body_border_box_at_80_columns() -> None:
-    root = _layout_80("<p>hello</p>")
+    root = _layout_80("<!DOCTYPE html><p>hello</p>")
     body = root.children[0]
     assert body.border_box == Rect(8.0, 16.0, 624.0, 16.0)
     assert body.margin.left == 8.0
@@ -39,7 +39,7 @@ def test_centered_fifty_percent_block() -> None:
 
 
 def test_box_sizing_and_min_max_width_height() -> None:
-    html = """
+    html = """<!DOCTYPE html>
     <style>
       body { margin: 0; }
       .bb { box-sizing: border-box; width: 200px; padding: 16px; height: 64px; }
@@ -168,7 +168,7 @@ def test_margin_collapsing_cases(
 
 
 def test_media_query_uses_text_backend_width_not_viewport_width() -> None:
-    html = """
+    html = """<!DOCTYPE html>
     <style>
       body { margin: 0; }
       p { color: black; }
@@ -210,7 +210,7 @@ def test_caller_supplied_resolver_is_used_for_every_width() -> None:
 
 def test_calc_height_with_percentage_on_auto_height_parent() -> None:
     doc = dom.parse(
-        "<style>body{margin:0}</style><div style='height:calc(50% + 10px)'></div>"
+        "<!DOCTYPE html><style>body{margin:0}</style><div style='height:calc(50% + 10px)'></div>"
     )
     root = renderer.Page(doc).layout(width=320.0)
     assert root.children[0].children[0].border_box.height == 0.0

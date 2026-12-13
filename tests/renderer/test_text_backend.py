@@ -44,7 +44,7 @@ def test_golden_article_unicode_and_ascii(render_text: Callable[..., str]) -> No
 
 
 def test_cjk_wide_and_combining_marks() -> None:
-    html = "<style>body { margin: 0; }</style><p>中文e\u0301</p>"
+    html = "<!DOCTYPE html><style>body { margin: 0; }</style><p>中文e\u0301</p>"
     doc = dom.parse(html)
     grid = renderer.TextBackend(columns=10).render(renderer.Page(doc))
     row = grid.rows[1]
@@ -191,7 +191,7 @@ def test_overflow_grow_and_wrap_modes() -> None:
 def test_overflow_wrap_wide_box_and_grow_references_ansi() -> None:
     # A box explicitly wider than columns still widens the grid even in wrap mode.
     doc_wide = dom.parse(
-        "<style>body{margin:0}</style>"
+        "<!DOCTYPE html><style>body{margin:0}</style>"
         "<div style='width:240px;background:#112233;color:#ffffff'>hi</div>"
     )
     g_wide = renderer.TextBackend(columns=10, overflow="wrap").render(
@@ -204,14 +204,14 @@ def test_overflow_wrap_wide_box_and_grow_references_ansi() -> None:
 
     # Negative margin left of column 0 is clipped.
     doc_neg = dom.parse(
-        "<style>body{margin:0}</style><p style='margin-left:-16px'>abcd</p>"
+        "<!DOCTYPE html><style>body{margin:0}</style><p style='margin-left:-16px'>abcd</p>"
     )
     g_neg = renderer.TextBackend(columns=10).render(renderer.Page(doc_neg))
     assert g_neg.to_string() == "\ncd"
 
     # References and to_ansi work on a widened grid.
     doc_ref = dom.parse(
-        "<p><a href='https://example.com'>averyveryverylonglinktext</a></p>"
+        "<!DOCTYPE html><p><a href='https://example.com'>averyveryverylonglinktext</a></p>"
     )
     g_ref = renderer.TextBackend(columns=10).render(renderer.Page(doc_ref))
     assert g_ref.width > 10
@@ -270,7 +270,7 @@ def test_references_after_trailing_spaces_and_img_alt(
 
 def test_default_fg_preserved_on_background() -> None:
     doc = dom.parse(
-        "<style>body{margin:0}.bg{background:#eeeeee}</style>"
+        "<!DOCTYPE html><style>body{margin:0}.bg{background:#eeeeee}</style>"
         "<p class='bg'>black</p><p>plain</p>"
     )
     grid = renderer.TextBackend(columns=20).render(renderer.Page(doc))
@@ -303,7 +303,9 @@ def test_canvas_background_from_body_and_html() -> None:
 
 
 def test_quotes_auto_unicode_and_ascii(render_text: Callable[..., str]) -> None:
-    html = "<style>body{margin:0}</style><p><q>outer <q>inner</q></q></p>"
+    html = (
+        "<!DOCTYPE html><style>body{margin:0}</style><p><q>outer <q>inner</q></q></p>"
+    )
     assert render_text(html) == "\n\u201couter \u2018inner\u2019\u201d"
     assert render_text(html, ascii=True) == "\n\"outer 'inner'\""
 

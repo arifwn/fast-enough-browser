@@ -19,7 +19,14 @@ from fastenough.css import values
 from fastenough.utils.url import resolve_url
 
 from .._stacking import StackingContext, build_stacking_tree, is_stacking_participant
-from ..boxes import BlockBox, Box, InlineBox, MarkerBox, ReplacedBox
+from ..boxes import (
+    BlockBox,
+    Box,
+    InlineBox,
+    MarkerBox,
+    ReplacedBox,
+    any_table_part_visible,
+)
 from ..display_list import color_to_rgba
 from ..fonts.metrics import CellMeasurer, char_cell_width
 from ..geometry import Rect
@@ -460,6 +467,9 @@ def _resolve_canvas_background(
     root: BlockBox,
 ) -> tuple[tuple[int, int, int] | None, BlockBox | None]:
     """Resolve canvas background per CSS Backgrounds 3 §2.11.2."""
+    # ``opacity: 0`` on the root hides the canvas too; on ``body`` it does not.
+    if root.style["opacity"] == 0:
+        return None, None
     if color_to_rgba(root.style["background-color"]) is not None:
         return _bg_color(root.style), root
     for child in root.children:
@@ -1453,7 +1463,7 @@ class TextBackend:
                                 if "line-through" in adecor:
                                     frag_st = True
                             abg = _cached_bg(astyle)
-                            if abg is not None:
+                            if abg is not None and astyle["visibility"] == "visible":
                                 frag_bg = abg
                             ael = anc.element
                             if ael is not None:
@@ -1514,6 +1524,10 @@ class TextBackend:
                             )
                         )
                         return
+
+                    if fstyle["visibility"] != "visible":
+                        frag_idx += 1
+                        continue
 
                     if clip_r0 <= r < clip_r1:
                         touched_rows[r] = 1
@@ -1749,7 +1763,7 @@ class TextBackend:
                     _fill_rect_bg(cbb.x, cbb.y, cbb.right, cbb.bottom, cbg, inner_clip)
 
             # Box-drawing borders (collapsed or outer table border).
-            if tdata.collapsed_borders:
+            if tdata.collapsed_borders and any_table_part_visible(table_box, tdata):
                 base_r = round(ty / ch)
                 base_c = round(tx / cw)
                 # (r, c) -> [up, right, down, left, color_rgb]
@@ -1842,7 +1856,11 @@ class TextBackend:
         ) -> None:
             bel = box.element
             bstyle = box.style
-            if bel is not None and getattr(bel, "local_name", None) == "hr":
+            if (
+                bel is not None
+                and getattr(bel, "local_name", None) == "hr"
+                and bstyle["visibility"] == "visible"
+            ):
                 r = round(box.border_box.y / ch)
                 cb = box.content_box
                 c0 = max(child_clip[0], round(cb.x / cw))
@@ -1871,7 +1889,11 @@ class TextBackend:
                         clip=child_clip,
                     )
 
-            if box.marker is not None and box.marker.is_outside:
+            if (
+                box.marker is not None
+                and box.marker.is_outside
+                and box.marker.style["visibility"] == "visible"
+            ):
                 m = box.marker
                 mr = round(m.border_box.y / ch)
                 mc = round(m.border_box.x / cw)

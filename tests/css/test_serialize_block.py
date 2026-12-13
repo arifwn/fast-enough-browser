@@ -914,12 +914,13 @@ def test_user_agent_sheet_blocks_round_trip():
     sheet = css.default_stylesheet()
     seen = 0
     for rule in sheet.style_rules():
-        # The user-agent-only internal keyword is rejected by the public
+        # The user-agent-only internal keywords are rejected by the public
         # parser the round trip re-reads with, by design.
         longhands = [
             item
             for item in rule.longhands
-            if item.value != properties.INTERNAL_TH_CENTER
+            if item.value
+            not in (properties.INTERNAL_TH_CENTER, properties.INTERNAL_TABLE_ALIGN)
         ]
         out = serialize.serialize_declaration_block(longhands)
         again = _longhands(out)

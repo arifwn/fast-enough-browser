@@ -2311,3 +2311,35 @@ def test_many_namespace_declarations_parse_linearly():
     assert time.perf_counter() - start < 15
     assert len(list(sheet.style_rules())) == 2
     assert sheet.dropped_rules == 20_000 - 256 + 1
+
+
+def _time_quirks_layout(depth: int) -> float:
+    from fastenough import renderer
+
+    # Every other level is "auto" and passes the basis of its parent on.
+    html = "<div style='height:50%'><div>" * (depth // 2)
+    page = renderer.Page(dom.parse(html))
+    start = time.perf_counter()
+    page.layout()
+    return time.perf_counter() - start
+
+
+def test_nested_quirks_percentage_heights_are_linear():
+    small = _time_quirks_layout(2_500)
+    large = _time_quirks_layout(10_000)
+    assert large < max(small, 0.05) * 12
+
+
+def test_margin_quirk_over_many_siblings_is_linear():
+    def run(count: int) -> float:
+        document = dom.parse("<table><tr><td>" + "<p></p>" * count + "</table>")
+        resolver = css.StyleResolver(document_mode=document.mode)
+        cells = document.query_selector_all("p")
+        start = time.perf_counter()
+        for element in cells:
+            resolver.computed_style(element)
+        return time.perf_counter() - start
+
+    small = run(5_000)
+    large = run(20_000)
+    assert large < max(small, 0.05) * 10

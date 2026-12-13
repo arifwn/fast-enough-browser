@@ -675,6 +675,16 @@ class ControlBox(BlockBox):
         self.natural: tuple[Any, tuple[float | None, float | None]] | None = None
 
 
+_HIDDEN: Mapping[str, Any] = {"visibility": "hidden"}
+
+
+def any_table_part_visible(table_box: Box, table_data: Any) -> bool:
+    """Whether a table or any of its cells is visible, and so are its grid lines."""
+    return table_box.style["visibility"] == "visible" or any(
+        cell.box.style["visibility"] == "visible" for cell in table_data.cells
+    )
+
+
 class _OverrideStyle(Mapping[str, Any]):
     """``base`` with some computed values replaced."""
 
@@ -1820,33 +1830,18 @@ def _split_inline_around_blocks(inline_box: InlineBox) -> list[Box]:
 
 
 _HTML_NAMESPACE = "http://www.w3.org/1999/xhtml"
-_ALIGNING_ATTR_TAGS = frozenset({"div", "thead", "tbody", "tfoot", "tr", "td", "th"})
-_ALIGN_MAP: dict[str, str] = {
-    "center": "center",
-    "middle": "center",
-    "left": "left",
-    "justify": "left",
-    "right": "right",
+# The computed ``text-align`` values that also align block descendants (HTML
+# 15.3.3): ``<center>`` and the ``align`` attributes give them.
+_BLOCK_ALIGNS = {
+    "-webkit-left": "left",
+    "-webkit-center": "center",
+    "-webkit-right": "right",
 }
 
 
 def _is_html_element(el: Any) -> bool:
     ns = getattr(el, "namespace_uri", _HTML_NAMESPACE)
     return ns is None or ns == _HTML_NAMESPACE
-
-
-def _align_for_element(el: Any) -> str | None:
-    """Return the HTML 'align descendants' mode introduced by ``el``, if any."""
-    if not _is_html_element(el):
-        return None
-    tag = el.local_name
-    if tag == "center":
-        return "center"
-    if tag in _ALIGNING_ATTR_TAGS:
-        raw = el.get_attribute("align")
-        if raw is not None and raw.isascii():
-            return _ALIGN_MAP.get(raw.lower())
-    return None
 
 
 def _has_applicable_align(el: Any) -> bool:
@@ -1937,6 +1932,9 @@ def build_box_tree(
     list_counters: list[list[int]] = [[0, 1]]
     stacking_style_cache: dict[int, bool] = {}
     stack: list[Any] = [("enter", doc_el, dummy_parent, root_style, None)]
+    # DOM nodes inside an element with ``opacity: 0``, by ``id``. Boxes can be
+    # hoisted out of their parent's box, so the DOM decides what is inside.
+    transparent: set[int] = set()
 
     while stack:
         frame = stack.pop()
@@ -1964,6 +1962,8 @@ def build_box_tree(
                 )
             )
             if after_box is not None:
+                if after_box.style["opacity"] == 0:
+                    transparent.add(id(after_box))
                 _adopt(target_parent, after_box)
 
             if pushed_list:
@@ -2019,6 +2019,8 @@ def build_box_tree(
 
         if isinstance(node, dom.Text):
             if node.data:
+                if transparent and id(node.parent) in transparent:
+                    transparent.add(id(node))
                 parent_box.children.append(TextBox(node, parent_style, node.data))
             continue
 
@@ -2030,6 +2032,12 @@ def build_box_tree(
         display = el_style["display"]
         if display == "none":
             continue
+
+        # ``display: contents`` has no box for ``opacity`` to apply to.
+        if (el_style["opacity"] == 0 and display != "contents") or (
+            transparent and id(node.parent) in transparent
+        ):
+            transparent.add(id(node))
 
         sid = id(el_style)
         style_stacking = stacking_style_cache.get(sid)
@@ -2064,11 +2072,11 @@ def build_box_tree(
                 parent_is_grid=parent_is_grid,
             )
             if before_box is not None:
+                if before_box.style["opacity"] == 0:
+                    transparent.add(id(before_box))
                 _adopt(parent_box, before_box)
             stack.append(("exit", node, None, parent_box, el_style, pushed_list))
-            child_align = (
-                None if parent_is_fg else (_align_for_element(node) or block_align)
-            )
+            child_align = _BLOCK_ALIGNS.get(el_style["text-align"])
             for child in reversed(children):
                 stack.append(("enter", child, parent_box, el_style, child_align))
             continue
@@ -2348,19 +2356,51 @@ def build_box_tree(
             parent_is_grid=is_grid,
         )
         if before_box is not None:
+            if before_box.style["opacity"] == 0:
+                transparent.add(id(before_box))
             _adopt(content_box, before_box)
 
         stack.append(("exit", node, box, parent_box, el_style, pushed_list))
         if content_box is not box:
             stack.append(("exit", node, content_box, box, el_style, False))
-        child_align = (
-            None if (is_flex or is_grid) else (_align_for_element(node) or block_align)
-        )
+        # Flex and grid items are not moved themselves, but the blocks inside
+        # them are.
+        child_align = _BLOCK_ALIGNS.get(el_style["text-align"])
         for child in reversed(children):
             stack.append(("enter", child, content_box, el_style, child_align))
         if content_box is not box:
             stack.append(("enter", legend, box, el_style, None))
 
     if dummy_parent.children and isinstance(dummy_parent.children[0], BlockBox):
-        return dummy_parent.children[0]
-    return BlockBox(doc_el, root_style, children=dummy_parent.children)
+        root = dummy_parent.children[0]
+    else:
+        root = BlockBox(doc_el, root_style, children=dummy_parent.children)
+    if transparent:
+        _hide_transparent(root, transparent)
+    return root
+
+
+def _hide_transparent(root: Box, transparent: set[int]) -> None:
+    """Stop painting the boxes under ``opacity: 0``.
+
+    Such a box is laid out as before and is painted like a ``visibility:
+    hidden`` one, which no descendant can undo. ``transparent`` holds the
+    ``id`` of DOM nodes and of pseudo-element boxes. Other opacities are still
+    painted opaque (group opacity is a later step).
+    """
+    stack: list[tuple[Any, bool]] = [(root, False)]
+    while stack:
+        box, hidden = stack.pop()
+        node = box.element
+        hidden = (
+            hidden
+            or id(box) in transparent
+            or (node is not None and id(node) in transparent)
+        )
+        # ``collapse`` changes table layout and paints nothing either way.
+        if hidden and box.style["visibility"] == "visible":
+            box.style = _OverrideStyle(box.style, _HIDDEN)
+        marker = getattr(box, "marker", None)
+        if marker is not None:
+            stack.append((marker, hidden))
+        stack.extend((child, hidden) for child in getattr(box, "children", ()))

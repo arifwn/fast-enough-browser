@@ -203,9 +203,7 @@ def test_text_backend_images_modes_placements_and_ascii_default() -> None:
 
 
 def test_text_backend_all_failed_images_matches_step_1b() -> None:
-    html = (
-        "<body style='margin:0'><p>hello <img src='missing.png' alt='logo'></p></body>"
-    )
+    html = "<!DOCTYPE html><body style='margin:0'><p>hello <img src='missing.png' alt='logo'></p></body>"
     g_default = renderer.TextBackend(columns=40).render(
         renderer.Page(dom.parse(html), loader=lambda _u: None)
     )

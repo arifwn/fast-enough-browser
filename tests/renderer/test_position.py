@@ -223,7 +223,7 @@ def test_static_positions_inline_block_and_float() -> None:
 
 def test_inline_containing_block_and_relative_offsets() -> None:
     _, root = _layout(
-        """
+        """<!DOCTYPE html>
         <style>body { margin: 0; }</style>
         <div style="width:200px">
           <span style="position:relative;left:10px;top:5px">hello <span id="a" style="position:absolute;right:0;bottom:0">x</span>world</span>
@@ -501,21 +501,21 @@ def test_atomic_inlines_shifted_once_under_relative_blocks() -> None:
 
 
 def test_abspos_shrink_to_fit_and_keyword_widths_with_chrome() -> None:
-    prefix = "<style>body{margin:0}p{margin:0}</style>"
+    prefix = "<!DOCTYPE html><style>body{margin:0}p{margin:0}</style>"
 
     # Exact repro: border:1px solid -> 64px text + 2px border = 66x18 (one line)
     _, r1 = _layout(
         prefix
-        + '<div style="position:relative;width:200px;margin:10px"><div id="a" style="position:absolute;top:24px;left:0;border:1px solid">Item one</div></div>'
+        + '<!DOCTYPE html><div style="position:relative;width:200px;margin:10px"><div id="a" style="position:absolute;top:24px;left:0;border:1px solid">Item one</div></div>'
     )
     assert _find_by_id(r1, "a").border_box == renderer.Rect(10.0, 34.0, 66.0, 18.0)
 
     # padding:10px with content-box vs border-box (shrink-to-fit width:auto)
     _, r2 = _layout(
         prefix
-        + '<div style="position:relative;width:200px;height:100px">'
-        + '<div id="cb" style="position:absolute;top:0;left:0;padding:10px;box-sizing:content-box">Item one</div>'
-        + '<div id="bb" style="position:absolute;top:50px;left:0;padding:10px;box-sizing:border-box">Item one</div>'
+        + '<!DOCTYPE html><div style="position:relative;width:200px;height:100px">'
+        + '<!DOCTYPE html><div id="cb" style="position:absolute;top:0;left:0;padding:10px;box-sizing:content-box">Item one</div>'
+        + '<!DOCTYPE html><div id="bb" style="position:absolute;top:50px;left:0;padding:10px;box-sizing:border-box">Item one</div>'
         + "</div>"
     )
     assert _find_by_id(r2, "cb").border_box == renderer.Rect(0.0, 0.0, 84.0, 36.0)
@@ -524,9 +524,9 @@ def test_abspos_shrink_to_fit_and_keyword_widths_with_chrome() -> None:
     # width: max-content and fit-content with padding
     _, r3 = _layout(
         prefix
-        + '<div style="position:relative;width:200px;height:100px">'
-        + '<div id="mc" style="position:absolute;top:0;left:0;width:max-content;padding:10px">Item one</div>'
-        + '<div id="fc" style="position:absolute;top:50px;left:0;width:fit-content;padding:10px">Item one</div>'
+        + '<!DOCTYPE html><div style="position:relative;width:200px;height:100px">'
+        + '<!DOCTYPE html><div id="mc" style="position:absolute;top:0;left:0;width:max-content;padding:10px">Item one</div>'
+        + '<!DOCTYPE html><div id="fc" style="position:absolute;top:50px;left:0;width:fit-content;padding:10px">Item one</div>'
         + "</div>"
     )
     assert _find_by_id(r3, "mc").border_box == renderer.Rect(0.0, 0.0, 84.0, 36.0)
@@ -535,8 +535,8 @@ def test_abspos_shrink_to_fit_and_keyword_widths_with_chrome() -> None:
     # Available width smaller than max-content: wraps to available width (not narrower)
     _, r4 = _layout(
         prefix
-        + '<div style="position:relative;width:80px;height:100px">'
-        + '<div id="wrap" style="position:absolute;top:0;left:0;padding:10px;border:1px solid">Item one two</div>'
+        + '<!DOCTYPE html><div style="position:relative;width:80px;height:100px">'
+        + '<!DOCTYPE html><div id="wrap" style="position:absolute;top:0;left:0;padding:10px;border:1px solid">Item one two</div>'
         + "</div>"
     )
     # avail = 80 - 22 = 58 -> border_box width = 58 + 22 = 80; wraps into 2 lines -> 32 + 22 = 54
@@ -619,24 +619,25 @@ def test_static_position_inside_inline_boxes() -> None:
 
 
 def test_content_size_includes_relative_inline_offsets() -> None:
-    prefix = "<style>body{margin:0}p{margin:0}</style>"
+    prefix = "<!DOCTYPE html><style>body{margin:0}p{margin:0}</style>"
 
     p1, _ = _layout(
-        prefix + '<p>ab<span style="position:relative;top:16px">cd</span>ef</p>'
+        prefix
+        + '<!DOCTYPE html><p>ab<span style="position:relative;top:16px">cd</span>ef</p>'
     )
     assert p1.content_size() == renderer.Size(400.0, 32.0)
 
     # Negative coordinates do not expand extent
     p2, _ = _layout(
         prefix
-        + '<p>ab<span style="position:relative;top:-32px;left:-100px">cd</span>ef</p>'
+        + '<!DOCTYPE html><p>ab<span style="position:relative;top:-32px;left:-100px">cd</span>ef</p>'
     )
     assert p2.content_size() == renderer.Size(400.0, 16.0)
 
     # Overflow hidden clips relative inline extent
     p3, _ = _layout(
         prefix
-        + '<div style="width:40px;height:16px;overflow:hidden"><span style="position:relative;top:16px;left:40px">cd</span></div>'
+        + '<!DOCTYPE html><div style="width:40px;height:16px;overflow:hidden"><span style="position:relative;top:16px;left:40px">cd</span></div>'
     )
     assert p3.content_size(width=40.0) == renderer.Size(40.0, 16.0)
 

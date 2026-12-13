@@ -158,6 +158,10 @@ def _resolve_text_align(
     parent_direction: str,
 ) -> str:
     """Resolve ``start``, ``end``, and ``match-parent`` into physical alignment."""
+    # ``-webkit-center`` and friends align lines like the plain keywords; the
+    # box tree has already given block descendants their alignment.
+    raw_align = raw_align.removeprefix("-webkit-")
+    parent_align = parent_align.removeprefix("-webkit-")
     if raw_align == "match-parent":
         if parent_align in ("start", "end"):
             if parent_align == "start":
@@ -534,6 +538,7 @@ class _BlockState:
         "pad_l",
         "pad_r",
         "pad_t",
+        "quirk_h",
         "resolved_align",
         "self_collapsing",
         "top_group",
@@ -550,6 +555,9 @@ class _BlockState:
         self.content_w = 0.0
         self.content_h = 0.0
         self.definite_h: float | None = None
+        # Quirks mode only: what percentage heights of the children resolve
+        # against when this box has an ``auto`` height.
+        self.quirk_h: float | None = None
         self.min_h = 0.0
         self.max_h: float | None = None
         self.pad_t = 0.0
@@ -647,6 +655,39 @@ def _resolve_vertical_box_props(
         if is_border_box:
             xh -= vert_chrome
         st.max_h = max(0.0, xh)
+
+
+def _apply_height_quirks(
+    ctx: _Ctx, st: _BlockState, parent_def_h: float | None
+) -> None:
+    """The layout quirks of the Quirks Mode Standard, §3.5 to §3.7.
+
+    A percentage height looks past ancestors with an ``auto`` height, and such
+    an ``html`` or ``body`` fills the viewport.
+    """
+    box = st.box
+    style = box.style
+    if (
+        style["height"] != "auto"
+        or style["position"] in ("absolute", "fixed")
+        or getattr(box, "table_role", None) is not None
+    ):
+        return
+    st.quirk_h = parent_def_h
+    name = getattr(box.element, "local_name", None)
+    is_html = box is ctx.root
+    is_body = name == "body" and not box.is_float and not box.is_inline_block
+    if parent_def_h is None or not (is_html or is_body):
+        return
+    fill = parent_def_h - st.mar_t - st.mar_b - st.bor_t - st.bor_b
+    fill -= st.pad_t + st.pad_b
+    st.quirk_h = max(0.0, fill)
+    st.min_h = max(st.min_h, st.quirk_h)
+
+
+def _child_basis(st: _BlockState) -> float | None:
+    """The height that percentage heights of ``st``'s children refer to."""
+    return st.quirk_h if st.definite_h is None else st.definite_h
 
 
 def _clamp_height(st: _BlockState, h: float) -> float:
@@ -910,6 +951,7 @@ class _Ctx:
         "last_baselines",
         "measurer",
         "overflow_prop",
+        "quirks",
         "record_pos",
         "root",
         "root_dir",
@@ -925,7 +967,9 @@ class _Ctx:
         overflow_prop: BlockBox,
         root: BlockBox,
         record_pos: bool = False,
+        quirks: bool = False,
     ) -> None:
+        self.quirks = quirks
         self.measurer = measurer
         self.root = root
         self.root_dir = _principal_direction(root)
@@ -1106,6 +1150,8 @@ def _new_state(
     st.pad_l, st.pad_r, st.bor_l, st.bor_r = pad_l, pad_r, bor_l, bor_r
     st.mar_l, st.mar_r, st.content_w = ml, mr, cw
     _resolve_vertical_box_props(st, containing_w, parent_def_h, measurer)
+    if ctx.quirks:
+        _apply_height_quirks(ctx, st, parent_def_h)
     box.padding = Edges(st.pad_t, st.pad_r, st.pad_b, st.pad_l)
     box.border = Edges(st.bor_t, st.bor_r, st.bor_b, st.bor_l)
     box.margin = Edges(st.mar_t, st.mar_r, st.mar_b, st.mar_l)
@@ -1371,7 +1417,15 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
             pending = None
             cx = rst.bor_l + rst.pad_l
         elif kid.is_float:
-            fr = yield _frame(ctx, kid, w.cw, None, w.align, w.dir, False)
+            fr = yield _frame(
+                ctx,
+                kid,
+                w.cw,
+                _child_basis(w.st) if w.st is not None else None,
+                w.align,
+                w.dir,
+                False,
+            )
             fst = states[id(kid)]
             side = logical_float_side(kstyle["float"], w.dir)
             clr = logical_float_side(kstyle["clear"], w.dir)
@@ -1435,7 +1489,7 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
                 ctx,
                 kid,
                 cw,
-                w.st.definite_h if w.st is not None else None,
+                _child_basis(w.st) if w.st is not None else None,
                 w.align,
                 w.dir,
                 False,
@@ -1459,7 +1513,7 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
                 ctx,
                 kid,
                 w.cw,
-                w.st.definite_h if w.st is not None else None,
+                _child_basis(w.st) if w.st is not None else None,
                 w.align,
                 w.dir,
             )
@@ -1488,7 +1542,7 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
         jframes: dict[int, _Frame] = {}
         for jb in _collect_ifc_jobs(kid.children):
             jframes[id(jb)] = yield _frame(
-                ctx, jb, st.content_w, st.definite_h, st.resolved_align, kdir, False
+                ctx, jb, st.content_w, _child_basis(st), st.resolved_align, kdir, False
             )
         flush()
         ty = tentative()
@@ -1648,7 +1702,7 @@ def _frame(
                     "enter",
                     content,
                     st.content_w,
-                    st.definite_h,
+                    _child_basis(st),
                     st.resolved_align,
                     fbox.style["direction"],
                     False,
@@ -1783,6 +1837,8 @@ def _frame(
         st.content_w = cw
 
         _resolve_vertical_box_props(st, containing_w, parent_def_h, measurer)
+        if ctx.quirks:
+            _apply_height_quirks(ctx, st, parent_def_h)
         if (
             box is root
             and abs_size is not None
@@ -1861,7 +1917,7 @@ def _frame(
                     "enter",
                     box.children[0],
                     st.content_w,
-                    st.definite_h,
+                    _child_basis(st),
                     st.resolved_align,
                     child_dir,
                     False,
@@ -1874,7 +1930,7 @@ def _frame(
                         "enter",
                         cbox,
                         st.content_w,
-                        st.definite_h,
+                        _child_basis(st),
                         st.resolved_align,
                         child_dir,
                         False,
@@ -1890,7 +1946,7 @@ def _frame(
                         "enter",
                         ib,
                         st.content_w,
-                        st.definite_h,
+                        _child_basis(st),
                         st.resolved_align,
                         child_dir,
                         False,
@@ -2019,8 +2075,12 @@ def layout_block_tree(
     *,
     viewport_height: float = 720.0,
     force_wrap: bool = False,
+    quirks: bool = False,
 ) -> None:
-    """Lay out the box tree rooted at ``root`` in place (strictly iterative)."""
+    """Lay out the box tree rooted at ``root`` in place (strictly iterative).
+
+    ``quirks`` is true for a document in quirks mode.
+    """
     overflow_prop = _resolve_overflow_propagation(root)
     root.overflow_propagated = overflow_prop
     record_pos = (
@@ -2029,12 +2089,19 @@ def layout_block_tree(
         or root.style["position"] != "static"
         or root.style["transform"] != "none"
     )
-    ctx = _Ctx(measurer, force_wrap, overflow_prop, root, record_pos=record_pos)
+    ctx = _Ctx(
+        measurer, force_wrap, overflow_prop, root, record_pos=record_pos, quirks=quirks
+    )
     root_dir = ctx.root_dir
-    frame = _drive(_frame(ctx, root, viewport_width, None, "start", root_dir, True))
+    # The containing block of the root is the initial containing block, so
+    # percentage heights on it resolve against the viewport (CSS 2.2 §10.1).
+    icb_height = measurer.snap_block(viewport_height)
+    frame = _drive(
+        _frame(ctx, root, viewport_width, icb_height, "start", root_dir, True)
+    )
     _absolutize(frame, ctx.static_pos if record_pos else None)
     if record_pos:
-        icb = Rect(0.0, 0.0, viewport_width, measurer.snap_block(viewport_height))
+        icb = Rect(0.0, 0.0, viewport_width, icb_height)
 
         def _lay_out_abs(abox: BlockBox, cw: float, def_h: float | None) -> float:
             sub = _drive(

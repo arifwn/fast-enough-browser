@@ -119,7 +119,7 @@ def test_own_align_attribute_blocks_ancestor_alignment() -> None:
     assert p.border_box.x == 0.0
 
 
-def test_author_text_align_does_not_stop_block_centering() -> None:
+def test_author_text_align_stops_block_centering() -> None:
     root = _layout(
         """
         <style>body { margin: 0; } center { text-align: left; }</style>
@@ -128,7 +128,9 @@ def test_author_text_align_does_not_stop_block_centering() -> None:
         width=400.0,
     )
     d = _find_by_id(root, "d")
-    assert d.border_box.x == 150.0
+    # The alignment is the computed ``-webkit-center``, so an author value
+    # replaces it, as in Chrome.
+    assert d.border_box.x == 0.0
 
 
 def test_table_cell_align_right_aligns_block_children() -> None:

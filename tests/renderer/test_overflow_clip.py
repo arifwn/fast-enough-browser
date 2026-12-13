@@ -71,7 +71,7 @@ def test_raster_nested_clips_and_inline_block_clip() -> None:
 
 def test_text_backend_overflow_clipping_text_bg_and_image() -> None:
     png = encode_png(32, 32, b"\xff\x00\x00\xff" * (32 * 32))
-    html = """
+    html = """<!DOCTYPE html>
     <style>body { margin: 0; }</style>
     <div style="width:32px;height:16px;overflow:hidden;background:#00ff00">abcdefgh</div>
     <div style="width:16px;height:16px;overflow:hidden"><img src="https://x/a.png"></div>

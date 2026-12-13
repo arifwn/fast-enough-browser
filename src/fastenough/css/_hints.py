@@ -54,11 +54,12 @@ _BORDER_STYLES = tuple(f"border-{side}-style" for side in _SIDES)
 _BORDER_COLORS = tuple(f"border-{side}-color" for side in _SIDES)
 _PADDINGS = tuple(f"padding-{side}" for side in _SIDES)
 
+# The ``align`` of a ``div``, a row or a cell also moves its block descendants.
 _TEXT_ALIGN = {
-    "center": "center",
-    "middle": "center",
-    "left": "left",
-    "right": "right",
+    "center": "-webkit-center",
+    "middle": "-webkit-center",
+    "left": "-webkit-left",
+    "right": "-webkit-right",
     "justify": "justify",
 }
 _FONT_SIZES = (
@@ -346,7 +347,7 @@ def presentational_hints(element) -> tuple[tuple[str, str], ...] | None:
                 hints.append(("font-size", size))
     elif name in ("center", "div"):
         if name == "center":
-            hints.append(("text-align", "center"))
+            hints.append(("text-align", "-webkit-center"))
         else:
             _add_text_align(hints, element)
     elif name == "hr":
