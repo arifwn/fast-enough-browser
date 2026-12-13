@@ -1844,43 +1844,6 @@ def _is_html_element(el: Any) -> bool:
     return ns is None or ns == _HTML_NAMESPACE
 
 
-def _has_applicable_align(el: Any) -> bool:
-    """Whether ``el`` has an HTML ``align`` attribute that applies to it."""
-    if not _is_html_element(el):
-        return False
-    raw = el.get_attribute("align")
-    if raw is None or not raw.isascii():
-        return False
-    val = raw.lower()
-    tag = el.local_name
-    if tag in ("thead", "tbody", "tfoot", "tr", "td", "th"):
-        return val in ("left", "right", "center", "middle", "justify", "absmiddle")
-    if tag == "div":
-        return val in ("left", "right", "center", "middle", "justify")
-    if tag in ("p", "h1", "h2", "h3", "h4", "h5", "h6"):
-        return val in ("left", "right", "center", "justify")
-    if tag in ("table", "hr", "legend"):
-        return val in ("left", "right", "center")
-    if tag == "caption":
-        return val in ("top", "bottom", "left", "right")
-    if tag in ("embed", "iframe", "img", "object") or (
-        tag == "input" and (el.get_attribute("type") or "").lower() == "image"
-    ):
-        return val in (
-            "left",
-            "right",
-            "top",
-            "baseline",
-            "texttop",
-            "absmiddle",
-            "abscenter",
-            "bottom",
-            "center",
-            "middle",
-        )
-    return False
-
-
 def _parse_html_table_spans(el: Any, role: str) -> tuple[int, int]:
     """Read HTML ``colspan``/``rowspan``/``span`` attributes, clamped per HTML spec."""
     if not _is_html_element(el):
@@ -2141,7 +2104,6 @@ def build_box_tree(
                     and not replaced.is_flex_item
                     and not replaced.is_grid_item
                     and block_align is not None
-                    and not _has_applicable_align(node)
                 ):
                     replaced.block_align = block_align
                 _adopt(parent_box, replaced)
@@ -2273,7 +2235,6 @@ def build_box_tree(
             and not box.is_flex_item
             and not box.is_grid_item
             and block_align is not None
-            and not _has_applicable_align(node)
         ):
             box.block_align = block_align
 

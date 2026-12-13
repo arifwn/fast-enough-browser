@@ -372,21 +372,6 @@ def test_vertical_align_top_middle_bottom_baseline_and_captions() -> None:
     assert d_bot.border_box.y == 70.0  # 20 + (60 - 10)
 
 
-def test_cell_percentage_height_child_resolves_against_row_height() -> None:
-    _, root = _layout_px(
-        """
-        <table style="border-spacing:0">
-          <tr style="height:100px">
-            <td style="padding:0; vertical-align:top"><div id="inner" style="height:50%"></div></td>
-          </tr>
-        </table>
-        """
-    )
-    inner = _find_by_id(root, "inner")
-    assert inner is not None
-    assert inner.border_box.height == 50.0
-
-
 # ---------------------------------------------------------------------------
 # Phase 3: Borders, spacing, empty-cells, collapsed resolution, bg layers, collapse
 # ---------------------------------------------------------------------------
@@ -1139,3 +1124,44 @@ def test_th_text_is_centred_in_pixels() -> None:
     # "Alexander", so left-aligned it starts where "Alexander" does.
     assert left == wide
     assert centred > left
+
+
+@pytest.mark.parametrize(
+    ("table", "row", "cell", "box"),
+    [
+        # (y, height) of a height: 100% child with 13px of content, in a row
+        # that is 60px high because of its other cell. All as in Chrome 158.
+        ("", "", "", (23.5, 13.0)),
+        ("", "", "height:100%", (23.5, 13.0)),
+        ("", "height:90px", "", (38.5, 13.0)),
+        ("", "", "height:30px", (0.0, 60.0)),
+        ("", "", "height:1px", (0.0, 60.0)),
+        ("height:100px", "", "", (0.0, 100.0)),
+    ],
+)
+def test_percentage_height_in_a_cell(table, row, cell, box) -> None:
+    """It needs a length on the cell or a height on the table, and a stretched
+    child is not also moved down by vertical-align."""
+    _, root = _layout_px(
+        f"""
+        <table cellspacing=0 cellpadding=0 style="{table}"><tr style="{row}">
+        <td style="{cell}"><div id="inner" style="height:100%"><div
+        style="height:13px"></div></div></td>
+        <td><div style="height:60px"></div></td></tr></table>
+        """
+    )
+    inner = _find_by_id(root, "inner")
+    assert inner is not None
+    assert (inner.border_box.y, inner.border_box.height) == box
+
+
+def test_percentage_table_width_ignores_its_margins() -> None:
+    _, root = _layout_px(
+        """
+        <div style="width:400px">
+        <table id="t" style="width:50%;margin:5px 50px"><tr><td>x</table></div>
+        """
+    )
+    table = _find_by_id(root, "t")
+    assert table is not None
+    assert table.border_box.width == 200.0

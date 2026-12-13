@@ -1447,8 +1447,10 @@ def layout_table_wrapper(
 
     # Column widths.
     avail_w = max(0.0, _sanitize(wst.content_w))
+    # Percentages refer to the containing block, margins included.
+    percent_w = avail_w if containing_w is None else max(0.0, _sanitize(containing_w))
     spec_table_w = _resolve_px_or_none(
-        tstyle["width"], avail_w, measurer, horizontal=True
+        tstyle["width"], percent_w, measurer, horizontal=True
     )
     if spec_table_w is not None and tstyle["box-sizing"] != "border-box":
         spec_table_w += t_pad_l + t_pad_r + t_bor_l + t_bor_r
@@ -1461,10 +1463,10 @@ def layout_table_wrapper(
         min_w = max(t_pad_l + t_pad_r + t_bor_l + t_bor_r, cap_min_w)
         used_w = max(min_w, spec_table_w) if spec_table_w is not None else min_w
         min_tw = _resolve_px_or_none(
-            tstyle["min-width"], avail_w, measurer, horizontal=True
+            tstyle["min-width"], percent_w, measurer, horizontal=True
         )
         max_tw = _resolve_px_or_none(
-            tstyle["max-width"], avail_w, measurer, horizontal=True
+            tstyle["max-width"], percent_w, measurer, horizontal=True
         )
         if min_tw is not None:
             used_w = max(used_w, min_tw)
@@ -1620,10 +1622,10 @@ def layout_table_wrapper(
                 used_w = max(eff_min_w, min(max(table_max_w, eff_min_w), avail_w))
 
             min_tw = _resolve_px_or_none(
-                tstyle["min-width"], avail_w, measurer, horizontal=True
+                tstyle["min-width"], percent_w, measurer, horizontal=True
             )
             max_tw = _resolve_px_or_none(
-                tstyle["max-width"], avail_w, measurer, horizontal=True
+                tstyle["max-width"], percent_w, measurer, horizontal=True
             )
             if min_tw is not None:
                 used_w = max(used_w, min_tw)
@@ -1846,13 +1848,18 @@ def layout_table_wrapper(
             final_ch = max(
                 0.0, cell_border_h - cell.bor_t - cell.pad_t - cell.pad_b - cell.bor_b
             )
-            if abs(final_ch - cell.measured_h) > 0.5 and _has_pct_height_descendant(
-                cell.box
-            ):
+            content_h = cell.measured_h
+            # As in Chrome, percentage heights in a cell refer to its final
+            # height only when the cell has a length or the table a height.
+            spec_h = cell.box.style["height"]
+            if (
+                table_def_h is not None
+                or (spec_h != "auto" and not has_percentage(spec_h))
+            ) and _has_pct_height_descendant(cell.box):
                 c_key2 = (id(cell.box), cell.content_w, final_ch)
                 cached2 = cell_cache.get(c_key2)
                 if cached2 is not None:
-                    cframe2, _, bl2 = cached2
+                    cframe2, content_h, bl2 = cached2
                 else:
                     cframe2 = yield frame_fn(
                         ctx,
@@ -1866,13 +1873,14 @@ def layout_table_wrapper(
                     )
                     cst2 = ctx.states[id(cell.box)]
                     bl2 = cst2.first_line_baseline
-                    cell_cache[c_key2] = (cframe2, final_ch, bl2)
+                    content_h = cst2.auto_h
+                    cell_cache[c_key2] = (cframe2, content_h, bl2)
                 cell.frame = cframe2
                 if bl2 is not None:
                     cell.baseline = bl2
 
             # Compute vertical-align offset inside cell_border_h.
-            nat_bh = cell.bor_t + cell.pad_t + cell.measured_h + cell.pad_b + cell.bor_b
+            nat_bh = cell.bor_t + cell.pad_t + content_h + cell.pad_b + cell.bor_b
             va = cell.box.style["vertical-align"]
             dy_align = 0.0
             if va == "top":

@@ -85,10 +85,9 @@ def test_nested_div_align_left_inside_center() -> None:
     )
     inner = _find_by_id(root, "inner")
     leaf = _find_by_id(root, "leaf")
-    # #inner has its own applicable align attribute, so <center> does not center it.
-    assert inner.border_box.x == 0.0
-    # #leaf inherits align=left from #inner (most deeply nested wins).
-    assert leaf.border_box.x == 0.0
+    # Its own align moves what is inside #inner, not #inner itself, as in Chrome.
+    assert inner.border_box.x == 100.0
+    assert leaf.border_box.x == 100.0
 
 
 def test_auto_margin_unaffected_by_align_descendants() -> None:
@@ -105,7 +104,7 @@ def test_auto_margin_unaffected_by_align_descendants() -> None:
     assert d.border_box.x == 300.0
 
 
-def test_own_align_attribute_blocks_ancestor_alignment() -> None:
+def test_own_align_attribute_keeps_ancestor_alignment() -> None:
     root = _layout(
         """
         <style>body { margin: 0; }</style>
@@ -116,7 +115,7 @@ def test_own_align_attribute_blocks_ancestor_alignment() -> None:
         width=400.0,
     )
     p = _find_by_id(root, "p")
-    assert p.border_box.x == 0.0
+    assert p.border_box.x == 150.0
 
 
 def test_author_text_align_stops_block_centering() -> None:

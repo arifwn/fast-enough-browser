@@ -512,6 +512,7 @@ class _BlockState:
     """Intermediate layout state for a ``BlockBox`` during the two-pass walk."""
 
     __slots__ = (
+        "auto_h",
         "bor_b",
         "bor_l",
         "bor_r",
@@ -538,6 +539,7 @@ class _BlockState:
         "pad_l",
         "pad_r",
         "pad_t",
+        "quirk_fill",
         "quirk_h",
         "resolved_align",
         "self_collapsing",
@@ -554,10 +556,15 @@ class _BlockState:
         self.last_line_baseline: float | None = None
         self.content_w = 0.0
         self.content_h = 0.0
+        # The height of the contents, whatever ``height`` says.
+        self.auto_h = 0.0
         self.definite_h: float | None = None
         # Quirks mode only: what percentage heights of the children resolve
         # against when this box has an ``auto`` height.
         self.quirk_h: float | None = None
+        # Quirks mode only: the height that ``html`` or ``body`` fills, with its
+        # (collapsed) margins.
+        self.quirk_fill: float | None = None
         self.min_h = 0.0
         self.max_h: float | None = None
         self.pad_t = 0.0
@@ -679,10 +686,20 @@ def _apply_height_quirks(
     is_body = name == "body" and not box.is_float and not box.is_inline_block
     if parent_def_h is None or not (is_html or is_body):
         return
-    fill = parent_def_h - st.mar_t - st.mar_b - st.bor_t - st.bor_b
-    fill -= st.pad_t + st.pad_b
-    st.quirk_h = max(0.0, fill)
-    st.min_h = max(st.min_h, st.quirk_h)
+    fill = parent_def_h - st.bor_t - st.bor_b - st.pad_t - st.pad_b
+    st.quirk_h = _clamp_height(st, fill - st.mar_t - st.mar_b)
+    if isinstance(box, BlockBox) and (box.is_flex or box.is_grid):
+        # Flex and grid layout know only ``min_h``; their margins do not collapse.
+        st.min_h = st.quirk_h
+    else:
+        st.quirk_fill = fill
+
+
+def _fill_viewport(st: _BlockState, auto_h: float, top: float, bottom: float) -> float:
+    """``auto_h``, or what is left of the viewport between the margins."""
+    if st.quirk_fill is None:
+        return auto_h
+    return max(auto_h, st.quirk_fill - top - bottom)
 
 
 def _child_basis(st: _BlockState) -> float | None:
@@ -763,7 +780,8 @@ def _finalize_block_container(
         ):
             inline_h = measurer.line_height(box.style)
 
-        auto_h = inline_h
+        auto_h = _fill_viewport(st, inline_h, st.mar_t, st.mar_b)
+        st.auto_h = auto_h
         raw_h = auto_h if st.definite_h is None else st.definite_h
         st.content_h = _clamp_height(st, raw_h)
         control_baseline(box, st)
@@ -857,6 +875,7 @@ def _finalize_block_container(
         and st.pad_b == 0.0
         and (st.definite_h is None or st.definite_h == 0.0)
         and st.min_h == 0.0
+        and st.quirk_fill is None
     ):
         st.self_collapsing = True
         combined = _merge_groups(_margin_group(st.mar_t), _margin_group(st.mar_b))
@@ -868,18 +887,32 @@ def _finalize_block_container(
         return
 
     st.self_collapsing = False
+    if not saw_non_collapsing and not has_top_sep and pending is not None:
+        # Margins that collapsed through every child move this box down too.
+        resolved_top_group = pending
+        pending = None
     st.top_group = resolved_top_group
 
-    if not has_bot_sep and pending is not None:
-        st.bottom_group = _merge_groups(pending, _margin_group(st.mar_b))
-        auto_h = cur_y
+    if not has_bot_sep:
+        own = _margin_group(st.mar_b)
+        st.bottom_group = own if pending is None else _merge_groups(pending, own)
+        auto_h = _fill_viewport(
+            st,
+            cur_y,
+            _collapse_value(st.top_group),
+            _collapse_value(st.bottom_group),
+        )
+        if _clamp_height(st, auto_h) != auto_h:
+            # A height set by min-height or max-height keeps the margin inside.
+            st.bottom_group = own
     else:
         st.bottom_group = _margin_group(st.mar_b)
         gap = _collapse_value(pending) if pending is not None else 0.0
-        auto_h = cur_y + gap
+        auto_h = _fill_viewport(st, cur_y + gap, st.mar_t, st.mar_b)
 
     if isinstance(box, ControlBox) and box.kind == "list":
         auto_h = natural_size(box, measurer)[1]
+    st.auto_h = auto_h
     raw_h = auto_h if st.definite_h is None else st.definite_h
     st.content_h = _clamp_height(st, raw_h)
     if isinstance(box, ControlBox):
@@ -1310,6 +1343,16 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
         if fc.count:
             fc.prune(y)
 
+    def settle() -> float:
+        """Place what waits for the pending margin at the end of a box whose
+        own height hides that margin, and return that position."""
+        flush()
+        y_end = tentative()
+        for c in chain:
+            c.y = y_end
+        chain.clear()
+        return y_end
+
     def top_edge(kid: Box, mt: float, direction: str) -> float | None:
         """Join ``kid``'s top margin to the pending one, or apply clearance.
 
@@ -1340,12 +1383,17 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
         if not is_root and not st.cleared and not top_sep and not bot_sep:
             if is_ifc:
                 raw = 0.0 if st.definite_h is None else st.definite_h
-                collapsible = ih == 0.0 and _clamp_height(st, raw) == 0.0
+                collapsible = (
+                    ih == 0.0
+                    and _clamp_height(st, raw) == 0.0
+                    and st.quirk_fill is None
+                )
             else:
                 collapsible = (
                     st.y is None
                     and (st.definite_h is None or st.definite_h == 0.0)
                     and st.min_h == 0.0
+                    and st.quirk_fill is None
                 )
             if collapsible:
                 st.content_h = 0.0
@@ -1358,10 +1406,14 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
         if st.y is None or is_root:
             resolve()
         ct = st.y + st.bor_t + st.pad_t
+        if is_ifc:
+            ih = _fill_viewport(st, ih, st.mar_t, st.mar_b)
         if is_root:
             auto = ih if is_ifc else y - ct
             if fc.count and fc.max_bottom - ct > auto:
                 auto = fc.max_bottom - ct
+            auto = _fill_viewport(st, auto, st.mar_t, st.mar_b)
+            st.auto_h = auto
             st.content_h = _clamp_height(
                 st, auto if st.definite_h is None else st.definite_h
             )
@@ -1372,22 +1424,22 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
             y = ct + st.content_h + st.pad_b + st.bor_b
             pending = _margin_group(st.mar_b)
         elif bot_sep or st.definite_h is not None:
-            y_end = y if pending is None else y + pending[0] - pending[1]
-            if chain:
-                for c in chain:
-                    c.y = y_end
-                chain.clear()
-            auto = y_end - ct
+            y_end = settle()
+            auto = _fill_viewport(st, y_end - ct, st.y - root_ct, st.mar_b)
             st.content_h = _clamp_height(
                 st, auto if st.definite_h is None else st.definite_h
             )
             y = ct + st.content_h + st.pad_b + st.bor_b
             pending = _margin_group(st.mar_b)
         else:
-            auto = y - ct
-            st.content_h = _clamp_height(st, auto)
             mg = _margin_group(st.mar_b)
-            pending = mg if pending is None else _merge_groups(pending, mg)
+            merged = mg if pending is None else _merge_groups(pending, mg)
+            auto = _fill_viewport(st, y - ct, st.y - root_ct, _collapse_value(merged))
+            st.content_h = _clamp_height(st, auto)
+            if st.content_h != y - ct:
+                settle()
+            # A height set by min-height or max-height keeps the margin inside.
+            pending = merged if st.content_h == auto else mg
             y = ct + st.content_h
         st.top_group = _margin_group(st.mar_t)
         st.bottom_group = _margin_group(st.mar_b)

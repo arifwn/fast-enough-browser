@@ -144,3 +144,33 @@ def test_visibility_hidden_text_is_blank_in_text_mode():
 def test_block_alignment(page, x):
     head = "<!DOCTYPE html><style>#t { width: 100px; height: 1px }</style>"
     assert _boxes(head + page)["t"].x == x
+
+
+@pytest.mark.parametrize(
+    ("css", "body", "half"),
+    [
+        # body's margins are 8px; the half is a height: 50% child of body.
+        ("", (8.0, 584.0), 292.0),
+        ("body { min-height: 100% }", (8.0, 600.0), 300.0),
+        ("body { max-height: 100px }", (8.0, 100.0), 50.0),
+        ("body { max-height: 100px; min-height: 50% }", (8.0, 300.0), 150.0),
+    ],
+)
+def test_quirks_body_fill_follows_min_and_max_height(css, body, half) -> None:
+    boxes = _boxes(
+        f"<style>{css}</style><body id=b><div id=h style='height: 50%'></div>"
+    )
+    assert (boxes["b"].y, boxes["b"].height) == body
+    assert boxes["h"].height == half
+
+
+@pytest.mark.parametrize("extra", ["", "<div style='float: left'></div>"])
+def test_quirks_body_fill_counts_collapsed_margins(extra) -> None:
+    """Margins that collapse with those of body come off its height, so the
+    page is exactly as high as the viewport."""
+    boxes = _boxes(
+        "<html id=r><body id=b>"
+        f"<div style='margin: 40px 0 30px; height: 10px'></div>{extra}"
+    )
+    assert (boxes["b"].y, boxes["b"].height) == (40.0, 530.0)
+    assert boxes["r"].height == 600.0

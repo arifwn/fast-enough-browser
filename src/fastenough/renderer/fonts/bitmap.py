@@ -30,7 +30,7 @@ import gzip
 import threading
 import unicodedata
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.resources import files
 from typing import Any
 
@@ -167,6 +167,46 @@ def _add_marker_glyphs(
         )
 
 
+# Typographic characters a bundled size may lack, and the plainer one that
+# stands in for them. The 12px font has none of these, not even the dashes.
+_STAND_INS = {
+    " ": "\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f",
+    "-": "\u2010\u2011\u2012\u2013\u2212",
+    "'": "\u2018\u2019\u201b\u2032",
+    '"': "\u201c\u201d\u201e\u201f\u2033",
+    ",": "\u201a",
+    "<": "\u2039",
+    ">": "\u203a",
+}
+
+
+def _add_punctuation_glyphs(glyphs: dict[int, BitmapGlyph], cell_width: int) -> None:
+    """Fill in missing dashes, quotes, spaces and the ellipsis. Glyphs the font
+    has stay."""
+    for plain, missing in _STAND_INS.items():
+        source = glyphs.get(ord(plain))
+        if source is None:
+            continue
+        for char in missing:
+            glyphs.setdefault(ord(char), replace(source, encoding=ord(char)))
+    full = (1 << cell_width) - 1
+    hyphen = glyphs.get(ord("-"))
+    if hyphen is not None and hyphen.width == cell_width:
+        rows = tuple(full if row else 0 for row in hyphen.rows)
+        for codepoint in (0x2014, 0x2015):
+            glyphs.setdefault(codepoint, replace(hyphen, encoding=codepoint, rows=rows))
+    period = glyphs.get(ord("."))
+    if period is not None and period.width == cell_width:
+        # Three dots, each a third of the cell with a gap after it.
+        third = cell_width // 3
+        dots = 0
+        for x in range(3 * third):
+            if x % third < max(1, third // 2):
+                dots |= 1 << (cell_width - 1 - x)
+        rows = tuple(dots if row else 0 for row in period.rows)
+        glyphs.setdefault(0x2026, replace(period, encoding=0x2026, rows=rows))
+
+
 def _parse_bdf(text: str, name: str) -> BitmapFont:
     """Parse the subset of BDF used by Spleen into a :class:`BitmapFont`."""
     cell_width = 0
@@ -253,6 +293,7 @@ def _parse_bdf(text: str, name: str) -> BitmapFont:
         ascent = cell_height
 
     _add_marker_glyphs(glyphs, cell_width, cell_height, descent)
+    _add_punctuation_glyphs(glyphs, cell_width)
     replacement = _make_replacement_glyph(cell_width, ascent)
     return BitmapFont(
         name=name,
