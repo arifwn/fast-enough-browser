@@ -590,13 +590,15 @@ def test_computed_positions_are_offsets_from_the_top_left():
         " object-position: right 10% bottom 20%; }",
     )
     style = resolver.computed_style(document.query_selector(".a"))
-    assert style["background-position"] == (
-        values.Position(values.Percentage(0.0), values.Percentage(0.0)),
-        values.Position(
-            values.Calc(("sum", (values.Percentage(100.0), -10.0))),
-            values.Calc(("sum", (values.Percentage(100.0), -32.0))),
-        ),
-        values.Position(values.Percentage(50.0), values.Percentage(25.0)),
+    assert style["background-position-x"] == (
+        values.Percentage(0.0),
+        values.Calc(("sum", (values.Percentage(100.0), -10.0))),
+        values.Percentage(50.0),
+    )
+    assert style["background-position-y"] == (
+        values.Percentage(0.0),
+        values.Calc(("sum", (values.Percentage(100.0), -32.0))),
+        values.Percentage(25.0),
     )
     assert style["object-position"] == values.Position(
         values.Percentage(90.0), values.Percentage(80.0)
@@ -612,7 +614,8 @@ def test_computed_background_lists_keep_the_specified_length():
     )
     style = resolver.computed_style(document.query_selector(".a"))
     assert len(style["background-image"]) == 2
-    assert len(style["background-position"]) == 1
+    assert len(style["background-position-x"]) == 1
+    assert len(style["background-position-y"]) == 1
     assert len(style["background-size"]) == 3
     assert style["background-size"] == (
         "cover",
@@ -1535,3 +1538,148 @@ def test_user_agent_sheet_round_trips_with_the_keyword():
     assert "text-align: -internal-th-center" in text
     again = css.parse_stylesheet(text, css.stylesheet.Origin.USER_AGENT)
     assert serialize.serialize_stylesheet(again) == text
+
+
+# -- Step 11a: the remaining length units -------------------------------------
+
+
+def _styles(html, style, **kwargs):
+    document, resolver = resolve(html, style, viewport=(800, 600), **kwargs)
+    return lambda selector: resolver.computed_style(document.query_selector(selector))
+
+
+@pytest.mark.parametrize("prefix", ["", "s", "l", "d"])
+@pytest.mark.parametrize(
+    ("unit", "expected"),
+    [
+        ("vw", 80.0),
+        ("vh", 60.0),
+        ("vi", 80.0),
+        ("vb", 60.0),
+        ("vmin", 60.0),
+        ("vmax", 80.0),
+    ],
+)
+def test_the_small_large_and_dynamic_viewport_units(prefix, unit, expected):
+    # There is no moving browser toolbar, so all four forms are the viewport.
+    text = f"width: 10{prefix}{unit}"
+    assert css.supports.supports("width", f"10{prefix}{unit}")
+    assert _styles("<p>x</p>", f"p {{ {text} }}")("p")["width"] == expected
+
+
+@pytest.mark.parametrize("mode", ["vertical-rl", "vertical-lr", "sideways-rl"])
+def test_vi_and_vb_follow_the_elements_writing_mode(mode):
+    style = _styles(
+        "<div><p>x</p></div>",
+        # Also in the properties computed before the others.
+        f"div {{ writing-mode: {mode} }} p {{ width: 10vi; height: 10vb; "
+        "font-size: 1vi; line-height: 1vb }",
+    )("p")
+    assert (style["width"], style["height"]) == (60.0, 80.0)
+    assert (style["font-size"], style["line-height"]) == (6.0, 8.0)
+
+
+@pytest.mark.parametrize(
+    ("unit", "factor"),
+    # The fallbacks for absent font metrics: ascent 0.8em, ideograph 1em.
+    [("ex", 0.5), ("ch", 0.5), ("cap", 0.8), ("ic", 1.0)],
+)
+def test_font_relative_units_without_metrics(unit, factor):
+    at = _styles(
+        "<p>x</p>",
+        f"html {{ font-size: 20px }} p {{ font-size: 10px; width: 10{unit}; "
+        f"height: 10r{unit} }}",
+    )
+    assert at("p")["width"] == 100.0 * factor
+    assert at("p")["height"] == 200.0 * factor
+
+
+@pytest.mark.parametrize(
+    ("line_height", "pixels"),
+    [("normal", 12.0), ("2", 20.0), ("17px", 17.0), ("150%", 15.0)],
+)
+def test_lh_is_the_used_line_height(line_height, pixels):
+    at = _styles(
+        "<p>x</p>",
+        f"p {{ font-size: 10px; line-height: {line_height}; width: 2lh }}",
+    )
+    assert at("p")["width"] == 2 * pixels
+
+
+def test_lh_in_the_font_properties_refers_to_the_parent():
+    at = _styles(
+        "<div><p>x</p></div>",
+        "div { font-size: 10px; line-height: 3 } "
+        "p { font-size: 1lh; line-height: 2lh; width: 1lh }",
+    )
+    assert at("p")["font-size"] == 30.0
+    assert at("p")["line-height"] == 60.0
+    assert at("p")["width"] == 60.0
+
+
+def test_lh_and_rlh_on_the_root_start_from_the_initial_values():
+    at = _styles(
+        "<p>x</p>",
+        "html { font-size: 2lh; line-height: 2rlh; width: 1rlh; height: 1lh }"
+        " p { width: 1rlh; line-height: 1px }",
+    )
+    # 2 * (16px * 1.2), then 2 * the initial line height again.
+    assert at("html")["font-size"] == 38.4
+    assert at("html")["line-height"] == 38.4
+    assert at("html")["width"] == at("html")["height"] == 38.4
+    assert at("p")["width"] == 38.4
+
+
+def test_rem_on_the_root_element_is_its_own_font_size_outside_font_size():
+    at = _styles(
+        "<p>x</p>",
+        "html { font-size: 2rem; margin-left: 1rem; line-height: 2rem }"
+        " p { margin-left: 1rem }",
+    )
+    assert at("html")["font-size"] == 32.0
+    assert at("html")["margin-left"] == 32.0
+    assert at("html")["line-height"] == 64.0
+    assert at("p")["margin-left"] == 32.0
+
+
+def test_lh_does_not_share_styles_between_different_parents_or_roots():
+    document, resolver = resolve(
+        "<div class=a><p>x</p></div><div class=b><p>x</p></div>",
+        ".a { line-height: 20px } .b { line-height: 30px } p { width: 1lh }",
+    )
+    widths = [
+        resolver.computed_style(p)["width"] for p in document.query_selector_all("p")
+    ]
+    assert widths == [20.0, 30.0]
+
+    sheet = css.parse_stylesheet("p { width: 1rlh } .tall { line-height: 50px }")
+    resolver = css.StyleResolver(author=sheet)
+    first = parse("<html><body><p>x</p>")
+    second = parse("<html class=tall><body><p>x</p>")
+    assert resolver.computed_style(first.query_selector("p"))["width"] == 19.2
+    assert resolver.computed_style(second.query_selector("p"))["width"] == 50.0
+
+
+def test_lh_on_a_pseudo_element_and_through_var():
+    document, resolver = resolve(
+        "<p>x</p>",
+        "p { line-height: 25px; --h: 2lh; width: var(--h) }"
+        " p::before { content: 'a'; width: 1lh }",
+    )
+    element = document.query_selector("p")
+    assert resolver.computed_style(element)["width"] == 50.0
+    assert resolver.computed_style(element, "::before")["width"] == 25.0
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["1cqw", "1cqh", "1cqi", "1cqb", "1cqmin", "1cqmax", "1xvw", "1svx", "1rvw"],
+)
+def test_container_units_and_unknown_units_stay_invalid(value):
+    assert not css.supports.supports("width", value)
+
+
+def test_the_new_units_serialize_as_written():
+    for text in ("1.5lvmax", "2rlh", "3dvi"):
+        rule = css.parse_stylesheet(f"p {{ width: {text.upper()} }}").rules[0]
+        assert f"width: {text};" in serialize.serialize_rule(rule)

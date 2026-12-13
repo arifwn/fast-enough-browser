@@ -33,7 +33,7 @@ Value representation is intentionally small:
 - lengths are :class:`~fastenough.css.values.Length` (computed lengths are
   ``float`` pixels) and percentages are
   :class:`~fastenough.css.values.Percentage`;
-- math functions (``calc()``, ``min()``, ``max()``, ``clamp()``) are
+- math functions (``calc()``, ``min()``, ``round()`` and the rest) are
   :class:`~fastenough.css.values.Calc`, parsed and type-checked by the
   private :mod:`fastenough.css._calc`; a computed value keeps today's type
   (``float`` pixels or ``Percentage``) whenever it resolves fully, and a
@@ -59,8 +59,9 @@ Value representation is intentionally small:
 - ``quotes`` is the keyword ``none`` or ``auto``, or a tuple of
   ``(<open string>, <close string>)`` pairs;
 - since roadmap step 9b: a background image is a layer tuple of ``none``,
-  :class:`~fastenough.css.values.URL` or a gradient, ``background-position``
-  is a layer tuple of :class:`~fastenough.css.values.Position`,
+  :class:`~fastenough.css.values.URL`, a gradient or an
+  :class:`~fastenough.css.values.ImageSet`, ``background-position-x`` and
+  ``-y`` are layer tuples of computed length-percentages,
   ``background-size`` a layer tuple of ``(width, height)`` pairs (or
   ``cover``/``contain``), ``background-repeat`` a layer tuple of
   ``(horizontal, vertical)`` keyword pairs, the attachment/origin/clip
@@ -91,7 +92,8 @@ keeps it as a legacy alias of ``font-width``).
 
 Custom properties (``--*``) are not in the table. :func:`parse_declaration`
 keeps them with their raw component values, and the cascade inherits them.
-A normal declaration whose value contains a well-formed ``var()`` function
+A normal declaration whose value contains a well-formed ``var()`` or
+``env()`` function
 cannot be validated until substitution, so every longhand it covers gets a
 :class:`PendingSubstitution`. A malformed ``var()`` makes the declaration
 invalid at parse time. The token-level substitution walk lives here; the
@@ -110,7 +112,7 @@ from __future__ import annotations
 import math
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from . import _calc, parser, tokenizer, values
@@ -840,7 +842,18 @@ _CURSOR_KEYWORDS = (
     "all-scroll",
     "zoom-in",
     "zoom-out",
+    "-webkit-grab",
+    "-webkit-grabbing",
+    "-webkit-zoom-in",
+    "-webkit-zoom-out",
 )
+
+
+def _compute_cursor(value, context):
+    if isinstance(value, str):
+        return value.removeprefix("-webkit-")
+    sources, keyword = value
+    return sources, keyword.removeprefix("-webkit-")
 
 
 def _parse_cursor(items):
@@ -1154,7 +1167,7 @@ def _compute_font_feature_settings(value, context):
     dedup = {}
     for tag, val in value:
         if isinstance(val, values.Calc):
-            num = _calc.compute(val, None, None)
+            num = _calc.compute(val, _length_resolver(context), None)
             val = max(0, math.floor(num + 0.5))
         dedup[tag] = val
     return tuple(sorted(dedup.items()))
@@ -1194,7 +1207,7 @@ def _compute_font_variation_settings(value, context):
     dedup = {}
     for tag, val in value:
         if isinstance(val, values.Calc):
-            val = _calc.compute(val, None, None)
+            val = _calc.compute(val, _length_resolver(context), None)
         dedup[tag] = val
     return tuple(sorted(dedup.items()))
 
@@ -1239,7 +1252,7 @@ def _compute_font_size_adjust(value, context):
         return "none"
     metric, val = value
     if isinstance(val, values.Calc):
-        num = _calc.compute(val, None, None)
+        num = _calc.compute(val, _length_resolver(context), None)
         return (metric, max(0.0, num))
     return value
 
@@ -2259,7 +2272,7 @@ def _compute_filter(value, context):
                 if isinstance(arg, values.Percentage):
                     num = arg.value / 100.0
                 elif isinstance(arg, values.Calc):
-                    num = _calc.compute(arg, None, 1.0)
+                    num = _calc.compute(arg, _length_resolver(context), 1.0)
                 else:
                     num = float(arg)
                 if num < 0.0:
@@ -2275,7 +2288,7 @@ def _compute_filter(value, context):
                 if isinstance(arg, values.Angle):
                     deg = values.angle_to_degrees(arg)
                 elif isinstance(arg, values.Calc):
-                    deg = _calc.compute(arg, None, None)
+                    deg = _calc.compute(arg, _length_resolver(context), None)
                 else:
                     deg = float(arg)
             result.append(values.FilterFunction(name, (deg,)))
@@ -2318,6 +2331,11 @@ def clamp_number(value: float) -> float:
     return float(value)
 
 
+# ``line-height: normal`` has no number without font metrics: the factor of
+# the font size that ``lh`` and ``rlh`` use for it.
+LINE_HEIGHT_NORMAL = 1.2
+
+
 @dataclass(slots=True)
 class ComputeContext:
     """Inputs a compute function needs for one element.
@@ -2347,6 +2365,29 @@ class ComputeContext:
     # The user's preferred color scheme is dark (``MediaContext``); with the
     # computed ``color-scheme`` it decides what ``light-dark()`` picks.
     prefers_dark: bool = False
+    # The root element's used line height in pixels, the reference of
+    # ``rlh``; the initial line height until the root has computed its own.
+    root_line_height: float = 16.0 * LINE_HEIGHT_NORMAL
+
+    @property
+    def line_height(self) -> float:
+        """The used line height in pixels, the reference of ``lh``.
+
+        Until this element's ``line-height`` is computed (so in
+        ``line-height`` itself and in the font properties) it is the
+        parent's, or the initial one without a parent (CSS Values 4).
+        """
+        value = self.computed.get("line-height")
+        if value is not None:
+            return used_line_height(value, self.font_size)
+        if self.parent is None:
+            return 16.0 * LINE_HEIGHT_NORMAL
+        return used_line_height(self.parent["line-height"], self.parent["font-size"])
+
+    @property
+    def vertical(self) -> bool:
+        """Whether the element's inline axis is vertical, for ``vi``/``vb``."""
+        return self.computed.get("writing-mode", "horizontal-tb") != "horizontal-tb"
 
     @property
     def dark(self) -> bool:
@@ -2392,6 +2433,47 @@ class ComputeContext:
         return values.SYSTEM_COLORS["canvastext"]
 
 
+# ``css`` has no font metrics, so the font-relative units use the fallbacks of
+# CSS Values 4: ``ex`` and ``ch`` are half an em and ``ic`` one em. ``cap``
+# falls back to the font's ascent, taken here as 0.8em. Each ``r`` form is the
+# same ratio of the root element's font size.
+FONT_UNIT_RATIOS = {"em": 1.0, "ex": 0.5, "ch": 0.5, "cap": 0.8, "ic": 1.0}
+_ROOT_FONT_UNIT_RATIOS = {"r" + unit: ratio for unit, ratio in FONT_UNIT_RATIOS.items()}
+
+
+def used_line_height(line_height, font_size: float) -> float:
+    """A computed ``line-height`` in pixels; ``normal`` has a fixed factor."""
+    if isinstance(line_height, str):
+        return clamp_number(font_size * LINE_HEIGHT_NORMAL)
+    if isinstance(line_height, values.Number):
+        return clamp_number(line_height.value * font_size)
+    return line_height
+
+
+def viewport_length(value, unit, width, height, vertical=False) -> float:
+    """Pixels for a viewport-percentage ``unit`` (CSS Values 4).
+
+    There is no moving browser toolbar, so the small, large and dynamic forms
+    are all the viewport size. ``vertical`` is the writing mode that decides
+    ``vi`` and ``vb``.
+    """
+    if unit[0] != "v":
+        unit = unit[1:]
+    if unit == "vw":
+        size = width
+    elif unit == "vh":
+        size = height
+    elif unit == "vmin":
+        size = min(width, height)
+    elif unit == "vmax":
+        size = max(width, height)
+    elif unit in ("vi", "vb"):
+        size = height if (unit == "vi") == vertical else width
+    else:
+        raise AssertionError(f"unknown length unit {unit!r}")
+    return clamp_number(value * size / 100.0)
+
+
 def length_to_pixels(length: values.Length, context: ComputeContext) -> float:
     """Compute a specified length to pixels using ``context``.
 
@@ -2402,26 +2484,18 @@ def length_to_pixels(length: values.Length, context: ComputeContext) -> float:
     factor = _PX_PER_UNIT.get(unit)
     if factor is not None:
         return clamp_number(length.value * factor)
-    if unit == "em":
-        return clamp_number(length.value * context.font_size)
-    if unit == "rem":
-        return clamp_number(length.value * context.root_font_size)
-    if unit == "ex":
-        # No font metrics yet: the spec's fallback for an unknown x-height.
-        return clamp_number(length.value * context.font_size * 0.5)
-    if unit == "ch":
-        # No font metrics yet: approximate the advance of "0" as half an em.
-        return clamp_number(length.value * context.font_size * 0.5)
+    ratio = FONT_UNIT_RATIOS.get(unit)
+    if ratio is not None:
+        return clamp_number(length.value * context.font_size * ratio)
+    ratio = _ROOT_FONT_UNIT_RATIOS.get(unit)
+    if ratio is not None:
+        return clamp_number(length.value * context.root_font_size * ratio)
+    if unit == "lh":
+        return clamp_number(length.value * context.line_height)
+    if unit == "rlh":
+        return clamp_number(length.value * context.root_line_height)
     width, height = context.viewport
-    if unit == "vw":
-        return clamp_number(length.value * width / 100.0)
-    if unit == "vh":
-        return clamp_number(length.value * height / 100.0)
-    if unit == "vmin":
-        return clamp_number(length.value * min(width, height) / 100.0)
-    if unit == "vmax":
-        return clamp_number(length.value * max(width, height) / 100.0)
-    raise AssertionError(f"unknown length unit {unit!r}")
+    return viewport_length(length.value, unit, width, height, context.vertical)
 
 
 def _length_resolver(context):
@@ -2470,18 +2544,27 @@ def _compute_length(value, context):
     return value
 
 
+_SIZE_ALIASES = (
+    "-webkit-min-content",
+    "-webkit-max-content",
+    "-webkit-fit-content",
+)
+
+
 def _compute_length_percentage(value, context):
     if isinstance(value, values.Length):
         return length_to_pixels(value, context)
     if isinstance(value, values.Calc):
         return _calc.compute(value, _length_resolver(context), None)
+    if value in _SIZE_ALIASES:
+        return value.removeprefix("-webkit-")
     return value
 
 
 def _compute_own_color(value, context):
     if value == "currentcolor":
         return context.parent_color
-    if isinstance(value, (values.ColorMix, values.LightDark)):
+    if isinstance(value, values.DEFERRED_COLOR_TYPES):
         return values.resolve_color(value, context.parent_color, dark=context.dark)
     return value
 
@@ -2489,7 +2572,7 @@ def _compute_own_color(value, context):
 def _compute_color(value, context):
     if value == "currentcolor":
         return context.color
-    if isinstance(value, (values.ColorMix, values.LightDark)):
+    if isinstance(value, values.DEFERRED_COLOR_TYPES):
         return values.resolve_color(value, context.color, dark=context.dark)
     return value
 
@@ -2525,18 +2608,31 @@ def _compute_gradient_stop_position(position, context, angular):
         computed = _calc.compute(position, _length_resolver(context), None)
         if isinstance(computed, values.Percentage):
             return computed
-        return _calc.compute(position, None, 360.0)
+        return _calc.compute(position, _length_resolver(context), 360.0)
     return _compute_length_percentage(position, context)
 
 
 def _compute_image(value, context):
-    """Compute one ``<image>``: URLs as written, gradient internals resolved."""
+    """Compute one ``<image>``: URLs as written, gradient internals resolved
+    and ``image-set()`` resolutions in ``dppx``."""
+    if isinstance(value, values.ImageSet):
+        return values.ImageSet(
+            tuple(
+                values.ImageSetOption(
+                    _compute_image(option.image, context),
+                    option.dppx,
+                    "dppx",
+                    option.type,
+                )
+                for option in value.options
+            )
+        )
     if isinstance(value, values.LinearGradient):
         direction = value.direction
         if isinstance(direction, values.Angle):
             direction = values.angle_to_degrees(direction)
         elif isinstance(direction, values.Calc):
-            direction = _calc.compute(direction, None, None)
+            direction = _calc.compute(direction, _length_resolver(context), None)
         return values.LinearGradient(
             direction,
             _compute_gradient_stops(value.stops, context, False),
@@ -2567,7 +2663,7 @@ def _compute_image(value, context):
         elif isinstance(angle, values.Calc):
             # A ``from`` math function may mix a percentage with an angle;
             # a percentage is a fraction of the full turn.
-            angle = _calc.compute(angle, None, 360.0)
+            angle = _calc.compute(angle, _length_resolver(context), 360.0)
         position = (
             None
             if value.position is None
@@ -2621,7 +2717,9 @@ def _compute_position_axis(axis, context):
         if _zero_length_percentage(computed):
             return values.Percentage(100.0)
         expression = (
-            computed.expression if isinstance(computed, values.Calc) else computed
+            computed.expression
+            if isinstance(computed, values.Calc)
+            else (_calc.Px(computed) if isinstance(computed, float) else computed)
         )
         calc = values.Calc(("sum", (values.Percentage(100.0), ("negate", expression))))
         return _calc.compute(calc, _length_resolver(context), None)
@@ -2647,17 +2745,14 @@ def _compute_font_size(value, context):
         raise AssertionError(f"unknown font-size keyword {value!r}")
 
     def resolve(length):
-        # Font-relative units in font-size are relative to the parent's size.
-        unit = length.unit
-        if unit == "em":
-            return clamp_number(length.value * parent_size)
-        if unit == "ex":
-            return clamp_number(length.value * parent_size * 0.5)
-        if unit == "ch":
-            return clamp_number(length.value * parent_size * 0.5)
-        if unit == "rem":
-            return clamp_number(length.value * context.root_font_size)
-        return length_to_pixels(length, context)
+        # Font-relative units in font-size are relative to the parent's font
+        # size and line height.
+        computed = {"font-size": parent_size}
+        if "writing-mode" in context.computed:
+            computed["writing-mode"] = context.computed["writing-mode"]
+        if context.parent is not None:
+            computed["line-height"] = context.parent["line-height"]
+        return length_to_pixels(length, replace(context, computed=computed))
 
     if isinstance(value, values.Calc):
         # Percentages resolve against the parent's font size here, so a
@@ -2674,7 +2769,7 @@ def _compute_font_weight(value, context):
     parent_weight = context.parent["font-weight"] if context.parent is not None else 400
     if isinstance(value, values.Calc):
         # A number context: no length leaf can have passed type checking.
-        return _calc.compute(value, None, None)
+        return _calc.compute(value, _length_resolver(context), None)
     if not isinstance(value, str):
         return value
     if value == "normal":
@@ -2729,14 +2824,6 @@ def _compute_border_spacing(value, context):
     )
 
 
-_IMAGE_VALUE_TYPES = (
-    values.URL,
-    values.LinearGradient,
-    values.RadialGradient,
-    values.ConicGradient,
-)
-
-
 def _compute_content_items(items, context):
     element = context.element
     result = []
@@ -2748,7 +2835,7 @@ def _compute_content_items(items, context):
                 name = _ascii_lower(item.name) if is_html(element) else item.name
                 attribute = element.get_attribute(name)
                 result.append("" if attribute is None else attribute)
-        elif isinstance(item, _IMAGE_VALUE_TYPES):
+        elif isinstance(item, values.IMAGE_TYPES):
             result.append(_compute_image(item, context))
         else:
             result.append(item)
@@ -2820,7 +2907,7 @@ _WIDTH_KEYWORDS = {"thin": 1.0, "medium": 3.0, "thick": 5.0}
 def _compute_number(value, context):
     """A ``<number>`` (or a number-typed math function), as is."""
     if isinstance(value, values.Calc):
-        return _calc.compute(value, None, None)
+        return _calc.compute(value, _length_resolver(context), None)
     return value
 
 
@@ -2829,7 +2916,7 @@ def _compute_integer(value, context):
     ties in the direction of +infinity (CSS Values 4's rule for an
     ``<integer>`` position)."""
     if isinstance(value, values.Calc):
-        number = _calc.compute(value, None, None)
+        number = _calc.compute(value, _length_resolver(context), None)
         return math.floor(number + 0.5)
     return value
 
@@ -2842,7 +2929,7 @@ def _compute_opacity(value, context):
         number = value.value / 100.0
     elif isinstance(value, values.Calc):
         # The calc's range is the clamp itself.
-        return _calc.compute(value, None, None)
+        return _calc.compute(value, _length_resolver(context), None)
     else:
         number = value
     if number < 0.0:
@@ -2923,6 +3010,8 @@ _BLOCKIFY = {
     "ruby-base": "block",
     "ruby-base-container": "block",
     "ruby-text-container": "block",
+    "inline list-item": "list-item",
+    "inline flow-root list-item": "flow-root list-item",
 }
 
 
@@ -2935,7 +3024,60 @@ def _compute_float(value, context):
 _BLOCKIFYING_CONTAINERS = frozenset({"flex", "inline-flex", "grid", "inline-grid"})
 
 
+_DISPLAY_OUTSIDE = frozenset({"block", "inline"})
+_DISPLAY_INSIDE = frozenset({"flow", "flow-root", "table", "flex", "grid", "ruby"})
+# The short forms of "<display-outside> <display-inside>" (CSS Display 3),
+# ``(block, inline)`` by inner type.
+_DISPLAY_SHORT = {
+    "flow": ("block", "inline"),
+    "flow-root": ("flow-root", "inline-block"),
+    "table": ("table", "inline-table"),
+    "flex": ("flex", "inline-flex"),
+    "grid": ("grid", "inline-grid"),
+    "ruby": ("block ruby", "ruby"),
+}
+# Prefixed keywords that are specified as written and computed as their
+# standard form, as Chrome does.
+_DISPLAY_ALIASES = {"-webkit-flex": "flex", "-webkit-inline-flex": "inline-flex"}
+
+
+def _parse_display(items):
+    """One ``display`` keyword, or CSS Display 3's multi-keyword syntax,
+    which is stored in its short form."""
+    words = []
+    for item in _significant(items):
+        if not isinstance(item, tokenizer.IdentToken):
+            return None
+        words.append(_ascii_lower(item.value))
+    if len(words) == 1 and (
+        words[0] in _DISPLAY_KEYWORDS or words[0] in _DISPLAY_ALIASES
+    ):
+        return words[0]
+    outside = [word for word in words if word in _DISPLAY_OUTSIDE]
+    inside = [word for word in words if word in _DISPLAY_INSIDE]
+    list_item = words.count("list-item")
+    if (
+        not words
+        or len(outside) + len(inside) + list_item != len(words)
+        or len(outside) > 1
+        or len(inside) > 1
+        or list_item > 1
+    ):
+        return None
+    inner = inside[0] if inside else "flow"
+    inline = outside == ["inline"]
+    if not list_item:
+        return _DISPLAY_SHORT[inner][inline]
+    if inner not in ("flow", "flow-root"):
+        return None
+    parts = ["inline"] if inline else []
+    if inner == "flow-root":
+        parts.append("flow-root")
+    return " ".join((*parts, "list-item"))
+
+
 def _compute_display(value, context):
+    value = _DISPLAY_ALIASES.get(value, value)
     if value not in _BLOCKIFY:
         return value
     out_of_flow = context.computed.get("position") in ("absolute", "fixed")
@@ -3430,7 +3572,7 @@ def _compute_tab_size(value, context):
         return length_to_pixels(value, context)
     if isinstance(value, values.Calc):
         if _calc.number_category(value.expression):
-            return values.Number(_calc.compute(value, None, None))
+            return values.Number(_calc.compute(value, _length_resolver(context), None))
         return _calc.compute(value, _length_resolver(context), None)
     return value
 
@@ -3480,7 +3622,7 @@ def _compute_rotate(value, context):
         return value
     axis, angle = value
     axis = tuple(
-        _calc.compute(item, None, None)
+        _calc.compute(item, _length_resolver(context), None)
         if isinstance(item, values.Calc)
         else float(item)
         for item in axis
@@ -3488,7 +3630,7 @@ def _compute_rotate(value, context):
     if isinstance(angle, values.Angle):
         angle = values.angle_to_degrees(angle)
     elif isinstance(angle, values.Calc):
-        angle = _calc.compute(angle, None, None)
+        angle = _calc.compute(angle, _length_resolver(context), None)
     return axis, angle
 
 
@@ -3496,7 +3638,7 @@ def _compute_scale_number(value, context):
     if isinstance(value, values.Percentage):
         return value.value / 100.0
     if isinstance(value, values.Calc):
-        computed = _calc.compute(value, None, None)
+        computed = _calc.compute(value, _length_resolver(context), None)
         if isinstance(computed, values.Percentage):
             return computed.value / 100.0
         return float(computed)
@@ -3925,7 +4067,7 @@ def _parse_animation(items):
 
 def _compute_time(value, context):
     if isinstance(value, values.Calc):
-        return _calc.compute(value, None, None)
+        return _calc.compute(value, _length_resolver(context), None)
     if isinstance(value, values.Time):
         return values.time_to_seconds(value)
     return value
@@ -4035,8 +4177,53 @@ def _split_var(item):
     return name, None
 
 
+# The functions that are replaced at computed-value time.
+_SUBSTITUTION_FUNCTIONS = frozenset({"var", "env"})
+
+# The UA-defined environment variables (CSS Environment Variables 1). There is
+# no notch or overlay here, so the safe-area insets are zero.
+_ENVIRONMENT = {
+    f"safe-area-inset-{side}": tuple(parser.parse_component_value_list("0px"))
+    for side in ("top", "right", "bottom", "left")
+}
+
+
+def _split_env(item):
+    """Split ``env( <custom-ident> <integer>* , <declaration-value>? )``.
+
+    Returns ``(name, indices, fallback)``, with ``fallback`` ``None`` when
+    there is no comma, or ``None`` for a malformed ``env()``.
+    """
+    name = None
+    indices = 0
+    arguments = item.arguments
+    for position, argument in enumerate(arguments):
+        if argument.type == "whitespace":
+            continue
+        if isinstance(argument, tokenizer.CommaToken):
+            if name is None:
+                return None
+            return name, indices, arguments[position + 1 :]
+        if name is None:
+            if not isinstance(argument, tokenizer.IdentToken):
+                return None
+            name = argument.value
+            lowered = _ascii_lower(name)
+            if lowered in CSS_WIDE_KEYWORDS or lowered == "default":
+                return None
+        else:
+            if not (
+                isinstance(argument, tokenizer.NumberToken)
+                and argument.is_integer
+                and argument.value >= 0
+            ):
+                return None
+            indices += 1
+    return None if name is None else (name, indices, None)
+
+
 def _valid_var_syntax(items):
-    """Whether every ``var()`` in ``items`` follows the Level 1 grammar.
+    """Whether every ``var()`` and ``env()`` in ``items`` follows its grammar.
 
     Walks the tree with an explicit stack, fallbacks included. Hostile nesting
     cannot raise ``RecursionError``.
@@ -4046,7 +4233,10 @@ def _valid_var_syntax(items):
         current = stack.pop()
         for item in current:
             if isinstance(item, parser.Function):
-                if _ascii_lower(item.name) == "var" and _var_name(item) is None:
+                function = _ascii_lower(item.name)
+                if function == "var" and _var_name(item) is None:
+                    return False
+                if function == "env" and _split_env(item) is None:
                     return False
                 stack.append(item.arguments)
             elif isinstance(item, parser.SimpleBlock):
@@ -4096,7 +4286,7 @@ def component_size(items):
 
 
 def substitute_vars(items, lookup, limit=MAX_SUBSTITUTION_LENGTH):
-    """Replace every ``var()`` in ``items``, returning ``(values, size)``.
+    """Replace every ``var()`` and ``env()``, returning ``(values, size)``.
 
     ``values`` is a tuple. ``lookup(name)`` returns ``(values, size)`` for a
     valid custom property or ``None`` for the guaranteed-invalid value.
@@ -4152,6 +4342,23 @@ def substitute_vars(items, lookup, limit=MAX_SUBSTITUTION_LENGTH):
                     return None
                 target.extend(values)
                 total += size
+        elif isinstance(item, parser.Function) and _ascii_lower(item.name) == "env":
+            parts = _split_env(item)
+            if parts is None:
+                return None
+            name, indices, fallback = parts
+            # Names are case-sensitive, and the safe-area insets take no
+            # indices; anything else is unknown here.
+            values = None if indices else _ENVIRONMENT.get(name)
+            if values is None:
+                if fallback is None:
+                    return None
+                stack.append([fallback, 0, target, None])
+            else:
+                total += len(values)
+                if total > limit:
+                    return None
+                target.extend(values)
         elif isinstance(item, parser.Function):
             stack.append(
                 [
@@ -4205,7 +4412,14 @@ _FLOATS = ("none", "left", "right", "inline-start", "inline-end")
 _CLEARS = ("none", "left", "right", "both", "inline-start", "inline-end")
 _VISIBILITIES = ("visible", "hidden", "collapse")
 _BOX_SIZINGS = ("content-box", "border-box")
-_OVERFLOWS = ("visible", "hidden", "clip", "scroll", "auto")
+# "overlay" is the legacy spelling of "auto" (CSS Overflow 3).
+_OVERFLOWS = ("visible", "hidden", "clip", "scroll", "auto", "overlay")
+
+
+def _compute_overflow(value, context):
+    return "auto" if value == "overlay" else value
+
+
 _BORDER_STYLES = (
     "none",
     "hidden",
@@ -4786,7 +5000,7 @@ def _build_longhands():
             "display",
             False,
             "inline",
-            _keyword_set(*_DISPLAY_KEYWORDS),
+            _parse_display,
             _compute_display,
         )
     )
@@ -4795,17 +5009,33 @@ def _build_longhands():
     add(_property("clear", False, "none", _keyword_set(*_CLEARS)))
     add(_property("visibility", True, "visible", _keyword_set(*_VISIBILITIES)))
     add(_property("box-sizing", False, "content-box", _keyword_set(*_BOX_SIZINGS)))
-    add(_property("overflow-x", False, "visible", _keyword_set(*_OVERFLOWS)))
-    add(_property("overflow-y", False, "visible", _keyword_set(*_OVERFLOWS)))
+    add(
+        _property(
+            "overflow-x",
+            False,
+            "visible",
+            _keyword_set(*_OVERFLOWS),
+            _compute_overflow,
+        )
+    )
+    add(
+        _property(
+            "overflow-y",
+            False,
+            "visible",
+            _keyword_set(*_OVERFLOWS),
+            _compute_overflow,
+        )
+    )
 
     size = _length_percentage(
         allow_auto=True,
         allow_negative=False,
-        keywords=("min-content", "max-content", "fit-content"),
+        keywords=("min-content", "max-content", "fit-content", *_SIZE_ALIASES),
     )
     max_size = _length_percentage(
         allow_negative=False,
-        keywords=("none", "min-content", "max-content", "fit-content"),
+        keywords=("none", "min-content", "max-content", "fit-content", *_SIZE_ALIASES),
     )
     add(_property("width", False, "auto", size, _compute_length_percentage))
     add(_property("height", False, "auto", size, _compute_length_percentage))
@@ -4895,15 +5125,16 @@ def _build_longhands():
             _compute_image_list,
         )
     )
-    add(
-        _property(
-            "background-position",
-            False,
-            (values.Position(values.Percentage(0.0), values.Percentage(0.0)),),
-            _parse_background_position,
-            _compute_position_list,
+    for axis, edges in (("x", ("left", "right")), ("y", ("top", "bottom"))):
+        add(
+            _property(
+                f"background-position-{axis}",
+                False,
+                (values.Percentage(0.0),),
+                _position_axis_parser(edges),
+                _compute_position_axis_list,
+            )
         )
-    )
     add(
         _property(
             "background-size",
@@ -5021,6 +5252,37 @@ def _build_longhands():
             _compute_color,
         )
     )
+    add(
+        _property(
+            "text-decoration-thickness",
+            False,
+            "auto",
+            _parse_text_decoration_thickness,
+            _compute_length_percentage,
+        )
+    )
+    add(
+        _property(
+            "text-underline-offset",
+            True,
+            "auto",
+            _length_percentage(allow_auto=True),
+            _compute_length_percentage,
+        )
+    )
+    add(
+        _property(
+            "text-decoration-skip-ink",
+            True,
+            "auto",
+            _keyword_set("auto", "none", "all"),
+        )
+    )
+    add(
+        _property(
+            "text-underline-position", True, "auto", _parse_text_underline_position
+        )
+    )
     add(_property("white-space", True, "normal", _keyword_set(*_WHITE_SPACES)))
     add(
         _property(
@@ -5112,7 +5374,7 @@ def _build_longhands():
     add(_property("opacity", False, 1.0, _parse_opacity, _compute_opacity))
     add(_property("z-index", False, "auto", _parse_z_index, _compute_integer))
     add(_property("pointer-events", True, "auto", _keyword_set(*_POINTER_EVENTS)))
-    add(_property("cursor", True, "auto", _parse_cursor))
+    add(_property("cursor", True, "auto", _parse_cursor, _compute_cursor))
     # outline-style is inserted first: outline-color and outline-width
     # compute from the computed outline-style.
     add(_property("outline-style", False, "none", _keyword_set(*_OUTLINE_STYLES)))
@@ -6087,7 +6349,13 @@ def _compute_nonneg_lp(value, context):
 def _one_hundred_percent_minus(terms):
     """Compute ``100% - sum(terms)`` where each term is float, Percentage, or Calc."""
     negated = [
-        ("negate", t.expression if isinstance(t, values.Calc) else t) for t in terms
+        (
+            "negate",
+            t.expression
+            if isinstance(t, values.Calc)
+            else (_calc.Px(t) if isinstance(t, float) else t),
+        )
+        for t in terms
     ]
     expr = ("sum", (values.Percentage(100.0), *negated))
     return _calc.compute(values.Calc(expr), None, None)
@@ -6432,15 +6700,7 @@ def _parse_shape_outside(items):
 def _compute_shape_outside(value, context):
     if isinstance(value, str):
         return value
-    if isinstance(
-        value,
-        (
-            values.URL,
-            values.LinearGradient,
-            values.RadialGradient,
-            values.ConicGradient,
-        ),
-    ):
+    if isinstance(value, values.IMAGE_TYPES):
         return _compute_image(value, context)
     if isinstance(value, values.BasicShapeBox):
         return values.BasicShapeBox(
@@ -6523,10 +6783,33 @@ def _parse_list_style(items):
     }
 
 
+def _parse_text_decoration_thickness(items):
+    return _length_percentage(allow_auto=True, keywords=("from-font",))(items)
+
+
+def _parse_text_underline_position(items):
+    """``auto | [ from-font | under ] || [ left | right ]``, stored as one
+    string with the side last."""
+    words = []
+    for item in _significant(items):
+        if not isinstance(item, tokenizer.IdentToken):
+            return None
+        words.append(_ascii_lower(item.value))
+    if words == ["auto"]:
+        return "auto"
+    line = [word for word in words if word in ("from-font", "under")]
+    side = [word for word in words if word in ("left", "right")]
+    if not words or len(line) > 1 or len(side) > 1:
+        return None
+    if len(line) + len(side) != len(words):
+        return None
+    return " ".join(line + side)
+
+
 def _parse_text_decoration(items):
     line = set()
     none = False
-    style = color = _MISSING
+    style = color = thickness = _MISSING
     components = _significant(items)
     if not components:
         return None
@@ -6542,6 +6825,11 @@ def _parse_text_decoration(items):
             if name in _TEXT_DECORATION_STYLES and style is _MISSING:
                 style = name
                 continue
+        if thickness is _MISSING:
+            parsed = _parse_text_decoration_thickness([component])
+            if parsed is not None:
+                thickness = parsed
+                continue
         value = (
             values.parse_color([component])
             if len(_significant([component])) == 1
@@ -6555,6 +6843,7 @@ def _parse_text_decoration(items):
         return None
     return {
         "text-decoration-line": frozenset() if none else frozenset(line),
+        "text-decoration-thickness": "auto" if thickness is _MISSING else thickness,
         "text-decoration-style": "solid" if style is _MISSING else style,
         "text-decoration-color": "currentcolor" if color is _MISSING else color,
     }
@@ -6595,6 +6884,59 @@ def _parse_background_position(items):
             return None
         layers.append(position)
     return tuple(layers)
+
+
+def _position_axis_parser(edges):
+    """One layer of ``background-position-x``/``-y``: ``center``, or an edge,
+    a length-percentage, or an edge followed by the offset from it."""
+
+    def parse_layer(components):
+        if not 1 <= len(components) <= 2:
+            return None
+        first = components[0]
+        edge = None
+        if isinstance(first, tokenizer.IdentToken):
+            edge = _ascii_lower(first.value)
+            if len(components) == 1:
+                return edge if edge == "center" or edge in edges else None
+            if edge not in edges:
+                return None
+        elif len(components) != 1:
+            return None
+        offset = components[-1]
+        value = _calc.parse(offset, _calc.LENGTH_PERCENTAGE)
+        if value is None:
+            value = values.parse_length_percentage([offset])
+        if value is None:
+            return None
+        return value if edge is None else (edge, value)
+
+    def parse(items):
+        layers = []
+        for segment in _comma_layers(items):
+            axis = parse_layer(_significant(segment))
+            if axis is None:
+                return None
+            layers.append(axis)
+        return tuple(layers)
+
+    return parse
+
+
+def _compute_position_axis_list(value, context):
+    return tuple(_compute_position_axis(item, context) for item in value)
+
+
+def _split_positions(positions):
+    return {
+        "background-position-x": tuple(position.x for position in positions),
+        "background-position-y": tuple(position.y for position in positions),
+    }
+
+
+def _parse_background_position_shorthand(items):
+    positions = _parse_background_position(items)
+    return None if positions is None else _split_positions(positions)
 
 
 def _background_size_value(item):
@@ -6715,9 +7057,8 @@ def _parse_position_value(items):
 # The initial value of each background longhand, in the shorthand's order.
 _BACKGROUND_INITIAL_VALUES = {
     "background-image": ("none",),
-    "background-position": (
-        values.Position(values.Percentage(0.0), values.Percentage(0.0)),
-    ),
+    "background-position-x": (values.Percentage(0.0),),
+    "background-position-y": (values.Percentage(0.0),),
     "background-size": (("auto", "auto"),),
     "background-repeat": (("repeat", "repeat"),),
     "background-attachment": ("scroll",),
@@ -7002,9 +7343,12 @@ def _parse_background_layer(components, final):
         clip = boxes[1] if len(boxes) == 2 else (boxes[0] if boxes else "border-box")
     return {
         "background-image": "none" if image is None else image,
-        "background-position": position
-        if position is not None
-        else _BACKGROUND_INITIAL_VALUES["background-position"][0],
+        "background-position-x": values.Percentage(0.0)
+        if position is None
+        else position.x,
+        "background-position-y": values.Percentage(0.0)
+        if position is None
+        else position.y,
         "background-size": size if size is not None else ("auto", "auto"),
         "background-repeat": repeat if repeat is not None else ("repeat", "repeat"),
         "background-attachment": attachment if attachment is not None else "scroll",
@@ -7169,14 +7513,25 @@ def _build_shorthands():
     )
     shorthands["text-decoration"] = Shorthand(
         "text-decoration",
-        ("text-decoration-line", "text-decoration-style", "text-decoration-color"),
+        (
+            "text-decoration-line",
+            "text-decoration-thickness",
+            "text-decoration-style",
+            "text-decoration-color",
+        ),
         _parse_text_decoration,
+    )
+    shorthands["background-position"] = Shorthand(
+        "background-position",
+        ("background-position-x", "background-position-y"),
+        _parse_background_position_shorthand,
     )
     shorthands["background"] = Shorthand(
         "background",
         (
             "background-image",
-            "background-position",
+            "background-position-x",
+            "background-position-y",
             "background-size",
             "background-repeat",
             "background-attachment",
@@ -7432,6 +7787,15 @@ def _build_shorthands():
         "overscroll-behavior",
         ("overscroll-behavior-x", "overscroll-behavior-y"),
         _parse_overscroll_behavior,
+    )
+
+    # CSS Cascade 5: every longhand but direction and unicode-bidi, custom
+    # properties aside. It takes only the CSS-wide keywords and var(), which
+    # parse_declaration handles for every shorthand.
+    shorthands["all"] = Shorthand(
+        "all",
+        tuple(name for name in LONGHANDS if name not in ("direction", "unicode-bidi")),
+        lambda items: None,
     )
 
     return shorthands
@@ -7854,6 +8218,172 @@ PROPERTY_ALIASES = {
     "-webkit-mask-composite": "mask-composite",
 }
 
+# The Compat Standard's other ``-webkit-`` names, and the older logical ones,
+# that Chrome treats as aliases of a property this engine supports.
+_PLAIN_WEBKIT_NAMES = [
+    "align-content",
+    "align-items",
+    "align-self",
+    "animation-delay",
+    "animation-direction",
+    "animation-fill-mode",
+    "backface-visibility",
+    "background-clip",
+    "background-origin",
+    "background-size",
+    "border-bottom-left-radius",
+    "border-bottom-right-radius",
+    "border-radius",
+    "border-top-left-radius",
+    "border-top-right-radius",
+    "box-shadow",
+    "box-sizing",
+    "clip-path",
+    "column-gap",
+    "filter",
+    "flex",
+    "flex-basis",
+    "flex-direction",
+    "flex-flow",
+    "flex-grow",
+    "flex-shrink",
+    "flex-wrap",
+    "font-feature-settings",
+    "justify-content",
+    "mask",
+    "mask-clip",
+    "mask-composite",
+    "mask-image",
+    "mask-origin",
+    "mask-position",
+    "mask-repeat",
+    "mask-size",
+    "opacity",
+    "order",
+    "perspective",
+    "perspective-origin",
+    "shape-image-threshold",
+    "shape-margin",
+    "shape-outside",
+    "transform",
+    "transform-origin",
+    "transform-style",
+    "writing-mode",
+]
+PROPERTY_ALIASES.update({f"-webkit-{name}": name for name in _PLAIN_WEBKIT_NAMES})
+PROPERTY_ALIASES.update(
+    {
+        f"-webkit-{box}-{old}": f"{box}-{new}"
+        for box in ("margin", "padding", "border")
+        for old, new in (
+            ("start", "inline-start"),
+            ("end", "inline-end"),
+            ("before", "block-start"),
+            ("after", "block-end"),
+        )
+    }
+)
+PROPERTY_ALIASES.update(
+    {
+        f"-webkit-border-{old}-{part}": f"border-{new}-{part}"
+        for old, new in (
+            ("start", "inline-start"),
+            ("end", "inline-end"),
+            ("before", "block-start"),
+            ("after", "block-end"),
+        )
+        for part in ("color", "style", "width")
+    }
+)
+PROPERTY_ALIASES.update(
+    {
+        f"-webkit-{limit}logical-{old}": f"{limit}{new}"
+        for limit in ("", "min-", "max-")
+        for old, new in (("width", "inline-size"), ("height", "block-size"))
+    }
+)
+
+
+def _space():
+    return tokenizer.WhitespaceToken(" ")
+
+
+def _legacy_border_radius(items):
+    """Two values without a slash are the horizontal and vertical radius."""
+    words = _significant(items)
+    if len(words) != 2 or any(
+        isinstance(word, tokenizer.DelimToken) and word.value == "/" for word in words
+    ):
+        return items
+    return [words[0], tokenizer.DelimToken("/"), words[1]]
+
+
+def _legacy_background_size(items):
+    """A single length-percentage sets both axes, in every layer."""
+    result = []
+    layer = []
+    for item in [*items, None]:
+        if item is not None and item.type != "comma":
+            layer.append(item)
+            continue
+        words = _significant(layer)
+        if len(words) == 1 and not isinstance(words[0], tokenizer.IdentToken):
+            layer = [words[0], _space(), words[0]]
+        result.extend(layer)
+        if item is not None:
+            result.append(item)
+        layer = []
+    return result
+
+
+def _legacy_perspective(items):
+    """A unitless number is a length in pixels."""
+    words = _significant(items)
+    if len(words) == 1 and isinstance(words[0], tokenizer.NumberToken):
+        return parser.parse_component_value_list(f"{words[0].value}px")
+    return items
+
+
+_LEGACY_COMPOSITE_OPERATORS = {
+    "source-over": "add",
+    "source-in": "intersect",
+    "source-out": "subtract",
+    "xor": "exclude",
+}
+
+
+def _legacy_mask_composite(items):
+    """The old compositing operator names of the prefixed property."""
+    result = []
+    for item in items:
+        if isinstance(item, tokenizer.IdentToken):
+            name = _LEGACY_COMPOSITE_OPERATORS.get(_ascii_lower(item.value))
+            if name is not None:
+                item = tokenizer.IdentToken(name)
+        result.append(item)
+    return result
+
+
+def _legacy_background_origin(items):
+    """``content``, ``padding`` and ``border`` name the three boxes."""
+    result = []
+    for item in items:
+        if isinstance(item, tokenizer.IdentToken):
+            name = _ascii_lower(item.value)
+            if name in ("content", "padding", "border"):
+                item = tokenizer.IdentToken(f"{name}-box")
+        result.append(item)
+    return result
+
+
+_LEGACY_VALUE_FORMS = {
+    "-webkit-background-origin": _legacy_background_origin,
+    "-webkit-border-radius": _legacy_border_radius,
+    "-webkit-background-size": _legacy_background_size,
+    "-webkit-perspective": _legacy_perspective,
+    "-webkit-mask-composite": _legacy_mask_composite,
+}
+
 
 def _canonical_name(name: str) -> str:
     """The canonical table name: lowercased, and a legacy alias resolved."""
@@ -7862,7 +8392,8 @@ def _canonical_name(name: str) -> str:
 
 
 def _contains_var(items):
-    """Whether a component value list contains a ``var()`` at any depth.
+    """Whether a component value list needs substitution: it contains a
+    ``var()`` or an ``env()`` at any depth.
 
     Walks the tree with an explicit stack, so hostile nesting cannot raise
     ``RecursionError``.
@@ -7872,7 +8403,7 @@ def _contains_var(items):
         current = stack.pop()
         for item in current:
             if isinstance(item, parser.Function):
-                if _ascii_lower(item.name) == "var":
+                if _ascii_lower(item.name) in _SUBSTITUTION_FUNCTIONS:
                     return True
                 stack.append(item.arguments)
             elif isinstance(item, parser.SimpleBlock):
@@ -7919,8 +8450,11 @@ def parse_declaration(name: str, value: str | Sequence[Any]) -> dict[str, Any] |
     covers. A malformed ``var()`` is invalid at parse time and returns
     ``None``, for custom properties too.
     """
+    legacy_form = _LEGACY_VALUE_FORMS.get(_normalize_name(name))
     name = _canonical_name(name)
     items = _component_list(value)
+    if legacy_form is not None and not _contains_var(items):
+        items = legacy_form(list(items))
     if name.startswith("--"):
         items = _strip(list(items))
         if _contains_var(items) and not _valid_var_syntax(items):
@@ -7990,6 +8524,13 @@ def parse_user_agent_declaration(
     return parse_declaration(name, value)
 
 
+def collapse_all(name: str, parsed: dict) -> dict:
+    """An expanded ``all`` as the single ``{"all": value}`` entry that the
+    stylesheet, the cascade and block serialization keep, so a rule with
+    ``all`` costs what one declaration does rather than hundreds."""
+    return {"all": next(iter(parsed.values()))} if name == "all" else parsed
+
+
 def declaration_status(name: str, value: str | Sequence[Any]) -> str | None:
     """Why one declaration does not validate, or ``None`` when it does.
 
@@ -8012,8 +8553,9 @@ def declaration_status(name: str, value: str | Sequence[Any]) -> str | None:
     (the name is known); a ``var()`` that is merely well-formed never fails
     here, because substitution happens later, per element.
     """
+    declared = _normalize_name(name)
     name = _canonical_name(name)
-    if parse_declaration(name, value) is not None:
+    if parse_declaration(declared, value) is not None:
         return None
     if name.startswith("--") or name in LONGHANDS or name in SHORTHANDS:
         return "invalid value"
@@ -8178,7 +8720,7 @@ def _parse_font_face_angle(token):
     if isinstance(parsed, values.Angle):
         deg = values.angle_to_degrees(parsed)
         return deg if -90.0 <= deg <= 90.0 else None
-    if isinstance(parsed, values.Calc):
+    if isinstance(parsed, values.Calc) and _calc.is_constant(parsed):
         deg = _calc.compute(parsed, None, None)
         return max(-90.0, min(90.0, deg))
     return None
@@ -8217,7 +8759,7 @@ def _parse_font_face_weight_one(token):
         return None
     if isinstance(token, tokenizer.NumberToken):
         return float(token.value) if 1.0 <= token.value <= 1000.0 else None
-    calc = _calc.parse(token, _calc.NUMBER, minimum=1.0, maximum=1000.0)
+    calc = _calc.parse(token, _calc.NUMBER, minimum=1.0, maximum=1000.0, constant=True)
     if calc is not None:
         return max(1.0, min(1000.0, _calc.compute(calc, None, None)))
     return None
@@ -8251,7 +8793,7 @@ def _parse_font_face_weight(items):
 def _parse_font_face_percentage_nonneg(token):
     if isinstance(token, tokenizer.PercentageToken):
         return values.Percentage(float(token.value)) if token.value >= 0 else None
-    calc = _calc.parse(token, _calc.PERCENTAGE, minimum=0.0)
+    calc = _calc.parse(token, _calc.PERCENTAGE, minimum=0.0, constant=True)
     if calc is not None:
         return values.Percentage(max(0.0, _calc.compute(calc, None, None)))
     return None

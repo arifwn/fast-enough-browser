@@ -760,7 +760,13 @@ def _mentions_url(component_values):
             if isinstance(item, tokenizer.URLToken):
                 return True
             if isinstance(item, parser.Function):
-                if item.name.lower() in ("url", "src"):
+                # An image-set() option may name its URL as a plain string.
+                if item.name.lower() in (
+                    "url",
+                    "src",
+                    "image-set",
+                    "-webkit-image-set",
+                ):
                     return True
                 stack.append(item.arguments)
             elif isinstance(item, parser.SimpleBlock):
@@ -815,6 +821,7 @@ def _prepare_declarations(declarations, base=None, *, user_agent=False):
         parsed = parse(declaration.name, declaration.value)
         if parsed is None:
             continue
+        parsed = properties.collapse_all(declaration.name, parsed)
         if base is not None and _mentions_url(declaration.value):
             parsed = {name: _with_base(value, base) for name, value in parsed.items()}
         for longhand_name, longhand_value in parsed.items():

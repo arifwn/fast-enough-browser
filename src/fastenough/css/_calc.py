@@ -1,8 +1,12 @@
-"""Math functions: ``calc()``, ``min()``, ``max()`` and ``clamp()``.
+"""Math functions of CSS Values 4: ``calc()`` and its family.
 
 Private helpers behind ``css.values`` and ``css.properties``: the parser, the
-type checker, the compute-time simplifier and the evaluator for the four math
-functions of CSS Values 4 (roadmap step 6a). This module may import the
+type checker, the compute-time simplifier and the evaluator for the math
+functions of CSS Values 4 (roadmap steps 6a and 11a). Besides the four below
+these are ``round()``, ``mod()``, ``rem()``, ``abs()``, ``sign()``, ``sin()``,
+``cos()``, ``tan()``, ``asin()``, ``acos()``, ``atan()``, ``atan2()``,
+``pow()``, ``sqrt()``, ``hypot()``, ``log()`` and ``exp()``, each a node named
+after it (``round()`` carries its strategy, as in ``round-up``). This module may import the
 tokenizer, the parser and ``values``; ``values`` and ``properties`` call into
 it, so it must never import ``properties`` (or ``cascade``, ``dom`` or
 ``selectors``) and it stays standard library only.
@@ -84,7 +88,34 @@ from . import values
 # RecursionError, matching the spec's "at least 32 levels of nesting".
 MAX_CALC_DEPTH = 32
 
-MATH_FUNCTIONS = frozenset({"calc", "min", "max", "clamp"})
+_ROUND_STRATEGIES = frozenset({"nearest", "up", "down", "to-zero"})
+# Functions of one <number> (or, for the three that take one, an <angle>).
+_TRIG = frozenset({"sin", "cos", "tan"})
+_ARC = frozenset({"asin", "acos", "atan"})
+# name -> accepted argument counts.
+_ARITY = {
+    "abs": (1,),
+    "sign": (1,),
+    "sin": (1,),
+    "cos": (1,),
+    "tan": (1,),
+    "asin": (1,),
+    "acos": (1,),
+    "atan": (1,),
+    "atan2": (2,),
+    "sqrt": (1,),
+    "exp": (1,),
+    "pow": (2,),
+    "log": (1, 2),
+    "mod": (2,),
+    "rem": (2,),
+}
+MATH_FUNCTIONS = frozenset(
+    {"calc", "min", "max", "clamp", "round", "hypot"} | _ARITY.keys()
+)
+# The tree operators with a single child; every other operator node holds a
+# tuple of children. ``round()``'s strategy is part of the operator name.
+_UNARY_OPERATORS = frozenset({"negate", "invert"})
 
 # The <calc-keyword> constants, ASCII case-insensitive. They are <number>s
 # and resolve at parse time.
@@ -125,6 +156,33 @@ TIME = 8
 FLEX = 9
 # A <length-percentage> or <flex> (step 9f: grid track breadth).
 LENGTH_PERCENTAGE_OR_FLEX = 10
+
+
+class Px(float):
+    """A resolved ``<length>`` in pixels inside a computed tree.
+
+    Behaves as the float it is; the type tells the type checker and the
+    serializer that it is not a ``<number>``.
+    """
+
+    __slots__ = ()
+
+
+class Deg(float):
+    """A resolved ``<angle>`` in degrees inside a calculation tree."""
+
+    __slots__ = ()
+
+
+def _tag(value, node_type):
+    """Mark a resolved ``value`` of a calculation of ``node_type``."""
+    exponents = node_type[0] if node_type is not None else ()
+    if exponents == (("length", 1),):
+        return Px(value)
+    if exponents == (("angle", 1),):
+        return Deg(value)
+    return float(value)
+
 
 # A type is (exponents, hint): exponents is a sorted tuple of (dimension,
 # power) pairs with power != 0, and hint is the percent hint or None. The
@@ -253,6 +311,10 @@ def _type_of(node, percentage=_PERCENTAGE_LEAF_TYPE):
     percentage context passes ``_PLAIN_PERCENTAGE_TYPE``.
     """
     if isinstance(node, float):
+        if isinstance(node, Px):
+            return _LENGTH_TYPE
+        if isinstance(node, Deg):
+            return _ANGLE_TYPE
         return _NUMBER_TYPE
     if isinstance(node, values.Percentage):
         return percentage
@@ -265,6 +327,13 @@ def _type_of(node, percentage=_PERCENTAGE_LEAF_TYPE):
     if isinstance(node, values.Flex):
         return _FLEX_TYPE
     kind, payload = node
+    if kind == "channel":
+        return _NUMBER_TYPE
+    if kind not in ("sum", "min", "max", "clamp", "product", "negate", "invert"):
+        types = [_type_of(child, percentage) for child in payload]
+        if any(node_type is None for node_type in types):
+            return None
+        return _function_type(kind, types)
     if kind in ("sum", "min", "max", "clamp"):
         total = None
         for child in payload:
@@ -323,7 +392,7 @@ def result_category(calc):
     return None
 
 
-def numeric_value(calc):
+def numeric_value(calc, channels=None):
     """Evaluate a number-, percentage-, angle- or time-typed calculation now.
 
     Used where no basis exists: a color channel's percentage has a fixed
@@ -332,10 +401,58 @@ def numeric_value(calc):
     100). The property's range is applied, and a top-level NaN becomes
     zero.
     """
-    return _finalize(_evaluate(calc.expression, 100.0), calc.minimum, calc.maximum)
+    tree = _resolve_tree(calc.expression, None, None, channels)
+    return _finalize(_evaluate(tree, 100.0), calc.minimum, calc.maximum)
 
 
-def parse(item, context, *, minimum=None, maximum=None):
+def _has_relative_length(node):
+    if isinstance(node, values.Length):
+        return node.unit not in ABSOLUTE_LENGTH_FACTORS
+    if not isinstance(node, tuple):
+        return False
+    kind, payload = node
+    if kind == "channel":
+        return False
+    if kind in _UNARY_OPERATORS:
+        return _has_relative_length(payload)
+    return any(_has_relative_length(child) for child in payload)
+
+
+def is_constant(calc):
+    """Whether a parsed ``Calc`` needs no element to be evaluated."""
+    return not _has_relative_length(calc.expression)
+
+
+class _ChannelRef:
+    """A channel keyword of a relative color, standing where a value does."""
+
+    __slots__ = ("name",)
+    type = "channel"
+
+    def __init__(self, name):
+        self.name = name
+
+
+def bind_channels(item, names, depth=0):
+    """``item`` with every identifier in ``names`` turned into a channel
+    keyword (a ``<number>``), ready for :func:`parse`."""
+    if depth > MAX_CALC_DEPTH:
+        return item
+    if isinstance(item, _tokens.IdentToken):
+        name = _ascii_lower(item.value)
+        return _ChannelRef(name) if name in names else item
+    if isinstance(item, _parser.Function):
+        arguments = [bind_channels(entry, names, depth + 1) for entry in item.arguments]
+        return _parser.Function(
+            item.name, arguments, item.closed, item.name_source_text
+        )
+    if isinstance(item, _parser.SimpleBlock):
+        content = [bind_channels(entry, names, depth + 1) for entry in item.content]
+        return _parser.SimpleBlock(item.type, content, item.closed)
+    return item
+
+
+def parse(item, context, *, minimum=None, maximum=None, constant=False):
     """Parse one math function component value in a property's context.
 
     ``item`` is a single component value (typically the one item of a
@@ -345,6 +462,10 @@ def parse(item, context, *, minimum=None, maximum=None):
     math function of the four (one cut off at the end of input counts as
     closed, as CSS Syntax closes it), has invalid syntax, nests past
     ``MAX_CALC_DEPTH``, or its type does not match ``context``.
+
+    ``constant`` is for values evaluated at parse time (color channels,
+    easing functions, ``@font-face`` descriptors): a length whose unit needs
+    an element, as in ``calc(1em / 1px)``, is then not accepted.
     """
     if not isinstance(item, _parser.Function):
         return None
@@ -357,6 +478,8 @@ def parse(item, context, *, minimum=None, maximum=None):
     node, node_type = result
     if not _accepts(context, node_type):
         return None
+    if constant and _has_relative_length(node):
+        return None
     return values.Calc(node, minimum=minimum, maximum=maximum)
 
 
@@ -368,25 +491,92 @@ def _parse_math_function(item, name, context, depth):
             return None
         return _parse_sum(arguments, context, depth)
     segments = _split_arguments(arguments)
-    if name == "clamp" and len(segments) != 3:
-        # The draft's post-2023 `none` bounds are not implemented; browsers
-        # were not confirmed to ship them. Documented in css.md's open
-        # questions.
+    kind = name
+    if name == "clamp":
+        return _parse_clamp(segments, context, depth)
+    if name == "round":
+        strategy = "nearest"
+        first = [item for item in segments[0] if item.type != "whitespace"]
+        if len(first) == 1 and isinstance(first[0], _tokens.IdentToken):
+            keyword = _ascii_lower(first[0].value)
+            if keyword in _ROUND_STRATEGIES:
+                strategy = keyword
+                segments = segments[1:]
+        if len(segments) not in (1, 2):
+            return None
+        kind = "round-" + strategy
+    elif name in _ARITY and len(segments) not in _ARITY[name]:
         return None
-    children = []
-    result_type = None
-    for segment in segments:
-        parsed = _parse_sum(segment, context, depth)
-        if parsed is None:
+    parsed = [_parse_sum(segment, context, depth) for segment in segments]
+    if any(entry is None for entry in parsed):
+        return None
+    children = tuple(node for node, _ in parsed)
+    types = [node_type for _, node_type in parsed]
+    result_type = _function_type(kind, types)
+    if result_type is None:
+        return None
+    return (kind, children), result_type
+
+
+def _parse_clamp(segments, context, depth):
+    """``clamp(MIN, VAL, MAX)``, where either bound may be ``none``.
+
+    A ``none`` bound leaves a ``min()``, a ``max()`` or the value itself.
+    """
+    if len(segments) != 3:
+        return None
+    parsed = []
+    for index, segment in enumerate(segments):
+        words = [item for item in segment if item.type != "whitespace"]
+        if (
+            index != 1
+            and len(words) == 1
+            and isinstance(words[0], _tokens.IdentToken)
+            and _ascii_lower(words[0].value) == "none"
+        ):
+            parsed.append(None)
+            continue
+        entry = _parse_sum(segment, context, depth)
+        if entry is None:
             return None
-        node, node_type = parsed
-        children.append(node)
-        result_type = (
-            node_type if result_type is None else _add_types(result_type, node_type)
-        )
-        if result_type is None:
+        parsed.append(entry)
+    present = [entry for entry in parsed if entry is not None]
+    result_type = _function_type("clamp", [node_type for _, node_type in present])
+    if result_type is None:
+        return None
+    if len(present) == 1:
+        return present[0][0], result_type
+    children = tuple(node for node, _ in present)
+    if parsed[0] is None:
+        return ("min", children), result_type
+    if parsed[2] is None:
+        return ("max", children), result_type
+    return ("clamp", children), result_type
+
+
+def _function_type(kind, types):
+    """The result type of a math function over argument types, or ``None``
+    when they do not fit (CSS Values 4, "Type Checking")."""
+    total = types[0]
+    for node_type in types[1:]:
+        total = _add_types(total, node_type)
+        if total is None:
             return None
-    return (name, tuple(children)), result_type
+    exponents, hint = total
+    if kind.startswith("round-"):
+        # Only a <number> may omit the step.
+        return None if len(types) == 1 and exponents != () else total
+    if kind == "sign":
+        return ((), hint)
+    if kind in _TRIG:
+        return ((), hint) if exponents in ((), (("angle", 1),)) else None
+    if kind in _ARC:
+        return ((("angle", 1),), hint) if exponents == () else None
+    if kind == "atan2":
+        return ((("angle", 1),), hint)
+    if kind in ("pow", "sqrt", "exp", "log"):
+        return total if exponents == () else None
+    return total
 
 
 def _split_arguments(arguments):
@@ -502,6 +692,8 @@ def _parse_product(items, context, depth):
 
 def _parse_value(item, context, depth):
     """Parse one ``<calc-value>``; returns ``(node, type)`` or ``None``."""
+    if isinstance(item, _ChannelRef):
+        return ("channel", item.name), _NUMBER_TYPE
     if isinstance(item, _tokens.NumberToken):
         return float(item.value), _NUMBER_TYPE
     if isinstance(item, _tokens.PercentageToken):
@@ -597,6 +789,148 @@ def _css_max(items):
     return result
 
 
+def _divide(left, right):
+    """IEEE ``left / right``."""
+    if right != 0:
+        return left / right
+    if left == 0 or math.isnan(left):
+        return math.nan
+    return left * _reciprocal(right)
+
+
+def _round(strategy, value, step):
+    """``round()`` (CSS Values 4, "Argument Ranges" of the stepped value
+    functions). ``fmod`` keeps the arithmetic exact for any step."""
+    step = abs(step)
+    if math.isnan(value) or math.isnan(step) or step == 0:
+        return math.nan
+    if math.isinf(value):
+        return math.nan if math.isinf(step) else value
+    negative = math.copysign(1.0, value) < 0
+    if math.isinf(step):
+        if strategy == "up" and value > 0:
+            return math.inf
+        if strategy == "down" and value < 0:
+            return -math.inf
+        return -0.0 if negative else 0.0
+    remainder = math.fmod(value, step)
+    if remainder == 0:
+        return value
+    toward_zero = value - remainder
+    away = toward_zero + math.copysign(step, value)
+    lower, upper = (away, toward_zero) if negative else (toward_zero, away)
+    # A zero multiple is 0+ below the value and 0- above it.
+    if lower == 0:
+        lower = 0.0
+    if upper == 0:
+        upper = -0.0
+    if strategy == "nearest":
+        return upper if upper - value <= value - lower else lower
+    if strategy == "up":
+        return upper
+    if strategy == "down":
+        return lower
+    return upper if negative else lower
+
+
+def _modulus(kind, left, right):
+    """``mod()`` takes the divisor's sign, ``rem()`` the dividend's."""
+    if math.isnan(left) or math.isnan(right) or right == 0 or math.isinf(left):
+        return math.nan
+    left_negative = math.copysign(1.0, left) < 0
+    right_negative = math.copysign(1.0, right) < 0
+    if math.isinf(right):
+        return math.nan if kind == "mod" and left_negative != right_negative else left
+    result = math.fmod(left, right)
+    if kind == "rem":
+        return result
+    if result == 0:
+        return math.copysign(0.0, right)
+    if (result < 0) != right_negative:
+        result += right
+    return result
+
+
+def _power(base, exponent):
+    odd = exponent.is_integer() and int(exponent) % 2 == 1
+    try:
+        return math.pow(base, exponent)
+    except OverflowError:
+        return -math.inf if base < 0 and odd else math.inf
+    except ValueError:
+        if base == 0:
+            return math.copysign(math.inf, base) if odd else math.inf
+        return math.nan
+
+
+def _natural_log(value):
+    if value == 0:
+        return -math.inf
+    return math.nan if value < 0 else math.log(value)
+
+
+def _trig(kind, value, is_angle):
+    if math.isinf(value) or math.isnan(value):
+        return math.nan
+    if is_angle:
+        if kind == "tan" and math.fmod(value, 180.0) in (90.0, -90.0):
+            # The asymptotes are exact in degrees, so follow the draft.
+            return math.inf if math.fmod(value, 360.0) in (90.0, -270.0) else -math.inf
+        # Reduce in degrees first, where it is exact.
+        value = math.radians(math.fmod(value, 360.0))
+    if kind == "sin":
+        return math.sin(value)
+    return math.cos(value) if kind == "cos" else math.tan(value)
+
+
+def _apply(kind, args, angle_argument=False):
+    """Evaluate one math function over evaluated arguments. Never raises."""
+    if kind == "min":
+        return _css_min(args)
+    if kind == "max":
+        return _css_max(args)
+    if kind == "clamp":
+        return _css_max([args[0], _css_min([args[1], args[2]])])
+    if any(math.isnan(arg) for arg in args):
+        return math.nan
+    first = args[0]
+    if kind.startswith("round-"):
+        return _round(kind[6:], first, args[1] if len(args) > 1 else 1.0)
+    if kind in ("mod", "rem"):
+        return _modulus(kind, first, args[1])
+    if kind == "abs":
+        return abs(first)
+    if kind == "sign":
+        return float(first) if first == 0 else math.copysign(1.0, first)
+    if kind in _TRIG:
+        return _trig(kind, first, angle_argument)
+    if kind in ("asin", "acos"):
+        if not -1.0 <= first <= 1.0:
+            return math.nan
+        return math.degrees(math.asin(first) if kind == "asin" else math.acos(first))
+    if kind == "atan":
+        return math.degrees(math.atan(first))
+    if kind == "atan2":
+        return math.degrees(math.atan2(first, args[1]))
+    if kind == "pow":
+        return _power(float(first), float(args[1]))
+    if kind == "sqrt":
+        return math.nan if first < 0 else math.sqrt(first)
+    if kind == "exp":
+        try:
+            return math.exp(first)
+        except OverflowError:
+            return math.inf
+    if kind == "log":
+        result = _natural_log(first)
+        if len(args) > 1:
+            result = _divide(result, _natural_log(args[1]))
+        return result
+    if kind == "hypot":
+        return math.hypot(*args)
+    raise TypeError(f"cannot resolve {kind!r}; compute the Calc first")
+
+
 def _evaluate(node, basis):
     """Evaluate a tree against a percentage basis, keeping IEEE semantics."""
     if isinstance(node, float):
@@ -628,14 +962,15 @@ def _evaluate(node, basis):
             value = _evaluate(child, basis)
             total = value if total is None else total * value
         return 0.0 if total is None else total
-    if kind == "min":
-        return _css_min([_evaluate(child, basis) for child in payload])
-    if kind == "max":
-        return _css_max([_evaluate(child, basis) for child in payload])
-    if kind == "clamp":
-        low, value, high = (_evaluate(child, basis) for child in payload)
-        return _css_max([low, _css_min([value, high])])
-    raise TypeError(f"cannot resolve {node!r}; compute the Calc first")
+    angle = kind in _TRIG and _is_angle(payload[0])
+    return _apply(kind, [_evaluate(child, basis) for child in payload], angle)
+
+
+def _is_angle(node):
+    """Whether a trigonometric argument is an angle; it is a number or an
+    angle, so any dimension (a percentage of an angle included) is one."""
+    node_type = _type_of(node)
+    return node_type is not None and node_type[0] != ()
 
 
 def _finalize(value, minimum, maximum):
@@ -669,7 +1004,7 @@ def resolve_calc(calc, basis):
     return _finalize(value, calc.minimum, calc.maximum)
 
 
-def _resolve_tree(node, resolve_length, percent_basis):
+def _resolve_tree(node, resolve_length, percent_basis, channels=None):
     """Replace length leaves with pixels (through ``resolve_length``) and
     percentages with their computed value when ``percent_basis`` is given."""
     if isinstance(node, float):
@@ -677,27 +1012,37 @@ def _resolve_tree(node, resolve_length, percent_basis):
     if isinstance(node, values.Percentage):
         if percent_basis is None:
             return node
-        return _clamp_finite(node.value * percent_basis / 100.0)
+        resolved = _clamp_finite(node.value * percent_basis / 100.0)
+        # The one angle basis is a full turn (gradient stops).
+        return Deg(resolved) if percent_basis == 360.0 else resolved
     if isinstance(node, values.Length):
         if resolve_length is None:
-            # A number-only context: type checking kept length leaves out.
-            raise AssertionError("length leaf in a number-only calculation")
-        return resolve_length(node)
+            # Evaluation without an element, such as ``calc(1in / 1px)`` in a
+            # color channel: parsing with ``constant=True`` leaves only
+            # absolute units.
+            return Px(_clamp_finite(node.value * ABSOLUTE_LENGTH_FACTORS[node.unit]))
+        return Px(resolve_length(node))
     if isinstance(node, values.Angle):
-        return values.angle_to_degrees(node)
+        return Deg(values.angle_to_degrees(node))
     if isinstance(node, values.Time):
         return values.time_to_seconds(node)
     if isinstance(node, values.Flex):
         return node.value
     kind, payload = node
-    if kind in ("sum", "product", "min", "max", "clamp"):
+    if kind == "channel":
+        return float(channels[payload])
+    if kind in _UNARY_OPERATORS:
         return (
             kind,
-            tuple(
-                _resolve_tree(child, resolve_length, percent_basis) for child in payload
-            ),
+            _resolve_tree(payload, resolve_length, percent_basis, channels),
         )
-    return (kind, _resolve_tree(payload, resolve_length, percent_basis))
+    return (
+        kind,
+        tuple(
+            _resolve_tree(child, resolve_length, percent_basis, channels)
+            for child in payload
+        ),
+    )
 
 
 def _wrap(kind, value):
@@ -706,6 +1051,14 @@ def _wrap(kind, value):
 
 
 def _simplify(node):
+    """:func:`_simplify_node`, marking a folded length or angle."""
+    kind, value = _simplify_node(node)
+    if kind == "number" and isinstance(node, tuple):
+        value = _tag(value, _type_of(node))
+    return kind, value
+
+
+def _simplify_node(node):
     """Simplify a resolved tree as far as computed-value time allows.
 
     Returns ``("number", float)`` (fully resolved; the float may be ``inf``
@@ -787,50 +1140,33 @@ def _simplify(node):
         # Two or more percentages, or a sub-tree factor: the product needs
         # its basis; keep it with simplified children.
         return "tree", ("product", tuple(simplified))
-    if kind in ("min", "max"):
-        combine = _css_min if kind == "min" else _css_max
-        numbers = []
-        simplified = []
-        for child in node[1]:
-            child_kind, value = _simplify(child)
-            simplified.append(_wrap(child_kind, value))
-            if child_kind != "number":
-                numbers = None
-                continue
-            if numbers is not None:
-                numbers.append(value)
-        if numbers is not None and numbers:
-            return "number", combine(numbers)
-        # Percentages block min/max simplification: a negative basis can
-        # flip the comparison (the draft's simplification note).
-        return "tree", (kind, tuple(simplified))
-    # clamp
+    # A math function folds when every argument did. Percentages block it,
+    # min() and max() included: a negative basis can flip a comparison (the
+    # draft's simplification note).
     numbers = []
     simplified = []
     for child in node[1]:
         child_kind, value = _simplify(child)
         simplified.append(_wrap(child_kind, value))
-        if child_kind != "number":
-            numbers = None
-            continue
-        if numbers is not None:
+        if child_kind == "number":
             numbers.append(value)
-    if numbers is not None and len(numbers) == 3:
-        return "number", _css_max([numbers[0], _css_min([numbers[1], numbers[2]])])
-    return "tree", ("clamp", tuple(simplified))
+    if len(numbers) == len(simplified):
+        angle = kind in _TRIG and _is_angle(node[1][0])
+        return "number", _apply(kind, numbers, angle)
+    return "tree", (kind, tuple(simplified))
 
 
 def _sanitize(node):
     """Clamp every scalar in a tree that will be stored in a computed
     ``Calc``: NaN to zero, infinities to the finite range."""
     if isinstance(node, float):
-        return _finite(node)
+        return type(node)(_finite(node))
     if isinstance(node, values.Percentage):
         return values.Percentage(_finite(node.value))
     kind, payload = node
-    if kind in ("sum", "product", "min", "max", "clamp"):
-        return (kind, tuple(_sanitize(child) for child in payload))
-    return (kind, _sanitize(payload))
+    if kind in _UNARY_OPERATORS:
+        return (kind, _sanitize(payload))
+    return (kind, tuple(_sanitize(child) for child in payload))
 
 
 def compute(calc, resolve_length, percent_basis):
@@ -1171,6 +1507,8 @@ def simplify_specified(node):
     if not isinstance(node, tuple):
         return _specified_leaf(node)
     kind, payload = node
+    if kind == "channel":
+        return node
     if kind == "sum":
         children = []
         for child in payload:
@@ -1193,9 +1531,45 @@ def simplify_specified(node):
             else:
                 children.append(simplified)
         return _product(children)
+    children = [simplify_specified(child) for child in payload]
     if kind in ("min", "max"):
-        return _min_max(kind, [simplify_specified(child) for child in payload])
-    return _clamp_node([simplify_specified(child) for child in payload])
+        return _min_max(kind, children)
+    if kind == "clamp":
+        return _clamp_node(children)
+    return _fold_function(kind, children)
+
+
+def _fold_function(kind, children):
+    """Evaluate a function whose arguments are all canonical numeric leaves;
+    font-relative and viewport units and percentages keep the function."""
+    args = []
+    units = set()
+    for child in children:
+        if isinstance(child, tuple):
+            break
+        if isinstance(child, float):
+            args.append(child)
+            units.add("")
+        elif isinstance(child, values.Length) and child.unit == "px":
+            args.append(child.value)
+            units.add("px")
+        elif isinstance(child, values.Angle) and child.unit == "deg":
+            args.append(child.value)
+            units.add("deg")
+        elif isinstance(child, values.Time) and child.unit == "s":
+            args.append(child.value)
+            units.add("s")
+        else:
+            break
+    if len(args) != len(children) or len(units) != 1:
+        return (kind, tuple(children))
+    unit = units.pop()
+    value = _apply(kind, args, unit == "deg")
+    if kind in _ARC or kind == "atan2":
+        return values.Angle(value, "deg")
+    if kind == "sign" or kind in _TRIG or not unit:
+        return value
+    return _leaf_from(_leaf_parts(children[0])[0], value)
 
 
 def is_flex(calc):

@@ -180,3 +180,40 @@ def test_golden_dump_bordered_inline_span() -> None:
         "styles=(solid, solid, solid, solid)\n"
         "DrawText (0, 28) 'there' font=(spleen-8x16@1, 16, w=400, normal) rgba(0, 0, 0, 255)"
     )
+
+
+@pytest.mark.parametrize(
+    ("declarations", "y", "thickness"),
+    [
+        # "auto": max(1, descent / 2) below the baseline, 1px thick.
+        ("", 14.0, 1.0),
+        # A thickness alone does not move the line.
+        ("text-decoration-thickness: 4px", 14.0, 4.0),
+        ("text-decoration: underline 4px", 14.0, 4.0),
+        # Percentages and em refer to the 16px font size.
+        ("text-decoration-thickness: 25%", 14.0, 4.0),
+        ("text-decoration-thickness: calc(25% - 1px)", 14.0, 3.0),
+        ("text-decoration-thickness: from-font", 14.0, 1.0),
+        # With an offset, the top of the line is that far below the baseline.
+        ("text-underline-offset: 5px", 17.5, 1.0),
+        ("text-underline-offset: 0.5em; text-decoration-thickness: 2px", 21.0, 2.0),
+        ("text-underline-offset: 25%", 16.5, 1.0),
+    ],
+)
+def test_underline_thickness_and_offset(declarations, y, thickness):
+    document = dom.parse(
+        f"<body style='margin:0'><p style='margin:0; text-decoration-line: underline;"
+        f" {declarations}'>ab</p>"
+    )
+    commands = renderer.Page(document, viewport_width=200).display_list()
+    lines = [command for command in commands if isinstance(command, DrawLine)]
+    assert {(line.start.y, line.thickness) for line in lines} == {(y, thickness)}
+
+
+def test_underline_offset_is_inherited_from_the_decorating_box():
+    document = dom.parse(
+        "<body style='margin:0'><div style='text-underline-offset: 5px'><u>ab</u></div>"
+    )
+    commands = renderer.Page(document, viewport_width=200).display_list()
+    lines = [command for command in commands if isinstance(command, DrawLine)]
+    assert {line.start.y for line in lines} == {17.5}

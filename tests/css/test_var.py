@@ -555,3 +555,81 @@ def test_substitution_keeps_escaped_function_names():
 def _ident(value):
     (token,) = parser.parse_component_value_list(value)
     return token
+
+
+# -- Step 11a: env() ----------------------------------------------------------
+
+
+def _env_style(style, html="<div><p>x</p></div>", selector="p"):
+    document = parse(html)
+    resolver = css.StyleResolver(author=css.parse_stylesheet(style))
+    return resolver.computed_style(document.query_selector(selector))
+
+
+@pytest.mark.parametrize(
+    ("declarations", "expected"),
+    [
+        ("width: env(safe-area-inset-top)", 0.0),
+        ("width: env(safe-area-inset-right, 5px)", 0.0),
+        ("width: calc(env(safe-area-inset-bottom) + 7px)", 7.0),
+        ("width: env(unknown, 5px)", 5.0),
+        ("width: env(unknown 1 2, 5px)", 5.0),
+        # The insets have no dimensions, so an index names another variable.
+        ("width: env(safe-area-inset-left 0, 5px)", 5.0),
+        # Names are case-sensitive.
+        ("width: env(SAFE-AREA-INSET-TOP, 5px)", 5.0),
+        ("width: ENV(safe-area-inset-top)", 0.0),
+        ("--a: 9px; width: env(unknown, var(--a))", 9.0),
+        ("width: var(--missing, env(unknown, 8px))", 8.0),
+        ("--a: env(safe-area-inset-top); width: var(--a)", 0.0),
+        ("--a: env(unknown, 4px); --b: var(--a); width: var(--b)", 4.0),
+        ("--a: env(unknown); width: var(--a, 3px)", 3.0),
+        # Invalid at computed-value time behaves as unset.
+        ("width: 1px; width: env(unknown)", "auto"),
+        # A fallback that refers to itself is a cycle.
+        ("--a: env(unknown, var(--a)); width: var(--a, 2px)", 2.0),
+    ],
+)
+def test_env_substitution(declarations, expected):
+    assert _env_style(f"p {{ {declarations} }}")["width"] == expected
+
+
+def test_env_in_a_shorthand_and_an_inherited_custom_property():
+    style = _env_style(
+        "div { --gap: env(safe-area-inset-top, 1px) } "
+        "p { margin: var(--gap) env(unknown, 3px) }"
+    )
+    assert [style[f"margin-{side}"] for side in ("top", "right")] == [0.0, 3.0]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "env()",
+        "env(, 1px)",
+        "env(1px)",
+        "env(a b)",
+        "env(a 1.5)",
+        "env(a -1)",
+        "env(initial)",
+        "env(default, 1px)",
+        "var(--x, env(2))",
+    ],
+)
+def test_a_malformed_env_is_invalid_at_parse_time(value):
+    assert properties.parse_declaration("width", value) is None
+    assert properties.parse_declaration("--a", value) is None
+    assert not css.supports.supports("width", value)
+
+
+def test_env_is_kept_by_supports_and_the_serializer():
+    assert css.supports.supports("width", "env(safe-area-inset-top)")
+    rule = css.parse_stylesheet("p { margin: env(a, 1px) 2px }").rules[0]
+    assert "margin: env(a, 1px) 2px;" in css.serialize.serialize_rule(rule)
+
+
+def test_env_fallback_respects_the_substitution_limit():
+    big = "1px " * 50_000
+    style = _env_style(f"p {{ --a: {big}; --b: env(x, var(--a) var(--a) var(--a)) }}")
+    assert "--a" in style
+    assert "--b" not in style

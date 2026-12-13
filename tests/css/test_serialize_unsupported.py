@@ -38,8 +38,8 @@ LIST_CASES = [
     ),
     # Unknown names are written lowercased, whatever the source case.
     (
-        "CONTAIN: Layout; -WEBKIT-Box-Shadow: 1px 2px",
-        "contain: Layout; -webkit-box-shadow: 1px 2px;",
+        "CONTAIN: Layout; -WEBKIT-Box-Flex: 1px 2px",
+        "contain: Layout; -webkit-box-flex: 1px 2px;",
     ),
     # Custom properties keep their case, valid or not; a malformed var()
     # makes even a custom property invalid at parse time.
@@ -215,7 +215,7 @@ _POOL = (
     "clip-path: inset(1px)",
     "transition: all .2s",
     "grid-template-columns: 1fr 1fr",
-    "-webkit-box-shadow: 1px 2px",
+    "-webkit-box-flex: 2",
     "zoom: 2",
     "color: color(--foo 1 0 0)",
     "display: flexy",

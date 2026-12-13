@@ -2141,3 +2141,123 @@ def test_deeply_nested_calc_in_shape_does_not_raise_recursion_error():
     for _ in range(80):
         expr = f"({expr})"
     assert properties.parse_declaration("clip-path", f"inset(calc({expr}))") is None
+
+
+# -- Step 11a: math functions, relative colours, env(), all, image-set() -------
+
+
+def _computed_p(declarations, rules=""):
+    sheet = css.parse_stylesheet(f"p {{ {declarations} }} {rules}")
+    resolver = css.StyleResolver(author=sheet)
+    return resolver.computed_style(parse("<p>x</p>").query_selector("p"))
+
+
+def _bounded(function, seconds=5.0):
+    start = time.perf_counter()
+    result = function()
+    assert time.perf_counter() - start < seconds
+    return result
+
+
+def _finite(value):
+    return isinstance(value, str) or abs(value) < float("inf")
+
+
+@pytest.mark.parametrize(
+    "function", ["abs(", "sqrt(", "sin(", "round(up, ", "hypot(", "calc("]
+)
+def test_deeply_nested_math_is_rejected_without_recursion(function):
+    value = function * DEPTH + "1" + ")" * DEPTH
+    style = _bounded(lambda: _computed_p(f"opacity: {value}; width: {value}"))
+    assert style["opacity"] == 1.0
+    assert style["width"] == "auto"
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "rgb(from " * DEPTH + "red" + " r g b)" * DEPTH,
+        "rgb(from " * 30 + "currentcolor" + " r g b)" * 30,
+        "contrast-color(" * DEPTH + "red" + ")" * DEPTH,
+    ],
+    ids=["too-deep", "currentcolor", "contrast"],
+)
+def test_deeply_nested_relative_colours(origin):
+    style = _bounded(lambda: _computed_p(f"color: {origin}; border-color: {origin}"))
+    serialize.serialize_computed("color", style["color"])
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "round(1px, 1e-300px)",
+        "round(1e300px, 1e-300px)",
+        "mod(1e300px, 1e-300px)",
+        "rem(-1e300px, 3e-300px)",
+        "calc(pow(1e300, 1e300) * 1px)",
+        "calc(exp(1e300) * 1px)",
+        "calc(log(-1) * 1px)",
+        "calc(sqrt(-1) * 1px)",
+        "calc(tan(90deg) * 1px)",
+        "calc(asin(2) / 1deg * 1px)",
+        "hypot(1e300px, 1e300px)",
+        "calc(sign(0px / 0) * 1px)",
+        "calc(pow(0, -1) * 1px)",
+        "round(to-zero, 1px, infinity * 1px)",
+    ],
+)
+def test_extreme_math_stays_finite(expression):
+    style = _computed_p(
+        f"margin-left: {expression}; width: {expression};"
+        f" color: rgb(from red calc({expression} / 1px) g b)"
+    )
+    for name in ("margin-left", "width"):
+        assert _finite(style[name]), (expression, style[name])
+        serialize.serialize_computed(name, style[name])
+
+
+def test_env_chains_that_grow_stay_within_the_size_limit():
+    links = "--v0: env(safe-area-inset-top) x;" + "".join(
+        f"--v{i}: var(--v{i - 1}) env(nope, var(--v{i - 1}));" for i in range(1, 64)
+    )
+    style = _bounded(lambda: _computed_p(links + "width: var(--v63)"))
+    assert style["width"] == "auto"
+
+
+def test_deeply_nested_env_fallbacks_do_not_recurse():
+    value = "env(nope, " * DEPTH + "1px" + ")" * DEPTH
+    _bounded(lambda: _computed_p(f"width: {value}; --x: {value}; height: var(--x)"))
+
+
+def test_thousands_of_all_declarations():
+    sheet = "".join(f".c{i} {{ all: unset; color: red }}" for i in range(2000))
+    declarations = "all: initial; " * 2000 + "all: revert; all: unset"
+    classes = " ".join(f"c{i}" for i in range(2000))
+
+    def run():
+        resolver = css.StyleResolver(
+            author=css.parse_stylesheet(f"{sheet} p {{ {declarations} }}")
+        )
+        element = parse(f'<p class="{classes}">x</p>').query_selector("p")
+        return resolver.computed_style(element)
+
+    assert _bounded(run)["display"] == "inline"
+
+
+def test_an_image_set_with_100_000_options():
+    options = ", ".join(f'"{i}.png" {i + 1}x' for i in range(100_000))
+
+    def run():
+        style = _computed_p(f"background-image: image-set({options})")
+        (image,) = style["background-image"]
+        serialize.serialize_computed("background-image", style["background-image"])
+        return css.select_image_option(image, 2.0)
+
+    assert _bounded(run, 20.0).image.value == "1.png"
+
+
+def test_deeply_nested_image_set_is_rejected():
+    value = "image-set(" * DEPTH + '"a"' + ")" * DEPTH
+    resolution = 'image-set("a" ' + "calc(" * DEPTH + "1x" + ")" * DEPTH + ")"
+    for text in (value, resolution):
+        assert properties.parse_declaration("background-image", text) is None

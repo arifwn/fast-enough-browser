@@ -49,6 +49,24 @@ Each shell module provides:
 
 It skips a shell whose probe fails and falls back, logging a warning, when `run` raises `ShellStartupError`. A shell named with `--shell` is tried alone. When nothing can run it raises `ShellUnavailableError` listing each shell with its reason. `ui.probe_shells()` backs `feb --list-shells`. Shells outside the platform list (for example a third-party KDE shell) are only used when named, until settings can choose a default.
 
+## Loading progress
+
+A slow page is acceptable, a page that is slow without saying why is not. Every shell, the terminal one included, has a status bar that names the current work and the resource it is for, so the user can see where the time goes:
+
+| Work | What the status bar names |
+| --- | --- |
+| Fetching | the URL of the resource |
+| Parsing a style sheet | the style sheet's URL, or that it is a `<style>` element of the page |
+| Decoding an image | the image's URL |
+| Running a script | the script's URL, or that it is an inline script |
+| Parsing the document, computing styles, layout, painting | the page |
+
+This needs support below `ui`, not designed yet:
+
+- The engine modules report when a piece of work starts and ends, through an optional callback the caller passes in. They never import `ui`, and reporting costs next to nothing when no callback is given. The event type is shared between modules, so it needs an ADR.
+- The start is reported before the work, so the status bar names the slow item while it is running, not after it has finished.
+- The status bar must be repainted while the engine is busy, so engine work cannot block the shell's event loop (see "Event loop" under "Open questions").
+
 ## Shell interface sketch
 
 Illustrative, not final.
@@ -102,7 +120,7 @@ Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `feb --l
 
 ## Roadmap
 
-1. Terminal shell plus a minimal page driver: open a URL, render with `TextBackend`, follow links with the keyboard. It needs no third-party dependency and exercises the whole pipeline. A lynx-style `--dump` mode for non-interactive use comes with it. Colors and text attributes come with it too, with capability detection and the `--color` override.
+1. Terminal shell plus a minimal page driver: open a URL, render with `TextBackend`, follow links with the keyboard. It needs no third-party dependency and exercises the whole pipeline. It includes the status bar with loading progress (see "Loading progress"), and the engine callbacks behind it. A lynx-style `--dump` mode for non-interactive use comes with it. Colors and text attributes come with it too, with capability detection and the `--color` override.
    - 1a. Terminal images as character-cell art (half blocks first, then braille, quadrants, sextants, ASCII), with the `--images` override. Needs the renderer's image decoders.
    - 1b. Terminal graphics protocols: real images inside text mode through kitty, iTerm2 and sixel, then pixel mode (`--render=pixels`), which shows the rasterized page and maps mouse input to page pixels. Needs `RasterBackend` with readable text.
 2. GNOME shell.
@@ -114,7 +132,7 @@ Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `feb --l
 ## Open questions
 
 - **Windows toolkit.** Deferred until the Windows shell is started ([ADR 0009](../adr/0009-platform-shells-extras-and-discovery.md)): plain `ctypes` Win32 (no dependency) or WinUI through the `winrt` packages, among others. Android likely needs its own approach (for example Kivy or BeeWare/Toga).
-- **Event loop.** Whether the page driver is built on `asyncio` with each shell integrating its toolkit loop, or the shell's loop drives the page with periodic ticks. This interacts with the sync/async question in [net.md](net.md).
+- **Event loop.** Whether the page driver is built on `asyncio` with each shell integrating its toolkit loop, or the shell's loop drives the page with periodic ticks. This interacts with the sync/async question in [net.md](net.md). Either way the status bar must keep updating during long engine work ("Loading progress"), which points to running that work outside the shell's loop, in a thread or a process.
 - **Headless driver location.** The page driver is needed by headless screenshots too, which should not require `ui`. It may belong in a small module of its own (for example `fastenough.driver`; `fastenough.browser` is taken by the launcher) that `ui` builds on.
 - Whether the chrome itself (address bar, tabs) is drawn with native widgets or rendered as HTML by `fastenough` itself.
 - **Terminal page colors.** A page's background colors can clash with the terminal's own theme (a dark terminal showing a white page). ADR 0012 allows full colors, foreground only, or none; which one is the default is open.

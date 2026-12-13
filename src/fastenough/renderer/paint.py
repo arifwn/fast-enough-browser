@@ -16,11 +16,15 @@ CSS 2.2 Appendix E painting order for the layout features supported today:
 Decoration line positions are derived from the declaring box's font metrics:
 
 - ``overline``: ``baseline - ascent + thickness / 2``
-- ``underline``: ``baseline + max(1.0, descent * 0.5)``
+- ``underline``: ``baseline + max(1.0, descent * 0.5)``, or with a
+  ``text-underline-offset``, the top of the line at ``baseline + offset``
 - ``line-through``: ``baseline - ascent * 0.35``
 
 where ``thickness`` for ``auto`` is ``1.0 * scale`` (1 CSS px scaled by the
-selected bitmap font's integer scale factor).
+selected bitmap font's integer scale factor); any other
+``text-decoration-thickness`` is used, at least 1px. ``from-font`` is
+``auto``, percentages refer to the font size, and
+``text-decoration-skip-ink`` and ``text-underline-position`` are not drawn.
 """
 
 from __future__ import annotations
@@ -62,6 +66,7 @@ from .fonts.bitmap import font_key, select_font_size
 from .fonts.metrics import TextMeasurer
 from .geometry import Edges, Point, Rect, Size
 from .images import Image
+from .images.decoder import BUILTIN_DECODERS
 from .layout.replaced import compute_image_draw_rect
 
 __all__ = ["paint_box_tree"]
@@ -79,6 +84,7 @@ class _ActiveDecoration:
     thickness: float
     ascent: float
     descent: float
+    offset: float | None = None  # text-underline-offset; None is "auto"
 
 
 def _font_spec(style: Mapping[str, Any]) -> tuple[FontSpec, int]:
@@ -156,6 +162,11 @@ def _bg_color_clip_rect(box: Box, style: Mapping[str, Any]) -> Rect:
     return _box_area(box, clip_kw)
 
 
+_DECODED_TYPES = frozenset(
+    mime for decoder in BUILTIN_DECODERS for mime in decoder.mime_types
+)
+
+
 def _resolve_bg_length(val: Any, basis: float) -> float:
     if isinstance(val, (int, float)):
         return float(val)
@@ -182,11 +193,15 @@ def _emit_background_layers(
         return
     bg_images = style.get("background-image", ())
     if not isinstance(bg_images, tuple) or not any(
-        isinstance(it, values.URL) for it in bg_images
+        isinstance(it, values.URL | values.ImageSet) for it in bg_images
     ):
         return
 
-    positions = style["background-position"]
+    xs = style["background-position-x"]
+    ys = style["background-position-y"]
+    positions = [
+        values.Position(xs[i % len(xs)], ys[i % len(ys)]) for i in range(len(bg_images))
+    ]
     sizes = style["background-size"]
     repeats = style["background-repeat"]
     origins = style["background-origin"]
@@ -195,6 +210,13 @@ def _emit_background_layers(
 
     for i in range(len(bg_images) - 1, -1, -1):
         item = bg_images[i]
+        density = 1.0
+        if isinstance(item, values.ImageSet):
+            # Pages are drawn at one pixel per CSS pixel.
+            option = values.select_image_option(item, 1.0, _DECODED_TYPES)
+            if option is None:
+                continue
+            item, density = option.image, option.dppx
         if not isinstance(item, values.URL):
             continue
         img = image_loader(item.value, item.base)
@@ -225,7 +247,7 @@ def _emit_background_layers(
             continue
 
         aw, ah = pos_area.width, pos_area.height
-        iw, ih = float(img.width), float(img.height)
+        iw, ih = img.width / density, img.height / density
         size_spec = sizes[i % len(sizes)]
         sx_is_auto = False
         sy_is_auto = False
@@ -436,17 +458,21 @@ def _emit_fieldset_box(
             commands.append(PopClip())
 
 
+def _decoration_length(value: Any, font_size: float) -> float | None:
+    """A computed thickness or offset in pixels, ``None`` for a keyword.
+    Percentages refer to the font size (1em)."""
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, values.Percentage):
+        return value.value / 100.0 * font_size
+    if isinstance(value, values.Calc):
+        return float(value.resolve(font_size))
+    return None
+
+
 def _resolve_thickness(style: Mapping[str, Any], font_size: float, scale: int) -> float:
-    raw = style.get("text-decoration-thickness", "auto")
-    if raw in ("auto", "from-font", None):
-        return float(scale)
-    if isinstance(raw, (int, float)):
-        return max(1.0, float(raw))
-    if isinstance(raw, values.Percentage):
-        return max(1.0, raw.value / 100.0 * font_size)
-    if isinstance(raw, values.Calc):
-        return max(1.0, float(raw.resolve(font_size)))
-    return float(scale)
+    length = _decoration_length(style.get("text-decoration-thickness"), font_size)
+    return float(scale) if length is None else max(1.0, length)
 
 
 def _extend_decorations(
@@ -476,6 +502,9 @@ def _extend_decorations(
                     thickness=thickness,
                     ascent=fm.ascent,
                     descent=fm.descent,
+                    offset=_decoration_length(
+                        style.get("text-underline-offset"), spec.size
+                    ),
                 )
             )
     if not added:
@@ -511,7 +540,11 @@ def _emit_decoration_lines(
         if dec.kind == "overline":
             y = baseline - dec.ascent + dec.thickness * 0.5
         elif dec.kind == "underline":
-            y = baseline + max(1.0, dec.descent * 0.5)
+            if dec.offset is None:
+                y = baseline + max(1.0, dec.descent * 0.5)
+            else:
+                # The offset is from the baseline to the top of the line.
+                y = baseline + dec.offset + dec.thickness * 0.5
         else:  # "line-through"
             y = baseline - dec.ascent * 0.35
         commands.append(

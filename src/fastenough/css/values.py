@@ -12,8 +12,8 @@ Types:
   lengths are plain ``float`` pixels (see :mod:`fastenough.css.cascade`).
 - :class:`Percentage` is a percentage; the renderer resolves it against the
   containing block.
-- :class:`Calc` is a math function value (``calc()``, ``min()``, ``max()``,
-  ``clamp()``): an immutable calculation tree plus the property's value
+- :class:`Calc` is a math function value (``calc()``, ``min()``,
+  ``round()``, ``sin()`` and the rest): an immutable calculation tree plus the property's value
   range. The private :mod:`fastenough.css._calc` parses, type-checks,
   simplifies and evaluates it; a computed ``Calc`` that still contains a
   percentage resolves against a basis through :meth:`Calc.resolve`.
@@ -40,15 +40,17 @@ Types:
   Images 3/4 gradient functions (including ``repeating-`` forms), with the
   normalized ``in ...`` interpolation text. :func:`parse_position` accepts
   the three- and four-value edge-offset forms; :func:`parse_image` accepts
-  ``url()`` and those six gradient functions, rejecting ``image-set()``,
+  ``url()`` and those six gradient functions, plus ``image-set()``, rejecting
   ``cross-fade()`` and any stop color the ``<color>`` parser does not know.
 - :class:`GenericFamily` is a generic font family keyword (``serif``,
   ``sans-serif``, ...); every other family name stays a ``str``.
 - Keywords are lowercase ``str`` and numbers are ``int``/``float``.
 
 Supported length units are the absolute units (``px``, ``cm``, ``mm``, ``q``,
-``in``, ``pt``, ``pc``), the font-relative units (``em``, ``rem``, ``ex``,
-``ch``) and the viewport units (``vw``, ``vh``, ``vmin``, ``vmax``). Unit
+``in``, ``pt``, ``pc``), the font-relative units (``em``, ``ex``, ``cap``,
+``ch``, ``ic``, ``lh`` and their root forms ``rem`` and so on) and the
+viewport units (``vw``, ``vh``, ``vi``, ``vb``, ``vmin``, ``vmax``, also with
+an ``s``, ``l`` or ``d`` prefix). Unit
 names are ASCII case-insensitive. A unitless zero is a valid length. Inside
 a math function there is no unitless zero (``calc(0 + 1px)`` is invalid),
 because numbers and lengths have different types there.
@@ -77,7 +79,8 @@ This module must not import ``dom``; it reads the component-value classes from
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+import sys
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -85,6 +88,7 @@ from . import parser as _parser
 from . import tokenizer as _tokens
 
 __all__ = [
+    "IMAGE_TYPES",
     "URL",
     "Angle",
     "AttrValue",
@@ -112,6 +116,8 @@ __all__ = [
     "GridLine",
     "GridSubgrid",
     "GridTrackList",
+    "ImageSet",
+    "ImageSetOption",
     "InsetShape",
     "Length",
     "LightDark",
@@ -127,6 +133,7 @@ __all__ = [
     "QuoteKeyword",
     "RadialGradient",
     "RectShape",
+    "RelativeColor",
     "ScrollSnapAlign",
     "ScrollSnapType",
     "ScrollbarColor",
@@ -156,6 +163,7 @@ __all__ = [
     "parse_transform_origin",
     "parse_url",
     "resolve_color",
+    "select_image_option",
     "serialize_color",
     "time_to_seconds",
 ]
@@ -367,6 +375,34 @@ class ColorMix:
 
 
 @dataclass(frozen=True, slots=True)
+class RelativeColor:
+    """The specified value of a relative color or of ``contrast-color()``
+    (CSS Color 5), resolved at computed-value time by :func:`resolve_color`.
+
+    ``function`` is ``"rgb"``, ``"hsl"``, ``"hwb"``, ``"lab"``, ``"lch"``,
+    ``"oklab"``, ``"oklch"``, ``"color"`` or ``"contrast-color"``, and
+    ``space`` the predefined space of ``color()``, else ``None``. ``origin``
+    is a specified color. ``channels`` holds three entries, each a channel
+    keyword or ``"none"`` (a ``str``), a ``float``, a :class:`Percentage`, an
+    :class:`Angle` or a :class:`Calc` that may use the channel keywords;
+    ``alpha`` is such an entry, or ``None`` when omitted (the origin's alpha).
+    ``contrast-color()`` has no channels.
+    """
+
+    function: str
+    space: str | None
+    origin: Any
+    channels: tuple = ()
+    alpha: Any = None
+
+    def __repr__(self) -> str:
+        return (
+            f"RelativeColor({self.function!r}, {self.space!r}, {self.origin!r}, "
+            f"{self.channels!r}, alpha={self.alpha!r})"
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class LightDark:
     """The specified value of ``light-dark(<color>, <color>)`` (CSS Color 5).
 
@@ -382,6 +418,12 @@ class LightDark:
 
     def __repr__(self) -> str:
         return f"LightDark({self.light!r}, {self.dark!r})"
+
+
+# The specified colors resolved at computed-value time, and every specified
+# color type that is not a plain ``Color``.
+DEFERRED_COLOR_TYPES = (ColorMix, LightDark, RelativeColor)
+MODERN_COLOR_TYPES = (ColorFunction, *DEFERRED_COLOR_TYPES)
 
 
 @dataclass(frozen=True, slots=True)
@@ -965,8 +1007,16 @@ class BasicShapeBox:
 # Length units. Conversion factors are applied by the cascade; this table is
 # only the set of units the value syntax accepts.
 ABSOLUTE_LENGTH_UNITS = frozenset({"px", "cm", "mm", "q", "in", "pt", "pc"})
-FONT_RELATIVE_LENGTH_UNITS = frozenset({"em", "rem", "ex", "ch"})
-VIEWPORT_LENGTH_UNITS = frozenset({"vw", "vh", "vmin", "vmax"})
+FONT_RELATIVE_LENGTH_UNITS = frozenset(
+    {"em", "rem", "ex", "rex", "cap", "rcap", "ch", "rch", "ic", "ric", "lh", "rlh"}
+)
+# The viewport units, with their small (``s``), large (``l``) and dynamic
+# (``d``) forms (CSS Values 4).
+VIEWPORT_LENGTH_UNITS = frozenset(
+    size + unit
+    for size in ("", "s", "l", "d")
+    for unit in ("vw", "vh", "vi", "vb", "vmin", "vmax")
+)
 LENGTH_UNITS = (
     ABSOLUTE_LENGTH_UNITS | FONT_RELATIVE_LENGTH_UNITS | VIEWPORT_LENGTH_UNITS
 )
@@ -1488,6 +1538,16 @@ def parse_color(
         return _parse_hex(item.value)
     if isinstance(item, _parser.Function):
         name = _ascii_lower(item.name)
+        if name in _RELATIVE_FUNCTIONS:
+            arguments = _significant(item.arguments)
+            if arguments and _keyword(arguments[0]) == "from":
+                function_name = _RELATIVE_FUNCTIONS[name]
+                return _parse_relative(function_name, arguments[1:], _depth)
+        if name == "contrast-color":
+            origin = parse_color(item.arguments, _depth + 1)
+            if origin is None:
+                return None
+            return RelativeColor("contrast-color", None, origin)
         if name in ("rgb", "rgba"):
             return _parse_rgb(item)
         if name in ("hsl", "hsla"):
@@ -1523,6 +1583,222 @@ def _parse_light_dark(function, depth):
     if light is None or dark is None:
         return None
     return LightDark(light, dark)
+
+
+# -- Relative colors (CSS Color 5 section 4) ------------------------------------
+
+_RELATIVE_FUNCTIONS = {
+    "rgb": "rgb",
+    "rgba": "rgb",
+    "hsl": "hsl",
+    "hsla": "hsl",
+    "hwb": "hwb",
+    "lab": "lab",
+    "lch": "lch",
+    "oklab": "oklab",
+    "oklch": "oklch",
+    "color": "color",
+}
+
+# function -> its channels as (keyword, percentage reference, minimum,
+# maximum); a reference of None marks a <hue>. The keyword's value is the
+# origin channel on the same scale. Unlike an absolute rgb(), a relative one is
+# not clamped to its gamut.
+_RELATIVE_CHANNELS = {
+    "rgb": (
+        ("r", 255.0, None, None),
+        ("g", 255.0, None, None),
+        ("b", 255.0, None, None),
+    ),
+    "hsl": (
+        ("h", None, None, None),
+        ("s", 100.0, 0.0, None),
+        ("l", 100.0, None, None),
+    ),
+    "hwb": (
+        ("h", None, None, None),
+        ("w", 100.0, None, None),
+        ("b", 100.0, None, None),
+    ),
+    "lab": (
+        ("l", 100.0, 0.0, 100.0),
+        ("a", 125.0, None, None),
+        ("b", 125.0, None, None),
+    ),
+    "lch": (
+        ("l", 100.0, 0.0, 100.0),
+        ("c", 150.0, 0.0, None),
+        ("h", None, None, None),
+    ),
+    "oklab": (
+        ("l", 1.0, 0.0, 1.0),
+        ("a", 0.4, None, None),
+        ("b", 0.4, None, None),
+    ),
+    "oklch": (
+        ("l", 1.0, 0.0, 1.0),
+        ("c", 0.4, 0.0, None),
+        ("h", None, None, None),
+    ),
+    "color": (
+        ("r", 1.0, None, None),
+        ("g", 1.0, None, None),
+        ("b", 1.0, None, None),
+    ),
+}
+_XYZ_CHANNELS = (
+    ("x", 1.0, None, None),
+    ("y", 1.0, None, None),
+    ("z", 1.0, None, None),
+)
+_ALPHA_CHANNEL = ("alpha", 1.0, 0.0, 1.0)
+
+
+def _relative_channels(function, space):
+    if space is not None and space.startswith("xyz"):
+        return _XYZ_CHANNELS
+    return _RELATIVE_CHANNELS[function]
+
+
+def _parse_relative(function, tokens, depth):
+    """``<function>(from <color> ...)`` after the ``from``."""
+    if not tokens:
+        return None
+    origin = parse_color([tokens[0]], depth + 1)
+    if origin is None:
+        return None
+    rest = tokens[1:]
+    space = None
+    if function == "color":
+        if not rest or _keyword(rest[0]) not in _COLOR_FUNCTION_SPACES_IMPLEMENTED:
+            return None
+        space = _keyword(rest[0])
+        if space == "xyz":
+            space = "xyz-d65"
+        rest = rest[1:]
+    alpha_token = None
+    if len(rest) == 5:
+        separator = rest[3]
+        if not (isinstance(separator, _tokens.DelimToken) and separator.value == "/"):
+            return None
+        alpha_token = rest[4]
+        rest = rest[:3]
+    if len(rest) != 3:
+        return None
+    specs = _relative_channels(function, space)
+    names = {spec[0] for spec in specs} | {"alpha"}
+    channels = [
+        _relative_entry(token, names, hue=spec[1] is None)
+        for token, spec in zip(rest, specs, strict=True)
+    ]
+    alpha = None
+    if alpha_token is not None:
+        alpha = _relative_entry(alpha_token, names, hue=False)
+        if alpha is None:
+            return None
+    if any(entry is None for entry in channels):
+        return None
+    return RelativeColor(function, space, origin, tuple(channels), alpha)
+
+
+def _relative_entry(token, names, *, hue):
+    """One specified channel of a relative color, or ``None``."""
+    if isinstance(token, _tokens.IdentToken):
+        name = _ascii_lower(token.value)
+        return name if name == "none" or name in names else None
+    if isinstance(token, _tokens.NumberToken):
+        return float(token.value)
+    if isinstance(token, _tokens.PercentageToken):
+        return None if hue else Percentage(float(token.value))
+    if isinstance(token, _tokens.DimensionToken):
+        unit = _ascii_lower(token.unit)
+        return Angle(float(token.value), unit) if hue and unit in ANGLE_UNITS else None
+    if isinstance(token, _parser.Function):
+        from . import _calc
+
+        bound = _calc.bind_channels(token, names)
+        contexts = (_calc.ANGLE, _calc.NUMBER) if hue else (_calc.NUMBER_OR_PERCENTAGE,)
+        for context in contexts:
+            calc = _calc.parse(bound, context, constant=True)
+            if calc is not None:
+                return calc
+    return None
+
+
+def _relative_value(entry, origin, reference, minimum, maximum):
+    """Evaluate one channel against the origin's ``{keyword: value}``."""
+    if isinstance(entry, str):
+        # A keyword alone carries a missing component forward.
+        if entry == "none" or origin[entry] is None:
+            return None
+        value = origin[entry]
+    elif isinstance(entry, float):
+        value = entry
+    elif isinstance(entry, Percentage):
+        value = entry.value * reference / 100.0
+    elif isinstance(entry, Angle):
+        value = angle_to_degrees(entry)
+    else:
+        from . import _calc
+
+        # In a math function a missing component is zero.
+        known = {name: item or 0.0 for name, item in origin.items()}
+        value = _calc.numeric_value(entry, known)
+        if _calc.result_category(entry) == "percentage":
+            value = value * reference / 100.0
+    if minimum is not None and value < minimum:
+        value = minimum
+    if maximum is not None and value > maximum:
+        value = maximum
+    return max(-sys.float_info.max, min(value, sys.float_info.max))
+
+
+def _contrast_color(color):
+    """Black or white, whichever contrasts more (WCAG 2.1), white on a tie."""
+    channels, _alpha = _channels_in_space(color, "srgb-linear")
+    red, green, blue = (min(max(item or 0.0, 0.0), 1.0) for item in channels)
+    luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+    if 1.05 / (luminance + 0.05) >= (luminance + 0.05) / 0.05:
+        return Color(255, 255, 255)
+    return Color(0, 0, 0)
+
+
+def _resolve_relative(color, origin):
+    """The computed color of a :class:`RelativeColor` with a resolved origin."""
+    if color.function == "contrast-color":
+        return _contrast_color(origin)
+    function = color.function
+    target = "srgb" if function == "rgb" else color.space or function
+    specs = _relative_channels(function, color.space)
+    channels, origin_alpha = _channels_in_space(origin, target)
+    scale = 255.0 if function == "rgb" else 1.0
+    known = {
+        spec[0]: None if item is None else item * scale
+        for spec, item in zip(specs, channels, strict=True)
+    }
+    known["alpha"] = origin_alpha
+    hue = known.get("h")
+    if hue is not None and 360.0 - hue < 1e-6:
+        # Rounding noise of a hue of zero.
+        known["h"] = 0.0
+    result = [
+        _relative_value(entry, known, *spec[1:])
+        for entry, spec in zip(color.channels, specs, strict=True)
+    ]
+    if color.alpha is None:
+        alpha = origin_alpha
+    else:
+        alpha = _relative_value(color.alpha, known, *_ALPHA_CHANNEL[1:])
+    if function == "rgb":
+        channels = tuple(None if item is None else item / 255.0 for item in result)
+        return ColorFunction("srgb", channels, alpha)
+    # A missing component keeps hsl() and hwb() in their own space.
+    if function in ("hsl", "hwb") and None not in (*result, alpha):
+        convert = _hsl_to_srgb if function == "hsl" else _hwb_to_srgb
+        return ColorFunction("srgb", convert(*result), alpha)
+    if function in ("lch", "oklch") and result[2] is not None:
+        result[2] %= 360.0
+    return ColorFunction(target, tuple(result), alpha)
 
 
 # -- CSS Color 4 and 5: modern colors and color-mix() (road map step 9c) --------
@@ -1799,7 +2075,7 @@ def _lab_to_xyz(lab):
 
 def _xyz_to_oklab(xyz):
     lms = _multiply(_MATRICES["xyz_to_lms"], xyz)
-    return _multiply(_MATRICES["lms_to_oklab"], tuple(v ** (1 / 3) for v in lms))
+    return _multiply(_MATRICES["lms_to_oklab"], tuple(math.cbrt(v) for v in lms))
 
 
 def _oklab_to_xyz(oklab):
@@ -1827,7 +2103,9 @@ def _srgb_to_hsl(channels):
     minimum = min(channels)
     lightness = (maximum + minimum) / 2
     delta = maximum - minimum
-    if delta == 0:
+    # A gray that went through XYZ differs between its channels only by the
+    # rounding noise, and must stay achromatic (its hue is then missing).
+    if delta < 1e-9:
         return (0.0, 0.0, lightness)
     saturation = delta / (1 - abs(2 * lightness - 1))
     if maximum == red:
@@ -1836,7 +2114,12 @@ def _srgb_to_hsl(channels):
         hue = (blue - red) / delta + 2
     else:
         hue = (red - green) / delta + 4
-    return (hue * 60.0, saturation, lightness)
+    if saturation < 0:
+        # Out of gamut: the same color has a positive saturation on the
+        # opposite hue (CSS Color 4's sample code).
+        saturation = -saturation
+        hue += 3
+    return ((hue * 60.0) % 360.0, saturation, lightness)
 
 
 def _hwb_to_srgb(hue, white, black):
@@ -1870,7 +2153,8 @@ def _to_xyz(channels, space):
     if space == "a98-rgb":
         return _multiply(_MATRICES["a98_to_xyz"], _lin_a98(channels))
     if space == "prophoto-rgb":
-        return _multiply(_MATRICES["prophoto_to_xyz"], _lin_prophoto(channels))
+        xyz = _multiply(_MATRICES["prophoto_to_xyz"], _lin_prophoto(channels))
+        return _multiply(_MATRICES["d50_to_d65"], xyz)
     if space == "rec2020":
         return _multiply(_MATRICES["rec2020_to_xyz"], _lin_rec2020(channels))
     if space in ("xyz", "xyz-d65"):
@@ -1915,6 +2199,7 @@ def _from_xyz(xyz, space):
     if space == "a98-rgb":
         return _gam_a98(_multiply(_MATRICES["xyz_to_a98"], xyz))
     if space == "prophoto-rgb":
+        xyz = _multiply(_MATRICES["d65_to_d50"], xyz)
         return _gam_prophoto(_multiply(_MATRICES["xyz_to_prophoto"], xyz))
     if space == "rec2020":
         return _gam_rec2020(_multiply(_MATRICES["xyz_to_rec2020"], xyz))
@@ -1984,7 +2269,11 @@ def _channels_in_space(color, space):
     assert isinstance(color, ColorFunction)
     if color.space == space:
         return tuple(color.channels), color.alpha
-    source = tuple(0.0 if item is None else item for item in color.channels)
+    # A specified or relative channel has no upper bound, and the transfer
+    # functions raise on overflow, so convert within a generous one.
+    source = tuple(
+        0.0 if item is None else max(-1e12, min(item, 1e12)) for item in color.channels
+    )
     if color.space in ("lch", "oklch") and color.channels[2] is None:
         source = (source[0], source[1], 0.0)
     if color.space in ("hwb", "hsl") and color.channels[0] is None:
@@ -2067,9 +2356,7 @@ def _from_space(channels, alpha, space):
 
 def is_color(value: Any) -> bool:
     """Whether ``value`` is a color this engine understands."""
-    return isinstance(value, (Color, ColorFunction, ColorMix, LightDark)) or (
-        value == "currentcolor"
-    )
+    return isinstance(value, (Color, *MODERN_COLOR_TYPES)) or (value == "currentcolor")
 
 
 def _hue_interpolation(start, end, method):
@@ -2233,6 +2520,11 @@ def resolve_color(
         return currentcolor
     if isinstance(color, ColorMix):
         return mix_colors(color, currentcolor, dark=dark)
+    if isinstance(color, RelativeColor):
+        origin = resolve_color(color.origin, currentcolor, dark=dark)
+        if origin is None:
+            return None
+        return _resolve_relative(color, origin)
     return color
 
 
@@ -2257,7 +2549,7 @@ def _math_value(token, reference, minimum=None, maximum=None):
     """A math function in a color channel; percentages use ``reference``."""
     from . import _calc
 
-    calc = _calc.parse(token, _calc.NUMBER_OR_PERCENTAGE)
+    calc = _calc.parse(token, _calc.NUMBER_OR_PERCENTAGE, constant=True)
     if calc is None:
         return None
     category = _calc.result_category(calc)
@@ -2303,10 +2595,10 @@ def _hue_channel(token):
     if isinstance(token, _parser.Function):
         from . import _calc
 
-        calc = _calc.parse(token, _calc.ANGLE)
+        calc = _calc.parse(token, _calc.ANGLE, constant=True)
         if calc is not None:
             return _calc.numeric_value(calc)
-        calc = _calc.parse(token, _calc.NUMBER)
+        calc = _calc.parse(token, _calc.NUMBER, constant=True)
         if calc is not None:
             return _calc.numeric_value(calc)
     return _INVALID
@@ -2417,7 +2709,7 @@ def _percentage_value(token):
         name = _ascii_lower(token.name)
         if name not in _calc.MATH_FUNCTIONS:
             return None
-        calc = _calc.parse(token, _calc.PERCENTAGE)
+        calc = _calc.parse(token, _calc.PERCENTAGE, constant=True)
         if calc is None:
             return None
         return _clamp(_calc.numeric_value(calc), 0.0, 100.0)
@@ -2578,7 +2870,35 @@ def _serialize_color_mix(mix) -> str:
     return f"color-mix({prefix}{', '.join(arguments)})"
 
 
-def serialize_color(color: Color | ColorFunction | ColorMix | LightDark | str) -> str:
+def _relative_entry_text(entry):
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, float):
+        return _format_number(entry)
+    if isinstance(entry, Percentage):
+        return _format_number(entry.value) + "%"
+    if isinstance(entry, Angle):
+        return _format_number(entry.value) + entry.unit
+    from . import serialize
+
+    return serialize.serialize_math_function(entry)
+
+
+def _serialize_relative(color):
+    if color.function == "contrast-color":
+        return f"contrast-color({serialize_color(color.origin)})"
+    parts = ["from", serialize_color(color.origin)]
+    if color.space is not None:
+        parts.append(color.space)
+    parts.extend(_relative_entry_text(entry) for entry in color.channels)
+    if color.alpha is not None:
+        parts.extend(("/", _relative_entry_text(color.alpha)))
+    return f"{color.function}({' '.join(parts)})"
+
+
+def serialize_color(
+    color: Color | ColorFunction | ColorMix | LightDark | RelativeColor | str,
+) -> str:
     """Serialize a color the way CSSOM serializes an sRGB value.
 
     Integer channels print without a decimal point; alpha 1 uses ``rgb()``,
@@ -2593,6 +2913,8 @@ def serialize_color(color: Color | ColorFunction | ColorMix | LightDark | str) -
         return _serialize_color_function(color)
     if isinstance(color, ColorMix):
         return _serialize_color_mix(color)
+    if isinstance(color, RelativeColor):
+        return _serialize_relative(color)
     if isinstance(color, LightDark):
         return (
             f"light-dark({serialize_color(color.light)}, {serialize_color(color.dark)})"
@@ -2785,7 +3107,9 @@ def _easing_number(item, minimum=None, maximum=None):
     if isinstance(item, _parser.Function):
         from . import _calc
 
-        calc = _calc.parse(item, _calc.NUMBER, minimum=minimum, maximum=maximum)
+        calc = _calc.parse(
+            item, _calc.NUMBER, minimum=minimum, maximum=maximum, constant=True
+        )
         if calc is None:
             return None
         return _calc.numeric_value(calc) + 0.0
@@ -2802,7 +3126,7 @@ def _easing_integer(item, minimum):
     if isinstance(item, _parser.Function):
         from . import _calc
 
-        calc = _calc.parse(item, _calc.NUMBER)
+        calc = _calc.parse(item, _calc.NUMBER, constant=True)
         if calc is None:
             return None
         value = math.floor(_calc.numeric_value(calc) + 0.5)
@@ -2817,7 +3141,7 @@ def _easing_percentage(item):
     if isinstance(item, _parser.Function):
         from . import _calc
 
-        calc = _calc.parse(item, _calc.PERCENTAGE)
+        calc = _calc.parse(item, _calc.PERCENTAGE, constant=True)
         if calc is None:
             return None
         return _calc.numeric_value(calc) + 0.0
@@ -3542,10 +3866,10 @@ def _length_percentage_has_percentage(value):
             if isinstance(node, Percentage):
                 return True
             if isinstance(node, tuple):
-                if node and node[0] in ("sum", "product", "min", "max", "clamp"):
-                    stack.extend(node[1])
-                else:
+                if node and node[0] in ("negate", "invert"):
                     stack.append(node[1])
+                else:
+                    stack.extend(node[1])
         return False
     return False
 
@@ -3693,14 +4017,181 @@ def parse_url(component_values: Sequence[Any]) -> URL | None:
     return None
 
 
+# Resolution units, in dots per CSS pixel.
+_RESOLUTION_UNITS = {"x": 1.0, "dppx": 1.0, "dpi": 1 / 96.0, "dpcm": 2.54 / 96.0}
+_IMAGE_SET_NAMES = frozenset({"image-set", "-webkit-image-set"})
+
+
+@dataclass(frozen=True, slots=True)
+class ImageSetOption:
+    """One ``image-set()`` option.
+
+    ``image`` is a :class:`URL` (also for an option written as a string) or a
+    gradient. ``resolution`` is in ``unit`` (``"x"``, ``"dppx"``, ``"dpi"``
+    or ``"dpcm"``) as written, and in ``dppx`` in a computed value; an
+    option without one is ``1x``. ``calc`` marks a resolution written as a
+    math function, which is evaluated at parse time, to ``dppx``. ``type``
+    is the ``type()`` string or ``None``.
+    """
+
+    image: object
+    resolution: float = 1.0
+    unit: str = "x"
+    type: str | None = None
+    calc: bool = False
+
+    @property
+    def dppx(self) -> float:
+        """The resolution in dots per CSS pixel, never negative."""
+        return max(0.0, self.resolution * _RESOLUTION_UNITS[self.unit])
+
+
+@dataclass(frozen=True, slots=True)
+class ImageSet:
+    """An ``image-set()`` (CSS Images 4): its options, in the order written."""
+
+    options: tuple[ImageSetOption, ...]
+
+
+def select_image_option(
+    image_set: ImageSet,
+    resolution: float = 1.0,
+    supported_types: Collection[str] = (),
+) -> ImageSetOption | None:
+    """The option of ``image_set`` to show at ``resolution`` dots per pixel.
+
+    CSS Images 4 leaves the choice to the user agent. Options with a
+    ``type()`` not in ``supported_types`` (MIME types, compared without
+    parameters and ASCII case-insensitively) are dropped, as are options of
+    resolution 0. Of the rest, the one with the lowest resolution that is at
+    least ``resolution`` wins, else the one with the highest; the first of
+    equals wins. ``None`` when nothing is left.
+    """
+    supported = {_ascii_lower(name) for name in supported_types}
+    best = None
+    best_key = None
+    for option in image_set.options:
+        if option.type is not None:
+            essence = _ascii_lower(option.type.partition(";")[0].strip(" \t\n\r\f"))
+            if essence not in supported:
+                continue
+        density = option.dppx
+        if density <= 0.0:
+            continue
+        enough = density >= resolution
+        key = (not enough, density if enough else -density)
+        if best_key is None or key < best_key:
+            best, best_key = option, key
+    return best
+
+
+def _parse_resolution(item):
+    """``(value, unit, is_math)`` for a ``<resolution>``, or ``None``."""
+    if isinstance(item, _tokens.DimensionToken):
+        unit = _ascii_lower(item.unit)
+        if unit not in _RESOLUTION_UNITS or item.value < 0:
+            return None
+        return float(item.value), unit, False
+    if not isinstance(item, _parser.Function):
+        return None
+    from . import _calc
+
+    if _ascii_lower(item.name) not in _calc.MATH_FUNCTIONS:
+        return None
+    converted = _as_angles(item, 0)
+    if converted is None:
+        return None
+    calc = _calc.parse(converted, _calc.ANGLE, constant=True)
+    if calc is None:
+        return None
+    return _calc.numeric_value(calc), "dppx", True
+
+
+def _as_angles(item, depth):
+    """``item`` with its resolutions rewritten as ``deg`` in ``dppx`` units.
+
+    Resolutions are constants, so a math function over them is type checked
+    and evaluated as one over angles. Real angles and other dimensions are
+    not allowed, and give ``None``.
+    """
+    if isinstance(item, _tokens.DimensionToken):
+        factor = _RESOLUTION_UNITS.get(_ascii_lower(item.unit))
+        if factor is None:
+            return None
+        value = item.value * factor
+        return _tokens.DimensionToken(value, False, "deg", repr(value))
+    if isinstance(item, _parser.Function | _parser.SimpleBlock):
+        if depth > 32:
+            return None
+        children = item.arguments if isinstance(item, _parser.Function) else item.value
+        converted = []
+        for child in children:
+            child = _as_angles(child, depth + 1)
+            if child is None:
+                return None
+            converted.append(child)
+        if isinstance(item, _parser.Function):
+            return _parser.Function(item.name, converted)
+        return _parser.SimpleBlock(item.token, converted)
+    return item
+
+
+def _parse_image_set(function):
+    """``image-set([ <image> | <string> ] [ <resolution> || type() ]?#)``."""
+    options = []
+    segments = [[]]
+    for item in function.arguments:
+        if getattr(item, "type", None) == "comma":
+            segments.append([])
+        else:
+            segments[-1].append(item)
+    for segment in segments:
+        parts = _significant(segment)
+        if not 1 <= len(parts) <= 3:
+            return None
+        first = parts[0]
+        if isinstance(first, _tokens.StringToken):
+            image = URL(first.value)
+        elif (
+            isinstance(first, _parser.Function)
+            and _ascii_lower(first.name) in _IMAGE_SET_NAMES
+        ):
+            return None
+        else:
+            image = parse_image([first])
+            if image is None or image == "none":
+                return None
+        resolution = None
+        mime = None
+        for part in parts[1:]:
+            if isinstance(part, _parser.Function) and _ascii_lower(part.name) == "type":
+                arguments = _strip(part.arguments)
+                if (
+                    mime is not None
+                    or len(arguments) != 1
+                    or not isinstance(arguments[0], _tokens.StringToken)
+                ):
+                    return None
+                mime = arguments[0].value
+            else:
+                if resolution is not None:
+                    return None
+                resolution = _parse_resolution(part)
+                if resolution is None:
+                    return None
+        value, unit, is_math = resolution or (1.0, "x", False)
+        options.append(ImageSetOption(image, value, unit, mime, is_math))
+    return ImageSet(tuple(options))
+
+
 def parse_image(
     component_values: Sequence[Any],
-) -> URL | LinearGradient | RadialGradient | ConicGradient | str | None:
-    """Parse one ``<image>``: ``url()`` or a CSS Images 3/4 gradient.
+) -> URL | LinearGradient | RadialGradient | ConicGradient | ImageSet | str | None:
+    """Parse one ``<image>``: ``url()``, ``image-set()`` or a gradient.
 
-    Returns :class:`URL`, :class:`LinearGradient`, :class:`RadialGradient` or
-    :class:`ConicGradient`, or ``None``. ``image-set()`` and ``cross-fade()``
-    are not supported yet. A stop color this engine cannot parse (``oklch()``,
+    Returns :class:`URL`, :class:`LinearGradient`, :class:`RadialGradient`,
+    :class:`ConicGradient` or :class:`ImageSet`, or ``None``.
+    ``cross-fade()`` is not supported yet. A stop color this engine cannot parse (``oklch()``,
     ``color-mix()``) makes the whole value invalid.
     """
     if component_values is None:
@@ -3715,5 +4206,11 @@ def parse_image(
     if url is not None:
         return url
     if isinstance(item, _parser.Function):
-        return _parse_gradient(item, _ascii_lower(item.name))
+        name = _ascii_lower(item.name)
+        if name in _IMAGE_SET_NAMES:
+            return _parse_image_set(item)
+        return _parse_gradient(item, name)
     return None
+
+
+IMAGE_TYPES = (URL, LinearGradient, RadialGradient, ConicGradient, ImageSet)

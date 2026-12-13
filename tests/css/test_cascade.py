@@ -9,6 +9,7 @@ from fastenough.css import parser as css_parser
 from fastenough.css import properties, values
 from fastenough.css.cascade import MatchedRule
 from fastenough.css.stylesheet import MediaRule, Origin, StyleRule, SupportsRule
+from fastenough.dom import parse
 
 SVG_NAMESPACE = "http://www.w3.org/2000/svg"
 
@@ -1519,3 +1520,142 @@ def test_9i_logical_cascade_fuzz_matches_bruteforce_reference():
         for log_name, phys_name in l2p.items():
             if log_name in group_props:
                 assert computed[log_name] == computed[phys_name]
+
+
+# -- Step 11a: the all shorthand ---------------------------------------------
+
+
+def _all_style(sheet, html="<div style='color: red'><button id=t>b</button></div>"):
+    resolver = css.StyleResolver(author=css.parse_stylesheet(sheet))
+    return resolver.computed_style(parse(html).query_selector("#t"))
+
+
+def test_all_covers_every_longhand_but_direction_and_unicode_bidi():
+    covered = properties.SHORTHANDS["all"].longhands
+    assert set(properties.LONGHANDS) - set(covered) == {"direction", "unicode-bidi"}
+    assert set(properties.parse_declaration("all", "unset")) == set(covered)
+    assert properties.parse_declaration("all", "none") is None
+    assert properties.parse_declaration("all", "unset unset") is None
+    assert css.supports.supports("all", "revert-layer")
+    assert not css.supports.supports("all", "red")
+
+
+@pytest.mark.parametrize(
+    ("sheet", "name", "expected"),
+    [
+        # Against the user-agent sheet's button rules.
+        ("button { all: unset }", "display", "inline"),
+        ("button { all: unset }", "padding-left", 0.0),
+        ("button { all: unset }", "color", values.Color(255, 0, 0)),
+        ("button { all: initial }", "color", values.Color(0, 0, 0)),
+        ("button { all: inherit }", "display", "block"),
+        ("button { all: revert }", "display", "inline-block"),
+        # Order, importance and specificity, both ways round.
+        ("button { margin-left: 3px } button { all: unset }", "margin-left", 0.0),
+        ("button { all: unset } button { margin-left: 3px }", "margin-left", 3.0),
+        ("button { all: unset; margin-left: 3px }", "margin-left", 3.0),
+        ("button { margin-left: 3px; all: unset }", "margin-left", 0.0),
+        ("button { margin-left: 3px !important; all: unset }", "margin-left", 3.0),
+        (
+            "button { all: unset !important } #t { margin-left: 3px }",
+            "margin-left",
+            0.0,
+        ),
+        ("#t { margin: 3px } button { all: unset }", "margin-left", 3.0),
+        # revert rolls back to the user-agent origin for every longhand.
+        ("button { margin-left: 3px } #t { all: revert }", "margin-left", 0.0),
+        # revert-layer to the layer below.
+        (
+            (
+                "@layer a { button { margin-left: 3px } } "
+                "@layer b { button { all: revert-layer } }"
+            ),
+            "margin-left",
+            3.0,
+        ),
+        (
+            "@layer a, b; @layer b { #t { all: unset } } button { width: 4px }",
+            "width",
+            4.0,
+        ),
+        # Logical longhands are covered, and pair with physical ones.
+        ("#t { margin-inline-start: 5px } button { all: unset }", "margin-left", 5.0),
+        ("#t { all: unset } button { margin-inline-start: 5px }", "margin-left", 0.0),
+        ("button { margin-left: 5px } #t { all: unset }", "margin-inline-start", 0.0),
+        # direction is not covered.
+        ("button { direction: rtl } #t { all: initial }", "direction", "rtl"),
+        # Through var(), and custom properties are untouched.
+        ("button { --a: unset; all: var(--a) }", "display", "inline"),
+        (
+            "button { margin-left: 3px } button { all: var(--missing) }",
+            "margin-left",
+            0.0,
+        ),
+        ("button { --a: 2px; all: unset; margin-left: var(--a) }", "margin-left", 2.0),
+    ],
+)
+def test_all_takes_part_in_the_cascade(sheet, name, expected):
+    assert _all_style(sheet)[name] == expected
+
+
+def test_all_in_the_style_attribute_and_over_presentational_hints():
+    assert (
+        _all_style("", "<div><button id=t style='all: unset'>b</button></div>")[
+            "display"
+        ]
+        == "inline"
+    )
+    html = "<table><tr><td id=t width=40>x</td></tr></table>"
+    assert _all_style("", html)["width"] == 40.0
+    assert _all_style("td { all: unset }", html)["width"] == "auto"
+
+
+def test_all_on_a_pseudo_element():
+    resolver = css.StyleResolver(
+        author=css.parse_stylesheet(
+            "p::before { content: 'a'; margin-left: 4px } p::before { all: unset }"
+        )
+    )
+    style = resolver.computed_style(parse("<p>x</p>").query_selector("p"), "::before")
+    # "normal" computes to "none" on ::before.
+    assert (style["content"], style["margin-left"]) == ("none", 0.0)
+
+
+def test_a_rule_keeps_all_as_one_declaration():
+    (rule,) = css.parse_stylesheet("p { all: unset; color: red }").rules
+    assert [declaration.name for declaration in rule.longhands] == ["all", "color"]
+
+
+@pytest.mark.parametrize(
+    ("block", "expected"),
+    [
+        ("all: unset", "all: unset;"),
+        (
+            "margin: 1px; all: unset; color: red",
+            "all: unset; color: rgb(255, 0, 0);",
+        ),
+        (
+            "color: red !important; all: unset",
+            "color: rgb(255, 0, 0) !important; all: unset;",
+        ),
+        ("all: unset !important; color: red", "all: unset !important;"),
+        ("all: unset; all: revert", "all: revert;"),
+        ("all: var(--x); margin: 0", "all: var(--x); margin: 0px;"),
+    ],
+)
+def test_all_serializes_and_parses_back(block, expected):
+    def text(source):
+        (rule,) = css.parse_stylesheet(f"p {{ {source} }}").rules
+        return css.serialize.serialize_rule(rule)
+
+    assert text(block) == f"p {{ {expected} }}"
+    assert text(expected) == f"p {{ {expected} }}"
+
+
+def test_expanded_longhands_fold_back_into_all():
+    expanded = properties.parse_declaration("all", "unset")
+    block = [
+        properties.LonghandDeclaration(name, value, False, 0)
+        for name, value in expanded.items()
+    ]
+    assert css.serialize.serialize_declaration_block(block) == "all: unset;"

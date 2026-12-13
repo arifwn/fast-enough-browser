@@ -2,7 +2,8 @@
 
 import pytest
 
-from fastenough.css import parser, values
+from fastenough import css, dom
+from fastenough.css import parser, properties, serialize, values
 
 
 def parse(text):
@@ -301,8 +302,6 @@ def _assert_color(actual, expected, abs=1e-9):
         "lab(calc(50% + 10) 0 0)",
         "color(srgb calc(1 + 1%) 0 0)",
         # Relative colors are not implemented yet (stretch item 5).
-        "rgb(from red r g b)",
-        "oklch(from red l c h)",
     ],
 )
 def test_modern_color_forms_reject_invalid(text):
@@ -725,3 +724,238 @@ def test_parse_easing_function(text, expected):
 def test_parse_easing_function_rejects(text):
     (component,) = parse(text)
     assert values.parse_easing_function(component) is None
+
+
+# -- Step 11a: relative colors and contrast-color() ---------------------------
+
+
+def _computed_color(text, currentcolor=None):
+    value = values.parse_color(parse(text))
+    assert value is not None, text
+    resolved = values.resolve_color(value, currentcolor)
+    return values.serialize_color(resolved)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # The sRGB forms compute to color(srgb), unclamped.
+        ("rgb(from red r g b)", "color(srgb 1 0 0)"),
+        ("rgba(from red r g b / 50%)", "color(srgb 1 0 0 / 0.5)"),
+        ("rgb(from red 300 -10 b / 2)", "color(srgb 1.176471 -0.039216 0)"),
+        ("rgb(from red 50% g b)", "color(srgb 0.5 0 0)"),
+        ("rgb(from red calc(r*2) g b)", "color(srgb 2 0 0)"),
+        ("rgb(from red calc(r * 1%) g b)", "color(srgb 2.55 0 0)"),
+        ("rgb(from red R alpha b)", "color(srgb 1 0.003922 0)"),
+        ("rgb(from red none g b / none)", "color(srgb none 0 0 / none)"),
+        # The origin's alpha is kept when none is given.
+        ("rgb(from rgb(0 0 0 / 0.5) r g b)", "color(srgb 0 0 0 / 0.5)"),
+        ("hsl(from red h s l)", "color(srgb 1 0 0)"),
+        ("hsl(from red calc(h + 180) s l)", "color(srgb 0 1 1)"),
+        ("hsl(from red h l l)", "color(srgb 0.75 0.25 0.25)"),
+        ("hwb(from red 120deg w b)", "color(srgb 0 1 0)"),
+        # A powerless hue stays missing, which keeps the color in hsl().
+        ("hsl(from white h s l)", "hsl(none 0% 100%)"),
+        ("lab(from lab(50 10 20) l a b / none)", "lab(50 10 20 / none)"),
+        ("lab(from lab(50 none 20) l a b)", "lab(50 none 20)"),
+        ("lab(from lab(50 none 20) l calc(a + 1) b)", "lab(50 1 20)"),
+        # Keywords are clamped to the channel's range too.
+        ("lab(from red calc(l + 100) 0 0)", "lab(100 0 0)"),
+        ("oklab(from oklab(0.5 0.1 0.1) l b a)", "oklab(0.5 0.1 0.1)"),
+        ("oklch(from oklch(0.5 0.1 30) l c calc(h - 400))", "oklch(0.5 0.1 350)"),
+        ("color(from red srgb r g b / alpha)", "color(srgb 1 0 0)"),
+        ("color(from color(xyz 0.1 0.2 0.3) xyz z y x)", "color(xyz-d65 0.3 0.2 0.1)"),
+        ("rgb(from color-mix(in srgb, red, blue) r g b)", "color(srgb 0.5 0 0.5)"),
+        ("rgb(from rgb(from red g r b) r g b)", "color(srgb 0 1 0)"),
+        ("color-mix(in srgb, rgb(from red r g b), blue)", "color(srgb 0.5 0 0.5)"),
+        # contrast-color(): black or white by WCAG contrast.
+        ("contrast-color(red)", "rgb(0, 0, 0)"),
+        ("contrast-color(#777)", "rgb(0, 0, 0)"),
+        ("contrast-color(navy)", "rgb(255, 255, 255)"),
+        ("contrast-color(color(srgb 2 2 2))", "rgb(0, 0, 0)"),
+    ],
+)
+def test_relative_and_contrast_colors_compute(text, expected):
+    assert _computed_color(text) == expected
+
+
+def test_a_relative_color_with_currentcolor_waits_for_it():
+    green = values.Color(0, 128, 0)
+    assert _computed_color("rgb(from currentcolor r g b)", green) == (
+        "color(srgb 0 0.501961 0)"
+    )
+    assert (
+        _computed_color("contrast-color(currentcolor)", green) == "rgb(255, 255, 255)"
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "rgb(from red r g)",
+        "rgb(from red, r, g, b)",
+        "rgb(from red l g b)",
+        "rgb(from red r g b alpha)",
+        "rgb(from red r g 1deg)",
+        "hsl(from red 50% s l)",
+        "rgb(from nope r g b)",
+        "rgb(from r g b)",
+        "color(from red r g b)",
+        "color(from red xyz r g b)",
+        "color(from red lab r g b)",
+        "rgb(from red calc(r + h) g b)",
+        "rgb(from red calc(r + 1%) g b)",
+        "rgb(from red calc(r * 1em / 1px) g b)",
+        "contrast-color()",
+        "contrast-color(red, blue)",
+    ],
+)
+def test_invalid_relative_colors(text):
+    assert values.parse_color(parse(text)) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "rgb(from rgb(255, 0, 0) calc(2 * r) g b / 0.5)",
+        "hsl(from currentcolor calc(180 + h) s 50% / alpha)",
+        "hwb(from rgb(1, 2, 3) 90deg w b)",
+        "color(from rgb(255, 0, 0) display-p3 r g b)",
+        "lch(from lab(1 2 3) l c calc(-400 + h) / none)",
+        "contrast-color(rgb(from currentcolor r g b))",
+    ],
+)
+def test_relative_colors_serialize_and_parse_back(text):
+    value = values.parse_color(parse(text))
+    assert values.serialize_color(value) == text
+    assert values.parse_color(parse(values.serialize_color(value))) == value
+
+
+def test_relative_colors_nest_up_to_the_color_depth_limit():
+    def nested(depth):
+        return "rgb(from " * depth + "red" + " r g b)" * depth
+
+    assert (
+        values.parse_color(parse(nested(values.MAX_COLOR_FUNCTION_DEPTH))) is not None
+    )
+    assert (
+        values.parse_color(parse(nested(values.MAX_COLOR_FUNCTION_DEPTH + 1))) is None
+    )
+
+
+def test_prophoto_gray_is_neutral():
+    # ProPhoto is a D50 space, so converting needs a chromatic adaptation.
+    white = values.convert_color(values.Color(255, 255, 255), "prophoto-rgb")
+    assert all(abs(channel - 1.0) < 1e-3 for channel in white.channels)
+
+
+# -- Step 11a: image-set() ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "specified", "computed"),
+    [
+        ('image-set("a.png" 1x, "b.png" 2x)',
+         'image-set(url("a.png") 1x, url("b.png") 2x)',
+         'image-set(url("a.png") 1dppx, url("b.png") 2dppx)'),
+        ("image-set(url(a))", 'image-set(url("a") 1x)', 'image-set(url("a") 1dppx)'),
+        ('-webkit-image-set(url("a") 1X)', 'image-set(url("a") 1x)',
+         'image-set(url("a") 1dppx)'),
+        ('image-set("a" type("image/webp") 192dpi)',
+         'image-set(url("a") 192dpi type("image/webp"))',
+         'image-set(url("a") 2dppx type("image/webp"))'),
+        # A math function is evaluated at once, and clamped when computed.
+        ('image-set("a" calc(1x * 2))', 'image-set(url("a") calc(2dppx))',
+         'image-set(url("a") 2dppx)'),
+        ('image-set("a" calc(-1x))', 'image-set(url("a") calc(-1dppx))',
+         'image-set(url("a") 0dppx)'),
+        ('image-set("a" 0x)', 'image-set(url("a") 0x)', 'image-set(url("a") 0dppx)'),
+        ("image-set(linear-gradient(red, blue) 2x)",
+         "image-set(linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) 2x)",
+         "image-set(linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) 2dppx)"),
+    ],
+)  # fmt: skip
+def test_image_set(value, specified, computed):
+    resolver = css.StyleResolver(
+        author=css.parse_stylesheet(f"p {{ --v: {value}; background-image: var(--v) }}")
+    )
+    style = resolver.computed_style(dom.parse("<p>x</p>").query_selector("p"))
+    parsed = properties.parse_declaration("background-image", value)
+    text = serialize.serialize_specified("background-image", parsed["background-image"])
+    assert text == specified
+    assert properties.parse_declaration("background-image", text) == parsed
+    assert (
+        serialize.serialize_computed("background-image", style["background-image"])
+        == computed
+    )
+    assert css.supports.supports("background-image", value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "image-set()",
+        'image-set("a",)',
+        'image-set("a" -1x)',
+        'image-set("a" 1x 2x)',
+        'image-set("a" type(image/png))',
+        'image-set("a" type("a") type("b"))',
+        'image-set("a" 100%)',
+        'image-set("a" calc(1x + 1))',
+        'image-set("a" calc(1deg))',
+        "image-set(none)",
+        'image-set(image-set("a" 1x) 1x)',
+        "cross-fade(url(a), url(b))",
+    ],
+)
+def test_image_set_invalid(value):
+    assert values.parse_image(parser.parse_component_value_list(value)) is None
+    assert not css.supports.supports("background-image", value)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("mask-image", 'image-set("a" 2x)'),
+        ("list-style-image", 'image-set("a" 2x)'),
+        ("shape-outside", 'image-set("a" 2x)'),
+        ("content", 'image-set("a" 2x) "t"'),
+        ("background", 'image-set("a" 2x) no-repeat'),
+        ("list-style", 'image-set("a" 2x) inside'),
+    ],
+)
+def test_image_set_wherever_an_image_is_allowed(name, value):
+    assert properties.parse_declaration(name, value) is not None
+
+
+@pytest.mark.parametrize(
+    ("options", "resolution", "types", "chosen"),
+    [
+        ('"a" 1x, "b" 2x, "c" 3x', 1.0, (), "a"),
+        ('"a" 1x, "b" 2x, "c" 3x', 1.5, (), "b"),
+        ('"a" 3x, "b" 2x', 1.0, (), "b"),
+        ('"a" 1x, "b" 2x', 4.0, (), "b"),
+        ('"a" 1x, "b" 1x', 1.0, (), "a"),
+        ('"a" 0x, "b" 2x', 1.0, (), "b"),
+        ('"a" type("image/webp"), "b" 2x', 1.0, ("image/png",), "b"),
+        ('"a" type("IMAGE/PNG; q=1"), "b" 2x', 1.0, ("image/png",), "a"),
+        ('"a" type("image/webp")', 1.0, (), None),
+    ],
+)
+def test_select_image_option(options, resolution, types, chosen):
+    image = values.parse_image(
+        parser.parse_component_value_list(f"image-set({options})")
+    )
+    option = css.select_image_option(image, resolution, types)
+    assert (None if option is None else option.image.value) == chosen
+
+
+def test_image_set_urls_resolve_against_their_sheet():
+    sheet = css.parse_stylesheet(
+        'p { background-image: image-set("a.png" 2x) }',
+        base_url="https://example.com/css/s.css",
+    )
+    resolver = css.StyleResolver(author=sheet)
+    style = resolver.computed_style(dom.parse("<p>x</p>").query_selector("p"))
+    (image,) = style["background-image"]
+    assert image.options[0].image.base == "https://example.com/css/s.css"

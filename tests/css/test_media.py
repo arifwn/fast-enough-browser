@@ -600,3 +600,24 @@ def test_media_query_list_accepts_component_values():
     media = parse_media_query_list(component_values)
 
     assert media.matches(SCREEN) is True
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        # Font-relative units use initial values: 16px and a 1.2 line height.
+        "(width: 50rex)",
+        "(width: 25cap)",
+        "(width: 20rcap)",
+        "(width: 25ric)",
+        "(width: 20rlh)",
+        "(width: 100dvw) and (height: 100svh)",
+        "(width: 100lvi) and (height: 100vb)",
+    ],
+)
+def test_the_new_units_in_media_queries(query):
+    width = {"25cap": 320, "20rcap": 256, "25ric": 400, "20rlh": 384}
+    size = next((px for unit, px in width.items() if unit in query), None)
+    if size is None:
+        size = 400
+    assert matches(query, width=size, height=300)

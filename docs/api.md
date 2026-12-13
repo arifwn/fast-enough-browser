@@ -65,6 +65,8 @@ This document lists every public name in `fastenough` 0.3.0.
 | `IMPORT_REPEAT_ALLOWANCE` | Maximum times a single `@import` URL may repeat in one load graph. | 0.x |
 | `MAX_IMPORTS` | Maximum total `@import` fetches per stylesheet load graph. | 0.x |
 | `MAX_LAYER_DEPTH` | Maximum nested `@layer` depth. | 0.x |
+| `ImageSet`, `ImageSetOption` | A parsed or computed `image-set()` and one of its options. | 0.x |
+| `select_image_option` | Pick an `ImageSet` option for a resolution and a set of supported MIME types: the lowest sufficient resolution, else the highest. | 0.x |
 | `serialize` | Re-export of `fastenough.css.serialize`. | 0.x |
 | `supports` | Re-export of `fastenough.css.supports`. | 0.x |
 
@@ -94,9 +96,11 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 
 | Name | Description | Stability |
 | --- | --- | --- |
-| `URL`, `Angle`, `AttrValue`, `Calc`, `Color`, `ColorFunction`, `ColorHint`, `ColorMix`, `ColorStop`, `ConicGradient`, `CubicBezier`, `Flex`, `GenericFamily`, `GridLine`, `GridSubgrid`, `GridTrackList`, `Length`, `LightDark`, `LinearEasing`, `LinearGradient`, `Number`, `Percentage`, `Position`, `QuoteKeyword`, `RadialGradient`, `Steps`, `Time`, `TrackFitContent`, `TrackMinMax`, `TrackRepeat`, `TransformFunction` | Immutable CSS value types produced by property parsing and the cascade. | 0.x |
+| `URL`, `Angle`, `AttrValue`, `Calc`, `Color`, `ColorFunction`, `ColorHint`, `ColorMix`, `ColorStop`, `ConicGradient`, `CubicBezier`, `Flex`, `GenericFamily`, `GridLine`, `GridSubgrid`, `GridTrackList`, `ImageSet`, `ImageSetOption`, `Length`, `LightDark`, `LinearEasing`, `LinearGradient`, `Number`, `Percentage`, `Position`, `QuoteKeyword`, `RadialGradient`, `RelativeColor`, `Steps`, `Time`, `TrackFitContent`, `TrackMinMax`, `TrackRepeat`, `TransformFunction` | Immutable CSS value types produced by property parsing and the cascade. | 0.x |
 | `parse_angle`, `parse_angle_percentage`, `parse_color`, `parse_easing_function`, `parse_image`, `parse_length`, `parse_length_percentage`, `parse_number`, `parse_position`, `parse_time`, `parse_transform_function`, `parse_transform_list`, `parse_transform_origin` | Parse component values into typed CSS value objects (or `None`). | 0.x |
 | `angle_to_degrees`, `time_to_seconds` | Convert `Angle` / `Time` values to canonical degrees / seconds. | 0.x |
+| `select_image_option` | Choose an `image-set()` option (also exported from `fastenough.css`). | 0.x |
+| `IMAGE_TYPES` | The classes `parse_image` returns, for `isinstance` tests. | 0.x |
 | `is_color`, `convert_color`, `mix_colors`, `resolve_color`, `serialize_color` | Inspect, convert, mix, resolve (`dark=` picks `light-dark()`'s second color), and serialize CSS color values. | 0.x |
 
 ## `fastenough.css.properties`

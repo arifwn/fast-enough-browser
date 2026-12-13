@@ -304,3 +304,27 @@ def test_tiny_tile_under_half_pixel_still_paints() -> None:
     buf = renderer.RasterBackend(20, 20)
     page.paint(buf)
     assert _pixel(buf, 10, 10) == (255, 128, 0, 255)
+
+
+def test_background_image_set_picks_an_option_and_scales_2x() -> None:
+    # At one pixel per CSS pixel the 2x image is the only candidate with a
+    # type the renderer decodes, so its 8px tile is drawn 4px wide.
+    png = _solid_png(8, 8, (255, 0, 0, 255))
+    html = (
+        "<style>body { margin: 0; } div { width: 16px; height: 16px;"
+        ' background-repeat: no-repeat; background-image: image-set("x.webp"'
+        ' type("image/webp"), "a.png" 2x type("image/png")) }</style><div></div>'
+    )
+    loaded = []
+
+    def loader(url: str) -> bytes | None:
+        loaded.append(url)
+        return png
+
+    page = renderer.Page(dom.parse(html), loader=loader)
+    buf = renderer.RasterBackend(16, 16)
+    page.paint(buf)
+
+    assert loaded == ["a.png"]
+    assert _pixel(buf, 2, 2) == (255, 0, 0, 255)
+    assert _pixel(buf, 6, 2) != (255, 0, 0, 255)

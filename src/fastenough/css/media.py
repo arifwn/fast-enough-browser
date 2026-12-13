@@ -199,22 +199,14 @@ def _length_to_pixels(length, context):
     factor = properties._PX_PER_UNIT.get(unit)
     if factor is not None:
         return properties.clamp_number(length.value * factor)
-    if unit in ("em", "rem"):
-        # Relative to the initial font size: media queries have no element.
-        return properties.clamp_number(length.value * 16.0)
-    if unit in ("ex", "ch"):
-        # No font metrics: half an em, as in properties.py.
-        return properties.clamp_number(length.value * 8.0)
-    width, height = context.width, context.height
-    if unit == "vw":
-        return properties.clamp_number(length.value * width / 100.0)
-    if unit == "vh":
-        return properties.clamp_number(length.value * height / 100.0)
-    if unit == "vmin":
-        return properties.clamp_number(length.value * min(width, height) / 100.0)
-    if unit == "vmax":
-        return properties.clamp_number(length.value * max(width, height) / 100.0)
-    raise AssertionError(f"unknown media length unit {unit!r}")
+    ratio = properties.FONT_UNIT_RATIOS.get(unit.removeprefix("r"))
+    if ratio is not None:
+        return properties.clamp_number(length.value * 16.0 * ratio)
+    if unit in ("lh", "rlh"):
+        line_height = 16.0 * properties.LINE_HEIGHT_NORMAL
+        return properties.clamp_number(length.value * line_height)
+    # Media queries see the initial writing mode, horizontal.
+    return properties.viewport_length(length.value, unit, context.width, context.height)
 
 
 def _parse_length_value(items):

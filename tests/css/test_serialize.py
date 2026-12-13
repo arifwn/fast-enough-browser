@@ -656,7 +656,10 @@ SPECIFIED = [
 @pytest.mark.parametrize(("name", "text", "expected"), SPECIFIED)
 def test_serialize_specified(name, text, expected):
     parsed = properties.parse_declaration(name, text)
-    assert serialize.serialize_specified(name, parsed[name]) == expected
+    if name in properties.SHORTHANDS:
+        assert serialize.serialize_shorthand(name, parsed) == expected
+    else:
+        assert serialize.serialize_specified(name, parsed[name]) == expected
 
 
 @pytest.mark.parametrize(("name", "text", "expected"), SPECIFIED)
@@ -664,6 +667,10 @@ def test_specified_round_trip(name, text, expected):
     if name.startswith("--"):
         return  # parse_declaration of a custom name is covered below
     parsed = properties.parse_declaration(name, text)
+    if name in properties.SHORTHANDS:
+        out = serialize.serialize_shorthand(name, parsed)
+        assert properties.parse_declaration(name, out) == parsed, (name, out)
+        return
     out, again = _round_trip(name, parsed[name])
     assert again is not None, (name, out)
     assert _equal_values(parsed[name], again[name]), (name, out)
@@ -1555,6 +1562,18 @@ def _computed(sheet, html="<p>x</p>"):
 )
 def test_serialize_computed(sheet, name, expected):
     style = _computed(sheet)
+    if name == "background-position":
+        # A shorthand since step 11a: join its two computed longhands.
+        value = tuple(
+            values.Position(x, y)
+            for x, y in zip(
+                style["background-position-x"],
+                style["background-position-y"],
+                strict=True,
+            )
+        )
+        assert serialize.serialize_computed("mask-position", value) == expected
+        return
     assert serialize.serialize_computed(name, style[name]) == expected
 
 

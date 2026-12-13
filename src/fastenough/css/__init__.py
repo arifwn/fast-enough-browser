@@ -34,6 +34,7 @@ from .stylesheet import (
     default_stylesheet,
     parse_stylesheet,
 )
+from .values import ImageSet, ImageSetOption, select_image_option
 
 __all__ = [
     "IMPORT_REPEAT_ALLOWANCE",
@@ -42,6 +43,8 @@ __all__ = [
     "AnonymousLayer",
     "ComputedStyle",
     "FontFaceRule",
+    "ImageSet",
+    "ImageSetOption",
     "ImportRule",
     "KeyframeRule",
     "KeyframesRule",
@@ -58,6 +61,7 @@ __all__ = [
     "default_stylesheet",
     "document_stylesheets",
     "parse_stylesheet",
+    "select_image_option",
     "serialize",
     "supports",
 ]

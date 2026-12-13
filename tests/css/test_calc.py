@@ -13,7 +13,7 @@ import sys
 import pytest
 
 from fastenough import css
-from fastenough.css import _calc, parser, properties, values
+from fastenough.css import _calc, parser, properties, serialize, values
 from fastenough.dom import parse
 
 L = values.Length
@@ -60,6 +60,10 @@ def declared(name, text):
         "min(1px, 2px, 3px, 4px)",
         "max(1px, 2px)",
         "clamp(1px, 2px, 3px)",
+        # A `none` bound is open (CSS Values 4).
+        "clamp(none, 1px, 2px)",
+        "clamp(1px, 2px, none)",
+        "clamp(none, 1px, none)",
         "clamp(calc(1px + 1px), 2px, calc(3px))",
         "calc(1px + 2px + 3px + 4px)",
         "calc(100% - 38px)",
@@ -92,8 +96,8 @@ def test_valid_math_function_syntax(text):
         "clamp(1px, 2px)",
         "clamp(1px, 2px, 3px, 4px)",
         "clamp(1px,,3px)",
-        "clamp(none, 1px, 2px)",
-        "clamp(1px, 2px, none)",
+        "clamp(1px, none, 2px)",
+        "clamp(1px, 2px, auto)",
         "calc(1px +)",
         "calc(+ 1px)",
         "calc(* 1px)",
@@ -817,3 +821,263 @@ def test_randomized_math_functions_match_a_reference_evaluation():
             actual,
             expected,
         )
+
+
+# -- Step 11a: stepped, trigonometric and exponential functions ----------------
+
+
+def _computed(name, text, **kwargs):
+    resolver = css.StyleResolver(
+        author=css.parse_stylesheet(f"p {{ font-size: 10px; {name}: {text} }}"),
+        viewport=(800, 600),
+        **kwargs,
+    )
+    return resolver.computed_style(parse("<p>x</p>").query_selector("p"))[name]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("round(12px, 5px)", 10.0),
+        ("round(13px, 5px)", 15.0),
+        # A tie goes up.
+        ("round(12.5px, 5px)", 15.0),
+        ("round(nearest, 12px, 5px)", 10.0),
+        ("round(up, 11px, 5px)", 15.0),
+        ("round(down, 14px, 5px)", 10.0),
+        ("round(to-zero, 14px, 5px)", 10.0),
+        # A negative step has the same multiples as a positive one.
+        ("round(up, 11px, -5px)", 15.0),
+        ("round(2.6em, 1em)", 30.0),
+        ("calc(1px * round(2.5))", 3.0),
+        ("mod(18px, 5px)", 3.0),
+        ("mod(-18px, 5px)", 2.0),
+        ("mod(18px, -5px)", -2.0),
+        ("rem(-18px, 5px)", -3.0),
+        ("rem(18px, -5px)", 3.0),
+        ("abs(-10px)", 10.0),
+        ("abs(10px - 2em)", 10.0),
+        ("calc(10px * sign(-3em))", -10.0),
+        ("hypot(3px, 4px)", 5.0),
+        ("hypot(3em, 4em)", 50.0),
+        ("hypot(-2px)", 2.0),
+        ("calc(10px * sin(30deg))", 5.0),
+        ("calc(10px * cos(0))", 10.0),
+        ("calc(10px * tan(45deg))", 10.0),
+        ("calc(10px * sin(30deg + 60deg))", 10.0),
+        ("calc(10px * asin(1) / 90deg)", 10.0),
+        ("calc(10px * acos(1) / 1deg)", 0.0),
+        ("calc(10px * atan(1) / 45deg)", 10.0),
+        ("calc(10px * atan2(1em, 1em) / 45deg)", 10.0),
+        ("calc(1px * pow(2, 3))", 8.0),
+        ("calc(1px * sqrt(16))", 4.0),
+        ("calc(1px * log(8, 2))", 3.0),
+        ("calc(1px * log(e))", 1.0),
+        ("calc(1px * exp(0))", 1.0),
+        ("clamp(none, 3em, 20px)", 20.0),
+        ("clamp(40px, 3em, none)", 40.0),
+    ],
+)
+def test_math_functions_compute(text, expected):
+    assert math.isclose(_computed("margin-left", text), expected, abs_tol=1e-9)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "round(1px)",  # only a number may omit the step
+        "round(1px, 2)",
+        "round(sideways, 1px, 2px)",
+        "round(up)",
+        "round(1px, 2px, 3px)",
+        "mod(1px)",
+        "rem(1px, 2px, 3px)",
+        "abs()",
+        "abs(1px, 2px)",
+        "sign(1px)",  # a number, not a length
+        "calc(1px * sin(1px))",
+        "calc(1px * asin(1deg))",
+        "calc(1px * atan2(1px, 1deg))",
+        "calc(1px * pow(1px, 2))",
+        "calc(1px * sqrt(1px))",
+        "calc(1px * exp(1%))",
+        "calc(1px * log(1, 2, 3))",
+        "hypot()",
+        "hypot(1px, 2)",
+    ],
+)
+def test_mistyped_math_functions_are_invalid(text):
+    assert declared("margin-left", text) is None
+    assert not css.supports.supports("margin-left", text)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # The finite clamp and NaN-to-zero of a top-level result.
+        ("round(10px, 0px)", 0.0),
+        ("mod(10px, 0px)", 0.0),
+        ("calc(1px * sqrt(-1))", 0.0),
+        ("calc(1px * asin(2))", 0.0),
+        ("calc(1px * log(-1))", 0.0),
+        ("calc(1px * pow(1e300, 1e300))", sys.float_info.max),
+        ("calc(1px * pow(-1e300, 1e301))", sys.float_info.max),
+        ("calc(1px * pow(0, -1))", sys.float_info.max),
+        ("calc(1px * pow(-8, 0.5))", 0.0),
+        ("calc(1px * exp(1e300))", sys.float_info.max),
+        ("calc(1px * log(0))", -sys.float_info.max),
+        ("calc(1px * sin(infinity))", 0.0),
+        # The tangent asymptotes are exact in degrees.
+        ("calc(1px * tan(90deg))", sys.float_info.max),
+        ("calc(1px * tan(-90deg))", -sys.float_info.max),
+        # An infinite step rounds to a zero or an infinity.
+        ("round(5px, infinity * 1px)", 0.0),
+        ("round(up, 5px, infinity * 1px)", sys.float_info.max),
+        ("round(down, -5px, infinity * 1px)", -sys.float_info.max),
+        # A step far below the value's precision leaves the value.
+        ("round(5px, 1px * 1e-300)", 5.0),
+        ("round(1px * 1e300, 1px * 1e-300)", 1e300),
+    ],
+)
+def test_math_function_edge_values(text, expected):
+    assert _computed("margin-left", text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "sign"),
+    [
+        ("mod(-10px, 5px)", 1.0),  # the divisor's sign
+        ("rem(-10px, 5px)", -1.0),  # the dividend's sign
+        ("round(up, -1px, 5px)", -1.0),
+        ("round(down, 1px, 5px)", 1.0),
+    ],
+)
+def test_math_functions_keep_the_sign_of_zero(text, sign):
+    # A zero's sign shows as the sign of the infinity it divides into.
+    result = _computed("margin-left", f"calc(1px / calc({text} / 1px))")
+    assert result == sign * sys.float_info.max
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "expected"),
+    [
+        ("opacity", "sin(30deg)", 0.5),
+        ("font-weight", "round(449, 100)", 400.0),
+        ("z-index", "pow(2, 5)", 32),
+        ("flex-grow", "abs(-2)", 2.0),
+        ("line-height", "round(2.4)", values.Number(2.0)),
+        ("color", "rgb(calc(abs(-10)) 0 0)", values.Color(10, 0, 0)),
+        ("color", "hsl(atan(1) 100% 50%)", values.Color(255, 191.25, 0)),
+        ("rotate", "atan2(1px, 1px)", None),
+    ],
+)
+def test_math_functions_work_where_calc_does(name, text, expected):
+    result = _computed(name, text)
+    if expected is None:
+        assert result is not None
+    else:
+        assert result == expected or math.isclose(result, expected, abs_tol=1e-9)
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("font-weight", "calc(400 * 1em / 1px)"),
+        ("opacity", "calc(1em / 1px)"),
+        ("z-index", "calc(1em / 1px)"),
+        ("flex-grow", "sign(1em - 1px)"),
+        ("filter", "brightness(calc(1em / 1px))"),
+        ("rotate", "calc(1deg * 1em / 1px)"),
+        ("transition-duration", "calc(1s * 1em / 1px)"),
+    ],
+)
+def test_lengths_in_a_number_compute(name, text):
+    # These used to raise: typed arithmetic lets a length into any number.
+    assert _computed(name, text) is not None
+
+
+@pytest.mark.parametrize("name", ["color", "background-color"])
+def test_a_font_relative_length_in_a_color_channel_is_invalid(name):
+    # Channels are evaluated at parse time, without an element.
+    assert declared(name, "rgb(calc(1em / 1px) 0 0)") is None
+    assert declared(name, "rgb(calc(1in / 1px) 0 0)") is not None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("round(50%, 10px)", 80.0),
+        ("mod(50%, 10px)", 7.0),
+        ("abs(-50%)", 77.0),
+        ("calc(10px * sign(50% - 10px))", 10.0),
+        ("hypot(50%, 10px)", math.hypot(77.0, 10.0)),
+        ("calc(min(50%, 10px) * 2)", 20.0),
+    ],
+)
+def test_percentages_stay_until_layout(text, expected):
+    result = _computed("width", text)
+    assert isinstance(result, values.Calc)
+    assert math.isclose(result.resolve(154.0), expected)
+
+
+@pytest.mark.parametrize(
+    ("text", "specified", "computed"),
+    [
+        # Absolute arguments fold in the specified value (as in Chrome).
+        ("round(12px, 5px)", "calc(10px)", "10px"),
+        ("abs(-10px)", "calc(10px)", "10px"),
+        ("hypot(3px, 4px)", "calc(5px)", "5px"),
+        ("clamp(none, 10px, 20px)", "calc(10px)", "10px"),
+        ("clamp(none, 1em, 20px)", "min(1em, 20px)", "10px"),
+        # Font-relative arguments keep the function.
+        ("abs(-2em)", "abs(-2em)", "20px"),
+        ("round(nearest, 1em, 1px)", "round(1em, 1px)", "10px"),
+        ("round(up, 1em, 3px)", "round(up, 1em, 3px)", "12px"),
+        ("mod(7px, 3em)", "mod(7px, 3em)", "7px"),
+        ("round(50%, 10px)", "round(50%, 10px)", "round(50%, 10px)"),
+        (
+            "calc(min(50%, 10px) * 2)",
+            "calc(2 * min(50%, 10px))",
+            "calc(2 * min(50%, 10px))",
+        ),
+        (
+            "calc(10px * sign(50%))",
+            "calc(10px * sign(50%))",
+            "calc(10px * sign(50%))",
+        ),
+    ],
+)
+def test_math_functions_serialize_and_parse_back(text, specified, computed):
+    value = declared("width", text)["width"]
+    assert serialize.serialize_specified("width", value) == specified
+    again = declared("width", specified)["width"]
+    assert serialize.serialize_specified("width", again) == specified
+
+    result = _computed("width", text)
+    assert serialize.serialize_computed("width", result) == computed
+    round_trip = _computed("width", computed)
+    assert serialize.serialize_computed("width", round_trip) == computed
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "round(var(--a), 5px)",
+        "var(--f)",
+        "calc(abs(var(--a)) * -1 + 100px)",
+    ],
+)
+def test_var_inside_math_functions(text):
+    resolver = css.StyleResolver(
+        author=css.parse_stylesheet(
+            f"p {{ --a: 12px; --f: hypot(30px, 40px); margin-left: {text} }}"
+        )
+    )
+    style = resolver.computed_style(parse("<p>x</p>").query_selector("p"))
+    assert style["margin-left"] in (10.0, 50.0, 88.0)
+
+
+def test_math_functions_count_towards_the_depth_limit():
+    deep = "abs(" * _calc.MAX_CALC_DEPTH + "1px" + ")" * _calc.MAX_CALC_DEPTH
+    assert declared("width", deep) is not None
+    assert declared("width", f"abs({deep})") is None

@@ -402,7 +402,7 @@ def test_background_layers_of_different_counts_have_no_shorthand():
     assert serialize.serialize_shorthand("background", parsed) == ""
 
     parsed = _shorthand_values("background", "url(a), url(b)")
-    parsed["background-position"] = (values.Position("center", "center"),)
+    parsed["background-position-x"] = ("center",)
     assert serialize.serialize_shorthand("background", parsed) == ""
 
 

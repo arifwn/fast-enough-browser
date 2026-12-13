@@ -1173,7 +1173,7 @@ def _single_value_text(value):
         return serialize_number(value)
     if isinstance(value, values.Color):
         return values.serialize_color(value)
-    if isinstance(value, (values.ColorFunction, values.ColorMix, values.LightDark)):
+    if isinstance(value, values.MODERN_COLOR_TYPES):
         return values.serialize_color(value)
     if isinstance(value, values.Calc):
         return serialize_math_function(value)
@@ -1213,15 +1213,7 @@ def _content_item_text(item, *, computed=False):
         if item.style == "decimal":
             return f"counters({name}, {sep})"
         return f"counters({name}, {sep}, {serialize_identifier(item.style)})"
-    if isinstance(
-        item,
-        (
-            values.URL,
-            values.LinearGradient,
-            values.RadialGradient,
-            values.ConicGradient,
-        ),
-    ):
+    if isinstance(item, values.IMAGE_TYPES):
         return _image_text(item, computed)
     raise ValueError(f"cannot serialize content item {item!r}")
 
@@ -1544,7 +1536,22 @@ def _image_text(image, computed):
         (values.LinearGradient, values.RadialGradient, values.ConicGradient),
     ):
         return _gradient_text(image, computed)
+    if isinstance(image, values.ImageSet):
+        options = ", ".join(
+            _image_set_option_text(option, computed) for option in image.options
+        )
+        return f"image-set({options})"
     raise ValueError(f"cannot serialize image {image!r}")
+
+
+def _image_set_option_text(option, computed):
+    resolution = serialize_number(option.resolution) + option.unit
+    if option.calc:
+        resolution = f"calc({resolution})"
+    text = f"{_image_text(option.image, computed)} {resolution}"
+    if option.type is not None:
+        text += f" type({serialize_string(option.type)})"
+    return text
 
 
 def _image_list_text(images, computed):
@@ -1591,7 +1598,10 @@ def serialize_specified(name: str, value: Any) -> str:
     """
     if name.startswith("--"):
         return _custom_text(value, computed=False)
-    if name not in properties.LONGHANDS:
+    # "all" stays one declaration in a block, so it serializes like one.
+    if name not in properties.LONGHANDS and (
+        name != "all" or not isinstance(value, str | properties.PendingSubstitution)
+    ):
         raise ValueError(f"unknown property {name!r}")
     if isinstance(value, properties.PendingSubstitution):
         if value.property == name:
@@ -1603,15 +1613,7 @@ def serialize_specified(name: str, value: Any) -> str:
         return _grid_value_text(value, computed=False)
     if isinstance(value, values.Position):
         return _position_text(value, computed=False)
-    if isinstance(
-        value,
-        (
-            values.URL,
-            values.LinearGradient,
-            values.RadialGradient,
-            values.ConicGradient,
-        ),
-    ):
+    if isinstance(value, values.IMAGE_TYPES):
         return _image_text(value, computed=False)
     if isinstance(value, tuple):
         if name in _TRANSITION_ANIMATION_LONGHANDS:
@@ -1652,8 +1654,10 @@ def serialize_specified(name: str, value: Any) -> str:
             return _cursor_text(value)
         if name in ("background-image", "mask-image"):
             return _image_list_text(value, computed=False)
-        if name in ("background-position", "mask-position"):
+        if name == "mask-position":
             return _position_list_text(value, computed=False)
+        if name in ("background-position-x", "background-position-y"):
+            return ", ".join(_position_axis_text(axis, False) for axis in value)
         if name in ("background-size", "mask-size"):
             return _bg_size_list_text(value, computed=False)
         if name in ("background-repeat", "mask-repeat"):
@@ -1741,15 +1745,7 @@ def serialize_computed(name: str, value: Any) -> str:
         return _grid_value_text(value, computed=True)
     if isinstance(value, values.Position):
         return _position_text(value, computed=True)
-    if isinstance(
-        value,
-        (
-            values.URL,
-            values.LinearGradient,
-            values.RadialGradient,
-            values.ConicGradient,
-        ),
-    ):
+    if isinstance(value, values.IMAGE_TYPES):
         return _image_text(value, computed=True)
     if isinstance(value, tuple):
         if name in _TRANSITION_ANIMATION_LONGHANDS:
@@ -1792,8 +1788,10 @@ def serialize_computed(name: str, value: Any) -> str:
             return _cursor_text(value)
         if name in ("background-image", "mask-image"):
             return _image_list_text(value, computed=True)
-        if name in ("background-position", "mask-position"):
+        if name == "mask-position":
             return _position_list_text(value, computed=True)
+        if name in ("background-position-x", "background-position-y"):
+            return ", ".join(_position_axis_text(axis, True) for axis in value)
         if name in ("background-size", "mask-size"):
             return _bg_size_list_text(value, computed=True)
         if name in ("background-repeat", "mask-repeat"):
@@ -1848,7 +1846,7 @@ def serialize_computed(name: str, value: Any) -> str:
         return value
     if isinstance(value, values.Color):
         return values.serialize_color(value)
-    if isinstance(value, (values.ColorFunction, values.ColorMix, values.LightDark)):
+    if isinstance(value, values.MODERN_COLOR_TYPES):
         return values.serialize_color(value)
     if isinstance(value, values.GenericFamily):
         return serialize_identifier(value.keyword)
@@ -1888,11 +1886,12 @@ def _keyword_text(value, unit):
 def _leaf_text(node, computed):
     """One numeric leaf of a calculation tree."""
     if isinstance(node, float):
-        if computed:
-            # Every float in a computed tree is resolved pixels.
+        # A computed tree marks its resolved lengths and angles.
+        unit = _resolved_unit(node) if computed else None
+        if unit is not None:
             if not math.isfinite(node):
-                return _keyword_text(node, "px")
-            return serialize_number(node) + "px"
+                return _keyword_text(node, unit)
+            return serialize_number(node) + unit
         if not math.isfinite(node):
             return _keyword_text(node, None)
         return serialize_number(node)
@@ -1909,6 +1908,13 @@ def _leaf_text(node, computed):
     return serialize_number(node.value) + node.unit
 
 
+def _resolved_unit(node):
+    """The unit of a resolved float in a computed tree, ``None`` for a number."""
+    if isinstance(node, _calc.Px):
+        return "px"
+    return "deg" if isinstance(node, _calc.Deg) else None
+
+
 def _sort_calc_children(children, computed):
     """The draft's "sort a calculation's children": the number first, then
     the percentage, then dimensions by unit, then the rest as written."""
@@ -1920,8 +1926,10 @@ def _sort_calc_children(children, computed):
         if isinstance(child, tuple):
             rest.append(child)
         elif isinstance(child, float):
-            # In a computed tree a float is a px dimension, not a number.
-            (dimensions if computed else numbers).append(child)
+            if computed and _resolved_unit(child) is not None:
+                dimensions.append(child)
+            else:
+                numbers.append(child)
         elif isinstance(child, values.Percentage):
             percentages.append(child)
         else:
@@ -1933,7 +1941,7 @@ def _sort_calc_children(children, computed):
             else (
                 item.unit
                 if isinstance(item, (values.Length, values.Angle, values.Time))
-                else "px"
+                else _resolved_unit(item)
             )
         )
     )
@@ -1942,7 +1950,7 @@ def _sort_calc_children(children, computed):
 
 def _negated(node):
     if isinstance(node, float):
-        return -node
+        return type(node)(-node)
     if isinstance(node, values.Percentage):
         return values.Percentage(-node.value)
     if isinstance(node, values.Flex):
@@ -2074,6 +2082,8 @@ def _calc_child_text(node, computed):
     if not isinstance(node, tuple):
         return _leaf_text(node, computed)
     kind, payload = node
+    if kind == "channel":
+        return payload
     if kind == "sum":
         return "(" + _sum_text(payload, computed) + ")"
     if kind == "product":
@@ -2082,9 +2092,14 @@ def _calc_child_text(node, computed):
         return "(-1 * " + _calc_child_text(payload, computed) + ")"
     if kind == "invert":
         return "(1 / " + _calc_child_text(payload, computed) + ")"
-    # min(), max() and clamp(): the arguments joined by ", ", with the
-    # outermost parens of an argument removed, as the draft says.
+    # A math function: the arguments joined by ", ", with the outermost
+    # parens of an argument removed, as the draft says. round() writes its
+    # strategy first, and omits the default one.
     arguments = []
+    if kind.startswith("round-"):
+        if kind != "round-nearest":
+            arguments.append(kind[6:])
+        kind = "round"
     for child in payload:
         text = _calc_child_text(child, computed)
         if text.startswith("(") and text.endswith(")"):
@@ -2140,6 +2155,8 @@ def serialize_math_function(calc: values.Calc, *, computed: bool = False) -> str
         # The root is a numeric value; the calc() wrapper stays around it.
         return "calc(" + _leaf_text(tree, computed) + ")"
     kind, payload = tree
+    if kind == "channel":
+        return "calc(" + payload + ")"
     if kind == "sum":
         return "calc(" + _sum_text(payload, computed) + ")"
     if kind == "product":
@@ -2212,14 +2229,16 @@ def _values_match(first, second):
         )
     if isinstance(first, values.Color) and isinstance(second, values.Color):
         return values.serialize_color(first) == values.serialize_color(second)
-    if isinstance(
-        first, (values.ColorFunction, values.ColorMix, values.LightDark)
-    ) and isinstance(second, (values.ColorFunction, values.ColorMix, values.LightDark)):
+    if isinstance(first, values.MODERN_COLOR_TYPES) and isinstance(
+        second, values.MODERN_COLOR_TYPES
+    ):
         return values.serialize_color(first) == values.serialize_color(second)
     if isinstance(first, values.URL) and isinstance(second, values.URL):
         # Compare through the URL text so an inlined import's rebased form
         # still matches the source value it was built from.
         return _url_text(first) == _url_text(second)
+    if isinstance(first, values.ImageSet) and isinstance(second, values.ImageSet):
+        return _image_text(first, False) == _image_text(second, False)
     if isinstance(first, values.Position) and isinstance(second, values.Position):
         return _values_match(first.x, second.x) and _values_match(first.y, second.y)
     if isinstance(first, values.TransformFunction) and isinstance(
@@ -2260,7 +2279,8 @@ def _shorthand_candidates(longhand):
     candidates = [
         name
         for name, shorthand in properties.SHORTHANDS.items()
-        if longhand in shorthand.longhands
+        # "all" is kept as one declaration (_overridden_by_all), never rebuilt.
+        if longhand in shorthand.longhands and name != "all"
     ]
     candidates.sort()
     candidates.sort(key=lambda name: -len(properties.SHORTHANDS[name].longhands))
@@ -2396,7 +2416,8 @@ def _omit_initial_text(mapping, names):
 
 _BACKGROUND_LIST_NAMES = (
     "background-image",
-    "background-position",
+    "background-position-x",
+    "background-position-y",
     "background-size",
     "background-repeat",
     "background-attachment",
@@ -2485,6 +2506,29 @@ def _mask_text(mapping):
     return ", ".join(layers)
 
 
+def _joined_position(x, y):
+    """The two axis values as one ``<bg-position>``.
+
+    An edge offset on one axis needs the other to name its edge or be a
+    keyword: ``right 10px 20%`` is not in the grammar.
+    """
+    if isinstance(x, tuple) and not isinstance(y, str | tuple):
+        y = ("top", y)
+    elif isinstance(y, tuple) and not isinstance(x, str | tuple):
+        x = ("left", x)
+    return values.Position(x, y)
+
+
+def _background_position_text(mapping, computed=False):
+    xs = mapping["background-position-x"]
+    ys = mapping["background-position-y"]
+    if len(xs) != len(ys):
+        return ""
+    return _position_list_text(
+        [_joined_position(x, y) for x, y in zip(xs, ys, strict=True)], computed
+    )
+
+
 def _background_text(mapping):
     """The ``background`` shorthand: one layer per image, color last.
 
@@ -2502,7 +2546,10 @@ def _background_text(mapping):
         image = mapping["background-image"][index]
         if image != "none":
             layer.append(_image_text(image, False))
-        position = mapping["background-position"][index]
+        position = _joined_position(
+            mapping["background-position-x"][index],
+            mapping["background-position-y"][index],
+        )
         size = mapping["background-size"][index]
         if size != ("auto", "auto"):
             layer.append(
@@ -2723,10 +2770,17 @@ def _shorthand_text(name, mapping):
     if name == "text-decoration":
         return _omit_initial_text(
             mapping,
-            ("text-decoration-line", "text-decoration-style", "text-decoration-color"),
+            (
+                "text-decoration-line",
+                "text-decoration-thickness",
+                "text-decoration-style",
+                "text-decoration-color",
+            ),
         )
     if name == "background":
         return _background_text(mapping)
+    if name == "background-position":
+        return _background_position_text(mapping)
     if name == "mask":
         return _mask_text(mapping)
     if name == "outline":
@@ -3328,6 +3382,8 @@ def serialize_declaration_list(
         if not name.startswith("--"):
             name = _ascii_lower(name)
         parsed = properties.parse_declaration(name, declaration.value)
+        if parsed is not None:
+            parsed = properties.collapse_all(name, parsed)
         validated.append((declaration, name, parsed))
     if not include_unsupported:
         longhands = []
@@ -3361,6 +3417,53 @@ def serialize_declaration_list(
     return "; ".join(part[:-1] for part in parts) + ";"
 
 
+def _overridden_by_all(name, declaration, reduced, order) -> bool:
+    """Apply ``all`` within one declaration block.
+
+    An ``all`` drops the earlier declarations it covers, unless they are
+    important and it is not; a later normal declaration loses to an important
+    ``all``. Returns whether ``declaration`` itself loses.
+    """
+    covered = properties.SHORTHANDS["all"].longhands
+    if name != "all":
+        every = reduced["all"]
+        return every.important and not declaration.important and name in covered
+    previous = reduced.get("all")
+    if previous is not None and previous.important and not declaration.important:
+        return True
+    dropped = [
+        other
+        for other, earlier in reduced.items()
+        if other in covered and (declaration.important or not earlier.important)
+    ]
+    for other in ["all", *dropped]:
+        reduced.pop(other, None)
+        order.pop(other, None)
+    return False
+
+
+def _fold_expanded_all(reduced, order) -> None:
+    """Fold a block that holds every longhand of ``all``, expanded, with one
+    CSS-wide keyword and one importance, back into ``all``."""
+    covered = properties.SHORTHANDS["all"].longhands
+    if len(reduced) < len(covered) or any(name not in reduced for name in covered):
+        return
+    first = reduced[covered[0]]
+    value = first.value
+    if not isinstance(value, str) or value not in properties.CSS_WIDE_KEYWORDS:
+        return
+    if any(
+        reduced[name].value != value or reduced[name].important != first.important
+        for name in covered
+    ):
+        return
+    position = min(order.pop(name) for name in covered)
+    for name in covered:
+        del reduced[name]
+    reduced["all"] = properties.LonghandDeclaration("all", value, first.important, 0)
+    order["all"] = position
+
+
 def serialize_declaration_block(
     longhands: Mapping[str, Any] | Iterable[Any], *, computed: bool = False
 ) -> str:
@@ -3384,6 +3487,10 @@ def serialize_declaration_block(
     for seq, declaration in enumerate(longhands):
         dname = declaration.name
         group_entry = properties.LOGICAL_GROUP.get(dname)
+        if (dname == "all" or "all" in reduced) and _overridden_by_all(
+            dname, declaration, reduced, order
+        ):
+            continue
         previous = reduced.get(dname)
         if previous is not None and previous.important and not declaration.important:
             # An important declaration beats a later normal one in the same
@@ -3403,6 +3510,8 @@ def serialize_declaration_block(
             last_seen_logic[group_entry] = seq
             if group_entry[1]:
                 has_logical = True
+    if "all" not in reduced:
+        _fold_expanded_all(reduced, order)
     names = sorted(reduced, key=order.__getitem__)
 
     if has_logical:
@@ -3422,7 +3531,7 @@ def serialize_declaration_block(
         declaration = reduced[name]
         if not name.startswith("--"):
             emitted = False
-            for shorthand in _SHORTHAND_CANDIDATES[name]:
+            for shorthand in _SHORTHAND_CANDIDATES.get(name, ()):
                 needed = properties.SHORTHANDS[shorthand].longhands
                 if any(
                     longhand not in reduced

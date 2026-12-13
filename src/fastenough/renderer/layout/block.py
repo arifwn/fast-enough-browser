@@ -45,6 +45,8 @@ _SIZING_KEYWORDS = frozenset({"min-content", "max-content", "fit-content"})
 _BFC_DISPLAYS = frozenset(
     {
         "flow-root",
+        "flow-root list-item",
+        "inline flow-root list-item",
         "flex",
         "grid",
         "table",

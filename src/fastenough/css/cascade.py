@@ -95,7 +95,7 @@ mutation still just needs a new resolver.
 
 Simplifications documented in :mod:`fastenough.css.properties`: ``revert`` and
 ``revert-layer`` reached through ``var()`` substitution behave as ``unset``,
-``ex`` and ``ch`` are half an em (no font metrics yet), and ``currentcolor``
+the font-metric units are fixed fractions of an em (no font metrics yet), and ``currentcolor``
 is resolved at computed-value time in properties other than ``color``.
 
 Rules whose selector ends in a pseudo-element are indexed apart, per
@@ -416,12 +416,12 @@ _LOGICAL_TWINS = {
 # properties are paired with their physical counterparts, and color-scheme
 # before every color, because it decides what light-dark() picks.
 _FIRST = (
+    "writing-mode",
     "color-scheme",
     "color",
     "font-size",
     "font-weight",
     "line-height",
-    "writing-mode",
     "direction",
 )
 _LAST = ("float", "display", *_BORDER_WIDTHS, "outline-color", "outline-width")
@@ -439,6 +439,33 @@ _COMPUTE_ORDER = _FIRST + _REST
 # The overflow values that make a box a scroll container (CSS Overflow 3
 # section 3.1); visible and clip are the non-scrollable ones.
 _SCROLLABLE_OVERFLOWS = frozenset(("hidden", "scroll", "auto"))
+
+
+_ALL_LONGHANDS = properties.SHORTHANDS["all"].longhands
+_ALL_LONGHAND_SET = frozenset(_ALL_LONGHANDS)
+# logical property group -> its longhands, logical and physical.
+_GROUP_MEMBERS = {
+    group: tuple(
+        name
+        for name, (other, _) in properties.LOGICAL_GROUP.items()
+        if other == group and name in _ALL_LONGHAND_SET
+    )
+    for group, _ in properties.LOGICAL_GROUP.values()
+}
+
+
+def _names_under_all(declared):
+    """The longhands that need their own cascade when ``all`` is declared too:
+    the ones declared by name, and with any logical one its whole group."""
+    names = _ALL_LONGHAND_SET.intersection(declared)
+    groups = {
+        properties.LOGICAL_GROUP[name][0]
+        for name in names
+        if name in properties.LOGICAL_LONGHANDS
+    }
+    for group in groups:
+        names = names.union(_GROUP_MEMBERS[group])
+    return names
 
 
 class _CustomLookup:
@@ -667,6 +694,7 @@ class ComputedStyle(Mapping[str, Any]):
         "_has_custom",
         "_layout_display",
         "_root_font_size",
+        "_root_line_height",
         "_values",
     )
 
@@ -685,6 +713,8 @@ class ComputedStyle(Mapping[str, Any]):
         # ``rem``. The default is the initial font size, which is also
         # what a root element computes with.
         self._root_font_size = 16.0
+        # The same for ``rlh``: the root element's used line height.
+        self._root_line_height = 16.0 * properties.LINE_HEIGHT_NORMAL
         disp = values.get("display")
         self._layout_display = None if disp == "contents" else disp
         # Set by ``StyleResolver._compute_style``: whether a computed value
@@ -740,6 +770,7 @@ def _validate_declarations(declarations):
         parsed = properties.parse_declaration(declaration.name, declaration.value)
         if parsed is None:
             continue
+        parsed = properties.collapse_all(declaration.name, parsed)
         for name, value in parsed.items():
             longhands.append(
                 properties.LonghandDeclaration(
@@ -919,6 +950,7 @@ class StyleResolver:
         # the element's custom declarations, level two also by the inherited
         # values of the names they reference but do not declare.
         self._custom_decl_cache = {}
+        self._all_cache = {}
         self._custom_value_cache = {}
         self._declaration_size_cache = {}
         # Layer order is built while indexing because only matching
@@ -1586,6 +1618,8 @@ class StyleResolver:
                     if entry.origin is Origin.AUTHOR
                     for declaration in entry.longhands
                 }
+                if "all" in author_names:
+                    author_names |= _ALL_LONGHAND_SET
                 for hint_name, declaration in hints.items():
                     if hint_name in author_names:
                         continue
@@ -1678,10 +1712,18 @@ class StyleResolver:
                         candidates[slot] = candidate
 
         winners = {}
+        every = per_property.pop("all", None)
+        if every is not None:
+            names = _names_under_all(per_property)
+            for name in names:
+                per_property[name] = _merge_layered_candidates(
+                    per_property.get(name, (None, None, None, None)), every
+                )
+            self._fill_from_all(winners, self._rollback(every), names)
         for name, candidates in per_property.items():
             winner = self._rollback(candidates)
             if winner is not None:
-                winners[name] = winner
+                winners[name] = self._named(winner, name)
         if not any(name in properties.LOGICAL_LONGHANDS for name in per_property):
             return winners, None
         logical_groups = {
@@ -1742,11 +1784,34 @@ class StyleResolver:
                     candidates[slot] = (key, declaration)
 
         winners = {}
+        every = per_property.pop("all", None)
+        inline_every = None
+        if inline_properties is not None:
+            inline_every = inline_properties.pop("all", None)
+        if every is not None or inline_every is not None:
+            every = every or [None, None, None]
+            declared = set(per_property)
+            if inline_properties is not None:
+                declared.update(inline_properties)
+            names = _names_under_all(declared)
+            for name in names:
+                merged, inline = _merge_flat_candidates(
+                    per_property.get(name, (None, None, None)),
+                    None if inline_properties is None else inline_properties.get(name),
+                    every,
+                    inline_every,
+                )
+                per_property[name] = merged
+                if inline is not None:
+                    inline_properties[name] = inline
+            self._fill_from_all(
+                winners, self._rollback_without_layers(every, inline_every), names
+            )
         if inline_properties is None:
             for name, candidates in per_property.items():
                 winner = self._rollback_without_layers(candidates, None)
                 if winner is not None:
-                    winners[name] = winner
+                    winners[name] = self._named(winner, name)
             if not any(name in properties.LOGICAL_LONGHANDS for name in per_property):
                 return winners, None
             logical_groups = {
@@ -1770,7 +1835,7 @@ class StyleResolver:
                 candidates = [None, None, None]
             winner = self._rollback_without_layers(candidates, inline)
             if winner is not None:
-                winners[name] = winner
+                winners[name] = self._named(winner, name)
         if not any(name in properties.LOGICAL_LONGHANDS for name in names):
             return winners, None
         logical_groups = {
@@ -1788,6 +1853,40 @@ class StyleResolver:
                     inline_properties.get(name),
                 )
         return winners, logical_info
+
+    def _expand_all(self, declaration):
+        """``{longhand: LonghandDeclaration}`` for a winning ``all``, built
+        once per declaration and shared by every element it wins on."""
+        cached = self._all_cache.get(id(declaration))
+        if cached is None:
+            # The entry holds the declaration to keep its id valid.
+            cached = (
+                declaration,
+                {
+                    name: properties.LonghandDeclaration(
+                        name,
+                        declaration.value,
+                        declaration.important,
+                        declaration.index,
+                    )
+                    for name in _ALL_LONGHANDS
+                },
+            )
+            self._all_cache[id(declaration)] = cached
+        return cached[1]
+
+    def _named(self, winner, name):
+        """``winner`` as a declaration of ``name``, if it is ``all``."""
+        return winner if winner.name != "all" else self._expand_all(winner)[name]
+
+    def _fill_from_all(self, winners, winner, declared):
+        """Give ``all``'s winner to every longhand not declared by name."""
+        if winner is None:
+            return
+        expanded = self._expand_all(winner)
+        winners.update(expanded)
+        for name in declared:
+            winners.pop(name, None)
 
     @staticmethod
     def _rollback_without_layers(candidates, inline):
@@ -2086,10 +2185,11 @@ class StyleResolver:
         context = properties.ComputeContext(
             computed={},
             parent=parent,
-            # The root element's own ``rem`` values refer to the initial
-            # font size (CSS Values 4); every other element inherits the
-            # root's computed font size through the parent style, so the
-            # value is per document rather than per resolver.
+            # The root element's ``rem`` in ``font-size`` and ``rlh`` in the
+            # font properties refer to the initial values (CSS Values 4);
+            # its other declarations see its own, set below. Every other
+            # element inherits both through the parent style, so the values
+            # are per document rather than per resolver.
             root_font_size=16.0 if is_root else parent._root_font_size,
             viewport=self.viewport,
             is_root=is_root,
@@ -2100,12 +2200,19 @@ class StyleResolver:
             pseudo_element=pseudo_element,
             prefers_dark=self._prefers_dark,
         )
+        if not is_root:
+            context.root_line_height = parent._root_line_height
         computed = {}
         for name in _FIRST:
             computed[name] = self._resolve(
                 name, cascaded, context, lookup, pending_cache
             )
             context.computed = computed
+            if is_root:
+                if name == "font-size":
+                    context.root_font_size = computed[name]
+                elif name == "line-height":
+                    context.root_line_height = context.line_height
 
         l2p = properties.LOGICAL_TO_PHYSICAL[
             (computed["writing-mode"], computed["direction"])
@@ -2133,7 +2240,9 @@ class StyleResolver:
                 if winner is None:
                     effective_cascaded.pop(physical_name, None)
                 else:
-                    effective_cascaded[physical_name] = winner
+                    effective_cascaded[physical_name] = self._named(
+                        winner, physical_name
+                    )
             if hint_info is not None:
                 # A user-agent logical declaration (``margin-inline: auto``)
                 # just replaced its physical twin, which may have been a
@@ -2182,6 +2291,7 @@ class StyleResolver:
         style._root_font_size = (
             ordered["font-size"] if is_root else parent._root_font_size
         )
+        style._root_line_height = context.root_line_height
         disp = ordered["display"]
         style._layout_display = (
             (None if parent is None else parent._layout_display)
@@ -2303,6 +2413,7 @@ class StyleResolver:
                     (name, type(value), value) for name, value in style._values.items()
                 ),
                 style._root_font_size,
+                style._root_line_height,
                 style._layout_display,
             )
             interned = self._style_intern_cache.get(key)

@@ -7,6 +7,7 @@ import pytest
 from fastenough import css
 from fastenough.css import properties, values
 from fastenough.css.stylesheet import StyleRule
+from fastenough.dom import parse
 
 L = values.Length
 P = values.Percentage
@@ -17,7 +18,8 @@ def _background(color, **overrides):
     """The full ``background`` expansion, every omitted part at its initial."""
     base = {
         "background-image": ("none",),
-        "background-position": (values.Position(P(0.0), P(0.0)),),
+        "background-position-x": (P(0.0),),
+        "background-position-y": (P(0.0),),
         "background-size": (("auto", "auto"),),
         "background-repeat": (("repeat", "repeat"),),
         "background-attachment": ("scroll",),
@@ -610,6 +612,7 @@ def test_invalid_longhand_values(name, text):
             "underline wavy red",
             {
                 "text-decoration-line": frozenset({"underline"}),
+                "text-decoration-thickness": "auto",
                 "text-decoration-style": "wavy",
                 "text-decoration-color": C(255, 0, 0),
             },
@@ -619,6 +622,7 @@ def test_invalid_longhand_values(name, text):
             "none",
             {
                 "text-decoration-line": frozenset(),
+                "text-decoration-thickness": "auto",
                 "text-decoration-style": "solid",
                 "text-decoration-color": "currentcolor",
             },
@@ -761,7 +765,8 @@ def test_unknown_properties_are_invalid():
         ("CONTAIN", "layout", "unknown property"),
         ("CLIP-PATH", "inset(1deg)", "invalid value"),
         ("FILTER", "blur(1deg)", "invalid value"),
-        ("-webkit-box-shadow", "1px 2px", "unknown property"),
+        ("-webkit-box-shadow", "1px", "invalid value"),
+        ("-webkit-box-flex", "1", "unknown property"),
         # An unknown name is unknown even when its var() is well formed.
         ("made-up", "var(--x)", "unknown property"),
         # A known name with a value this engine rejects. The value can still
@@ -1578,10 +1583,8 @@ def test_valid_background_images(text):
         "repeating-conic-gradient(red 10px, blue)",
         "url(a.png), ",
         "url(a.png), 10px",
-        "image-set(url(a.png) 1x)",
         "cross-fade(url(a.png), url(b.png), 50%)",
         "linear-gradient(red, color(--foo 1 0 0))",
-        "linear-gradient(red, rgb(from red r g b))",
         "-webkit-linear-gradient(red, blue)",
     ],
 )
@@ -1619,7 +1622,8 @@ def test_invalid_background_images(text):
 )
 def test_background_position_forms(text, expected):
     assert properties.parse_declaration("background-position", text) == {
-        "background-position": (expected,)
+        "background-position-x": (expected.x,),
+        "background-position-y": (expected.y,),
     }
 
 
@@ -1670,9 +1674,8 @@ def test_four_value_positions_work_outside_backgrounds():
         )
     }
     background = properties.parse_declaration("background", "left top 10px / 5px")
-    assert background["background-position"] == (
-        values.Position("left", ("top", L(10, "px"))),
-    )
+    assert background["background-position-x"] == ("left",)
+    assert background["background-position-y"] == (("top", L(10, "px")),)
 
 
 @pytest.mark.parametrize(
@@ -1840,10 +1843,8 @@ def test_background_shorthand_layers_and_defaults():
         values.URL("a.png"),
         parsed["background-image"][1],
     )
-    assert parsed["background-position"] == (
-        values.Position("center", "center"),
-        values.Position(("right", L(10, "px")), ("bottom", L(2, "em"))),
-    )
+    assert parsed["background-position-x"] == ("center", ("right", L(10, "px")))
+    assert parsed["background-position-y"] == ("center", ("bottom", L(2, "em")))
     assert parsed["background-size"] == ("cover", ("auto", "auto"))
     assert parsed["background-repeat"] == (
         ("no-repeat", "no-repeat"),
@@ -2960,3 +2961,218 @@ def test_9i_valid_declarations(name, value):
 )
 def test_9i_invalid_declarations(name, value):
     assert properties.parse_declaration(name, value) is None
+
+
+# -- Step 11a: prefixed names and keywords ------------------------------------
+
+
+def test_every_alias_names_a_supported_property():
+    for alias, target in properties.PROPERTY_ALIASES.items():
+        assert target in properties.LONGHANDS or target in properties.SHORTHANDS, alias
+        assert alias not in properties.LONGHANDS, alias
+        assert css.supports.supports(alias, "inherit"), alias
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "standard", "standard_value"),
+    [
+        ("-webkit-box-shadow", "1px 1px red", "box-shadow", "1px 1px red"),
+        ("-webkit-box-sizing", "border-box", "box-sizing", "border-box"),
+        ("-WEBKIT-Transform", "rotate(9deg)", "transform", "rotate(9deg)"),
+        ("-webkit-flex", "1", "flex", "1"),
+        ("-webkit-margin-start", "-5px", "margin-inline-start", "-5px"),
+        ("-webkit-padding-before", "5px", "padding-block-start", "5px"),
+        ("-webkit-border-after", "1px solid", "border-block-end", "1px solid"),
+        ("-webkit-border-end-color", "red", "border-inline-end-color", "red"),
+        ("-webkit-logical-width", "3px", "inline-size", "3px"),
+        ("-webkit-max-logical-height", "3px", "max-block-size", "3px"),
+        ("-webkit-writing-mode", "vertical-rl", "writing-mode", "vertical-rl"),
+        ("-webkit-border-radius", "1px 2px 3px", "border-radius", "1px 2px 3px"),
+        # Where Chrome reads the prefixed form differently.
+        ("-webkit-border-radius", "1px 2px", "border-radius", "1px / 2px"),
+        ("-webkit-background-size", "10px", "background-size", "10px 10px"),
+        ("-webkit-background-origin", "content", "background-origin", "content-box"),
+        ("-webkit-background-size", "cover, 1px", "background-size", "cover, 1px 1px"),
+        ("-webkit-perspective", "100", "perspective", "100px"),
+        ("-webkit-mask-composite", "xor", "mask-composite", "exclude"),
+    ],
+)
+def test_prefixed_names(name, value, standard, standard_value):
+    expected = properties.parse_declaration(standard, standard_value)
+    assert expected is not None
+    assert properties.parse_declaration(name, value) == expected
+    assert properties.declaration_status(name, value) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("-webkit-box-flex", "1"),
+        ("-webkit-line-clamp", "2"),
+        ("-webkit-text-fill-color", "transparent"),
+        ("-webkit-text-stroke", "1px red"),
+        ("-moz-box-sizing", "border-box"),
+        ("display", "-webkit-box"),
+        ("display", "run-in"),
+        ("display", "block inline"),
+        ("display", "list-item flex"),
+        ("display", "flow flow"),
+        ("display", "list-item list-item"),
+        ("width", "-webkit-fill-available"),
+        ("width", "stretch"),
+        ("flex-basis", "-webkit-min-content"),
+    ],
+)
+def test_prefixed_names_and_keywords_that_stay_invalid(name, value):
+    assert properties.parse_declaration(name, value) is None
+    assert not css.supports.supports(name, value)
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "computed"),
+    [
+        ("display", "block flow", "block"),
+        ("display", "flow", "block"),
+        ("display", "block flow-root", "flow-root"),
+        ("display", "inline flow", "inline"),
+        ("display", "flow-root inline", "inline-block"),
+        ("display", "block flex", "flex"),
+        ("display", "inline grid", "inline-grid"),
+        ("display", "inline table", "inline-table"),
+        ("display", "block ruby", "block ruby"),
+        ("display", "inline ruby", "ruby"),
+        ("display", "block list-item flow", "list-item"),
+        ("display", "list-item flow-root", "flow-root list-item"),
+        ("display", "list-item inline", "inline list-item"),
+        ("display", "-webkit-flex", "flex"),
+        ("display", "-webkit-inline-flex", "inline-flex"),
+        ("overflow-x", "overlay", "auto"),
+        ("cursor", "-webkit-grab", "grab"),
+        ("cursor", "-webkit-zoom-in", "zoom-in"),
+        ("width", "-webkit-min-content", "min-content"),
+        ("max-width", "-webkit-max-content", "max-content"),
+        ("height", "-webkit-fit-content", "fit-content"),
+    ],
+)
+def test_keyword_aliases_and_multi_keyword_display(name, value, computed):
+    resolver = css.StyleResolver(
+        author=css.parse_stylesheet(f"p {{ {name}: {value} }}")
+    )
+    document = parse("<div><p>x</p></div>")
+    assert resolver.computed_style(document.query_selector("p"))[name] == computed
+    assert properties.parse_declaration(name, computed) is not None
+
+
+@pytest.mark.parametrize(
+    ("value", "computed"),
+    [
+        ("inline list-item", "list-item"),
+        ("inline flow-root list-item", "flow-root list-item"),
+    ],
+)
+def test_multi_keyword_display_is_blockified(value, computed):
+    resolver = css.StyleResolver(
+        author=css.parse_stylesheet(f"p {{ float: left; display: {value} }}")
+    )
+    document = parse("<p>x</p>")
+    assert resolver.computed_style(document.query_selector("p"))["display"] == computed
+
+
+# -- Step 11a: background-position axes and text decoration -------------------
+
+
+@pytest.mark.parametrize(
+    ("declarations", "x", "y"),
+    [
+        ("background-position: 10px 20%", "10px", "20%"),
+        ("background-position: left 10px top, center", "10px, 50%", "0%, 50%"),
+        ("background-position-x: right", "100%", "0%"),
+        ("background-position-x: right 5px, 20%", "calc(100% - 5px), 20%", "0%"),
+        ("background-position-y: bottom", "0%", "100%"),
+        ("background-position-y: -3px", "0%", "-3px"),
+        ("background-position: 1px 2px; background-position-y: bottom", "1px", "100%"),
+        ("--x: 7px; background-position-x: var(--x)", "7px", "0%"),
+        ("--x: 7px 8px; background-position: var(--x)", "7px", "8px"),
+        ("background: right 3px bottom 4px", "calc(100% - 3px)", "calc(100% - 4px)"),
+        ("background-position: 5px; background: red", "0%", "0%"),
+    ],
+)
+def test_background_position_longhands(declarations, x, y):
+    sheet = css.parse_stylesheet(f"p {{ {declarations} }}")
+    resolver = css.StyleResolver(author=sheet)
+    style = resolver.computed_style(parse("<p>x</p>").query_selector("p"))
+    for axis, expected in (("x", x), ("y", y)):
+        name = f"background-position-{axis}"
+        assert css.serialize.serialize_computed(name, style[name]) == expected
+    text = css.serialize.serialize_rule(sheet.rules[0])
+    again = css.parse_stylesheet(text).rules[0]
+    assert css.serialize.serialize_rule(again) == text
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("background-position-x", "top"),
+        ("background-position-y", "left"),
+        ("background-position-x", "center 5px"),
+        ("background-position-x", "5px left"),
+        ("background-position-x", "5px 6px"),
+        ("background-position-x", "x-start"),
+        ("background-position-x", "1px,"),
+        ("background-position", "top top"),
+        ("text-decoration-thickness", "2"),
+        ("text-decoration-thickness", "normal"),
+        ("text-underline-offset", "from-font"),
+        ("text-decoration-skip-ink", "some"),
+        ("text-underline-position", "from-font under"),
+        ("text-underline-position", "auto left"),
+        ("text-underline-position", "left right"),
+        ("text-decoration", "underline 2px 3px"),
+    ],
+)
+def test_background_axis_and_decoration_invalid(name, value):
+    assert properties.parse_declaration(name, value) is None
+    assert not css.supports.supports(name, value)
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "computed", "inherited"),
+    [
+        ("text-decoration-thickness", "from-font", "from-font", False),
+        ("text-decoration-thickness", "0.5em", "10px", False),
+        ("text-decoration-thickness", "-1px", "-1px", False),
+        ("text-decoration-thickness", "10%", "10%", False),
+        ("text-underline-offset", "0.5em", "10px", True),
+        ("text-underline-offset", "calc(10% + 1px)", "calc(10% + 1px)", True),
+        ("text-decoration-skip-ink", "all", "all", True),
+        ("text-underline-position", "left under", "under left", True),
+        ("text-underline-position", "from-font right", "from-font right", True),
+    ],
+)
+def test_text_decoration_longhands(name, value, computed, inherited):
+    sheet = css.parse_stylesheet(
+        f"div {{ font-size: 20px; --v: {value}; {name}: var(--v) }}"
+    )
+    resolver = css.StyleResolver(author=sheet)
+    document = parse("<div><p>x</p></div>")
+    parent = resolver.computed_style(document.query_selector("div"))
+    child = resolver.computed_style(document.query_selector("p"))
+    assert css.serialize.serialize_computed(name, parent[name]) == computed
+    assert child[name] == (parent[name] if inherited else "auto")
+    assert css.supports.supports(name, value)
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        ("underline 2px red", "underline 2px rgb(255, 0, 0)"),
+        ("red from-font underline", "underline from-font rgb(255, 0, 0)"),
+        ("underline auto", "underline"),
+        ("underline 10%", "underline 10%"),
+        ("2px", "2px"),
+        ("none", "none"),
+    ],
+)
+def test_text_decoration_shorthand_takes_the_thickness(value, text):
+    rule = css.parse_stylesheet(f"p {{ text-decoration: {value} }}").rules[0]
+    assert css.serialize.serialize_rule(rule) == f"p {{ text-decoration: {text}; }}"

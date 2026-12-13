@@ -50,6 +50,8 @@ _BLOCK_DISPLAYS = frozenset(
         "block",
         "list-item",
         "flow-root",
+        "flow-root list-item",
+        "block ruby",
         "table",
         "table-row-group",
         "table-header-group",
@@ -68,7 +70,13 @@ _BLOCK_DISPLAYS = frozenset(
 )
 
 _INLINE_BLOCK_DISPLAYS = frozenset(
-    {"inline-block", "inline-flex", "inline-grid", "inline-table"}
+    {
+        "inline-block",
+        "inline-flex",
+        "inline-grid",
+        "inline-table",
+        "inline flow-root list-item",
+    }
 )
 _FLEX_DISPLAYS = frozenset({"flex", "inline-flex"})
 _GRID_DISPLAYS = frozenset({"grid", "inline-grid"})
@@ -97,7 +105,15 @@ _TABLE_INTERNAL_ROLES = frozenset(
     }
 )
 _INLINE_LEVEL_DISPLAYS = frozenset(
-    {"inline", "inline-block", "inline-table", "inline-flex", "inline-grid"}
+    {
+        "inline list-item",
+        "inline flow-root list-item",
+        "inline",
+        "inline-block",
+        "inline-table",
+        "inline-flex",
+        "inline-grid",
+    }
 )
 
 _COLLAPSIBLE_WS = frozenset({"normal", "nowrap", "pre-line"})
@@ -1014,6 +1030,8 @@ def _pre_blockify_inline(
 _ALWAYS_BFC_DISPLAYS = frozenset(
     {
         "flow-root",
+        "flow-root list-item",
+        "inline flow-root list-item",
         "flex",
         "grid",
         "table",
@@ -2251,7 +2269,9 @@ def build_box_tree(
         ):
             box.block_align = block_align
 
-        if display == "list-item" and isinstance(box, BlockBox):
+        if display in ("list-item", "flow-root list-item") and isinstance(
+            box, BlockBox
+        ):
             counter = list_counters[-1]
             counter[0] += counter[1]
             counter_set = el_style["counter-set"]
