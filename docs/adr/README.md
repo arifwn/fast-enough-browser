@@ -42,6 +42,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0017](0017-terminal-output-in-renderer.md) | Terminal output encoders in the renderer | Accepted |
 | [0018](0018-presentational-hints-in-the-cascade.md) | Presentational hints in the cascade | Accepted |
 | [0019](0019-replaceable-components-and-image-decoders.md) | Replaceable components and image decoders | Accepted |
+| [0020](0020-progress-reports-and-cancellation.md) | Progress reports and cancellation | Accepted |
 
 ## Template
 
