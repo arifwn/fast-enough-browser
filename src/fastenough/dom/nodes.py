@@ -539,6 +539,14 @@ class Element(ParentNode):
             return None
         return self._attribute_namespaces.get(qualified_name)
 
+    def text_and_element_children(self) -> Iterator[str | Element]:
+        """Child text data and child elements in tree order, for ``css``."""
+        for node in self.child_nodes:
+            if isinstance(node, Text):
+                yield node.data
+            elif isinstance(node, Element):
+                yield node
+
     @property
     def id(self) -> str:
         return self._attributes.get("id", "")

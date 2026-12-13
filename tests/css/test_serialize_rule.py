@@ -24,6 +24,7 @@ from fastenough.css.stylesheet import (
     LayerBlockRule,
     LayerStatementRule,
     MediaRule,
+    NamespaceRule,
     NestedDeclarationsRule,
     Origin,
     StyleRule,
@@ -124,7 +125,7 @@ RULE_CASES = [
     ),
     (
         "@namespace svg url(http://www.w3.org/2000/svg);",
-        "@namespace svg url(http://www.w3.org/2000/svg);",
+        '@namespace svg url("http://www.w3.org/2000/svg");',
     ),
     (
         "@keyframes slide { from { opacity: 0 } }",
@@ -210,6 +211,8 @@ def _describe_rule(rule):
                 for keyframe in rule.rules
             ),
         )
+    if isinstance(rule, NamespaceRule):
+        return ("namespace", rule.prefix, rule.uri)
     if isinstance(rule, ImportRule):
         described = (
             "import",

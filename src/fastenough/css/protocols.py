@@ -34,6 +34,12 @@ class SelectableElement(Protocol):
     - ``pseudo_class_state(name: str) -> bool | None`` — state hook (ADR 0014).
     - ``text_content: str`` — used by ``:placeholder-shown`` and ``<style>`` fallback.
     - ``child_text_content: str`` — used by ``document_stylesheets`` for ``<style>``.
+    - ``text_and_element_children() -> Iterable[str | SelectableElement]`` — the
+      data of each child text node and each child element, in tree order. Used
+      for ``dir="auto"``; without it text beside child elements is not seen.
+    - ``get_attribute_ns(namespace_uri, local_name) -> str | None``,
+      ``attributes`` and ``attribute_namespace_uri(qualified_name)`` — used by
+      namespaced attribute selectors such as ``[xlink|href]`` and ``[*|href]``.
     """
 
     @property

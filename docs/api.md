@@ -58,6 +58,7 @@ This document lists every public name in `fastenough` 0.3.0.
 | `SupportsRule` | `@supports` conditional group rule. | 0.x |
 | `LayerBlockRule` | `@layer name { ... }` block rule. | 0.x |
 | `LayerStatementRule` | `@layer a, b;` ordering statement rule. | 0.x |
+| `NamespaceRule` | An `@namespace` declaration: `prefix` (`None` for the default) and `uri`. | 0.x |
 | `AnonymousLayer` | Marker object identifying an unnamed `@layer`. | 0.x |
 | `KeyframeRule` | Individual keyframe stop inside `@keyframes`. | 0.x |
 | `KeyframesRule` | `@keyframes` animation rule. | 0.x |
@@ -76,7 +77,7 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 
 | Name | Description | Stability |
 | --- | --- | --- |
-| `SelectableElement` | Structural protocol for elements matched by selectors and the cascade. | 0.x |
+| `SelectableElement` | Structural protocol for elements matched by selectors and the cascade. Optional `text_and_element_children()` (child text and elements in order, for `dir="auto"`; `dom.Element` has it). | 0.x |
 | `SelectableRoot` | Structural protocol for a tree root passed to `Selector.select`. | 0.x |
 | `DocumentProtocol` | Structural protocol for a document passed to `document_stylesheets`. | 0.x |
 | `StylesheetLoader` | Type alias `Callable[[str], str | bytes | tuple[bytes, str | None] | Resource | None]` for stylesheet loaders. | 0.x |
@@ -85,7 +86,8 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 
 | Name | Description | Stability |
 | --- | --- | --- |
-| `compile` | Compile a CSS selector list string into a `Selector`. | 0.x |
+| `compile` | Compile a CSS selector list string into a `Selector`; `namespaces=` reads a sheet's `@namespace` declarations. | 0.x |
+| `Namespaces` | The default namespace and prefixes a selector is compiled with. | 0.x |
 | `compile_relative` | Compile a nested/relative selector list against a parent `Selector`. | 0.x |
 | `Selector` | Compiled selector list with `.matches()`, `.select()`, and `.specificity`. | 0.x |
 | `ComplexSelector` | Single parsed complex selector within a `Selector`. | 0.x |

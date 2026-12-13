@@ -49,8 +49,9 @@
  *   unsupported, such as the pseudo-element ones, are kept as they are; the
  *   stylesheet loader drops them, as a browser would, and they start matching
  *   when the selector engine grows.
- * - @namespace is declared once for the whole sheet instead of before each
- *   section. @media blocks are evaluated against the resolver's media
+ * - @namespace is left out. The renderer has no SVG or MathML user-agent
+ *   sheet and relies on these rules matching by name, for example to hide the
+ *   style, title and script elements of inline SVG. @media blocks are evaluated against the resolver's media
  *   context; (scripting) is false in this browser, so the noscript rule below
  *   does not apply yet.
  * - The body margin default is written as a rule. The spec derives it from
@@ -58,8 +59,6 @@
  *   attribute hints are not supported yet, but every browser's UA sheet has
  *   body { margin: 8px; }, so it is expressed here.
  */
-
-@namespace "http://www.w3.org/1999/xhtml";
 
 /* 15.3.1 Hidden elements */
 area, base, basefont, datalist, head, link, meta, noembed,
@@ -635,3 +634,19 @@ details > summary:first-of-type {
 details[open] > summary:first-of-type {
   list-style-type: disclosure-open;
 }
+
+/* Bidirectional text (HTML, Rendering) */
+
+[dir]:dir(ltr), bdi:dir(ltr), input[type=tel i]:dir(ltr) { direction: ltr; }
+[dir]:dir(rtl), bdi:dir(rtl) { direction: rtl; }
+
+address, blockquote, center, div, figure, figcaption, footer, header, hr,
+legend, listing, main, p, plaintext, pre, search, summary, xmp, article, aside,
+h1, h2, h3, h4, h5, h6, hgroup, nav, section, table, caption, colgroup, col,
+thead, tbody, tfoot, tr, td, th, dir, dd, dl, dt, menu, ol, ul, li, bdi, output,
+[dir=ltr i], [dir=rtl i], [dir=auto i] { unicode-bidi: isolate; }
+
+bdo, bdo[dir] { unicode-bidi: isolate-override; }
+
+input[dir=auto i]:is([type=search i], [type=tel i], [type=url i], [type=email i]),
+textarea[dir=auto i], pre[dir=auto i] { unicode-bidi: plaintext; }

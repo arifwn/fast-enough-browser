@@ -236,12 +236,12 @@ def test_specificity(selector, specificity):
         ("[a=]", "expected an identifier"),
         ("[a='b]", "unterminated string"),
         ("[a=b x]", "unknown attribute selector flag"),
-        ("p::selection", "unsupported pseudo-element"),
+        ("p::cue", "unsupported pseudo-element"),
         ("p:valid", "unsupported pseudo-class"),
         ("li:nth-child(2 n)", "invalid :nth argument"),
         ("li:nth-child(2n", r"expected '\)'"),
         (":not(p", "unexpected end"),
-        ("svg|rect", "namespaces are not supported"),
+        ("svg|rect", "undeclared namespace prefix"),
         ("p }", "expected a selector"),
         ("p}", "unexpected '}'"),
     ],
@@ -341,7 +341,7 @@ def test_nth_of_type_compares_the_namespace():
     assert ids(document, "title:nth-of-type(2)") == []
 
 
-@pytest.mark.parametrize("selector", ["svg|rect", "*|*", "|div", "[xlink|href]"])
+@pytest.mark.parametrize("selector", ["svg|rect", "[xlink|href]", "x|*", "*|", "a||b"])
 def test_namespace_prefixes_raise(selector):
     with pytest.raises(SelectorError):
         selectors.compile(selector)
@@ -1650,19 +1650,8 @@ def test_open_can_be_answered_by_the_hook():
         "p:user-invalid",
         "p:in-range",
         "p:out-of-range",
-        "p:indeterminate",
-        "p:state(x)",
-        "p:dir(ltr)",
-        "p:lang(en)",
         "p:target-within",
         ":local-link",
-        "p:playing",
-        "p:paused",
-        "p:muted",
-        "p:seeking",
-        "p:buffering",
-        "p:stalled",
-        "p:volume-locked",
         "p:-ms-whatever",
     ],
 )
@@ -1754,10 +1743,10 @@ def test_a_user_action_pseudo_class_after_a_pseudo_element_never_matches():
 @pytest.mark.parametrize(
     "text",
     [
-        "::selection",
-        "::highlight(x)",
-        "::part(x)",
-        "::slotted(x)",
+        "::-moz-selection",
+        "::highlight()",
+        "::part()",
+        "::slotted(a b)",
         "::cue",
         "::view-transition",
         "::view-transition-group(x)",

@@ -225,7 +225,7 @@ def test_last_duplicate_declaration_wins():
 
 def test_dropped_invalid_selectors_do_not_take_part():
     element = E("p")
-    stylesheet = sheet("p::selection { color: red } p { color: blue }")
+    stylesheet = sheet("p::cue { color: red } p { color: blue }")
 
     assert stylesheet.dropped_rules == 1
     assert color(element, author=stylesheet) == BLUE

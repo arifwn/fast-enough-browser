@@ -230,7 +230,7 @@ def test_a_pseudo_element_selector_never_matches_or_queries(document):
     assert document.query_selector_all("p::before") == []
     assert document.query_selector("::backdrop") is None
     with pytest.raises(dom.SelectorError):
-        document.query_selector_all("p::selection")
+        document.query_selector_all("p::cue")
 
 
 def test_child_text_content_reads_direct_text_nodes_only():

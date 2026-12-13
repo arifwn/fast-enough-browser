@@ -314,7 +314,7 @@ def test_the_cascade_takes_both_colon_spellings_and_case(spelling):
     "argument",
     [
         "before",
-        "::selection",
+        "::-moz-selection",
         "::::before",
         ":::before",
         ":before ",

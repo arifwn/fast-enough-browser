@@ -595,6 +595,17 @@ def _normalize_pseudo_element(value):
     """
     if not isinstance(value, str):
         raise TypeError(f"pseudo-element {value!r} must be a string")
+    if value.startswith("::") and "(" in value:
+        # ``::highlight(name)``: the selector parser reads the argument.
+        try:
+            parsed = selectors.compile(value).selectors
+        except selectors.SelectorError:
+            parsed = ()
+        if len(parsed) == 1:
+            name = parsed[0].pseudo_element
+            if name is not None and name.startswith("highlight("):
+                return name
+        raise ValueError(f"unsupported pseudo-element {value!r}")
     if value.startswith("::"):
         name = selectors._ascii_lower(value[2:])
     elif value.startswith(":"):
@@ -610,6 +621,44 @@ def _normalize_pseudo_element(value):
     if name not in selectors._PSEUDO_ELEMENTS:
         raise ValueError(f"unsupported pseudo-element {value!r}")
     return name
+
+
+# What applies to a highlight pseudo-element (css-pseudo-4, "Styling
+# Highlights"), besides custom properties.
+_HIGHLIGHT_PROPERTIES = tuple(
+    name
+    for name in (
+        "color",
+        "background-color",
+        "text-decoration-line",
+        "text-decoration-style",
+        "text-decoration-color",
+        "text-decoration-thickness",
+        "text-decoration-skip-ink",
+        "text-underline-offset",
+        "text-underline-position",
+        "text-shadow",
+        "fill",
+        "stroke",
+        "stroke-width",
+    )
+    if name in properties.LONGHANDS
+)
+
+
+def _is_highlight(name):
+    return name in selectors._HIGHLIGHT_PSEUDO_ELEMENTS or name.startswith("highlight(")
+
+
+def _highlight_copy(origin, replaced):
+    """``origin``'s style with the ``replaced`` properties."""
+    ordered = dict(origin._values)
+    ordered.update(replaced)
+    style = ComputedStyle(ordered, origin._has_custom, origin._custom_sizes)
+    style._root_font_size = origin._root_font_size
+    style._root_line_height = origin._root_line_height
+    style._layout_display = origin._layout_display
+    return style
 
 
 def _element_ancestor_keys(element):
@@ -2372,6 +2421,8 @@ class StyleResolver:
         cached = self._pseudo_computed_cache.get(key)
         if cached is not None:
             return cached
+        if _is_highlight(name):
+            return self._highlight_computed_style(element, name)
         # The originating element's computed style is the parent the
         # pseudo-element inherits from.
         parent = self.computed_style(element)
@@ -2392,6 +2443,85 @@ class StyleResolver:
             style = entry[0]
         self._pseudo_computed_cache[key] = style
         return style
+
+    def _highlight_computed_style(self, element, name):
+        """A highlight's style, built from the root's highlight down.
+
+        A highlight pseudo-element inherits every applicable property,
+        whether it is an inherited one or not, from the same highlight of the
+        originating element's parent. Everything else, custom properties
+        included, is the originating element's own value.
+        """
+        chain = []
+        current = element
+        while (
+            current is not None and (current, name) not in self._pseudo_computed_cache
+        ):
+            chain.append(current)
+            current = current.parent_element
+        above = (
+            None if current is None else self._pseudo_computed_cache[(current, name)]
+        )
+        for node in reversed(chain):
+            origin = self.computed_style(node)
+            if above is None:
+                # Initial values, except that color is currentColor.
+                start = properties.ComputeContext(
+                    computed=dict(origin._values),
+                    parent=None,
+                    root_font_size=origin._root_font_size,
+                    viewport=self.viewport,
+                    is_root=True,
+                    element=node,
+                    pseudo_element=name,
+                    prefers_dark=self._prefers_dark,
+                )
+                inherited = {
+                    prop: self._initial(prop, start) for prop in _HIGHLIGHT_PROPERTIES
+                }
+                inherited["color"] = origin["color"]
+            else:
+                inherited = {prop: above[prop] for prop in _HIGHLIGHT_PROPERTIES}
+            parent = _highlight_copy(origin, inherited)
+            cascaded, *_ = self._cascaded_entry(node, name)
+            allowed = {
+                prop: declaration
+                for prop, declaration in cascaded.items()
+                if prop in _HIGHLIGHT_PROPERTIES
+            }
+            context = properties.ComputeContext(
+                computed=dict(parent._values),
+                parent=parent,
+                root_font_size=origin._root_font_size,
+                viewport=self.viewport,
+                is_root=False,
+                element=node,
+                pseudo_element=name,
+                prefers_dark=self._prefers_dark,
+            )
+            context.root_line_height = origin._root_line_height
+            if parent._has_custom:
+                lookup = _CustomLookup(*self._custom_properties({}, parent))
+            else:
+                lookup = _EMPTY_LOOKUP
+            computed = {}
+            pending_cache = {}
+            for prop in _HIGHLIGHT_PROPERTIES:
+                declaration = allowed.get(prop)
+                if declaration is None or declaration.value in (
+                    "unset",
+                    "revert",
+                    "revert-layer",
+                ):
+                    computed[prop] = inherited[prop]
+                    continue
+                computed[prop] = self._resolve(
+                    prop, allowed, context, lookup, pending_cache
+                )
+                context.computed[prop] = computed[prop]
+            above = _highlight_copy(origin, computed)
+            self._pseudo_computed_cache[(node, name)] = above
+        return above
 
     def _intern_style(self, style):
         """Return the canonical :class:`ComputedStyle` for these values.

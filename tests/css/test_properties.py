@@ -847,7 +847,7 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
             ):
                 dropped[declaration.name] += 1
 
-    assert total == 301
+    assert total == 306
     assert sum(dropped.values()) == 6
     # Step 9a made ten of the 23 previously dropped declarations valid:
     # cursor (line 170), outline (171), the three align-content values

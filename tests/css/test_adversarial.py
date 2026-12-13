@@ -2261,3 +2261,42 @@ def test_deeply_nested_image_set_is_rejected():
     resolution = 'image-set("a" ' + "calc(" * DEPTH + "1x" + ")" * DEPTH + ")"
     for text in (value, resolution):
         assert properties.parse_declaration("background-image", text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [":lang(en)", ":dir(ltr)", "[dir=auto]:dir(ltr)"],
+)
+def test_inherited_language_and_direction_on_a_deep_chain(text):
+    from fastenough.dom import Document
+
+    document = Document()
+    node = document
+    for _ in range(10_000):
+        child = document.create_element("div")
+        child.set_attribute("dir", "auto")
+        child.set_attribute("lang", "en")
+        node.append(child)
+        node = child
+    node.append(document.create_text_node("a"))
+    compiled = selectors.compile(text)
+    start = time.perf_counter()
+    assert sum(1 for _ in compiled.select(document)) == 10_000
+    assert time.perf_counter() - start < 5
+
+
+def test_ten_thousand_radio_buttons_in_one_form():
+    from fastenough.dom import parse
+
+    buttons = "<input type=radio name=q>" * 10_000
+    document = parse(f"<form>{buttons}</form>")
+    start = time.perf_counter()
+    found = selectors.compile(":indeterminate").select(document)
+    assert sum(1 for _ in found) == 10_000
+    assert time.perf_counter() - start < 5
+
+
+def test_deeply_nested_host_arguments_are_rejected():
+    for text in (":host(" * 100_000, ":-webkit-any(" * 100_000):
+        with pytest.raises(selectors.SelectorError):
+            selectors.compile(text)

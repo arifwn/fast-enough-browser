@@ -611,6 +611,86 @@ def is_placeholder_shown(element):
     return False
 
 
+# :indeterminate
+
+
+def _root_of(element, cache):
+    """The tree root above ``element``, remembered along the walked chain."""
+    chain = []
+    node = element
+    while True:
+        entry = cache.get(("root-of", id(node)))
+        if entry is not None:
+            root = entry[0]
+            break
+        chain.append(node)
+        parent = node.parent_element
+        if parent is None:
+            root = node
+            break
+        node = parent
+    for node in chain:
+        cache[("root-of", id(node))] = (root, node)
+    return root
+
+
+def _collect_radios(root, cache):
+    """Decide every radio button under ``root`` at once, in one walk.
+
+    A group is the radio buttons with one non-empty name and one form owner:
+    the form the ``form`` attribute names by id, or else the nearest ``form``
+    ancestor. A button without a name is a group of its own.
+    """
+    radios = []
+    forms = {}
+    stack = [(root, None)]
+    while stack:
+        element, form = stack.pop()
+        if is_html(element):
+            if element.local_name == "form":
+                form = element
+                identifier = element.get_attribute("id")
+                if identifier:
+                    forms.setdefault(identifier, element)
+            elif element.local_name == "input" and input_type(element) == "radio":
+                radios.append((element, form))
+        stack.extend(
+            (child, form) for child in reversed(list(element.element_children()))
+        )
+    keys = []
+    checked = set()
+    for radio, form in radios:
+        reference = radio.get_attribute("form")
+        if reference is not None:
+            form = forms.get(reference)
+        name = radio.get_attribute("name")
+        key = (id(form), name) if name else (id(radio), None)
+        keys.append(key)
+        hook = getattr(radio, "pseudo_class_state", None)
+        answer = hook("checked") if hook is not None else None
+        if is_checked(radio) if answer is None else answer:
+            checked.add(key)
+    for (radio, _), key in zip(radios, keys, strict=True):
+        cache[("radio", id(radio))] = (key not in checked, radio)
+
+
+def is_indeterminate(element, cache):
+    """:indeterminate's default.
+
+    A ``progress`` without ``value``, and a radio button in a group with
+    nothing checked. A checkbox's indeterminateness exists only in script, so
+    only the hook knows it.
+    """
+    if element.local_name == "progress":
+        return element.get_attribute("value") is None
+    if element.local_name != "input" or input_type(element) != "radio":
+        return False
+    key = ("radio", id(element))
+    if key not in cache:
+        _collect_radios(_root_of(element, cache), cache)
+    return cache[key][0]
+
+
 # The dispatch used by the selector engine.
 
 
@@ -641,4 +721,6 @@ def form_state(name, element, cache):
             return is_read_only(element, cache)
         case "placeholder-shown":
             return is_placeholder_shown(element)
+        case "indeterminate":
+            return is_indeterminate(element, cache)
     raise AssertionError(f"unknown form pseudo-class {name!r}")

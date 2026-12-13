@@ -31,7 +31,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from . import parser, properties, tokenizer, values
+from . import _calc, parser, properties, tokenizer, values
 
 __all__ = ["MediaContext", "MediaQueryList", "parse_media_query_list"]
 
@@ -63,6 +63,21 @@ class MediaContext:
     update: str = "fast"
     prefers_color_scheme: str = "light"
     prefers_reduced_motion: str = "no-preference"
+    color_gamut: str = "srgb"
+    dynamic_range: str = "standard"
+    prefers_contrast: str = "no-preference"
+    forced_colors: str = "none"
+    prefers_reduced_transparency: str = "no-preference"
+    display_mode: str = "browser"
+    scan: str = "progressive"
+    horizontal_viewport_segments: int = 1
+    vertical_viewport_segments: int = 1
+    device_posture: str = "continuous"
+    any_hover: str = "hover"
+    any_pointer: str = "fine"
+    # ``-webkit-transform-3d``: no transform is drawn yet, 3D or not, so
+    # claiming support would make pages hide their flat fallback.
+    transform_3d: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -195,6 +210,10 @@ def _lower(value):
 
 def _length_to_pixels(length, context):
     """Resolve a media-query length against the initial font size, not a document."""
+    if isinstance(length, values.Calc):
+        return _calc.compute(
+            length, lambda leaf: _length_to_pixels(leaf, context), None
+        )
     unit = length.unit
     factor = properties._PX_PER_UNIT.get(unit)
     if factor is not None:
@@ -209,29 +228,46 @@ def _length_to_pixels(length, context):
     return properties.viewport_length(length.value, unit, context.width, context.height)
 
 
-def _parse_length_value(items):
-    # Math functions are out of scope in media queries for now (roadmap step
-    # 6a lists them as later work): the value parsers accept them since that
-    # step, so reject any function here, pinned by tests/css/test_media.py.
-    if any(isinstance(item, parser.Function) for item in items):
+def _math(items, context):
+    """The parsed math function of a one-item value, or ``None``."""
+    if len(items) != 1 or not isinstance(items[0], parser.Function):
         return None
+    return _calc.parse(items[0], context)
+
+
+def _number(items):
+    """A ``<number>``, written plainly or as a math function of constants."""
+    if len(items) != 1:
+        return None
+    if isinstance(items[0], tokenizer.NumberToken):
+        return float(items[0].value)
+    calc = _math(items, _calc.NUMBER)
+    if calc is None or not _calc.is_constant(calc):
+        return None
+    return _calc.numeric_value(calc)
+
+
+def _parse_length_value(items):
+    if any(isinstance(item, parser.Function) for item in items):
+        # Lengths in a math function may need the viewport, so the function
+        # is kept and resolved by :func:`_length_to_pixels`.
+        return _math(items, _calc.LENGTH)
     return values.parse_length(list(items))
 
 
 def _parse_ratio_value(items):
-    if len(items) == 1 and isinstance(items[0], tokenizer.NumberToken):
-        numerator = float(items[0].value)
-        denominator = 1.0
-    elif (
-        len(items) == 3
-        and isinstance(items[0], tokenizer.NumberToken)
-        and isinstance(items[1], tokenizer.DelimToken)
-        and items[1].value == "/"
-        and isinstance(items[2], tokenizer.NumberToken)
-    ):
-        numerator = float(items[0].value)
-        denominator = float(items[2].value)
+    slash = [
+        index
+        for index, item in enumerate(items)
+        if isinstance(item, tokenizer.DelimToken) and item.value == "/"
+    ]
+    if not slash and len(items) == 1:
+        numerator, denominator = _number(items), 1.0
+    elif slash == [1] and len(items) == 3:
+        numerator, denominator = _number(items[:1]), _number(items[2:])
     else:
+        return None
+    if numerator is None or denominator is None:
         return None
     if numerator < 0 or denominator < 0:
         return None
@@ -248,21 +284,27 @@ def _parse_resolution_value(items):
     item = items[0]
     if isinstance(item, tokenizer.IdentToken):
         return math.inf if _lower(item.value) == "infinite" else None
+    if isinstance(item, parser.Function):
+        # A math function's result is not range checked, as in Chrome.
+        parsed = values._parse_resolution(item)
+        return None if parsed is None else parsed[0]
     if not isinstance(item, tokenizer.DimensionToken):
         return None
-    unit = _lower(item.unit)
-    value = float(item.value)
-    if unit in ("dppx", "x"):
-        return value
-    if unit == "dpi":
-        return value / 96.0
-    if unit == "dpcm":
-        return value * 2.54 / 96.0
-    return None
+    factor = values._RESOLUTION_UNITS.get(_lower(item.unit))
+    if factor is None or item.value < 0:
+        return None
+    return float(item.value) * factor
 
 
 def _parse_integer_value(items):
-    if len(items) != 1 or not isinstance(items[0], tokenizer.NumberToken):
+    if len(items) != 1:
+        return None
+    if isinstance(items[0], parser.Function):
+        number = _number(items)
+        if number is None or not math.isfinite(number):
+            return None
+        return math.floor(number + 0.5)
+    if not isinstance(items[0], tokenizer.NumberToken):
         return None
     if not items[0].is_integer:
         return None
@@ -384,7 +426,7 @@ _FEATURES = {
     "any-hover": _FeatureDef(
         "discrete",
         _parse_keyword_value(("none", "hover")),
-        lambda c: c.hover,
+        lambda c: c.any_hover,
         _keyword_boolean,
     ),
     "pointer": _FeatureDef(
@@ -396,13 +438,13 @@ _FEATURES = {
     "any-pointer": _FeatureDef(
         "discrete",
         _parse_keyword_value(("none", "coarse", "fine")),
-        lambda c: c.pointer,
+        lambda c: c.any_pointer,
         _keyword_boolean,
     ),
     "update": _FeatureDef(
         "discrete",
         _parse_keyword_value(("none", "slow", "fast")),
-        lambda c: c.update,
+        lambda c: "none" if c.media_type == "print" else c.update,
         _keyword_boolean,
     ),
     "scripting": _FeatureDef(
@@ -423,6 +465,113 @@ _FEATURES = {
         lambda c: c.prefers_reduced_motion,
         _keyword_boolean,
     ),
+}
+
+
+def _discrete(keywords, current, boolean=_keyword_boolean):
+    return _FeatureDef("discrete", _parse_keyword_value(keywords), current, boolean)
+
+
+def _paged(context):
+    return context.media_type == "print"
+
+
+def _nested_gamut(context):
+    # A display of a wider gamut also covers the narrower ones, so the
+    # current value is the set of keywords that match.
+    order = ("srgb", "p3", "rec2020")
+    return _Among(order[: order.index(context.color_gamut) + 1])
+
+
+class _Among(frozenset):
+    """A current value that equals every keyword it holds."""
+
+    def __eq__(self, other):
+        return other in self
+
+    __hash__ = frozenset.__hash__
+
+
+def _segments(attribute):
+    return _FeatureDef(
+        # Range features, but Chrome has no min-/max- spelling of them.
+        "discrete",
+        _parse_integer_value,
+        lambda c: getattr(c, attribute),
+        _numeric_boolean,
+    )
+
+
+_FEATURES.update(
+    {
+        "color-gamut": _discrete(
+            ("srgb", "p3", "rec2020"), _nested_gamut, lambda current: True
+        ),
+        "dynamic-range": _discrete(
+            ("standard", "high"),
+            lambda c: _Among(
+                ("standard", "high") if c.dynamic_range == "high" else ("standard",)
+            ),
+            lambda current: True,
+        ),
+        "prefers-contrast": _discrete(
+            ("no-preference", "more", "less", "custom"),
+            lambda c: c.prefers_contrast,
+            lambda current: current != "no-preference",
+        ),
+        "forced-colors": _discrete(("none", "active"), lambda c: c.forced_colors),
+        "prefers-reduced-transparency": _discrete(
+            ("no-preference", "reduce"),
+            lambda c: c.prefers_reduced_transparency,
+            lambda current: current != "no-preference",
+        ),
+        "display-mode": _discrete(
+            (
+                "browser",
+                "minimal-ui",
+                "standalone",
+                "fullscreen",
+                "window-controls-overlay",
+                "picture-in-picture",
+            ),
+            lambda c: c.display_mode,
+        ),
+        "overflow-block": _discrete(
+            ("none", "scroll", "paged"),
+            lambda c: "paged" if _paged(c) else "scroll",
+        ),
+        "overflow-inline": _discrete(
+            ("none", "scroll"), lambda c: "none" if _paged(c) else "scroll"
+        ),
+        # Scanning describes television screens only.
+        "scan": _discrete(
+            ("interlace", "progressive"),
+            lambda c: c.scan if c.media_type == "tv" else "none",
+        ),
+        "horizontal-viewport-segments": _segments("horizontal_viewport_segments"),
+        "vertical-viewport-segments": _segments("vertical_viewport_segments"),
+        "device-posture": _discrete(
+            ("continuous", "folded"), lambda c: c.device_posture, lambda current: True
+        ),
+        "-webkit-transform-3d": _FeatureDef(
+            "discrete",
+            _parse_grid_value,
+            lambda c: int(c.transform_3d),
+            _numeric_boolean,
+        ),
+    }
+)
+# The Compatibility Standard spells the prefixes inside the name.
+for _prefix in ("", "min-", "max-"):
+    _FEATURES[f"-webkit-{_prefix}device-pixel-ratio"] = _FeatureDef(
+        "discrete" if _prefix else "range",
+        lambda items: _number(items),
+        lambda c: c.resolution,
+        _numeric_boolean,
+    )
+_OPERATORS = {
+    "-webkit-min-device-pixel-ratio": ">=",
+    "-webkit-max-device-pixel-ratio": "<=",
 }
 
 _DISCRETE_FEATURES = frozenset(
@@ -477,8 +626,10 @@ class _Feature:
             return definition.boolean(current)
         if not self.constraints:
             return None
-        if definition.kind == "discrete" and any(
-            operator != "=" for operator, _ in self.constraints
+        if (
+            definition.kind == "discrete"
+            and self.name not in _OPERATORS
+            and any(operator != "=" for operator, _ in self.constraints)
         ):
             return None
         for operator, value in self.constraints:
@@ -823,7 +974,7 @@ def _parse_feature(raw):
             if base in _DISCRETE_FEATURES:
                 return _Feature(name, invalid=True, text=text)
             operator = ">=" if name.startswith("min-") else "<="
-            if base not in _FEATURES:
+            if base not in _FEATURES or base.startswith("-webkit-"):
                 return _Feature(name, invalid=True, text=text)
             name = base
         definition = _FEATURES.get(name)
@@ -833,6 +984,7 @@ def _parse_feature(raw):
         parsed = definition.parse(value_items)
         if parsed is None:
             return _Feature(name, invalid=True, text=text)
+        operator = _OPERATORS.get(name, operator)
         return _Feature(name, ((operator, parsed),), text=text)
 
     operator_positions = [

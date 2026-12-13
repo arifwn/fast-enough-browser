@@ -74,6 +74,7 @@ __all__ = [
     "LayerBlockRule",
     "LayerStatementRule",
     "MediaRule",
+    "NamespaceRule",
     "NestedDeclarationsRule",
     "Origin",
     "StyleRule",
@@ -378,6 +379,68 @@ class LayerBlockRule:
 
     def __repr__(self) -> str:
         return f"LayerBlockRule({self.name!r}, {len(self.rules)} rules)"
+
+
+class NamespaceRule:
+    """An ``@namespace`` rule (CSS Namespaces 3).
+
+    ``prefix`` is ``None`` for the default namespace. ``index``,
+    ``source_order``, ``parent_rule`` (always ``None``) and ``raw`` follow the
+    other rule objects. The declarations only affect the selectors of the
+    sheet that holds the rule.
+    """
+
+    __slots__ = ("index", "parent_rule", "prefix", "raw", "source_order", "uri")
+
+    def __init__(
+        self,
+        prefix: str | None,
+        uri: str,
+        index: int,
+        source_order: int,
+        raw: parser.AtRule,
+    ) -> None:
+        self.prefix = prefix
+        self.uri = uri
+        self.index = index
+        self.source_order = source_order
+        self.parent_rule = None
+        self.raw = raw
+
+    def __repr__(self) -> str:
+        return f"NamespaceRule({self.prefix!r}, {self.uri!r})"
+
+
+def _is_namespace_at_rule(raw):
+    return (
+        isinstance(raw, parser.AtRule)
+        and raw.name.isascii()
+        and raw.name.lower() == "namespace"
+    )
+
+
+def _parse_namespace_prelude(prelude):
+    """``(prefix or None, uri)``, or ``None`` when the prelude is invalid."""
+    items = [
+        item for item in prelude if not isinstance(item, tokenizer.WhitespaceToken)
+    ]
+    prefix = None
+    if items and isinstance(items[0], tokenizer.IdentToken):
+        prefix = items.pop(0).value
+    if len(items) != 1:
+        return None
+    item = items[0]
+    if isinstance(item, (tokenizer.StringToken, tokenizer.URLToken)):
+        return prefix, item.value
+    if isinstance(item, parser.Function) and item.name.lower() == "url":
+        arguments = [
+            argument
+            for argument in item.arguments
+            if not isinstance(argument, tokenizer.WhitespaceToken)
+        ]
+        if len(arguments) == 1 and isinstance(arguments[0], tokenizer.StringToken):
+            return prefix, arguments[0].value
+    return None
 
 
 class LayerStatementRule:
@@ -1450,6 +1513,9 @@ class _SheetState:
         "href",
         "imports_ended",
         "imports_started",
+        "namespaces",
+        "namespaces_ended",
+        "namespaces_scanned",
         "owner_rule",
         "url",
     )
@@ -1466,6 +1532,40 @@ class _SheetState:
         self.dropped = 0
         self.imports_started = False
         self.imports_ended = False
+        self.namespaces = None
+        self.namespaces_ended = False
+        # How many top-level rules have been checked for one that ends the
+        # place where ``@namespace`` may stand.
+        self.namespaces_scanned = 0
+
+    def allows_namespace(self, rules):
+        """Whether only ``@import`` and ``@namespace`` count before here."""
+        for rule in rules[self.namespaces_scanned :]:
+            if not isinstance(
+                rule,
+                (
+                    ImportRule,
+                    NamespaceRule,
+                    LayerStatementRule,
+                    parser.AtRule,
+                    parser.ParseError,
+                ),
+            ):
+                self.namespaces_ended = True
+        self.namespaces_scanned = len(rules)
+        return not self.namespaces_ended
+
+    def declare_namespace(self, prefix, uri):
+        # The last declaration of a prefix wins.
+        namespaces = self.namespaces or selectors.Namespaces()
+        if prefix is None:
+            self.namespaces = dataclasses.replace(namespaces, default=uri)
+        else:
+            prefixes = dict(namespaces.prefixes)
+            prefixes[prefix] = uri
+            self.namespaces = dataclasses.replace(
+                namespaces, prefixes=tuple(sorted(prefixes.items()))
+            )
 
 
 def parse_stylesheet(
@@ -1634,10 +1734,14 @@ def _parse_stylesheet(
             selector_text = parser.source_text(raw.prelude).strip()
             try:
                 if style_rule is None:
-                    selector = selectors.compile(selector_text)
+                    selector = selectors.compile(
+                        selector_text, namespaces=state.namespaces
+                    )
                 else:
                     selector = selectors.compile_relative(
-                        selector_text, style_rule.selector
+                        selector_text,
+                        style_rule.selector,
+                        namespaces=state.namespaces,
                     )
             except selectors.SelectorError:
                 # An invalid nested rule is dropped with its contents; an
@@ -1821,6 +1925,22 @@ def _parse_stylesheet(
             output.append(rule)
             if state.imports_started:
                 state.imports_ended = True
+        elif _is_namespace_at_rule(raw):
+            parsed = None
+            if (
+                raw.content is None
+                and parent is None
+                and state.allows_namespace(output)
+            ):
+                parsed = _parse_namespace_prelude(raw.prelude)
+            if parsed is None:
+                source_order += 1
+                state.dropped += 1
+                continue
+            state.declare_namespace(*parsed)
+            state.imports_ended = True
+            output.append(NamespaceRule(*parsed, position, source_order, raw))
+            source_order += 1
         elif _is_import_at_rule(raw):
             valid = raw.content is None and parent is None and not state.imports_ended
             parsed = None

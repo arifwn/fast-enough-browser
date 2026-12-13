@@ -474,7 +474,11 @@ def _complex_text(selector):
         # Only the last compound can carry the pseudo-element, and it is
         # written inside that compound's text, where the parser put it.
         parts.append(
-            _compound_text(compound, selector.pseudo_element if index == last else None)
+            _compound_text(
+                compound,
+                selector.pseudo_element if index == last else None,
+                selector.pseudo_argument,
+            )
         )
         if index != last:
             combinator = selector.combinators[index]
@@ -482,40 +486,69 @@ def _complex_text(selector):
     return "".join(parts)
 
 
-def _compound_text(compound, pseudo_element=None):
-    """CSSOM's "serialize a selector" over one compound, without namespaces.
+def _compound_text(compound, pseudo_element=None, pseudo_argument=None):
+    """CSSOM's "serialize a selector" over one compound.
 
-    A type selector keeps its written case (``_Compound.type_name_case``);
-    there are no namespace prefixes here, so a universal is just ``*``. The
-    compound's pseudo-element, when it has one, is written as ``::`` plus
-    its name between the originating element's simple selectors and the
+    A type selector keeps its written case (``_Compound.type_name_case``) and
+    its namespace prefix; a default namespace nothing was written for adds no
+    text. The compound's pseudo-element, when it has one, is written as ``::``
+    plus its name between the originating element's simple selectors and the
     user action pseudo-classes that follow it (CSSOM: "append '::' followed
     by the name"; the legacy ``:before`` spelling therefore comes back as
     ``::before``, and an unknown ``::-webkit-`` name is already lowercase,
     as Selectors 4 §3.9 requires).
     """
     parts = []
-    if compound.type_name == "*":
-        parts.append("*")
-    elif compound.type_name is not None:
-        case = compound.type_name_case
-        parts.append(
-            serialize_identifier(case if case is not None else compound.type_name)
-        )
     sources = compound.filter_sources
     states = []
+    prefix = ""
     for index, item in enumerate(compound.filters):
         source = sources[index] if index < len(sources) else None
-        if isinstance(item, tuple) and item[0] == "pseudo-state":
+        if isinstance(item, selectors._Nesting):
+            parts.append("&")
+        elif item[0] == "ns":
+            if source is not None:
+                prefix = _namespace_prefix(source)
+        elif item[0] == "pseudo-state":
             # A user action pseudo-class after the pseudo-element keeps its
             # place after it, as written.
             states.append(_filter_text(item, source))
-        else:
+        elif not (item[0] == "never" and item[1] == "pseudo"):
             parts.append(_filter_text(item, source))
+    if compound.type_name == "*":
+        parts.insert(0, prefix + "*")
+    elif compound.type_name is not None:
+        case = compound.type_name_case
+        name = case if case is not None else compound.type_name
+        parts.insert(0, prefix + serialize_identifier(name))
     if pseudo_element is not None:
-        parts.append("::" + serialize_identifier(pseudo_element))
+        parts.append(_pseudo_element_text(pseudo_element, pseudo_argument))
     parts.extend(states)
     return "".join(parts)
+
+
+def _namespace_prefix(prefix):
+    if prefix in ("", "*"):
+        return prefix + "|"
+    return serialize_identifier(prefix) + "|"
+
+
+def _pseudo_element_text(name, argument):
+    if name.startswith("highlight("):
+        return f"::highlight({serialize_identifier(name[10:-1])})"
+    if argument is None:
+        return "::" + serialize_identifier(name)
+    value, trailing = argument
+    if name == "slotted":
+        text = f"::slotted({_complex_text(value)})"
+    else:
+        text = f"::part({' '.join(serialize_identifier(part) for part in value)})"
+    for item, source in trailing:
+        if item[0] == "::":
+            text += "::" + serialize_identifier(item[1])
+        else:
+            text += _filter_text(item, source)
+    return text
 
 
 def _pseudo_name(item, source):
@@ -527,6 +560,10 @@ def _pseudo_name(item, source):
     canonical = _CANONICAL_PSEUDO_NAMES.get(item)
     if canonical is not None:
         return canonical
+    if item[0] == "webkit-any":
+        return "-webkit-any"
+    if item[0] == "custom-state":
+        return "state"
     if item[0] in ("nth", "nth-of"):
         return item[1]
     return item[0]
@@ -558,18 +595,35 @@ def _filter_text(item, source):
         return "#" + serialize_identifier(item[1])
     if kind == "class":
         return "." + serialize_identifier(item[1])
-    if kind == "attr":
+    if kind in ("attr", "ns-attr"):
         # CSSOM: "[" + the name as an identifier + the operator + the value
         # as a string, " i" when the case-insensitivity flag is present (the
         # "s" spelling is the default and is not kept).
         name_case = item[2] if item[2] is not None else item[1]
         text = "[" + serialize_identifier(name_case)
+        if kind == "ns-attr":
+            text = "[" + _namespace_prefix(item[6]) + text[1:]
         if item[3] is not None:
             text += item[3] + serialize_string(item[4])
         if item[5]:
             text += " i"
         return text + "]"
+    if kind == "never":
+        name = source if source is not None else item[1]
+        if item[2] is None:
+            return ":" + name
+        return f":{name}({_complex_text(item[2])})"
     name = _pseudo_name(item, source)
+    if kind == "lang":
+        ranges = ", ".join(
+            serialize_string(value) if quoted else serialize_identifier(value)
+            for value, quoted in item[1]
+        )
+        return f":{name}({ranges})"
+    if kind in ("dir", "custom-state"):
+        return f":{name}({serialize_identifier(item[1])})"
+    if kind == "webkit-any":
+        return f":{name}({_group_text(item[1])})"
     if kind == "nth":
         # ":first-child" and its kin are argument-less spellings of an nth
         # filter; a source (or canonical name) that differs from the
@@ -3883,6 +3937,10 @@ def _start_rule(rule, prefix, lines, include_unsupported):
     if isinstance(rule, stylesheet.LayerStatementRule):
         names = ", ".join(_layer_path_text(name) for name in rule.names)
         lines.append(f"{prefix}@layer {names};")
+        return None
+    if isinstance(rule, stylesheet.NamespaceRule):
+        name = "" if rule.prefix is None else serialize_identifier(rule.prefix) + " "
+        lines.append(f"{prefix}@namespace {name}{serialize_url(rule.uri)};")
         return None
     if isinstance(rule, stylesheet.ImportRule):
         lines.append(prefix + _import_text(rule))

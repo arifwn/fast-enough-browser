@@ -262,6 +262,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
+from ._language import directionality, matches_language
+
 # The namespace checks shared with ``_states`` (which copies the HTML
 # namespace URI from Infra instead of importing it from ``dom``: css must
 # never import dom, ADR 0003), and the derived-state defaults behind
@@ -289,6 +291,7 @@ def _ascii_lower(text: str) -> str:
 
 __all__ = [
     "ComplexSelector",
+    "Namespaces",
     "Selector",
     "SelectorError",
     "compile",
@@ -329,8 +332,23 @@ _PSEUDO_ELEMENTS = frozenset(
         "backdrop",
         "first-line",
         "first-letter",
+        "selection",
+        "target-text",
+        "spelling-error",
+        "grammar-error",
     }
 )
+# The highlight pseudo-elements (css-pseudo-4). ``::highlight(name)`` is stored
+# with its argument, as the pseudo-element name ``"highlight(name)"``.
+_HIGHLIGHT_PSEUDO_ELEMENTS = frozenset(
+    {"selection", "target-text", "spelling-error", "grammar-error"}
+)
+# The pseudo-elements that may follow ``::slotted()`` and ``::part()``.
+_AFTER_SLOTTED = frozenset({"before", "after", "marker", "placeholder"})
+_AFTER_PART = _PSEUDO_ELEMENTS
+# Filters that look at the element's place in the tree; ``::part()`` cannot be
+# followed by one of these.
+_TREE_FILTERS = frozenset({"nth", "nth-of", "only", "root", "empty", "has", "scope"})
 _LEGACY_PSEUDO_ELEMENTS = frozenset({"before", "after", "first-line", "first-letter"})
 # The pseudo-classes a pseudo-element may be followed by (Selectors 4
 # §3.6.3): the user action ones. They describe the pseudo-element's own
@@ -382,10 +400,26 @@ _SIMPLE_PSEUDO_CLASSES = {
     "read-write": ("form", "read-write"),
     "read-only": ("form", "read-only"),
     "placeholder-shown": ("form", "placeholder-shown"),
+    "indeterminate": ("form", "indeterminate"),
+    # There are no shadow trees, so no element is a shadow host.
+    "host": ("never", "host", None),
+    # Media elements never play here; the attribute-derived two are "media".
+    "playing": ("state", "playing"),
+    "paused": ("media", "paused"),
+    "seeking": ("state", "seeking"),
+    "buffering": ("state", "buffering"),
+    "stalled": ("state", "stalled"),
+    "muted": ("media", "muted"),
+    "volume-locked": ("state", "volume-locked"),
+    "picture-in-picture": ("state", "picture-in-picture"),
+    "active-view-transition": ("state", "active-view-transition"),
+    "-webkit-any-link": ("link",),
+    "-webkit-full-screen": ("state", "fullscreen"),
 }
 
 # HTML elements that are hyperlinks when they have an href attribute.
 _LINK_ELEMENTS = frozenset({"a", "area"})
+_MEDIA_ELEMENTS = frozenset({"audio", "video"})
 # HTML heading elements and the heading level each exposes.
 _HEADING_LEVELS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
 _HEADING_INTEGER = re.compile(r"[+-]?[0-9]+")
@@ -424,6 +458,14 @@ def _clamped_int(text: str) -> int:
         return -_INT32_MAX if negative else _INT32_MAX
     value = int(digits)
     return -value if negative else value
+
+
+@dataclass(frozen=True, slots=True)
+class Namespaces:
+    """The ``@namespace`` declarations one style sheet's selectors are read with."""
+
+    default: str | None = None
+    prefixes: tuple[tuple[str, str], ...] = ()
 
 
 class SelectorError(ValueError):
@@ -552,6 +594,10 @@ class ComplexSelector:
     compounds: tuple[_Compound, ...]
     combinators: tuple[str, ...]  # combinators[i] sits between compounds[i] and [i+1]
     pseudo_element: str | None = None
+    # What ``::part()`` and ``::slotted()`` hold: ``(argument, trailing)``,
+    # the part names or the compiled compound, and what follows the
+    # pseudo-element. Only the serializer reads it.
+    pseudo_argument: tuple | None = None
     specificity: tuple[int, int, int] = (0, 0, 0)
     memoize: bool = False
     depth: int = 0
@@ -583,7 +629,7 @@ class ComplexSelector:
                     ):
                         memoize = True
                 elif (
-                    item[0] in _LOGICAL_FUNCTIONS
+                    item[0] in (*_LOGICAL_FUNCTIONS, "webkit-any")
                     and any(selector.memoize for selector in item[1])
                 ) or item[0] in ("nth-of", "has"):
                     # An of S filter is expensive to evaluate (sibling walks
@@ -672,6 +718,9 @@ class ComplexSelector:
         """
         compound = self.compounds[-1]
         for item in compound.filters:
+            if not isinstance(item, _Nesting) and item[0] == "never":
+                return (), None
+        for item in compound.filters:
             if not isinstance(item, _Nesting) and item[0] == "id":
                 return (("id", item[1]),), None
         for item in compound.filters:
@@ -684,6 +733,12 @@ class ComplexSelector:
             if isinstance(item, _Nesting):
                 continue
             kind = item[0]
+            if kind == "media":
+                names = _MEDIA_ELEMENTS
+                break
+            if kind == "form" and item[1] == "indeterminate":
+                names = frozenset({"input", "progress"})
+                break
             if kind in ("link", "visited"):
                 names = _LINK_ELEMENTS
                 break
@@ -710,7 +765,7 @@ class ComplexSelector:
             if not isinstance(item, _Nesting) and item[0] == "attr":
                 return (("attr", item[1]),), item[2]
         for item in compound.filters:
-            if not isinstance(item, _Nesting) and item[0] == "state":
+            if not isinstance(item, _Nesting) and item[0] in ("state", "custom-state"):
                 return (("state",),), None
         for item in compound.filters:
             if isinstance(item, _Nesting):
@@ -918,7 +973,9 @@ class Selector:
 
 
 @functools.lru_cache(maxsize=512)
-def compile(text: str, *, strict: bool = False) -> Selector:
+def compile(
+    text: str, *, strict: bool = False, namespaces: Namespaces | None = None
+) -> Selector:
     """Parse a selector list, raising ``SelectorError`` if it is invalid.
 
     The argument of ``:is()`` and ``:where()`` is a
@@ -930,11 +987,17 @@ def compile(text: str, *, strict: bool = False) -> Selector:
     counts as supported only when every part of it is accepted. ``&`` is
     accepted with the no-parent meaning, like a top-level ``&``: it matches
     the root element as ``:scope`` does and has zero specificity.
+
+    ``namespaces`` holds a style sheet's ``@namespace`` declarations. Without
+    it only ``*|`` and ``|`` prefixes are valid and no default applies.
     """
-    return Selector(text, tuple(_Parser(text, strict=strict).parse()))
+    parser_ = _Parser(text, strict=strict, namespaces=namespaces)
+    return Selector(text, tuple(parser_.parse()))
 
 
-def compile_relative(text: str, parent: Selector | None) -> Selector:
+def compile_relative(
+    text: str, parent: Selector | None, *, namespaces: Namespaces | None = None
+) -> Selector:
     """Parse a ``<relative-selector-list>`` against ``parent``.
 
     ``parent`` is a compiled :class:`Selector` or ``None``. Each item is
@@ -947,7 +1010,7 @@ def compile_relative(text: str, parent: Selector | None) -> Selector:
     combined logical pseudo-class and ``&`` depth may not exceed
     :data:`MAX_NESTING_DEPTH`, or ``SelectorError`` is raised.
     """
-    parser_ = _Parser(text, parent=parent, relative=True)
+    parser_ = _Parser(text, parent=parent, relative=True, namespaces=namespaces)
     selectors_ = tuple(parser_.parse())
     for selector in selectors_:
         if selector.depth > MAX_NESTING_DEPTH:
@@ -968,9 +1031,21 @@ def split_ascii_whitespace(value: str) -> list[str]:
 
 class _Parser:
     def __init__(
-        self, text: str, *, parent=None, relative: bool = False, strict: bool = False
+        self,
+        text: str,
+        *,
+        parent=None,
+        relative: bool = False,
+        strict: bool = False,
+        namespaces=None,
     ):
         self.text = text
+        self.namespaces = namespaces
+        self.prefixes = dict(namespaces.prefixes) if namespaces else {}
+        self.default_namespace = namespaces.default if namespaces else None
+        # Inside :is(), :where() and :not() the default namespace does not
+        # apply to a subject compound without a type selector.
+        self.in_logical = False
         self.pos = 0
         self.depth = 0
         self.relative = relative
@@ -992,6 +1067,8 @@ class _Parser:
             self.parent_scoped = any(selector.scoped for selector in parent.selectors)
         self.nesting_filter = None
         self.saw_nesting = False
+        self.shadow_argument = None
+        self.after_selection = False
         # Set while parsing a :has() argument, where a nested :has() is
         # invalid (Selectors 4 §4.5). The flag survives through the arguments
         # of inner :is()/:where()/:not() and ``of S`` lists, and the check is
@@ -1240,7 +1317,14 @@ class _Parser:
                 break
             compound, pseudo_element = self.parse_compound()
             compounds.append(compound)
-        return ComplexSelector(tuple(compounds), tuple(combinators), pseudo_element)
+        if self.in_logical and self.default_namespace is not None:
+            compounds[-1] = _without_implied_namespace(compounds[-1])
+        argument = None
+        if pseudo_element in ("part", "slotted"):
+            argument, self.shadow_argument = self.shadow_argument, None
+        return ComplexSelector(
+            tuple(compounds), tuple(combinators), pseudo_element, argument
+        )
 
     def parse_compound(self) -> tuple[_Compound, str | None]:
         """Parse one compound and the pseudo-element that ends it, if any.
@@ -1252,16 +1336,25 @@ class _Parser:
         selector may carry it, which :meth:`parse_complex` enforces.
         """
         type_name = type_name_case = None
+        prefix, uri = self.parse_namespace_prefix()
         if self.peek() == "*":
             self.pos += 1
             type_name = "*"
         elif self.at_ident():
             type_name_case = self.parse_ident()
             type_name = _ascii_lower(type_name_case)
+        elif prefix is not None:
+            self.error("expected a type selector after a namespace prefix")
 
         filters = []
         sources = []  # the pseudo-class names as written, aligned with filters
         pseudo_element = None
+        if prefix is None:
+            uri = self.default_namespace
+        # ``*|`` says nothing without a default namespace to override.
+        if uri is not None or (prefix == "*" and self.default_namespace is not None):
+            filters.append(("ns", uri))
+            sources.append(prefix)
         while True:
             char = self.peek()
             if pseudo_element is not None:
@@ -1279,7 +1372,21 @@ class _Parser:
                     )
                 if self.peek(1) == ":":
                     self.error("a compound cannot hold two pseudo-elements")
+                self.after_selection = pseudo_element == "selection"
                 item, source = self.parse_pseudo()
+                self.after_selection = False
+                if pseudo_element == "selection" and item == (
+                    "state",
+                    "window-inactive",
+                ):
+                    # There is one window and it is the active one.
+                    filters.append(("pseudo-state", item[1]))
+                    sources.append(source)
+                    continue
+                if pseudo_element in _HIGHLIGHT_PSEUDO_ELEMENTS or (
+                    pseudo_element.startswith("highlight(")
+                ):
+                    self.error(f"':{source}' cannot follow a highlight")
                 if item[0] != "state" or item[1] not in _PSEUDO_ELEMENT_STATES:
                     self.error(f"':{source}' cannot follow a pseudo-element")
                 filters.append(("pseudo-state", item[1]))
@@ -1301,6 +1408,11 @@ class _Parser:
                     name = self.parse_pseudo_element_name()
                     self._check_pseudo_element(name)
                     pseudo_element = name
+                    if name in ("part", "slotted"):
+                        item, self.shadow_argument = self.parse_shadow_tail(name)
+                        filters.append(item)
+                        sources.append(None)
+                        break
                     continue
                 item, source = self.parse_pseudo()
                 if item[0] == "::":
@@ -1316,12 +1428,17 @@ class _Parser:
                 filters.append(self.nesting())
                 sources.append(None)
                 self.saw_nesting = True
-            elif char == "|":
-                self.error("namespaces are not supported")
             else:
                 break
 
-        if type_name is None and not filters and pseudo_element is None:
+        if (
+            type_name is None
+            and pseudo_element is None
+            and all(
+                not isinstance(item, _Nesting) and item[0] == "ns" and source is None
+                for item, source in zip(filters, sources, strict=True)
+            )
+        ):
             self.error("expected a selector")
         return (
             _Compound(type_name, tuple(filters), type_name_case, tuple(sources)),
@@ -1340,9 +1457,115 @@ class _Parser:
         """
         self.pos += 2  # ::
         name = _ascii_lower(self.parse_ident())
+        if self.peek() == "(":
+            if name in ("part", "slotted"):
+                return name
+            if name == "highlight":
+                self.pos += 1
+                self.skip_whitespace()
+                argument = self.parse_ident()
+                self.skip_whitespace()
+                self.expect_close()
+                return f"highlight({argument})"
+            self.error(f"unsupported pseudo-element '::{name}()'")
         if name not in _PSEUDO_ELEMENTS and not name.startswith("-webkit-"):
             self.error(f"unsupported pseudo-element '::{name}'")
         return name
+
+    def parse_shadow_tail(self, name: str) -> tuple[tuple, tuple]:
+        """The argument of ``::part()`` or ``::slotted()`` and what follows it.
+
+        Returns the never-matching filter the originating compound gets (it
+        carries the ``::slotted()`` argument, for its specificity) and the
+        ``(argument, trailing)`` pair the serializer reads.
+        """
+        self.pos += 1  # (
+        self.skip_whitespace()
+        compound = None
+        if name == "slotted":
+            compound = self.parse_argument_compound()
+            argument = compound
+        else:
+            names = []
+            while self.at_ident():
+                names.append(self.parse_ident())
+                self.skip_whitespace()
+            if not names:
+                self.error("'::part()' needs a part name")
+            argument = tuple(names)
+        self.skip_whitespace()
+        self.expect_close()
+        trailing = []
+        while self.peek() == ":" and self.peek(1) != ":" and name == "part":
+            item, source = self.parse_pseudo()
+            if item[0] == "::":
+                item, source = ("::", item[1]), None
+                trailing.append((item, source))
+                break
+            if item[0] in _TREE_FILTERS:
+                self.error(f"':{source}' cannot follow '::part()'")
+            trailing.append((item, source))
+        if self.peek() == ":" and self.peek(1) == ":":
+            self.pos += 2
+            other = _ascii_lower(self.parse_ident())
+            allowed = _AFTER_PART if name == "part" else _AFTER_SLOTTED
+            if other not in allowed:
+                self.error(f"'::{other}' cannot follow '::{name}()'")
+            trailing.append((("::", other), None))
+        char = self.peek()
+        if char and char not in ",)>+~" and char not in _WHITESPACE:
+            self.error(f"unexpected {char!r} after '::{name}()'")
+        return ("never", "pseudo", compound), (argument, tuple(trailing))
+
+    def parse_argument_compound(self) -> ComplexSelector:
+        """A ``<compound-selector>`` argument, with no combinators around it."""
+        if self.depth >= MAX_NESTING_DEPTH:
+            self.depth_error(f"arguments nest deeper than {MAX_NESTING_DEPTH}")
+        self.depth += 1
+        outer = self.relative, self.allow_pseudo_element, self.in_logical
+        self.relative = False
+        self.allow_pseudo_element = False
+        self.in_logical = True
+        try:
+            compound, _ = self.parse_compound()
+        finally:
+            self.relative, self.allow_pseudo_element, self.in_logical = outer
+            self.depth -= 1
+        if self.default_namespace is not None:
+            compound = _without_implied_namespace(compound)
+        return ComplexSelector((compound,), ())
+
+    def expect_close(self):
+        if self.peek() != ")":
+            self.error("expected ')'")
+        self.pos += 1
+
+    def parse_namespace_prefix(self) -> tuple[str | None, str | None]:
+        """A ``prefix|``, ``*|`` or ``|`` before a type or attribute name.
+
+        Returns ``(None, None)`` when there is none. The URI is ``""`` for no
+        namespace and ``None`` for any namespace.
+        """
+        start = self.pos
+        if self.peek() == "*":
+            self.pos += 1
+            prefix = "*"
+        elif self.at_ident():
+            prefix = self.parse_ident()
+        else:
+            prefix = ""
+        if self.peek() != "|" or self.peek(1) in ("=", "|"):
+            self.pos = start
+            return None, None
+        self.pos += 1
+        if prefix == "*":
+            return prefix, None
+        if prefix == "":
+            return prefix, ""
+        uri = self.prefixes.get(prefix)
+        if uri is None:
+            self.error(f"undeclared namespace prefix {prefix!r}")
+        return prefix, uri
 
     def _check_pseudo_element(self, name: str):
         """Reject a pseudo-element where one is not allowed to appear."""
@@ -1355,12 +1578,17 @@ class _Parser:
     def parse_attribute(self) -> tuple:
         self.pos += 1  # [
         self.skip_whitespace()
+        prefix, uri = self.parse_namespace_prefix()
         name_case = self.parse_ident()
         name = _ascii_lower(name_case)
         self.skip_whitespace()
+        # ``|name`` is the same as ``name``: an attribute in no namespace.
+        namespaced = () if prefix is None or uri == "" else (prefix, uri)
         char = self.peek()
         if char == "]":
             self.pos += 1
+            if namespaced:
+                return ("ns-attr", name, name_case, None, None, False, *namespaced)
             return ("attr", name, name_case, None, None, False)
 
         if char == "=":
@@ -1390,7 +1618,10 @@ class _Parser:
         if self.peek() != "]":
             self.error("expected ']'")
         self.pos += 1
-        return ("attr", name, name_case, operator, value, case_insensitive)
+        item = (name, name_case, operator, value, case_insensitive)
+        if namespaced:
+            return ("ns-attr", *item, *namespaced)
+        return ("attr", *item)
 
     def parse_pseudo(self) -> tuple[tuple, str]:
         """Parse one pseudo-class: its filter and the name as written.
@@ -1411,6 +1642,10 @@ class _Parser:
         name = _ascii_lower(written)
 
         if self.peek() != "(":
+            if name == "window-inactive":
+                if not self.after_selection:
+                    self.error("':window-inactive' only follows '::selection'")
+                return ("state", name), written
             if name in _LEGACY_PSEUDO_ELEMENTS:
                 return ("::", name), written
             if name in _SIMPLE_PSEUDO_CLASSES:
@@ -1418,6 +1653,32 @@ class _Parser:
             self.error(f"unsupported pseudo-class ':{name}'")
 
         self.pos += 1  # (
+        if name in ("host", "host-context"):
+            self.skip_whitespace()
+            compound = self.parse_argument_compound()
+            self.skip_whitespace()
+            self.expect_close()
+            return ("never", name, compound), written
+        if name == "lang":
+            return ("lang", self.parse_language_ranges()), written
+        if name in ("dir", "state"):
+            self.skip_whitespace()
+            argument = self.parse_ident()
+            self.skip_whitespace()
+            self.expect_close()
+            return ("dir" if name == "dir" else "custom-state", argument), written
+        if name == "-webkit-any":
+            # Unlike :is(), not forgiving, and compound selectors only.
+            selectors_ = []
+            while True:
+                self.skip_whitespace()
+                selectors_.append(self.parse_argument_compound())
+                self.skip_whitespace()
+                if self.peek() != ",":
+                    break
+                self.pos += 1
+            self.expect_close()
+            return ("webkit-any", tuple(selectors_)), written
         if name == "heading":
             levels = self.parse_heading_levels()
             self.pos += 1  # )
@@ -1431,7 +1692,9 @@ class _Parser:
             self.depth += 1
             outer_relative = self.relative
             outer_pseudo = self.allow_pseudo_element
+            outer_logical = self.in_logical
             self.relative = False
+            self.in_logical = True
             # Selectors 4 §16.3: a pseudo-element is not valid within
             # :is(), :where() or :not(); a forgiving list drops the item.
             self.allow_pseudo_element = False
@@ -1443,6 +1706,7 @@ class _Parser:
             finally:
                 self.relative = outer_relative
                 self.allow_pseudo_element = outer_pseudo
+                self.in_logical = outer_logical
                 self.depth -= 1
             self.pos += 1  # )
             return (name, tuple(selectors_)), written
@@ -1460,8 +1724,10 @@ class _Parser:
             outer_relative = self.relative
             outer_has = self.in_has
             outer_pseudo = self.allow_pseudo_element
+            outer_logical = self.in_logical
             self.relative = False
             self.in_has = True
+            self.in_logical = False
             # Selectors 4 §4.5: pseudo-elements are not valid within :has().
             self.allow_pseudo_element = False
             try:
@@ -1469,11 +1735,30 @@ class _Parser:
             finally:
                 self.relative = outer_relative
                 self.in_has = outer_has
+                self.in_logical = outer_logical
                 self.allow_pseudo_element = outer_pseudo
                 self.depth -= 1
             self.pos += 1  # )
             return ("has", tuple(items)), written
         self.error(f"unsupported pseudo-class ':{name}()'")
+
+    def parse_language_ranges(self) -> tuple[tuple[str, bool], ...]:
+        """``:lang()``'s comma list of idents and strings, to the ``)``.
+
+        Each entry is ``(range, quoted)``; the flag keeps the written form.
+        """
+        ranges = []
+        while True:
+            self.skip_whitespace()
+            if self.peek() in ("'", '"'):
+                ranges.append((self.parse_string(), True))
+            else:
+                ranges.append((self.parse_ident(), False))
+            self.skip_whitespace()
+            if self.peek() != ",":
+                self.expect_close()
+                return tuple(ranges)
+            self.pos += 1
 
     def parse_heading_levels(self) -> frozenset[int]:
         end = self.text.find(")", self.pos)
@@ -2060,6 +2345,36 @@ def _match_filter(item: tuple, element, cache) -> bool:
             )
         case ("is" | "where", selectors):
             return any(_match_inner(selector, element, cache) for selector in selectors)
+        case ("ns", uri):
+            return uri is None or (_element_namespace(element) or "") == uri
+        case ("ns-attr", name, name_case, operator, value, insensitive, _, uri):
+            local = name if _is_html(element) else name_case
+            return any(
+                _match_attribute(actual, operator, value, insensitive)
+                for actual in _namespaced_attributes(element, uri, local)
+            )
+        case ("never", _, _):
+            return False
+        case ("webkit-any", selectors):
+            return any(_match_inner(selector, element, cache) for selector in selectors)
+        case ("media", name):
+            answer = _pseudo_class_state(element, name)
+            if answer is not None:
+                return bool(answer)
+            return (
+                _is_html(element)
+                and element.local_name in _MEDIA_ELEMENTS
+                and (name == "paused" or element.get_attribute("muted") is not None)
+            )
+        case ("custom-state", name):
+            return bool(_pseudo_class_state(element, f"state({name})"))
+        case ("lang", ranges):
+            return matches_language(element, ranges, cache)
+        case ("dir", direction):
+            direction = _ascii_lower(direction)
+            if direction not in ("ltr", "rtl"):
+                return False
+            return directionality(element, cache) == direction
         # The 5c and 5d filters sit at the end, so the hot filters above keep
         # their position in the case chain.
         case ("nth-of", kind, a, b, selectors_):
@@ -2074,6 +2389,60 @@ def _match_filter(item: tuple, element, cache) -> bool:
         case ("has", items):
             return _match_has(items, element, cache)
     raise AssertionError(f"unknown selector filter {item!r}")
+
+
+_XML_NAMESPACE_PREFIXES = {
+    "http://www.w3.org/1999/xlink": "xlink",
+    "http://www.w3.org/XML/1998/namespace": "xml",
+    "http://www.w3.org/2000/xmlns/": "xmlns",
+}
+
+
+def _namespaced_attributes(element, uri, name):
+    """The values of the attributes called ``name`` in namespace ``uri``.
+
+    ``uri`` ``None`` means any namespace. A tree that says which namespace an
+    attribute is in (``attributes`` with ``attribute_namespace_uri``, or
+    ``get_attribute_ns``) is asked; otherwise the parser's conventional
+    ``xlink:``, ``xml:`` and ``xmlns:`` names on foreign elements stand for
+    their namespaces.
+    """
+    if uri is None:
+        value = element.get_attribute(name)
+        if value is not None:
+            yield value
+        attributes = getattr(element, "attributes", None)
+        namespace_of = getattr(element, "attribute_namespace_uri", None)
+        if attributes is not None and namespace_of is not None:
+            for qualified, value in attributes.items():
+                if namespace_of(qualified) and qualified.rpartition(":")[2] == name:
+                    yield value
+            return
+        for other in _XML_NAMESPACE_PREFIXES:
+            yield from _namespaced_attributes(element, other, name)
+        return
+    getter = getattr(element, "get_attribute_ns", None)
+    if getter is not None:
+        value = getter(uri, name)
+    else:
+        prefix = _XML_NAMESPACE_PREFIXES.get(uri)
+        if prefix is None or _is_html(element):
+            return
+        value = element.get_attribute(f"{prefix}:{name}")
+    if value is not None:
+        yield value
+
+
+def _without_implied_namespace(compound: _Compound) -> _Compound:
+    """``compound`` without a default namespace nothing was written for."""
+    if compound.type_name is not None or not compound.filters:
+        return compound
+    first = compound.filters[0]
+    if isinstance(first, _Nesting) or first[0] != "ns":
+        return compound
+    if compound.filter_sources[0] is not None:
+        return compound
+    return _Compound(None, compound.filters[1:], None, compound.filter_sources[1:])
 
 
 def _match_attribute(actual, operator, value, case_insensitive) -> bool:
@@ -2306,7 +2675,15 @@ def _compound_specificity(compound: _Compound) -> tuple[int, int, int]:
                 (selector.specificity for _, selector in item[1]), default=(0, 0, 0)
             )
             a, b, c = a + sa, b + sb, c + sc
-        elif kind != "where":
+        elif kind == "never":
+            # :host is a pseudo-class; a shadow pseudo-element only adds its
+            # argument, the pseudo-element itself being counted already.
+            if item[1] != "pseudo":
+                b += 1
+            if item[2] is not None:
+                sa, sb, sc = item[2].specificity
+                a, b, c = a + sa, b + sb, c + sc
+        elif kind not in ("where", "ns"):
             b += 1
     return (a, b, c)
 
@@ -2323,6 +2700,10 @@ def _compound_depth(compound: _Compound) -> int:
             item_depth = 1 + max((selector.depth for selector in item[4]), default=0)
         elif item[0] == "has":
             item_depth = 1 + max((selector.depth for _, selector in item[1]), default=0)
+        elif item[0] == "webkit-any":
+            item_depth = 1 + max(selector.depth for selector in item[1])
+        elif item[0] == "never" and item[2] is not None:
+            item_depth = 1 + item[2].depth
         else:
             continue
         depth = max(depth, item_depth)
@@ -2351,6 +2732,7 @@ def _compound_scoped(compound: _Compound) -> bool:
             )
             or (item[0] == "nth-of" and any(selector.scoped for selector in item[4]))
             or (item[0] == "has" and any(selector.scoped for _, selector in item[1]))
+            or (item[0] == "webkit-any" and any(s.scoped for s in item[1]))
         ):
             return True
     return False
