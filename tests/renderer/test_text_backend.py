@@ -56,6 +56,28 @@ def test_cjk_wide_and_combining_marks() -> None:
     assert grid.to_string() == "\n中文e\u0301"
 
 
+@pytest.mark.parametrize(
+    ("text", "left", "width", "expected"),
+    [
+        ("ae\u0301b", 0, 2, "  b"),
+        ("ae\u0301b", 1, 1, "a b"),
+        # Covering one half of a wide character clears the other half too.
+        ("中\u0301b", 0, 1, "  b"),
+        ("中\u0301b", 1, 1, "  b"),
+    ],
+)
+def test_background_edge_on_a_combining_mark(
+    text: str, left: int, width: int, expected: str
+) -> None:
+    html = (
+        f"<style>body {{ margin: 0; }}</style><div>{text}</div>"
+        f"<div style='position:absolute;top:0;left:{left * 8}px;"
+        f"width:{width * 8}px;height:16px;background:red'></div>"
+    )
+    grid = renderer.TextBackend(columns=10).render(renderer.Page(dom.parse(html)))
+    assert grid.to_string() == expected
+
+
 def test_styled_cells_and_default_color_suppression() -> None:
     html = """
     <style>

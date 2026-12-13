@@ -30,6 +30,7 @@ from ..boxes import (
     TextBox,
     control_part_style,
 )
+from ..display_list import color_to_rgba
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Rect
 from .inline import layout_inline
@@ -260,10 +261,10 @@ def _image_fragment(
 
 
 def _accent(style: Mapping[str, Any]) -> widgets.RGBA:
-    color = style["accent-color"]
-    if hasattr(color, "r"):
-        return (round(color.r), round(color.g), round(color.b), 255)
-    return (0, 120, 215, 255)
+    rgba = color_to_rgba(style["accent-color"])
+    if rgba is None:  # ``auto``, or fully transparent
+        return (0, 120, 215, 255)
+    return (*rgba[:3], 255)
 
 
 def _add_toggle(
@@ -326,15 +327,11 @@ def _fit_select_label(box: ControlBox, width: float, measurer: TextMeasurer) -> 
 def _add_arrow(
     box: ControlBox, width: float, height: float, measurer: TextMeasurer
 ) -> None:
+    rgba = color_to_rgba(box.style["color"])
+    if rgba is None:  # fully transparent
+        return
     line = box.lines[0]
     size = max(5, round(measurer.line_height(box.style) * 0.6))
-    color = box.style["color"]
-    rgba = (
-        round(color.r),
-        round(color.g),
-        round(color.b),
-        round(color.alpha * 255),
-    )
     image = widgets.arrow_image(size, rgba)
     rect = Rect(
         width - _SELECT_ARROW + (_SELECT_ARROW - image.width) / 2.0,

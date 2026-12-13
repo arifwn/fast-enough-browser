@@ -518,18 +518,21 @@ def _extend_row(
     return len(row)
 
 
+def _is_wide(cell: Cell) -> bool:
+    """Whether ``cell`` holds a wide character, with or without combining marks."""
+    return cell.char != "" and char_cell_width(cell.char[0]) == 2
+
+
 def _clear_wide_half(row: list[Cell], krow: list[int], idx: int) -> None:
     """If ``idx`` hits either half of a wide character, clear the partner half."""
     n = len(row)
     if idx < 0 or idx >= n:
         return
-    if row[idx].char == "" and idx > 0 and char_cell_width(row[idx - 1].char) == 2:
+    if row[idx].char == "" and idx > 0 and _is_wide(row[idx - 1]):
         p = row[idx - 1]
         row[idx - 1] = Cell(" ", bg=p.bg)
         krow[idx - 1] = 0
-    elif (
-        char_cell_width(row[idx].char) == 2 and idx + 1 < n and row[idx + 1].char == ""
-    ):
+    elif _is_wide(row[idx]) and idx + 1 < n and row[idx + 1].char == "":
         p = row[idx + 1]
         row[idx + 1] = Cell(" ", bg=p.bg)
         krow[idx + 1] = 0

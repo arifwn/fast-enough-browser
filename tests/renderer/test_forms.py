@@ -172,6 +172,38 @@ def test_accent_color():
     assert bytes((0, 120, 215, 255)) not in image.rgba
 
 
+MODERN_RED = [
+    "color(srgb 1 0 0)",
+    "color-mix(in srgb, red, red)",
+    "lab(54.29% 80.8 69.89)",
+    "oklch(62.8% 0.2577 29.23)",
+]
+
+
+@pytest.mark.parametrize("color", MODERN_RED)
+@pytest.mark.parametrize("kind", ["checkbox", "radio"])
+def test_accent_color_in_modern_formats(kind, color):
+    html = f"<input type={kind} checked style='accent-color:{color}'>"
+    image = commands(html, DrawImage)[0].image
+    pixels = {image.rgba[i : i + 4] for i in range(0, len(image.rgba), 4)}
+    assert any(r >= 254 and g <= 1 and b <= 1 and a == 255 for r, g, b, a in pixels)
+
+
+@pytest.mark.parametrize("color", MODERN_RED)
+def test_select_arrow_color_in_modern_formats(color):
+    html = f"<select style='color:{color}'><option>a</select>"
+    image = commands(html, DrawImage)[0].image
+    inked = [image.rgba[i : i + 4] for i in range(0, len(image.rgba), 4)]
+    inked = [p for p in inked if p[3]]
+    assert inked
+    assert all(r >= 254 and g <= 1 and b <= 1 for r, g, b, _ in inked)
+
+
+def test_transparent_select_has_no_arrow():
+    html = "<select style='color:transparent'><option>a</select>"
+    assert commands(html, DrawImage) == []
+
+
 def test_textarea():
     assert size_of("<textarea id=c></textarea>") == (20 * CHAR + 6, 2 * LINE + 6)
     assert texts("<textarea>\none\ntwo</textarea>") == ["one", "two"]
