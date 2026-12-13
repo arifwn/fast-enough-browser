@@ -19,6 +19,8 @@ from fastenough.utils.microsyntax import (
     parse_non_negative_integer,
 )
 
+from .display_list import channel_byte
+
 __all__ = [
     "BUTTON_TYPES",
     "TEXT_TYPES",
@@ -354,8 +356,7 @@ def color_value(element: Any) -> tuple[int, int, int]:
     if not isinstance(color, values.Color):
         return (0, 0, 0)
     r, g, b = (
-        max(0, min(255, round(c))) if math.isfinite(c) else 0
-        for c in (color.r, color.g, color.b)
+        channel_byte(c) if math.isfinite(c) else 0 for c in (color.r, color.g, color.b)
     )
     return (r, g, b)
 

@@ -1018,6 +1018,8 @@ def test_range_with_no_appearance_keeps_only_the_thumb():
         ("color(display-p3 1 0 0)", (255, 0, 0)),
         ("Canvas", (255, 255, 255)),
         ("rebeccapurple", (102, 51, 153)),
+        ("rgb(1.5 2.5 3.5)", (2, 3, 4)),
+        ("hwb(20 10% 10%)", (230, 94, 26)),
         ("transparent", (0, 0, 0)),
         ("currentcolor", (0, 0, 0)),
         ("color-mix(in srgb, red, blue)", (0, 0, 0)),

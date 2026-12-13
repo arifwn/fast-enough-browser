@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
 from fastenough import dom, renderer
+from fastenough.css import parser, values
 from fastenough.renderer.display_list import (
     DisplayList,
     DrawLine,
@@ -11,7 +14,27 @@ from fastenough.renderer.display_list import (
     FillRect,
     PopClip,
     PushClip,
+    color_to_rgba,
 )
+
+
+@pytest.mark.parametrize(
+    ("text", "rgba"),
+    [
+        ("rgb(1.5 2.5 3.5)", (2, 3, 4, 255)),
+        ("rgb(0.5 4.5 254.5)", (1, 5, 255, 255)),
+        ("rgb(12.49 12.5 12.51)", (12, 13, 13, 255)),
+        ("rgb(-4 0 300)", (0, 0, 255, 255)),
+        ("hwb(20 10% 10%)", (230, 94, 26, 255)),
+        ("hsl(33 41% 50%)", (180, 133, 75, 255)),
+        ("rgb(10 20 30 / .3)", (10, 20, 30, 77)),
+        ("rgb(10 20 30 / 0)", None),
+    ],
+)
+def test_color_channels_round_halves_up(text, rgba) -> None:
+    """The bytes Chrome paints, not Python's round-half-to-even."""
+    color = values.parse_color(parser.parse_component_value_list(text))
+    assert color_to_rgba(color) == rgba
 
 
 def _dump(html: str, width: float = 200.0) -> str:

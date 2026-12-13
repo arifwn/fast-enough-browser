@@ -22,6 +22,7 @@ line-oriented text representation for golden tests.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, TypeAlias
@@ -47,8 +48,18 @@ __all__ = [
     "FontSpec",
     "PopClip",
     "PushClip",
+    "channel_byte",
     "color_to_rgba",
 ]
+
+
+def channel_byte(value: float) -> int:
+    """A colour channel (0 to 255) as a byte, halves rounded up as in browsers.
+
+    The tolerance keeps conversion noise from deciding: ``hwb(20 10% 10%)`` has
+    a green of 93.49999999999996, which is 93.5.
+    """
+    return math.floor(max(0.0, min(255.0, value)) + 0.5 + 1e-9)
 
 
 def color_to_rgba(color_val: Any) -> RGBA | None:
@@ -61,13 +72,10 @@ def color_to_rgba(color_val: Any) -> RGBA | None:
         return None
     if c.alpha <= 0.0:
         return None
-    a = max(0, min(255, round(c.alpha * 255.0)))
+    a = channel_byte(c.alpha * 255.0)
     if a == 0:
         return None
-    r = max(0, min(255, round(c.r)))
-    g = max(0, min(255, round(c.g)))
-    b = max(0, min(255, round(c.b)))
-    return (r, g, b, a)
+    return (channel_byte(c.r), channel_byte(c.g), channel_byte(c.b), a)
 
 
 def _fmt_num(v: float) -> str:
