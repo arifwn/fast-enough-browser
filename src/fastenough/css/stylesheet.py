@@ -98,6 +98,10 @@ MAX_IMPORTS = 256
 # for a URL it already parsed. The first parse of each URL is free; together
 # with the distinct text this bounds repeated parses of the same sheet.
 IMPORT_REPEAT_ALLOWANCE = 262_144
+# The distinct ``@namespace`` prefixes one sheet may declare. Every selector is
+# compiled with all of them, so a hostile sheet could otherwise make parsing
+# quadratic; a declaration past the limit is dropped.
+MAX_NAMESPACE_PREFIXES = 256
 
 
 class Origin(Enum):
@@ -1556,16 +1560,20 @@ class _SheetState:
         return not self.namespaces_ended
 
     def declare_namespace(self, prefix, uri):
+        """Record a declaration; ``False`` when there are too many prefixes."""
         # The last declaration of a prefix wins.
         namespaces = self.namespaces or selectors.Namespaces()
         if prefix is None:
             self.namespaces = dataclasses.replace(namespaces, default=uri)
-        else:
-            prefixes = dict(namespaces.prefixes)
-            prefixes[prefix] = uri
-            self.namespaces = dataclasses.replace(
-                namespaces, prefixes=tuple(sorted(prefixes.items()))
-            )
+            return True
+        prefixes = dict(namespaces.prefixes)
+        if prefix not in prefixes and len(prefixes) >= MAX_NAMESPACE_PREFIXES:
+            return False
+        prefixes[prefix] = uri
+        self.namespaces = dataclasses.replace(
+            namespaces, prefixes=tuple(sorted(prefixes.items()))
+        )
+        return True
 
 
 def parse_stylesheet(
@@ -1933,11 +1941,10 @@ def _parse_stylesheet(
                 and state.allows_namespace(output)
             ):
                 parsed = _parse_namespace_prelude(raw.prelude)
-            if parsed is None:
+            if parsed is None or not state.declare_namespace(*parsed):
                 source_order += 1
                 state.dropped += 1
                 continue
-            state.declare_namespace(*parsed)
             state.imports_ended = True
             output.append(NamespaceRule(*parsed, position, source_order, raw))
             source_order += 1

@@ -1727,7 +1727,8 @@ class _Parser:
             outer_logical = self.in_logical
             self.relative = False
             self.in_has = True
-            self.in_logical = False
+            # Chrome leaves the default namespace out here as in :is().
+            self.in_logical = True
             # Selectors 4 §4.5: pseudo-elements are not valid within :has().
             self.allow_pseudo_element = False
             try:

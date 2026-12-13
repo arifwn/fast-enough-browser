@@ -1602,9 +1602,13 @@ def _item_h_contrib(
         outer_min = _clamp(min_c, min_w or 0.0, max_w) + h_chrome + mar_sum
         outer_max = _clamp(max_c, min_w or 0.0, max_w) + h_chrome + mar_sum
 
-    # §6.6 Automatic minimum size.
+    # §11.5 minimum contribution: a width that does not depend on the grid area
+    # counts as it is, and only the others go down to the minimum size.
     raw_min_w = ist["min-width"]
-    if raw_min_w != "auto":
+    if isinstance(ist["width"], (int, float)):
+        auto_min = outer_min
+    # §6.6 Automatic minimum size.
+    elif raw_min_w != "auto":
         if min_w is not None:
             auto_min = min_w + h_chrome + mar_sum
         else:
@@ -1653,7 +1657,6 @@ def _compute_track_positions(
             align_content,
             free,
             active_count,
-            is_reverse_axis=is_reverse_axis,
             is_horizontal=is_horizontal,
             writing_dir=writing_dir,
         )
@@ -2499,25 +2502,29 @@ def layout_grid_container(
         # Horizontal alignment & auto margins inside column area.
         item_bw = gs.h_chrome + gs.used_w
         h_free = col_area_w - item_bw - (gs.mar_l or 0.0) - (gs.mar_r or 0.0)
+        # Auto margins absorb no overflow: the item spills over the end edge.
+        auto_off = min(0.0, h_free) if is_rtl else 0.0
         if gs.mar_l is None and gs.mar_r is None:
             share = max(0.0, h_free / 2.0)
             gs.mar_l = share
             gs.mar_r = share
-            h_off = 0.0
+            h_off = auto_off
         elif gs.mar_l is None:
             gs.mar_l = max(0.0, h_free)
-            h_off = 0.0
+            h_off = auto_off
         elif gs.mar_r is None:
             gs.mar_r = max(0.0, h_free)
-            h_off = 0.0
+            h_off = auto_off
         else:
             h_off = compute_alignment_offset(
                 gs.justify_self,
                 h_free,
-                is_reverse_axis=is_rtl,
                 is_horizontal=True,
                 writing_dir=writing_dir,
             )
+            if is_rtl:
+                # The offset counts from the start, which is the right edge.
+                h_off = h_free - h_off
         gs.rel_x = c0 + gs.mar_l + h_off
 
         if a_kw in ("baseline", "first baseline") and gs.first_bl is not None:

@@ -623,7 +623,7 @@ def _apply_flex_static(
         off_x = compute_alignment_offset(
             h_align,
             free_x,
-            is_reverse_axis=h_rev,
+            is_reverse_axis=is_rev if is_row else wrap_rev,
             is_horizontal=True,
             writing_dir=wdir,
             is_content_align=is_row,

@@ -650,17 +650,6 @@ def _is_highlight(name):
     return name in selectors._HIGHLIGHT_PSEUDO_ELEMENTS or name.startswith("highlight(")
 
 
-def _highlight_copy(origin, replaced):
-    """``origin``'s style with the ``replaced`` properties."""
-    ordered = dict(origin._values)
-    ordered.update(replaced)
-    style = ComputedStyle(ordered, origin._has_custom, origin._custom_sizes)
-    style._root_font_size = origin._root_font_size
-    style._root_line_height = origin._root_line_height
-    style._layout_display = origin._layout_display
-    return style
-
-
 def _element_ancestor_keys(element):
     """The id, class and type keys one element adds to the filter multiset.
 
@@ -955,6 +944,8 @@ class StyleResolver:
         # name); the keys hold strong references to the elements.
         self._pseudo_matched_cache = {}
         self._pseudo_computed_cache = {}
+        # The properties a highlight's ``currentcolor`` is inherited for.
+        self._highlight_current = {}
         # One MatchedRule per (rule, specificity, origin, order): the fields
         # depend on nothing else, and the entry itself holds the rule, so
         # the id in the key stays valid. Bounded by the index size.
@@ -2449,8 +2440,15 @@ class StyleResolver:
 
         A highlight pseudo-element inherits every applicable property,
         whether it is an inherited one or not, from the same highlight of the
-        originating element's parent. Everything else, custom properties
-        included, is the originating element's own value.
+        originating element's parent. Its custom properties inherit from the
+        originating element, and every other property is that element's own
+        value (css-pseudo-4, "Cascading and Per-Element Highlight Styles").
+
+        ``currentcolor`` on a highlight's ``color`` is the color the text has
+        without the highlight, and it is what the root's highlight starts
+        with. A color that is ``currentcolor`` is therefore inherited as the
+        keyword: the names are kept beside the style, and each element
+        resolves them against its own color.
         """
         chain = []
         current = element
@@ -2459,39 +2457,23 @@ class StyleResolver:
         ):
             chain.append(current)
             current = current.parent_element
-        above = (
-            None if current is None else self._pseudo_computed_cache[(current, name)]
-        )
+        above = None
+        above_current = frozenset()
+        if current is not None:
+            above = self._pseudo_computed_cache[(current, name)]
+            above_current = self._highlight_current[(current, name)]
         for node in reversed(chain):
             origin = self.computed_style(node)
-            if above is None:
-                # Initial values, except that color is currentColor.
-                start = properties.ComputeContext(
-                    computed=dict(origin._values),
-                    parent=None,
-                    root_font_size=origin._root_font_size,
-                    viewport=self.viewport,
-                    is_root=True,
-                    element=node,
-                    pseudo_element=name,
-                    prefers_dark=self._prefers_dark,
-                )
-                inherited = {
-                    prop: self._initial(prop, start) for prop in _HIGHLIGHT_PROPERTIES
-                }
-                inherited["color"] = origin["color"]
-            else:
-                inherited = {prop: above[prop] for prop in _HIGHLIGHT_PROPERTIES}
-            parent = _highlight_copy(origin, inherited)
             cascaded, *_ = self._cascaded_entry(node, name)
-            allowed = {
-                prop: declaration
-                for prop, declaration in cascaded.items()
-                if prop in _HIGHLIGHT_PROPERTIES
-            }
+            custom, custom_sizes = {}, {}
+            lookup = _EMPTY_LOOKUP
+            if origin._has_custom or any(prop.startswith("--") for prop in cascaded):
+                custom, custom_sizes = self._custom_properties(cascaded, origin)
+                lookup = _CustomLookup(custom, custom_sizes)
+            values_ = {prop: origin._values[prop] for prop in properties.LONGHANDS}
             context = properties.ComputeContext(
-                computed=dict(parent._values),
-                parent=parent,
+                computed=values_,
+                parent=origin,
                 root_font_size=origin._root_font_size,
                 viewport=self.viewport,
                 is_root=False,
@@ -2500,28 +2482,47 @@ class StyleResolver:
                 prefers_dark=self._prefers_dark,
             )
             context.root_line_height = origin._root_line_height
-            if parent._has_custom:
-                lookup = _CustomLookup(*self._custom_properties({}, parent))
-            else:
-                lookup = _EMPTY_LOOKUP
-            computed = {}
             pending_cache = {}
+            follows = set()
             for prop in _HIGHLIGHT_PROPERTIES:
-                declaration = allowed.get(prop)
-                if declaration is None or declaration.value in (
-                    "unset",
-                    "revert",
-                    "revert-layer",
-                ):
-                    computed[prop] = inherited[prop]
+                value = self._highlight_value(cascaded.get(prop), lookup, pending_cache)
+                if value is None and above is not None and prop not in above_current:
+                    values_[prop] = above[prop]
                     continue
-                computed[prop] = self._resolve(
-                    prop, allowed, context, lookup, pending_cache
-                )
-                context.computed[prop] = computed[prop]
-            above = _highlight_copy(origin, computed)
+                if value is None and (prop == "color" or prop in above_current):
+                    value = "currentcolor"
+                elif value is None or value == "initial":
+                    value = properties.LONGHANDS[prop].initial
+                if value == "currentcolor":
+                    follows.add(prop)
+                values_[prop] = properties.LONGHANDS[prop].compute(value, context)
+            values_.update(custom)
+            above = ComputedStyle(values_, bool(custom), custom_sizes)
+            above._root_font_size = origin._root_font_size
+            above._root_line_height = origin._root_line_height
+            above._layout_display = origin._layout_display
+            above_current = frozenset(follows)
             self._pseudo_computed_cache[(node, name)] = above
+            self._highlight_current[(node, name)] = above_current
         return above
+
+    def _highlight_value(self, declaration, lookup, pending_cache):
+        """The specified value, or ``None`` when the highlight inherits.
+
+        Highlights inherit every property, so each CSS-wide keyword but
+        ``initial`` means the same as no declaration.
+        """
+        if declaration is None:
+            return None
+        value = declaration.value
+        if isinstance(value, properties.PendingSubstitution):
+            parsed = self._substitute_pending(value, lookup, pending_cache)
+            value = None if parsed is None else parsed.get(declaration.name)
+            if isinstance(value, properties.PendingSubstitution):
+                return None
+        if value in ("inherit", "unset", "revert", "revert-layer"):
+            return None
+        return value
 
     def _intern_style(self, style):
         """Return the canonical :class:`ComputedStyle` for these values.

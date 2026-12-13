@@ -109,7 +109,7 @@ def test_abs_horizontal_10_3_7_cases() -> None:
         "</div>"
     )
     r = _find_by_id(root_rtl, "r")
-    assert r.border_box.x == 330.0  # CB is x=200..400 in RTL -> 400 - 20 - 50
+    assert r.border_box.x == 130.0  # CB is x=0..200 -> 200 - 20 - 50
 
 
 def test_abs_vertical_10_6_4_and_min_max_box_sizing() -> None:

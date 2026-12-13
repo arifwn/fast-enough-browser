@@ -277,6 +277,7 @@ def _compute_horizontal_geometry(
     measurer: TextMeasurer,
     intrinsic_cache: dict[int, IntrinsicSizes],
     eq_width: float | None = None,
+    parent_dir: str = "ltr",
 ) -> tuple[float, float, float, float, float, float, float]:
     """Compute horizontal padding, borders, margins, and content width.
 
@@ -284,7 +285,8 @@ def _compute_horizontal_geometry(
     ``eq_width`` replaces the containing block's width in the margin equation
     of §10.3.3 (a block that establishes a BFC and sits beside floats solves
     it against the space the floats leave; percentages still resolve against
-    the containing block).
+    the containing block). ``parent_dir`` is the containing block's direction,
+    which decides the margin an over-constrained box gives up.
     """
     pad_l = max(
         0.0,
@@ -370,7 +372,7 @@ def _compute_horizontal_geometry(
             xw -= pad_h + bor_h
         max_w = max(0.0, xw)
 
-    direction = style["direction"]
+    direction = parent_dir
     eq = containing_width if eq_width is None else eq_width
 
     block_align = box.block_align
@@ -909,6 +911,8 @@ class _Ctx:
         "measurer",
         "overflow_prop",
         "record_pos",
+        "root",
+        "root_dir",
         "states",
         "static_pos",
         "table_cell_cache",
@@ -919,9 +923,12 @@ class _Ctx:
         measurer: TextMeasurer,
         force_wrap: bool,
         overflow_prop: BlockBox,
+        root: BlockBox,
         record_pos: bool = False,
     ) -> None:
         self.measurer = measurer
+        self.root = root
+        self.root_dir = _principal_direction(root)
         self.force_wrap = force_wrap
         self.overflow_prop = overflow_prop
         self.record_pos = record_pos
@@ -941,6 +948,10 @@ class _Ctx:
         self.table_cell_cache: dict[
             tuple[int, float, float | None], tuple[Any, float, float | None]
         ] = {}
+
+    def direction(self, box: Box) -> str:
+        """The used direction of ``box`` as a containing block."""
+        return self.root_dir if box is self.root else box.style["direction"]
 
 
 class _Frame:
@@ -1085,7 +1096,12 @@ def _new_state(
         style["text-align"], style["direction"], parent_align, parent_dir
     )
     pad_l, pad_r, bor_l, bor_r, ml, cw, mr = _compute_horizontal_geometry(
-        box, style, containing_w, measurer, ctx.intrinsic_cache
+        box,
+        style,
+        containing_w,
+        measurer,
+        ctx.intrinsic_cache,
+        parent_dir=parent_dir,
     )
     st.pad_l, st.pad_r, st.bor_l, st.bor_r = pad_l, pad_r, bor_l, bor_r
     st.mar_l, st.mar_r, st.content_w = ml, mr, cw
@@ -1461,7 +1477,7 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
             cx = st.x + st.bor_l + st.pad_l
         assert isinstance(kid, BlockBox)
 
-        kdir = kstyle["direction"]
+        kdir = ctx.direction(kid)
         if any(_is_block_level(c) for c in kid.children):
             walks.append(
                 _Walk(kid, st, cx, st.content_w, kid.children, st.resolved_align, kdir)
@@ -1640,14 +1656,15 @@ def _frame(
             )
             continue
 
-        _, box, containing_w, parent_def_h, parent_align, parent_dir, is_root = frame
-        st = _BlockState(box, is_root)
+        # Not ``is_root``: pass 2 needs this function's own argument.
+        _, box, containing_w, parent_def_h, parent_align, parent_dir, at_root = frame
+        st = _BlockState(box, at_root)
         style = box.style
         if isinstance(box, ReplacedBox):
             st.is_bfc = True
         elif box is overflow_prop or box.is_anonymous:
             box.overflow_clip = 0
-            st.is_bfc = _establishes_bfc(box, is_root, overflow_bfc=False)
+            st.is_bfc = _establishes_bfc(box, at_root, overflow_bfc=False)
         else:
             ox = style["overflow-x"]
             oy = style["overflow-y"]
@@ -1658,7 +1675,7 @@ def _frame(
                 "visible",
                 "clip",
             )
-            st.is_bfc = _establishes_bfc(box, is_root, overflow_bfc=overflow_bfc)
+            st.is_bfc = _establishes_bfc(box, at_root, overflow_bfc=overflow_bfc)
         if (
             st.is_bfc
             and (
@@ -1721,7 +1738,7 @@ def _frame(
                     style["margin-right"],
                     pad_l + pad_r,
                     bor_l + bor_r,
-                    style["direction"],
+                    parent_dir,
                     measurer,
                     box.block_align,
                 )
@@ -1755,6 +1772,7 @@ def _frame(
                 measurer,
                 intrinsic_cache,
                 eq_width if box is root else None,
+                parent_dir,
             )
         st.pad_l = pad_l
         st.pad_r = pad_r
@@ -1834,7 +1852,7 @@ def _frame(
 
         child_blocks: list[Box] = [c for c in box.children if _is_block_level(c)]
         stack.append(("exit", box))
-        child_dir = style["direction"]
+        child_dir = ctx.direction(box)
         fieldset = box.fieldset
         if fieldset is not None and fieldset.rendered:
             stack.append(("content", box))
@@ -1981,6 +1999,19 @@ def _shift_abs_subtree(
             stack.extend(box.children)
 
 
+def _principal_direction(root: BlockBox) -> str:
+    """The direction of the page (CSS Writing Modes 4 §8).
+
+    It is the ``body`` element's when there is one, and the viewport and the
+    root element's box both use it.
+    """
+    for child in root.children:
+        element = child.element
+        if element is not None and element.local_name == "body":
+            return child.style["direction"]
+    return root.style["direction"]
+
+
 def layout_block_tree(
     root: BlockBox,
     viewport_width: float,
@@ -1998,8 +2029,9 @@ def layout_block_tree(
         or root.style["position"] != "static"
         or root.style["transform"] != "none"
     )
-    ctx = _Ctx(measurer, force_wrap, overflow_prop, record_pos=record_pos)
-    frame = _drive(_frame(ctx, root, viewport_width, None, "start", "ltr", True))
+    ctx = _Ctx(measurer, force_wrap, overflow_prop, root, record_pos=record_pos)
+    root_dir = ctx.root_dir
+    frame = _drive(_frame(ctx, root, viewport_width, None, "start", root_dir, True))
     _absolutize(frame, ctx.static_pos if record_pos else None)
     if record_pos:
         icb = Rect(0.0, 0.0, viewport_width, measurer.snap_block(viewport_height))

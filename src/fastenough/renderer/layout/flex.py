@@ -121,10 +121,17 @@ def compute_alignment_offset(
     writing_dir: str = "ltr",
     is_content_align: bool = False,
 ) -> float:
-    """Return the offset from axis-start for a single item or line."""
+    """Return the offset from axis-start for a single item or line.
+
+    ``is_reverse_axis`` says that ``flex-direction`` or ``flex-wrap`` reverses
+    the axis against the writing direction. A right-to-left direction alone is
+    not a reversed axis: its start is the right edge, and the caller measures
+    the offset from there.
+    """
     kw, overflow = _parse_alignment(alignment)
     if free_space < 0.0 and overflow == "safe":
-        return 0.0
+        # Overflowing safe alignment is start, not flex-start.
+        return free_space if is_reverse_axis else 0.0
 
     if kw in ("normal", "stretch", "flex-start"):
         return 0.0
@@ -138,13 +145,15 @@ def compute_alignment_offset(
         return 0.0 if is_reverse_axis else free_space
     if kw == "left":
         if not is_horizontal:
-            return 0.0
+            # On a vertical axis it behaves as start.
+            return free_space if is_reverse_axis else 0.0
         # Physical left: axis-start when LTR & not reversed, or RTL & reversed.
         left_is_start = (writing_dir == "ltr") ^ is_reverse_axis
         return 0.0 if left_is_start else free_space
     if kw == "right":
         if not is_horizontal:
-            return 0.0
+            # On a vertical axis it behaves as start.
+            return free_space if is_reverse_axis else 0.0
         right_is_start = (writing_dir == "rtl") ^ is_reverse_axis
         return 0.0 if right_is_start else free_space
     if is_content_align:
@@ -168,21 +177,20 @@ def distribute_alignment(
     if count <= 0:
         return 0.0, 0.0
     kw, overflow = _parse_alignment(alignment)
-    if free_space < 0.0 and overflow == "safe":
-        return 0.0, 0.0
+    if free_space < 0.0 and (
+        overflow == "safe" or kw in ("space-around", "space-evenly")
+    ):
+        # Box Alignment 3 §4.3: the two fall back to "safe center".
+        return (free_space if is_reverse_axis else 0.0), 0.0
 
     if kw == "space-between":
         if count == 1 or free_space <= 0.0:
             return 0.0, 0.0
         return 0.0, free_space / (count - 1)
     if kw == "space-around":
-        if free_space <= 0.0:
-            return (0.0 if overflow == "safe" else free_space / 2.0), 0.0
         step = free_space / count
         return step / 2.0, step
     if kw == "space-evenly":
-        if free_space <= 0.0:
-            return (0.0 if overflow == "safe" else free_space / 2.0), 0.0
         step = free_space / (count + 1)
         return step, step
 
@@ -1105,7 +1113,7 @@ def layout_flex_container(
         align_content,
         cross_free,
         len(lines),
-        is_reverse_axis=cross_is_reverse,
+        is_reverse_axis=wrap_reverse,
         is_horizontal=not is_row,
         writing_dir=writing_dir,
     )
@@ -1163,7 +1171,7 @@ def layout_flex_container(
             justify_content,
             free_main,
             len(line),
-            is_reverse_axis=main_is_reverse,
+            is_reverse_axis=is_reverse,
             is_horizontal=is_row,
             writing_dir=writing_dir,
         )
@@ -1240,13 +1248,13 @@ def layout_flex_container(
                     c_off = compute_alignment_offset(
                         ist.align_self,
                         item_free_cross,
-                        is_reverse_axis=cross_is_reverse,
+                        is_reverse_axis=wrap_reverse,
                         is_horizontal=not is_row,
                         writing_dir=writing_dir,
                     )
                     if cross_is_reverse:
                         ist.cross_pos = (
-                            line_cross_start + line_cross - cm0 - border_cross - c_off
+                            line_cross_start + line_cross - cm1 - border_cross - c_off
                         )
                     else:
                         ist.cross_pos = line_cross_start + cm0 + c_off

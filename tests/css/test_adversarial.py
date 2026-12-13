@@ -2300,3 +2300,14 @@ def test_deeply_nested_host_arguments_are_rejected():
     for text in (":host(" * 100_000, ":-webkit-any(" * 100_000):
         with pytest.raises(selectors.SelectorError):
             selectors.compile(text)
+
+
+def test_many_namespace_declarations_parse_linearly():
+    # Every selector is compiled with the sheet's prefixes, so their number is
+    # limited: 20,000 of them took more than a minute.
+    text = "".join(f'@namespace n{i} "u{i}";' for i in range(20_000))
+    start = time.perf_counter()
+    sheet = css.parse_stylesheet(text + "n5|a {} n19999|a {} n5|b {}")
+    assert time.perf_counter() - start < 15
+    assert len(list(sheet.style_rules())) == 2
+    assert sheet.dropped_rules == 20_000 - 256 + 1

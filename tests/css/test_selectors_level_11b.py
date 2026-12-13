@@ -297,6 +297,94 @@ def test_highlight_inheritance():
         resolver.computed_style(other, "::highlight()")
 
 
+HIGHLIGHT_PAGE = (
+    '<div style="color: rgb(0, 0, 9)"><p style="color: rgb(9, 0, 0)"><i>x</i></p></div>'
+)
+
+
+def _highlight(sheet, selector, name="::selection"):
+    document = parse(HIGHLIGHT_PAGE)
+    resolver = css.StyleResolver([css.parse_stylesheet(sheet)])
+    return resolver.computed_style(document.query_selector(selector), name)
+
+
+@pytest.mark.parametrize(
+    "sheet",
+    [
+        "::selection { background: yellow }",
+        ":root::selection { background: yellow }",
+        "::selection { color: inherit }",
+        "div::selection { color: currentcolor }",
+        "p::selection { color: unset }",
+        "::selection { color: var(--missing) }",
+    ],
+)
+@pytest.mark.parametrize(
+    ("selector", "color"), [("div", (0, 0, 9)), ("p", (9, 0, 0)), ("i", (9, 0, 0))]
+)
+def test_highlight_without_a_color_keeps_each_elements_own(sheet, selector, color):
+    # The root's highlight starts with currentcolor, which is inherited as
+    # the keyword: a selected link stays blue inside black text.
+    style = _highlight(sheet, selector)
+    expected = css.values.Color(*color, 1)
+    assert style["color"] == expected
+    assert style["text-decoration-color"] == expected
+
+
+def test_highlight_decoration_follows_the_highlights_own_color():
+    sheet = (
+        "div::selection { text-decoration: underline }"
+        "p::selection { color: red; background: currentcolor }"
+        "i::selection { color: lime }"
+    )
+    style = _highlight(sheet, "p")
+    assert style["text-decoration-line"] == frozenset({"underline"})
+    assert style["text-decoration-color"] == style["background-color"] == RED
+    inner = _highlight(sheet, "i")
+    assert inner["background-color"] == css.values.Color(0, 255, 0, 1)
+
+
+def test_highlight_color_is_inherited_once_it_is_set():
+    assert _highlight("div::selection { color: red }", "i")["color"] == RED
+    initial = _highlight("div::selection { color: initial }", "i")["color"]
+    assert initial == css.values.Color(0, 0, 0, 1)
+
+
+def test_highlight_custom_properties_inherit_from_the_element():
+    # The example of css-pseudo-4, "Cascading and Per-Element Highlight
+    # Styles": a custom property counts on the highlight that declares it and
+    # is not passed on to the highlights of descendants.
+    sheet = (
+        ":root { --a: lime; --b: lime; --c: lime }"
+        "div::selection { --a: red }"
+        "p::selection { --b: red; --c: initial; color: var(--a);"
+        " background-color: var(--b); text-decoration-color: var(--c, red) }"
+    )
+    style = _highlight(sheet, "p")
+    lime = css.values.Color(0, 255, 0, 1)
+    assert style["color"] == lime
+    assert style["background-color"] == RED
+    assert style["text-decoration-color"] == RED
+    assert "--c" not in style
+    assert "--c" in _highlight(sheet, "i")
+
+
+def test_form_isolates_bidirectional_text():
+    document = parse("<form></form>")
+    resolver = css.StyleResolver([css.default_stylesheet()])
+    style = resolver.computed_style(document.query_selector("form"))
+    assert style["unicode-bidi"] == "isolate"
+
+
+def test_default_namespace_does_not_apply_inside_has():
+    sheet = css.parse_stylesheet(
+        '@namespace "urn:x"; *|div:has(.a) { color: red } *|div:has(p) { color: lime }'
+    )
+    document = parse("<div><p class=a></p></div>")
+    style = css.StyleResolver([sheet]).computed_style(document.query_selector("div"))
+    assert style["color"] == RED
+
+
 @pytest.mark.parametrize(
     ("query", "screen", "printed"),
     [
