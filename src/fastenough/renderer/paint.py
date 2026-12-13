@@ -30,7 +30,7 @@ selected bitmap font's integer scale factor); any other
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -66,7 +66,7 @@ from .fonts.bitmap import font_key, select_font_size
 from .fonts.metrics import TextMeasurer
 from .geometry import Edges, Point, Rect, Size
 from .images import Image
-from .images.decoder import BUILTIN_DECODERS
+from .images.decoder import BUILTIN_MIME_TYPES
 from .layout.replaced import compute_image_draw_rect
 
 __all__ = ["paint_box_tree"]
@@ -162,9 +162,12 @@ def _bg_color_clip_rect(box: Box, style: Mapping[str, Any]) -> Rect:
     return _box_area(box, clip_kw)
 
 
-_DECODED_TYPES = frozenset(
-    mime for decoder in BUILTIN_DECODERS for mime in decoder.mime_types
-)
+@dataclass(frozen=True, slots=True)
+class _ImageSource:
+    """The page's image loader and the MIME types it can decode."""
+
+    load: Callable[[str, str | None], Image | None]
+    types: Collection[str]
 
 
 def _resolve_bg_length(val: Any, basis: float) -> float:
@@ -181,7 +184,7 @@ def _emit_background_layers(
     commands: list[DisplayCommand],
     box: Box | None,
     style: Mapping[str, Any],
-    image_loader: Callable[[str, str | None], Image | None] | None,
+    image_loader: _ImageSource | None,
     *,
     pos_box: Box | None = None,
     is_canvas: bool = False,
@@ -213,13 +216,13 @@ def _emit_background_layers(
         density = 1.0
         if isinstance(item, values.ImageSet):
             # Pages are drawn at one pixel per CSS pixel.
-            option = values.select_image_option(item, 1.0, _DECODED_TYPES)
+            option = values.select_image_option(item, 1.0, image_loader.types)
             if option is None:
                 continue
             item, density = option.image, option.dppx
         if not isinstance(item, values.URL):
             continue
-        img = image_loader(item.value, item.base)
+        img = image_loader.load(item.value, item.base)
         if img is None or img.width <= 0 or img.height <= 0:
             continue
 
@@ -404,7 +407,7 @@ def _emit_box_border(
 def _emit_fieldset_box(
     commands: list[DisplayCommand],
     box: BlockBox,
-    image_loader: Callable[[str, str | None], Image | None] | None,
+    image_loader: _ImageSource | None,
     *,
     background: bool,
 ) -> None:
@@ -561,7 +564,7 @@ def _emit_decoration_lines(
 def _emit_replaced_box(
     commands: list[DisplayCommand],
     box: ReplacedBox,
-    image_loader: Callable[[str, str | None], Image | None] | None = None,
+    image_loader: _ImageSource | None = None,
 ) -> None:
     rstyle = box.style
     if rstyle["visibility"] != "visible":
@@ -596,7 +599,7 @@ def _paint_line_resume(
     start_idx: int = 0,
     painted_inline: set[int] | None = None,
     ibf_by_id: dict[int, InlineBoxFragment] | None = None,
-    image_loader: Callable[[str, str | None], Image | None] | None = None,
+    image_loader: _ImageSource | None = None,
     block_lines: list[LineBox] | None = None,
     slice_cache: list[tuple[dict[int, float], dict[int, float]] | None] | None = None,
     skip_stacking: bool = False,
@@ -861,7 +864,7 @@ def _emit_table_backgrounds_and_borders(
     commands: list[DisplayCommand],
     table_box: BlockBox,
     cur_skip: BlockBox | None,
-    image_loader: Callable[[str, str | None], Image | None] | None,
+    image_loader: _ImageSource | None,
 ) -> None:
     """Paint table layers 1-6 (CSS 2.2 §17.5.1) and collapsed borders (§17.6.2)."""
     tdata = table_box.table_data
@@ -984,8 +987,14 @@ def paint_box_tree(
     measurer: TextMeasurer,
     *,
     image_loader: Callable[[str, str | None], Image | None] | None = None,
+    image_types: Collection[str] = BUILTIN_MIME_TYPES,
 ) -> DisplayList:
-    """Paint the laid-out box tree rooted at ``root`` into a :class:`DisplayList`."""
+    """Paint the laid-out box tree rooted at ``root`` into a :class:`DisplayList`.
+
+    ``image_types`` are the MIME types ``image_loader`` can decode, which
+    decide between the ``type()`` options of an ``image-set()``.
+    """
+    images = None if image_loader is None else _ImageSource(image_loader, image_types)
     commands: list[DisplayCommand] = []
     font_spec_cache: dict[int, tuple[FontSpec, int]] = {}
     fg_cache: dict[int, RGBA | None] = {}
@@ -1008,12 +1017,12 @@ def paint_box_tree(
     canvas_bg, skip_bg_box = _resolve_canvas_background(root)
     if canvas_bg is not None:
         commands.append(FillCanvas(canvas_bg))
-    if skip_bg_box is not None and image_loader is not None:
+    if skip_bg_box is not None and images is not None:
         _emit_background_layers(
             commands,
             skip_bg_box,
             skip_bg_box.style,
-            image_loader,
+            images,
             pos_box=root,
             is_canvas=True,
         )
@@ -1024,7 +1033,7 @@ def paint_box_tree(
             info = box.fieldset
             if info is not None and info.gap is not None:
                 _emit_fieldset_box(
-                    commands, box, image_loader, background=box is not cur_skip
+                    commands, box, images, background=box is not cur_skip
                 )
                 return
             if box is not cur_skip:
@@ -1033,8 +1042,8 @@ def paint_box_tree(
                     bg_rect = _bg_color_clip_rect(box, bstyle)
                     if bg_rect.width > 0.0 and bg_rect.height > 0.0:
                         commands.append(FillRect(bg_rect, bg))
-                if image_loader is not None:
-                    _emit_background_layers(commands, box, bstyle, image_loader)
+                if images is not None:
+                    _emit_background_layers(commands, box, bstyle, images)
             _emit_box_border(commands, box.border_box, box.border, bstyle)
 
     def _emit_outside_marker(box: BlockBox) -> None:
@@ -1096,7 +1105,7 @@ def paint_box_tree(
                 start_idx=start_idx,
                 painted_inline=painted_inline,
                 ibf_by_id=ibf_by_id,
-                image_loader=image_loader,
+                image_loader=images,
                 block_lines=lines,
                 slice_cache=slice_cache,
                 skip_stacking=skip_stacking,
@@ -1194,7 +1203,7 @@ def paint_box_tree(
                         sc_stack.append(("pop_clip",))
                 sbox = sc.box
                 if isinstance(sbox, ReplacedBox):
-                    _emit_replaced_box(commands, sbox, image_loader)
+                    _emit_replaced_box(commands, sbox, images)
                     continue
                 if sc.is_real_sc:
                     for c in reversed(sc.pos_children):
@@ -1225,7 +1234,7 @@ def paint_box_tree(
             if kind == "subtree":
                 _, sub_root, sub_skip, sub_decs = frame
                 if isinstance(sub_root, ReplacedBox):
-                    _emit_replaced_box(commands, sub_root, image_loader)
+                    _emit_replaced_box(commands, sub_root, images)
                     continue
                 sc_stack.append(("inline_enter", sub_root, sub_decs))
                 if sub_root.has_paint_float:
@@ -1260,13 +1269,11 @@ def paint_box_tree(
             if kind == "block_enter":
                 _, box, cur_skip = frame
                 if isinstance(box, ReplacedBox):
-                    _emit_replaced_box(commands, box, image_loader)
+                    _emit_replaced_box(commands, box, images)
                     continue
                 assert isinstance(box, BlockBox)
                 if box.table_role == "table" and box.table_data is not None:
-                    _emit_table_backgrounds_and_borders(
-                        commands, box, cur_skip, image_loader
-                    )
+                    _emit_table_backgrounds_and_borders(commands, box, cur_skip, images)
                 elif box.table_role not in _TABLE_INTERNAL_BG_ROLES:
                     _emit_block_bg_and_border(box, cur_skip)
                 if (
@@ -1456,7 +1463,7 @@ def paint_box_tree(
         if kind == "subtree":
             _, sub_root, sub_skip, sub_decs = frame
             if isinstance(sub_root, ReplacedBox):
-                _emit_replaced_box(commands, sub_root, image_loader)
+                _emit_replaced_box(commands, sub_root, images)
                 continue
             work_stack.append(("inline_enter", sub_root, sub_decs))
             if sub_root.has_paint_float:
@@ -1485,13 +1492,11 @@ def paint_box_tree(
         if kind == "block_enter":
             _, box, cur_skip = frame
             if isinstance(box, ReplacedBox):
-                _emit_replaced_box(commands, box, image_loader)
+                _emit_replaced_box(commands, box, images)
                 continue
             assert isinstance(box, BlockBox)
             if box.table_role == "table" and box.table_data is not None:
-                _emit_table_backgrounds_and_borders(
-                    commands, box, cur_skip, image_loader
-                )
+                _emit_table_backgrounds_and_borders(commands, box, cur_skip, images)
             elif box.table_role not in _TABLE_INTERNAL_BG_ROLES:
                 _emit_block_bg_and_border(box, cur_skip)
             if (

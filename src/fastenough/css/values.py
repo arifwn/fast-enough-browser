@@ -1795,7 +1795,7 @@ def _resolve_relative(color, origin):
     # A missing component keeps hsl() and hwb() in their own space.
     if function in ("hsl", "hwb") and None not in (*result, alpha):
         convert = _hsl_to_srgb if function == "hsl" else _hwb_to_srgb
-        return ColorFunction("srgb", convert(*result), alpha)
+        return ColorFunction("srgb", convert(*map(_convertible, result)), alpha)
     if function in ("lch", "oklch") and result[2] is not None:
         result[2] %= 360.0
     return ColorFunction(target, tuple(result), alpha)
@@ -2107,7 +2107,10 @@ def _srgb_to_hsl(channels):
     # rounding noise, and must stay achromatic (its hue is then missing).
     if delta < 1e-9:
         return (0.0, 0.0, lightness)
-    saturation = delta / (1 - abs(2 * lightness - 1))
+    # Out of gamut, a color can have the lightness of white or black and still
+    # not be gray; CSS Color 4's sample code gives it no saturation.
+    divisor = 1 - abs(2 * lightness - 1)
+    saturation = delta / divisor if divisor else 0.0
     if maximum == red:
         hue = ((green - blue) / delta) % 6
     elif maximum == green:
@@ -2250,6 +2253,11 @@ def _from_xyz(xyz, space):
     raise AssertionError(f"unknown color space {space!r}")
 
 
+def _convertible(channel):
+    """``channel`` within a range that no conversion can overflow from."""
+    return max(-1e12, min(channel, 1e12))
+
+
 def _channels_in_space(color, space):
     """The channels of ``color`` in ``space``, with missing components.
 
@@ -2269,10 +2277,9 @@ def _channels_in_space(color, space):
     assert isinstance(color, ColorFunction)
     if color.space == space:
         return tuple(color.channels), color.alpha
-    # A specified or relative channel has no upper bound, and the transfer
-    # functions raise on overflow, so convert within a generous one.
+    # A specified or relative channel has no upper bound.
     source = tuple(
-        0.0 if item is None else max(-1e12, min(item, 1e12)) for item in color.channels
+        0.0 if item is None else _convertible(item) for item in color.channels
     )
     if color.space in ("lch", "oklch") and color.channels[2] is None:
         source = (source[0], source[1], 0.0)
@@ -2788,6 +2795,9 @@ def _parse_color_mix(function, depth=0):
 
 def _rounded(value: float) -> float:
     """Round half up to six decimals, avoiding binary tie artifacts."""
+    if abs(value) >= 1e15:
+        # No decimals to round, and the product could overflow.
+        return value
     return math.floor(value * 1e6 + 0.5) / 1e6
 
 
@@ -2979,14 +2989,17 @@ _GRADIENT_FUNCTIONS = {
 def angle_to_degrees(angle: Angle) -> float:
     """A specified :class:`Angle` in degrees, the computed angle unit."""
     if angle.unit == "deg":
-        return float(angle.value)
-    if angle.unit == "grad":
-        return float(angle.value) * 0.9
-    if angle.unit == "rad":
-        return math.degrees(float(angle.value))
-    if angle.unit == "turn":
-        return float(angle.value) * 360.0
-    raise AssertionError(f"unknown angle unit {angle.unit!r}")
+        degrees = float(angle.value)
+    elif angle.unit == "grad":
+        degrees = float(angle.value) * 0.9
+    elif angle.unit == "rad":
+        degrees = math.degrees(float(angle.value))
+    elif angle.unit == "turn":
+        degrees = float(angle.value) * 360.0
+    else:
+        raise AssertionError(f"unknown angle unit {angle.unit!r}")
+    # The factor can overflow a huge literal.
+    return max(-sys.float_info.max, min(degrees, sys.float_info.max))
 
 
 def _angle_token(item):
@@ -4123,7 +4136,9 @@ def _as_angles(item, depth):
     if isinstance(item, _parser.Function | _parser.SimpleBlock):
         if depth > 32:
             return None
-        children = item.arguments if isinstance(item, _parser.Function) else item.value
+        children = (
+            item.arguments if isinstance(item, _parser.Function) else item.content
+        )
         converted = []
         for child in children:
             child = _as_angles(child, depth + 1)
@@ -4132,7 +4147,7 @@ def _as_angles(item, depth):
             converted.append(child)
         if isinstance(item, _parser.Function):
             return _parser.Function(item.name, converted)
-        return _parser.SimpleBlock(item.token, converted)
+        return _parser.SimpleBlock(item.type, converted)
     return item
 
 

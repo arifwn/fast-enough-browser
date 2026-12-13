@@ -24,6 +24,7 @@ from .images import (
     ImageLoadError,
     decode_image,
 )
+from .images.decoder import BUILTIN_MIME_TYPES
 from .layout.block import layout_block_tree
 from .paint import paint_box_tree
 
@@ -571,6 +572,11 @@ class Page:
             Size(max(w, size.width), size.height),
             m,
             image_loader=self._load_image_url,
+            image_types=BUILTIN_MIME_TYPES.union(
+                mime.lower()
+                for decoder in self._image_decoders
+                for mime in decoder.mime_types
+            ),
         )
         self._display_lists[cache_key] = dl
         return dl

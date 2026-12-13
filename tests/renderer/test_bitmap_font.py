@@ -32,6 +32,7 @@ from fastenough.renderer.fonts.bitmap import (
         (127.0, (64, 1)),
         (128.0, (64, 2)),
         (192.0, (64, 3)),
+        (1e308, (64, 156)),
     ],
 )
 def test_select_font_size(px: float, expected: tuple[int, int]) -> None:

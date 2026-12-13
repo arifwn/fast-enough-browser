@@ -37,6 +37,21 @@ def test_color_channels_round_halves_up(text, rgba) -> None:
     assert color_to_rgba(color) == rgba
 
 
+@pytest.mark.parametrize(
+    ("text", "rgba"),
+    [
+        ("color(srgb none 1 0)", (0, 255, 0, 255)),
+        ("color(xyz none 0 0)", (0, 0, 0, 255)),
+        ("rgb(from red none 200 b)", (0, 200, 0, 255)),
+        ("color(srgb 1 0 0 / none)", None),
+        ("rgb(from red r g b / none)", None),
+    ],
+)
+def test_missing_color_components_are_drawn_as_zero(text, rgba) -> None:
+    color = values.parse_color(parser.parse_component_value_list(text))
+    assert color_to_rgba(values.resolve_color(color, None)) == rgba
+
+
 def _dump(html: str, width: float = 200.0) -> str:
     doc = dom.parse(html)
     page = renderer.Page(doc, viewport_width=width)

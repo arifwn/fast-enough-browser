@@ -128,6 +128,9 @@ BUILTIN_DECODERS: tuple[ImageDecoder, ...] = (
     JpegDecoder(),
     GifDecoder(),
 )
+BUILTIN_MIME_TYPES = frozenset(
+    mime for decoder in BUILTIN_DECODERS for mime in decoder.mime_types
+)
 
 
 def decode_image(

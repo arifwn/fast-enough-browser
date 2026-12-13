@@ -318,6 +318,27 @@ def test_page_asks_for_one_frame_and_draws_a_custom_format_as_img() -> None:
     assert page.image_errors == {}
 
 
+def test_image_set_offers_the_custom_decoders_types() -> None:
+    """``type()`` options are kept for every format the page can decode."""
+    loaded = []
+
+    def loader(url: str) -> bytes:
+        loaded.append(url)
+        return FAKE
+
+    decoder = Fake(mime_types=("image/Fake",), result=_decoded(_image(2, 2)))
+    page = _page(
+        "<div style='width:5px;height:5px;background-image:image-set("
+        '"a.fake" type("image/fake"), "b.png" type("image/png"))'
+        "'></div>",
+        loader,
+        decoder,
+    )
+
+    assert any(isinstance(c, DrawTiledImage) for c in page.display_list())
+    assert loaded == ["https://ex/a.fake"]
+
+
 def test_a_custom_format_as_background_image() -> None:
     fake = Fake(result=_decoded(_image(2, 2)))
     page = _page(

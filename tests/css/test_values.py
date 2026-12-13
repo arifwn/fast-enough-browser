@@ -1,5 +1,7 @@
 """Tests for the typed value parsers in ``fastenough.css.values``."""
 
+import math
+
 import pytest
 
 from fastenough import css, dom
@@ -865,6 +867,8 @@ def test_prophoto_gray_is_neutral():
          'image-set(url("a") 192dpi type("image/webp"))',
          'image-set(url("a") 2dppx type("image/webp"))'),
         # A math function is evaluated at once, and clamped when computed.
+        ('image-set("a" calc((1 + 1) * 1x))', 'image-set(url("a") calc(2dppx))',
+         'image-set(url("a") 2dppx)'),
         ('image-set("a" calc(1x * 2))', 'image-set(url("a") calc(2dppx))',
          'image-set(url("a") 2dppx)'),
         ('image-set("a" calc(-1x))', 'image-set(url("a") calc(-1dppx))',
@@ -903,6 +907,7 @@ def test_image_set(value, specified, computed):
         'image-set("a" 100%)',
         'image-set("a" calc(1x + 1))',
         'image-set("a" calc(1deg))',
+        'image-set("a" calc([1] * 1x))',
         "image-set(none)",
         'image-set(image-set("a" 1x) 1x)',
         "cross-fade(url(a), url(b))",
@@ -959,3 +964,36 @@ def test_image_set_urls_resolve_against_their_sheet():
     style = resolver.computed_style(dom.parse("<p>x</p>").query_selector("p"))
     (image,) = style["background-image"]
     assert image.options[0].image.base == "https://example.com/css/s.css"
+
+
+@pytest.mark.parametrize(
+    ("value", "computed"),
+    [
+        # Out of gamut, with the lightness of white but not gray.
+        ("hsl(from color(srgb 1.5 0.5 0.5) h s l)", "hsl(none 0% 100%)"),
+        ("color(srgb 1e308 0 0)", None),
+        ("lab(50% 1e308 0)", None),
+        ("hwb(from hsl(from red h 1e200 1e300) h w b)", None),
+        ("hsl(from red h calc(s * 1e300) calc(l * 1e300))", None),
+    ],
+)
+def test_extreme_colors_compute_and_serialize(value, computed):
+    style = css.StyleResolver(
+        author=css.parse_stylesheet(f"p {{ color: {value} }}")
+    ).computed_style(dom.parse("<p>x</p>").query_selector("p"))
+    text = serialize.serialize_computed("color", style["color"])
+    assert "inf" not in text
+    assert "nan" not in text
+    assert properties.parse_declaration("color", text) is not None
+    assert computed is None or text == computed
+
+
+def test_an_overflowing_angle_is_clamped():
+    assert math.isfinite(values.angle_to_degrees(values.Angle(1e308, "turn")))
+
+
+@pytest.mark.parametrize("name", ["text-overflow", "shape-image-threshold"])
+def test_initial_value_round_trips(name):
+    initial = properties.LONGHANDS[name].initial
+    text = serialize.serialize_computed(name, initial)
+    assert properties.parse_declaration(name, text) == {name: initial}

@@ -5600,7 +5600,11 @@ def _build_longhands():
     )
     add(
         _property(
-            "text-overflow", False, "clip", _parse_text_overflow, _compute_text_overflow
+            "text-overflow",
+            False,
+            ("clip",),
+            _parse_text_overflow,
+            _compute_text_overflow,
         )
     )
     add(_property("direction", True, "ltr", _keyword_set(*_DIRECTIONS)))

@@ -288,6 +288,10 @@ def load_spleen_font(height: int) -> BitmapFont:
     return font
 
 
+# Glyphs are never drawn larger, as in Chrome, so that their sizes stay sane.
+MAX_FONT_SIZE = 10_000.0
+
+
 @functools.lru_cache(maxsize=64)
 def select_font_size(font_size_px: float) -> tuple[int, int]:
     """Select ``(bundled_height, integer_scale)`` for ``font_size_px``.
@@ -298,12 +302,13 @@ def select_font_size(font_size_px: float) -> tuple[int, int]:
     rendered height wins, and on a tie the larger bundled height (fewer
     scaled-up pixels): 20px is 16 x 1, 40px is 32 x 1, 48px is 24 x 2,
     96px is 64 x 1. From 128px the 64px font is scaled by
-    ``font_size_px // 64``. Below 12px the 12px font is used unscaled.
+    ``font_size_px // 64``, up to :data:`MAX_FONT_SIZE`. Below 12px the 12px
+    font is used unscaled.
     """
     if font_size_px < 12.0:
         return (12, 1)
     if font_size_px >= 128.0:
-        return (64, int(font_size_px // 64))
+        return (64, int(min(font_size_px, MAX_FONT_SIZE) // 64))
     best = (12, 1)
     best_px = 12
     for h in _HEIGHTS_DESC:

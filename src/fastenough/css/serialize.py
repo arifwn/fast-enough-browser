@@ -659,6 +659,7 @@ _NUMBER_VALUED = frozenset(
         "order",
         "flex-grow",
         "flex-shrink",
+        "shape-image-threshold",
     }
 )
 

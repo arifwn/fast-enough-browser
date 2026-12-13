@@ -63,9 +63,17 @@ def channel_byte(value: float) -> int:
 
 
 def color_to_rgba(color_val: Any) -> RGBA | None:
-    """Convert a computed CSS color to clamped ``(r, g, b, a)`` ints or ``None``."""
+    """Convert a computed CSS color to clamped ``(r, g, b, a)`` ints or ``None``.
+
+    A missing component (``none``) is drawn as zero, the alpha included.
+    """
     if isinstance(color_val, values.ColorFunction):
+        if color_val.alpha is None:
+            return None
         c = values.convert_color(color_val, "srgb")
+        if isinstance(c, values.ColorFunction):
+            r, g, b = (255.0 * (channel or 0.0) for channel in c.channels)
+            c = values.Color(r, g, b, c.alpha)
     elif isinstance(color_val, values.Color):
         c = color_val
     else:
