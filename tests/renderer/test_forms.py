@@ -8,9 +8,10 @@ import time
 import pytest
 
 from fastenough import dom, renderer
+from fastenough.renderer import forms
 from fastenough.renderer.backends.text import TextBackend
 from fastenough.renderer.boxes import BlockBox, ControlBox, InlineBox, ReplacedBox
-from fastenough.renderer.display_list import DrawImage, DrawText, FillRect
+from fastenough.renderer.display_list import DrawImage, DrawText, FillRect, PushClip
 from fastenough.renderer.fonts.bitmap import load_spleen_font
 
 # The default control font is 13.333px: Spleen 6x12.
@@ -225,9 +226,8 @@ def test_input_type_image_is_an_image():
     assert commands(html, DrawImage)
 
 
-@pytest.mark.parametrize("kind", ["file", "range", "color", "hidden"])
-def test_types_left_for_later_draw_nothing(kind):
-    html = f"<input type={kind} value=x>"
+def test_a_hidden_input_draws_nothing():
+    html = "<input type=hidden value=x>"
     assert texts(html) == []
     assert not any(isinstance(box, ControlBox) for box in boxes(layout(html)))
 
@@ -845,3 +845,459 @@ def test_search_page():
         "[" + "_" * 57 + "]",
         "[ Seeker Search ] [ I'm Feeling Lucky ]",
     ]
+
+
+# File, range, color, progress and meter (step 6c-3)
+
+BLUE = (0, 120, 215, 255)
+TRACK = (239, 239, 239, 255)
+GREEN = (16, 124, 16, 255)
+YELLOW = (255, 185, 0, 255)
+RED = (216, 59, 1, 255)
+
+
+def pictures(html: str, color: tuple[int, int, int, int]):
+    """The rectangles ``DrawImage`` fills with one solid ``color``."""
+    return [
+        (c.rect.x, c.rect.y, c.rect.width, c.rect.height)
+        for c in commands(html, DrawImage)
+        if (c.image.width, c.image.height) == (1, 1) and tuple(c.image.rgba) == color
+    ]
+
+
+def filled(html: str, color: tuple[int, int, int, int] = BLUE) -> float:
+    """How wide the part painted in ``color`` is."""
+    return sum(rect[2] for rect in pictures(html, color))
+
+
+def test_file_input_has_a_button_and_a_name():
+    assert texts("<input type=file>") == ["Choose File", "No file chosen"]
+    assert texts("<input type=file multiple>") == ["Choose Files", "No file chosen"]
+    assert texts("<input type=file value=secret.txt>") == [
+        "Choose File",
+        "No file chosen",
+    ]
+
+
+def test_file_input_is_at_least_34_characters_wide():
+    assert size_of("<input id=c type=file>") == (34 * CHAR, LINE + 6)
+    assert size_of("<input id=c type=file multiple>")[0] == 34 * CHAR
+
+
+def test_file_selector_button_takes_author_styles():
+    style = (
+        "<style>input::file-selector-button{padding:10px 20px;border:4px solid;"
+        "background:#ff0000;color:#00ff00;margin-right:100px}</style>"
+    )
+    html = style + "<input id=c type=file>"
+    assert size_of(html)[1] == LINE + 28
+    assert size_of(html)[0] == 11 * CHAR + 40 + 8 + 100 + 14 * CHAR
+    drawn = commands(html, DrawText)
+    assert drawn[0].color == (0, 255, 0, 255)
+    assert any(c.color == (255, 0, 0, 255) for c in commands(html, FillRect))
+
+
+def test_file_selector_button_can_be_hidden():
+    style = "<style>::file-selector-button{display:none}</style>"
+    assert texts(style + "<input type=file>") == ["No file chosen"]
+
+
+def test_file_input_clips_long_text():
+    html = "<input id=c type=file style=width:40px>"
+    assert size_of(html)[0] == 40.0
+    assert commands(html, PushClip)
+
+
+def test_file_input_in_every_layout():
+    natural = (34 * CHAR, LINE + 6)
+
+    def size(wrap: str, style: str = "") -> tuple[float, float]:
+        return size_of(wrap.replace("@", f"<input id=c type=file style='{style}'>"))
+
+    assert size("@") == natural
+    assert size("@", "display:block") == natural
+    assert size("@", "float:left") == natural
+    assert size("<div style=position:relative>@</div>", "position:absolute") == natural
+    assert size("<table><tr><td>@</table>") == natural
+    assert size("@", "width:50%") == (300.0, LINE + 6)
+    assert size("@", "width:400px;max-width:120px;min-height:44px") == (120.0, 44.0)
+    assert size("@", "box-sizing:border-box;width:100px;height:40px;padding:4px") == (
+        100.0,
+        40.0,
+    )
+    assert size("<div style=display:flex>@</div>", "flex:1")[0] == 600.0
+    assert size("<div style=display:grid>@</div>")[0] == 600.0
+
+
+def test_range_default_geometry():
+    assert rect_of("<input id=c type=range>") == (2.0, 2.0, 129.0, 16.0)
+
+
+@pytest.mark.parametrize(
+    ("attributes", "position"),
+    [
+        ("", 0.5),
+        ("value=0", 0.0),
+        ("value=100", 1.0),
+        ("value=-5", 0.0),
+        ("value=200", 1.0),
+        ("value=1e999", 0.5),
+        ("value=nan", 0.5),
+        ("value=+5", 0.5),
+        ("value=' 5'", 0.5),
+        ("value=5.", 0.5),
+        ("value=25", 0.25),
+        ("min=10 max=5", 0.0),
+        ("min=10 max=5 value=7", 0.0),
+        ("max=' 50px' value=25", 0.5),
+        ("min=x max=y value=25", 0.25),
+        ("min=0.5", 0.5025125628140703),
+        ("step=20 value=30", 0.3),
+        ("min=0 max=100 step=20 value=50", 0.6),
+        ("max=10 step=3 value=20", 0.8),
+        ("max=10 step=3 value=-20", 0.1),
+        ("min=0 max=10 step=3 value=10", 0.9),
+        ("min=1 step=200 value=90", 0.0),
+        ("step=3", 0.51),
+        ("step=ANY value=2.5", 0.025),
+        ("step=0 value=33.5", 0.335),
+        ("step=-2 value=33.5", 0.335),
+        ("min=0.1 max=1.1 step=0.1 value=0.35", 0.3),
+        ("min=-1e308 max=1e308", 0.5),
+        ("min=-1e308 max=1e308 value=1e308", 1.0),
+        ("min=1e308 max=-1e308", 0.0),
+        ("step=1e-320 value=5", 0.05),
+    ],
+)
+def test_range_position(attributes, position):
+    element = dom.parse(f"<input type=range {attributes}>").query_selector("input")
+    assert forms.range_position(element) == pytest.approx(position)
+
+
+def test_range_thumb_and_fill():
+    html = "<input type=range value=25>"
+    (thumb,) = [c for c in commands(html, DrawImage) if c.image.width == 16]
+    assert (thumb.rect.x, thumb.rect.width) == (2 + 0.25 * 113, 16.0)
+    assert filled(html) == 0.25 * 113 + 8
+    assert filled("<input type=range value=0>") == 8.0
+
+
+def test_range_thumb_is_round():
+    (thumb,) = [
+        c for c in commands("<input type=range>", DrawImage) if c.image.width > 1
+    ]
+    alpha = thumb.image.rgba[3::4]
+    size = thumb.image.width
+    assert alpha[0] == alpha[size - 1] == alpha[-1] == 0
+    assert alpha[size * (size // 2) + size // 2] == 255
+    assert 0 < sum(0 < a < 255 for a in alpha)
+
+
+def test_range_from_right_to_left():
+    html = "<input type=range value=0 style=direction:rtl>"
+    (thumb,) = [c for c in commands(html, DrawImage) if c.image.width == 16]
+    assert thumb.rect.right == 131.0
+
+
+def test_range_with_no_appearance_keeps_only_the_thumb():
+    html = "<input type=range style=appearance:none>"
+    assert [c.image.width for c in commands(html, DrawImage)] == [16]
+
+
+@pytest.mark.parametrize(
+    ("value", "color"),
+    [
+        ("#ff0000", (255, 0, 0)),
+        ("#FF00AA", (255, 0, 170)),
+        ("#fff", (255, 255, 255)),
+        (" red ", (255, 0, 0)),
+        ("rgb(1,2,3)", (1, 2, 3)),
+        ("rgba(1,2,3,.5)", (1, 2, 3)),
+        ("#ff000080", (255, 0, 0)),
+        ("hsl(120 100% 50%)", (0, 255, 0)),
+        ("color(display-p3 1 0 0)", (255, 0, 0)),
+        ("Canvas", (255, 255, 255)),
+        ("rebeccapurple", (102, 51, 153)),
+        ("transparent", (0, 0, 0)),
+        ("currentcolor", (0, 0, 0)),
+        ("color-mix(in srgb, red, blue)", (0, 0, 0)),
+        ("light-dark(red, blue)", (0, 0, 0)),
+        ("/*a*/red", (0, 0, 0)),
+        ("red;", (0, 0, 0)),
+        ("ff0000", (0, 0, 0)),
+        ("#12345", (0, 0, 0)),
+        ("var(--x)", (0, 0, 0)),
+        ("inherit", (0, 0, 0)),
+        ("", (0, 0, 0)),
+    ],
+)
+def test_color_values(value, color):
+    element = dom.parse(f'<input type=color value="{value}">').query_selector("input")
+    assert forms.color_value(element) == color
+
+
+def test_color_swatch():
+    html = "<input id=c type=color value=#ff0000>"
+    assert size_of(html) == (50.0, 27.0)
+    assert pictures(html, (255, 0, 0, 255)) == [(6.0, 7.0, 38.0, 13.0)]
+    assert size_of("<input id=c type=color style=width:100px;height:40px>") == (
+        100.0,
+        40.0,
+    )
+    assert pictures("<input type=color>", (0, 0, 0, 255))
+    assert pictures(
+        "<input type=color value=red style=appearance:none>", (255, 0, 0, 255)
+    )
+
+
+@pytest.mark.parametrize(
+    ("attributes", "position"),
+    [
+        ("", None),
+        ("max=5", None),
+        ("value=0.5", 0.5),
+        ("value=0", 0.0),
+        ("value=-1", 0.0),
+        ("value=2", 1.0),
+        ("value=x", 0.0),
+        ("value=inf", 0.0),
+        ("value=' +.5abc'", 0.5),
+        ("value=3 max=12", 0.25),
+        ("value=.5 max=0", 0.5),
+        ("value=.5 max=-4", 0.5),
+        ("value=.5 max=x", 0.5),
+        ("value=1e308 max=1e308", 1.0),
+    ],
+)
+def test_progress_position(attributes, position):
+    element = dom.parse(f"<progress {attributes}>").query_selector("progress")
+    assert forms.progress_position(element) == position
+
+
+def test_progress_bar():
+    html = "<progress id=c value=.25></progress>"
+    assert size_of(html) == (160.0, 16.0)
+    assert filled(html) == 40.0
+    assert filled("<progress value=0></progress>") == 0.0
+    assert filled("<progress value=1></progress>") == 160.0
+    assert filled("<progress value=.25 style=width:400px></progress>") == 100.0
+    assert filled("<progress value=.25 style=direction:rtl></progress>") == 40.0
+    assert (
+        pictures("<progress value=.25 style=direction:rtl></progress>", BLUE)[0][0]
+        == 120.0
+    )
+
+
+def test_an_indeterminate_progress_bar_is_dashed():
+    dashes = pictures("<progress></progress>", BLUE)
+    assert len(dashes) == 10
+    assert [rect[0] for rect in dashes] == [16.0 * i for i in range(10)]
+    assert {rect[2] for rect in dashes} == {8.0}
+    # The number of dashes is bounded however wide the bar is.
+    assert len(pictures("<progress style=width:1e9px></progress>", BLUE)) <= 100
+    assert filled("<progress style=appearance:none></progress>") == 0.0
+
+
+@pytest.mark.parametrize("tag", ["progress", "meter"])
+def test_fallback_content_creates_no_boxes(tag):
+    html = f"<{tag} value=.5><b id=x>fallback</b> text</{tag}>"
+    assert texts(html) == []
+    with pytest.raises(AssertionError):
+        find(layout(html), "x")
+
+
+def test_meter_size():
+    assert size_of("<meter id=c></meter>") == (80.0, 16.0)
+    assert size_of("<meter id=c style=font-size:20px></meter>") == (100.0, 20.0)
+
+
+@pytest.mark.parametrize(
+    ("attributes", "position", "region"),
+    [
+        ("", 0.0, 0),
+        ("value=0.5", 0.5, 0),
+        ("value=-1", 0.0, 0),
+        ("value=7", 1.0, 0),
+        ("value=x", 0.0, 0),
+        ("value=5 min=2 max=10", 0.375, 0),
+        ("value=5 min=9 max=1", 0.0, 0),
+        ("value=1e308 min=-1e308 max=1e308", 1.0, 0),
+        # Optimum in the middle part, which includes both boundaries.
+        ("value=.3 low=.3 high=.7 optimum=.5", 0.3, 0),
+        ("value=.7 low=.3 high=.7 optimum=.5", 0.7, 0),
+        ("value=.2 low=.3 high=.7 optimum=.5", 0.2, 1),
+        ("value=.8 low=.3 high=.7 optimum=.5", 0.8, 1),
+        # Lower is better.
+        ("value=.3 low=.3 high=.7 optimum=.1", 0.3, 0),
+        ("value=.5 low=.3 high=.7 optimum=.1", 0.5, 1),
+        ("value=.7 low=.3 high=.7 optimum=.1", 0.7, 1),
+        ("value=.8 low=.3 high=.7 optimum=.1", 0.8, 2),
+        # Higher is better.
+        ("value=.7 low=.3 high=.7 optimum=.9", 0.7, 0),
+        ("value=.5 low=.3 high=.7 optimum=.9", 0.5, 1),
+        ("value=.3 low=.3 high=.7 optimum=.9", 0.3, 1),
+        ("value=.2 low=.3 high=.7 optimum=.9", 0.2, 2),
+        # Clamping order: min, max, value, low, high, optimum.
+        ("value=.5 low=.8 high=.2 optimum=.9", 0.5, 2),
+        ("value=.9 low=.8 high=.2 optimum=.9", 0.9, 0),
+        ("value=.5 low=-4 high=9 optimum=30", 0.5, 0),
+        ("value=50 max=10 low=20 high=30 optimum=0", 1.0, 0),
+    ],
+)
+def test_meter_state(attributes, position, region):
+    element = dom.parse(f"<meter {attributes}>").query_selector("meter")
+    assert forms.meter_state(element) == (pytest.approx(position), region)
+
+
+@pytest.mark.parametrize(
+    ("optimum", "color"), [(0.5, GREEN), (0.1, YELLOW), (0.9, RED)]
+)
+def test_meter_colors(optimum, color):
+    value = 0.2 if optimum == 0.9 else 0.5
+    html = f"<meter value={value} low=.3 high=.7 optimum={optimum}></meter>"
+    assert filled(html, color) == pytest.approx(80 * value)
+
+
+def test_accent_color_on_gauges():
+    red = (255, 0, 0, 255)
+    for control in ("<input type=range", "<progress value=.5"):
+        html = f"{control} style='accent-color:#ff0000'>"
+        assert filled(html, red) > 0
+    assert filled("<meter value=.5 style='accent-color:#ff0000'>", red) == 0
+    html = "<progress value=.5 style='accent-color:oklch(0.6 0.2 30)'></progress>"
+    assert filled(html, (222, 62, 45, 255)) == 80.0
+
+
+def test_disabled_gauges_are_grey():
+    grey = (203, 203, 203, 255)
+    assert filled("<input type=range disabled>", grey) > 0
+    assert filled("<fieldset disabled><input type=range></fieldset>", grey) > 0
+    assert filled("<input type=range disabled>") == 0
+    drawn = commands("<input type=file disabled>", DrawText)
+    assert drawn[0].color == drawn[1].color == (118, 118, 118, 255)
+
+
+@pytest.mark.parametrize(
+    "control",
+    [
+        "<input id=c type=range",
+        "<input id=c type=color",
+        "<progress id=c",
+        "<meter id=c",
+    ],
+)
+def test_gauges_in_every_layout(control):
+    end = {"<pr": "></progress>", "<me": "></meter>"}.get(control[:3], ">")
+
+    def size(wrap: str, style: str = "") -> tuple[float, float]:
+        return size_of(wrap.replace("@", f"{control} style='{style}'{end}"))
+
+    natural = size("@")
+    assert size("@", "display:block") == natural
+    assert size("@", "float:left") == natural
+    assert size("<div style=position:relative>@</div>", "position:absolute") == natural
+    assert size("<table><tr><td>@</table>") == natural
+    assert size("@", "display:block;width:50%;height:30px")[0] == 300.0
+    assert size("@", "width:200px;max-width:120px")[0] == 120.0
+    assert size("@", "min-width:400px")[0] == 400.0
+    assert size("@", "height:2px;min-height:44px")[1] == 44.0
+    assert size("@", "box-sizing:border-box;width:100px;height:40px;padding:4px") == (
+        100.0,
+        40.0,
+    )
+    stretched = size(
+        "<div style=position:relative>@</div>",
+        "position:absolute;left:0;right:0;width:auto",
+    )
+    margins = 4.0 if "range" in control else 0.0
+    assert stretched[0] == 600.0 - margins
+    assert size("<div style=display:flex>@</div>", "flex:1")[0] > natural[0]
+    grid_size = size("<div style='display:grid;grid-template-columns:200px'>@</div>")
+    assert grid_size[0] in (natural[0], 200.0 - margins)
+
+
+def test_only_range_and_file_stretch_in_a_flex_column():
+    def width(control: str) -> float:
+        wrap = "<div style=display:flex;flex-direction:column;width:300px>"
+        return size_of(wrap + control)[0]
+
+    assert width("<input id=c type=range style=margin:0>") == 300.0
+    assert width("<input id=c type=file>") == 300.0
+    assert width("<input id=c type=color>") == 50.0
+    assert width("<progress id=c></progress>") == 160.0
+    assert width("<meter id=c></meter>") == 80.0
+
+
+def test_gauge_baselines():
+    def bottom_and_baseline(control: str) -> tuple[float, float]:
+        root = layout(f"<div id=w>x {control}</div>")
+        text = next(line for box in boxes(root) for line in getattr(box, "lines", ()))
+        return find(root, "c").border_box.bottom, text.rect.y + text.baseline
+
+    bottom, baseline = bottom_and_baseline("<input id=c type=range>")
+    assert bottom == baseline
+    bottom, baseline = bottom_and_baseline("<input id=c type=color>")
+    assert bottom == baseline + 5
+    bottom, baseline = bottom_and_baseline("<progress id=c></progress>")
+    assert bottom == pytest.approx(baseline + 3.2)
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        ("<input type=file>", "[ Choose File ] No file chosen"),
+        ("<input type=file multiple>", "[ Choose Files ] No file chosen"),
+        ("<input type=range>", "[----o-----]"),
+        ("<input type=range value=0>", "[o---------]"),
+        ("<input type=range value=1>", "[-o--------]"),
+        ("<input type=range value=99>", "[--------o-]"),
+        ("<input type=range value=100>", "[---------o]"),
+        ("<input type=range value=25 style=direction:rtl>", "[-------o--]"),
+        ("<input type=color value=red>", "[#ff0000]"),
+        ("<input type=color value=nonsense>", "[#000000]"),
+        ("<progress></progress>", "[..........]"),
+        ("<progress value=0></progress>", "[..........]"),
+        ("<progress value=.5></progress>", "[#####.....]"),
+        ("<progress value=.99></progress>", "[#########.]"),
+        ("<progress value=1></progress>", "[##########]"),
+        ("<meter value=.5></meter>", "[=====.....]"),
+        ("<meter value=1></meter>", "[==========]"),
+        ("<meter></meter>", "[..........]"),
+        ("<input type=range style=appearance:none>", "[----o-----]"),
+        ("<input type=range disabled>", "[----o-----]"),
+        ("<progress value=.5 style=width:6em></progress>", "[#####.....]"),
+    ],
+)
+@pytest.mark.parametrize("ascii_only", [True, False])
+def test_text_mode_gauges(html, expected, ascii_only):
+    assert grid(html, ascii=ascii_only) == [expected]
+
+
+@pytest.mark.parametrize(
+    "control",
+    [
+        "<input type=file>",
+        "<input type=range>",
+        "<input type=color>",
+        "<progress value=.5></progress>",
+        "<meter value=.5></meter>",
+    ],
+)
+def test_text_mode_in_narrow_places(control):
+    for columns in (1, 2, 5, 12):
+        grid(f"<table border=1><tr><td>{control}<td>{control}</table>", columns)
+    for width in ("0", "1px", "3em"):
+        grid(f"<div style=width:{width}>{control}</div>")
+        grid(control.replace(">", f" style=width:{width}>", 1), columns=3)
+
+
+def test_many_gauges_in_linear_time():
+    html = (
+        "<input type=range min=-1e308 max=1e308 value=1e308>"
+        "<progress value=1e308></progress><meter max=1e-400 value=nan></meter>"
+        "<input type=file><input type=color value='oklch(1e999 1 1)'>"
+    ) * 1000
+    start = time.perf_counter()
+    page_of(html).display_list(width=800.0)
+    grid(html)
+    assert time.perf_counter() - start < 30

@@ -379,6 +379,63 @@ def _emit_box_border(
         commands.append(border_cmd)
 
 
+def _emit_fieldset_box(
+    commands: list[DisplayCommand],
+    box: BlockBox,
+    image_loader: Callable[[str, str | None], Image | None] | None,
+    *,
+    background: bool,
+) -> None:
+    """Background and border of a fieldset whose legend sits on its border.
+
+    Both start ``offset`` below the top of the border box, so the border runs
+    through the middle of the legend, and the border is not painted behind
+    the legend. The legend itself is painted later, with the content.
+    """
+    info = box.fieldset
+    assert info is not None
+    assert info.gap is not None
+    style = box.style
+    outer = box.border_box
+    painted = Rect(
+        outer.x,
+        outer.y + info.offset,
+        outer.width,
+        max(0.0, outer.height - info.offset),
+    )
+    if background:
+        bg = color_to_rgba(style["background-color"])
+        if bg is not None:
+            clip = _bg_color_clip_rect(box, style)
+            top = max(clip.y, painted.y)
+            if clip.width > 0.0 and clip.bottom > top:
+                rect = Rect(clip.x, top, clip.width, clip.bottom - top)
+                commands.append(FillRect(rect, bg))
+        rects = (painted, box.border, box.padding)
+        _emit_background_layers(
+            commands, box, style, image_loader, pos_rects=rects, clip_rects=rects
+        )
+    border = _box_border_payload(painted, box.border, style)
+    if border is None:
+        return
+    left = max(painted.x, min(painted.right, outer.x + info.gap[0]))
+    right = max(left, min(painted.right, outer.x + info.gap[1]))
+    below = painted.y + box.border.top
+    if right <= left or below <= painted.y:
+        commands.append(border)
+        return
+    # Everything but the legend's strip of the top border.
+    for x0, x1, y0 in (
+        (painted.x, left, painted.y),
+        (right, painted.right, painted.y),
+        (left, right, below),
+    ):
+        if x1 > x0 and painted.bottom > y0:
+            commands.append(PushClip(Rect(x0, y0, x1 - x0, painted.bottom - y0)))
+            commands.append(border)
+            commands.append(PopClip())
+
+
 def _resolve_thickness(style: Mapping[str, Any], font_size: float, scale: int) -> float:
     raw = style.get("text-decoration-thickness", "auto")
     if raw in ("auto", "from-font", None):
@@ -931,6 +988,12 @@ def paint_box_tree(
     def _emit_block_bg_and_border(box: BlockBox, cur_skip: BlockBox | None) -> None:
         bstyle = box.style
         if bstyle["visibility"] == "visible":
+            info = box.fieldset
+            if info is not None and info.gap is not None:
+                _emit_fieldset_box(
+                    commands, box, image_loader, background=box is not cur_skip
+                )
+                return
             if box is not cur_skip:
                 bg = color_to_rgba(bstyle["background-color"])
                 if bg is not None:

@@ -24,7 +24,7 @@ from .flex import (
     compute_alignment_offset,
     distribute_alignment,
 )
-from .intrinsic import IntrinsicSizes, compute_intrinsic_sizes
+from .intrinsic import IntrinsicSizes, compute_intrinsic_sizes, fieldset_min_width
 from .replaced import compute_replaced_size
 
 MAX_GRID_TRACKS = 10_000
@@ -1590,7 +1590,7 @@ def _item_h_contrib(
     )
     min_w = _resolve_size_kw_or_len(
         ist["min-width"], container_w, h_chrome, is_bb, measurer, horizontal=True
-    )
+    ) or fieldset_min_width(item, ist["min-width"], measurer, intrinsic_cache)
     max_w = _resolve_size_kw_or_len(
         ist["max-width"], container_w, h_chrome, is_bb, measurer, horizontal=True
     )
@@ -2225,6 +2225,8 @@ def layout_grid_container(
             gs.is_bb,
             measurer,
             horizontal=True,
+        ) or fieldset_min_width(
+            item, istyle["min-width"], measurer, ctx.intrinsic_cache
         )
         max_w = _resolve_size_kw_or_len(
             istyle["max-width"],

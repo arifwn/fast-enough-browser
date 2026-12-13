@@ -2,7 +2,9 @@ import pytest
 
 from fastenough.css import values
 from fastenough.utils.microsyntax import (
+    is_valid_floating_point,
     parse_dimension,
+    parse_floating_point,
     parse_integer,
     parse_legacy_color,
     parse_non_negative_integer,
@@ -103,3 +105,83 @@ def test_parse_dimension_rejects_overflow(text):
 
 def test_parse_dimension_long_fraction():
     assert parse_dimension("1." + "5" * 5000) == (1.5555555555555556, False)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("5", 5.0),
+        ("0.5", 0.5),
+        (".5", 0.5),
+        ("-.5", -0.5),
+        ("5.", 5.0),
+        ("5.e2", 500.0),
+        ("1.x", 1.0),
+        (" \t\n\f\r7", 7.0),
+        ("+7", 7.0),
+        ("-7", -7.0),
+        ("1e3", 1000.0),
+        ("1E+3", 1000.0),
+        ("25e-1", 2.5),
+        ("1e", 1.0),
+        ("1e+", 1.0),
+        ("12px", 12.0),
+        ("1_000", 1.0),
+        ("0x10", 0.0),
+        ("1e-999", 0.0),
+        ("0e999999999", 0.0),
+        ("1.7976931348623157e308", 1.7976931348623157e308),
+    ],
+)
+def test_parse_floating_point(text, expected):
+    assert parse_floating_point(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        " ",
+        "x",
+        ".",
+        ".e1",
+        "e5",
+        "+",
+        "-",
+        "- 1",
+        "++1",
+        "\v1",
+        "\u00a01",
+        "\u0663",
+        "nan",
+        "NaN",
+        "inf",
+        "-Infinity",
+        "1e309",
+        "-1e309",
+        "9" * 400,
+    ],
+)
+def test_parse_floating_point_errors(text):
+    assert parse_floating_point(text) is None
+
+
+def test_parse_floating_point_long_input():
+    assert parse_floating_point("1." + "5" * 100_000) == 1.5555555555555556
+    assert parse_floating_point("1" * 100_000) is None
+
+
+def test_parse_floating_point_has_no_negative_zero():
+    assert str(parse_floating_point("-0")) == "0.0"
+
+
+@pytest.mark.parametrize("text", ["5", "-5", "0.5", ".5", "1e3", "1E-3"])
+def test_valid_floating_point(text):
+    assert is_valid_floating_point(text)
+
+
+@pytest.mark.parametrize(
+    "text", ["", "+5", " 5", "5 ", "5.", "5px", "nan", "inf", "1e999"]
+)
+def test_invalid_floating_point(text):
+    assert not is_valid_floating_point(text)

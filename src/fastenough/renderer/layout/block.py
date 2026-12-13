@@ -28,6 +28,7 @@ from .control import (
     layout_content,
     natural_size,
 )
+from .fieldset import finalize_fieldset, reserve_legend
 from .flex import layout_flex_container
 from .float import FloatContext, FloatEnv, logical_float_side
 from .grid import layout_grid_container
@@ -84,6 +85,8 @@ def _establishes_bfc(box: BlockBox, is_root: bool, *, overflow_bfc: bool) -> boo
         or box.is_flex_item
         or box.is_grid_item
         or isinstance(box, ControlBox)
+        or box.fieldset is not None
+        or box.is_legend
     ):
         return True
     if box.table_role in ("wrapper", "table", "cell", "caption"):
@@ -649,6 +652,28 @@ def _clamp_height(st: _BlockState, h: float) -> float:
     return max(0.0, h)
 
 
+def _finalize_legend_box(
+    st: _BlockState, child_states: list[_BlockState], measurer: TextMeasurer
+) -> None:
+    """Finish a ``<fieldset>`` with a rendered legend (``layout/fieldset.py``)."""
+    box = st.box
+    assert isinstance(box, BlockBox)
+    legend_st, content_st = child_states
+    auto_h = finalize_fieldset(box, st, legend_st, content_st, measurer)
+    raw_h = auto_h if st.definite_h is None else st.definite_h
+    assert box.fieldset is not None
+    st.content_h = max(box.fieldset.spill, _clamp_height(st, raw_h))
+    # The legend has no say in the baselines.
+    top = st.bor_t + st.pad_t + st.child_rel_y[1]
+    if content_st.first_line_baseline is not None:
+        st.first_line_baseline = top + content_st.first_line_baseline
+    if content_st.last_line_baseline is not None:
+        st.last_line_baseline = top + content_st.last_line_baseline
+    st.self_collapsing = False
+    st.top_group = _margin_group(st.mar_t)
+    st.bottom_group = _margin_group(st.mar_b)
+
+
 def _finalize_block_container(
     st: _BlockState,
     child_states: list[_BlockState],
@@ -662,6 +687,10 @@ def _finalize_block_container(
     """Compute inline/block heights and collapse margins for ``st`` (post-order)."""
     box = st.box
     has_block_children = bool(child_states)
+    fieldset = box.fieldset
+    if fieldset is not None and fieldset.rendered:
+        _finalize_legend_box(st, child_states, measurer)
+        return
 
     if not has_block_children:
         inline_h = layout_content(
@@ -1589,6 +1618,26 @@ def _frame(
                     ib_baselines[id(box)] = st.mar_t + border_h + st.mar_b
             continue
 
+        if frame[0] == "content":
+            # A fieldset's legend is done: size its content box.
+            fbox: BlockBox = frame[1]
+            st = states[id(fbox)]
+            legend, content = fbox.children
+            assert isinstance(legend, BlockBox)
+            reserve_legend(fbox, st, states[id(legend)], measurer)
+            stack.append(
+                (
+                    "enter",
+                    content,
+                    st.content_w,
+                    st.definite_h,
+                    st.resolved_align,
+                    fbox.style["direction"],
+                    False,
+                )
+            )
+            continue
+
         _, box, containing_w, parent_def_h, parent_align, parent_dir, is_root = frame
         st = _BlockState(box, is_root)
         style = box.style
@@ -1690,7 +1739,7 @@ def _frame(
             states[id(box)] = st
             continue
 
-        if box.is_inline_block or box.is_float:
+        if box.is_inline_block or box.is_float or box.is_legend:
             pad_l, pad_r, bor_l, bor_r, ml, cw, mr = (
                 _compute_inline_block_horizontal_geometry(
                     box, style, containing_w, measurer, intrinsic_cache
@@ -1784,7 +1833,21 @@ def _frame(
         child_blocks: list[Box] = [c for c in box.children if _is_block_level(c)]
         stack.append(("exit", box))
         child_dir = style["direction"]
-        if child_blocks:
+        fieldset = box.fieldset
+        if fieldset is not None and fieldset.rendered:
+            stack.append(("content", box))
+            stack.append(
+                (
+                    "enter",
+                    box.children[0],
+                    st.content_w,
+                    st.definite_h,
+                    st.resolved_align,
+                    child_dir,
+                    False,
+                )
+            )
+        elif child_blocks:
             for cbox in reversed(child_blocks):
                 stack.append(
                     (

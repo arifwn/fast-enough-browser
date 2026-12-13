@@ -14,6 +14,7 @@ from ._lengths import has_percentage, resolve_non_pct_length
 from .intrinsic import (
     IntrinsicSizes,
     compute_intrinsic_sizes,
+    fieldset_min_width,
     resolve_fit_content,
 )
 from .replaced import compute_replaced_size
@@ -630,6 +631,13 @@ def layout_flex_container(
                 measurer,
                 horizontal=not is_row,
             )
+            or (
+                None
+                if is_row
+                else fieldset_min_width(
+                    item, raw_min_cross, measurer, ctx.intrinsic_cache
+                )
+            )
             or 0.0
         )
         ist.max_cross = _resolve_size_kw_or_len(
@@ -761,6 +769,13 @@ def layout_flex_container(
                     is_bb,
                     measurer,
                     horizontal=is_row,
+                )
+                or (
+                    fieldset_min_width(
+                        item, raw_min_main, measurer, ctx.intrinsic_cache
+                    )
+                    if is_row
+                    else None
                 )
                 or 0.0
             )

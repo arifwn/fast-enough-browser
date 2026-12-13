@@ -31,6 +31,7 @@ __all__ = [
     "BlockBox",
     "Box",
     "ControlBox",
+    "FieldsetInfo",
     "InlineBox",
     "InlineBoxFragment",
     "InlineFragment",
@@ -41,6 +42,7 @@ __all__ = [
     "TextBox",
     "build_box_tree",
     "control_part_style",
+    "restyle",
 ]
 
 _BLOCK_DISPLAYS = frozenset(
@@ -456,6 +458,7 @@ class BlockBox(Box):
     """A block-level or atomic inline-level block container box."""
 
     __slots__ = (
+        "fieldset",
         "flex_items",
         "grid_geometry",
         "grid_items",
@@ -463,6 +466,7 @@ class BlockBox(Box):
         "is_flex",
         "is_grid",
         "is_inline_block",
+        "is_legend",
         "lines",
         "marker",
         "overflow_clip",
@@ -506,6 +510,42 @@ class BlockBox(Box):
         self.marker: MarkerBox | None = None
         self.overflow_clip: int = 0
         self.overflow_propagated: BlockBox | None = None
+        # Set on the box of a ``<fieldset>``, and on its rendered legend.
+        self.fieldset: FieldsetInfo | None = None
+        self.is_legend = False
+
+    @property
+    def padding_box(self) -> Rect:
+        """The padding box; a fieldset's starts below its rendered legend."""
+        box = self.border_box.inset(self.border)
+        spill = 0.0 if self.fieldset is None else self.fieldset.spill
+        if not spill:
+            return box
+        return Rect(box.x, box.y + spill, box.width, max(0.0, box.height - spill))
+
+
+class FieldsetInfo:
+    """What a ``<fieldset>`` box needs beyond a block (step 6c-3).
+
+    With a rendered legend the box has two children, the legend and the
+    anonymous fieldset content box. Layout fills in how the top border is
+    painted.
+    """
+
+    __slots__ = ("cells", "gap", "legend_top", "offset", "rendered", "spill")
+
+    def __init__(self, *, rendered: bool, cells: bool) -> None:
+        self.rendered = rendered
+        # Built for a character grid: the legend takes a row of its own.
+        self.cells = cells
+        # How far the legend reaches below the top border, where the legend
+        # starts, how far the border and background start below the top of
+        # the border box, and the legend's horizontal range relative to the
+        # border box.
+        self.spill = 0.0
+        self.legend_top = 0.0
+        self.offset = 0.0
+        self.gap: tuple[float, float] | None = None
 
 
 class InlineBox(Box):
@@ -580,6 +620,7 @@ class ControlBox(BlockBox):
         "labels",
         "natural",
         "rows",
+        "state",
     )
 
     def __init__(
@@ -611,6 +652,9 @@ class ControlBox(BlockBox):
         self.disabled = False
         # ``(label, indent, bold)`` of everything a select can show.
         self.labels: list[tuple[str, float, bool]] = []
+        # What a file input, range, color input, ``<progress>`` or ``<meter>``
+        # shows, as ``forms`` returns it.
+        self.state: Any = None
         # ``(measurer, (width, height))``, filled in by layout.
         self.natural: tuple[Any, tuple[float | None, float | None]] | None = None
 
@@ -636,6 +680,13 @@ class _OverrideStyle(Mapping[str, Any]):
         return len(self._base)
 
 
+def restyle(box: BlockBox, overrides: Mapping[str, Any]) -> None:
+    """Replace more computed values of a box that already has some replaced."""
+    style = box.style
+    assert isinstance(style, _OverrideStyle)
+    box.style = _OverrideStyle(style._base, {**style._overrides, **overrides})
+
+
 def control_part_style(
     style: Mapping[str, Any], overrides: Mapping[str, Any]
 ) -> Mapping[str, Any]:
@@ -648,7 +699,11 @@ _CELL = 8.0
 _SELECTED_ROW = values.Color(206, 206, 206)
 _DISABLED_ROW = values.Color(118, 118, 118)
 _MAX_LIST_ROWS = 1000
-_CONTROL_ELEMENTS = frozenset({"input", "button", "textarea", "select"})
+_CONTROL_ELEMENTS = frozenset(
+    {"input", "button", "textarea", "select", "progress", "meter"}
+)
+# Controls drawn as a bar or a swatch rather than as text.
+_GAUGES = frozenset({"range", "color", "progress", "meter"})
 # Displays that leave a control a block; every other one makes it an atomic
 # inline box (a control is never a non-atomic inline box).
 _CONTROL_BLOCK_DISPLAYS = frozenset(
@@ -663,7 +718,7 @@ def _cell_control_style(style: Mapping[str, Any], kind: str) -> Mapping[str, Any
     so a control is visible and never overlaps its neighbours.
     """
     side = 0.0
-    if kind in ("text", "password", "textarea", "select", "list"):
+    if kind in ("text", "password", "textarea", "select", "list") or kind in _GAUGES:
         side = _CELL
     elif kind in ("button", "button-element"):
         side = 2 * _CELL
@@ -680,6 +735,19 @@ def _cell_control_style(style: Mapping[str, Any], kind: str) -> Mapping[str, Any
     if kind in ("checkbox", "radio"):
         overrides["width"] = "auto"
         overrides["height"] = "auto"
+    if kind in ("color", "progress", "meter"):
+        # The user-agent sheet's pixel sizes are not whole cells.
+        font_size = style["font-size"]
+        default_w, default_h = {
+            "color": (50.0, 27.0),
+            "progress": (10 * font_size, font_size),
+            "meter": (5 * font_size, font_size),
+        }[kind]
+        if style["width"] == default_w:
+            overrides["width"] = "auto"
+        if style["height"] == default_h:
+            overrides["height"] = "auto"
+    if kind in ("checkbox", "radio", "range"):
         # A margin narrower than a cell would round up to a whole one.
         for name in ("margin-left", "margin-right"):
             margin = style[name]
@@ -732,6 +800,17 @@ def _fill_control(box: ControlBox, resolver: css.StyleResolver) -> None:
             _control_text(box, single_line, selected.label)
     elif kind == "list":
         _fill_list_box(box)
+    elif kind == "file":
+        _fill_file(box, resolver)
+    elif kind in _GAUGES:
+        box.disabled = forms.is_disabled(element)
+        read = {
+            "range": forms.range_position,
+            "color": forms.color_value,
+            "progress": forms.progress_position,
+            "meter": forms.meter_state,
+        }[kind]
+        box.state = read(element)
     elif kind in ("checkbox", "radio"):
         box.checked = forms.is_checked(element)
         box.disabled = forms.is_disabled(element)
@@ -741,6 +820,32 @@ def _fill_control(box: ControlBox, resolver: css.StyleResolver) -> None:
             else:
                 mark = "(*)" if box.checked else "( )"
             _control_text(box, single_line, mark)
+
+
+def _fill_file(box: ControlBox, resolver: css.StyleResolver) -> None:
+    """A button styled by ``::file-selector-button``, then the file name."""
+    element = box.element
+    button_text, label = forms.file_labels(element)
+    style = resolver.computed_style(element, "::file-selector-button")
+    button = None
+    if style["display"] != "none":
+        overrides: dict[str, Any] = {"display": "inline-block"}
+        if box.cells:
+            style = _cell_control_style(style, "button")
+            # One cell between the button and the name.
+            overrides["margin-left"] = 0.0
+            overrides["margin-right"] = _CELL
+        button = ControlBox(
+            element,
+            _OverrideStyle(style, overrides),
+            "button-element",
+            cells=box.cells,
+            is_inline_block=True,
+        )
+        _control_text(button, control_part_style(button.style, {}), button_text)
+        box.children.append(button)
+    box.state = (button, button_text, label)
+    _control_text(box, control_part_style(box.style, {"white-space": "pre"}), label)
 
 
 def _fill_list_box(box: ControlBox) -> None:
@@ -784,6 +889,72 @@ def _fill_list_box(box: ControlBox) -> None:
         if option is not None:
             _control_text(row, control_part_style(row.style, {}), option.label)
         box.children.append(row)
+
+
+def _rendered_legend(element: Any, resolver: css.StyleResolver) -> Any:
+    """The first ``<legend>`` child that is neither floated nor positioned."""
+    for child in element.child_nodes:
+        if getattr(child, "local_name", None) != "legend":
+            continue
+        if not _is_html_element(child):
+            continue
+        style = resolver.computed_style(child)
+        if style["display"] in ("none", "contents"):
+            continue
+        if style["float"] == "none" and style["position"] not in ("absolute", "fixed"):
+            return child
+    return None
+
+
+# Properties of a fieldset that its content box takes over, beyond the
+# inherited ones. Everything else it paints or is sized by stays outside.
+_FIELDSET_CONTENT_RESET: Mapping[str, Any] = {
+    "background-color": values.Color(0, 0, 0, 0.0),
+    "background-image": "none",
+    "border-top-width": 0.0,
+    "border-right-width": 0.0,
+    "border-bottom-width": 0.0,
+    "border-left-width": 0.0,
+    "box-sizing": "border-box",
+    "width": "auto",
+    "min-width": "auto",
+    "max-width": "none",
+    "height": "auto",
+    "min-height": "auto",
+    "max-height": "none",
+    "position": "static",
+    "float": "none",
+    "clear": "none",
+    "opacity": 1.0,
+    "transform": "none",
+    "z-index": "auto",
+    "filter": "none",
+    "isolation": "auto",
+    "mix-blend-mode": "normal",
+    "aspect-ratio": "auto",
+    # The fieldset's decoration already reaches the content box.
+    "text-decoration-line": "none",
+}
+
+
+def _fieldset_content_style(
+    style: Mapping[str, Any], display: str
+) -> Mapping[str, Any]:
+    """The style of the anonymous fieldset content box.
+
+    It takes the fieldset's padding and cancels it with negative margins, so
+    it covers the fieldset's padding box while the fieldset's own sizing still
+    counts the padding once. Layout replaces percentages with lengths.
+    """
+    overrides = dict(_FIELDSET_CONTENT_RESET)
+    overrides["display"] = display
+    for side in ("top", "right", "bottom", "left"):
+        padding = style[f"padding-{side}"]
+        if not isinstance(padding, float):
+            padding = 0.0
+        overrides[f"padding-{side}"] = padding
+        overrides[f"margin-{side}"] = -padding
+    return _OverrideStyle(style, overrides)
 
 
 def _is_block_level(box: Box) -> bool:
@@ -879,6 +1050,8 @@ def _always_bfc(box: Box) -> bool:
         return True
     if isinstance(box, BlockBox):
         if box.table_role in ("wrapper", "table", "cell", "caption"):
+            return True
+        if box.fieldset is not None or box.is_legend:
             return True
         return box.is_inline_block or box.style["display"] in _ALWAYS_BFC_DISPLAYS
     return isinstance(box, ReplacedBox)
@@ -1754,16 +1927,23 @@ def build_box_tree(
         if kind == "exit":
             _, element, box, parent_box, el_style, pushed_list = frame
             target_parent = box if box is not None else parent_box
-            after_box = _pseudo_box(
-                element,
-                resolver,
-                "::after",
-                quote_depth,
-                parent_style=el_style,
-                parent_is_flex=isinstance(target_parent, BlockBox)
-                and target_parent.is_flex,
-                parent_is_grid=isinstance(target_parent, BlockBox)
-                and target_parent.is_grid,
+            after_box = (
+                None
+                if isinstance(box, BlockBox)
+                and box.fieldset is not None
+                and box.fieldset.rendered
+                # Its ``::after`` belongs to the content box.
+                else _pseudo_box(
+                    element,
+                    resolver,
+                    "::after",
+                    quote_depth,
+                    parent_style=el_style,
+                    parent_is_flex=isinstance(target_parent, BlockBox)
+                    and target_parent.is_flex,
+                    parent_is_grid=isinstance(target_parent, BlockBox)
+                    and target_parent.is_grid,
+                )
             )
             if after_box is not None:
                 _adopt(target_parent, after_box)
@@ -1976,6 +2156,30 @@ def build_box_tree(
             if cells:
                 el_style = _cell_control_style(el_style, control)
             raw_table_role = None
+        # Only the rendered legend is ever a direct child of such a fieldset.
+        is_legend = (
+            isinstance(parent_box, BlockBox)
+            and parent_box.fieldset is not None
+            and parent_box.fieldset.rendered
+        )
+        is_fieldset = local_name == "fieldset" and _is_html_element(node)
+        legend = None
+        content_style = None
+        if is_legend:
+            # Blockified, and never floated or positioned by definition.
+            is_block, is_inline_block = True, False
+            raw_table_role = None
+        if is_fieldset:
+            # ``flow-root`` for every display whose outer type is not inline.
+            is_inline_block = display.startswith("inline") or display == "ruby"
+            is_block = not is_inline_block
+            raw_table_role = None
+            legend = _rendered_legend(node, resolver)
+            if legend is not None:
+                content_display = (
+                    "flex" if is_flex else "grid" if is_grid else "flow-root"
+                )
+                content_style = _fieldset_content_style(el_style, content_display)
         if raw_table_role is not None and (
             raw_table_role == "table"
             or (not is_float and not is_abs_pos and not parent_is_fg)
@@ -2028,6 +2232,13 @@ def build_box_tree(
         )
         if is_abs_pos:
             box.abs_static_inline = _pre_blockify_inline(resolver, node, parent_style)
+        if is_legend:
+            assert isinstance(box, BlockBox)
+            box.is_legend = True
+            block_align = None
+        if is_fieldset:
+            assert isinstance(box, BlockBox)
+            box.fieldset = FieldsetInfo(rendered=legend is not None, cells=cells)
         if (
             isinstance(box, BlockBox)
             and not box.is_inline_block
@@ -2086,6 +2297,27 @@ def build_box_tree(
         if pushed_list:
             list_counters.append(_list_counter(node, el_style))
 
+        children = list(node.child_nodes)
+        content_box = box
+        if content_style is not None:
+            # The legend stays in the fieldset box; everything else goes into
+            # the anonymous content box, which is what flex and grid apply to.
+            assert isinstance(box, BlockBox)
+            box.style = _OverrideStyle(
+                el_style,
+                {
+                    "display": "inline-block" if box.is_inline_block else "flow-root",
+                    "overflow-x": "visible",
+                    "overflow-y": "visible",
+                },
+            )
+            box.is_flex = box.is_grid = False
+            content_box = BlockBox(
+                node, content_style, is_flex=is_flex, is_grid=is_grid
+            )
+            content_box.has_stacking = False
+            children.remove(legend)
+
         before_box = _pseudo_box(
             node,
             resolver,
@@ -2096,14 +2328,18 @@ def build_box_tree(
             parent_is_grid=is_grid,
         )
         if before_box is not None:
-            _adopt(box, before_box)
+            _adopt(content_box, before_box)
 
         stack.append(("exit", node, box, parent_box, el_style, pushed_list))
+        if content_box is not box:
+            stack.append(("exit", node, content_box, box, el_style, False))
         child_align = (
             None if (is_flex or is_grid) else (_align_for_element(node) or block_align)
         )
-        for child in reversed(list(node.child_nodes)):
-            stack.append(("enter", child, box, el_style, child_align))
+        for child in reversed(children):
+            stack.append(("enter", child, content_box, el_style, child_align))
+        if content_box is not box:
+            stack.append(("enter", legend, box, el_style, None))
 
     if dummy_parent.children and isinstance(dummy_parent.children[0], BlockBox):
         return dummy_parent.children[0]

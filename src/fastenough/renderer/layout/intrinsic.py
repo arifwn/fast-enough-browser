@@ -665,6 +665,22 @@ def _flex_item_intrinsic_contribution(
     return IntrinsicSizes(max(0.0, c_min), max(0.0, c_max))
 
 
+def fieldset_min_width(
+    box: Box,
+    raw: Any,
+    measurer: TextMeasurer,
+    cache: dict[int, IntrinsicSizes] | None,
+) -> float | None:
+    """A ``<fieldset>``'s ``min-inline-size: min-content`` as a flex or grid item.
+
+    Flex and grid layout do not resolve intrinsic keywords in ``min-width``;
+    this is the one the user-agent sheet asks for.
+    """
+    if raw != "min-content" or getattr(box, "fieldset", None) is None:
+        return None
+    return compute_intrinsic_sizes(box, measurer, cache).min_content
+
+
 def compute_intrinsic_contribution(
     box: Box,
     measurer: TextMeasurer,

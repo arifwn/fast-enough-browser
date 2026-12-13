@@ -1,4 +1,4 @@
-"""The state of a form control, as its attributes describe it (step 6c-2).
+"""The state of a form control, as its attributes describe it (steps 6c-2, 6c-3).
 
 This is the one place that reads what a control shows: its kind, the value or
 label, whether that is a placeholder, whether it is checked or disabled and
@@ -8,20 +8,30 @@ what the user typed, and this module is where that goes in.
 
 from __future__ import annotations
 
+import math
 from typing import Any, NamedTuple
 
 from fastenough import dom
-from fastenough.css import selectors
-from fastenough.utils.microsyntax import parse_non_negative_integer
+from fastenough.css import parser, selectors, values
+from fastenough.utils.microsyntax import (
+    is_valid_floating_point,
+    parse_floating_point,
+    parse_non_negative_integer,
+)
 
 __all__ = [
     "BUTTON_TYPES",
     "TEXT_TYPES",
     "Option",
+    "color_value",
     "control_kind",
+    "file_labels",
     "is_checked",
     "is_disabled",
     "is_list_box",
+    "meter_state",
+    "progress_position",
+    "range_position",
     "select_options",
     "select_rows",
     "selected_option",
@@ -38,8 +48,10 @@ _SIZED_TYPES = frozenset({"text", "search", "email", "url", "tel", "password"})
 _DATE_TYPES = frozenset({"date", "month", "week", "time", "datetime-local"})
 TEXT_TYPES = _SIZED_TYPES | _DATE_TYPES | {"number"}
 BUTTON_TYPES = {"submit": "Submit", "reset": "Reset", "button": ""}
-# Left to step 6c-3 (and ``hidden``, which has no box).
-_UNSUPPORTED_TYPES = frozenset({"file", "range", "color", "hidden"})
+# The remaining types; ``hidden`` has no box.
+_OTHER_TYPES = frozenset(
+    {"checkbox", "radio", "image", "file", "range", "color", "hidden"}
+)
 
 # Bounds for hostile ``size``, ``cols`` and ``rows`` values.
 _MAX_CHARS = 1000
@@ -64,9 +76,7 @@ def input_type(element: Any) -> str:
     if raw is None:
         return "text"
     value = raw.lower() if raw.isascii() else raw
-    if value in TEXT_TYPES or value in BUTTON_TYPES or value in _UNSUPPORTED_TYPES:
-        return value
-    if value in ("checkbox", "radio", "image"):
+    if value in TEXT_TYPES or value in BUTTON_TYPES or value in _OTHER_TYPES:
         return value
     return "text"
 
@@ -76,17 +86,18 @@ def control_kind(element: Any) -> str | None:
 
     One of ``"text"``, ``"password"``, ``"button"`` (an input),
     ``"button-element"``, ``"checkbox"``, ``"radio"``, ``"textarea"``,
-    ``"select"``, ``"list"`` (a list box) or ``"image"``.
+    ``"select"``, ``"list"`` (a list box), ``"image"``, ``"file"``,
+    ``"range"``, ``"color"``, ``"progress"`` or ``"meter"``.
     """
     name = element.local_name
-    if name not in ("input", "button", "textarea", "select"):
+    if name not in ("input", "button", "textarea", "select", "progress", "meter"):
         return None
     if getattr(element, "namespace_uri", _HTML) != _HTML:
         return None
     if name == "button":
         return "button-element"
-    if name == "textarea":
-        return "textarea"
+    if name in ("textarea", "progress", "meter"):
+        return name
     if name == "select":
         return "list" if is_list_box(element) else "select"
     kind = input_type(element)
@@ -96,9 +107,7 @@ def control_kind(element: Any) -> str | None:
         return "text"
     if kind in BUTTON_TYPES:
         return "button"
-    if kind in ("checkbox", "radio", "image"):
-        return kind
-    return None
+    return None if kind == "hidden" else kind
 
 
 def is_checked(element: Any) -> bool:
@@ -256,3 +265,138 @@ def selected_option(options: list[Option]) -> Option | None:
         if not option.disabled and not option.is_group:
             return option
     return None
+
+
+def file_labels(element: Any) -> tuple[str, str]:
+    """``(button, text)`` of a file input; the ``value`` attribute is ignored."""
+    button = "Choose Files" if element.has_attribute("multiple") else "Choose File"
+    return button, "No file chosen"
+
+
+def _number(element: Any, name: str) -> float | None:
+    raw = element.get_attribute(name)
+    return None if raw is None else parse_floating_point(raw)
+
+
+def _fraction(value: float, low: float, high: float) -> float:
+    """Where ``value`` lies from ``low`` to ``high``, as 0 to 1."""
+    if not high > low:
+        return 0.0
+    span = high - low
+    if math.isinf(span):  # -1e308 to 1e308
+        span = high / 2.0 - low / 2.0
+        part = value / 2.0 - low / 2.0
+    else:
+        part = value - low
+    return max(0.0, min(1.0, part / span))
+
+
+def _snap_to_step(value: float, element: Any, low: float, high: float) -> float:
+    """The nearest number on the step grid within the range (ties go up)."""
+    raw = element.get_attribute("step")
+    if raw is not None and raw.isascii() and raw.lower() == "any":
+        return value
+    step = None if raw is None else parse_floating_point(raw)
+    if step is None or step <= 0.0:
+        step = 1.0
+    base = _number(element, "min")
+    if base is None:
+        base = _number(element, "value")
+    if base is None:
+        base = 0.0
+    steps = (value - base) / step
+    if not math.isfinite(steps):
+        return value
+    # The tolerance makes ``0.35`` on steps of ``0.1`` a tie, as in decimal.
+    below = math.floor(steps)
+    nearest = below + 1 if steps - below >= 0.5 - 1e-9 else below
+    # If the nearest one is outside the range, the other neighbour may fit.
+    for count in (nearest, below, below + 1):
+        candidate = base + count * step
+        if candidate >= low and (high < low or candidate <= high):
+            return candidate
+    return value
+
+
+def range_position(element: Any) -> float:
+    """Where the thumb of a range input is, from 0 (start) to 1 (end)."""
+    low = _number(element, "min")
+    low = 0.0 if low is None else low
+    high = _number(element, "max")
+    high = 100.0 if high is None else high
+    raw = element.get_attribute("value")
+    if raw is not None and is_valid_floating_point(raw):
+        value = float(raw)
+    elif high >= low:
+        value = low / 2.0 + high / 2.0
+    else:
+        value = low
+    if value < low:
+        value = low
+    elif value > high >= low:
+        value = high
+    return _fraction(_snap_to_step(value, element, low, high), low, high)
+
+
+def color_value(element: Any) -> tuple[int, int, int]:
+    """The sRGB colour of a color input; black if the value is not a colour.
+
+    Like Chrome, any CSS color is accepted except ``currentcolor``,
+    ``color-mix()``, ``light-dark()`` and one with a comment, and the alpha
+    is dropped.
+    """
+    raw = element.get_attribute("value")
+    color = None
+    if raw is not None and "/*" not in raw:
+        color = values.parse_color(parser.parse_component_value_list(raw))
+    if isinstance(color, values.ColorFunction):
+        color = values.convert_color(color, "srgb")
+    if not isinstance(color, values.Color):
+        return (0, 0, 0)
+    r, g, b = (
+        max(0, min(255, round(c))) if math.isfinite(c) else 0
+        for c in (color.r, color.g, color.b)
+    )
+    return (r, g, b)
+
+
+def progress_position(element: Any) -> float | None:
+    """``value / max`` of a ``<progress>``, or ``None`` if indeterminate."""
+    if not element.has_attribute("value"):
+        return None
+    high = _number(element, "max")
+    if high is None or high <= 0.0:
+        high = 1.0
+    value = _number(element, "value")
+    if value is None or value <= 0.0:
+        return 0.0
+    return min(value, high) / high
+
+
+def meter_state(element: Any) -> tuple[float, int]:
+    """``(position, region)`` of a ``<meter>``.
+
+    The region is 0 for the optimum one, 1 for a suboptimal one and 2 for an
+    even less good one.
+    """
+
+    def clamped(name: str, default: float, low: float, high: float) -> float:
+        value = _number(element, name)
+        return max(low, min(high, default if value is None else value))
+
+    minimum = _number(element, "min")
+    minimum = 0.0 if minimum is None else minimum
+    maximum = _number(element, "max")
+    maximum = max(1.0 if maximum is None else maximum, minimum)
+    value = clamped("value", 0.0, minimum, maximum)
+    low = clamped("low", minimum, minimum, maximum)
+    # The high boundary cannot be below the low one.
+    high = clamped("high", maximum, low, maximum)
+    optimum = clamped("optimum", minimum / 2.0 + maximum / 2.0, minimum, maximum)
+    if optimum < low:
+        region = 0 if value <= low else 1 if value <= high else 2
+    elif optimum > high:
+        region = 0 if value >= high else 1 if value >= low else 2
+    else:
+        region = 0 if low <= value <= high else 1
+    return _fraction(value, minimum, maximum), region

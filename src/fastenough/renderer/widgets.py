@@ -13,7 +13,13 @@ from collections.abc import Callable
 
 from .images import Image
 
-__all__ = ["arrow_image", "check_box_image", "radio_image"]
+__all__ = [
+    "arrow_image",
+    "check_box_image",
+    "radio_image",
+    "solid_image",
+    "thumb_image",
+]
 
 RGBA = tuple[int, int, int, int]
 
@@ -134,3 +140,23 @@ def arrow_image(width: int, color: RGBA) -> Image:
         return _CLEAR
 
     return _render(width, height, sample)
+
+
+@functools.lru_cache(maxsize=256)
+def solid_image(color: RGBA) -> Image:
+    """One pixel of ``color``, stretched to fill a rectangle of a gauge."""
+    return Image(1, 1, bytes(color))
+
+
+@functools.lru_cache(maxsize=128)
+def thumb_image(size: int, color: RGBA) -> Image:
+    """The round thumb of a range input, ``size`` pixels across."""
+    size = max(1, min(size, _MAX_SIZE))
+    center = size * _SUB
+    limit = center * center
+
+    def sample(x: int, y: int) -> RGBA:
+        inside = (x - center) ** 2 + (y - center) ** 2 <= limit
+        return color if inside else _CLEAR
+
+    return _render(size, size, sample)

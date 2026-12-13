@@ -1,4 +1,4 @@
-"""Form control layout: intrinsic size and the inside of the box (step 6c-2).
+"""Form control layout: intrinsic size and the inside of the box (6c-2, 6c-3).
 
 A control is a :class:`~..boxes.ControlBox`, a block container whose content
 ``boxes.py`` builds from the control's state. Block, float, flex, grid, table
@@ -7,7 +7,8 @@ and positioned layout treat it like any other box; what differs is here:
 - its auto width and height come from the control, not from its content;
 - the text of a single-line control and the content of a button are centred
   vertically;
-- check marks, radio dots and the arrow of a ``<select>`` are images;
+- check marks, radio dots and the arrow of a ``<select>`` are images, and so
+  are the rectangles and the thumb of a range, color, progress or meter;
 - in text mode (``CellMeasurer``) brackets and other ASCII decorations are
   added around the content, in the padding cells ``boxes.py`` reserved.
 
@@ -52,6 +53,32 @@ _SELECT_EXTRA_HEIGHT = 2.0
 _ROW_PADDING = 4.0
 _ROW_BOTTOM = 1.0
 _TOGGLE = 13.0
+# Raster pixels, from Chrome: a range input and its parts, the file input's
+# smallest width in "0" characters and the colours of bars and swatches.
+_RANGE_SIZE = (129.0, 16.0)
+_TRACK = 8.0
+_THUMB = 16.0
+_FILE_CHARS = 34
+_COLOR_HEIGHT = 8.0
+_SWATCH_X = 2.0
+_SWATCH_Y = 4.0
+_COLOR_BASELINE = 3.0
+_TRACK_FILL = (239, 239, 239, 255)
+_TRACK_EDGE = (178, 178, 178, 255)
+_METER_EDGE = (203, 203, 203, 255)
+_SWATCH_EDGE = (119, 119, 119, 255)
+_DISABLED_TRACK = (250, 250, 250, 255)
+_DISABLED_TRACK_EDGE = (217, 217, 217, 255)
+_DISABLED_BAR = (203, 203, 203, 255)
+_NO_APPEARANCE_TRACK = (128, 128, 128, 255)
+# Optimum, suboptimal, even less good.
+_METER_COLORS = ((16, 124, 16, 255), (255, 185, 0, 255), (216, 59, 1, 255))
+# The most dashes of an indeterminate progress bar.
+_MAX_DASHES = 100
+# Cells inside the brackets of a text-mode gauge.
+_BAR_CELLS = 10
+_HEX_CELLS = 7
+_GAUGES = frozenset({"range", "color", "progress", "meter"})
 # A CSS height or width can ask for any number of text-mode rows or cells.
 _MAX_DECORATED_ROWS = 1000
 _MAX_FILL_CELLS = 10_000
@@ -88,6 +115,16 @@ def _natural_size(
     if kind == "option":
         return None, None if box.children else line
     char = measurer.measure_width("0", style)
+    if kind == "file":
+        return _file_width(box, measurer), None
+    if kind in _GAUGES:
+        if cells:
+            count = _HEX_CELLS if kind == "color" else _BAR_CELLS
+            return count * char, line
+        if kind == "range":
+            return _RANGE_SIZE
+        # The user-agent sheet sizes these; with ``auto`` they are empty.
+        return 0.0, _COLOR_HEIGHT if kind == "color" else 0.0
     if kind in ("text", "password"):
         return box.columns * char, line
     if kind == "textarea":
@@ -110,6 +147,23 @@ def _natural_size(
     if style["appearance"] == "none":
         return widest, line
     return widest + _SELECT_START + _SELECT_ARROW, line + _SELECT_EXTRA_HEIGHT
+
+
+def _file_width(box: ControlBox, measurer: TextMeasurer) -> float:
+    """The button and the file name, and at least 34 characters."""
+    button, button_text, label = box.state
+    width = measurer.measure_width(label, box.style)
+    if button is not None:
+        style = button.style
+        width += measurer.snap_inline(measurer.measure_width(button_text, style))
+        for name in ("margin", "padding"):
+            for side in ("left", "right"):
+                value = style[f"{name}-{side}"]
+                if isinstance(value, float):
+                    width += measurer.snap_inline(value)
+        for side in ("left", "right"):
+            width += measurer.snap_inline(float(style[f"border-{side}-width"]))
+    return max(width, _FILE_CHARS * measurer.measure_width("0", box.style))
 
 
 def center_offset(
@@ -165,6 +219,12 @@ def layout_content(
     if box.kind in ("checkbox", "radio") and not box.cells:
         _add_toggle(box, st.content_w, content_h, measurer)
         return auto_h
+    if box.kind in _GAUGES:
+        if box.cells:
+            _add_cell_gauge(box, st.content_w, measurer)
+        else:
+            _add_gauge(box, st.content_w, content_h)
+        return auto_h
 
     line_h = measurer.line_height(box.style)
     if not box.lines and box.kind != "button-element" and box.kind != "list":
@@ -217,8 +277,17 @@ def control_baseline(box: BlockBox, st: Any) -> None:
         st.last_line_baseline = None
     elif box.kind == "list":
         st.first_line_baseline = st.last_line_baseline = None
-    elif box.kind in ("checkbox", "radio") and not box.cells:
+    elif box.kind in ("checkbox", "radio", "range", "progress", "meter") and (
+        not box.cells
+    ):
         baseline = edges + st.content_h + st.pad_b + st.bor_b
+        st.first_line_baseline = st.last_line_baseline = baseline
+        if box.kind in ("progress", "meter"):
+            # Chrome's ``vertical-align: -0.2em``: in a line the bar reaches
+            # below the baseline. Flex and grid align its bottom.
+            st.last_line_baseline = baseline - 0.2 * box.style["font-size"]
+    elif box.kind == "color" and not box.cells:
+        baseline = edges + max(0.0, st.content_h - _COLOR_BASELINE)
         st.first_line_baseline = st.last_line_baseline = baseline
     elif box.kind == "button-element" and not box.lines and not box.children:
         st.first_line_baseline = st.last_line_baseline = edges + st.content_h
@@ -282,6 +351,136 @@ def _add_toggle(
     line = LineBox(Rect(0.0, 0.0, width, height), [], baseline=rect.bottom)
     line.fragments.append(_image_fragment(box, image, rect, line.baseline))
     box.lines = [line]
+
+
+def _add_gauge(
+    box: ControlBox,
+    width: float,
+    height: float,
+) -> None:
+    """Draw a range, color swatch, progress bar or meter as rectangles."""
+    style = box.style
+    kind = box.kind
+    plain = style["appearance"] == "none"
+    rtl = style["direction"] == "rtl"
+    line = LineBox(Rect(0.0, 0.0, width, height), [], baseline=height)
+    box.lines = [line]
+
+    def image(picture: Any, rect: Rect) -> None:
+        line.fragments.append(_image_fragment(box, picture, rect, line.baseline))
+
+    def fill(x: float, y: float, w: float, h: float, color: widgets.RGBA) -> None:
+        if w > 0.0 and h > 0.0:
+            image(widgets.solid_image(color), Rect(x, y, w, h))
+
+    def framed(
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        inner: widgets.RGBA,
+        edge: widgets.RGBA,
+    ) -> None:
+        fill(x, y, w, h, edge)
+        fill(x + 1.0, y + 1.0, w - 2.0, h - 2.0, inner)
+
+    if kind == "color":
+        swatch = (*box.state, 255)
+        framed(
+            _SWATCH_X,
+            _SWATCH_Y,
+            width - 2 * _SWATCH_X,
+            height - 2 * _SWATCH_Y,
+            swatch,
+            _SWATCH_EDGE,
+        )
+        return
+
+    def part(start: float, length: float, y: float, h: float, color: Any) -> None:
+        """A part of a bar, counted from the side the text starts on."""
+        x = width - start - length if rtl else start
+        fill(x, y, length, h, color)
+
+    accent = _accent(style)
+    track, edge = _TRACK_FILL, _TRACK_EDGE
+    if box.disabled:
+        track, edge = _DISABLED_TRACK, _DISABLED_TRACK_EDGE
+        accent = _DISABLED_BAR
+    if kind == "range":
+        thumb = min(_THUMB, width)
+        if thumb <= 0.0:
+            return
+        center = thumb / 2.0 + box.state * (width - thumb)
+        if not plain:
+            y = (height - _TRACK) / 2.0
+            framed(0.0, y, width, _TRACK, track, edge)
+            part(0.0, center, y, _TRACK, accent)
+        side = max(1, round(thumb))
+        x = width - center if rtl else center
+        rect = Rect(x - thumb / 2.0, (height - thumb) / 2.0, thumb, thumb)
+        image(widgets.thumb_image(side, accent), rect)
+        return
+
+    bar_h = height / 2.0
+    y = (height - bar_h) / 2.0
+    if kind == "meter":
+        edge = _METER_EDGE
+        position, region = box.state
+        accent = _METER_COLORS[region]
+    else:
+        position = box.state
+    if plain and kind == "progress":
+        y, bar_h = 0.0, height
+        fill(0.0, y, width, bar_h, _NO_APPEARANCE_TRACK)
+    else:
+        framed(0.0, y, width, bar_h, track, edge)
+    if position is not None:
+        part(0.0, width * position, y, bar_h, accent)
+        return
+    if plain:
+        return
+    # Indeterminate: even dashes along the whole bar, which no value looks like.
+    dash = max(bar_h, width / (2 * _MAX_DASHES))
+    start = 0.0
+    while dash > 0.0 and start < width:
+        part(start, min(dash, width - start), y, bar_h, accent)
+        start += 2 * dash
+
+
+def _add_cell_gauge(box: ControlBox, width: float, measurer: TextMeasurer) -> None:
+    """The text-mode picture between the brackets."""
+    cell = measurer.measure_width("0", box.style)
+    count = min(_MAX_FILL_CELLS, int(width // cell)) if cell > 0.0 else 0
+    kind = box.kind
+    if kind == "color":
+        r, g, b = box.state
+        text = f"#{r:02x}{g:02x}{b:02x}"[:count]
+    elif kind == "range":
+        text = ""
+        if count:
+            position = box.state
+            index = round(position * (count - 1))
+            # The ends are for the lowest and the highest value only.
+            if position < 1.0:
+                index = min(index, count - 2)
+            if position > 0.0:
+                index = max(index, 1)
+            index = max(0, min(index, count - 1))
+            text = "-" * index + "o" + "-" * (count - index - 1)
+    else:
+        position = box.state[0] if kind == "meter" else box.state
+        mark = "=" if kind == "meter" else "#"
+        # Only a full value fills every cell.
+        filled = 0 if position is None else int(position * count)
+        text = mark * filled + "." * (count - filled)
+    if box.style["direction"] == "rtl" and kind != "color":
+        text = text[::-1]
+    line = _empty_line(box, width, measurer)
+    box.lines = [line]
+    if text:
+        line.fragments.append(_text_fragment(box, line, 0.0, text, cell))
+    line.fragments.append(_text_fragment(box, line, -cell, "[", cell))
+    line.fragments.append(_text_fragment(box, line, width, "]", cell))
 
 
 def _fit_select_label(box: ControlBox, width: float, measurer: TextMeasurer) -> None:

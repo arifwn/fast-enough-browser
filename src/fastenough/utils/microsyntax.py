@@ -10,8 +10,13 @@ dependency on the CSS value types, so results are plain tuples and numbers.
 
 from __future__ import annotations
 
+import math
+import re
+
 __all__ = [
+    "is_valid_floating_point",
     "parse_dimension",
+    "parse_floating_point",
     "parse_integer",
     "parse_legacy_color",
     "parse_non_negative_integer",
@@ -25,6 +30,12 @@ _ASCII_WHITESPACE = " \t\n\f\r"
 _MAX_INTEGER_DIGITS = 18
 _DIGITS = "0123456789"
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+# ``[0-9]`` rather than ``\d``, which also matches non-ASCII digits. A dot
+# needs a digit on one side: ``"1."`` and ``".5"`` parse, ``"."`` does not.
+_FLOAT = re.compile(
+    r"[\t\n\f\r ]*([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)"
+)
+_VALID_FLOAT = re.compile(r"-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
 
 def parse_integer(value: str) -> int | None:
@@ -139,3 +150,32 @@ def parse_legacy_color(
     if length > 2:
         parts = [part[:2] for part in parts]
     return int(parts[0], 16), int(parts[1], 16), int(parts[2], 16)
+
+
+def parse_floating_point(value: str) -> float | None:
+    """The rules for parsing floating-point number values; ``None`` on error.
+
+    Leading ASCII whitespace and one sign are allowed and anything after the
+    number is ignored. A number too large for a double is an error, so the
+    result is always finite. ``nan`` and ``inf``, which ``float()`` accepts,
+    are errors.
+    """
+    match = _FLOAT.match(value)
+    if match is None:
+        return None
+    number = float(match[1])
+    if not math.isfinite(number):
+        return None
+    return number or 0.0
+
+
+def is_valid_floating_point(value: str) -> bool:
+    """Whether ``value`` is a valid floating-point number with a finite value.
+
+    Stricter than :func:`parse_floating_point`: no whitespace, no ``+`` sign,
+    nothing after the number and a digit after the dot.
+    """
+    return (
+        _VALID_FLOAT.fullmatch(value) is not None
+        and parse_floating_point(value) is not None
+    )

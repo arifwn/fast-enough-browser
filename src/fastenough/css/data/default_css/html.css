@@ -527,6 +527,55 @@ button:disabled, select:disabled {
   border-color: rgb(118 118 118 / 30%);
 }
 input::placeholder, textarea::placeholder { color: GrayText; }
+input[type=file i] {
+  margin: 0;
+  font-family: sans-serif;
+  font-size: 13.333px;
+  font-style: normal;
+  font-weight: 400;
+  color: FieldText;
+  white-space: pre;
+}
+input[type=file i]:disabled { color: GrayText; }
+::file-selector-button {
+  box-sizing: border-box;
+  margin-inline-end: 4px;
+  border: 2px outset ButtonBorder;
+  padding: 1px 6px;
+  color: ButtonText;
+  background-color: ButtonFace;
+  white-space: nowrap;
+}
+input:disabled::file-selector-button {
+  color: GrayText;
+  background-color: rgb(239 239 239 / 30%);
+  border-color: rgb(118 118 118 / 30%);
+}
+input[type=range i] { margin: 2px; }
+input[type=color i] {
+  margin: 0;
+  width: 50px;
+  height: 27px;
+  border: 1px solid ButtonBorder;
+  padding: 1px 2px;
+  background-color: ButtonFace;
+}
+input[type=color i]:disabled {
+  background-color: rgb(239 239 239 / 30%);
+  border-color: rgb(118 118 118 / 30%);
+}
+progress, meter {
+  display: inline-block;
+  appearance: auto;
+  box-sizing: border-box;
+  width: 10em;
+  height: 1em;
+}
+meter { width: 5em; }
+/* A rendered legend is placed by text-align, which align sets in Chrome. */
+legend[align=left i] { text-align: left; }
+legend[align=center i] { text-align: center; }
+legend[align=right i] { text-align: right; }
 
 /* 15.3.11 The hr element */
 hr {
