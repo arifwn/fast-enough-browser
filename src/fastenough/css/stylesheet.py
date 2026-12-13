@@ -59,7 +59,16 @@ from urllib.parse import urljoin
 from fastenough.utils.encoding import bom_sniff, decode, get_encoding
 from fastenough.utils.resource import Resource, mime_charset
 
-from . import media, parser, properties, selectors, supports, tokenizer, values
+from . import (
+    _registered,
+    media,
+    parser,
+    properties,
+    selectors,
+    supports,
+    tokenizer,
+    values,
+)
 from .protocols import StylesheetLoader
 
 __all__ = [
@@ -77,6 +86,7 @@ __all__ = [
     "NamespaceRule",
     "NestedDeclarationsRule",
     "Origin",
+    "PropertyRule",
     "StyleRule",
     "StyleSheet",
     "SupportsRule",
@@ -571,6 +581,61 @@ class KeyframesRule:
         )
 
 
+class PropertyRule:
+    """A valid ``@property`` rule (CSS Properties and Values API 1 §3).
+
+    ``name`` is the custom property, ``--`` included. ``syntax`` is the syntax
+    string as written, ``inherits`` a boolean, and ``initial_value`` the
+    component values of ``initial-value``, or ``None`` when a rule with
+    ``syntax: "*"`` has none. ``layer``, ``source_order``, ``parent_rule`` and
+    ``raw`` follow the other rule objects. Which rule of a name applies is up
+    to :meth:`~fastenough.css.StyleResolver.registered_property`.
+    """
+
+    __slots__ = (
+        "_definition",
+        "index",
+        "inherits",
+        "initial_value",
+        "layer",
+        "name",
+        "parent_rule",
+        "raw",
+        "source_order",
+        "syntax",
+    )
+
+    def __init__(
+        self,
+        name: str,
+        syntax: str,
+        inherits: bool,
+        initial_value: tuple | None,
+        definition: tuple,
+        layer: tuple[str | AnonymousLayer, ...],
+        index: int,
+        source_order: int,
+        parent_rule: Any,
+        raw: parser.AtRule,
+    ) -> None:
+        self.name = name
+        self.syntax = syntax
+        self.inherits = inherits
+        self.initial_value = initial_value
+        self._definition = definition
+        self.layer = layer
+        self.index = index
+        self.source_order = source_order
+        self.parent_rule = parent_rule
+        self.raw = raw
+
+    def __repr__(self) -> str:
+        return (
+            f"PropertyRule({self.name!r}, syntax={self.syntax!r},"
+            f" inherits={self.inherits}, source_order={self.source_order})"
+        )
+
+
 class FontFaceRule:
     """A parsed ``@font-face`` rule (CSS Fonts 4 section 4.1).
 
@@ -963,6 +1028,44 @@ def _is_font_face_at_rule(raw):
         isinstance(raw, parser.AtRule)
         and raw.name.isascii()
         and raw.name.lower() == "font-face"
+    )
+
+
+def _is_property_at_rule(raw):
+    return (
+        isinstance(raw, parser.AtRule)
+        and raw.name.isascii()
+        and raw.name.lower() == "property"
+    )
+
+
+def _parse_property_rule(raw, layer, position, source_order, parent):
+    """Compile one ``@property`` at-rule, or ``None`` if invalid."""
+    if raw.content is None:
+        return None
+    prelude = [
+        item for item in raw.prelude if not isinstance(item, tokenizer.WhitespaceToken)
+    ]
+    # One <dashed-ident>; the draft's comma list is not in Chrome 158.
+    if len(prelude) != 1 or not isinstance(prelude[0], tokenizer.IdentToken):
+        return None
+    name = prelude[0].value
+    if not name.startswith("--") or name == "--":
+        return None
+    descriptors = _registered.parse_descriptors(raw.content)
+    if descriptors is None:
+        return None
+    return PropertyRule(
+        name,
+        descriptors.syntax,
+        descriptors.inherits,
+        descriptors.initial_value,
+        descriptors.definition,
+        layer,
+        position,
+        source_order,
+        parent,
+        raw,
     )
 
 
@@ -1800,6 +1903,14 @@ def _parse_stylesheet(
                     if keyframe is not None:
                         rule.rules.append(keyframe)
                 source_order += 1
+        elif _is_property_at_rule(raw) and style_rule is None:
+            state.imports_ended = True
+            rule = _parse_property_rule(raw, layer, position, source_order, parent)
+            source_order += 1
+            if rule is None:
+                state.dropped += 1
+                continue
+            output.append(rule)
         elif _is_font_face_at_rule(raw) and style_rule is None:
             state.imports_ended = True
             rule = _parse_font_face_rule(raw, layer, position, source_order, parent)

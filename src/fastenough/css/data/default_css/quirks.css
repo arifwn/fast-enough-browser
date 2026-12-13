@@ -6,8 +6,8 @@
  * the BSD 3-Clause License; the full license text is in html.css next to this
  * file and in THIRD_PARTY_NOTICES.
  *
- * The margin collapsing quirks depend on the tree, so css/_quirks.py applies
- * them. The spec also lets a nowrap cell with a length width wrap; Chrome 158
+ * The margin collapsing quirks depend on the tree, so layout applies them (see
+ * css/_quirks.py). The spec also lets a nowrap cell with a length width wrap; Chrome 158
  * does not, and neither do we.
  */
 

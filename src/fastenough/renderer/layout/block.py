@@ -151,6 +151,52 @@ def _collapse_value(group: tuple[float, float]) -> float:
     return group[0] - group[1]
 
 
+# Quirks mode, as browsers lay it out: a start margin that the user-agent sheet
+# gave a default-margin element (and the end margin of ``p`` and ``pre``) is
+# "quirky", and does not count where it collapses up to the start edge of
+# ``body`` or a cell, or down to the end edge of a cell. A margin group there is
+# ``(positive, negative, positive, negative)``, the second pair without the
+# quirky margins; its first two items read as the ordinary pair. A quirky
+# margin is negative only for an empty box, whose end margin follows its start
+# margin in this, whatever it is; a negative one still counts at the end of a
+# cell.
+_Group = tuple[float, ...]
+
+
+def _merge_quirk_groups(a: _Group, b: _Group) -> _Group:
+    return (max(a[0], b[0]), max(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+
+
+def _quirk_group(val: float, quirky: int) -> _Group:
+    positive, negative = _margin_group(val)
+    if quirky:
+        return (positive, negative, 0.0, 0.0)
+    return (positive, negative, positive, negative)
+
+
+def _without_quirky(group: _Group) -> _Group:
+    return (group[2], group[3], group[2], group[3])
+
+
+def _without_quirky_at_end(group: _Group) -> _Group:
+    """``group`` at the end edge of a cell, where a negative margin stays."""
+    return (group[2], group[1], group[2], group[1])
+
+
+def _quirk_flags(box: Box) -> int:
+    """1 when the start margin of ``box`` is quirky, 2 when its end margin is."""
+    style = box.style
+    return getattr(getattr(style, "_base", style), "_quirky_margins", 0)
+
+
+def _is_quirk_container(box: Box) -> bool:
+    """Whether ``box`` is the ``body`` element or a table cell."""
+    return (
+        getattr(box, "table_role", None) == "cell"
+        or getattr(box.element, "local_name", None) == "body"
+    )
+
+
 def _resolve_text_align(
     raw_align: str,
     direction: str,
@@ -745,6 +791,7 @@ def _finalize_block_container(
     inline_block_baselines: Mapping[int, float] | None = None,
     static_pos: dict[int, tuple[float, float]] | None = None,
     blocks: dict[ControlBox, None],
+    quirks: bool = False,
 ) -> None:
     """Compute inline/block heights and collapse margins for ``st`` (post-order)."""
     box = st.box
@@ -796,15 +843,29 @@ def _finalize_block_container(
             and st.content_h == 0.0
             and not st.is_root
         )
+        flags = _quirk_flags(box) if quirks else 0
         if is_empty:
             st.self_collapsing = True
-            combined = _merge_groups(_margin_group(st.mar_t), _margin_group(st.mar_b))
+            if quirks:
+                # A quirky start margin makes both margins of an empty box so.
+                combined = _merge_quirk_groups(
+                    _quirk_group(st.mar_t, flags & 1),
+                    _quirk_group(st.mar_b, flags),
+                )
+            else:
+                combined = _merge_groups(
+                    _margin_group(st.mar_t), _margin_group(st.mar_b)
+                )
             st.top_group = combined
             st.bottom_group = combined
         else:
             st.self_collapsing = False
-            st.top_group = _margin_group(st.mar_t)
-            st.bottom_group = _margin_group(st.mar_b)
+            if quirks:
+                st.top_group = _quirk_group(st.mar_t, flags & 1)
+                st.bottom_group = _quirk_group(st.mar_b, flags & 2)
+            else:
+                st.top_group = _margin_group(st.mar_t)
+                st.bottom_group = _margin_group(st.mar_b)
         return
 
     # Block container with block children: collapse margins per CSS 2.2 §8.3.1.
@@ -814,11 +875,19 @@ def _finalize_block_container(
     )
 
     cur_y = 0.0
-    pending: tuple[float, float] | None = (
-        None if has_top_sep else _margin_group(st.mar_t)
-    )
+    if quirks:
+        merge = _merge_quirk_groups
+        flags = _quirk_flags(box)
+        own_top = _quirk_group(st.mar_t, flags & 1)
+        at_start = _is_quirk_container(box)
+    else:
+        merge = _merge_groups
+        flags = 0
+        own_top = _margin_group(st.mar_t)
+        at_start = False
+    pending: _Group | None = None if has_top_sep else own_top
     saw_non_collapsing = False
-    resolved_top_group = _margin_group(st.mar_t)
+    resolved_top_group = own_top
     child_rel_y: list[float] = []
 
     record_abs = static_pos is not None and box.has_abs_pos
@@ -827,11 +896,13 @@ def _finalize_block_container(
     for child in box.children:
         if record_abs and child.is_abs_pos:
             assert static_pos is not None
-            sy = (
-                0.0
-                if not saw_non_collapsing and not has_top_sep
-                else cur_y + (_collapse_value(pending) if pending is not None else 0.0)
-            )
+            gap = 0.0
+            if pending is not None:
+                if at_start and not saw_non_collapsing:
+                    gap = _collapse_value(_without_quirky(pending))
+                else:
+                    gap = _collapse_value(pending)
+            sy = 0.0 if not saw_non_collapsing and not has_top_sep else cur_y + gap
             static_pos[id(child)] = (abs_static_x, sy)
             continue
         if c_idx >= len(child_states) or child is not child_states[c_idx].box:
@@ -839,19 +910,25 @@ def _finalize_block_container(
         cst = child_states[c_idx]
         c_idx += 1
         c_border_h = cst.bor_t + cst.pad_t + cst.content_h + cst.pad_b + cst.bor_b
+        if quirks and cst.is_bfc:
+            # Its margins do not collapse with its contents, and flex, grid
+            # and table layout wrote plain pairs.
+            c_flags = _quirk_flags(child)
+            cst.top_group = _quirk_group(cst.mar_t, c_flags & 1)
+            cst.bottom_group = _quirk_group(cst.mar_b, c_flags & 2)
         if cst.self_collapsing:
-            cm = _merge_groups(cst.top_group, cst.bottom_group)
-            pending = cm if pending is None else _merge_groups(pending, cm)
+            cm = merge(cst.top_group, cst.bottom_group)
+            pending = cm if pending is None else merge(pending, cm)
             if not saw_non_collapsing and not has_top_sep:
                 child_rel_y.append(0.0)
+            elif at_start and not saw_non_collapsing:
+                child_rel_y.append(cur_y + _collapse_value(_without_quirky(pending)))
             else:
                 child_rel_y.append(cur_y + _collapse_value(pending))
         else:
-            m_top = (
-                cst.top_group
-                if pending is None
-                else _merge_groups(pending, cst.top_group)
-            )
+            m_top = cst.top_group if pending is None else merge(pending, cst.top_group)
+            if at_start and not saw_non_collapsing:
+                m_top = _without_quirky(m_top)
             if not saw_non_collapsing and not has_top_sep:
                 # First non-self-collapsing child collapses with parent's top margin.
                 resolved_top_group = m_top
@@ -865,6 +942,11 @@ def _finalize_block_container(
             pending = cst.bottom_group
 
     st.child_rel_y = child_rel_y
+    if pending is not None:
+        if at_start and not saw_non_collapsing:
+            pending = _without_quirky(pending)
+        elif quirks and getattr(box, "table_role", None) == "cell":
+            pending = _without_quirky_at_end(pending)
 
     if (
         not saw_non_collapsing
@@ -878,9 +960,12 @@ def _finalize_block_container(
         and st.quirk_fill is None
     ):
         st.self_collapsing = True
-        combined = _merge_groups(_margin_group(st.mar_t), _margin_group(st.mar_b))
+        if quirks:
+            combined = merge(own_top, _quirk_group(st.mar_b, flags))
+        else:
+            combined = merge(own_top, _margin_group(st.mar_b))
         if pending is not None:
-            combined = _merge_groups(combined, pending)
+            combined = merge(combined, pending)
         st.top_group = combined
         st.bottom_group = combined
         st.content_h = 0.0
@@ -893,9 +978,9 @@ def _finalize_block_container(
         pending = None
     st.top_group = resolved_top_group
 
+    own = _quirk_group(st.mar_b, flags & 2) if quirks else _margin_group(st.mar_b)
     if not has_bot_sep:
-        own = _margin_group(st.mar_b)
-        st.bottom_group = own if pending is None else _merge_groups(pending, own)
+        st.bottom_group = own if pending is None else merge(pending, own)
         auto_h = _fill_viewport(
             st,
             cur_y,
@@ -906,7 +991,7 @@ def _finalize_block_container(
             # A height set by min-height or max-height keeps the margin inside.
             st.bottom_group = own
     else:
-        st.bottom_group = _margin_group(st.mar_b)
+        st.bottom_group = own
         gap = _collapse_value(pending) if pending is not None else 0.0
         auto_h = _fill_viewport(st, cur_y + gap, st.mar_t, st.mar_b)
 
@@ -1295,13 +1380,27 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
     ufl: list[tuple[Box, _BlockState, str, float, float, str, _Frame]] = []
     chain: list[_BlockState] = []
     y = 0.0
-    pending: tuple[float, float] | None = None
+    pending: _Group | None = None
     first_bl: float | None = None
     last_bl: float | None = None
     root_ct = rst.bor_t + rst.pad_t
+    quirks = ctx.quirks
+    merge = _merge_quirk_groups if quirks else _merge_groups
+    # Whether nothing has been placed since the start edge of ``body`` or of a
+    # cell, so that the pending quirky margins do not count.
+    at_start = quirks and _is_quirk_container(root)
+
+    def own_group(box: Box, val: float, side: int) -> _Group:
+        if quirks:
+            return _quirk_group(val, _quirk_flags(box) & side)
+        return _margin_group(val)
 
     def tentative() -> float:
-        return y if pending is None else y + pending[0] - pending[1]
+        if pending is None:
+            return y
+        if at_start:
+            return y + pending[2] - pending[3]
+        return y + pending[0] - pending[1]
 
     def place_float(
         fb: Box,
@@ -1332,10 +1431,11 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
         ufl.clear()
 
     def resolve() -> None:
-        nonlocal y, pending
+        nonlocal y, pending, at_start
         if pending is not None:
-            y += pending[0] - pending[1]
+            y = tentative()
             pending = None
+        at_start = False
         for c in chain:
             c.y = y
         chain.clear()
@@ -1346,8 +1446,10 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
     def settle() -> float:
         """Place what waits for the pending margin at the end of a box whose
         own height hides that margin, and return that position."""
+        nonlocal at_start
         flush()
         y_end = tentative()
+        at_start = False
         for c in chain:
             c.y = y_end
         chain.clear()
@@ -1361,15 +1463,16 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
         without ``kid``'s own top margin, which no longer collapses with them.
         """
         nonlocal pending
-        mg = _margin_group(mt)
-        merged = mg if pending is None else _merge_groups(pending, mg)
+        mg = own_group(kid, mt, 1)
+        merged = mg if pending is None else merge(pending, mg)
         clr = logical_float_side(kid.style["clear"], direction)
         if clr != "none":
             if ufl:
                 flush()
             if fc.count:
                 cy = fc.clear_y(clr)
-                if cy > y + merged[0] - merged[1]:
+                hypothetical = _without_quirky(merged) if at_start else merged
+                if cy > y + _collapse_value(hypothetical):
                     resolve()
                     return cy
         pending = merged
@@ -1398,11 +1501,20 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
             if collapsible:
                 st.content_h = 0.0
                 st.self_collapsing = True
-                mg = _margin_group(st.mar_b)
-                pending = mg if pending is None else _merge_groups(pending, mg)
+                # A quirky start margin makes both margins of an empty box so.
+                mg = own_group(box, st.mar_b, 3)
+                pending = mg if pending is None else merge(pending, mg)
                 region.append((box, st))
                 return
         st.self_collapsing = False
+        if (
+            is_root
+            and quirks
+            and pending is not None
+            and getattr(box, "table_role", None) == "cell"
+        ):
+            strip = _without_quirky if at_start else _without_quirky_at_end
+            pending = strip(pending)
         if st.y is None or is_root:
             resolve()
         ct = st.y + st.bor_t + st.pad_t
@@ -1422,7 +1534,7 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
                 st, ih if st.definite_h is None else st.definite_h
             )
             y = ct + st.content_h + st.pad_b + st.bor_b
-            pending = _margin_group(st.mar_b)
+            pending = own_group(box, st.mar_b, 2)
         elif bot_sep or st.definite_h is not None:
             y_end = settle()
             auto = _fill_viewport(st, y_end - ct, st.y - root_ct, st.mar_b)
@@ -1430,10 +1542,10 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
                 st, auto if st.definite_h is None else st.definite_h
             )
             y = ct + st.content_h + st.pad_b + st.bor_b
-            pending = _margin_group(st.mar_b)
+            pending = own_group(box, st.mar_b, 2)
         else:
-            mg = _margin_group(st.mar_b)
-            merged = mg if pending is None else _merge_groups(pending, mg)
+            mg = own_group(box, st.mar_b, 2)
+            merged = mg if pending is None else merge(pending, mg)
             auto = _fill_viewport(st, y - ct, st.y - root_ct, _collapse_value(merged))
             st.content_h = _clamp_height(st, auto)
             if st.content_h != y - ct:
@@ -1555,7 +1667,7 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
             if kst.last_line_baseline is not None:
                 last_bl = y_try + kst.last_line_baseline
             y = y_try + kh
-            pending = _margin_group(kst.mar_b)
+            pending = own_group(kid, kst.mar_b, 2)
             if fc.count and not chain and kst.mar_b >= 0.0:
                 fc.prune(y)
             continue
@@ -1578,6 +1690,8 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
                 chain.append(st)
                 if st.bor_t > 0.0 or st.pad_t > 0.0:
                     resolve()
+            if quirks and _is_quirk_container(kid):
+                at_start = True
             if st.y is not None:
                 y = st.y + st.bor_t + st.pad_t
             cx = st.x + st.bor_l + st.pad_l
@@ -1725,6 +1839,7 @@ def _frame(
                 inline_block_baselines=ib_baselines,
                 static_pos=ctx.static_pos if ctx.record_pos else None,
                 blocks=ctx.block_buttons,
+                quirks=ctx.quirks,
             )
             keeps_baseline = box.overflow_clip == 0 or isinstance(box, ControlBox)
             if keeps_baseline:

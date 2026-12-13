@@ -93,6 +93,15 @@ than the last root the resolver saw. Every entry of these caches holds
 the objects whose identities its key uses, and a DOM or stylesheet
 mutation still just needs a new resolver.
 
+Registered custom properties (``@property``, :mod:`fastenough.css._registered`)
+can depend on the element's font, line height, writing mode and color scheme.
+Those follow from the cascade signature and the parent style, so the style
+cache stays exact; computed registered values are also cached by what each
+one depends on, so those that depend on nothing are shared by all elements.
+They are resolved in stages around ``font-size`` and ``line-height``
+(``_RegisteredCustoms``). A resolver without ``@property`` rules takes none
+of those paths.
+
 Simplifications documented in :mod:`fastenough.css.properties`: ``revert`` and
 ``revert-layer`` reached through ``var()`` substitution behave as ``unset``,
 the font-metric units are fixed fractions of an em (no font metrics yet), and ``currentcolor``
@@ -131,9 +140,9 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from . import parser, properties, selectors, values
+from . import _registered, parser, properties, selectors, serialize, values
 from ._hints import presentational_hints
-from ._quirks import margin_quirk, margin_stylesheet, quirks_stylesheet
+from ._quirks import quirks_stylesheet, quirky_margin_sides
 from ._states import is_html
 from .media import MediaContext
 from .protocols import SelectableElement
@@ -146,6 +155,7 @@ from .stylesheet import (
     LayerStatementRule,
     MediaRule,
     Origin,
+    PropertyRule,
     StyleRule,
     StyleSheet,
     SupportsRule,
@@ -437,6 +447,17 @@ _REST = (
     + _LAST
 )
 _COMPUTE_ORDER = _FIRST + _REST
+# With registered properties, ``color`` waits for the font: a custom property
+# it reads may be in ``em``, and none of the three can read it.
+_FIRST_REGISTERED = (
+    "writing-mode",
+    "color-scheme",
+    "font-size",
+    "line-height",
+    "color",
+    "font-weight",
+    "direction",
+)
 # The overflow values that make a box a scroll container (CSS Overflow 3
 # section 3.1); visible and clip are the non-scrollable ones.
 _SCROLLABLE_OVERFLOWS = frozenset(("hidden", "scroll", "auto"))
@@ -725,6 +746,10 @@ class ComputedStyle(Mapping[str, Any]):
     :class:`StyleResolver`. Elements whose inputs are equal (matched rules,
     parent style, rootness) may share one :class:`ComputedStyle` object,
     so do not use object identity to tell elements apart.
+
+    With ``@property`` rules, a registered property's value is its computed
+    form (lengths in pixels, say), still as component values, and one with an
+    initial value is a key of every style.
     """
 
     __slots__ = (
@@ -732,6 +757,7 @@ class ComputedStyle(Mapping[str, Any]):
         "_element_dependent",
         "_has_custom",
         "_layout_display",
+        "_quirky_margins",
         "_root_font_size",
         "_root_line_height",
         "_values",
@@ -752,6 +778,9 @@ class ComputedStyle(Mapping[str, Any]):
         # ``rem``. The default is the initial font size, which is also
         # what a root element computes with.
         self._root_font_size = 16.0
+        # Which vertical margins layout treats as quirky (quirks mode only):
+        # 1 for ``margin-top``, 2 for ``margin-bottom``. See ``_quirks``.
+        self._quirky_margins = 0
         # The same for ``rlh``: the root element's used line height.
         self._root_line_height = 16.0 * properties.LINE_HEIGHT_NORMAL
         disp = values.get("display")
@@ -774,6 +803,286 @@ class ComputedStyle(Mapping[str, Any]):
 
     def __repr__(self) -> str:
         return f"ComputedStyle({len(self._values)} properties)"
+
+
+class _Invalid:
+    """The guaranteed-invalid value of a property that has an initial value."""
+
+    __slots__ = ()
+
+
+_INVALID = _Invalid()
+
+
+class _RegisteredStyle(ComputedStyle):
+    """A style of a resolver with ``@property`` rules.
+
+    ``_values`` holds what is the element's own; the initial values of
+    registered properties are one mapping that every style shares, and
+    :data:`_INVALID` in ``_values`` hides one.
+    """
+
+    __slots__ = ("_initials",)
+
+    def __getitem__(self, name: str) -> Any:
+        try:
+            value = self._values[name]
+        except KeyError:
+            return self._initials[name]
+        if value is _INVALID:
+            raise KeyError(name)
+        return value
+
+    def __iter__(self) -> Iterator[str]:
+        values = self._values
+        for name, value in values.items():
+            if value is not _INVALID:
+                yield name
+        for name in self._initials:
+            if name not in values:
+                yield name
+
+    def __len__(self) -> int:
+        values, initials = self._values, self._initials
+        shared = 0
+        for name, value in values.items():
+            if name in initials:
+                # Once for the initial value this hides or replaces, and once
+                # more when there is nothing to show for it.
+                shared += 2 if value is _INVALID else 1
+        return len(values) + len(initials) - shared
+
+
+class _RegisteredCustoms:
+    """The custom properties of one element when some are registered.
+
+    Unlike :meth:`StyleResolver._custom_properties`, the values here can
+    depend on the element's own computed values, so they are resolved in
+    stages: what ``writing-mode``, ``font-size`` and ``line-height`` read
+    first, then the rest. Within a stage the order is that of the ``var()``
+    references, so a reference reads a computed value.
+
+    ``values`` and ``sizes`` are what the style stores. Also the ``lookup``
+    for ``var()``, since a missing name may still have an initial value.
+    """
+
+    def __init__(self, registry, cascaded, parent, inherit_all=False):
+        self.registry = registry
+        self.parent = parent
+        values = self.values = {}
+        sizes = self.sizes = {}
+        if parent is not None:
+            local = () if inherit_all else registry.local
+            parent_sizes = parent._custom_sizes
+            for name, value in parent._values.items():
+                if name.startswith("--") and name not in local:
+                    values[name] = value
+                    size = parent_sizes.get(name)
+                    if size is None:
+                        size = properties.component_size(value)
+                    sizes[name] = size
+        self.declared = {
+            name: declaration
+            for name, declaration in cascaded.items()
+            if name.startswith("--")
+        }
+        self.pending = dict.fromkeys(self.declared)
+        self._references: dict = {}
+
+    def __call__(self, name):
+        value = self.values.get(name)
+        if value is _INVALID:
+            return None
+        if value is not None:
+            return value, self.sizes[name]
+        value = self.registry.initials.get(name)
+        if value is None:
+            return None
+        return value, self.registry.initial_sizes[name]
+
+    def _referenced(self, name):
+        """The declared custom properties that ``name``'s value reads."""
+        found = self._references.get(name)
+        if found is None:
+            value = self.declared[name].value
+            found = ()
+            if not isinstance(value, str) and properties._contains_var(value):
+                declared = self.declared
+                found = tuple(
+                    sorted(
+                        reference
+                        for reference in properties.var_references(value)
+                        if reference in declared
+                    )
+                )
+            self._references[name] = found
+        return found
+
+    def resolve(self, names, context, forbidden=0):
+        """Resolve ``names`` and what they reference.
+
+        ``forbidden`` are the dependency flags that would make a cycle with
+        the property that reads ``names``. Return whether there is one.
+        """
+        pending = self.pending
+        stack = [name for name in names if name in pending]
+        if not stack:
+            return False
+        closure = dict.fromkeys(stack)
+        while stack:
+            for reference in self._referenced(stack.pop()):
+                if reference in pending and reference not in closure:
+                    closure[reference] = None
+                    stack.append(reference)
+        graph = {
+            name: [item for item in self._referenced(name) if item in closure]
+            for name in closure
+        }
+        cycles = _cycle_members(graph)
+        for name in cycles:
+            self._invalid(name)
+        cyclic = set()
+        for name in _dependency_order(graph, cycles):
+            if (cyclic and not cyclic.isdisjoint(graph[name])) or self._compute(
+                name, context, forbidden
+            ):
+                cyclic.add(name)
+                self._invalid(name)
+        for name in closure:
+            del pending[name]
+        return not cyclic.isdisjoint(names)
+
+    def _set(self, name, value, size):
+        if value is self.registry.initials.get(name):
+            self.values.pop(name, None)
+            self.sizes.pop(name, None)
+        else:
+            self.values[name] = value
+            self.sizes[name] = size
+
+    def _remove(self, name):
+        """Leave the initial value, or nothing without one."""
+        self.values.pop(name, None)
+        self.sizes.pop(name, None)
+
+    def _inherit(self, name):
+        parent = self.parent
+        value = None if parent is None else parent._values.get(name)
+        if value is None:
+            # The parent has the initial value, or nothing at all.
+            self._remove(name)
+        else:
+            size = parent._custom_sizes.get(name)
+            if size is None:
+                size = properties.component_size(value)
+            self._set(name, value, size)
+
+    def _invalid(self, name):
+        """Invalid at computed-value time: a registered property with a type
+        is unset, any other is the guaranteed-invalid value (as in Chrome
+        for ``syntax: "*"``, even with an initial value)."""
+        rule = self.registry.rules.get(name)
+        if name not in self.registry.typed:
+            if name in self.registry.initials:
+                self.values[name] = _INVALID
+                self.sizes[name] = 0
+            else:
+                self._remove(name)
+        elif rule.inherits:
+            self._inherit(name)
+        else:
+            self._remove(name)
+
+    def _keyword(self, name, keyword):
+        rule = self.registry.rules.get(name)
+        if keyword == "initial":
+            self._remove(name)
+        elif keyword == "inherit" or rule is None or rule.inherits:
+            self._inherit(name)
+        else:
+            self._remove(name)
+
+    def _compute(self, name, context, forbidden):
+        """Set one declared property. Return true, and set nothing, when its
+        value depends on something ``forbidden``."""
+        declaration = self.declared[name]
+        value = declaration.value
+        if isinstance(value, str) and value in properties.CSS_WIDE_KEYWORDS:
+            self._keyword(name, value)
+            return False
+        registry = self.registry
+        substituted = properties._contains_var(value)
+        size = None
+        if substituted:
+            result = properties.substitute_vars(value, self)
+            if result is None:
+                self._invalid(name)
+                return False
+            value, size = result
+            if name in registry.rules:
+                # A fallback can produce a CSS-wide keyword.
+                keyword = properties._is_css_wide(value)
+                if keyword:
+                    self._keyword(name, keyword)
+                    return False
+        if name not in registry.typed:
+            if size is None:
+                size = properties.component_size(value)
+            self._set(name, value, size)
+            return False
+        flags = _registered.dependencies(value)
+        if flags & forbidden:
+            return True
+        if substituted:
+            key = (name, serialize.component_values_text(value))
+        else:
+            key = (name, id(declaration))
+        computed = registry.value(key, flags, value, context, declaration)
+        if computed is None:
+            self._invalid(name)
+        else:
+            self._set(name, *computed)
+        return False
+
+    def prepare(self, name, cascaded, context):
+        """Resolve what the longhand ``name`` of ``_FIRST_REGISTERED`` needs,
+        before it is computed. Return whether it is in a cycle."""
+        root = _registered.ROOT_LINE if context.is_root else 0
+        if name == "writing-mode":
+            names = _longhand_references(cascaded, "writing-mode")
+            names |= _longhand_references(cascaded, "color-scheme")
+            self.resolve(names, context, _registered.FONT | _registered.LINE | root)
+        elif name == "font-size":
+            forbidden = _registered.FONT | _registered.LINE | root
+            if context.is_root:
+                forbidden |= _registered.ROOT
+            names = _longhand_references(cascaded, "font-size")
+            if names and cascaded["font-size"].value.property == "font":
+                # Chrome 158 sees no cycle through the shorthand, against the
+                # draft, and computes the properties with the parent's size.
+                parent = context.parent
+                context.computed["font-size"] = (
+                    16.0 if parent is None else parent["font-size"]
+                )
+                self.resolve(names, context)
+                del context.computed["font-size"]
+                return False
+            return self.resolve(names, context, forbidden)
+        elif name == "line-height":
+            names = _longhand_references(cascaded, "line-height")
+            return self.resolve(names, context, _registered.LINE | root)
+        elif name == "color":
+            self.resolve(tuple(self.pending), context)
+        return False
+
+
+def _longhand_references(cascaded, name):
+    declaration = cascaded.get(name)
+    if declaration is None or not isinstance(
+        declaration.value, properties.PendingSubstitution
+    ):
+        return set()
+    return properties.var_references(declaration.value.value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -817,6 +1126,34 @@ def _validate_declarations(declarations):
                 )
             )
     return _ValidatedDeclaration(tuple(declarations), tuple(longhands))
+
+
+def _quirky_margins(sides, cascaded, matched, computed) -> int:
+    """The ``sides`` of an element's vertical margins (1 top, 2 bottom) whose
+    winning declaration comes from a user-agent sheet and is not zero (as for
+    a list inside a list, which has no margin to drop)."""
+    user_agent = {
+        id(declaration)
+        for entry in matched
+        if entry.origin is Origin.USER_AGENT
+        for declaration in entry.longhands
+    }
+    result = 0
+    for bit, name in ((1, "margin-top"), (2, "margin-bottom")):
+        if (
+            sides & bit
+            and computed[name] != 0.0
+            and id(cascaded.get(name)) in user_agent
+        ):
+            result |= bit
+    return result
+
+
+def _registered_style(registry, values_, custom, custom_sizes):
+    has_custom = bool(custom) or bool(registry.initials)
+    style = _RegisteredStyle(values_, has_custom, custom_sizes)
+    style._initials = registry.initials
+    return style
 
 
 def _content_depends_on_element(cascaded) -> bool:
@@ -918,9 +1255,6 @@ class StyleResolver:
         )
         if self._quirks:
             user_agent_sheets = [*user_agent_sheets, quirks_stylesheet()]
-        # Per parent, for the margin quirks, and their three matched rules.
-        self._quirk_siblings: dict = {}
-        self._quirk_matches: dict = {}
         self.stylesheets = {
             Origin.USER_AGENT: user_agent_sheets,
             Origin.USER: _as_stylesheets(user),
@@ -1021,6 +1355,7 @@ class StyleResolver:
         # empty list.
         self._keyframe_candidates = []
         self._font_face_candidates = []
+        self._property_candidates = []
         for origin, sheets in self.stylesheets.items():
             for order, sheet in enumerate(sheets):
                 self._index_sheet(sheet, origin, order)
@@ -1039,6 +1374,9 @@ class StyleResolver:
         }
         self._any_layers = any(self._has_layers.values())
         self._keyframes = self._build_keyframes()
+        # ``None`` without any ``@property`` rule, which keeps custom
+        # properties on their unregistered paths.
+        self._registry = self._build_registry()
         self._font_faces, self._font_faces_by_family = self._build_font_faces()
 
     def _build_keyframes(self):
@@ -1083,6 +1421,39 @@ class StyleResolver:
             if rule is not None:
                 return rule
         return None
+
+    def _build_registry(self):
+        """The winning ``@property`` rule per name, ready for computing.
+
+        As for ``@keyframes``: origin, then layer (unlayered last), then
+        document order, which is what Chrome 158 does.
+        """
+        best = {}
+        for origin, order, rule in self._property_candidates:
+            key = (
+                _ORIGIN_RANKS[origin][0],
+                self._layer_position[origin].get(rule.layer, -1),
+                order,
+                rule.source_order,
+            )
+            current = best.get(rule.name)
+            if current is None or key >= current[0]:
+                best[rule.name] = (key, rule)
+        if not best:
+            return None
+        rules = {name: entry[1] for name, entry in best.items()}
+        return _registered.Registry(rules, self.viewport, self._prefers_dark)
+
+    def registered_property(self, name: str) -> PropertyRule | None:
+        """The :class:`PropertyRule` that registers ``name``, or ``None``.
+
+        The winner is chosen by origin (author before user before user
+        agent), then cascade layer (unlayered first), then document order.
+        Rules inside false conditions and in disabled sheets do not count.
+        """
+        if self._registry is None or not isinstance(name, str):
+            return None
+        return self._registry.rules.get(name)
 
     def _build_font_faces(self):
         """Order usable ``@font-face`` rules by cascade precedence.
@@ -1217,6 +1588,9 @@ class StyleResolver:
                 continue
             if isinstance(rule, KeyframesRule):
                 self._keyframe_candidates.append((origin, order, rule))
+                continue
+            if isinstance(rule, PropertyRule):
+                self._property_candidates.append((origin, order, rule))
                 continue
             if isinstance(rule, FontFaceRule):
                 if "font-family" in rule.descriptors and "src" in rule.descriptors:
@@ -1540,11 +1914,6 @@ class StyleResolver:
                     )
                 )
             hints = presentational_hints(element)
-            if self._quirks:
-                quirk = margin_quirk(element, self._quirk_siblings)
-                if quirk is not None:
-                    self._add_margin_quirk(result, quirk)
-                    ids = tuple(id(entry) for entry in result)
         else:
             style = None
             hints = None
@@ -1553,6 +1922,11 @@ class StyleResolver:
         # cellpadding), so elements that differ only in a presentational
         # attribute never share a signature.
         signature = (ids, style, pseudo_element, hints)
+        if self._quirks and pseudo_element is None:
+            # Two names can match the same rules and differ in their quirk.
+            sides = quirky_margin_sides(element)
+            if sides:
+                signature = (*signature, sides)
         canonical = self._signature_cache.get(signature)
         if canonical is None:
             self._signature_cache[signature] = (signature, tuple(result))
@@ -1697,28 +2071,6 @@ class StyleResolver:
             entry = (winners, matched, logical_info, hint_info)
             self._cascaded_cache[signature] = entry
         return entry
-
-    def _add_margin_quirk(self, result, quirk):
-        """Put a margin quirk after the other user-agent matches."""
-        matched = self._quirk_matches.get(quirk)
-        if matched is None:
-            sheet = margin_stylesheet()
-            rule = sheet.rules[quirk]
-            matched = self._quirk_matches[quirk] = MatchedRule(
-                sheet,
-                rule,
-                rule.index,
-                (0, 1, 0),
-                tuple(rule.declarations),
-                Origin.USER_AGENT,
-                len(self.stylesheets[Origin.USER_AGENT]),
-                longhands=rule.longhands,
-                source_order=rule.source_order,
-            )
-        position = 0
-        while position < len(result) and result[position].origin is Origin.USER_AGENT:
-            position += 1
-        result.insert(position, matched)
 
     def _hint_declarations(self, hints):
         """``{longhand: LonghandDeclaration}`` for one hint tuple, cached."""
@@ -2254,11 +2606,18 @@ class StyleResolver:
         return values, sizes
 
     def _compute_style(self, element, parent, is_root, pseudo_element=None):
-        cascaded, _, logical_info, hint_info = self._cascaded_entry(
+        cascaded, matched, logical_info, hint_info = self._cascaded_entry(
             element, pseudo_element
         )
+        registry = self._registry
         inherited_custom = parent is not None and parent._has_custom
-        if inherited_custom or any(name.startswith("--") for name in cascaded):
+        customs = None
+        if registry is not None:
+            customs = _RegisteredCustoms(registry, cascaded, parent)
+            custom, custom_sizes = customs.values, customs.sizes
+            lookup = customs
+            pending_cache = {}
+        elif inherited_custom or any(name.startswith("--") for name in cascaded):
             custom, custom_sizes = self._custom_properties(cascaded, parent)
             lookup = _CustomLookup(custom, custom_sizes)
             pending_cache = {}
@@ -2288,10 +2647,13 @@ class StyleResolver:
         if not is_root:
             context.root_line_height = parent._root_line_height
         computed = {}
-        for name in _FIRST:
-            computed[name] = self._resolve(
-                name, cascaded, context, lookup, pending_cache
-            )
+        for name in _FIRST if customs is None else _FIRST_REGISTERED:
+            if customs is not None and customs.prepare(name, cascaded, context):
+                computed[name] = self._defaulted(name, context)
+            else:
+                computed[name] = self._resolve(
+                    name, cascaded, context, lookup, pending_cache
+                )
             context.computed = computed
             if is_root:
                 if name == "font-size":
@@ -2372,7 +2734,10 @@ class StyleResolver:
 
         ordered = {name: computed[name] for name in properties.LONGHANDS}
         ordered.update(custom)
-        style = ComputedStyle(ordered, bool(custom), custom_sizes)
+        if registry is None:
+            style = ComputedStyle(ordered, bool(custom), custom_sizes)
+        else:
+            style = _registered_style(registry, ordered, custom, custom_sizes)
         style._root_font_size = (
             ordered["font-size"] if is_root else parent._root_font_size
         )
@@ -2384,6 +2749,12 @@ class StyleResolver:
             else disp
         )
         style._element_dependent = _content_depends_on_element(cascaded)
+        if self._quirks and pseudo_element is None:
+            signature = self._matched_with_signature(element)[1]
+            if len(signature) > 4:
+                style._quirky_margins = _quirky_margins(
+                    signature[4], effective_cascaded, matched, ordered
+                )
         return style
 
     def computed_style(
@@ -2512,7 +2883,10 @@ class StyleResolver:
             cascaded, *_ = self._cascaded_entry(node, name)
             custom, custom_sizes = {}, {}
             lookup = _EMPTY_LOOKUP
-            if origin._has_custom or any(prop.startswith("--") for prop in cascaded):
+            registry = self._registry
+            if registry is None and (
+                origin._has_custom or any(prop.startswith("--") for prop in cascaded)
+            ):
                 custom, custom_sizes = self._custom_properties(cascaded, origin)
                 lookup = _CustomLookup(custom, custom_sizes)
             values_ = {prop: origin._values[prop] for prop in properties.LONGHANDS}
@@ -2527,6 +2901,11 @@ class StyleResolver:
                 prefers_dark=self._prefers_dark,
             )
             context.root_line_height = origin._root_line_height
+            if registry is not None:
+                # Even what does not inherit comes from the originating element.
+                lookup = _RegisteredCustoms(registry, cascaded, origin, True)
+                lookup.resolve(tuple(lookup.pending), context)
+                custom, custom_sizes = lookup.values, lookup.sizes
             pending_cache = {}
             follows = set()
             for prop in _HIGHLIGHT_PROPERTIES:
@@ -2542,7 +2921,12 @@ class StyleResolver:
                     follows.add(prop)
                 values_[prop] = properties.LONGHANDS[prop].compute(value, context)
             values_.update(custom)
-            above = ComputedStyle(values_, bool(custom), custom_sizes)
+            if registry is None:
+                above = ComputedStyle(values_, bool(custom), custom_sizes)
+            else:
+                # ``values_`` started from the longhands alone, so a custom
+                # property that is missing here has its initial value.
+                above = _registered_style(registry, values_, custom, custom_sizes)
             above._root_font_size = origin._root_font_size
             above._root_line_height = origin._root_line_height
             above._layout_display = origin._layout_display
@@ -2591,6 +2975,7 @@ class StyleResolver:
                 style._root_font_size,
                 style._root_line_height,
                 style._layout_display,
+                style._quirky_margins,
             )
             interned = self._style_intern_cache.get(key)
         except TypeError:

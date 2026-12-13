@@ -62,6 +62,7 @@ This document lists every public name in `fastenough` 0.3.0.
 | `AnonymousLayer` | Marker object identifying an unnamed `@layer`. | 0.x |
 | `KeyframeRule` | Individual keyframe stop inside `@keyframes`. | 0.x |
 | `KeyframesRule` | `@keyframes` animation rule. | 0.x |
+| `PropertyRule` | `@property` registration of a custom property; `StyleResolver.registered_property(name)` returns the one that applies. | 0.x |
 | `ImportRule` | `@import` rule with resolved URL, conditions, and imported `StyleSheet`. | 0.x |
 | `IMPORT_REPEAT_ALLOWANCE` | Maximum times a single `@import` URL may repeat in one load graph. | 0.x |
 | `MAX_IMPORTS` | Maximum total `@import` fetches per stylesheet load graph. | 0.x |

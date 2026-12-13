@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from fastenough import css, dom
+from fastenough import css, dom, renderer
 from fastenough.css import (
     media,
     parser,
@@ -2343,3 +2343,86 @@ def test_margin_quirk_over_many_siblings_is_linear():
     small = run(5_000)
     large = run(20_000)
     assert large < max(small, 0.05) * 10
+
+
+def _property(name, syntax="<length>", inherits="false", initial="1px"):
+    return (
+        f'@property {name}{{syntax:"{syntax}";inherits:{inherits};'
+        f"initial-value:{initial}}}"
+    )
+
+
+def _property_style(sheet):
+    document = dom.parse("<!DOCTYPE html><p>x")
+    resolver = css.StyleResolver(author=css.parse_stylesheet(sheet))
+    return resolver.computed_style(document.query_selector("p"))
+
+
+@pytest.mark.parametrize(
+    "syntax",
+    ["a|" * 50_000 + "a", "<length>" + " " * 100_000 + "| a", "<" * 100_000],
+)
+def test_long_syntax_strings_are_bounded(syntax):
+    start = time.perf_counter()
+    _property_style(_property("--x", syntax, initial="a") + "p { --x: a }")
+    assert time.perf_counter() - start < 10
+
+
+def test_many_property_rules_are_bounded():
+    rules = "".join(_property(f"--p{n}") for n in range(20_000))
+    start = time.perf_counter()
+    style = _property_style(rules + "p { --p1: 2px }")
+    assert len(style) == len(list(style)) > 20_000
+    assert time.perf_counter() - start < 30
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_long_chains_of_registered_properties_are_bounded(closed):
+    count = 5000
+    rules = "".join(_property(f"--p{n}") for n in range(count))
+    links = [f"--p{n}: var(--p{(n + 1) % count})" for n in range(count)]
+    if not closed:
+        links[-1] = f"--p{count - 1}: 2em"
+    sheet = rules + "p { " + "; ".join(links) + "; font-size: var(--p0) }"
+    start = time.perf_counter()
+    style = _property_style(sheet)
+    # A chain ends in a cycle through font-size, which is then invalid. In a
+    # cycle among the properties font-size is outside it, and reads 1px.
+    assert style["font-size"] == (1.0 if closed else 16.0)
+    assert serialize.serialize_computed("--p0", style["--p0"]) == "1px"
+    assert time.perf_counter() - start < 20
+
+
+def test_a_long_registered_list_is_bounded():
+    sheet = _property("--x", "<length>+") + "p { --x: " + "1em " * 100_000 + "}"
+    start = time.perf_counter()
+    style = _property_style(sheet)
+    assert len(style["--x"]) == 199_999
+    assert time.perf_counter() - start < 30
+
+
+def test_nested_registered_em_lengths_are_bounded():
+    document = dom.parse("<!DOCTYPE html>" + "<div>" * 10_000)
+    sheet = _property("--x", inherits="true") + (
+        "div { --x: 2em; --y: var(--x); font-size: 1.001em }"
+    )
+    resolver = css.StyleResolver(author=css.parse_stylesheet(sheet))
+    start = time.perf_counter()
+    for element in document.query_selector_all("div"):
+        resolver.computed_style(element)
+    assert time.perf_counter() - start < 60
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        "<body>" + "<div>" * 10_000 + "<p>x",
+        "<body>" + "<p></p>" * 10_000 + "x",
+        "<body><i style=float:left></i>" + "<p></p><div></div>" * 5000 + "x",
+    ],
+    ids=["nested", "siblings", "siblings-float"],
+)
+def test_blank_blocks_in_quirks_mode_are_bounded(page):
+    start = time.perf_counter()
+    renderer.Page(dom.parse(page)).layout()
+    assert time.perf_counter() - start < 30

@@ -1,8 +1,10 @@
 """The user-agent rules that only documents in quirks mode have.
 
 The selector rules are in ``data/default_css/quirks.css``. The margin
-collapsing quirks of HTML section 15.3.9 depend on an element's siblings and
-contents, which no selector says, so they are decided here.
+collapsing quirks of HTML section 15.3.9 are done in layout, as browsers do
+them: the cascade only records which default margins came from the user-agent
+sheet, and ``renderer/layout/block.py`` drops those where they collapse up to
+the start of ``body`` or a cell, or down to the end of a cell.
 """
 
 from __future__ import annotations
@@ -15,30 +17,16 @@ from ._states import element_namespace
 from .stylesheet import Origin, StyleSheet, parse_stylesheet
 
 _HTML_NAMESPACE = "http://www.w3.org/1999/xhtml"
-# HTML's "elements with default margins".
-_DEFAULT_MARGINS = frozenset(
-    (
-        "blockquote",
-        "dir",
-        "dl",
-        "h1",
-        "h2",
-        "h3",
-        "h4",
-        "h5",
-        "h6",
-        "listing",
-        "menu",
-        "ol",
-        "p",
-        "plaintext",
-        "pre",
-        "ul",
-        "xmp",
-    )
-)
-_CONTAINERS = frozenset(("body", "td", "th"))
-_ASCII_WHITESPACE = " \t\n\f\r"
+# HTML's "elements with default margins". The value says which vertical margins
+# Chrome's user-agent sheet makes quirky: 1 the start margin, 3 both.
+_DEFAULT_MARGINS = {
+    **dict.fromkeys(
+        ("blockquote", "dir", "dl", "menu", "ol", "ul"),
+        1,
+    ),
+    **dict.fromkeys(("h1", "h2", "h3", "h4", "h5", "h6"), 1),
+    **dict.fromkeys(("listing", "p", "plaintext", "pre", "xmp"), 3),
+}
 
 
 @functools.cache
@@ -50,82 +38,10 @@ def quirks_stylesheet() -> StyleSheet:
     return parse_stylesheet(text, origin=Origin.USER_AGENT)
 
 
-@functools.cache
-def margin_stylesheet() -> StyleSheet:
-    """The declarations of the margin quirks: rule 0 zeroes the start margin,
-    rule 1 the end margin, rule 2 both. The selectors are never matched."""
-    return parse_stylesheet(
-        ":not(*) { margin-block-start: 0 }"
-        ":not(*) { margin-block-end: 0 }"
-        ":not(*) { margin-block: 0 }",
-        origin=Origin.USER_AGENT,
-    )
-
-
-def _substantial_edge(element: Any, last: bool, cache: dict) -> bool:
-    """Whether no substantial sibling comes before ``element``, or after it
-    with ``last``. A substantial node is an element or text that is not only
-    whitespace."""
-    sibling = element.next_element_sibling if last else element.previous_element_sibling
-    if sibling is not None:
-        return False
-    parent = element.parent_element
-    key = (id(parent), last)
-    found = cache.get(key)
-    if found is None:
-        read = getattr(parent, "text_and_element_children", None)
-        if read is None:
-            return True
-        edge = None
-        nodes = reversed(list(read())) if last else read()
-        for node in nodes:
-            if not isinstance(node, str) or node.strip(_ASCII_WHITESPACE):
-                edge = node
-                break
-        # Keeping the parent keeps its id from being reused.
-        found = cache[key] = (parent, edge)
-    return not isinstance(found[1], str)
-
-
-def _is_blank(element: Any) -> bool:
-    for _child in element.element_children():
-        return False
-    read = getattr(element, "text_and_element_children", None)
-    if read is None:
-        return not getattr(element, "text_content", "").strip(_ASCII_WHITESPACE)
-    return all(
-        isinstance(node, str) and not node.strip(_ASCII_WHITESPACE) for node in read()
-    )
-
-
-def margin_quirk(element: Any, cache: dict) -> int | None:
-    """The rule of :func:`margin_stylesheet` that applies to ``element``.
-
-    ``cache`` belongs to one resolver; a changed tree needs a new one.
-    """
-    name = element.local_name
-    if name not in _DEFAULT_MARGINS:
-        return None
-    parent = element.parent_element
-    if parent is None or parent.local_name not in _CONTAINERS:
-        return None
-    if (
-        element_namespace(element) != _HTML_NAMESPACE
-        or element_namespace(parent) != _HTML_NAMESPACE
-    ):
-        return None
-    cell = parent.local_name != "body"
-    start = end = False
-    if _substantial_edge(element, False, cache):
-        start = True
-        end = _is_blank(element)
-    if (
-        cell
-        and (name == "p" or _is_blank(element))
-        and _substantial_edge(element, True, cache)
-    ):
-        start = start or _is_blank(element)
-        end = end or name == "p"
-    if start:
-        return 2 if end else 0
-    return 1 if end else None
+def quirky_margin_sides(element: Any) -> int:
+    """The margins of ``element`` that are quirky when the user-agent sheet
+    sets them: 1 for the top, 2 for the bottom."""
+    sides = _DEFAULT_MARGINS.get(element.local_name, 0)
+    if sides and element_namespace(element) != _HTML_NAMESPACE:
+        return 0
+    return sides

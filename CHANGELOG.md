@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `@property`: registered custom properties, typed and computed, as Tailwind 4 needs for its borders and shadows (`css.PropertyRule`, `StyleResolver.registered_property`).
+
+### Changed
+
+- Quirks mode applies the margin collapsing quirks in layout, so computed styles keep the default margins.
+
 ## [0.3.0] - 2026-12-11
 
 ### Added

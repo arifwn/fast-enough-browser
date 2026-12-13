@@ -71,51 +71,12 @@ def test_no_quirks_rules_without_the_default_user_agent_sheet():
     assert resolver.computed_style(form)["margin-bottom"] == 0.0
 
 
-@pytest.mark.parametrize(
-    ("body", "top", "bottom"),
-    [
-        # The first thing in the body has no start margin.
-        ("<p id=t>x</p><p>y</p>", 0.0, 16.0),
-        ("  <!-- c -->\n<p id=t>x</p>", 0.0, 16.0),
-        # Text or an element before it keeps the margin.
-        ("a<p id=t>x</p>", 16.0, 16.0),
-        ("<div></div><p id=t>x</p>", 16.0, 16.0),
-        # A blank first child has neither.
-        ("<p id=t> </p>", 0.0, 0.0),
-        # In a cell, a last p has no end margin, and a last blank one none.
-        ("<table><tr><td>a<p id=t>x</p></table>", 16.0, 0.0),
-        ("<table><tr><td>a<p id=t></p></table>", 0.0, 0.0),
-        ("<table><tr><td>a<p id=t>x</p>b</table>", 16.0, 16.0),
-        # Not a child of body or a cell.
-        ("<div><p id=t>x</p></div>", 16.0, 16.0),
-    ],
-)
-def test_margin_collapsing_quirks(body, top, bottom):
+# Layout applies the margin quirks (tests/renderer/test_quirks.py); the computed
+# values keep the margins, as getComputedStyle does in browsers.
+@pytest.mark.parametrize("body", ["<p id=t>x</p>", "<table><tr><td><p id=t></p>"])
+def test_margin_quirks_leave_computed_values(body):
     style = _style(body)
-    assert (style["margin-top"], style["margin-bottom"]) == (top, bottom)
-
-
-def test_author_margins_beat_the_margin_quirk():
-    style = _style("<style>p { margin: 5px }</style><body><p id=t>x</p>")
-    assert style["margin-top"] == 5.0
-
-
-def test_margin_quirk_does_not_leak_through_shared_styles():
-    document = dom.parse("<body><p id=a>x</p><p id=b>x</p><p id=c>x</p>")
-    resolver = css.StyleResolver(document_mode=document.mode)
-    tops = [
-        resolver.computed_style(document.query_selector("#" + i))["margin-top"]
-        for i in "abc"
-    ]
-    assert tops == [0.0, 16.0, 16.0]
-
-
-def test_matched_margin_quirk_serializes():
-    document = dom.parse("<body><p>x</p>")
-    resolver = css.StyleResolver(document_mode="quirks")
-    matched = resolver.matched_rules(document.query_selector("p"))
-    texts = [serialize.serialize_rule(m.rule) for m in matched if m.rule]
-    assert any("margin-block-start: 0" in text for text in texts)
+    assert (style["margin-top"], style["margin-bottom"]) == (16.0, 16.0)
 
 
 @pytest.mark.parametrize("keyword", ["-webkit-left", "-webkit-right", "-webkit-center"])

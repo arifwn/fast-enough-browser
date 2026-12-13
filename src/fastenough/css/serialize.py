@@ -3918,6 +3918,17 @@ def _start_rule(rule, prefix, lines, include_unsupported):
         else:
             lines.append(f"{prefix}@font-face {{ }}")
         return None
+    if isinstance(rule, stylesheet.PropertyRule):
+        text = (
+            f"{prefix}@property {serialize_identifier(rule.name)} {{"
+            f" syntax: {serialize_string(rule.syntax)};"
+            f" inherits: {'true' if rule.inherits else 'false'};"
+        )
+        if rule.initial_value is not None:
+            value = _custom_text(rule.initial_value, computed=False)
+            text += f" initial-value: {value};"
+        lines.append(text + " }")
+        return None
     if isinstance(rule, stylesheet.KeyframesRule):
         children = _visible_children(rule.rules, include_unsupported)
         header = prefix + "@keyframes " + _keyframes_name_text(rule.name) + " {"
