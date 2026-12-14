@@ -204,6 +204,33 @@ def test_a_target_with_its_own_draw_has_no_steps(make_events, every_report):
     assert [e.phase for e in events.events[count:]] == ["start", "end"]
 
 
+def test_a_target_may_hide_its_draw_behind_getattr(make_events):
+    class Wrapper:
+        def __init__(self, target):
+            self.target = target
+
+        def __getattr__(self, name):
+            return getattr(self.target, name)
+
+    target = OtherTarget()
+    make_page("<p>a</p>", make_events()).paint(Wrapper(target))
+    assert target.drawn
+
+
+@pytest.mark.parametrize("style", ["white-space:nowrap", "float:left"])
+@pytest.mark.parametrize("text", ["ab ", "\u6f22"])
+def test_long_text_reports_before_its_first_line_ends(
+    make_events, monkeypatch, style, text
+):
+    """Text is measured for a while before a line is finished."""
+    monkeypatch.setattr("fastenough.utils.progress._INTERVAL", 0.0)
+    events = make_events()
+    make_page(f"<p style='{style}'>{text * 40_000}</p>", events).layout()
+    steps = [e for e in events.finish() if (e.phase, e.work) == ("step", "layout")]
+    # 64 ticks of 256 pieces each.
+    assert len(steps) >= 2
+
+
 def run_steps(page):
     """The calls of :func:`outcome`, one by one."""
     return [

@@ -241,7 +241,7 @@ def _measure_ifc_intrinsic(
     prev_word_break = "normal"
 
     tick = getattr(cache, "tick", None)
-    every = words = _stride(256)
+    every = pieces = _stride(256)
 
     inline_end_chrome: dict[int, float] = {}
     inline_stack: list[InlineBox] = []
@@ -341,6 +341,12 @@ def _measure_ifc_intrinsic(
 
         while i < n:
             ch = transformed[i]
+            if tick is not None:
+                # Text without a space or a line break takes time too.
+                pieces -= 1
+                if pieces <= 0:
+                    pieces = every
+                    tick()
 
             if ch == "\n":
                 min_run_w = max(min_run_w, run_w)
@@ -369,11 +375,6 @@ def _measure_ifc_intrinsic(
                 continue
 
             if ch == " ":
-                if tick is not None:
-                    words -= 1
-                    if words <= 0:
-                        words = every
-                        tick()
                 if wrap:
                     min_run_w = max(min_run_w, run_w)
                     run_w = 0.0

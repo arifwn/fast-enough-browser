@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from fastenough.css import values
+from fastenough.utils.progress import _stride
 
 from ..boxes import (
     BlockBox,
@@ -476,6 +477,7 @@ def layout_inline(
     prev_char = ""
     prev_wrap = False
     prev_word_break = "normal"
+    every = pieces = _stride(256)
 
     extents_cache: dict[int, tuple[float, float]] = {}
 
@@ -983,6 +985,12 @@ def layout_inline(
 
         while i < n:
             ch = transformed[i]
+            if tick is not None:
+                # Text without a space or a line break takes time too.
+                pieces -= 1
+                if pieces <= 0:
+                    pieces = every
+                    tick()
 
             if ch == "\n":
                 _commit_run()

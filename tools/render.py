@@ -25,6 +25,7 @@ from urllib.request import url2pathname
 
 from fastenough import dom, renderer
 from fastenough.renderer import terminal
+from fastenough.renderer.fonts.metrics import text_cell_width
 from fastenough.utils.progress import ProgressEvent, ProgressLog
 
 _MAX_FULL_PAGE_HEIGHT = 16_384
@@ -101,7 +102,11 @@ class _ProgressDisplay(logging.Handler):
         except (OSError, ValueError):
             columns = 80
         # One column short, so that the cursor does not wrap.
-        line = _name(event.work, event.resource)[: max(0, columns - 1 - len(amount))]
+        line = _name(event.work, event.resource)
+        room = max(0, columns - 1 - len(amount))
+        line = line[:room]
+        while text_cell_width(line) > room:
+            line = line[:-1]
         self.drawn = True
         self._write(f"\r\x1b[K{line}{amount}")
 

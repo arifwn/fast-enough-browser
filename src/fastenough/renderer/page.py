@@ -664,7 +664,10 @@ class Page:
         offset = (scroll_x, scroll_y)
         with _work(self._reporter, "paint", self.url) as work:
             # Only our own ``draw`` can report steps.
-            if work is not None and type(target).draw is _raster_draw():
+            if (
+                work is not None
+                and getattr(type(target), "draw", None) is _raster_draw()
+            ):
                 target._draw(dl, offset, work)
             else:
                 target.draw(dl, offset=offset)

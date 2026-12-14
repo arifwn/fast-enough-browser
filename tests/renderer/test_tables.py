@@ -1165,3 +1165,27 @@ def test_percentage_table_width_ignores_its_margins() -> None:
     table = _find_by_id(root, "t")
     assert table is not None
     assert table.border_box.width == 200.0
+
+
+def test_collapsed_cell_borders_look_only_at_their_own_stretch_of_a_line() -> None:
+    """One look per cell and side, not one per row of the table (linear time)."""
+    from fastenough.renderer.layout.table import _NO_BORDER, _widest_border
+
+    class Line(list):
+        reads = 0
+
+        def __getitem__(self, index):
+            Line.reads += 1
+            return super().__getitem__(index)
+
+    def border(width):
+        return (_NO_BORDER[0], float(width), *_NO_BORDER[2:])
+
+    # Row 3 has no border, so its interval is missing.
+    line = Line((r, r + 1, border(r % 7)) for r in range(10_000) if r != 3)
+    assert _widest_border(line, 3, 4) == 0.0
+    assert _widest_border(line, 2, 5) == 4.0
+    assert _widest_border(line, 9_998, 10_000) == 3.0
+    assert _widest_border(line, 10_000, 10_001) == 0.0
+    assert _widest_border([], 0, 1) == 0.0
+    assert Line.reads < 100

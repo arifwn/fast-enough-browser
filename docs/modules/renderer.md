@@ -252,6 +252,7 @@ Silence longer than half a second remains possible:
 
 - in a loader, a user's decoder that does not report, or one call into C (`zlib`);
 - while `StyleResolver` indexes very large sheets;
+- while one line is finished: an unwrapped line of 500 kB takes about 0.6 s;
 - during a full collection of Python's garbage collector, which took up to 0.8 s on pages of 50,000 elements and on 2 MB of text, and gave gaps of up to 1.2 s. The engine does not change the collector's settings;
 - in text mode, while one image is drawn on very few character rows.
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import bisect
 import math
+from collections.abc import Sequence
+from operator import itemgetter
 from typing import Any
 
 from fastenough.css import values
@@ -16,6 +18,7 @@ from ._lengths import has_percentage, resolve_non_pct_length
 from .intrinsic import IntrinsicSizes, compute_intrinsic_sizes
 
 _MAX_FINITE = 1e12
+_interval_end = itemgetter(1)
 
 # CSS 2.2 §17.6.2.1 border style priority (higher wins).
 _BORDER_STYLE_RANK: dict[str, int] = {
@@ -1130,6 +1133,24 @@ def _resolve_collapsed_borders(
 # ---------------------------------------------------------------------------
 
 
+def _widest_border(
+    line: Sequence[tuple[int, int, _BorderCandidate]], start: int, end: int
+) -> float:
+    """The widest border on ``line`` between ``start`` and ``end``.
+
+    The intervals of a line are sorted and do not overlap, so the first one is
+    found by bisection: a column line has one per row, and looking at all of
+    them for every cell would be quadratic.
+    """
+    widest = 0.0
+    for i in range(bisect.bisect_right(line, start, key=_interval_end), len(line)):
+        first, _, cand = line[i]
+        if first >= end:
+            break
+        widest = max(widest, cand[1])
+    return widest
+
+
 def _apply_collapsed_cell_borders(
     all_cells: list[_GridCell],
     num_rows: int,
@@ -1143,50 +1164,10 @@ def _apply_collapsed_cell_borders(
         r1 = min(num_rows, r0 + cell.rowspan)
         c0 = cell.col
         c1 = min(num_cols, c0 + cell.colspan)
-        cell.bor_l = (
-            max(
-                (
-                    cand[1]
-                    for a, b, cand in v_by_line.get(c0, ())
-                    if not (b <= r0 or a >= r1)
-                ),
-                default=0.0,
-            )
-            * 0.5
-        )
-        cell.bor_r = (
-            max(
-                (
-                    cand[1]
-                    for a, b, cand in v_by_line.get(c1, ())
-                    if not (b <= r0 or a >= r1)
-                ),
-                default=0.0,
-            )
-            * 0.5
-        )
-        cell.bor_t = (
-            max(
-                (
-                    cand[1]
-                    for a, b, cand in h_by_line.get(r0, ())
-                    if not (b <= c0 or a >= c1)
-                ),
-                default=0.0,
-            )
-            * 0.5
-        )
-        cell.bor_b = (
-            max(
-                (
-                    cand[1]
-                    for a, b, cand in h_by_line.get(r1, ())
-                    if not (b <= c0 or a >= c1)
-                ),
-                default=0.0,
-            )
-            * 0.5
-        )
+        cell.bor_l = _widest_border(v_by_line.get(c0, ()), r0, r1) * 0.5
+        cell.bor_r = _widest_border(v_by_line.get(c1, ()), r0, r1) * 0.5
+        cell.bor_t = _widest_border(h_by_line.get(r0, ()), c0, c1) * 0.5
+        cell.bor_b = _widest_border(h_by_line.get(r1, ()), c0, c1) * 0.5
 
 
 def _distribute_table_height(
