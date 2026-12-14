@@ -469,3 +469,52 @@ def test_limits_on_a_sized_image(style, size) -> None:
 def test_a_given_size_of_zero_beside_a_view_box() -> None:
     size = svg_natural_size(_svg('width="0" height="80" viewBox="0 0 10 100"'))
     assert size == NaturalSize(0, None, 0.1)
+
+
+# A 200 by 100 image and how Chrome sizes it as an item. None of these squash it.
+@pytest.mark.parametrize(
+    ("container", "item", "expected"),
+    [
+        # ``normal`` stretches in flex, and a definite height gives the width.
+        ("flex;width:500px;height:60px", "", (120, 60)),
+        ("flex;width:500px;height:60px", "align-self:center", (200, 100)),
+        ("flex;width:500px;height:60px", "margin:auto 0", (200, 100)),
+        ("flex;width:500px;height:60px", "max-height:40px", (80, 40)),
+        ("flex;width:500px;height:60px", "width:50px", (50, 60)),
+        (
+            "flex;width:500px;height:60px",
+            "box-sizing:border-box;padding:5px",
+            (110, 60),
+        ),
+        ("flex;width:500px;flex-direction:column", "", (500, 250)),
+        ("flex;width:500px;flex-direction:column", "align-self:start", (200, 100)),
+        # An enlarged image may shrink to its own width, and no further.
+        ("flex;width:100px", "width:400px;align-self:start", (200, 100)),
+        # ``normal`` keeps the size in grid, ``stretch`` does not.
+        ("grid;width:500px;grid:60px/300px", "", (200, 100)),
+        ("grid;width:500px;grid:60px/300px", "align-self:stretch", (120, 60)),
+        ("grid;width:500px;grid:60px/300px", "justify-self:stretch", (300, 150)),
+        ("grid;width:500px;grid:60px/300px", "place-self:stretch", (300, 60)),
+    ],
+)
+def test_stretched_items(
+    container: str, item: str, expected: tuple[float, float]
+) -> None:
+    body = f"<div style='display:{container}'><img src=a.png style='{item}'></div>"
+    assert _size(body, PNG) == expected
+
+
+def test_an_auto_height_row_stretches_an_image_to_its_tallest_item() -> None:
+    body = (
+        "<div style='display:flex;width:500px'><img src=a.png>"
+        "<div style='width:20px;height:180px'></div></div>"
+    )
+    assert _size(body, PNG) == (200, 180)
+
+
+def test_a_huge_svg_attribute_is_not_parsed() -> None:
+    started = time.perf_counter()
+    for name in ("width", "height", "viewBox"):
+        size = svg_natural_size(_svg(f'{name}="{"(" * 900_000}"'))
+        assert size == NaturalSize(None, None, None)
+    assert time.perf_counter() - started < 1.0

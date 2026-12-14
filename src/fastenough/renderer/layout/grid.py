@@ -1527,6 +1527,10 @@ class _GridItemState:
     justify_self: str = "normal"
     align_self: str = "normal"
     used_w: float = 0.0
+    # The limits of the width, and whether it fills the column area.
+    min_w: float = 0.0
+    max_w: float | None = None
+    stretched_w: bool = False
     used_h: float = 0.0
     used_def_h: float | None = None
     frame: Any = None
@@ -2243,12 +2247,18 @@ def layout_grid_container(
         mar_r_val = gs.mar_r or 0.0
         j_kw, _ = _parse_alignment(gs.justify_self)
         can_stretch_h = (
-            not isinstance(item, ReplacedBox)
-            and spec_w is None
+            spec_w is None
             and gs.mar_l is not None
             and gs.mar_r is not None
-            and j_kw in ("normal", "stretch")
+            # An image keeps its size unless it is told to stretch (Grid §6.2).
+            and (
+                j_kw == "stretch"
+                or (j_kw == "normal" and not isinstance(item, ReplacedBox))
+            )
         )
+        gs.stretched_w = can_stretch_h
+        gs.min_w = min_w or 0.0
+        gs.max_w = max_w
         if spec_w is not None:
             gs.used_w = _clamp(spec_w, min_w or 0.0, max_w)
         elif can_stretch_h:
@@ -2447,11 +2457,13 @@ def layout_grid_container(
         mar_b_val = gs.mar_b or 0.0
         a_kw, _ = _parse_alignment(gs.align_self)
         can_stretch_v = (
-            not isinstance(gs.box, ReplacedBox)
-            and spec_h is None
+            spec_h is None
             and gs.mar_t is not None
             and gs.mar_b is not None
-            and a_kw in ("normal", "stretch")
+            and (
+                a_kw == "stretch"
+                or (a_kw == "normal" and not isinstance(gs.box, ReplacedBox))
+            )
         )
         if spec_h is not None:
             target_h = _clamp(spec_h, min_h or 0.0, max_h)
@@ -2463,6 +2475,15 @@ def layout_grid_container(
                 max_h,
             )
             target_def_h = target_h
+            if (
+                isinstance(gs.box, ReplacedBox)
+                and gs.box.natural.ratio is not None
+                and istyle["width"] == "auto"
+                and not gs.stretched_w
+            ):
+                # The width follows from the stretched height. The tracks were
+                # sized before it was known and are not sized again.
+                gs.used_w = _clamp(target_h * gs.box.natural.ratio, gs.min_w, gs.max_w)
         else:
             target_h = _clamp(gs.used_h, min_h or 0.0, max_h)
             target_def_h = None

@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Floats at the start of a page or after an empty block are placed as browsers do, also with `clear` after them.
 - An empty `overflow: hidden` or `flow-root` block no longer lets its own margins collapse through it.
 - An image with `width` or `height` set keeps that size when a `min-*` or `max-*` limits the other one, and a minimum above the maximum wins, as CSS 2.2 §10.4 says.
+- An image that is a flex or grid item stretches as in browsers: by default in flex, and with `stretch` in grid, with its other size following its ratio. An enlarged image in a flex row can shrink to its own width.
 - `image-set()` chooses for the resolution of the resolver's `MediaContext`, not always for 1.
 - Layout time of a table with collapsed borders grows with its size, not with the square of its row count.
 

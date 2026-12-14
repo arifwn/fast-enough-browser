@@ -24,6 +24,8 @@ _ROOT = "http://www.w3.org/2000/svg svg"
 _MAX_PROLOG = 1 << 20
 # How much the entities of one file may expand to, at worst.
 _MAX_EXPANSION = 1 << 20
+# No real ``width``, ``height`` or ``viewBox`` is longer.
+_MAX_ATTRIBUTE = 1024
 _SPACE = "\t\n\f\r "
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _SEPARATOR = re.compile("[\t\n\f\r ]*,[\t\n\f\r ]*|[\t\n\f\r ]+")
@@ -82,7 +84,7 @@ def _root_attributes(data: bytes) -> dict[str, str] | None:
 
 def _length(value: str | None) -> float | None:
     """A ``width`` or ``height`` attribute in pixels, ``None`` without one."""
-    if value is None:
+    if value is None or len(value) > _MAX_ATTRIBUTE:
         return None
     items = [
         item
@@ -100,7 +102,7 @@ def _length(value: str | None) -> float | None:
 
 
 def _view_box_ratio(value: str | None) -> float | None:
-    if value is None:
+    if value is None or len(value) > _MAX_ATTRIBUTE:
         return None
     parts = _SEPARATOR.split(value.strip(_SPACE), maxsplit=4)
     if len(parts) != 4 or not all(_NUMBER.fullmatch(part) for part in parts):

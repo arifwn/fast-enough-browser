@@ -678,7 +678,6 @@ def layout_flex_container(
             align_kw in ("stretch", "normal")
             and raw_cross_spec == "auto"
             and cross_margins_non_auto
-            and (not isinstance(item, ReplacedBox) or raw_align == "stretch")
         )
 
         # Main-axis constraints and flex base size.
@@ -705,7 +704,9 @@ def layout_flex_container(
         if not is_row:
             if ist.spec_cross is not None:
                 tentative_col_w = ist.spec_cross
-            elif ist.can_stretch:
+            elif ist.can_stretch and (
+                is_single_line or not isinstance(item, ReplacedBox)
+            ):
                 tentative_col_w = _clamp(
                     max(0.0, container_w - ist.cross_chrome - cross_mar_sum),
                     ist.min_cross,
@@ -734,14 +735,32 @@ def layout_flex_container(
             measurer,
             horizontal=is_row,
         )
+        rep_main = 0.0
+        if is_row and isinstance(item, ReplacedBox):
+            ratio = item.natural.ratio
+            if (
+                is_single_line
+                and container_def_h is not None
+                and ist.can_stretch
+                and ratio is not None
+                and raw_main_spec == "auto"
+            ):
+                # The stretched height is definite (§9.8), so the width
+                # follows from it and the image keeps its ratio.
+                rep_main = ratio * _clamp(
+                    max(0.0, container_def_h - ist.cross_chrome - cross_mar_sum),
+                    ist.min_cross,
+                    ist.max_cross,
+                )
+            else:
+                rep_main, _ = compute_replaced_size(
+                    item, container_w, container_def_h, measurer
+                )
         if resolved_basis is not None:
             ist.base_size = resolved_basis
         elif is_row:
             if isinstance(item, ReplacedBox):
-                rep_w, _ = compute_replaced_size(
-                    item, container_w, container_def_h, measurer
-                )
-                ist.base_size = rep_w
+                ist.base_size = rep_main
             else:
                 assert intr is not None
                 if effective_basis == "min-content":
@@ -793,10 +812,14 @@ def layout_flex_container(
             else:
                 if is_row:
                     if isinstance(item, ReplacedBox):
-                        rep_w, _ = compute_replaced_size(
-                            item, container_w, container_def_h, measurer
-                        )
-                        content_sugg = rep_w
+                        content_sugg = rep_main
+                        if raw_main_spec != "auto":
+                            # The content's own width, not the ``width`` set.
+                            natural = item.natural
+                            if natural.ratio and ist.spec_cross is not None:
+                                content_sugg = ist.spec_cross * natural.ratio
+                            elif natural.width is not None:
+                                content_sugg = natural.width
                     else:
                         assert intr is not None
                         content_sugg = intr.min_content
