@@ -31,6 +31,7 @@ from fastenough.renderer.images import (
     decode_gif,
     decode_jpeg,
     decode_png,
+    decode_webp,
 )
 from fastenough.renderer.layout.block import layout_block_tree
 from fastenough.renderer.paint import paint_box_tree
@@ -261,6 +262,16 @@ def main(argv: list[str] | None = None) -> int:
         f"Decode(gif): {gif_t * 1000:7.2f} ms "
         f"({animation.width}x{animation.height}, {len(gif):,} bytes)"
     )
+
+    for label, kind in (("wpy", "lossy"), ("wpl", "lossless")):
+        webp = Path(__file__).parent / "data/webp" / f"photo-{kind}.webp"
+        data = webp.read_bytes()
+        webp_t, picture = _best_of(lambda data=data: decode_webp(data))
+        assert isinstance(picture, DecodedImage)
+        print(
+            f"Decode({label}): {webp_t * 1000:7.2f} ms "
+            f"({picture.width}x{picture.height} {kind}, {len(data):,} bytes)"
+        )
 
     art_img = Image(160, 120, bytes(photo_rgba[: 160 * 120 * 4]))
     art_t, _ = _best_of(

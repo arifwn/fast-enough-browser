@@ -172,7 +172,7 @@ except ProgressCancelled:
 
 The layout engine covers block and inline layout, floats, positioning (`relative`, `absolute`, `fixed`, `sticky`) with `z-index` stacking, flexbox, tables and CSS grid, HTML presentational attributes such as `bgcolor`, `width` and `<center>`, and form controls (text inputs, buttons, check boxes, radio buttons, `<select>`, `<textarea>`, file, range and color inputs, `<progress>` and `<meter>`), drawn in the state their attributes describe, and a `<legend>` on the border of its `<fieldset>`.
 
-`Page` takes a `loader`, a function that returns the bytes of a URL (or `None` when it cannot). The page uses it for `<link rel="stylesheet">` sheets and `<img>` images (PNG, JPEG and GIF, the first frame of an animation; `srcset` and `<picture>` choose which one); `data:` URLs are decoded without it. `fastenough` never touches the network on its own, so the loader decides where files come from: a dictionary, a directory, a cache, or HTTP.
+`Page` takes a `loader`, a function that returns the bytes of a URL (or `None` when it cannot). The page uses it for `<link rel="stylesheet">` sheets and `<img>` images (PNG, JPEG, GIF and WebP, the first frame of an animation; `srcset` and `<picture>` choose which one); `data:` URLs are decoded without it. `fastenough` never touches the network on its own, so the loader decides where files come from: a dictionary, a directory, a cache, or HTTP.
 
 ```python
 import pathlib
@@ -300,7 +300,7 @@ From the command line: `python tools/render.py page.html --text --images braille
 
 ## What is not there yet
 
-- Image formats other than PNG, JPEG and GIF (WebP; SVG images only take their space), animation, gradients
+- Image formats other than PNG, JPEG, GIF and WebP (SVG images only take their space), animation, gradients
 - TrueType fonts and anti-aliased text (text uses the bundled Spleen bitmap font)
 - Painting of `opacity`, `transform`, `filter` and `clip-path` (they create stacking contexts but are not drawn yet), non-solid border styles
 - Grid `subgrid`, vertical writing modes, bidirectional text, fragmentation (paged output)

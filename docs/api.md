@@ -205,7 +205,7 @@ What the engine is doing while a call runs, and a way to stop it ([ADR 0020](adr
 | `ProgressCancelled` | Raised by a callback to stop the call that is running. A `BaseException`. | 0.x |
 | `ProgressLog` | A callback that keeps finished work: `ProgressLog(forward=None)`, `entries`, `slowest(count=10)`. Each entry has `work`, `resource`, `id`, `parent`, `elapsed`, `own`, `error`. | 0.x |
 
-The keyword `progress=None` is taken by `dom.parse`, `dom.parse_bytes`, `css.document_stylesheets`, `css.parse_stylesheet` and `renderer.Page`, which pass it a `ProgressEvent`. `renderer.decode_image`, `decode_png`, `decode_jpeg` and `decode_gif` take a different function, `progress(done, total)`, and `DecodeRequest.progress` hands it to a decoder.
+The keyword `progress=None` is taken by `dom.parse`, `dom.parse_bytes`, `css.document_stylesheets`, `css.parse_stylesheet` and `renderer.Page`, which pass it a `ProgressEvent`. `renderer.decode_image`, `decode_png`, `decode_jpeg`, `decode_gif` and `decode_webp` take a different function, `progress(done, total)`, and `DecodeRequest.progress` hands it to a decoder.
 
 ## `fastenough.renderer`
 
@@ -220,9 +220,10 @@ The keyword `progress=None` is taken by `dom.parse`, `dom.parse_bytes`, `css.doc
 | `Image`, `ImageDecodeError`, `scale_image`, `decode_png`, `encode_png`, `write_png` | Pure Python PNG decoder/encoder (`zlib` + `struct`), deterministic integer image scaling, and immutable RGBA `Image`. | 0.x |
 | `decode_jpeg` | Pure Python Huffman JPEG decoder, sequential and progressive (SOF0, SOF1 and SOF2, 8-bit), with the EXIF orientation applied. | 0.x |
 | `decode_gif` | Pure Python GIF87a/GIF89a decoder returning every frame composited, with durations and the loop count. | 0.x |
+| `decode_webp` | Pure Python WebP decoder: lossy, lossless and alpha, always one frame (the first of an animation). Matches `dwebp -nofancy -nodither`. | 0.x |
 | `ImageDecoder`, `decode_image` | Protocol for replaceable image decoders, and the function that picks one (the caller's first, then `BUILTIN_DECODERS`). | 0.x |
 | `DecodedImage`, `ImageFrame`, `DecodeRequest` | A decoder's result (composited frames and `loop_count`) and its limits and MIME type. | 0.x |
-| `PngDecoder`, `JpegDecoder`, `GifDecoder`, `BUILTIN_DECODERS` | The built-in decoders behind the same protocol. | 0.x |
+| `PngDecoder`, `JpegDecoder`, `GifDecoder`, `WebpDecoder`, `BUILTIN_DECODERS` | The built-in decoders behind the same protocol. | 0.x |
 | `UnsupportedImageError`, `ImageLoadError` | No decoder handles an image; an image's data could not be obtained. | 0.x |
 | `Resource` | See `fastenough.utils.resource`. | 0.x |
 | `TextBackend` | Render a `Page` into a `TextGrid` of styled character cells (`overflow="grow"` or `"wrap"`, `images=`, `max_rows`, `max_width`, `max_cells`, `max_image_cells`). | 0.x |

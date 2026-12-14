@@ -19,6 +19,7 @@ from .frames import DecodedImage, ImageFrame
 from .gif import decode_gif
 from .jpeg import decode_jpeg
 from .png import decode_png
+from .webp import decode_webp
 
 __all__ = [
     "BUILTIN_DECODERS",
@@ -30,6 +31,7 @@ __all__ = [
     "JpegDecoder",
     "PngDecoder",
     "UnsupportedImageError",
+    "WebpDecoder",
     "decode_image",
 ]
 
@@ -136,10 +138,32 @@ class GifDecoder:
         )
 
 
+class WebpDecoder:
+    """The built-in WebP decoder, over :func:`decode_webp`.
+
+    It returns one frame whatever ``request.max_frames`` says: of an animated
+    file the first one, also when ``max_frames`` is ``None``, which elsewhere
+    means every frame.
+    """
+
+    mime_types: Collection[str] = ("image/webp",)
+
+    def matches(self, header: bytes) -> bool:
+        """Whether ``header`` starts a RIFF file of the WebP form."""
+        return header[:4] == b"RIFF" and header[8:12] == b"WEBP"
+
+    def decode(self, data: bytes, request: DecodeRequest) -> DecodedImage:
+        """Decode the picture, or the first frame, of ``data``."""
+        return decode_webp(
+            data, max_pixels=request.max_pixels, progress=request.progress
+        )
+
+
 BUILTIN_DECODERS: tuple[ImageDecoder, ...] = (
     PngDecoder(),
     JpegDecoder(),
     GifDecoder(),
+    WebpDecoder(),
 )
 BUILTIN_MIME_TYPES = frozenset(
     mime for decoder in BUILTIN_DECODERS for mime in decoder.mime_types

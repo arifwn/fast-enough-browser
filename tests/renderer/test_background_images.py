@@ -312,8 +312,8 @@ def test_background_image_set_picks_an_option_and_scales_2x() -> None:
     png = _solid_png(8, 8, (255, 0, 0, 255))
     html = (
         "<style>body { margin: 0; } div { width: 16px; height: 16px;"
-        ' background-repeat: no-repeat; background-image: image-set("x.webp"'
-        ' type("image/webp"), "a.png" 2x type("image/png")) }</style><div></div>'
+        ' background-repeat: no-repeat; background-image: image-set("x.avif"'
+        ' type("image/avif"), "a.png" 2x type("image/png")) }</style><div></div>'
     )
     loaded = []
 

@@ -19,7 +19,7 @@ In scope:
   - Terminal graphics encoders (`renderer.terminal`): the kitty graphics protocol, iTerm2 inline images and sixel, as pure functions from an RGBA image and a cell placement to escape sequences ([ADR 0017](../adr/0017-terminal-output-in-renderer.md)).
   - `Surface` protocol: implemented by `ui` shells to draw with native or toolkit primitives (for example hardware-accelerated rectangles and native text).
 - Hit testing (which element is at a point), needed by `ui` for clicks and hover.
-- Image decoding in pure Python for the formats a browser needs most: PNG (stdlib `zlib`), JPEG (sequential and progressive) and GIF (with all frames). Decoders can be swapped for native ones by `ui`.
+- Image decoding in pure Python for the formats a browser needs most: PNG (stdlib `zlib`), JPEG (sequential and progressive), GIF (with all frames) and WebP (lossy, lossless and alpha; the first frame of an animation). Decoders can be swapped for native ones by `ui`.
 
 Out of scope:
 
@@ -134,7 +134,21 @@ The caller's decoders are asked before the built-in ones. The bytes decide first
 
 `Page.image_errors` maps the resolved URL of each failed image to its exception, and one warning per URL goes to the `fastenough.renderer` logger. The stored exceptions carry no traceback, since its frames would keep the page alive; the logger has it at debug level. It covers decoding errors and unsupported formats (`ImageDecodeError`, `UnsupportedImageError`), loader exceptions, a loader that returns `None` (`ImageLoadError`) or something that is not bytes, and malformed `data:` URLs. An empty `src`, and external images of a page without a loader, are not failures. Images load lazily, so the dictionary is complete after a layout with images (`<img>`) and `display_list()` (background images too).
 
-An example adapter over Pillow, which is not a dependency of `fastenough`:
+### The built-in WebP decoder
+
+`decode_webp` and `WebpDecoder` read lossy (`VP8 `, with or without `ALPH`), lossless (`VP8L`) and extended (`VP8X`) files. Its reference is libwebp 1.6, `dwebp -nofancy -nodither`, whose pixels it gives exactly; where a file is unusual it does what Chrome does. Both pixel limits, on the canvas and on the stored picture, are checked before anything is decoded.
+
+Known differences:
+
+- **Chroma** of lossy pictures is replicated, as in the JPEG decoder. Chrome and `dwebp` by default interpolate it, so colours differ slightly along sharp edges of colour.
+- **Animation:** only the first frame, placed on a transparent canvas, with its duration and the file's loop count. The result has one frame also when `max_frames` is `None`, which elsewhere means every frame. The frames after it are not read, so damage there goes unnoticed (Chrome rejects such a file).
+- **ICC profiles** are not applied.
+- **Orientation** in `EXIF` is not applied, unlike JPEG. Chrome does not apply it either.
+- **Broken files** raise `ImageDecodeError`, also where Chrome shows a blank or partial picture, such as for a short `ALPH` chunk. A chunk is never read past its size; `dwebp` does so for some damaged files.
+- `ALPH` in a file whose `VP8X` lacks the alpha flag is ignored for a still picture, as in Chrome (`dwebp` applies it). The alpha of `VP8L` pixels is used whatever the flags say.
+- A `VP8X` file with a second picture is an error; in a simple file, what follows the first picture is not decoded.
+
+Pure Python takes about 2 s per megapixel for a lossy photo and 1 to 2 s for a lossless one. A native decoder can take its place. An example adapter over Pillow, which is not a dependency of `fastenough`, and which wins over the built-in decoder:
 
 ```python
 import io
@@ -242,6 +256,10 @@ fastenough/renderer/
     frames.py          DecodedImage and ImageFrame
     png.py             PNG decoder and write_png
     gif.py             GIF decoder with all frames
+    webp.py            WebP decoder: container, alpha, animation
+    _vp8.py            lossy WebP (VP8 key frames, RFC 6386)
+    _vp8_tables.py     its tables, from the RFC
+    _vp8l.py           lossless WebP (VP8L, RFC 9649)
     jpeg.py            sequential and progressive JPEG decoder
     scale.py           deterministic integer image cropping and scaling
   terminal/            kitty, iTerm2 and sixel encoders (ADR 0017)
@@ -275,7 +293,7 @@ Silence longer than half a second remains possible:
 
 ## Current state
 
-Steps 1a, 1b, 1c, 1d, 2a, 2b, 2c, 3, 4, and 5 are implemented (`geometry.py`, `fonts/metrics.py`, `fonts/bitmap.py` with Spleen 2.3.0 `.bdf.gz` data, `boxes.py`, `_stacking.py`, `layout/text.py`, `layout/intrinsic.py`, `layout/float.py`, `layout/position.py`, `layout/flex.py`, `layout/table.py`, `layout/grid.py`, `layout/inline.py`, `layout/replaced.py`, `layout/block.py`, `display_list.py` including `DrawTiledImage`, `paint.py`, `page.py`, `backends/text.py`, `backends/cellart.py`, `backends/raster.py`, `images/decoder.py`, `images/frames.py`, `images/png.py`, `images/jpeg.py`, `images/gif.py`, `images/scale.py`, `terminal/kitty.py`, `terminal/iterm2.py`, `terminal/sixel.py`, `terminal/grid.py`); `backends/surface.py` remains scaffolded with docstrings only. `tests/test_dependencies.py` checks that `renderer` imports nothing outside the standard library, `css`, `dom` and `utils`.
+Steps 1a, 1b, 1c, 1d, 2a, 2b, 2c, 3, 4, and 5 are implemented (`geometry.py`, `fonts/metrics.py`, `fonts/bitmap.py` with Spleen 2.3.0 `.bdf.gz` data, `boxes.py`, `_stacking.py`, `layout/text.py`, `layout/intrinsic.py`, `layout/float.py`, `layout/position.py`, `layout/flex.py`, `layout/table.py`, `layout/grid.py`, `layout/inline.py`, `layout/replaced.py`, `layout/block.py`, `display_list.py` including `DrawTiledImage`, `paint.py`, `page.py`, `backends/text.py`, `backends/cellart.py`, `backends/raster.py`, `images/decoder.py`, `images/frames.py`, `images/png.py`, `images/jpeg.py`, `images/gif.py`, `images/webp.py`, `images/_vp8.py`, `images/_vp8l.py`, `images/scale.py`, `terminal/kitty.py`, `terminal/iterm2.py`, `terminal/sixel.py`, `terminal/grid.py`); `backends/surface.py` remains scaffolded with docstrings only. `tests/test_dependencies.py` checks that `renderer` imports nothing outside the standard library, `css`, `dom` and `utils`.
 
 ## Roadmap
 
@@ -302,7 +320,7 @@ Since css step 11e, quirks mode drops quirky margins (default margins from the u
    - 6c-3. ~~The remaining controls: `<input>` types `file`, `range` and `color`, `<progress>`, `<meter>`, and the `<legend>` of a `<fieldset>` on its border.~~ Done (`css/data/default_css/html.css`, `utils/microsyntax.py`, `renderer/forms.py`, `renderer/widgets.py`, `renderer/layout/control.py`, `renderer/layout/fieldset.py`, `renderer/boxes.py`, `renderer/layout/block.py`, `renderer/layout/flex.py`, `renderer/layout/grid.py`, `renderer/layout/intrinsic.py`, `renderer/paint.py`, `tests/renderer/test_forms.py`, `tests/renderer/test_fieldset.py`, `tests/utils/test_microsyntax.py`, `tests/css/test_default_stylesheet.py`).
    - 6c-3b. ~~Progress reports and cancellation ([ADR 0020](../adr/0020-progress-reports-and-cancellation.md)) in `utils`, `dom`, `css` and `renderer`, with `ProgressLog` and `tools/render.py --progress`, after `css` step 11e. Steps after it report their own slow work.~~ Done (`utils/progress.py`, `dom/html/treebuilder.py`, `css/tokenizer.py`, `css/parser.py`, `css/stylesheet.py`, `css/document.py`, `renderer/page.py`, `renderer/boxes.py`, `renderer/paint.py`, `renderer/layout/block.py`, `renderer/layout/inline.py`, `renderer/layout/intrinsic.py`, `renderer/layout/position.py`, `renderer/backends/raster.py`, `renderer/backends/text.py`, `renderer/backends/cellart.py`, `renderer/images/decoder.py`, `renderer/images/png.py`, `renderer/images/jpeg.py`, `renderer/images/gif.py`, `renderer/images/scale.py`, `tools/render.py`, `tests/conftest.py`, `tests/utils/test_progress.py`, `tests/dom/test_progress.py`, `tests/css/test_progress.py`, `tests/renderer/test_progress.py`, `tests/test_render_tool.py`, `tests/test_public_api.py`, `tests/test_dependencies.py`).
    - 6c-3c. ~~Responsive images: `srcset` and `sizes` on `<img>`, `<picture>` with `<source media type>`, choosing by viewport and device pixel ratio and only among types that have a decoder, and the natural size of an SVG image (`width`, `height`, `viewBox`) for layout, even before 6e can paint it. Many pages give their pictures only in `srcset`.~~ Done (`css/media.py`, `renderer/_sources.py`, `renderer/_svg.py`, `renderer/__init__.py`, `renderer/geometry.py`, `renderer/boxes.py`, `renderer/page.py`, `renderer/paint.py`, `renderer/backends/text.py`, `renderer/layout/replaced.py`, `renderer/layout/intrinsic.py`, `renderer/layout/flex.py`, `renderer/layout/grid.py`, `renderer/layout/position.py`, `tests/renderer/test_image_sources.py`, `tests/renderer/test_natural_size.py`, `tests/renderer/test_progress.py`, `tests/renderer/test_grid.py`).
-   - 6c-3d. A pure Python WebP decoder: lossy (VP8), lossless (VP8L) and the extended container (VP8X) with alpha, replaceable like the other decoders (ADR 0019), with both pixel limits checked before decoding and progress reports (ADR 0020).
+   - 6c-3d. ~~A pure Python WebP decoder: lossy (VP8), lossless (VP8L) and the extended container (VP8X) with alpha, replaceable like the other decoders (ADR 0019), with both pixel limits checked before decoding and progress reports (ADR 0020).~~ Done (`renderer/images/webp.py`, `renderer/images/_vp8.py`, `renderer/images/_vp8_tables.py`, `renderer/images/_vp8l.py`, `renderer/images/decoder.py`, `renderer/images/__init__.py`, `renderer/__init__.py`, `tools/bench_render.py`, `tools/data/webp/`, `tests/renderer/test_webp.py`, `tests/renderer/test_adversarial.py`, `tests/renderer/test_progress.py`, `tests/renderer/test_image_sources.py`, `tests/renderer/test_background_images.py`, `tests/renderer/data/webp/`, `THIRD_PARTY_NOTICES`). The first frame of an animation only.
    - 6c-4. Text and layout CSS that real pages use, after `css` steps 11a and 11b: inline `vertical-align`, `letter-spacing` and `word-spacing`, `text-overflow` and line clamping, `text-wrap` and the split `white-space`, `aspect-ratio`, `counter()` in `content`, `stretch` and the intrinsic keywords in `min-width` of flex and grid items. Likely two steps.
    - 6d. An anti-aliased path filler, the base for rounded corners, SVG and TrueType glyphs: paths of lines and curves, both fill rules, strokes (joins, caps, dashes), affine transforms and a `DrawPath` display list command. The filler is replaceable under the ADR 0019 rule.
    - 6d-2. Painting that uses the path filler: border styles first (a `groove` border is drawn solid today, so a default `<fieldset>` is almost invisible), then rounded corners, outlines, gradients with `background-clip: text` and `-webkit-text-fill-color`, shadows, group `opacity`, and `transform`. Likely two or three steps, and container queries (`css` step 11c) follow.

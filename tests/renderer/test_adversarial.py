@@ -1291,3 +1291,47 @@ def test_decode_gif_scales_linearly_with_frames() -> None:
     assert large_t < small_t * 6.0, (
         f"4x GIF frames took {large_t / small_t:.2f}x as long"
     )
+
+
+def _riff_webp(tag: bytes, payload: bytes) -> bytes:
+    body = b"WEBP" + tag + len(payload).to_bytes(4, "little") + payload
+    body += bytes(len(payload) & 1)
+    return b"RIFF" + len(body).to_bytes(4, "little") + body
+
+
+def _noise_vp8l(width: int, height: int) -> bytes:
+    """A lossless picture of two colours at random, one bit a pixel."""
+    value = 0
+    count = 0
+    fields = [(width - 1, 14), (height - 1, 14), (0, 4), (0, 3)]
+    # Green has the symbols 10 and 200, red, blue, alpha and distance one each.
+    fields += [(1, 1), (1, 1), (1, 1), (10, 8), (200, 8)]
+    fields += [(1, 1), (0, 1), (1, 1), (7, 8)] * 3 + [(1, 1), (0, 1), (0, 1), (0, 1)]
+    for field, bits in fields:
+        value |= field << count
+        count += bits
+    value |= random.Random(1).getrandbits(width * height) << count
+    body = value.to_bytes((count + width * height + 7) // 8, "little")
+    return _riff_webp(b"VP8L", b"\x2f" + body)
+
+
+def _zero_vp8(width: int, height: int) -> bytes:
+    """A lossy picture from partitions of zeros: every boolean reads as 0.
+
+    That is subblock prediction in every macroblock, without coefficients.
+    """
+    size = width * height // 4 + 1000
+    tag = (1 << 4 | size << 5).to_bytes(3, "little")
+    dimensions = width.to_bytes(2, "little") + height.to_bytes(2, "little")
+    return _riff_webp(b"VP8 ", tag + b"\x9d\x01\x2a" + dimensions + bytes(2 * size))
+
+
+@pytest.mark.parametrize("make", [_noise_vp8l, _zero_vp8], ids=["vp8l", "vp8"])
+def test_decode_webp_scales_linearly_with_area(make) -> None:
+    small = make(256, 128)
+    large = make(256, 512)
+    assert renderer.decode_webp(large).height == 512
+    small_t, large_t = _best_times(renderer.decode_webp, small, large, runs=3)
+    assert large_t < small_t * 6.0, (
+        f"4x WebP area decode took {large_t / small_t:.2f}x as long"
+    )

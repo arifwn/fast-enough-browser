@@ -254,7 +254,7 @@ def test_media_helpers() -> None:
         ("<source srcset=200.png type=image/png>", "200.png"),
         ("<source srcset=200.png type=' IMAGE/PNG ; a=b'>", "200.png"),
         ("<source srcset=200.png type=''>", "200.png"),
-        ("<source srcset=200.png type=image/webp>", "100.png"),
+        ("<source srcset=200.png type=image/avif>", "100.png"),
         ("<source srcset=200.png type=image/svg+xml>", "100.png"),
         ("<source srcset=200.png type=foo>", "100.png"),
         ("<source srcset=200.png type='image/png foo'>", "100.png"),

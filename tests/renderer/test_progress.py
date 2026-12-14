@@ -3,6 +3,7 @@
 import base64
 import dataclasses
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -40,7 +41,14 @@ CANCEL_HTML = (
     f"<img src='{DATA_URL}'><p style='height:2px;background:url(bg.png)'></p>"
     "<img srcset='s.png 2x'><picture><source srcset=p.png><img></picture>"
     "<img src=v.svg alt=v><img src=w.svg>"
+    "<img src=lossy.webp><img src=lossless.webp>"
 )
+_WEBP_DATA = Path(__file__).parent / "data" / "webp"
+# Lossy with alpha, and lossless with transforms: each reports from its loops.
+WEBP = {
+    "lossy.webp": (_WEBP_DATA / "alph--packed-gradient.webp").read_bytes(),
+    "lossless.webp": (_WEBP_DATA / "written-color-transform.webp").read_bytes(),
+}
 SVG = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 1"/>'
 
 
@@ -54,6 +62,8 @@ def load(url):
         return SVG
     if name.endswith(".png"):
         return b"not an image" if name == "broken.png" else RED
+    if name in WEBP:
+        return WEBP[name]
     return None
 
 
