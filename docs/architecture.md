@@ -18,8 +18,11 @@ The browser is assembled from modules that are useful on their own. Another proj
 
 - Full web compatibility. Standards are implemented incrementally, with the commonly used parts first.
 - Performance parity with C++ engines. "Fast enough" is the target: correct first, then optimized where profiling shows it matters.
-- Process isolation, sandboxing, and a multiprocess architecture. These matter for a browser exposed to hostile content and are recorded as future work. Until then, the browser should not be treated as safe for untrusted sites.
 - Media playback, WebGL, WebAssembly, and other large subsystems. They can be designed later as separate modules.
+
+## Security
+
+The engine (`dom`, `css`, `renderer`, `js`, `webapi`) will run in a sandboxed process without files, network or other programs, one per tab at first, while the browser process keeps those and never parses page content. Without a sandbox the browser refuses web pages unless a setting allows them ([ADR 0021](adr/0021-sandboxed-engine-process.md)). None of this is built yet. Until it is, the browser should not be treated as safe for untrusted sites.
 
 ## Modules
 
@@ -34,6 +37,7 @@ All modules live under the single `fastenough` package (see [ADR 0004](adr/0004-
 | `fastenough.js` | Engine-agnostic API (`js.api`) and the pure Python JavaScript engine. Optional native engine backends. | stdlib, `utils`. Native backends: their engine binding, behind an extra. |
 | `fastenough.webapi` | Bindings that expose `dom`, `net`, timers, `console`, etc. to any engine through `js.api`. | `dom`, `css`, `net`, `js.api`, `utils` |
 | `fastenough.renderer` | Style resolution, layout, painting to a display list, output backends. | stdlib, `utils`, `dom`, `css` |
+| `fastenough.sandbox` (planned) | Locks a process down, and runs the engine in one behind checked messages. See [ADR 0021](adr/0021-sandboxed-engine-process.md). | stdlib, `utils`, `dom`, `css`, `renderer`, `js`, `webapi` |
 | `fastenough.ui` | The standalone browser: windows, tabs, chrome, input, event loop, page lifecycle, platform shells and shell selection. | everything above, plus platform toolkits behind extras |
 | `fastenough.browser` | Launcher (`python -m fastenough.browser`, `feb`): parses the command line and runs the shell `ui` selects for the platform. See [ADR 0008](adr/0008-browser-launcher-module.md) and [ADR 0009](adr/0009-platform-shells-extras-and-discovery.md). | `ui` |
 
@@ -45,7 +49,8 @@ Arrows point from a module to what it depends on. Dependencies only point downwa
 
 ```
   browser   ──► ui
-  ui        ──► renderer, webapi, net, js, dom, css
+  ui        ──► sandbox, renderer, webapi, net, js, dom, css
+  sandbox   ──► renderer, webapi, js, dom, css
   webapi    ──► dom, css, net, js.api
   renderer  ──► dom, css
   dom       ──► css.selectors
@@ -58,6 +63,10 @@ Arrows point from a module to what it depends on. Dependencies only point downwa
 ```mermaid
 graph TD
   browser --> ui
+  ui --> sandbox
+  sandbox --> renderer
+  sandbox --> webapi
+  sandbox --> js
   ui --> renderer
   ui --> webapi
   ui --> net
@@ -145,4 +154,3 @@ Development tracks the latest CPython release (currently 3.15, pinned in `.tool-
 - The shape of the async API: a separate namespace (for example `fastenough.aio`), `async_` functions next to the sync ones, or only async-aware entry points at the I/O boundaries.
 - Whether `webapi` is its own top-level module or a subpackage (for example `fastenough.js.bindings`). A separate module is preferred because it depends on `dom`, which `js` must not.
 - How text shaping and fonts are handled without native dependencies (see [modules/renderer.md](modules/renderer.md)).
-- When to introduce process isolation for untrusted content.

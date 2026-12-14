@@ -43,6 +43,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0018](0018-presentational-hints-in-the-cascade.md) | Presentational hints in the cascade | Accepted |
 | [0019](0019-replaceable-components-and-image-decoders.md) | Replaceable components and image decoders | Accepted |
 | [0020](0020-progress-reports-and-cancellation.md) | Progress reports and cancellation | Accepted |
+| [0021](0021-sandboxed-engine-process.md) | The engine runs in a sandboxed process | Accepted |
 
 ## Template
 

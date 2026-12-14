@@ -67,6 +67,13 @@ realm.run_jobs()  # drain the microtask queue
 
 Value conversion rules (draft): JS `undefined`/`null` map to `js.Undefined`/`None`, numbers to `float` (and `int` when exact, configurable), strings to `str`, `BigInt` to `int`, `true`/`false` to `bool`. Objects stay as opaque `js.JSObject` handles that are valid only within their realm. Python callables become JS functions only when wrapped explicitly with `host_function`.
 
+## Security rules
+
+From [ADR 0021](../adr/0021-sandboxed-engine-process.md). They hold with and without the sandbox:
+
+1. A script never holds a Python object, only values of the engine's own types. A host object exposes the properties its specification lists and never falls back to `getattr`, so nothing leads a script to `__class__` or `__globals__`.
+2. Text from a page is never turned into Python source for `exec`, `eval` or `compile`. Compiling scripts to Python for speed needs its own ADR.
+
 ## Internal structure (planned)
 
 ```
