@@ -49,6 +49,7 @@ page = renderer.Page(
     url="https://example.com/",
     loader=loader,  # url -> bytes | str | (bytes, encoding) | Resource | None
     image_decoders=(),
+    progress=None,
 )
 # the box tree root; each box keeps its element, computed style and border-box Rect
 # optional keywords: width=, measurer=, force_wrap=False
@@ -127,6 +128,7 @@ class Surface(Protocol):
 - `mime_types`: lowercase essences, such as `("image/webp",)`.
 - `matches(header)`: whether the first 1,024 bytes (or fewer) are a format it decodes.
 - `decode(data, request)`: a `DecodedImage` whose frames are the full canvas, already composited. It returns at most `request.max_frames` frames (`Page` asks for one) and at most `request.max_pixels` pixels over all of them. Frames are returned upright, with the file's orientation applied. `duration_ms` is the file's own value; minimum delays, such as the 100 ms browsers give very short ones, are up to the player.
+- `request.progress`: `None`, or a `progress(done, total)` function (`total` may be `None`) that a decoder may call to say how far it is. It raises to cancel, so a decoder should let that pass; the engine raises it again if it does not. A decoder that ignores it works as before.
 
 The caller's decoders are asked before the built-in ones. The bytes decide first; the MIME type (from a `Resource` loader result or a `data:` URL) is used only when no decoder's `matches` accepts them. The chosen decoder is final: when it fails, the image is broken, and no other decoder is tried.
 
@@ -232,6 +234,27 @@ fastenough/renderer/
     sixel.py
 ```
 
+## Progress and cancellation
+
+`Page(..., progress=)` reports what it does ([ADR 0020](../adr/0020-progress-reports-and-cancellation.md)), and passes the callback on to `css.document_stylesheets`.
+
+| Work | Covers | Unit of the steps |
+| --- | --- | --- |
+| `style` | building the resolver and the box tree | elements |
+| `layout` | `layout_block_tree` | block boxes, once each |
+| `paint` | the display list; the raster drawing (`Page.paint`); the text drawing (`TextBackend.render`) | boxes; commands (with a total); boxes |
+| `fetch` | the loader call for an image, none for `data:` | none |
+| `decode-image` | everything after the fetch | what the decoder reports |
+
+Images are nested in the `style` or `paint` work that needed them. A cached layout or display list sends nothing; drawing on a raster target is not cached. After a callback raised, the same method can be called again: finished images stay cached, and nothing half done is kept. A `Page` is not for two threads at once, with or without progress.
+
+Silence longer than half a second remains possible:
+
+- in a loader, a user's decoder that does not report, or one call into C (`zlib`);
+- while `StyleResolver` indexes very large sheets;
+- during a full collection of Python's garbage collector, which took up to 0.8 s on pages of 50,000 elements and on 2 MB of text, and gave gaps of up to 1.2 s. The engine does not change the collector's settings;
+- in text mode, while one image is drawn on very few character rows.
+
 ## Current state
 
 Steps 1a, 1b, 1c, 1d, 2a, 2b, 2c, 3, 4, and 5 are implemented (`geometry.py`, `fonts/metrics.py`, `fonts/bitmap.py` with Spleen 2.3.0 `.bdf.gz` data, `boxes.py`, `_stacking.py`, `layout/text.py`, `layout/intrinsic.py`, `layout/float.py`, `layout/position.py`, `layout/flex.py`, `layout/table.py`, `layout/grid.py`, `layout/inline.py`, `layout/replaced.py`, `layout/block.py`, `display_list.py` including `DrawTiledImage`, `paint.py`, `page.py`, `backends/text.py`, `backends/cellart.py`, `backends/raster.py`, `images/decoder.py`, `images/frames.py`, `images/png.py`, `images/jpeg.py`, `images/gif.py`, `images/scale.py`, `terminal/kitty.py`, `terminal/iterm2.py`, `terminal/sixel.py`, `terminal/grid.py`); `backends/surface.py` remains scaffolded with docstrings only. `tests/test_dependencies.py` checks that `renderer` imports nothing outside the standard library, `css`, `dom` and `utils`.
@@ -259,7 +282,7 @@ Since css step 11e, quirks mode drops quirky margins (default margins from the u
    - 6c. ~~A GIF decoder with all frames.~~ Done (`renderer/images/gif.py`, `renderer/images/frames.py`, `renderer/images/decoder.py`, `renderer/images/__init__.py`, `renderer/__init__.py`, `tools/bench_render.py`, `tests/renderer/test_gif.py`, `tests/renderer/test_adversarial.py`, `tests/renderer/data/gif/`, `tests/test_public_api.py`).
    - 6c-2. ~~Form controls, still: text inputs, `<textarea>`, buttons, `<select>`, checkboxes and radio buttons as boxes with their browser default styles, intrinsic sizes, values, placeholders and checked states, in raster and text mode, plus glyphs for list markers that the bitmap font lacks. Editing, focus and clicking come later with `ui`.~~ Done (`css/data/default_css/html.css`, `renderer/forms.py`, `renderer/widgets.py`, `renderer/layout/control.py`, `renderer/boxes.py`, `renderer/layout/block.py`, `renderer/layout/intrinsic.py`, `renderer/page.py`, `renderer/fonts/bitmap.py`, `tests/renderer/test_forms.py`, `tests/css/test_default_stylesheet.py`).
    - 6c-3. ~~The remaining controls: `<input>` types `file`, `range` and `color`, `<progress>`, `<meter>`, and the `<legend>` of a `<fieldset>` on its border.~~ Done (`css/data/default_css/html.css`, `utils/microsyntax.py`, `renderer/forms.py`, `renderer/widgets.py`, `renderer/layout/control.py`, `renderer/layout/fieldset.py`, `renderer/boxes.py`, `renderer/layout/block.py`, `renderer/layout/flex.py`, `renderer/layout/grid.py`, `renderer/layout/intrinsic.py`, `renderer/paint.py`, `tests/renderer/test_forms.py`, `tests/renderer/test_fieldset.py`, `tests/utils/test_microsyntax.py`, `tests/css/test_default_stylesheet.py`).
-   - 6c-3b. Progress reports and cancellation ([ADR 0020](../adr/0020-progress-reports-and-cancellation.md)) in `utils`, `dom`, `css` and `renderer`, with `ProgressLog` and `tools/render.py --progress`, after `css` step 11e. Steps after it report their own slow work.
+   - 6c-3b. ~~Progress reports and cancellation ([ADR 0020](../adr/0020-progress-reports-and-cancellation.md)) in `utils`, `dom`, `css` and `renderer`, with `ProgressLog` and `tools/render.py --progress`, after `css` step 11e. Steps after it report their own slow work.~~ Done (`utils/progress.py`, `dom/html/treebuilder.py`, `css/tokenizer.py`, `css/parser.py`, `css/stylesheet.py`, `css/document.py`, `renderer/page.py`, `renderer/boxes.py`, `renderer/paint.py`, `renderer/layout/block.py`, `renderer/layout/inline.py`, `renderer/layout/intrinsic.py`, `renderer/layout/position.py`, `renderer/backends/raster.py`, `renderer/backends/text.py`, `renderer/backends/cellart.py`, `renderer/images/decoder.py`, `renderer/images/png.py`, `renderer/images/jpeg.py`, `renderer/images/gif.py`, `renderer/images/scale.py`, `tools/render.py`, `tests/conftest.py`, `tests/utils/test_progress.py`, `tests/dom/test_progress.py`, `tests/css/test_progress.py`, `tests/renderer/test_progress.py`, `tests/test_render_tool.py`, `tests/test_public_api.py`, `tests/test_dependencies.py`).
    - 6c-3c. Responsive images: `srcset` and `sizes` on `<img>`, `<picture>` with `<source media type>`, choosing by viewport and device pixel ratio and only among types that have a decoder, and the natural size of an SVG image (`width`, `height`, `viewBox`) for layout, even before 6e can paint it. Many pages give their pictures only in `srcset`.
    - 6c-3d. A pure Python WebP decoder: lossy (VP8), lossless (VP8L) and the extended container (VP8X) with alpha, replaceable like the other decoders (ADR 0019), with both pixel limits checked before decoding and progress reports (ADR 0020).
    - 6c-4. Text and layout CSS that real pages use, after `css` steps 11a and 11b: inline `vertical-align`, `letter-spacing` and `word-spacing`, `text-overflow` and line clamping, `text-wrap` and the split `white-space`, `aspect-ratio`, `counter()` in `content`, `stretch` and the intrinsic keywords in `min-width` of flex and grid items. Likely two steps.

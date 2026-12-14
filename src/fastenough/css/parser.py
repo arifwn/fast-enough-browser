@@ -258,12 +258,14 @@ class TokenStream:
     the conceptual EOF token, represented by ``None``.
     """
 
-    __slots__ = ("index", "marks", "tokens")
+    __slots__ = ("index", "marks", "tick", "tokens")
 
     def __init__(self, tokens):
         self.tokens = list(tokens)
         self.index = 0
         self.marks = []
+        # Called at each rule and nested block, to report progress.
+        self.tick = None
 
     @property
     def next_token(self):
@@ -350,6 +352,8 @@ def _consume_values(stream, stop_type, nested, close_type, container=None):
             current.append(block)
             stack.append((current, _CLOSE_TYPE[item.type], block))
             current = block.content
+            if stream.tick is not None:
+                stream.tick()
             continue
         if isinstance(item, FunctionToken):
             stream.consume()
@@ -716,6 +720,8 @@ def _consume_rule_list(stream, top_level):
         if top_level and item.type in ("CDO", "CDC"):
             stream.consume()
             continue
+        if stream.tick is not None:
+            stream.tick()
         if item.type == "at-keyword":
             rules.append(_consume_at_rule(stream))
             continue
@@ -850,6 +856,8 @@ def parse_block_contents(input):
         if item.type in ("whitespace", "semicolon"):
             stream.consume()
             continue
+        if stream.tick is not None:
+            stream.tick()
         if item.type == "at-keyword":
             result.append(_consume_at_rule(stream, nested=True))
             continue

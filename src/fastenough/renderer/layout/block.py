@@ -12,10 +12,11 @@ All tree traversals are strictly iterative.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from fastenough.css import values
+from fastenough.utils.progress import _Work
 
 from ..boxes import BlockBox, Box, ControlBox, InlineBox, ReplacedBox, TextBox
 from ..fonts.metrics import TextMeasurer
@@ -32,7 +33,12 @@ from .fieldset import finalize_fieldset, reserve_legend
 from .flex import layout_flex_container
 from .float import FloatContext, FloatEnv, logical_float_side
 from .grid import layout_grid_container
-from .intrinsic import IntrinsicSizes, compute_intrinsic_sizes, resolve_fit_content
+from .intrinsic import (
+    IntrinsicCache,
+    IntrinsicSizes,
+    compute_intrinsic_sizes,
+    resolve_fit_content,
+)
 from .position import layout_positioned_tree
 from .replaced import compute_replaced_size
 from .table import layout_table_wrapper
@@ -792,6 +798,7 @@ def _finalize_block_container(
     static_pos: dict[int, tuple[float, float]] | None = None,
     blocks: dict[ControlBox, None],
     quirks: bool = False,
+    tick: Callable[[], object] | None = None,
 ) -> None:
     """Compute inline/block heights and collapse margins for ``st`` (post-order)."""
     box = st.box
@@ -809,6 +816,7 @@ def _finalize_block_container(
             force_wrap=force_wrap,
             inline_block_baselines=inline_block_baselines,
             static_pos=static_pos,
+            tick=tick,
         )
         st.first_line_baseline = (
             st.bor_t + st.pad_t + box.lines[0].baseline if box.lines else None
@@ -1021,11 +1029,14 @@ def _shift_lines(
     dx: float,
     dy: float,
     pos_stack: list[tuple[BlockBox | ReplacedBox, float, float]] | None = None,
+    tick: Callable[[], object] | None = None,
 ) -> None:
     """Translate ``box.lines`` and their fragments from local to page coordinates."""
     if not box.lines:
         return
     for line in box.lines:
+        if tick is not None:
+            tick()
         lr = line.rect
         line.rect = Rect(lr.x + dx, lr.y + dy, lr.width, lr.height)
         line.baseline += dy
@@ -1071,6 +1082,8 @@ class _Ctx:
         "states",
         "static_pos",
         "table_cell_cache",
+        "tick",
+        "work",
     )
 
     def __init__(
@@ -1081,7 +1094,10 @@ class _Ctx:
         root: BlockBox,
         record_pos: bool = False,
         quirks: bool = False,
+        work: _Work | None = None,
     ) -> None:
+        self.work = work
+        self.tick = None if work is None else work.tick
         self.quirks = quirks
         self.measurer = measurer
         self.root = root
@@ -1090,7 +1106,7 @@ class _Ctx:
         self.overflow_prop = overflow_prop
         self.record_pos = record_pos
         self.states: dict[int, _BlockState] = {}
-        self.intrinsic_cache: dict[int, IntrinsicSizes] = {}
+        self.intrinsic_cache = IntrinsicCache(self.tick)
         # Text-mode buttons whose brackets wait for their final place.
         self.block_buttons: dict[ControlBox, None] = {}
         self.ib_baselines: dict[int, float] = {}
@@ -1146,9 +1162,16 @@ def _drive(job: Any) -> Any:
         send = None
 
 
-def _translate_lines(box: BlockBox, dx: float, dy: float) -> None:
+def _translate_lines(
+    box: BlockBox,
+    dx: float,
+    dy: float,
+    tick: Callable[[], object] | None = None,
+) -> None:
     """Shift a block's line boxes (and inline replaced boxes) by ``(dx, dy)``."""
     for line in box.lines:
+        if tick is not None:
+            tick()
         lr = line.rect
         line.rect = Rect(lr.x + dx, lr.y + dy, lr.width, lr.height)
         line.baseline += dy
@@ -1189,6 +1212,7 @@ def _shift_ifc_static_pos(
 def _absolutize(
     frame: _Frame,
     static_pos: dict[int, tuple[float, float]] | None = None,
+    tick: Callable[[], object] | None = None,
 ) -> None:
     """Turn the frame-relative coordinates of every nested frame into page ones."""
     stack = [(sf, dx, dy) for sf, dx, dy in frame.subframes]
@@ -1200,7 +1224,7 @@ def _absolutize(
                 rb = box.border_box
                 box.border_box = Rect(rb.x + ax, rb.y + ay, rb.width, rb.height)
             if isinstance(box, BlockBox) and box.lines:
-                _translate_lines(box, ax, ay)
+                _translate_lines(box, ax, ay, tick)
             if isinstance(box, BlockBox) and box.marker is not None:
                 mb = box.marker.border_box
                 box.marker.border_box = Rect(mb.x + ax, mb.y + ay, mb.width, mb.height)
@@ -1248,6 +1272,8 @@ def _new_state(
     """State of an in-flow block that does not establish a BFC (engine)."""
     measurer = ctx.measurer
     style = box.style
+    if ctx.work is not None:
+        ctx.work.visit(id(box))
     st = _BlockState(box, False)
     st.resolved_align = _resolve_text_align(
         style["text-align"], style["direction"], parent_align, parent_dir
@@ -1762,6 +1788,7 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
             inline_block_baselines=ctx.ib_baselines,
             floats=env,
             static_pos=ctx.static_pos if ctx.record_pos else None,
+            tick=ctx.tick,
         )
         if env is not None:
             for fb, fx, fy in env.placed:
@@ -1783,7 +1810,7 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
             continue
         cxl = st.x + st.bor_l + st.pad_l + ox0
         cyl = st.y + st.bor_t + st.pad_t + oy0
-        _shift_lines(kid, cxl, cyl)
+        _shift_lines(kid, cxl, cyl, tick=ctx.tick)
         if ctx.record_pos and kid.has_abs_pos:
             _shift_ifc_static_pos(kid, cxl, cyl, ctx.static_pos, frame.abs_static)
         for line in kid.lines:
@@ -1877,6 +1904,7 @@ def _frame(
                 static_pos=ctx.static_pos if ctx.record_pos else None,
                 blocks=ctx.block_buttons,
                 quirks=ctx.quirks,
+                tick=ctx.tick,
             )
             keeps_baseline = box.overflow_clip == 0 or isinstance(box, ControlBox)
             if keeps_baseline:
@@ -1916,6 +1944,8 @@ def _frame(
 
         # Not ``is_root``: pass 2 needs this function's own argument.
         _, box, containing_w, parent_def_h, parent_align, parent_dir, at_root = frame
+        if ctx.work is not None:
+            ctx.work.visit(id(box))
         st = _BlockState(box, at_root)
         style = box.style
         if isinstance(box, ReplacedBox):
@@ -2186,7 +2216,7 @@ def _frame(
         content_y = border_y + st.bor_t + st.pad_t
 
         if box.lines:
-            _shift_lines(box, content_x, content_y, pos_stack)
+            _shift_lines(box, content_x, content_y, pos_stack, ctx.tick)
 
         if box.marker is not None and box.marker.is_outside:
             marker_w = measurer.measure_width(box.marker.text, box.marker.style)
@@ -2280,10 +2310,13 @@ def layout_block_tree(
     viewport_height: float = 720.0,
     force_wrap: bool = False,
     quirks: bool = False,
+    work: _Work | None = None,
 ) -> None:
     """Lay out the box tree rooted at ``root`` in place (strictly iterative).
 
-    ``quirks`` is true for a document in quirks mode.
+    ``quirks`` is true for a document in quirks mode. ``work`` counts each
+    block box once, however often it is laid out, and says "still working"
+    in between.
     """
     overflow_prop = _resolve_overflow_propagation(root)
     root.overflow_propagated = overflow_prop
@@ -2294,7 +2327,13 @@ def layout_block_tree(
         or root.style["transform"] != "none"
     )
     ctx = _Ctx(
-        measurer, force_wrap, overflow_prop, root, record_pos=record_pos, quirks=quirks
+        measurer,
+        force_wrap,
+        overflow_prop,
+        root,
+        record_pos=record_pos,
+        quirks=quirks,
+        work=work,
     )
     root_dir = ctx.root_dir
     # The containing block of the root is the initial containing block, so
@@ -2303,7 +2342,7 @@ def layout_block_tree(
     frame = _drive(
         _frame(ctx, root, viewport_width, icb_height, "start", root_dir, True)
     )
-    _absolutize(frame, ctx.static_pos if record_pos else None)
+    _absolutize(frame, ctx.static_pos if record_pos else None, ctx.tick)
     if record_pos:
         icb = Rect(0.0, 0.0, viewport_width, icb_height)
 
@@ -2320,7 +2359,7 @@ def layout_block_tree(
                     abs_size=(cw, def_h),
                 )
             )
-            _absolutize(sub, ctx.static_pos)
+            _absolutize(sub, ctx.static_pos, ctx.tick)
             return ctx.states[id(abox)].content_h
 
         layout_positioned_tree(
@@ -2332,6 +2371,7 @@ def layout_block_tree(
             ctx.intrinsic_cache,
             _lay_out_abs,
             lambda b, dx, dy: _shift_abs_subtree(b, dx, dy, ctx.static_pos),
+            tick=ctx.tick,
         )
     for button in ctx.block_buttons:
         decorate_block_button(button, measurer)

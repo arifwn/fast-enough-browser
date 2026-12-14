@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastenough.css import values
+from fastenough.utils.progress import _stride, _Work
 
 from ._stacking import StackingContext, build_stacking_tree, is_stacking_participant
 from .boxes import (
@@ -996,13 +997,18 @@ def paint_box_tree(
     *,
     image_loader: Callable[[str, str | None], Image | None] | None = None,
     image_types: Collection[str] = BUILTIN_MIME_TYPES,
+    work: _Work | None = None,
 ) -> DisplayList:
     """Paint the laid-out box tree rooted at ``root`` into a :class:`DisplayList`.
 
     ``image_types`` are the MIME types ``image_loader`` can decode, which
-    decide between the ``type()`` options of an ``image-set()``.
+    decide between the ``type()`` options of an ``image-set()``. ``work``
+    counts the boxes painted, and lines say that it is still working.
     """
     images = None if image_loader is None else _ImageSource(image_loader, image_types)
+    # Boxes painted, counted in line: a call for each would cost too much.
+    painted = 0
+    every = _stride(64)
     commands: list[DisplayCommand] = []
     font_spec_cache: dict[int, tuple[FontSpec, int]] = {}
     fg_cache: dict[int, RGBA | None] = {}
@@ -1099,6 +1105,8 @@ def paint_box_tree(
     ) -> None:
         n_lines = len(line_indices) if line_indices is not None else len(lines)
         while line_idx < n_lines:
+            if work is not None:
+                work.tick()
             actual_line_idx = (
                 line_indices[line_idx] if line_indices is not None else line_idx
             )
@@ -1210,6 +1218,10 @@ def paint_box_tree(
                         )
                         sc_stack.append(("pop_clip",))
                 sbox = sc.box
+                if work is not None:
+                    painted += 1
+                    if not painted % every:
+                        work.step(painted)
                 if isinstance(sbox, ReplacedBox):
                     _emit_replaced_box(commands, sbox, images)
                     continue
@@ -1463,6 +1475,10 @@ def paint_box_tree(
     while work_stack:
         frame = work_stack.pop()
         kind = frame[0]
+        if work is not None and kind == "block_enter":
+            painted += 1
+            if not painted % every:
+                work.step(painted)
 
         if kind == "pop_clip":
             _pop_clip(commands)

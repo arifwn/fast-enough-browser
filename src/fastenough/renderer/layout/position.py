@@ -658,6 +658,7 @@ def layout_positioned_tree(
     intrinsic_cache: dict[int, IntrinsicSizes],
     lay_out_abs_subtree: Callable[[BlockBox, float, float | None], float],
     shift_subtree: Callable[[Box, float, float], None],
+    tick: Callable[[], object] | None = None,
 ) -> None:
     """Apply relative/sticky offsets and lay out all absolute/fixed boxes iteratively."""
     if (
@@ -716,6 +717,8 @@ def layout_positioned_tree(
     ] = deque()
 
     while work_queue or abs_queue:
+        if tick is not None:
+            tick()
         if work_queue:
             (
                 sub_root,

@@ -8,7 +8,10 @@ drawn onto the canvas.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import NamedTuple
+
+from fastenough.utils.progress import _Counter, _stride
 
 from . import Image, ImageDecodeError
 from .frames import DecodedImage, ImageFrame
@@ -63,7 +66,11 @@ class _Palette(NamedTuple):
 
 
 def decode_gif(
-    data: bytes, *, max_pixels: int = 50_000_000, max_frames: int | None = None
+    data: bytes,
+    *,
+    max_pixels: int = 50_000_000,
+    max_frames: int | None = None,
+    progress: Callable[[int, int | None], object] | None = None,
 ) -> DecodedImage:
     """Decode a GIF into its composited frames, each the size of the canvas.
 
@@ -78,11 +85,16 @@ def decode_gif(
     Raises :class:`ImageDecodeError` for a malformed file, when the canvas area
     times the number of frames is above ``max_pixels``, or when the areas of
     the frames themselves add up to more than that.
+
+    ``progress(done, total)`` is called now and then while the frames are
+    decompressed, with a count that only goes up and ``None`` as total. An
+    exception it raises leaves this function.
     """
     if max_frames is not None and max_frames < 1:
         raise ValueError(f"max_frames must be >= 1 or None, got {max_frames}")
     width, height, frames, loop_count = _parse(data, max_pixels, max_frames)
-    return DecodedImage(_composite(data, width, height, frames), loop_count)
+    report = None if progress is None else _Counter(progress)
+    return DecodedImage(_composite(data, width, height, frames, report), loop_count)
 
 
 def _parse(
@@ -244,7 +256,11 @@ def _loop_count(data: bytes, pos: int) -> int | None:
 
 
 def _composite(
-    data: bytes, width: int, height: int, frames: list[_Frame]
+    data: bytes,
+    width: int,
+    height: int,
+    frames: list[_Frame],
+    report: _Counter | None,
 ) -> tuple[ImageFrame, ...]:
     canvas = bytearray(width * height * 4)
     stride = width * 4
@@ -255,7 +271,7 @@ def _composite(
     result = []
     for frame in frames:
         control = frame.control
-        indices = _decompress(data, frame)
+        indices = _decompress(data, frame, report)
         if frame.interlaced:
             indices = _deinterlace(indices, frame.width, frame.height)
 
@@ -358,7 +374,7 @@ def _deinterlace(indices: bytes, width: int, height: int) -> bytes:
     return bytes(result)
 
 
-def _decompress(data: bytes, frame: _Frame) -> bytes:
+def _decompress(data: bytes, frame: _Frame, report: _Counter | None) -> bytes:
     """The frame's colour indices, row by row as they are stored."""
     pos = frame.data_start
     blocks = []
@@ -379,8 +395,15 @@ def _decompress(data: bytes, frame: _Frame) -> bytes:
     previous = b""
     bits = available = position = 0
     end = len(stream)
+    # Refills of the bit buffer before the next report.
+    every = refills = _stride(64)
     while True:
         if available < width:
+            if report is not None:
+                refills -= 1
+                if not refills:
+                    refills = every
+                    report()
             chunk = stream[position : position + _REFILL]
             position += _REFILL
             bits |= int.from_bytes(chunk, "little") << available

@@ -31,8 +31,10 @@ constructable/adopted sheets, live updates after DOM mutations, and
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 from fastenough.utils.encoding import get_encoding
+from fastenough.utils.progress import ProgressEvent, _reporter
 from fastenough.utils.url import document_base_url
 
 from ._states import HTML_NAMESPACE, _ascii_lower, element_namespace
@@ -148,12 +150,17 @@ def document_stylesheets(
     url: str | None = None,
     loader: StylesheetLoader | None = None,
     style_set: str | None = None,
+    progress: Callable[[ProgressEvent], object] | None = None,
 ) -> list[StyleSheet]:
     """Collect ``document``'s author ``<style>`` and ``<link rel=stylesheet>`` sheets.
 
     Returns a list of :class:`~fastenough.css.StyleSheet` objects in tree
     order of their owner elements, with ``style_set`` (when given) enabled as
     the active CSS style sheet set.
+
+    ``progress`` is told how far it is (:mod:`fastenough.utils.progress`): a
+    ``fetch`` around each call of ``loader`` and ``parse-stylesheet`` for each
+    sheet, counted in rules, with no ``resource`` for ``<style>``.
     """
     base_href, events = _collect_tree_events(document)
     doc_base_url = document_base_url(url, base_href)
@@ -163,6 +170,7 @@ def document_stylesheets(
     ) or "UTF-8"
 
     budget = _LoadBudget()
+    reporter = _reporter(progress)
     sheets = []
     preferred_set = ""
 
@@ -190,6 +198,7 @@ def document_stylesheets(
                 loader=loader,
                 environment_encoding=doc_encoding,
                 budget=budget,
+                reporter=reporter,
                 owner_node=item,
                 href=None,
                 title=title,
@@ -253,7 +262,7 @@ def document_stylesheets(
             continue
 
         text, child_encoding, load_error = _load_url(
-            resolved, loader, env_encoding, budget
+            resolved, loader, env_encoding, budget, reporter
         )
         if load_error is not None:
             sheets.append(
@@ -270,7 +279,8 @@ def document_stylesheets(
                     title,
                     alternate,
                     media_list,
-                    LookupError(f"stylesheet loader returned None for {resolved!r}"),
+                    budget.missing.get(resolved)
+                    or LookupError(f"stylesheet loader returned None for {resolved!r}"),
                 )
             )
             continue
@@ -294,6 +304,7 @@ def document_stylesheets(
             loader=loader,
             environment_encoding=child_encoding,
             budget=budget,
+            reporter=reporter,
             owner_node=item,
             href=resolved,
             title=title,

@@ -32,11 +32,11 @@ class ProgressEvent:
 | `work` | Reported by | `resource` | Unit of the steps |
 | --- | --- | --- | --- |
 | `fetch` | the caller of the loader, later `net` | the URL | bytes, only with `net` |
-| `parse-document` | `dom` | the page, reported by the code that knows its URL | characters |
+| `parse-document` | `dom` | `None`; the code that knows the page's URL fills it in | characters |
 | `parse-stylesheet` | `css` | the sheet, `None` for `<style>` | rules |
 | `decode-image` | `renderer` | the image | rows or blocks |
 | `style` | `renderer` | the page | elements |
-| `layout` | `renderer` | the page | boxes |
+| `layout` | `renderer` | the page | block boxes, each counted once; no total |
 | `paint` | `renderer` | the page | display list: boxes; raster: commands |
 | `script` | `js` | the script, `None` when inline | none |
 
@@ -63,6 +63,17 @@ A callback stops the work by raising `ProgressCancelled`. It derives from `BaseE
 - Work stops at the next report, not at once. Inside a loader or a native decoder that does not report there is nothing to stop. `net` will need its own timeouts and cancellation.
 
 Any other exception from the callback is a bug in the caller's code and must not be hidden. It propagates too, and is never recorded as a broken image or a failed load. If a decoder catches it, the engine raises it again at that decoder's `end`.
+
+### Rules settled while building it (step 6c-3b)
+
+- `end` is sent when work fails with an `Exception`, innermost first, and the exception goes on unchanged. No `end` follows a callback that raised, nor an exception that is not an `Exception` (`ProgressCancelled` from a loader or a decoder, `KeyboardInterrupt`, `GeneratorExit`).
+- An exception of the callback is raised again when the code it went through caught it: a decoder that swallows it or wraps it does not get to keep it.
+- `dom` does not know the page's URL, so `parse-document` has `resource=None`. A caller can fill it in with `dataclasses.replace` before passing the event on, as `tools/render.py` does.
+- `dom.parse_bytes` reports the second parse after a `<meta>` changes the encoding as a second `parse-document`; the first ends without an error. Its `total` is known only once the bytes are decoded, so the `start` of `parse_bytes` work has none.
+- A `fetch` ends with an error when the loader raises, returns `None` or returns the wrong type. For an `@import` whose loader returns `None`, `ImportRule.load_error` stays `None` as before, so the event is the only place that says it.
+- The work of an imported style sheet, and the `fetch` of the import, are nested in the importing sheet's work. `parse-stylesheet` counts rules at every depth and has no total.
+- A raster target with its own `draw()` gets `paint` start and end without steps.
+- `done` and `total` of a decoder's `progress(done, total)` are checked: they are made integers, `done` never goes down, the first `total` stays, and calls after the decoder returned are ignored. The built-in PNG decoder counts rows twice over (unfiltering and conversion); JPEG and GIF have no total.
 
 ### Threads
 

@@ -8,8 +8,11 @@ from __future__ import annotations
 import os
 import struct
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, BinaryIO
+
+from fastenough.utils.progress import _Counter, _stride
 
 from . import Image, ImageDecodeError
 
@@ -269,10 +272,15 @@ def _unfilter_pass(
     ph: int,
     stride: int,
     bpp: int,
+    prev: bytes | None = None,
 ) -> tuple[list[bytes], int]:
-    """Unfilter ``ph`` scanlines of ``stride`` bytes starting at ``offset``."""
+    """Unfilter ``ph`` scanlines of ``stride`` bytes starting at ``offset``.
+
+    ``prev`` is the scanline above the first one, when there is one.
+    """
     rows: list[bytes] = []
-    prev = b"\x00" * stride
+    if prev is None:
+        prev = b"\x00" * stride
     pos = offset
     even_stride = stride + (stride & 1)
     mask_00ff, _ = _lane_masks(even_stride)
@@ -536,13 +544,60 @@ def _convert_rows_to_rgba(
     return out
 
 
-def decode_png(data: bytes, *, max_pixels: int = 50_000_000) -> Image:
+def _unfiltered(
+    mv: memoryview,
+    offset: int,
+    ph: int,
+    stride: int,
+    bpp: int,
+    report: _Counter | None,
+) -> tuple[list[bytes], int]:
+    """:func:`_unfilter_pass`, in slices with a report after each of them."""
+    if report is None:
+        return _unfilter_pass(mv, offset, ph, stride, bpp)
+    rows: list[bytes] = []
+    size = _stride(16)
+    for first in range(0, ph, size):
+        count = min(size, ph - first)
+        part, offset = _unfilter_pass(
+            mv, offset, count, stride, bpp, rows[-1] if rows else None
+        )
+        rows += part
+        report(count)
+    return rows, offset
+
+
+def _converted(
+    rows: list[bytes], report: _Counter | None, pw: int, *tables: Any
+) -> bytearray:
+    """:func:`_convert_rows_to_rgba`, in slices with a report after each."""
+    if report is None:
+        return _convert_rows_to_rgba(rows, pw, *tables)
+    out = bytearray()
+    size = _stride(16)
+    for first in range(0, len(rows), size):
+        part = rows[first : first + size]
+        out += _convert_rows_to_rgba(part, pw, *tables)
+        report(len(part))
+    return out
+
+
+def decode_png(
+    data: bytes,
+    *,
+    max_pixels: int = 50_000_000,
+    progress: Callable[[int, int | None], object] | None = None,
+) -> Image:
     """Decode PNG ``data`` into an :class:`Image` (8-bit straight-alpha RGBA).
 
     Supports all PNG color types (0, 2, 3, 4, 6), bit depths (1, 2, 4, 8, 16;
     16-bit channels keep the high byte), all five filter types, ``PLTE`` and
     ``tRNS``, and Adam7 interlacing. Rejects malformed, truncated, or
     oversized images with :class:`ImageDecodeError`.
+
+    ``progress(done, total)`` is called now and then with rows: each is
+    counted once when it is unfiltered and once when it is converted. An
+    exception it raises leaves this function.
     """
     mv = memoryview(data)
     if len(mv) < 8 or bytes(mv[:8]) != _PNG_SIGNATURE:
@@ -734,12 +789,18 @@ def decode_png(data: bytes, *, max_pixels: int = 50_000_000) -> Image:
             inv[pal_len:] = b"\x01" * (256 - pal_len)
             pal_invalid = bytes(inv)
 
+    report = None
+    if progress is not None:
+        report = _Counter(
+            progress, 2 * sum(rows_in_pass for *_, rows_in_pass in passes)
+        )
     raw_pos = 0
     if interlace == 0:
         stride = (width * channels * bit_depth + 7) // 8
-        rows, raw_pos = _unfilter_pass(raw_mv, raw_pos, height, stride, bpp)
-        rgba = _convert_rows_to_rgba(
+        rows, raw_pos = _unfiltered(raw_mv, raw_pos, height, stride, bpp, report)
+        rgba = _converted(
             rows,
+            report,
             width,
             color_type,
             bit_depth,
@@ -756,9 +817,10 @@ def decode_png(data: bytes, *, max_pixels: int = 50_000_000) -> Image:
     full_stride = width * 4
     for x0, y0, dx, dy, pw, ph in passes:
         stride = (pw * channels * bit_depth + 7) // 8
-        rows, raw_pos = _unfilter_pass(raw_mv, raw_pos, ph, stride, bpp)
-        pass_rgba = _convert_rows_to_rgba(
+        rows, raw_pos = _unfiltered(raw_mv, raw_pos, ph, stride, bpp, report)
+        pass_rgba = _converted(
             rows,
+            report,
             pw,
             color_type,
             bit_depth,

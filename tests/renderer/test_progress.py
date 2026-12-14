@@ -1,0 +1,441 @@
+"""Tests of the progress reports and cancellation of ``renderer`` (ADR 0020)."""
+
+import base64
+import dataclasses
+import threading
+
+import pytest
+
+from fastenough import dom
+from fastenough.renderer import (
+    DecodedImage,
+    Image,
+    ImageDecodeError,
+    ImageFrame,
+    Page,
+    RasterBackend,
+    TextBackend,
+    decode_image,
+    encode_png,
+)
+from fastenough.utils.progress import ProgressCancelled
+
+RED = encode_png(2, 2, bytes([200, 0, 0, 255]) * 4)
+DATA_URL = "data:image/png;base64," + base64.b64encode(RED).decode()
+
+SEQUENCE_HTML = (
+    "<style>p { margin: 0 }</style><link rel=stylesheet href=a.css>"
+    "<link rel=stylesheet href=missing.css><p>text</p><img src=i.png>"
+    "<img src=broken.png><div style='height:4px;background:url(bg.png)'></div>"
+)
+# Every layout mode, floats and positioned boxes, small enough to run often:
+# the styles are attributes, so that the sheets have few tokens to cancel at.
+CANCEL_HTML = (
+    "<link rel=stylesheet href=a.css>"
+    "<div style='float:left;width:12px'>f</div>one two"
+    "<div style='display:flex'><i>a</i><i>b</i></div>"
+    "<div style='display:grid'><b>c</b></div><table><tr><td>e<td>f</table>"
+    "<div style='position:relative;z-index:1'>r<span style='position:absolute;"
+    "top:1px;left:3px'>abs</span></div><img src=i.png><img src=broken.png>"
+    f"<img src='{DATA_URL}'><p style='height:2px;background:url(bg.png)'></p>"
+)
+
+
+def load(url):
+    name = url.rsplit("/", 1)[-1]
+    if name == "a.css":
+        return "@import 'b.css'; p{margin:0}"
+    if name == "b.css":
+        return "b{color:red}"
+    if name.endswith(".png"):
+        return b"not an image" if name == "broken.png" else RED
+    return None
+
+
+def make_page(html, progress=None, **kwargs):
+    kwargs.setdefault("loader", load)
+    return Page(
+        dom.parse(html),
+        viewport_width=100,
+        viewport_height=60,
+        url="https://x/",
+        progress=progress,
+        **kwargs,
+    )
+
+
+def dump_boxes(box):
+    out = []
+    stack = [box]
+    while stack:
+        current = stack.pop()
+        out.append(
+            (
+                type(current).__name__,
+                current.border_box,
+                current.padding,
+                current.margin,
+                [
+                    (line.rect, [(f.rect, f.text) for f in line.fragments])
+                    for line in getattr(current, "lines", ())
+                ],
+            )
+        )
+        stack.extend(getattr(current, "children", ()))
+    return out
+
+
+def dump_commands(display_list):
+    """The commands, with the pixels of an image in its place."""
+    return [
+        (
+            type(command).__name__,
+            [
+                (value.width, value.height, value.rgba)
+                if isinstance(value, Image)
+                else value
+                for value in (
+                    getattr(command, f.name) for f in dataclasses.fields(command)
+                )
+            ],
+        )
+        for command in display_list
+    ]
+
+
+def raster(page):
+    target = RasterBackend(100, 60)
+    page.paint(target)
+    return target.to_image().rgba
+
+
+def outcome(page):
+    """Everything a page produces, to compare two runs."""
+    produced = (
+        dump_boxes(page.layout()),
+        dump_commands(page.display_list()),
+        raster(page),
+        TextBackend(columns=30).render(page).to_string(references=True),
+    )
+    errors = {url: repr(error) for url, error in page.image_errors.items()}
+    return (*produced, errors)
+
+
+def test_works_parents_and_resources(make_events, every_report):
+    events = make_events()
+    page = make_page(SEQUENCE_HTML, events)
+    page.display_list()
+    events.finish()
+    names = {e.id: e.work for e in events.events}
+    starts = [
+        (e.work, e.resource and e.resource.removeprefix("https://x/"), e.parent)
+        for e in events.events
+        if e.phase == "start"
+    ]
+    assert [
+        (work, resource, names.get(parent)) for work, resource, parent in starts
+    ] == [
+        ("parse-stylesheet", None, None),
+        ("fetch", "a.css", None),
+        ("parse-stylesheet", "a.css", None),
+        ("fetch", "b.css", "parse-stylesheet"),
+        ("parse-stylesheet", "b.css", "parse-stylesheet"),
+        ("fetch", "missing.css", None),
+        ("style", "", None),
+        ("fetch", "i.png", "style"),
+        ("decode-image", "i.png", "style"),
+        ("fetch", "broken.png", "style"),
+        ("decode-image", "broken.png", "style"),
+        ("layout", "", None),
+        ("paint", "", None),
+        ("fetch", "bg.png", "paint"),
+        ("decode-image", "bg.png", "paint"),
+    ]
+    (broken,) = [e for e in events.events if e.work == "decode-image" and e.error]
+    assert broken.error is page.image_errors["https://x/broken.png"]
+    assert broken.error.__traceback__ is None
+    count = len(events.events)
+    page.display_list()
+    page.layout()
+    assert len(events.events) == count
+
+
+def test_results_are_the_same_with_a_callback(make_events, every_report):
+    events = make_events()
+    assert outcome(make_page(CANCEL_HTML, events)) == outcome(make_page(CANCEL_HTML))
+    events.finish()
+    works = {(e.phase, e.work) for e in events.events}
+    assert {("step", w) for w in ("style", "layout", "paint")} <= works
+
+
+def test_steps_count_elements_boxes_and_commands(make_events, every_report):
+    events = make_events()
+    page = make_page("<p>a</p><p>b</p>", events)
+    display_list = page.display_list()
+    RasterBackend(100, 60)
+    page.paint(RasterBackend(100, 60))
+    events.finish()
+    last = {e.id: e for e in events.events if e.phase == "step"}
+    style, layout, _, drawing = (last[i] for i in sorted(last)[-4:])
+    assert (style.work, style.done, style.total) == ("style", 5, None)
+    # ``head`` has no box.
+    assert (layout.work, layout.done) == ("layout", 4)
+    assert (drawing.work, drawing.done) == ("paint", len(display_list))
+    assert drawing.total == len(display_list)
+
+
+class OtherTarget:
+    """A raster target that knows nothing about progress."""
+
+    width = 100
+
+    def draw(self, display_list, offset=(0.0, 0.0)):
+        self.drawn = len(display_list)
+
+
+def test_a_target_with_its_own_draw_has_no_steps(make_events, every_report):
+    events = make_events()
+    page = make_page("<p>a</p>", events)
+    page.display_list()
+    count = len(events.events)
+    target = OtherTarget()
+    page.paint(target)
+    assert target.drawn
+    assert [e.phase for e in events.events[count:]] == ["start", "end"]
+
+
+def run_steps(page):
+    """The calls of :func:`outcome`, one by one."""
+    return [
+        page.layout,
+        page.display_list,
+        lambda: raster(page),
+        lambda: TextBackend(columns=30).render(page),
+    ]
+
+
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_cancel_at_every_report(make_events, every_report, error):
+    expected = outcome(make_page(CANCEL_HTML))
+    all_events = make_events()
+    page = make_page(CANCEL_HTML, all_events)
+    for call in run_steps(page):
+        call()
+    total = len(all_events.events)
+    cancelled_at = set()
+    for n in range(1, total + 1):
+        events = make_events(n, error)
+        try:
+            page = make_page(CANCEL_HTML, events)
+        except error as caught:
+            # The style sheets are collected here: there is no page.
+            assert caught is events.raised  # noqa: PT017
+            assert len(events.events) == n
+            last = events.events[-1]
+            cancelled_at.add((last.phase, last.work))
+            events.cancel_at = None
+            page = make_page(CANCEL_HTML, events)
+        for call in run_steps(page):
+            try:
+                call()
+            except error as caught:
+                assert caught is events.raised  # noqa: PT017
+                assert len(events.events) == n
+                last = events.events[-1]
+                cancelled_at.add((last.phase, last.work))
+                # Nothing of the error is kept as data.
+                assert not any(
+                    isinstance(e, error) and str(e) == "cancel"
+                    for e in page.image_errors.values()
+                )
+                call()
+        events.finish()
+        assert outcome(page) == expected, n
+    assert {("step", w) for w in ("style", "layout", "paint")} <= cancelled_at
+    assert {("step", "parse-stylesheet"), ("end", "decode-image")} <= cancelled_at
+
+
+def test_a_broken_loader_stays_data_but_a_cancel_does_not(make_events):
+    def fail(url):
+        raise OSError("down")
+
+    events = make_events()
+    page = make_page("<img src=i.png>", events, loader=fail)
+    page.layout()
+    errors = [e.error for e in events.finish() if e.error]
+    assert errors == [page.image_errors["https://x/i.png"]]
+
+    def cancel(url):
+        raise ProgressCancelled
+
+    events = make_events()
+    page = make_page("<img src=i.png>", events, loader=cancel)
+    with pytest.raises(ProgressCancelled):
+        page.layout()
+    assert events.events[-1].phase == "start"
+    assert page.image_errors == {}
+
+
+class UserDecoder:
+    mime_types = ("image/x-test",)
+
+    def __init__(self, behaviour):
+        self.behaviour = behaviour
+        self.progress = None
+
+    def matches(self, header):
+        return header.startswith(b"TEST")
+
+    def decode(self, data, request):
+        self.progress = request.progress
+        self.behaviour(request.progress)
+        return DecodedImage((ImageFrame(Image(1, 1, bytes(4))),))
+
+
+def nonsense(progress):
+    for args in [(5, 10), (3, 4), (50, 2), ("a", None), (6, 1000), (-1, -1)]:
+        progress(*args)
+    for i in range(1000):
+        progress(i, i // 2)
+
+
+def swallow(progress):
+    for i in range(3):
+        try:
+            progress(i, 3)
+        except:  # noqa: E722, S110 - the point of the test
+            pass
+
+
+def wrap(progress):
+    try:
+        progress(1, 2)
+    except BaseException as error:
+        raise RuntimeError("wrapped") from error
+
+
+def decode_with(behaviour, progress):
+    return decode_image(b"TEST", decoders=(UserDecoder(behaviour),), progress=progress)
+
+
+def test_a_decoder_without_knowledge_of_progress(make_events):
+    events = make_events()
+    page = make_page(
+        "<img src=t>",
+        events,
+        loader=lambda url: b"TEST",
+        image_decoders=(UserDecoder(lambda progress: None),),
+    )
+    page.layout()
+    assert page.image_errors == {}
+    events.finish()
+
+
+def test_a_decoder_that_reports_nonsense_or_calls_late(make_events, every_report):
+    events = make_events()
+    decoder = UserDecoder(nonsense)
+    page = make_page(
+        "<img src=t>", events, loader=lambda url: b"TEST", image_decoders=(decoder,)
+    )
+    page.layout()
+    events.finish()
+    count = len(events.events)
+    decoder.progress(1, 2)
+    assert len(events.events) == count
+
+
+@pytest.mark.parametrize("behaviour", [swallow, wrap])
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_a_decoder_cannot_keep_the_callbacks_exception(
+    make_events, every_report, behaviour, error
+):
+    all_events = make_events()
+    pages = {"loader": lambda url: b"TEST"}
+    decoders = (UserDecoder(behaviour),)
+    make_page("<img src=t>", all_events, image_decoders=decoders, **pages).layout()
+    step = next(
+        n
+        for n, e in enumerate(all_events.events, 1)
+        if (e.phase, e.work) == ("step", "decode-image")
+    )
+    events = make_events(step, error)
+    page = make_page("<img src=t>", events, image_decoders=decoders, **pages)
+    with pytest.raises(error) as caught:
+        page.layout()
+    assert caught.value is events.raised
+    assert len(events.events) == step
+    assert page.image_errors == {}
+    page.layout()
+    assert page.image_errors == {}
+
+
+@pytest.mark.parametrize("behaviour", [swallow, wrap])
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_decode_image_raises_what_its_progress_raised(behaviour, error):
+    raised = error("no")
+
+    def cancel(done, total):
+        raise raised
+
+    with pytest.raises(error) as caught:
+        decode_with(behaviour, cancel)
+    assert caught.value is raised
+    assert not isinstance(caught.value, ImageDecodeError)
+
+
+def test_the_request_progress_is_not_part_of_the_request():
+    decoder = UserDecoder(lambda progress: None)
+    decode_image(b"TEST", decoders=(decoder,))
+    assert decoder.progress is None
+    from fastenough.renderer import DecodeRequest
+
+    request = DecodeRequest(progress=print)
+    assert request == DecodeRequest()
+    assert "progress" not in repr(request)
+
+
+@pytest.mark.parametrize("name", ["png", "jpeg", "gif"])
+def test_builtin_decoders_report_and_give_the_same_pixels(name, every_report):
+    from pathlib import Path
+
+    directory = Path(__file__).parent / "data" / name
+    pattern = "*.jpg" if name == "jpeg" else f"*.{name}"
+    files = sorted(directory.glob(pattern)) if directory.is_dir() else []
+    samples = [f.read_bytes() for f in files] or [
+        encode_png(40, 40, bytes(40 * 40 * 4))
+    ]
+    reported = 0
+    for data in samples:
+        calls = []
+        try:
+            expected = decode_image(data)
+        except ImageDecodeError:
+            continue
+        result = decode_image(data, progress=lambda *args: calls.append(args))  # noqa: B023
+        assert [f.image.rgba for f in result.frames] == [
+            f.image.rgba for f in expected.frames
+        ]
+        done = [d for d, _ in calls]
+        assert done == sorted(done)
+        assert all(total is None or d <= total for d, total in calls)
+        reported += bool(calls)
+    assert reported
+
+
+def test_two_threads_do_not_mix(make_events, every_report):
+    collected = [make_events(), make_events()]
+
+    def render(events):
+        for _ in range(3):
+            make_page(CANCEL_HTML, events).display_list()
+
+    threads = [threading.Thread(target=render, args=(e,)) for e in collected]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    first, second = (events.finish() for events in collected)
+    assert not {e.id for e in first} & {e.id for e in second}
+    for events in (first, second):
+        ids = {e.id for e in events}
+        assert all(e.parent is None or e.parent in ids for e in events)

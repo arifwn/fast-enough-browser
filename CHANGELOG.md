@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Progress reports and cancellation (ADR 0020): `dom.parse`, `dom.parse_bytes`, `css.document_stylesheets`, `css.parse_stylesheet` and `renderer.Page` take `progress=`, a callback that hears what the engine is doing and can stop it by raising `ProgressCancelled`. `ProgressLog` lists the slowest work, and `tools/render.py --progress` shows both. Image decoders may report through `DecodeRequest.progress`; `decode_image`, `decode_png`, `decode_jpeg` and `decode_gif` take `progress=`.
 - `@property`: registered custom properties, typed and computed, as Tailwind 4 needs for its borders and shadows (`css.PropertyRule`, `StyleResolver.registered_property`).
 
 ### Changed

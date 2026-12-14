@@ -30,8 +30,10 @@ from __future__ import annotations
 
 import re
 from array import array
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+
+from fastenough.utils.progress import _Counter
 
 from . import Image, ImageDecodeError
 
@@ -348,12 +350,29 @@ class _Unit:
     step_y: int
 
 
+def _slices(
+    first: int, stop: int, size: int, report: _Counter | None
+) -> Iterator[range]:
+    """``range(first, stop)`` in pieces of ``size``, with a report after each.
+
+    Looping over the pieces costs nothing per item.
+    """
+    if report is None:
+        yield range(first, stop)
+        return
+    for start in range(first, stop, size):
+        part = range(start, min(start + size, stop))
+        yield part
+        report(len(part))
+
+
 def _decode_sequential_scan(
     intervals: list[bytes],
     units: list[_Unit],
     mcu_count: int,
     mcus_across: int,
     restart_interval: int,
+    report: _Counter | None = None,
 ) -> None:
     """Decode every MCU of a scan, one item of ``intervals`` per restart interval.
 
@@ -370,41 +389,19 @@ def _decode_sequential_scan(
         # ``buffer`` holds ``count`` unread bits in its low end.
         buffer = count = position = 0
         predictors = [0, 0, 0, 0]
-        for mcu in range(first, min(first + per_interval, mcu_count)):
-            row, column = divmod(mcu, mcus_across)
-            for unit in units:
-                quant = unit.quant
-                if count < 32:
-                    buffer = (buffer & (1 << count) - 1) << 64 | from_bytes(
-                        data[position : position + 8], "big"
-                    )
-                    position += 8
-                    count += 64
-                bits, _, value = unit.dc[buffer >> count - 16 & 65535]
-                if bits:
-                    count -= bits
-                else:
-                    if not value:
-                        raise ImageDecodeError("corrupt JPEG data: bad Huffman code")
-                    length, size = divmod(-value, 256)
-                    count -= length + size
-                    value = buffer >> count & (1 << size) - 1
-                    if value < 1 << size - 1:
-                        value -= (1 << size) - 1
-                slot = unit.predictor
-                dc = predictors[slot] = predictors[slot] + value
-
-                block = None
-                ac = unit.ac
-                k = 1
-                while k < 64:
+        stop = min(first + per_interval, mcu_count)
+        for mcus in _slices(first, stop, mcus_across, report):
+            for mcu in mcus:
+                row, column = divmod(mcu, mcus_across)
+                for unit in units:
+                    quant = unit.quant
                     if count < 32:
                         buffer = (buffer & (1 << count) - 1) << 64 | from_bytes(
                             data[position : position + 8], "big"
                         )
                         position += 8
                         count += 64
-                    bits, run, value = ac[buffer >> count - 16 & 65535]
+                    bits, _, value = unit.dc[buffer >> count - 16 & 65535]
                     if bits:
                         count -= bits
                     else:
@@ -417,32 +414,58 @@ def _decode_sequential_scan(
                         value = buffer >> count & (1 << size) - 1
                         if value < 1 << size - 1:
                             value -= (1 << size) - 1
-                    k += run
-                    if k > 63:
-                        if run != _END_OF_BLOCK:
-                            raise ImageDecodeError(
-                                "corrupt JPEG data: coefficient position past 63"
-                            )
-                        break
-                    if value:
-                        if block is None:
-                            block = [0] * 64
-                        block[natural[k]] = value * quant[k]
-                    k += 1
+                    slot = unit.predictor
+                    dc = predictors[slot] = predictors[slot] + value
 
-                if position * 8 - count > limit:
-                    raise ImageDecodeError("truncated or corrupt JPEG data")
-                stride = unit.stride
-                offset = unit.offset + row * unit.step_y + column * unit.step_x
-                plane = unit.plane
-                if block is None:
-                    # Only the DC coefficient: the block is one flat colour.
-                    samples = bytes((_LIMIT[dc * quant[0] + 4 >> 3 & 1023],)) * 8
-                    for start in range(offset, offset + 8 * stride, stride):
-                        plane[start : start + 8] = samples
-                else:
-                    block[0] = dc * quant[0]
-                    transform(block, plane, offset, stride)
+                    block = None
+                    ac = unit.ac
+                    k = 1
+                    while k < 64:
+                        if count < 32:
+                            buffer = (buffer & (1 << count) - 1) << 64 | from_bytes(
+                                data[position : position + 8], "big"
+                            )
+                            position += 8
+                            count += 64
+                        bits, run, value = ac[buffer >> count - 16 & 65535]
+                        if bits:
+                            count -= bits
+                        else:
+                            if not value:
+                                raise ImageDecodeError(
+                                    "corrupt JPEG data: bad Huffman code"
+                                )
+                            length, size = divmod(-value, 256)
+                            count -= length + size
+                            value = buffer >> count & (1 << size) - 1
+                            if value < 1 << size - 1:
+                                value -= (1 << size) - 1
+                        k += run
+                        if k > 63:
+                            if run != _END_OF_BLOCK:
+                                raise ImageDecodeError(
+                                    "corrupt JPEG data: coefficient position past 63"
+                                )
+                            break
+                        if value:
+                            if block is None:
+                                block = [0] * 64
+                            block[natural[k]] = value * quant[k]
+                        k += 1
+
+                    if position * 8 - count > limit:
+                        raise ImageDecodeError("truncated or corrupt JPEG data")
+                    stride = unit.stride
+                    offset = unit.offset + row * unit.step_y + column * unit.step_x
+                    plane = unit.plane
+                    if block is None:
+                        # Only the DC coefficient: the block is one flat colour.
+                        samples = bytes((_LIMIT[dc * quant[0] + 4 >> 3 & 1023],)) * 8
+                        for start in range(offset, offset + 8 * stride, stride):
+                            plane[start : start + 8] = samples
+                    else:
+                        block[0] = dc * quant[0]
+                        transform(block, plane, offset, stride)
         _check_end(number, intervals, limit - (position * 8 - count))
 
 
@@ -468,6 +491,7 @@ def _decode_dc_first(
     mcus_across: int,
     restart_interval: int,
     low: int,
+    report: _Counter | None = None,
 ) -> None:
     from_bytes = int.from_bytes
     per_interval = restart_interval or mcu_count
@@ -477,33 +501,37 @@ def _decode_dc_first(
         limit = len(raw) * 8
         buffer = count = position = 0
         predictors = [0, 0, 0, 0]
-        for mcu in range(first, min(first + per_interval, mcu_count)):
-            row, column = divmod(mcu, mcus_across)
-            for unit in units:
-                if count < 32:
-                    buffer = (buffer & (1 << count) - 1) << 64 | from_bytes(
-                        data[position : position + 8], "big"
-                    )
-                    position += 8
-                    count += 64
-                bits, _, value = unit.table[buffer >> count - 16 & 65535]
-                if bits:
-                    count -= bits
-                else:
-                    if not value:
-                        raise ImageDecodeError("corrupt JPEG data: bad Huffman code")
-                    length, size = divmod(-value, 256)
-                    count -= length + size
-                    value = buffer >> count & (1 << size) - 1
-                    if value < 1 << size - 1:
-                        value -= (1 << size) - 1
-                slot = unit.predictor
-                dc = predictors[slot] = predictors[slot] + value
-                unit.coefficients[
-                    unit.offset + row * unit.step_y + column * unit.step_x
-                ] = dc << low
-            if position * 8 - count > limit:
-                raise ImageDecodeError("truncated or corrupt JPEG data")
+        stop = min(first + per_interval, mcu_count)
+        for mcus in _slices(first, stop, mcus_across, report):
+            for mcu in mcus:
+                row, column = divmod(mcu, mcus_across)
+                for unit in units:
+                    if count < 32:
+                        buffer = (buffer & (1 << count) - 1) << 64 | from_bytes(
+                            data[position : position + 8], "big"
+                        )
+                        position += 8
+                        count += 64
+                    bits, _, value = unit.table[buffer >> count - 16 & 65535]
+                    if bits:
+                        count -= bits
+                    else:
+                        if not value:
+                            raise ImageDecodeError(
+                                "corrupt JPEG data: bad Huffman code"
+                            )
+                        length, size = divmod(-value, 256)
+                        count -= length + size
+                        value = buffer >> count & (1 << size) - 1
+                        if value < 1 << size - 1:
+                            value -= (1 << size) - 1
+                    slot = unit.predictor
+                    dc = predictors[slot] = predictors[slot] + value
+                    unit.coefficients[
+                        unit.offset + row * unit.step_y + column * unit.step_x
+                    ] = dc << low
+                if position * 8 - count > limit:
+                    raise ImageDecodeError("truncated or corrupt JPEG data")
         _check_end(number, intervals, limit - (position * 8 - count))
 
 
@@ -514,6 +542,7 @@ def _decode_dc_refinement(
     mcus_across: int,
     restart_interval: int,
     low: int,
+    report: _Counter | None = None,
 ) -> None:
     """Add one raw bit to the DC coefficient of every block."""
     bit = 1 << low
@@ -525,14 +554,15 @@ def _decode_dc_refinement(
         if used > len(raw) * 8:
             raise ImageDecodeError("truncated or corrupt JPEG data")
         index = 0
-        for mcu in range(first, last):
-            row, column = divmod(mcu, mcus_across)
-            for unit in units:
-                if raw[index >> 3] & 128 >> (index & 7):
-                    unit.coefficients[
-                        unit.offset + row * unit.step_y + column * unit.step_x
-                    ] |= bit
-                index += 1
+        for mcus in _slices(first, last, mcus_across, report):
+            for mcu in mcus:
+                row, column = divmod(mcu, mcus_across)
+                for unit in units:
+                    if raw[index >> 3] & 128 >> (index & 7):
+                        unit.coefficients[
+                            unit.offset + row * unit.step_y + column * unit.step_x
+                        ] |= bit
+                    index += 1
         _check_end(number, intervals, len(raw) * 8 - used)
 
 
@@ -557,7 +587,10 @@ class _Band:
 
 
 def _decode_ac_first(
-    intervals: list[bytes], band: _Band, restart_interval: int
+    intervals: list[bytes],
+    band: _Band,
+    restart_interval: int,
+    report: _Counter | None = None,
 ) -> None:
     from_bytes = int.from_bytes
     table, coefficients, nonzero = band.table, band.coefficients, band.nonzero
@@ -573,95 +606,20 @@ def _decode_ac_first(
         # Blocks still to come in which the band is all zero.
         run_of_blocks = 0
         mcu = first
-        stop = min(first + per_interval, total)
-        while mcu < stop:
-            if run_of_blocks:
-                skipped = min(run_of_blocks, stop - mcu)
-                mcu += skipped
-                run_of_blocks -= skipped
-                continue
-            block = mcu + mcu // across * padding
-            base = block * 64
-            mask = 0
-            k = start
-            while k <= end:
-                if count < 32:
-                    buffer = (buffer & (1 << count) - 1) << 64 | from_bytes(
-                        data[position : position + 8], "big"
-                    )
-                    position += 8
-                    count += 64
-                bits, run, value = table[buffer >> count - 16 & 65535]
-                if bits:
-                    count -= bits
-                else:
-                    if not value:
-                        raise ImageDecodeError("corrupt JPEG data: bad Huffman code")
-                    length, size = divmod(-value, 256)
-                    count -= length + size
-                    value = buffer >> count & (1 << size) - 1
-                    if run == _END_OF_BLOCK:
-                        value += 1 << size
-                    elif value < 1 << size - 1:
-                        value -= (1 << size) - 1
-                k += run
-                if k > end:
-                    if run != _END_OF_BLOCK:
-                        raise ImageDecodeError(
-                            "corrupt JPEG data: coefficient position past the band"
-                        )
-                    run_of_blocks = value - 1
-                    break
-                if value:
-                    coefficients[base + k] = value * scale
-                    mask |= 1 << k
-                k += 1
-            if mask:
-                nonzero[block] |= mask
-            if position * 8 - count > limit:
-                raise ImageDecodeError("truncated or corrupt JPEG data")
-            mcu += 1
-        if run_of_blocks:
-            raise ImageDecodeError(
-                "corrupt JPEG data: end-of-band run past the last block"
-            )
-        _check_end(number, intervals, limit - (position * 8 - count))
-
-
-def _decode_ac_refinement(
-    intervals: list[bytes], band: _Band, restart_interval: int
-) -> None:
-    """Add one bit of precision to a band (T.81 G.1.2.3).
-
-    Every coefficient that is already nonzero takes one correction bit, as the
-    decoding passes over it, also inside an end-of-band run. The runs of the
-    Huffman symbols count only the zero coefficients. Both kinds are picked out
-    of the block's mask.
-    """
-    from_bytes = int.from_bytes
-    table, coefficients, nonzero = band.table, band.coefficients, band.nonzero
-    across, padding, total = band.across, band.padding, band.count
-    whole = (1 << band.last + 1) - (1 << band.first)
-    step = 1 << band.low
-    per_interval = restart_interval or total
-    for number, first in enumerate(range(0, total, per_interval)):
-        raw = _unstuff(intervals[number])
-        data = raw + _PADDING
-        limit = len(raw) * 8
-        buffer = count = position = 0
-        run_of_blocks = 0
-        for mcu in range(first, min(first + per_interval, total)):
-            block = mcu + mcu // across * padding
-            mask = nonzero[block]
-            # The positions of the band not yet passed.
-            rest = whole
-            added = 0
-            if run_of_blocks:
-                if not mask & whole:
-                    run_of_blocks -= 1
+        last = min(first + per_interval, total)
+        for part in _slices(first, last, across, report):
+            stop = part.stop
+            while mcu < stop:
+                if run_of_blocks:
+                    skipped = min(run_of_blocks, stop - mcu)
+                    mcu += skipped
+                    run_of_blocks -= skipped
                     continue
-            else:
-                while rest:
+                block = mcu + mcu // across * padding
+                base = block * 64
+                mask = 0
+                k = start
+                while k <= end:
                     if count < 32:
                         buffer = (buffer & (1 << count) - 1) << 64 | from_bytes(
                             data[position : position + 8], "big"
@@ -683,24 +641,134 @@ def _decode_ac_refinement(
                             value += 1 << size
                         elif value < 1 << size - 1:
                             value -= (1 << size) - 1
-                    if run == _END_OF_BLOCK:
-                        run_of_blocks = value
+                    k += run
+                    if k > end:
+                        if run != _END_OF_BLOCK:
+                            raise ImageDecodeError(
+                                "corrupt JPEG data: coefficient position past the band"
+                            )
+                        run_of_blocks = value - 1
                         break
-                    # A size above 1 gives a magnitude above 1.
-                    if value and value != 1 and value != -1:
-                        raise ImageDecodeError(
-                            "corrupt JPEG data: refinement symbol of size above 1"
-                        )
-                    zeros = rest & ~mask
-                    while run and zeros:
-                        zeros &= zeros - 1
-                        run -= 1
-                    target = zeros & -zeros
-                    if not target:
-                        raise ImageDecodeError(
-                            "corrupt JPEG data: coefficient position past the band"
-                        )
-                    passed = rest & mask & target - 1
+                    if value:
+                        coefficients[base + k] = value * scale
+                        mask |= 1 << k
+                    k += 1
+                if mask:
+                    nonzero[block] |= mask
+                if position * 8 - count > limit:
+                    raise ImageDecodeError("truncated or corrupt JPEG data")
+                mcu += 1
+        if run_of_blocks:
+            raise ImageDecodeError(
+                "corrupt JPEG data: end-of-band run past the last block"
+            )
+        _check_end(number, intervals, limit - (position * 8 - count))
+
+
+def _decode_ac_refinement(
+    intervals: list[bytes],
+    band: _Band,
+    restart_interval: int,
+    report: _Counter | None = None,
+) -> None:
+    """Add one bit of precision to a band (T.81 G.1.2.3).
+
+    Every coefficient that is already nonzero takes one correction bit, as the
+    decoding passes over it, also inside an end-of-band run. The runs of the
+    Huffman symbols count only the zero coefficients. Both kinds are picked out
+    of the block's mask.
+    """
+    from_bytes = int.from_bytes
+    table, coefficients, nonzero = band.table, band.coefficients, band.nonzero
+    across, padding, total = band.across, band.padding, band.count
+    whole = (1 << band.last + 1) - (1 << band.first)
+    step = 1 << band.low
+    per_interval = restart_interval or total
+    for number, first in enumerate(range(0, total, per_interval)):
+        raw = _unstuff(intervals[number])
+        data = raw + _PADDING
+        limit = len(raw) * 8
+        buffer = count = position = 0
+        run_of_blocks = 0
+        stop = min(first + per_interval, total)
+        for mcus in _slices(first, stop, across, report):
+            for mcu in mcus:
+                block = mcu + mcu // across * padding
+                mask = nonzero[block]
+                # The positions of the band not yet passed.
+                rest = whole
+                added = 0
+                if run_of_blocks:
+                    if not mask & whole:
+                        run_of_blocks -= 1
+                        continue
+                else:
+                    while rest:
+                        if count < 32:
+                            buffer = (buffer & (1 << count) - 1) << 64 | from_bytes(
+                                data[position : position + 8], "big"
+                            )
+                            position += 8
+                            count += 64
+                        bits, run, value = table[buffer >> count - 16 & 65535]
+                        if bits:
+                            count -= bits
+                        else:
+                            if not value:
+                                raise ImageDecodeError(
+                                    "corrupt JPEG data: bad Huffman code"
+                                )
+                            length, size = divmod(-value, 256)
+                            count -= length + size
+                            value = buffer >> count & (1 << size) - 1
+                            if run == _END_OF_BLOCK:
+                                value += 1 << size
+                            elif value < 1 << size - 1:
+                                value -= (1 << size) - 1
+                        if run == _END_OF_BLOCK:
+                            run_of_blocks = value
+                            break
+                        # A size above 1 gives a magnitude above 1.
+                        if value and value != 1 and value != -1:
+                            raise ImageDecodeError(
+                                "corrupt JPEG data: refinement symbol of size above 1"
+                            )
+                        zeros = rest & ~mask
+                        while run and zeros:
+                            zeros &= zeros - 1
+                            run -= 1
+                        target = zeros & -zeros
+                        if not target:
+                            raise ImageDecodeError(
+                                "corrupt JPEG data: coefficient position past the band"
+                            )
+                        passed = rest & mask & target - 1
+                        if passed:
+                            if count < 64:
+                                buffer = (buffer & (1 << count) - 1) << 64 | from_bytes(
+                                    data[position : position + 8], "big"
+                                )
+                                position += 8
+                                count += 64
+                            while passed:
+                                lowest = passed & -passed
+                                passed -= lowest
+                                count -= 1
+                                if buffer >> count & 1:
+                                    index = block * 64 + lowest.bit_length() - 1
+                                    old = coefficients[index]
+                                    coefficients[index] = (
+                                        old + step if old > 0 else old - step
+                                    )
+                        if value:
+                            coefficients[block * 64 + target.bit_length() - 1] = (
+                                value * step
+                            )
+                            added |= target
+                        rest &= -(target << 1)
+                if run_of_blocks:
+                    run_of_blocks -= 1
+                    passed = rest & mask
                     if passed:
                         if count < 64:
                             buffer = (buffer & (1 << count) - 1) << 64 | from_bytes(
@@ -718,34 +786,10 @@ def _decode_ac_refinement(
                                 coefficients[index] = (
                                     old + step if old > 0 else old - step
                                 )
-                    if value:
-                        coefficients[block * 64 + target.bit_length() - 1] = (
-                            value * step
-                        )
-                        added |= target
-                    rest &= -(target << 1)
-            if run_of_blocks:
-                run_of_blocks -= 1
-                passed = rest & mask
-                if passed:
-                    if count < 64:
-                        buffer = (buffer & (1 << count) - 1) << 64 | from_bytes(
-                            data[position : position + 8], "big"
-                        )
-                        position += 8
-                        count += 64
-                    while passed:
-                        lowest = passed & -passed
-                        passed -= lowest
-                        count -= 1
-                        if buffer >> count & 1:
-                            index = block * 64 + lowest.bit_length() - 1
-                            old = coefficients[index]
-                            coefficients[index] = old + step if old > 0 else old - step
-            if added:
-                nonzero[block] = mask | added
-            if position * 8 - count > limit:
-                raise ImageDecodeError("truncated or corrupt JPEG data")
+                if added:
+                    nonzero[block] = mask | added
+                if position * 8 - count > limit:
+                    raise ImageDecodeError("truncated or corrupt JPEG data")
         if run_of_blocks:
             raise ImageDecodeError(
                 "corrupt JPEG data: end-of-band run past the last block"
@@ -753,7 +797,7 @@ def _decode_ac_refinement(
         _check_end(number, intervals, limit - (position * 8 - count))
 
 
-def _transform_coefficients(frame: _Frame) -> None:
+def _transform_coefficients(frame: _Frame, report: _Counter | None = None) -> None:
     """Dequantize and transform the stored blocks of a progressive file."""
     natural = _NATURAL
     for component in frame.components:
@@ -766,6 +810,8 @@ def _transform_coefficients(frame: _Frame) -> None:
         stride = blocks_across * 8
         plane = bytearray(stride * frame.mcus_down * component.v * 8)
         for row in range((own_height + 7) // 8):
+            if report is not None:
+                report()
             for column in range((own_width + 7) // 8):
                 index = row * blocks_across + column
                 base = index * 64
@@ -794,7 +840,10 @@ def _transform_coefficients(frame: _Frame) -> None:
 
 
 class _Parser:
-    def __init__(self, data: bytes, max_pixels: int) -> None:
+    def __init__(
+        self, data: bytes, max_pixels: int, report: _Counter | None = None
+    ) -> None:
+        self.report = report
         self.data = data
         self.max_pixels = max_pixels
         self.tables = _Tables()
@@ -875,7 +924,7 @@ class _Parser:
                 raise ImageDecodeError(
                     "truncated JPEG: the progressive scans are incomplete"
                 )
-            _transform_coefficients(self.frame)
+            _transform_coefficients(self.frame, self.report)
         return self.frame
 
     def _segment(self, marker: int, body: bytes) -> None:
@@ -1065,7 +1114,9 @@ class _Parser:
                 for bx in range(h)
             )
         self.scanned = True
-        _decode_sequential_scan(intervals, units, mcu_count, across, restart)
+        _decode_sequential_scan(
+            intervals, units, mcu_count, across, restart, self.report
+        )
         return end
 
     def _progressive_scan(
@@ -1154,11 +1205,13 @@ class _Parser:
                     low,
                 )
                 decode = _decode_ac_refinement if high else _decode_ac_first
-                decode(intervals, band, restart)
+                decode(intervals, band, restart, self.report)
             else:
                 units = self._dc_units(frame, selected, high)
                 decode_dc = _decode_dc_refinement if high else _decode_dc_first
-                decode_dc(intervals, units, mcu_count, across, restart, low)
+                decode_dc(
+                    intervals, units, mcu_count, across, restart, low, self.report
+                )
         except OverflowError:
             raise ImageDecodeError(
                 "corrupt JPEG data: coefficient out of range"
@@ -1325,13 +1378,17 @@ def _color_space(parser: _Parser, frame: _Frame) -> str:
     return "rgb" if ids == b"RGB" else "ycbcr"
 
 
-def _to_rgba(frame: _Frame, space: str, adobe: bool) -> bytearray:
+def _to_rgba(
+    frame: _Frame, space: str, adobe: bool, report: _Counter | None = None
+) -> bytearray:
     width, height = frame.width, frame.height
     rgba = bytearray(b"\xff") * (width * height * 4)
     sources = [_rows(frame, component) for component in frame.components]
     clamp, cr_r, cr_g, cb_g, cb_b = _CLAMP, _CR_R, _CR_G, _CB_G, _CB_B
     stride = width * 4
     for y in range(height):
+        if report is not None:
+            report()
         rows = [source(y) for source in sources]
         if space == "grey":
             red = green = blue = rows[0]
@@ -1408,7 +1465,12 @@ def _orient(
     return width, height, b"".join([row.tobytes() for row in rows])
 
 
-def decode_jpeg(data: bytes, *, max_pixels: int = 50_000_000) -> Image:
+def decode_jpeg(
+    data: bytes,
+    *,
+    max_pixels: int = 50_000_000,
+    progress: Callable[[int, int | None], object] | None = None,
+) -> Image:
     """Decode a sequential or progressive Huffman JPEG into an upright :class:`Image`.
 
     Takes 8-bit greyscale, YCbCr, RGB, CMYK and YCCK files. The EXIF
@@ -1421,11 +1483,20 @@ def decode_jpeg(data: bytes, *, max_pixels: int = 50_000_000) -> Image:
     hierarchical and 12-bit files, for truncated or corrupt data, for a
     progressive file of more than 100 scans, and when width times height exceeds
     ``max_pixels``.
+
+    ``progress(done, total)`` is called now and then, with a count of MCUs,
+    block rows and pixel rows that only goes up and ``None`` as total: a
+    progressive file does not say how many scans it has. An exception it raises
+    leaves this function.
     """
-    parser = _Parser(bytes(data), max_pixels)
+    report = None if progress is None else _Counter(progress)
+    parser = _Parser(bytes(data), max_pixels, report)
     frame = parser.parse()
     rgba = _to_rgba(
-        frame, _color_space(parser, frame), parser.adobe_transform is not None
+        frame,
+        _color_space(parser, frame),
+        parser.adobe_transform is not None,
+        report,
     )
     width, height, pixels = _orient(
         rgba, frame.width, frame.height, parser.orientation or 1

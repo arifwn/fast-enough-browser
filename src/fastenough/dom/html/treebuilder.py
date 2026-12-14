@@ -25,8 +25,12 @@ handling so far.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from contextlib import nullcontext
+from itertools import islice
 
 from fastenough.utils.encoding import decode_with_bom, get_encoding
+from fastenough.utils.progress import ProgressEvent, _reporter, _stride
 
 from ..elements import (
     PLAINTEXT_ELEMENTS,
@@ -442,13 +446,24 @@ class _FormattingEntry:
         return _FormattingEntry(element, self.name, self.attributes)
 
 
-def parse(html: str) -> Document:
+def parse(
+    html: str, *, progress: Callable[[ProgressEvent], object] | None = None
+) -> Document:
     """Parse an HTML string into a ``Document``.
 
     Every call uses a new builder, so this is safe to call from several threads.
+
+    ``progress`` is told how far it is (:mod:`fastenough.utils.progress`), as
+    ``parse-document`` work counted in characters. The parser does not know the
+    URL of the page, so the events have no ``resource``.
     """
     builder = _TreeBuilder()
-    builder.run(Tokenizer(html))
+    reporter = _reporter(progress)
+    if reporter is None:
+        builder.run(Tokenizer(html))
+    else:
+        with reporter.start("parse-document", total=len(html)) as work:
+            builder.run(Tokenizer(html), work)
     return builder.document
 
 
@@ -457,6 +472,7 @@ def parse_bytes(
     *,
     transport_encoding: str | None = None,
     default_encoding: str = "windows-1252",
+    progress: Callable[[ProgressEvent], object] | None = None,
 ) -> Document:
     """Sniff the encoding of ``data`` and parse it into a ``Document``.
 
@@ -467,31 +483,47 @@ def parse_bytes(
     different encoding, the input is decoded and parsed once more with that
     encoding as certain. Optional frameset-parent and autodetection steps
     are not implemented.
+
+    ``progress`` is as for :func:`parse`, and the decoding of the bytes belongs
+    to the work. A second parse for another encoding is a second piece of work.
     """
     if not isinstance(data, (bytes, bytearray, memoryview)):
         raise TypeError(
             f"expected bytes, bytearray, or memoryview, not {type(data).__name__}"
         )
-    encoding, confidence = sniff_encoding(
-        data,
-        transport_encoding=transport_encoding,
-        default_encoding=default_encoding,
-    )
-    text = decode_with_bom(data, encoding)
-    if confidence == "tentative":
-        builder = _TreeBuilder(tentative_encoding=encoding)
+    reporter = _reporter(progress)
+    change = None
+    with _parse_work(reporter) as work:
+        encoding, confidence = sniff_encoding(
+            data,
+            transport_encoding=transport_encoding,
+            default_encoding=default_encoding,
+        )
+        text = decode_with_bom(data, encoding)
+        if work is not None:
+            work.step(0, len(text))
+        tentative = encoding if confidence == "tentative" else None
+        builder = _TreeBuilder(tentative_encoding=tentative)
         try:
-            builder.run(Tokenizer(text))
-        except _ChangeEncoding as change:
-            encoding = change.encoding
+            builder.run(Tokenizer(text), work)
+        except _ChangeEncoding as error:
+            # Not a failure: this piece of work ends here.
+            change = error
+    if change is not None:
+        encoding = change.encoding
+        with _parse_work(reporter) as work:
             text = decode_with_bom(data, encoding)
+            if work is not None:
+                work.step(0, len(text))
             builder = _TreeBuilder()
-            builder.run(Tokenizer(text))
-    else:
-        builder = _TreeBuilder()
-        builder.run(Tokenizer(text))
+            builder.run(Tokenizer(text), work)
     builder.document.character_set = encoding
     return builder.document
+
+
+def _parse_work(reporter):
+    """The ``parse-document`` work of ``reporter``, or nothing without one."""
+    return nullcontext() if reporter is None else reporter.start("parse-document")
 
 
 def parse_fragment(html: str, context: str | Element = "body") -> DocumentFragment:
@@ -778,10 +810,12 @@ class _TreeBuilder:
 
     # Driver
 
-    def run(self, tokenizer):
+    def run(self, tokenizer, work=None):
         self.tokenizer = tokenizer
         self._set_top_foreign()
-        if not tokenizer.has_cdata_marker:
+        if work is not None:
+            self._run_reported(tokenizer, work)
+        elif not tokenizer.has_cdata_marker:
             # The tokenizer will never read allow_cdata, so the flag is left
             # alone and _dispatch reads the maintained state.
             for token in tokenizer:
@@ -796,6 +830,26 @@ class _TreeBuilder:
                 tokenizer.allow_cdata = self._top_foreign
         self._dispatch(_EOF)
         self._commit_text()
+
+    def _run_reported(self, tokenizer, work):
+        """The loops of :meth:`run` in slices, with a report after each."""
+        tokens = iter(tokenizer)
+        cdata = tokenizer.has_cdata_marker
+        if cdata:
+            tokenizer.allow_cdata = self._top_foreign
+        count = _stride(256)
+        while True:
+            token = None
+            if cdata:
+                for token in islice(tokens, count):
+                    self._dispatch(token)
+                    tokenizer.allow_cdata = self._top_foreign
+            else:
+                for token in islice(tokens, count):
+                    self._dispatch(token)
+            if token is None:
+                return
+            work.step(tokenizer._pos)
 
     def _set_top_foreign(self):
         """Recompute whether the adjusted current node is a foreign element."""

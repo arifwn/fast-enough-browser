@@ -25,6 +25,7 @@ CORE_MODULES = [
     "fastenough.utils",
     "fastenough.utils.encoding",
     "fastenough.utils.microsyntax",
+    "fastenough.utils.progress",
     "fastenough.utils.resource",
     "fastenough.utils.url",
     # Not core, but importing them must not pull in a toolkit: shells load lazily.

@@ -21,6 +21,9 @@ from __future__ import annotations
 
 import re
 import sys
+from itertools import repeat
+
+from fastenough.utils.progress import _stride
 
 __all__ = [
     "AtKeywordToken",
@@ -434,17 +437,21 @@ class _Tokenizer:
         self.unicode_ranges_allowed = unicode_ranges_allowed
         self.error = None
 
-    def tokenize(self):
+    def tokenize(self, tick=None):
+        """All tokens; ``tick`` is called now and then on the way."""
         tokens = []
+        every = 1000 if tick is None else _stride(1000)
         while True:
-            token = self.consume_token()
-            if token is None:
-                break
-            tokens.append(token)
-            if self.error is not None:
-                tokens.append(ParseError(self.error))
-                self.error = None
-        return tokens
+            for _ in repeat(None, every):
+                token = self.consume_token()
+                if token is None:
+                    return tokens
+                tokens.append(token)
+                if self.error is not None:
+                    tokens.append(ParseError(self.error))
+                    self.error = None
+            if tick is not None:
+                tick()
 
     def peek(self, offset=0):
         index = self.pos + offset

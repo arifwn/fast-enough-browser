@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from fastenough import css, dom
 from fastenough.css import values
 from fastenough.utils.microsyntax import parse_non_negative_integer
+from fastenough.utils.progress import _Work
 
 from . import forms
 from .geometry import Edges, Rect
@@ -1871,10 +1872,12 @@ def build_box_tree(
     *,
     image_loader: Callable[[str], Image | None] | None = None,
     cells: bool = False,
+    work: _Work | None = None,
 ) -> BlockBox:
     """Build the layout box tree for ``document`` using ``resolver``.
 
-    ``cells`` builds form controls for a character grid.
+    ``cells`` builds form controls for a character grid. ``work`` counts the
+    elements as their styles are computed.
     """
     doc_el = document.document_element
     if doc_el is None:
@@ -1992,6 +1995,8 @@ def build_box_tree(
             continue
 
         el_style = resolver.computed_style(node)
+        if work is not None:
+            work.advance()
         display = el_style["display"]
         if display == "none":
             continue

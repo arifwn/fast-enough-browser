@@ -20,6 +20,8 @@ Samples with alpha ``< 128`` are treated as transparent and preserve
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from ..images import Image
 from .text import Cell
 
@@ -107,6 +109,7 @@ def _sample_grid(
     oy: int = 0,
     w: int | None = None,
     h: int | None = None,
+    tick: Callable[[], object] | None = None,
 ) -> list[tuple[int, int, int, int]]:
     """Resample ``image`` to ``sw x sh`` using an integer premultiplied box filter.
 
@@ -144,6 +147,8 @@ def _sample_grid(
 
     samples: list[tuple[int, int, int, int]] = [(0, 0, 0, 0)] * (w * h)
     for sy, (y0, y1) in enumerate(y_ranges):
+        if tick is not None:
+            tick()
         row_out = sy * w
         for sx, (x0, x1) in enumerate(x_ranges):
             cnt = (y1 - y0) * (x1 - x0)
@@ -235,6 +240,7 @@ def render_image_cells(
     color: bool = True,
     link: str | None = None,
     window: tuple[int, int, int, int] | None = None,
+    tick: Callable[[], object] | None = None,
 ) -> list[list[Cell]]:
     """Render ``image`` into a ``rows x columns`` grid of styled :class:`Cell`s.
 
@@ -242,6 +248,8 @@ def render_image_cells(
     the full ``rows x columns`` cell box (the visible part of a clipped
     image), at the same scale and with the same dithering phase as the whole
     image. The result then has the window's size.
+
+    ``tick`` is called for each row of samples taken from ``image``.
     """
     if method not in VALID_IMAGE_METHODS:
         raise ValueError(f"Unknown image method: {method!r}")
@@ -269,7 +277,7 @@ def render_image_cells(
 
     if method == "halfblocks":
         samples = _sample_grid(
-            image, full_columns, full_rows * 2, wc, wr * 2, columns, rows * 2
+            image, full_columns, full_rows * 2, wc, wr * 2, columns, rows * 2, tick=tick
         )
         grid: list[list[Cell]] = []
         for r in range(rows):
@@ -316,7 +324,14 @@ def render_image_cells(
     if method == "quadrants":
         sw = columns * 2
         samples = _sample_grid(
-            image, full_columns * 2, full_rows * 2, wc * 2, wr * 2, sw, rows * 2
+            image,
+            full_columns * 2,
+            full_rows * 2,
+            wc * 2,
+            wr * 2,
+            sw,
+            rows * 2,
+            tick=tick,
         )
         grid = []
         for r in range(rows):
@@ -339,7 +354,14 @@ def render_image_cells(
     if method == "sextants":
         sw = columns * 2
         samples = _sample_grid(
-            image, full_columns * 2, full_rows * 3, wc * 2, wr * 3, sw, rows * 3
+            image,
+            full_columns * 2,
+            full_rows * 3,
+            wc * 2,
+            wr * 3,
+            sw,
+            rows * 3,
+            tick=tick,
         )
         grid = []
         for r in range(rows):
@@ -364,7 +386,14 @@ def render_image_cells(
     if method == "braille":
         sw = columns * 2
         samples = _sample_grid(
-            image, full_columns * 2, full_rows * 4, wc * 2, wr * 4, sw, rows * 4
+            image,
+            full_columns * 2,
+            full_rows * 4,
+            wc * 2,
+            wr * 4,
+            sw,
+            rows * 4,
+            tick=tick,
         )
         grid = []
         for r in range(rows):
@@ -402,7 +431,9 @@ def render_image_cells(
         return grid
 
     # method == "ascii"
-    samples = _sample_grid(image, full_columns, full_rows, wc, wr, columns, rows)
+    samples = _sample_grid(
+        image, full_columns, full_rows, wc, wr, columns, rows, tick=tick
+    )
     grid = []
     for r in range(rows):
         row_off = r * columns

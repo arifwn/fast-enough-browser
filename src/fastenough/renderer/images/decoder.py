@@ -7,10 +7,11 @@ recognizes them, and the failure of the chosen decoder is final.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Sequence
+from dataclasses import dataclass, field
 from typing import Protocol
 
+from fastenough.utils.progress import _Guard
 from fastenough.utils.resource import mime_essence
 
 from . import ImageDecodeError
@@ -52,6 +53,11 @@ class DecodeRequest:
     max_pixels: int = _DEFAULT_MAX_PIXELS
     max_frames: int | None = None
     mime_type: str | None = None
+    #: ``progress(done, total)``, which a decoder may call to say how far it
+    #: is (``total`` may be ``None``). It raises to cancel.
+    progress: Callable[[int, int | None], object] | None = field(
+        default=None, compare=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         if self.max_frames is not None and self.max_frames < 1:
@@ -88,7 +94,9 @@ class PngDecoder:
 
     def decode(self, data: bytes, request: DecodeRequest) -> DecodedImage:
         """Decode ``data`` as a single still frame."""
-        image = decode_png(data, max_pixels=request.max_pixels)
+        image = decode_png(
+            data, max_pixels=request.max_pixels, progress=request.progress
+        )
         return DecodedImage((ImageFrame(image),))
 
 
@@ -103,7 +111,9 @@ class JpegDecoder:
 
     def decode(self, data: bytes, request: DecodeRequest) -> DecodedImage:
         """Decode ``data`` as a single still frame."""
-        image = decode_jpeg(data, max_pixels=request.max_pixels)
+        image = decode_jpeg(
+            data, max_pixels=request.max_pixels, progress=request.progress
+        )
         return DecodedImage((ImageFrame(image),))
 
 
@@ -119,7 +129,10 @@ class GifDecoder:
     def decode(self, data: bytes, request: DecodeRequest) -> DecodedImage:
         """Decode ``data``, up to ``request.max_frames`` composited frames."""
         return decode_gif(
-            data, max_pixels=request.max_pixels, max_frames=request.max_frames
+            data,
+            max_pixels=request.max_pixels,
+            max_frames=request.max_frames,
+            progress=request.progress,
         )
 
 
@@ -140,6 +153,7 @@ def decode_image(
     mime_type: str | None = None,
     max_frames: int | None = None,
     max_pixels: int = _DEFAULT_MAX_PIXELS,
+    progress: Callable[[int, int | None], object] | None = None,
 ) -> DecodedImage:
     """Decode ``data`` with the first decoder that handles it.
 
@@ -152,21 +166,36 @@ def decode_image(
     and :class:`ImageDecodeError` when the chosen decoder fails or returns
     something outside what was asked for. An exception of another type from a
     decoder is chained as ``__cause__``.
+
+    ``progress(done, total)`` is called with what the decoder reports, checked
+    first. An exception it raises leaves this function unchanged, also when the
+    decoder caught it.
     """
     if not isinstance(data, (bytes, bytearray, memoryview)):
         raise TypeError(f"image data must be bytes, got {type(data).__name__}")
     data = bytes(data)
     essence = mime_essence(mime_type)
+    guard = None if progress is None else _Guard(progress)
     request = DecodeRequest(
-        max_pixels=max_pixels, max_frames=max_frames, mime_type=essence
+        max_pixels=max_pixels,
+        max_frames=max_frames,
+        mime_type=essence,
+        progress=guard,
     )
     decoder = _select(data[:_HEADER_LENGTH], essence, (*decoders, *BUILTIN_DECODERS))
     name = type(decoder).__name__
     try:
-        result = decoder.decode(data, request)
+        try:
+            result = decoder.decode(data, request)
+        finally:
+            # What ``progress`` raised wins over what the decoder made of it.
+            if guard is not None:
+                guard.close()
     except ImageDecodeError:
         raise
     except Exception as error:
+        if guard is not None and error is guard.raised:
+            raise
         raise ImageDecodeError(f"{name} failed: {error!r:.500}") from error
     _check_result(name, result, request)
     return result

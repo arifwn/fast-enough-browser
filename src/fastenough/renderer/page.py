@@ -5,11 +5,13 @@ from __future__ import annotations
 import base64
 import logging
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote_to_bytes
 
 from fastenough import css
 from fastenough.css.media import MediaContext
+from fastenough.utils.progress import ProgressEvent, _Reporter, _reporter, _Work
 from fastenough.utils.resource import Resource, mime_essence
 from fastenough.utils.url import document_base_url, resolve_url
 
@@ -109,6 +111,13 @@ def _image_payload(loaded: object, url: str) -> tuple[bytes, str | None]:
     return bytes(loaded), mime_type
 
 
+def _work(
+    reporter: _Reporter | None, name: str, resource: str | None
+) -> AbstractContextManager[_Work | None]:
+    """A piece of work of ``reporter``, or nothing without one."""
+    return nullcontext() if reporter is None else reporter.start(name, resource)
+
+
 def _drop_tracebacks(error: BaseException) -> None:
     """Drop the tracebacks of an error that is about to be stored.
 
@@ -127,6 +136,12 @@ def _drop_tracebacks(error: BaseException) -> None:
         pending.append(current.__context__)
 
 
+def _raster_draw() -> Callable[..., None]:
+    from .backends.raster import RasterBackend
+
+    return RasterBackend.draw
+
+
 class Page:
     """A parsed document paired with stylesheets, resolvers, and cached layouts.
 
@@ -139,6 +154,13 @@ class Page:
     they handle (:func:`~fastenough.renderer.images.decode_image`). An image
     that fails to load or decode renders as its ``alt`` text and is listed in
     :attr:`image_errors`.
+
+    ``progress`` is told what the page is doing
+    (:mod:`fastenough.utils.progress`): ``fetch`` and ``parse-stylesheet``
+    while it is built, then ``style``, ``layout``, ``paint``, ``fetch`` and
+    ``decode-image`` as its methods need them. Cached results send nothing.
+    After a callback raised :class:`~fastenough.utils.progress.ProgressCancelled`,
+    the same method can be called again.
     """
 
     __slots__ = (
@@ -150,6 +172,7 @@ class Page:
         "_image_errors",
         "_layouts",
         "_loader",
+        "_reporter",
         "_resolvers",
         "base_url",
         "document",
@@ -171,6 +194,7 @@ class Page:
         | None = None,
         *,
         image_decoders: Sequence[ImageDecoder] = (),
+        progress: Callable[[ProgressEvent], object] | None = None,
     ) -> None:
         self.document = document
         self.viewport_width = float(viewport_width)
@@ -184,8 +208,11 @@ class Page:
         self._author_sheets: list[css.StyleSheet] | None = (
             None
             if resolver is not None
-            else css.document_stylesheets(document, url=url, loader=loader)
+            else css.document_stylesheets(
+                document, url=url, loader=loader, progress=progress
+            )
         )
+        self._reporter = _reporter(progress)
         self.base_url: str | None = document_base_url(url, _find_base_href(document))
         self._resolvers: dict[float, css.StyleResolver] = {}
         self._layouts: dict[tuple[Any, float, bool, bool], BlockBox] = {}
@@ -219,27 +246,63 @@ class Page:
         if resolved in self._image_cache:
             return self._image_cache[resolved]
 
-        img: Image | None = None
-        try:
-            img = self._fetch_image(resolved)
-        except Exception as error:  # noqa: BLE001 - a broken image is data
-            self._report_image_error(resolved, error)
-
-        self._image_cache[resolved] = img
-        return img
+        return self._fetch_image(resolved)
 
     def _fetch_image(self, resolved: str) -> Image | None:
-        """Load and decode one image; ``None`` when it is not to be fetched."""
-        if resolved[:5].lower() == "data:":
-            raw, mime_type = _parse_data_url(resolved)
-        elif self._loader is not None:
-            raw, mime_type = _image_payload(self._loader(resolved), resolved)
-        else:
+        """Load, decode and cache one image."""
+        data_url = resolved[:5].lower() == "data:"
+        if not data_url and self._loader is None:
+            self._image_cache[resolved] = None
             return None
-        decoded = decode_image(
-            raw, decoders=self._image_decoders, mime_type=mime_type, max_frames=1
-        )
-        return decoded.image
+
+        reporter = self._reporter
+        raw: bytes | None = None
+        mime_type: str | None = None
+        if not data_url:
+            with _work(reporter, "fetch", resolved) as work:
+                try:
+                    assert self._loader is not None
+                    raw, mime_type = _image_payload(self._loader(resolved), resolved)
+                    failure = None
+                except Exception as error:  # noqa: BLE001 - a broken image is data
+                    failure = error
+                if failure is not None:
+                    self._finish_image(resolved, None, failure, work)
+                    return None
+
+        with _work(reporter, "decode-image", resolved) as work:
+            image: Image | None = None
+            failure = None
+            try:
+                if raw is None:
+                    raw, mime_type = _parse_data_url(resolved)
+                image = decode_image(
+                    raw,
+                    decoders=self._image_decoders,
+                    mime_type=mime_type,
+                    max_frames=1,
+                    progress=None if work is None else work.step,
+                ).image
+            except Exception as error:  # noqa: BLE001 - a broken image is data
+                if reporter is not None:
+                    reporter.check(error)
+                failure = error
+            self._finish_image(resolved, image, failure, work)
+            return image
+
+    def _finish_image(
+        self,
+        url: str,
+        image: Image | None,
+        failure: Exception | None,
+        work: _Work | None,
+    ) -> None:
+        """Keep the outcome of an image, then end the work that produced it."""
+        if failure is not None:
+            self._report_image_error(url, failure)
+        self._image_cache[url] = image
+        if work is not None:
+            work.end(failure)
 
     def _report_image_error(self, url: str, error: Exception) -> None:
         self._image_errors[url] = error
@@ -292,22 +355,27 @@ class Page:
         if cached is not None:
             return cached
 
-        resolver = self.resolver_for_width(w)
-        root = build_box_tree(
-            self.document,
-            resolver,
-            image_loader=self._load_image if load_images else None,
-            cells=isinstance(m, CellMeasurer),
-        )
-        layout_block_tree(
-            root,
-            w,
-            m,
-            viewport_height=self.viewport_height,
-            force_wrap=force_wrap,
-            quirks=getattr(self.document, "mode", "no-quirks") == "quirks",
-        )
-        self._layouts[cache_key] = root
+        reporter = self._reporter
+        with _work(reporter, "style", self.url) as work:
+            resolver = self.resolver_for_width(w)
+            root = build_box_tree(
+                self.document,
+                resolver,
+                image_loader=self._load_image if load_images else None,
+                cells=isinstance(m, CellMeasurer),
+                work=work,
+            )
+        with _work(reporter, "layout", self.url) as work:
+            layout_block_tree(
+                root,
+                w,
+                m,
+                viewport_height=self.viewport_height,
+                force_wrap=force_wrap,
+                quirks=getattr(self.document, "mode", "no-quirks") == "quirks",
+                work=work,
+            )
+            self._layouts[cache_key] = root
         return root
 
     def layout(
@@ -568,19 +636,21 @@ class Page:
         if cached is not None:
             return cached
         root = self.layout(width=w, measurer=m, force_wrap=force_wrap)
-        size = self.content_size(width=w, measurer=m, force_wrap=force_wrap)
-        dl = paint_box_tree(
-            root,
-            Size(max(w, size.width), size.height),
-            m,
-            image_loader=self._load_image_url,
-            image_types=BUILTIN_MIME_TYPES.union(
-                mime.lower()
-                for decoder in self._image_decoders
-                for mime in decoder.mime_types
-            ),
-        )
-        self._display_lists[cache_key] = dl
+        with _work(self._reporter, "paint", self.url) as work:
+            size = self.content_size(width=w, measurer=m, force_wrap=force_wrap)
+            dl = paint_box_tree(
+                root,
+                Size(max(w, size.width), size.height),
+                m,
+                image_loader=self._load_image_url,
+                image_types=BUILTIN_MIME_TYPES.union(
+                    mime.lower()
+                    for decoder in self._image_decoders
+                    for mime in decoder.mime_types
+                ),
+                work=work,
+            )
+            self._display_lists[cache_key] = dl
         return dl
 
     def paint(
@@ -591,4 +661,10 @@ class Page:
     ) -> None:
         """Lay out at ``target.width`` and draw onto ``target`` at ``(scroll_x, scroll_y)``."""
         dl = self.display_list(width=float(target.width))
-        target.draw(dl, offset=(scroll_x, scroll_y))
+        offset = (scroll_x, scroll_y)
+        with _work(self._reporter, "paint", self.url) as work:
+            # Only our own ``draw`` can report steps.
+            if work is not None and type(target).draw is _raster_draw():
+                target._draw(dl, offset, work)
+            else:
+                target.draw(dl, offset=offset)

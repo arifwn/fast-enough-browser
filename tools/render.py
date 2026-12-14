@@ -2,21 +2,153 @@
 
 .venv/bin/python tools/render.py page.html --png out.png
 echo "<p>Hello</p>" | .venv/bin/python tools/render.py - --text
+.venv/bin/python tools/render.py page.html --text --progress > page.txt
+
+``--progress`` shows on standard error what the engine is doing, one rewritten
+line on a terminal and a line per start elsewhere, and lists the slowest work
+at the end.
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import logging
 import math
+import os
+import re
 import sys
+import unicodedata
 from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 from fastenough import dom, renderer
 from fastenough.renderer import terminal
+from fastenough.utils.progress import ProgressEvent, ProgressLog
 
 _MAX_FULL_PAGE_HEIGHT = 16_384
+_SHOWN_URL_LENGTH = 70
+_SHOWN_ERROR_LENGTH = 200
+_SLOWEST = 10
+# The engine logs up to 200 characters of a URL.
+_DATA_PAYLOAD = re.compile(r"(data:[^,'\"]{0,40}),[^'\"\s]{20,}")
+
+
+def _clean(text: str) -> str:
+    """``text`` without the characters that would steer the terminal."""
+    return "".join(
+        "?" if unicodedata.category(char)[0] == "C" or char in "\u2028\u2029" else char
+        for char in text
+    )
+
+
+def _short_url(url: str) -> str:
+    """``url`` cut down for display. A ``data:`` URL can be megabytes long."""
+    if url[:5].lower() == "data:":
+        head = url[:40].partition(",")[0]
+        return _clean(f"{head},... ({len(url)} characters)")
+    if len(url) > _SHOWN_URL_LENGTH:
+        keep = (_SHOWN_URL_LENGTH - 3) // 2
+        url = f"{url[:keep]}...{url[-keep:]}"
+    return _clean(url)
+
+
+def _name(work: str, resource: str | None) -> str:
+    return _clean(work) if resource is None else f"{work} {_short_url(resource)}"
+
+
+def _error_text(error: BaseException) -> str:
+    message = str(error)[:_SHOWN_ERROR_LENGTH]
+    return _clean(f"{type(error).__name__}: {message}")
+
+
+class _ProgressDisplay(logging.Handler):
+    """Writes progress to ``stream``, and what the engine logs between it."""
+
+    def __init__(self, stream) -> None:
+        super().__init__(logging.WARNING)
+        self.stream = stream
+        self.live = stream.isatty()
+        # The running work by id, the innermost one last.
+        self.running: dict[int, tuple[ProgressEvent, str]] = {}
+        self.drawn = False
+
+    def progress(self, event: ProgressEvent) -> None:
+        if not self.live:
+            if event.phase == "start":
+                self._write(f"{_name(event.work, event.resource)}\n")
+            return
+        if event.phase == "end":
+            self.running.pop(event.id, None)
+        else:
+            amount = ""
+            if event.done is not None:
+                if event.total:
+                    amount = f" {100 * event.done // event.total}%"
+                elif event.done:
+                    amount = f" {event.done}"
+            self.running[event.id] = (event, amount)
+        self._draw()
+
+    def _draw(self) -> None:
+        if not self.running:
+            self._clear()
+            return
+        event, amount = next(reversed(self.running.values()))
+        try:
+            columns = os.get_terminal_size(self.stream.fileno()).columns or 80
+        except (OSError, ValueError):
+            columns = 80
+        # One column short, so that the cursor does not wrap.
+        line = _name(event.work, event.resource)[: max(0, columns - 1 - len(amount))]
+        self.drawn = True
+        self._write(f"\r\x1b[K{line}{amount}")
+
+    def _clear(self) -> None:
+        if self.drawn:
+            self.drawn = False
+            self._write("\r\x1b[K")
+
+    def _write(self, text: str) -> None:
+        self.stream.write(text)
+        self.stream.flush()
+
+    def say(self, message: str) -> None:
+        """A line of its own, above the progress line."""
+        self._clear()
+        self._write(f"{_clean(message)}\n")
+        if self.live and self.running:
+            self._draw()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.say(_DATA_PAYLOAD.sub(r"\1,...", record.getMessage()))
+
+    def finish(self, log: ProgressLog) -> None:
+        """List the slowest work and what failed."""
+        self.running.clear()
+        self._clear()
+        entries = log.slowest(_SLOWEST)
+        if entries:
+            self._write("slowest, by own time:\n")
+            for entry in entries:
+                self._write(
+                    f"  {entry.own:8.3f}s  {_name(entry.work, entry.resource)}\n"
+                )
+        failed = [entry for entry in log.entries if entry.error is not None]
+        if failed:
+            self._write("failed:\n")
+            for entry in failed:
+                assert entry.error is not None
+                self._write(
+                    f"  {_name(entry.work, entry.resource)}: "
+                    f"{_error_text(entry.error)}\n"
+                )
+
+    def close_line(self) -> None:
+        """Leave the terminal on a fresh line, after an interrupt."""
+        self.running.clear()
+        self._clear()
 
 
 def _parse_cell_size(raw: str) -> tuple[int, int]:
@@ -103,6 +235,11 @@ def main(argv: list[str] | None = None) -> int:
         help="In --terminal mode, rasterize the page as one image (ADR 0012 pixel mode)",
     )
     parser.add_argument(
+        "--progress",
+        action="store_true",
+        help="Show on stderr what the engine is doing, and the slowest work",
+    )
+    parser.add_argument(
         "--encoding",
         metavar="LABEL",
         help=(
@@ -116,6 +253,35 @@ def main(argv: list[str] | None = None) -> int:
     if args.pixel and args.terminal is None:
         parser.error("--pixel requires --terminal")
 
+    display = _ProgressDisplay(sys.stderr) if args.progress else None
+    logger = logging.getLogger("fastenough.renderer")
+    if display is not None:
+        logger.addHandler(display)
+        propagate, logger.propagate = logger.propagate, False
+    try:
+        _render(args, display)
+    except KeyboardInterrupt:
+        if display is not None:
+            display.close_line()
+        print("interrupted", file=sys.stderr)
+        return 130
+    finally:
+        if display is not None:
+            logger.removeHandler(display)
+            logger.propagate = propagate
+    return 0
+
+
+def _render(args: argparse.Namespace, display: _ProgressDisplay | None) -> None:
+    """Do what the parsed command line asks for."""
+
+    def say(message: str) -> None:
+        # For work outside the engine, which reports none of it.
+        if display is not None:
+            display.say(message)
+
+    log = None if display is None else ProgressLog(display.progress)
+    say(f"reading {'standard input' if args.source == '-' else args.source}")
     if args.source == "-":
         raw = sys.stdin.buffer.read()
         page_url = None
@@ -124,13 +290,23 @@ def main(argv: list[str] | None = None) -> int:
         raw = src_path.read_bytes()
         page_url = src_path.as_uri()
 
-    doc = dom.parse_bytes(raw, transport_encoding=args.encoding)
+    parse_progress = None
+    if log is not None:
+
+        def parse_progress(event: ProgressEvent) -> None:
+            # The parser does not know where the page came from.
+            log(dataclasses.replace(event, resource=page_url))
+
+    doc = dom.parse_bytes(
+        raw, transport_encoding=args.encoding, progress=parse_progress
+    )
     page = renderer.Page(
         doc,
         viewport_width=float(args.width),
         viewport_height=float(args.height),
         url=page_url,
         loader=_local_file_loader,
+        progress=log,
     )
 
     if args.terminal is not None and not args.pixel:
@@ -145,11 +321,13 @@ def main(argv: list[str] | None = None) -> int:
             depth=args.ansi or "truecolor",
             cell_size=args.cell_size,
         )
+        say("writing terminal graphics")
         sys.stdout.buffer.write(out_bytes + b"\n")
     elif args.text or args.ansi is not None:
         grid = renderer.TextBackend(
             columns=args.columns, overflow=args.overflow, images=args.images
         ).render(page)
+        say("writing text")
         if args.ansi is not None:
             print(grid.to_ansi(depth=args.ansi))
         else:
@@ -166,16 +344,21 @@ def main(argv: list[str] | None = None) -> int:
             content = page.content_size(width=float(buf_w))
             wanted_h = max(1, math.ceil(content.height))
             if wanted_h > _MAX_FULL_PAGE_HEIGHT:
-                print(
-                    f"warning: full-page height {wanted_h}px exceeds {_MAX_FULL_PAGE_HEIGHT}px cap; truncating",
-                    file=sys.stderr,
+                warning = (
+                    f"warning: full-page height {wanted_h}px exceeds "
+                    f"{_MAX_FULL_PAGE_HEIGHT}px cap; truncating"
                 )
+                if display is None:
+                    print(warning, file=sys.stderr)
+                else:
+                    display.say(warning)
                 buf_h = _MAX_FULL_PAGE_HEIGHT
             else:
                 buf_h = wanted_h
         buf = renderer.RasterBackend(buf_w, buf_h)
         page.paint(buf)
         if args.terminal is not None and args.pixel:
+            say("writing terminal graphics")
             img = buf.to_image()
             cw, ch = args.cell_size
             cols = max(1, math.ceil(buf_w / cw))
@@ -191,9 +374,13 @@ def main(argv: list[str] | None = None) -> int:
             not args.text and args.ansi is None and args.terminal is None
         ):
             out_path = args.png or "out.png"
+            say(f"writing {out_path}")
             renderer.write_png(buf, out_path)
 
-    return 0
+    if display is not None:
+        assert log is not None
+        sys.stdout.flush()
+        display.finish(log)
 
 
 if __name__ == "__main__":

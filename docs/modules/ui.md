@@ -61,7 +61,7 @@ A slow page is acceptable, a page that is slow without saying why is not. Every 
 | Running a script | the script's URL, or that it is an inline script |
 | Parsing the document, computing styles, layout, painting | the page |
 
-This needs support below `ui`, decided in [ADR 0020](../adr/0020-progress-reports-and-cancellation.md):
+The engine side exists: `dom`, `css` and `renderer` take `progress=` and can be cancelled through it, and `utils.progress.ProgressLog` keeps the timings ([renderer.md](renderer.md), "Progress and cancellation"). The status bar itself comes with the terminal shell, and `net` and `js` still have to report. The support below `ui` was decided in [ADR 0020](../adr/0020-progress-reports-and-cancellation.md):
 
 - The engine modules report when a piece of work starts and ends, through an optional callback the caller passes in. They never import `ui`, and reporting costs next to nothing when no callback is given.
 - The start is reported before the work, so the status bar names the slow item while it is running, not after it has finished.

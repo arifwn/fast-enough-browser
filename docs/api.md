@@ -193,6 +193,18 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | `resolve_url` | Resolve an `href` against a base URL when present. | 0.x |
 | `document_base_url` | Compute the frozen document base URL from the first `<base href>`. | 0.x |
 
+## `fastenough.utils.progress`
+
+What the engine is doing while a call runs, and a way to stop it ([ADR 0020](adr/0020-progress-reports-and-cancellation.md)).
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `ProgressEvent` | One report: `phase` (`"start"`, `"step"`, `"end"`), `work`, `id`, `parent`, `resource`, `done`, `total`, `elapsed`, `error`. Frozen. | 0.x |
+| `ProgressCancelled` | Raised by a callback to stop the call that is running. A `BaseException`. | 0.x |
+| `ProgressLog` | A callback that keeps finished work: `ProgressLog(forward=None)`, `entries`, `slowest(count=10)`. Each entry has `work`, `resource`, `id`, `parent`, `elapsed`, `own`, `error`. | 0.x |
+
+The keyword `progress=None` is taken by `dom.parse`, `dom.parse_bytes`, `css.document_stylesheets`, `css.parse_stylesheet` and `renderer.Page`, which pass it a `ProgressEvent`. `renderer.decode_image`, `decode_png`, `decode_jpeg` and `decode_gif` take a different function, `progress(done, total)`, and `DecodeRequest.progress` hands it to a decoder.
+
 ## `fastenough.renderer`
 
 | Name | Description | Stability |

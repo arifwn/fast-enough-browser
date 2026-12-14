@@ -39,6 +39,7 @@ PUBLIC_MODULES = [
     "fastenough.renderer.terminal",
     "fastenough.utils.encoding",
     "fastenough.utils.microsyntax",
+    "fastenough.utils.progress",
     "fastenough.utils.resource",
     "fastenough.utils.url",
 ]

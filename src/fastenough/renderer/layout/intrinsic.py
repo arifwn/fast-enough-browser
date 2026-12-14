@@ -16,9 +16,11 @@ block content beside them, resetting the float accumulator on ``clear``.
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
+
+from fastenough.utils.progress import _stride
 
 from ..boxes import (
     BlockBox,
@@ -64,6 +66,20 @@ class IntrinsicSizes:
 
     min_content: float
     max_content: float
+
+
+class IntrinsicCache(dict[int, IntrinsicSizes]):
+    """The sizes of one layout, carrying its "still working" call.
+
+    The cache reaches every function that sizes boxes, so it takes ``tick``
+    along (ADR 0020).
+    """
+
+    __slots__ = ("tick",)
+
+    def __init__(self, tick: Callable[[], object] | None = None) -> None:
+        super().__init__()
+        self.tick = tick
 
 
 def resolve_fit_content(intrinsic: IntrinsicSizes, available: float) -> float:
@@ -224,6 +240,9 @@ def _measure_ifc_intrinsic(
     prev_wrap = False
     prev_word_break = "normal"
 
+    tick = getattr(cache, "tick", None)
+    every = words = _stride(256)
+
     inline_end_chrome: dict[int, float] = {}
     inline_stack: list[InlineBox] = []
     at_line_start = True
@@ -350,6 +369,11 @@ def _measure_ifc_intrinsic(
                 continue
 
             if ch == " ":
+                if tick is not None:
+                    words -= 1
+                    if words <= 0:
+                        words = every
+                        tick()
                 if wrap:
                     min_run_w = max(min_run_w, run_w)
                     run_w = 0.0
@@ -479,11 +503,14 @@ def compute_intrinsic_sizes(
     if cached is not None:
         return cached
 
+    tick = getattr(cache, "tick", None)
     # Post-order iterative traversal: ("enter", box) / ("exit", box).
     stack: list[tuple[str, Box]] = [("enter", box)]
     while stack:
         ev, cur = stack.pop()
         cid = id(cur)
+        if tick is not None:
+            tick()
         if ev == "enter":
             if cid in cache:
                 continue

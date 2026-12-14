@@ -142,6 +142,32 @@ grid = renderer.TextBackend(columns=40).render(page)
 print(grid.to_string(references=True))
 ```
 
+### See what a slow page is doing
+
+```python
+from fastenough import dom, renderer
+from fastenough.utils.progress import ProgressCancelled, ProgressLog
+
+log = ProgressLog()
+doc = dom.parse("<p>Hello</p>", progress=log)
+page = renderer.Page(doc, progress=log)
+renderer.TextBackend(columns=40).render(page)
+for entry in log.slowest(3):
+    print(f"{entry.own:.3f}s {entry.work}")
+
+
+def stop(event):
+    raise ProgressCancelled  # for example when the user presses Stop
+
+
+try:
+    renderer.Page(doc, progress=stop).layout()
+except ProgressCancelled:
+    print("stopped")
+```
+
+`python tools/render.py page.html --text --progress` shows the same on standard error.
+
 ### Render a web page to PNG
 
 The layout engine covers block and inline layout, floats, positioning (`relative`, `absolute`, `fixed`, `sticky`) with `z-index` stacking, flexbox, tables and CSS grid, HTML presentational attributes such as `bgcolor`, `width` and `<center>`, and form controls (text inputs, buttons, check boxes, radio buttons, `<select>`, `<textarea>`, file, range and color inputs, `<progress>` and `<meter>`), drawn in the state their attributes describe, and a `<legend>` on the border of its `<fieldset>`.

@@ -10,7 +10,7 @@ and ``overflow-wrap`` / ``force_wrap``). Text widths come from the
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from fastenough.css import values
@@ -434,6 +434,7 @@ def layout_inline(
     inline_block_baselines: Mapping[int, float] | None = None,
     floats: FloatEnv | None = None,
     static_pos: dict[int, tuple[float, float]] | None = None,
+    tick: Callable[[], object] | None = None,
 ) -> float:
     """Lay out ``block``'s inline children into ``block.lines``.
 
@@ -532,6 +533,8 @@ def layout_inline(
     def _flush_current(forced_break: bool, is_last_line: bool) -> None:
         nonlocal current_items, y, bfc_y, line_start_x, cursor_x, pending_shy
         nonlocal avail_w, band_left
+        if tick is not None:
+            tick()
         if not forced_break and not is_last_line and pending_shy is not None:
             shy_box, shy_style, shy_anc, shy_w = pending_shy
             if not force_wrap or cursor_x + shy_w <= avail_w + 1e-6:

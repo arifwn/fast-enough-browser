@@ -30,6 +30,10 @@ from __future__ import annotations
 
 import math
 import unicodedata
+from collections.abc import Callable, Iterable, Iterator
+from itertools import chain
+
+from fastenough.utils.progress import _stride, _Work
 
 from ..display_list import (
     RGBA,
@@ -153,6 +157,19 @@ def _blit_row(
             dst[dp + 1] = (sg * sa_255 + dst[dp + 1] * da_inv + half) // out_a_255
             dst[dp + 2] = (sb * sa_255 + dst[dp + 2] * da_inv + half) // out_a_255
             dst[dp + 3] = (out_a_255 + 127) // 255
+
+
+def _slices(display_list: DisplayList, work: _Work) -> Iterator[list[object]]:
+    """The commands in pieces, with a report after each.
+
+    Looping over them through ``chain`` costs nothing per command.
+    """
+    commands = list(display_list)
+    size = _stride(32)
+    for first in range(0, len(commands), size):
+        part = commands[first : first + size]
+        yield part
+        work.step(first + len(part))
 
 
 class RasterBackend:
@@ -333,6 +350,7 @@ class RasterBackend:
         oy: float,
         clip: tuple[int, int, int, int],
         scale_cache: dict[tuple[int, int, int, tuple[int, int, int, int]], bytes],
+        tick: Callable[[], object] | None = None,
     ) -> None:
         r = cmd.rect
         dx0 = _snap(r.x - ox)
@@ -380,7 +398,19 @@ class RasterBackend:
             if full_scaled is None:
                 full_scaled = bytes(
                     _resample_region(
-                        img.rgba, img.width, sx0, sy0, sw, sh, dw, dh, 0, 0, dw, dh
+                        img.rgba,
+                        img.width,
+                        sx0,
+                        sy0,
+                        sw,
+                        sh,
+                        dw,
+                        dh,
+                        0,
+                        0,
+                        dw,
+                        dh,
+                        tick,
                     )
                 )
                 scale_cache[ckey] = full_scaled
@@ -390,7 +420,19 @@ class RasterBackend:
             src_y0 = ry0
         else:
             src_buf = _resample_region(
-                img.rgba, img.width, sx0, sy0, sw, sh, dw, dh, rx0, ry0, rw, rh
+                img.rgba,
+                img.width,
+                sx0,
+                sy0,
+                sw,
+                sh,
+                dw,
+                dh,
+                rx0,
+                ry0,
+                rw,
+                rh,
+                tick,
             )
             src_stride = rw * 4
             src_x0 = 0
@@ -403,6 +445,8 @@ class RasterBackend:
         opaque_alpha = b"\xff" * rw
 
         for row_i in range(rh):
+            if tick is not None:
+                tick()
             s_start = (src_y0 + row_i) * src_stride + src_x0
             s_end = s_start + row_bytes
             d_start = (vy0 + row_i) * dst_stride + dst_x0
@@ -415,6 +459,7 @@ class RasterBackend:
         oy: float,
         clip: tuple[int, int, int, int],
         scale_cache: dict[tuple[int, int, int, tuple[int, int, int, int]], bytes],
+        tick: Callable[[], object] | None = None,
     ) -> None:
         vx0, vy0, vx1, vy1 = clip
         if cmd.clip_rect is not None:
@@ -462,7 +507,9 @@ class RasterBackend:
             scaled = scale_cache.get(ckey)
             if scaled is None:
                 scaled = bytes(
-                    _resample_region(img.rgba, iw, 0, 0, iw, ih, tw, th, 0, 0, tw, th)
+                    _resample_region(
+                        img.rgba, iw, 0, 0, iw, ih, tw, th, 0, 0, tw, th, tick
+                    )
                 )
                 scale_cache[ckey] = scaled
 
@@ -473,6 +520,8 @@ class RasterBackend:
             phase = (vx0 - tx0) % step_x if cmd.repeat_x else (vx0 - tx0)
 
             for y in range(vy0, vy1):
+                if tick is not None:
+                    tick()
                 dy_mod = (y - ty0) % step_y if cmd.repeat_y else (y - ty0)
                 if dy_mod >= th:
                     continue
@@ -535,11 +584,14 @@ class RasterBackend:
                     iy0 - tile_y0,
                     rw,
                     rh,
+                    tick,
                 )
                 opaque_alpha = b"\xff" * rw
                 src_stride = rw * 4
                 row_bytes = rw * 4
                 for row_i in range(rh):
+                    if tick is not None:
+                        tick()
                     s_start = row_i * src_stride
                     d_start = (iy0 + row_i) * dst_stride + ix0 * 4
                     _blit_row(
@@ -556,6 +608,15 @@ class RasterBackend:
         offset: tuple[float, float] = (0.0, 0.0),
     ) -> None:
         """Replay ``display_list`` onto the buffer with scroll ``offset`` subtracted."""
+        self._draw(display_list, offset, None)
+
+    def _draw(
+        self,
+        display_list: DisplayList,
+        offset: tuple[float, float],
+        work: _Work | None,
+    ) -> None:
+        """:meth:`draw`, reporting the commands drawn to ``work``."""
         if self.width == 0 or self.height == 0:
             return
         ox = float(offset[0])
@@ -564,7 +625,14 @@ class RasterBackend:
         fonts: dict[int, BitmapFont] = {}
         scale_cache: dict[tuple[int, int, int, tuple[int, int, int, int]], bytes] = {}
 
-        for cmd in display_list:
+        tick = None
+        commands: Iterable[object] = display_list
+        if work is not None:
+            tick = work.tick
+            work.every(16)
+            work.step(0, len(display_list))
+            commands = chain.from_iterable(_slices(display_list, work))
+        for cmd in commands:
             clip = clip_stack[-1]
             if isinstance(cmd, FillCanvas):
                 self._fill_rect_clipped(0, 0, self.width, self.height, cmd.color, clip)
@@ -614,9 +682,9 @@ class RasterBackend:
             elif isinstance(cmd, DrawText):
                 self._draw_text(cmd, ox, oy, clip, fonts)
             elif isinstance(cmd, DrawImage):
-                self._draw_image(cmd, ox, oy, clip, scale_cache)
+                self._draw_image(cmd, ox, oy, clip, scale_cache, tick)
             elif isinstance(cmd, DrawTiledImage):
-                self._draw_tiled_image(cmd, ox, oy, clip, scale_cache)
+                self._draw_tiled_image(cmd, ox, oy, clip, scale_cache, tick)
             elif isinstance(cmd, PushClip):
                 r = cmd.rect
                 nx0 = max(clip[0], _snap(r.x - ox))

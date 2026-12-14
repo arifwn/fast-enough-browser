@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 
 from ..geometry import Rect
 from . import Image
@@ -23,8 +24,12 @@ def _resample_region(
     ry0: int,
     rw: int,
     rh: int,
+    tick: Callable[[], object] | None = None,
 ) -> bytearray:
-    """Resample ``(rx0, ry0, rw, rh)`` of ``(dw, dh)`` from ``src_rgba`` in integers."""
+    """Resample ``(rx0, ry0, rw, rh)`` of ``(dw, dh)`` from ``src_rgba`` in integers.
+
+    ``tick`` is called for every output row that takes time.
+    """
     out = bytearray(rw * rh * 4)
     src_stride = img_w * 4
     dst_stride = rw * 4
@@ -88,6 +93,8 @@ def _resample_region(
     # Fast path: 2D box filter (both axes shrinking).
     if shrink_x and shrink_y:
         for ry, (ys, ye) in enumerate(y_ranges):
+            if tick is not None:
+                tick()
             d_off = ry * dst_stride
             for rx, (xs, xe) in enumerate(x_ranges):
                 r_acc = g_acc = b_acc = a_acc = 0
@@ -119,6 +126,8 @@ def _resample_region(
     # Fast path: 2D bilinear (both axes enlarging or 1:1).
     if not shrink_x and not shrink_y:
         for ry, (iy0, iy1, fy) in enumerate(y_bilin):
+            if tick is not None:
+                tick()
             ify = 256 - fy
             row0 = iy0 * src_stride
             row1 = iy1 * src_stride
@@ -172,6 +181,8 @@ def _resample_region(
 
     # Mixed axes: one shrinks (box), one enlarges (bilinear).
     for ry in range(rh):
+        if tick is not None:
+            tick()
         d_off = ry * dst_stride
         if shrink_y:
             ys, ye = y_ranges[ry]

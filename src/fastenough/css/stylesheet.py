@@ -50,13 +50,15 @@ from __future__ import annotations
 
 import dataclasses
 import functools
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import nullcontext
 from enum import Enum
 from importlib.resources import files
 from typing import Any
 from urllib.parse import urljoin
 
 from fastenough.utils.encoding import bom_sniff, decode, get_encoding
+from fastenough.utils.progress import ProgressEvent, _reporter
 from fastenough.utils.resource import Resource, mime_charset
 
 from . import (
@@ -968,11 +970,23 @@ def _prepare_declarations(declarations, base=None, *, user_agent=False):
     return tuple(longhands)
 
 
-def _block_items(raw, style_rule):
+def _block_contents(content, work):
+    """``parser.parse_block_contents``, ticking ``work`` when it is reported."""
+    if work is not None:
+        content = parser.TokenStream(content)
+        content.tick = work.tick
+    return parser.parse_block_contents(content)
+
+
+def _block_items(raw, style_rule, work):
     """The items of a block: rule list at the top, block contents when nested."""
     if style_rule is None:
-        return list(parser.parse_rule_list(raw.content))
-    return _group_block_contents(parser.parse_block_contents(raw.content))
+        content = raw.content
+        if work is not None:
+            content = parser.TokenStream(content)
+            content.tick = work.tick
+        return list(parser.parse_rule_list(content))
+    return _group_block_contents(_block_contents(raw.content, work))
 
 
 def _is_media_at_rule(raw):
@@ -1502,6 +1516,7 @@ class _LoadBudget:
         "decoded_cache",
         "distinct_chars",
         "load_cache",
+        "missing",
         "parsed_urls",
         "repeat_chars",
         "sheets_parsed",
@@ -1514,6 +1529,8 @@ class _LoadBudget:
         self.parsed_urls = set()
         self.load_cache = {}
         self.decoded_cache = {}
+        # The error of a ``fetch`` whose loader returned ``None``, by URL.
+        self.missing = {}
 
 
 def _resolve_url(base_url, href):
@@ -1523,7 +1540,54 @@ def _resolve_url(base_url, href):
     return href
 
 
-def _load_url(resolved, loader, environment_encoding, budget):
+def _unwrap_resource(loaded):
+    """A :class:`Resource` as the plain loader result it stands for."""
+    if isinstance(loaded, Resource):
+        # The charset of the Content-Type is the protocol encoding.
+        if isinstance(loaded.data, str):
+            return loaded.data
+        return loaded.data, mime_charset(loaded.content_type)
+    return loaded
+
+
+def _result_error(loaded):
+    """A ``TypeError`` when ``loaded`` is not something a loader may return."""
+    if isinstance(loaded, (str, bytes, bytearray, memoryview)) or (
+        isinstance(loaded, tuple)
+        and len(loaded) == 2
+        and isinstance(loaded[0], (bytes, bytearray, memoryview))
+        and (loaded[1] is None or isinstance(loaded[1], str))
+    ):
+        return None
+    return TypeError(
+        "stylesheet loader returned "
+        f"{type(loaded).__name__}, not str, bytes, "
+        "(bytes, protocol_encoding), Resource or None"
+    )
+
+
+def _fetch(resolved, loader, budget, reporter):
+    """Call ``loader`` as ``fetch`` work, returning its result or its error."""
+    with reporter.start("fetch", resolved) as work:
+        try:
+            loaded = _unwrap_resource(loader(resolved))
+        except Exception as error:  # noqa: BLE001 - a load failure is data
+            loaded = error
+        if isinstance(loaded, BaseException):
+            problem = loaded
+        elif loaded is None:
+            problem = budget.missing[resolved] = LookupError(
+                f"stylesheet loader returned None for {resolved!r}"
+            )
+        else:
+            problem = _result_error(loaded)
+            if problem is not None:
+                loaded = problem
+        work.end(problem)
+    return loaded
+
+
+def _load_url(resolved, loader, environment_encoding, budget, reporter=None):
     """Fetch and decode ``resolved`` once per URL in ``budget``.
 
     Returns ``(text, encoding, error)`` where at most one of ``text`` and
@@ -1533,22 +1597,19 @@ def _load_url(resolved, loader, environment_encoding, budget):
     if resolved in budget.load_cache:
         loaded = budget.load_cache[resolved]
     else:
-        try:
-            loaded = loader(resolved)
-        except Exception as error:  # noqa: BLE001 - a load failure is data
-            loaded = error
+        if reporter is None:
+            try:
+                loaded = loader(resolved)
+            except Exception as error:  # noqa: BLE001 - a load failure is data
+                loaded = error
+        else:
+            loaded = _fetch(resolved, loader, budget, reporter)
         budget.load_cache[resolved] = loaded
     if isinstance(loaded, BaseException):
         return None, None, loaded
     if loaded is None:
         return None, None, None
-    if isinstance(loaded, Resource):
-        # The charset of the Content-Type is the protocol encoding.
-        loaded = (
-            loaded.data
-            if isinstance(loaded.data, str)
-            else (loaded.data, mime_charset(loaded.content_type))
-        )
+    loaded = _unwrap_resource(loaded)
     if isinstance(loaded, (bytes, bytearray, memoryview)):
         cache_key = (resolved, environment_encoding)
         cached = budget.decoded_cache.get(cache_key)
@@ -1578,15 +1639,7 @@ def _load_url(resolved, loader, environment_encoding, budget):
         return text, child_encoding, None
     if isinstance(loaded, str):
         return loaded, environment_encoding, None
-    return (
-        None,
-        None,
-        TypeError(
-            "stylesheet loader returned "
-            f"{type(loaded).__name__}, not str, bytes, "
-            "(bytes, protocol_encoding), Resource or None"
-        ),
-    )
+    return None, None, _result_error(loaded)
 
 
 def _charge_repeat_budget(resolved, length, budget):
@@ -1625,6 +1678,7 @@ class _SheetState:
         "namespaces_scanned",
         "owner_rule",
         "url",
+        "work",
     )
 
     def __init__(
@@ -1637,6 +1691,8 @@ class _SheetState:
         self.encoding = encoding
         self.href = href
         self.dropped = 0
+        # The ``parse-stylesheet`` work of this sheet, when it is reported.
+        self.work = None
         self.imports_started = False
         self.imports_ended = False
         self.namespaces = None
@@ -1687,6 +1743,7 @@ def parse_stylesheet(
     loader: StylesheetLoader | None = None,
     protocol_encoding: str | None = None,
     environment_encoding: str | None = None,
+    progress: Callable[[ProgressEvent], object] | None = None,
 ) -> StyleSheet:
     """Parse ``text`` into a :class:`StyleSheet` for ``origin``.
 
@@ -1745,6 +1802,11 @@ def parse_stylesheet(
     :class:`ImportRule` stays with ``stylesheet`` and ``load_error`` set to
     ``None``. Both limits apply, and every parsed occurrence is its own
     :class:`StyleSheet` with fresh rule objects.
+
+    ``progress`` is told how far it is (:mod:`fastenough.utils.progress`): one
+    ``parse-stylesheet`` work per sheet, counted in rules at every depth with no
+    total, imported sheets nested in their importer's, and one ``fetch`` around
+    each call of ``loader``.
     """
     return _parse_stylesheet(
         text,
@@ -1753,7 +1815,19 @@ def parse_stylesheet(
         loader=loader,
         protocol_encoding=protocol_encoding,
         environment_encoding=environment_encoding,
+        reporter=_reporter(progress),
     )
+
+
+def _syntax_rules(text, work):
+    """The rules of the syntax parser, reporting "still working" for ``work``."""
+    if work is None:
+        return list(parser.parse_stylesheet(text))
+    stream = parser.TokenStream(
+        tokenizer._Tokenizer(tokenizer.preprocess(text), False).tokenize(work.step)
+    )
+    stream.tick = work.tick
+    return list(parser.parse_stylesheet(stream))
 
 
 def _parse_stylesheet(
@@ -1771,8 +1845,53 @@ def _parse_stylesheet(
     alternate=False,
     disabled=False,
     sheet_media=None,
+    reporter=None,
 ):
     """Internal entry point shared by ``parse_stylesheet`` and ``document_stylesheets``."""
+    resource = href if owner_node is not None else base_url
+    with (
+        nullcontext()
+        if reporter is None
+        else reporter.start("parse-stylesheet", resource)
+    ) as work:
+        return _parse_sheets(
+            text,
+            origin,
+            base_url=base_url,
+            loader=loader,
+            protocol_encoding=protocol_encoding,
+            environment_encoding=environment_encoding,
+            budget=budget,
+            owner_node=owner_node,
+            href=href,
+            title=title,
+            alternate=alternate,
+            disabled=disabled,
+            sheet_media=sheet_media,
+            reporter=reporter,
+            work=work,
+        )
+
+
+def _parse_sheets(
+    text,
+    origin,
+    *,
+    base_url,
+    loader,
+    protocol_encoding,
+    environment_encoding,
+    budget,
+    owner_node,
+    href,
+    title,
+    alternate,
+    disabled,
+    sheet_media,
+    reporter,
+    work,
+):
+    """Parse ``text`` and what it imports, as ``work`` when it is reported."""
     if isinstance(text, str):
         root_encoding = (
             get_encoding(environment_encoding)
@@ -1801,10 +1920,9 @@ def _parse_stylesheet(
         root_encoding,
         href=href,
     )
+    root_state.work = work
     top_level = []
-    stack = [
-        [list(parser.parse_stylesheet(text)), 0, top_level, None, (), root_state, None]
-    ]
+    stack = [[_syntax_rules(text, work), 0, top_level, None, (), root_state, None]]
     root_sheet = None
     while stack:
         frame = stack[-1]
@@ -1838,9 +1956,16 @@ def _parse_stylesheet(
                         owner_rule=state.owner_rule,
                         href=state.href,
                     )
+                    if state.work is not None:
+                        state.work.end()
             continue
         frame[1] += 1
         raw = raw_rules[position]
+        if state.work is not None:
+            if isinstance(raw, (parser.QualifiedRule, parser.AtRule)):
+                state.work.advance()
+            else:
+                state.work.tick()
         if isinstance(raw, parser.QualifiedRule):
             selector_text = parser.source_text(raw.prelude).strip()
             try:
@@ -1874,7 +1999,7 @@ def _parse_stylesheet(
             source_order += 1
             output.append(rule)
             state.imports_ended = True
-            groups = _group_block_contents(parser.parse_block_contents(raw.content))
+            groups = _group_block_contents(_block_contents(raw.content, state.work))
             # The leading declaration run belongs to the rule itself; every
             # later run becomes a nested declarations rule.
             if groups and isinstance(groups[0], _DeclarationRun):
@@ -1952,7 +2077,7 @@ def _parse_stylesheet(
             state.imports_ended = True
             stack.append(
                 [
-                    _block_items(raw, style_rule),
+                    _block_items(raw, style_rule, state.work),
                     0,
                     rule.rules,
                     rule,
@@ -1982,7 +2107,7 @@ def _parse_stylesheet(
             state.imports_ended = True
             stack.append(
                 [
-                    _block_items(raw, style_rule),
+                    _block_items(raw, style_rule, state.work),
                     0,
                     rule.rules,
                     rule,
@@ -2015,7 +2140,7 @@ def _parse_stylesheet(
             state.imports_ended = True
             stack.append(
                 [
-                    _block_items(raw, style_rule),
+                    _block_items(raw, style_rule, state.work),
                     0,
                     rule.rules,
                     rule,
@@ -2105,7 +2230,7 @@ def _parse_stylesheet(
             if resolved in state.chain or budget.sheets_parsed >= MAX_IMPORTS:
                 continue
             imported_text, child_encoding, load_error = _load_url(
-                resolved, loader, state.encoding, budget
+                resolved, loader, state.encoding, budget, reporter
             )
             if load_error is not None:
                 rule.load_error = load_error
@@ -2125,9 +2250,11 @@ def _parse_stylesheet(
                 child_encoding,
                 href=resolved,
             )
+            if reporter is not None:
+                child_state.work = reporter.start("parse-stylesheet", resolved)
             stack.append(
                 [
-                    list(parser.parse_stylesheet(imported_text)),
+                    _syntax_rules(imported_text, child_state.work),
                     0,
                     [],
                     None,

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastenough.css import values
+from fastenough.utils.progress import _Work
 from fastenough.utils.url import resolve_url
 
 from .._stacking import StackingContext, build_stacking_tree, is_stacking_participant
@@ -32,7 +33,7 @@ from ..fonts.metrics import CellMeasurer, char_cell_width
 from ..geometry import Rect
 from ..images import Image
 from ..layout.replaced import compute_image_draw_rect
-from ..page import Page
+from ..page import Page, _work
 
 __all__ = ["Cell", "ImagePlacement", "TextBackend", "TextGrid"]
 
@@ -813,13 +814,19 @@ class TextBackend:
     def render(self, page: Page) -> TextGrid:
         """Lay out ``page`` at ``columns * 8`` CSS px and build a :class:`TextGrid`."""
         cw = self._measurer.cell_width
-        ch = self._measurer.cell_height
         root = page._layout_internal(
             width=self.columns * cw,
             measurer=self._measurer,
             force_wrap=(self.overflow == "wrap"),
             load_images=(self.images != "alt"),
         )
+        with _work(page._reporter, "paint", page.url) as work:
+            return self._draw_grid(page, root, work)
+
+    def _draw_grid(self, page: Page, root: BlockBox, work: _Work | None) -> TextGrid:
+        """Draw the laid-out ``root``: what :meth:`render` reports as ``paint``."""
+        cw = self._measurer.cell_width
+        ch = self._measurer.cell_height
 
         # Iterative pre-order pass 1: find total row count and actual grid width.
         max_y = 0.0
@@ -828,6 +835,8 @@ class TextBackend:
             stack: list[Any] = [root]
             while stack:
                 entry = stack.pop()
+                if work is not None:
+                    work.tick()
                 if type(entry) is tuple:
                     box, cx0, cy0, cx1, cy1 = entry
                     if isinstance(box, InlineBox):
@@ -865,6 +874,8 @@ class TextBackend:
                                 )
 
                         for line in box.lines:
+                            if work is not None:
+                                work.tick()
                             lr = line.rect
                             if not (
                                 (ncx0 is not None and lr.right <= ncx0)
@@ -953,6 +964,8 @@ class TextBackend:
                     max_y = max(max_y, bb.bottom)
                     if isinstance(box, BlockBox):
                         for line in box.lines:
+                            if work is not None:
+                                work.tick()
                             lr = line.rect
                             max_x = max(max_x, lr.right)
                             max_y = max(max_y, lr.bottom)
@@ -988,6 +1001,8 @@ class TextBackend:
                 tuple[Box, float | None, float | None, float | None, float | None]
             ] = [(root, None, None, None, None)]
             while pstack:
+                if work is not None:
+                    work.tick()
                 box, cx0, cy0, cx1, cy1 = pstack.pop()
                 if box.is_abs_pos:
                     pc = box.paint_clip
@@ -1036,6 +1051,8 @@ class TextBackend:
                             ncy0 = pb.y if ncy0 is None else max(ncy0, pb.y)
                             ncy1 = pb.bottom if ncy1 is None else min(ncy1, pb.bottom)
                     for line in box.lines:
+                        if work is not None:
+                            work.tick()
                         lr = line.rect
                         if (
                             lr.right > 0.0
@@ -1293,6 +1310,7 @@ class TextBackend:
                 color=True,
                 link=lurl,
                 window=(c0 - fc0, r0 - fr0, vis_cols, art_rows_n),
+                tick=None if work is None else work.step,
             )
             for dr, art_row in enumerate(art_rows):
                 rr = r0 + dr
@@ -1363,6 +1381,8 @@ class TextBackend:
             n_lines = len(line_indices) if line_indices is not None else len(lines)
             clip_c0, clip_r0, clip_c1, clip_r1 = child_clip
             while line_idx < n_lines:
+                if work is not None:
+                    work.tick()
                 actual_line_idx = (
                     line_indices[line_idx] if line_indices is not None else line_idx
                 )
@@ -1993,6 +2013,13 @@ class TextBackend:
         while paint_stack:
             frame = paint_stack.pop()
             kind = frame[0]
+            if work is not None:
+                if kind == "block_enter":
+                    work.visit(id(frame[1]))
+                elif kind == "sc_enter":
+                    work.visit(id(frame[1].box))
+                else:
+                    work.tick()
             if kind == "sc_enter":
                 _, sc, anc_ul, anc_st, anc_lkey, anc_lurl, base_clip = frame
                 assert isinstance(sc, StackingContext)
