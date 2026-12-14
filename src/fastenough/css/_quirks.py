@@ -18,13 +18,16 @@ from .stylesheet import Origin, StyleSheet, parse_stylesheet
 
 _HTML_NAMESPACE = "http://www.w3.org/1999/xhtml"
 # HTML's "elements with default margins". The value says which vertical margins
-# Chrome's user-agent sheet makes quirky: 1 the start margin, 3 both.
+# Chrome's user-agent sheet makes quirky: 1 the start margin, 3 both. Chrome
+# gives ``form`` a quirky start margin of zero, which no declaration here says
+# (4). It matters for an empty form: its end margin (quirks.css) is then quirky.
 _DEFAULT_MARGINS = {
     **dict.fromkeys(
         ("blockquote", "dir", "dl", "menu", "ol", "ul"),
         1,
     ),
     **dict.fromkeys(("h1", "h2", "h3", "h4", "h5", "h6"), 1),
+    "form": 1 | 4,
     **dict.fromkeys(("listing", "p", "plaintext", "pre", "xmp"), 3),
 }
 
@@ -40,7 +43,8 @@ def quirks_stylesheet() -> StyleSheet:
 
 def quirky_margin_sides(element: Any) -> int:
     """The margins of ``element`` that are quirky when the user-agent sheet
-    sets them: 1 for the top, 2 for the bottom."""
+    sets them: 1 for the top, 2 for the bottom, and 4 when the top one is
+    quirky without a declaration."""
     sides = _DEFAULT_MARGINS.get(element.local_name, 0)
     if sides and element_namespace(element) != _HTML_NAMESPACE:
         return 0

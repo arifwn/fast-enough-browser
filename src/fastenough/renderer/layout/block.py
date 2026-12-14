@@ -17,7 +17,7 @@ from typing import Any
 
 from fastenough.css import values
 
-from ..boxes import BlockBox, Box, ControlBox, InlineBox, ReplacedBox
+from ..boxes import BlockBox, Box, ControlBox, InlineBox, ReplacedBox, TextBox
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
 from ._lengths import has_percentage as _has_percentage
@@ -842,22 +842,20 @@ def _finalize_block_container(
             and st.pad_b == 0.0
             and st.content_h == 0.0
             and not st.is_root
+            and not st.is_bfc
         )
         flags = _quirk_flags(box) if quirks else 0
         if is_empty:
             st.self_collapsing = True
             if quirks:
                 # A quirky start margin makes both margins of an empty box so.
-                combined = _merge_quirk_groups(
-                    _quirk_group(st.mar_t, flags & 1),
-                    _quirk_group(st.mar_b, flags),
+                st.top_group = _quirk_group(st.mar_t, flags & 1)
+                st.bottom_group = _merge_quirk_groups(
+                    st.top_group, _quirk_group(st.mar_b, flags)
                 )
             else:
-                combined = _merge_groups(
-                    _margin_group(st.mar_t), _margin_group(st.mar_b)
-                )
-            st.top_group = combined
-            st.bottom_group = combined
+                st.top_group = _margin_group(st.mar_t)
+                st.bottom_group = _merge_groups(st.top_group, _margin_group(st.mar_b))
         else:
             st.self_collapsing = False
             if quirks:
@@ -917,14 +915,16 @@ def _finalize_block_container(
             cst.top_group = _quirk_group(cst.mar_t, c_flags & 1)
             cst.bottom_group = _quirk_group(cst.mar_b, c_flags & 2)
         if cst.self_collapsing:
-            cm = merge(cst.top_group, cst.bottom_group)
-            pending = cm if pending is None else merge(pending, cm)
+            # Its own end margin collapses through it without moving its top
+            # edge (CSS 2.2 section 8.3.1), so ``top_group`` leaves that out.
+            before = cst.top_group if pending is None else merge(pending, cst.top_group)
+            pending = merge(before, cst.bottom_group)
             if not saw_non_collapsing and not has_top_sep:
                 child_rel_y.append(0.0)
             elif at_start and not saw_non_collapsing:
-                child_rel_y.append(cur_y + _collapse_value(_without_quirky(pending)))
+                child_rel_y.append(cur_y + _collapse_value(_without_quirky(before)))
             else:
-                child_rel_y.append(cur_y + _collapse_value(pending))
+                child_rel_y.append(cur_y + _collapse_value(before))
         else:
             m_top = cst.top_group if pending is None else merge(pending, cst.top_group)
             if at_start and not saw_non_collapsing:
@@ -960,14 +960,9 @@ def _finalize_block_container(
         and st.quirk_fill is None
     ):
         st.self_collapsing = True
-        if quirks:
-            combined = merge(own_top, _quirk_group(st.mar_b, flags))
-        else:
-            combined = merge(own_top, _margin_group(st.mar_b))
-        if pending is not None:
-            combined = merge(combined, pending)
-        st.top_group = combined
-        st.bottom_group = combined
+        own = _quirk_group(st.mar_b, flags) if quirks else _margin_group(st.mar_b)
+        st.top_group = own_top if pending is None else merge(own_top, pending)
+        st.bottom_group = merge(st.top_group, own)
         st.content_h = 0.0
         return
 
@@ -1331,6 +1326,24 @@ def _collect_ifc_jobs(children: list[Box]) -> list[Box]:
     return result
 
 
+def _only_floats(box: BlockBox) -> bool:
+    """Whether ``box`` holds floats and nothing else but collapsible space.
+
+    Such a box is walked like one with blocks inside, so that the floats wait
+    until the margins that collapse through it are known.
+    """
+    if not box.has_float or isinstance(box, ControlBox):
+        return False
+    for child in box.children:
+        if child.is_float:
+            continue
+        if not isinstance(child, TextBox) or child.text.strip(" \t\n\r\f"):
+            return False
+        if child.text and child.style["white-space"] not in ("normal", "nowrap"):
+            return False
+    return True
+
+
 class _Walk:
     """A block container being walked in order by the float-aware engine."""
 
@@ -1379,6 +1392,8 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
     ifcs: list[tuple[BlockBox, _BlockState, dict[int, _Frame]]] = []
     ufl: list[tuple[Box, _BlockState, str, float, float, str, _Frame]] = []
     chain: list[_BlockState] = []
+    # Absolutely positioned boxes whose static position is that of the chain.
+    chain_abs: list[tuple[Box, float]] = []
     y = 0.0
     pending: _Group | None = None
     first_bl: float | None = None
@@ -1430,15 +1445,21 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
             place_float(*entry, ty)
         ufl.clear()
 
+    def place_chain(at: float) -> None:
+        for c in chain:
+            c.y = at
+        chain.clear()
+        for ab, sx in chain_abs:
+            ctx.static_pos[id(ab)] = (sx, at)
+        chain_abs.clear()
+
     def resolve() -> None:
         nonlocal y, pending, at_start
         if pending is not None:
             y = tentative()
             pending = None
         at_start = False
-        for c in chain:
-            c.y = y
-        chain.clear()
+        place_chain(y)
         flush()
         if fc.count:
             fc.prune(y)
@@ -1450,9 +1471,7 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
         flush()
         y_end = tentative()
         at_start = False
-        for c in chain:
-            c.y = y_end
-        chain.clear()
+        place_chain(y_end)
         return y_end
 
     def top_edge(kid: Box, mt: float, direction: str) -> float | None:
@@ -1467,10 +1486,15 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
         merged = mg if pending is None else merge(pending, mg)
         clr = logical_float_side(kid.style["clear"], direction)
         if clr != "none":
-            if ufl:
-                flush()
+            waiting = bool(ufl)
+            flush()
             if fc.count:
                 cy = fc.clear_y(clr)
+                if waiting and cy > tentative():
+                    # The floats just placed settled where everything before
+                    # ``kid`` goes, whatever its own margin is (as Chrome).
+                    resolve()
+                    return cy
                 hypothetical = _without_quirky(merged) if at_start else merged
                 if cy > y + _collapse_value(hypothetical):
                     resolve()
@@ -1501,6 +1525,12 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
             if collapsible:
                 st.content_h = 0.0
                 st.self_collapsing = True
+                parent = walks[-1].st
+                if parent is not None and parent.y is not None:
+                    # Its own end margin does not move its top edge, nor what
+                    # it holds (CSS 2.2 section 8.3.1).
+                    flush()
+                    place_chain(tentative())
                 # A quirky start margin makes both margins of an empty box so.
                 mg = own_group(box, st.mar_b, 3)
                 pending = mg if pending is None else merge(pending, mg)
@@ -1602,15 +1632,20 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
                 clr,
                 fr,
             )
-            if pending is not None or chain:
+            if w.st is not None and w.st.y is None:
                 ufl.append(entry)
             else:
-                place_float(*entry, y)
+                # As in browsers, a margin that follows does not move it.
+                flush()
+                place_float(*entry, tentative())
             continue
         elif kid.is_abs_pos:
             if ctx.record_pos:
                 sx = w.cx + w.cw if w.dir == "rtl" else w.cx
-                ctx.static_pos[id(kid)] = (sx, tentative())
+                if w.st is not None and w.st.y is None:
+                    chain_abs.append((kid, sx))
+                else:
+                    ctx.static_pos[id(kid)] = (sx, tentative())
                 frame.abs_static.append(kid)
             continue
         elif not isinstance(kid, (BlockBox, ReplacedBox)) or not _is_block_level(kid):
@@ -1698,7 +1733,7 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
         assert isinstance(kid, BlockBox)
 
         kdir = ctx.direction(kid)
-        if any(_is_block_level(c) for c in kid.children):
+        if any(_is_block_level(c) for c in kid.children) or _only_floats(kid):
             walks.append(
                 _Walk(kid, st, cx, st.content_w, kid.children, st.resolved_align, kdir)
             )
@@ -1710,7 +1745,9 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
             jframes[id(jb)] = yield _frame(
                 ctx, jb, st.content_w, _child_basis(st), st.resolved_align, kdir, False
             )
-        flush()
+        if kid.children or isinstance(kid, ControlBox):
+            # An empty box leaves earlier floats waiting for the final margin.
+            flush()
         ty = tentative()
         env = (
             FloatEnv(fc, cx, ty, cx, cx + st.content_w)
@@ -1742,7 +1779,7 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
         finish(kid, st, True, ih)
 
     for kid, st, jframes in ifcs:
-        if not kid.lines:
+        if not kid.lines and not kid.has_abs_pos:
             continue
         cxl = st.x + st.bor_l + st.pad_l + ox0
         cyl = st.y + st.bor_t + st.pad_t + oy0

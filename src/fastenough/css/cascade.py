@@ -1131,7 +1131,8 @@ def _validate_declarations(declarations):
 def _quirky_margins(sides, cascaded, matched, computed) -> int:
     """The ``sides`` of an element's vertical margins (1 top, 2 bottom) whose
     winning declaration comes from a user-agent sheet and is not zero (as for
-    a list inside a list, which has no margin to drop)."""
+    a list inside a list, which has no margin to drop). A form's start margin
+    has no declaration at all, and is quirky."""
     user_agent = {
         id(declaration)
         for entry in matched
@@ -1140,11 +1141,13 @@ def _quirky_margins(sides, cascaded, matched, computed) -> int:
     }
     result = 0
     for bit, name in ((1, "margin-top"), (2, "margin-bottom")):
-        if (
-            sides & bit
-            and computed[name] != 0.0
-            and id(cascaded.get(name)) in user_agent
-        ):
+        if not sides & bit:
+            continue
+        declaration = cascaded.get(name)
+        if declaration is None:
+            if bit == 1 and sides & 4:
+                result |= bit
+        elif computed[name] != 0.0 and id(declaration) in user_agent:
             result |= bit
     return result
 

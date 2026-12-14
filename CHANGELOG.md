@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Quirks mode applies the margin collapsing quirks in layout, so computed styles keep the default margins.
 
+### Fixed
+
+- An absolutely positioned box inside an empty block was placed below that block's bottom margin, or at the top of the page when the page had a float.
+- Floats at the start of a page or after an empty block are placed as browsers do, also with `clear` after them.
+- An empty `overflow: hidden` or `flow-root` block no longer lets its own margins collapse through it.
+
 ## [0.3.0] - 2026-12-11
 
 ### Added
