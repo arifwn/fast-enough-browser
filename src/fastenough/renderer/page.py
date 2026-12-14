@@ -16,6 +16,7 @@ from fastenough.utils.resource import Resource, mime_essence
 from fastenough.utils.url import document_base_url, resolve_url
 
 from ._svg import svg_natural_size
+from ._terminal_safe import safe_text
 from .boxes import BlockBox, Box, InlineBox, ReplacedBox, build_box_tree
 from .display_list import DisplayList
 from .fonts.bitmap import BitmapFontMeasurer
@@ -342,10 +343,11 @@ class Page:
     def _report_image_error(self, url: str, error: Exception) -> None:
         self._image_errors[url] = error
         _LOG.warning(
-            "image %r failed: %s: %.500s",
+            "image %r failed: %s: %s",
             url[:_LOGGED_URL_LENGTH],
             type(error).__name__,
-            error,
+            # It can quote the page or a server, and may end up on a terminal.
+            safe_text(str(error)[:500]),
         )
         # The only place the traceback of a failing decoder can be seen.
         _LOG.debug("traceback of the failed image", exc_info=error)

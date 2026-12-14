@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Quirks mode applies the margin collapsing quirks in layout, so computed styles keep the default margins.
 
+### Security
+
+- A page could send control sequences to the terminal it was printed on, from its text, its attributes and its link URLs, for example to write the clipboard. `TextGrid.to_string`, `TextGrid.to_ansi` and `terminal.grid_to_terminal` now write U+FFFD for control characters, drop the characters that reorder text, and percent-encode both in link URLs. The log warning about a failed image is cleaned too.
+
 ### Fixed
 
 - An absolutely positioned box inside an empty block was placed below that block's bottom margin, or at the top of the page when the page had a float.

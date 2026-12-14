@@ -20,6 +20,7 @@ from fastenough.utils.progress import _Work
 from fastenough.utils.url import resolve_url
 
 from .._stacking import StackingContext, build_stacking_tree, is_stacking_participant
+from .._terminal_safe import safe_text, safe_url
 from ..boxes import (
     BlockBox,
     Box,
@@ -297,7 +298,7 @@ def _render_ansi_row(
             parts.append(f"\x1b[{';'.join(codes)}m")
             line_styled = True
 
-        parts.append(cell.char)
+        parts.append(safe_text(cell.char))
         cur_fg = fg
         cur_bg = bg
         cur_bold = bold
@@ -326,6 +327,11 @@ class TextGrid:
     ``columns`` cells and is longer only where content overflows, so rows
     can differ in length: check ``len(row)`` before indexing past
     ``columns``.
+
+    ``to_string``, ``to_ansi`` and ``terminal.grid_to_terminal`` replace the
+    control characters a page can hold, so their output is safe to print. Cells
+    and their links keep the text of the page: code that writes ``Cell.char`` or
+    ``Cell.link`` to a terminal itself has to do the same.
     """
 
     __slots__ = (
@@ -364,7 +370,7 @@ class TextGrid:
         """
         if not references or not self._cell_link_keys:
             lines = [
-                "".join(cell.char for cell in row if cell.char).rstrip(" ")
+                safe_text("".join(cell.char for cell in row if cell.char)).rstrip(" ")
                 for row in self.rows
             ]
             while lines and not lines[-1]:
@@ -406,7 +412,7 @@ class TextGrid:
                 num = markers_at.get((r, c))
                 if num is not None:
                     parts.append(f"[{num}]")
-            lines.append("".join(parts).rstrip(" "))
+            lines.append(safe_text("".join(parts)).rstrip(" "))
 
         while lines and not lines[-1]:
             lines.pop()
@@ -414,7 +420,7 @@ class TextGrid:
         body = "\n".join(lines)
         if not refs:
             return body
-        ref_lines = "\n".join(f"{num}. {url}" for num, url in refs)
+        ref_lines = "\n".join(f"{num}. {safe_url(url)}" for num, url in refs)
         if body:
             return f"{body}\n\nReferences\n\n{ref_lines}"
         return f"References\n\n{ref_lines}"
