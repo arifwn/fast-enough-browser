@@ -131,6 +131,8 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | `parse_media_query_list` | Parse a media query list string into a `MediaQueryList`. | 0.x |
 | `MediaQueryList` | Parsed media query list with `.matches(context)`. | 0.x |
 | `MediaContext` | Viewport and environment features used to evaluate media queries. | 0.x |
+| `parse_media_condition` | Parse one media condition (a query without a media type) into an object with `.matches(context)`, or `None`. | 0.x |
+| `resolve_media_length` | The pixels of one `<length>` as a media query reads it, or `None`; a math function is clamped at zero. | 0.x |
 
 ## `fastenough.css.supports`
 
@@ -230,6 +232,7 @@ The keyword `progress=None` is taken by `dom.parse`, `dom.parse_bytes`, `css.doc
 | `TextMeasurer` | Protocol for text measurement and layout length snapping. | 0.x |
 | `TextMetrics` | Measured text run dimensions (`width`, `height`, `ascent`, `descent`). | 0.x |
 | `Point`, `Size`, `Edges`, `Rect` | Immutable CSS-pixel geometry types. | 0.x |
+| `NaturalSize` | The natural `width`, `height` and `ratio` of a replaced element, each `None` where it has none. `ReplacedBox.natural` holds one; `ReplacedBox.image` is `None` for an image whose size is known but which cannot be drawn. | 0.x |
 | `Box`, `BlockBox`, `InlineBox`, `TextBox`, `LineBreakBox`, `MarkerBox`, `ReplacedBox` | Layout box tree node classes. | 0.x |
 | `LineBox`, `InlineBoxFragment`, `InlineFragment` | Laid-out line box, inline box slice, and inline fragment records. | 0.x |
 

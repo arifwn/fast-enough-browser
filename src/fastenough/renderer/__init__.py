@@ -52,7 +52,7 @@ from .display_list import (
 )
 from .fonts.bitmap import BitmapFontMeasurer
 from .fonts.metrics import CellMeasurer, TextMeasurer, TextMetrics
-from .geometry import Edges, Point, Rect, Size
+from .geometry import Edges, NaturalSize, Point, Rect, Size
 from .images import (
     BUILTIN_DECODERS,
     DecodedImage,
@@ -109,6 +109,7 @@ __all__ = [
     "LineBox",
     "LineBreakBox",
     "MarkerBox",
+    "NaturalSize",
     "Page",
     "PngDecoder",
     "Point",

@@ -1252,9 +1252,11 @@ class TextBackend:
             if self.images in ("alt", "none"):
                 return
             image = rbox.image
+            if image is None:
+                return
             cbox = rbox.content_box
             # object-fit / object-position, as the raster backend paints it.
-            dest, needs_clip = compute_image_draw_rect(cbox, image, rbox.style)
+            dest, needs_clip = compute_image_draw_rect(cbox, rbox.natural, rbox.style)
             # The image's full cell box, which may extend far past the grid.
             fc0 = round(dest.x / cw)
             fr0 = round(dest.y / ch)

@@ -96,7 +96,7 @@ def test_grid_box_tree_pseudo_and_replaced_items() -> None:
             <img src="pic.png" alt="pic">
         </div>
         """,
-        image_loader=lambda _url: (img, None),
+        image_loader=lambda _url: img,
     )
     g = _find_by_id(root, "g")
     assert g is not None

@@ -141,15 +141,29 @@ def _replaced_intrinsic_sizes(
     box: ReplacedBox, measurer: TextMeasurer
 ) -> IntrinsicSizes:
     style = box.style
-    iw = float(max(1, box.image.width))
-    ih = float(max(1, box.image.height))
-    ratio = iw / ih
+    natural = box.natural
+    ratio = natural.ratio
+    iw = natural.width
+    if iw is None:
+        if ratio is None:
+            iw = 300.0
+        elif natural.height is None:
+            # Only a ratio: the image takes whatever width it is given.
+            iw = 0.0
+        else:
+            iw = natural.height * ratio
 
     raw_w = style["width"]
     raw_h = style["height"]
     w = iw
-    if (raw_w == "auto" or raw_w in _SIZING_KEYWORDS or _has_percentage(raw_w)) and (
-        raw_h != "auto" and raw_h not in _SIZING_KEYWORDS and not _has_percentage(raw_h)
+    if (
+        ratio is not None
+        and (raw_w == "auto" or raw_w in _SIZING_KEYWORDS or _has_percentage(raw_w))
+        and (
+            raw_h != "auto"
+            and raw_h not in _SIZING_KEYWORDS
+            and not _has_percentage(raw_h)
+        )
     ):
         h_val = _resolve_non_pct_length(raw_h)
         if h_val is not None:

@@ -13,7 +13,7 @@ from fastenough.css import values
 
 from ..boxes import ReplacedBox
 from ..fonts.metrics import TextMeasurer
-from ..geometry import Rect
+from ..geometry import NaturalSize, Rect
 from ..images import Image
 from ._lengths import has_percentage as _has_percentage
 
@@ -52,17 +52,57 @@ def _resolve_dim(
     return max(0.0, v)
 
 
+def _natural_content_size(
+    natural: NaturalSize,
+    width: float | None,
+    height: float | None,
+    available: float,
+) -> tuple[float, float]:
+    """The content size before ``min-*`` and ``max-*`` (CSS 2.2 §10.3.2, §10.6.2).
+
+    ``width`` and ``height`` are the specified ones and ``available`` is what an
+    image with only a ratio stretches to.
+    """
+    ratio = natural.ratio
+    if width is not None:
+        if height is None:
+            if ratio is not None:
+                height = width / ratio
+            else:
+                height = 150.0 if natural.height is None else natural.height
+        return width, height
+    if height is not None:
+        if ratio is not None:
+            return height * ratio, height
+        return (300.0 if natural.width is None else natural.width), height
+    nw, nh = natural.width, natural.height
+    if nw is not None:
+        if nh is None:
+            nh = 150.0 if ratio is None else nw / ratio
+        return nw, nh
+    if nh is not None:
+        return (300.0 if ratio is None else nh * ratio), nh
+    if ratio is not None:
+        return available, available / ratio
+    return 300.0, 150.0
+
+
 def compute_replaced_size(
     box: ReplacedBox,
     containing_width: float,
     containing_height: float | None,
     measurer: TextMeasurer,
+    available_width: float | None = None,
 ) -> tuple[float, float]:
-    """Compute ``(content_width, content_height)`` for a :class:`ReplacedBox`."""
+    """Compute ``(content_width, content_height)`` for a :class:`ReplacedBox`.
+
+    ``available_width`` is the room for the margin box of an image that has a
+    ratio and no size, ``containing_width`` by default. A min-content or
+    max-content contribution passes 0.
+    """
     style = box.style
-    iw = float(max(1, box.image.width))
-    ih = float(max(1, box.image.height))
-    ratio = iw / ih
+    natural = box.natural
+    ratio = natural.ratio
 
     pad_l = max(
         0.0,
@@ -92,24 +132,22 @@ def compute_replaced_size(
     spec_w = _resolve_dim(style["width"], containing_width, chrome_h, is_border_box)
     spec_h = _resolve_dim(style["height"], containing_height, chrome_v, is_border_box)
 
-    if spec_w is None and spec_h is None:
-        w, h = iw, ih
-    elif spec_w is not None and spec_h is None:
-        w = spec_w
-        h = w / ratio
-    elif spec_w is None and spec_h is not None:
-        h = spec_h
-        w = h * ratio
-    else:
-        assert spec_w is not None
-        assert spec_h is not None
-        w, h = spec_w, spec_h
+    available = 0.0
+    if natural.width is None and natural.height is None:
+        available = containing_width if available_width is None else available_width
+        for side in ("margin-left", "margin-right"):
+            if style[side] != "auto":
+                available -= _resolve_length(style[side], containing_width)
+        available = max(0.0, available - chrome_h)
+    w, h = _natural_content_size(natural, spec_w, spec_h, available)
+    # The size the content has by itself, for the intrinsic keywords.
+    own_w = _natural_content_size(natural, None, None, available)[0]
 
     raw_min_w = style["min-width"]
     if raw_min_w == "auto":
         min_w = 0.0
     elif raw_min_w in _SIZING_KEYWORDS:
-        min_w = iw
+        min_w = own_w
     else:
         min_w = max(
             0.0,
@@ -120,7 +158,7 @@ def compute_replaced_size(
     if raw_max_w == "none":
         max_w: float | None = None
     elif raw_max_w in _SIZING_KEYWORDS:
-        max_w = iw
+        max_w = own_w
     else:
         max_w = max(
             0.0,
@@ -160,7 +198,21 @@ def compute_replaced_size(
             - (chrome_v if is_border_box else 0.0),
         )
 
-    if spec_w is None or spec_h is None:
+    # A minimum above the maximum wins (CSS 2.2 §10.4).
+    if max_w is not None:
+        max_w = max(max_w, min_w)
+    if max_h is not None:
+        max_h = max(max_h, min_h)
+
+    # A dimension that follows from the other through the ratio follows from
+    # the other after its own ``min-*`` and ``max-*``.
+    if ratio is not None and spec_w is not None and spec_h is None:
+        w = max(min_w, w if max_w is None else min(w, max_w))
+        h = w / ratio
+    elif ratio is not None and spec_h is not None and spec_w is None:
+        h = max(min_h, h if max_h is None else min(h, max_h))
+        w = h * ratio
+    elif ratio is not None and spec_w is None and spec_h is None:
         # CSS 2.2 §10.4 min/max constraint table preserving aspect ratio.
         over_w = max_w is not None and w > max_w
         over_h = max_h is not None and h > max_h
@@ -221,9 +273,12 @@ def _resolve_pos_coord(val: Any, space: float) -> float:
 
 
 def compute_image_draw_rect(
-    content_rect: Rect, image: Image, style: Mapping[str, Any]
+    content_rect: Rect, image: Image | NaturalSize, style: Mapping[str, Any]
 ) -> tuple[Rect, bool]:
-    """Compute ``(dest_rect, needs_clip)`` for ``object-fit`` and ``object-position``."""
+    """Compute ``(dest_rect, needs_clip)`` for ``object-fit`` and ``object-position``.
+
+    ``image`` gives the natural size: a box's ``natural``, or an image.
+    """
     cw = content_rect.width
     ch = content_rect.height
     if cw <= 0.0 or ch <= 0.0:
@@ -233,8 +288,10 @@ def compute_image_draw_rect(
     if fit == "fill":
         return content_rect, False
 
-    iw = float(max(1, image.width))
-    ih = float(max(1, image.height))
+    iw = float(image.width or 0.0)
+    ih = float(image.height or 0.0)
+    if iw <= 0.0 or ih <= 0.0:
+        return content_rect, False
     if fit == "contain":
         s = min(cw / iw, ch / ih)
         dw, dh = iw * s, ih * s

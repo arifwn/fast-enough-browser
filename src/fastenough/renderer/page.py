@@ -15,15 +15,17 @@ from fastenough.utils.progress import ProgressEvent, _Reporter, _reporter, _Work
 from fastenough.utils.resource import Resource, mime_essence
 from fastenough.utils.url import document_base_url, resolve_url
 
+from ._svg import svg_natural_size
 from .boxes import BlockBox, Box, InlineBox, ReplacedBox, build_box_tree
 from .display_list import DisplayList
 from .fonts.bitmap import BitmapFontMeasurer
 from .fonts.metrics import CellMeasurer, TextMeasurer
-from .geometry import Size
+from .geometry import NaturalSize, Size
 from .images import (
     Image,
     ImageDecoder,
     ImageLoadError,
+    UnsupportedImageError,
     decode_image,
 )
 from .images.decoder import BUILTIN_MIME_TYPES
@@ -155,6 +157,11 @@ class Page:
     that fails to load or decode renders as its ``alt`` text and is listed in
     :attr:`image_errors`.
 
+    An ``<img>`` shows the one image its ``src``, ``srcset``, ``sizes`` and
+    ``<picture>`` choose for the resolver's viewport and resolution; no other
+    candidate is tried when it fails. An SVG image that no decoder handles is
+    listed as unsupported too, but its box takes its natural size.
+
     ``progress`` is told what the page is doing
     (:mod:`fastenough.utils.progress`): ``fetch`` and ``parse-stylesheet``
     while it is built, then ``style``, ``layout``, ``paint``, ``fetch`` and
@@ -174,6 +181,7 @@ class Page:
         "_loader",
         "_reporter",
         "_resolvers",
+        "_svg_sizes",
         "base_url",
         "document",
         "measurer",
@@ -220,6 +228,8 @@ class Page:
         self._image_cache: dict[str, Image | None] = {}
         self._image_decoders = tuple(image_decoders)
         self._image_errors: dict[str, Exception] = {}
+        # The natural sizes of SVG images that no decoder draws.
+        self._svg_sizes: dict[str, NaturalSize] = {}
 
     @property
     def image_errors(self) -> dict[str, Exception]:
@@ -232,16 +242,29 @@ class Page:
         """
         return dict(self._image_errors)
 
-    def _load_image_url(self, src: str, base: str | None = None) -> Image | None:
+    def _image_types(self) -> frozenset[str]:
+        """The MIME types of the images that can be decoded."""
+        return BUILTIN_MIME_TYPES.union(
+            mime.lower()
+            for decoder in self._image_decoders
+            for mime in decoder.mime_types
+        )
+
+    def _resolve_image_url(self, src: str, base: str | None) -> str | None:
         cleaned = src.strip(" \t\n\f\r")
         if not cleaned:
             return None
         try:
-            resolved = resolve_url(base or self.base_url, cleaned)
+            return resolve_url(base or self.base_url, cleaned)
         except ValueError as error:
             if cleaned not in self._image_cache:
                 self._image_cache[cleaned] = None
                 self._report_image_error(cleaned, error)
+            return None
+
+    def _load_image_url(self, src: str, base: str | None = None) -> Image | None:
+        resolved = self._resolve_image_url(src, base)
+        if resolved is None:
             return None
         if resolved in self._image_cache:
             return self._image_cache[resolved]
@@ -272,10 +295,16 @@ class Page:
 
         with _work(reporter, "decode-image", resolved) as work:
             image: Image | None = None
+            size: NaturalSize | None = None
             failure = None
             try:
                 if raw is None:
                     raw, mime_type = _parse_data_url(resolved)
+                # SVG is recognized by content, as decoders recognize theirs,
+                # so that a wrong type cannot hand it to another decoder.
+                size = svg_natural_size(raw)
+                if size is not None:
+                    mime_type = "image/svg+xml"
                 image = decode_image(
                     raw,
                     decoders=self._image_decoders,
@@ -287,7 +316,10 @@ class Page:
                 if reporter is not None:
                     reporter.check(error)
                 failure = error
-            self._finish_image(resolved, image, failure, work)
+            # A decoder that takes the file and fails leaves it broken.
+            if not isinstance(failure, UnsupportedImageError):
+                size = None
+            self._finish_image(resolved, image, failure, work, size)
             return image
 
     def _finish_image(
@@ -296,8 +328,11 @@ class Page:
         image: Image | None,
         failure: Exception | None,
         work: _Work | None,
+        size: NaturalSize | None = None,
     ) -> None:
         """Keep the outcome of an image, then end the work that produced it."""
+        if size is not None:
+            self._svg_sizes[url] = size
         if failure is not None:
             self._report_image_error(url, failure)
         self._image_cache[url] = image
@@ -316,8 +351,13 @@ class Page:
         _LOG.debug("traceback of the failed image", exc_info=error)
         _drop_tracebacks(error)
 
-    def _load_image(self, src: str) -> Image | None:
-        return self._load_image_url(src, None)
+    def _load_image(self, src: str) -> Image | NaturalSize | None:
+        """The image of an ``<img>``, or the size of one that cannot be drawn."""
+        image = self._load_image_url(src, None)
+        if image is not None or not self._svg_sizes:
+            return image
+        resolved = self._resolve_image_url(src, None)
+        return None if resolved is None else self._svg_sizes.get(resolved)
 
     def resolver_for_width(self, width: float) -> css.StyleResolver:
         """Return the ``css.StyleResolver`` for ``width``."""
@@ -362,6 +402,7 @@ class Page:
                 self.document,
                 resolver,
                 image_loader=self._load_image if load_images else None,
+                image_types=self._image_types(),
                 cells=isinstance(m, CellMeasurer),
                 work=work,
             )
@@ -643,11 +684,8 @@ class Page:
                 Size(max(w, size.width), size.height),
                 m,
                 image_loader=self._load_image_url,
-                image_types=BUILTIN_MIME_TYPES.union(
-                    mime.lower()
-                    for decoder in self._image_decoders
-                    for mime in decoder.mime_types
-                ),
+                image_types=self._image_types(),
+                resolution=self.resolver_for_width(w).media.resolution,
                 work=work,
             )
             self._display_lists[cache_key] = dl

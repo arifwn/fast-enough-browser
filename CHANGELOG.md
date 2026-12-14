@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Progress reports and cancellation (ADR 0020): `dom.parse`, `dom.parse_bytes`, `css.document_stylesheets`, `css.parse_stylesheet` and `renderer.Page` take `progress=`, a callback that hears what the engine is doing and can stop it by raising `ProgressCancelled`. `ProgressLog` lists the slowest work, and `tools/render.py --progress` shows both. Image decoders may report through `DecodeRequest.progress`; `decode_image`, `decode_png`, `decode_jpeg` and `decode_gif` take `progress=`.
+- Responsive images: `<img srcset sizes>` and `<picture>` with `<source media type>` choose one image for the viewport and resolution, which has its density-corrected natural size.
+- SVG images take their natural size from `width`, `height` and `viewBox`, with their `alt` text inside the box. They are not drawn yet.
+- `css.media.parse_media_condition` and `css.media.resolve_media_length`, `renderer.NaturalSize`, and `ReplacedBox.natural` (`ReplacedBox.image` is now `None` for an image that cannot be drawn).
 - `@property`: registered custom properties, typed and computed, as Tailwind 4 needs for its borders and shadows (`css.PropertyRule`, `StyleResolver.registered_property`).
 
 ### Changed
@@ -21,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An absolutely positioned box inside an empty block was placed below that block's bottom margin, or at the top of the page when the page had a float.
 - Floats at the start of a page or after an empty block are placed as browsers do, also with `clear` after them.
 - An empty `overflow: hidden` or `flow-root` block no longer lets its own margins collapse through it.
+- An image with `width` or `height` set keeps that size when a `min-*` or `max-*` limits the other one, and a minimum above the maximum wins, as CSS 2.2 §10.4 says.
+- `image-set()` chooses for the resolution of the resolver's `MediaContext`, not always for 1.
 - Layout time of a table with collapsed borders grows with its size, not with the square of its row count.
 
 ## [0.3.0] - 2026-12-11

@@ -33,7 +33,13 @@ from typing import Any
 
 from . import _calc, parser, properties, tokenizer, values
 
-__all__ = ["MediaContext", "MediaQueryList", "parse_media_query_list"]
+__all__ = [
+    "MediaContext",
+    "MediaQueryList",
+    "parse_media_condition",
+    "parse_media_query_list",
+    "resolve_media_length",
+]
 
 # How deep conditions may nest. Each ``( ... )`` term and each ``not`` counts
 # one level; deeper input is invalid, as an implementation limit.
@@ -1211,3 +1217,39 @@ def parse_media_query_list(source: str | Iterable[Any]) -> MediaQueryList:
         # after a comma is already in ``queries``.
         queries.append(_NOT_ALL)
     return MediaQueryList(queries)
+
+
+def parse_media_condition(source: str | Iterable[Any]) -> MediaQuery | None:
+    """Parse one ``<media-condition>``, or return ``None``.
+
+    This is the condition of a media query without a media type, as the
+    ``sizes`` attribute uses it. The result's ``matches(context)`` is false
+    for an unknown condition.
+    """
+    items = _significant(parser.parse_component_value_list(source))
+    condition = _parse_condition(items, allow_or=True)
+    if condition is None or condition is _TOO_DEEP:
+        return None
+    return MediaQuery(condition=condition)
+
+
+def resolve_media_length(
+    source: str | Iterable[Any], context: MediaContext
+) -> float | None:
+    """The pixels of one ``<length>`` as a media query reads it, or ``None``.
+
+    Font-relative units use the initial font size and viewport units use
+    ``context``. A plain length keeps its sign, so the caller can reject a
+    negative one; the result of a math function is clamped to zero, the low
+    end of the range of the places that use this. Percentages are not lengths.
+    """
+    items = _significant(parser.parse_component_value_list(source))
+    if len(items) != 1:
+        return None
+    length = _parse_length_value(items)
+    if length is None:
+        return None
+    pixels = _length_to_pixels(length, context)
+    if isinstance(length, values.Calc):
+        return max(0.0, pixels)
+    return pixels

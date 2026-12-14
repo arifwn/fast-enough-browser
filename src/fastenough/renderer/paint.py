@@ -173,6 +173,7 @@ class _ImageSource:
 
     load: Callable[[str, str | None], Image | None]
     types: Collection[str]
+    resolution: float
 
 
 def _resolve_bg_length(val: Any, basis: float) -> float:
@@ -220,8 +221,9 @@ def _emit_background_layers(
         item = bg_images[i]
         density = 1.0
         if isinstance(item, values.ImageSet):
-            # Pages are drawn at one pixel per CSS pixel.
-            option = values.select_image_option(item, 1.0, image_loader.types)
+            option = values.select_image_option(
+                item, image_loader.resolution, image_loader.types
+            )
             if option is None:
                 continue
             item, density = option.image, option.dppx
@@ -569,6 +571,7 @@ def _emit_decoration_lines(
 def _emit_replaced_box(
     commands: list[DisplayCommand],
     box: ReplacedBox,
+    measurer: TextMeasurer,
     image_loader: _ImageSource | None = None,
 ) -> None:
     rstyle = box.style
@@ -584,7 +587,10 @@ def _emit_replaced_box(
     cbox = box.content_box
     if cbox.width <= 0.0 or cbox.height <= 0.0:
         return
-    dest_rect, needs_clip = compute_image_draw_rect(cbox, box.image, rstyle)
+    if box.image is None:
+        _emit_alt_text(commands, box, cbox, measurer)
+        return
+    dest_rect, needs_clip = compute_image_draw_rect(cbox, box.natural, rstyle)
     if dest_rect.width <= 0.0 or dest_rect.height <= 0.0:
         return
     if needs_clip:
@@ -592,6 +598,24 @@ def _emit_replaced_box(
     commands.append(DrawImage(dest_rect, box.image))
     if needs_clip:
         _pop_clip(commands)
+
+
+def _emit_alt_text(
+    commands: list[DisplayCommand],
+    box: ReplacedBox,
+    area: Rect,
+    measurer: TextMeasurer,
+) -> None:
+    """The ``alt`` text of an image that cannot be drawn, clipped to its box."""
+    text = " ".join(box.alt.split())
+    color = color_to_rgba(box.style["color"])
+    if not text or color is None:
+        return
+    font, _ = _font_spec(box.style)
+    baseline = area.y + measurer.font_metrics(box.style).ascent
+    _push_clip(commands, area)
+    commands.append(DrawText(Point(area.x, baseline), text, font, color))
+    _pop_clip(commands)
 
 
 def _paint_line_resume(
@@ -768,7 +792,7 @@ def _paint_line_resume(
         if isinstance(frag.box, ReplacedBox):
             _flush_run()
             if not (skip_stacking and is_stacking_participant(frag.box)):
-                _emit_replaced_box(commands, frag.box, image_loader)
+                _emit_replaced_box(commands, frag.box, measurer, image_loader)
             continue
         if isinstance(frag.box, BlockBox) and frag.box.is_inline_block:
             _flush_run()
@@ -997,15 +1021,21 @@ def paint_box_tree(
     *,
     image_loader: Callable[[str, str | None], Image | None] | None = None,
     image_types: Collection[str] = BUILTIN_MIME_TYPES,
+    resolution: float = 1.0,
     work: _Work | None = None,
 ) -> DisplayList:
     """Paint the laid-out box tree rooted at ``root`` into a :class:`DisplayList`.
 
     ``image_types`` are the MIME types ``image_loader`` can decode, which
-    decide between the ``type()`` options of an ``image-set()``. ``work``
+    decide between the ``type()`` options of an ``image-set()``, and
+    ``resolution`` in dppx between its resolutions. ``work``
     counts the boxes painted, and lines say that it is still working.
     """
-    images = None if image_loader is None else _ImageSource(image_loader, image_types)
+    images = (
+        None
+        if image_loader is None
+        else _ImageSource(image_loader, image_types, resolution)
+    )
     # Boxes painted, counted in line: a call for each would cost too much.
     painted = 0
     every = _stride(64)
@@ -1223,7 +1253,7 @@ def paint_box_tree(
                     if not painted % every:
                         work.step(painted)
                 if isinstance(sbox, ReplacedBox):
-                    _emit_replaced_box(commands, sbox, images)
+                    _emit_replaced_box(commands, sbox, measurer, images)
                     continue
                 if sc.is_real_sc:
                     for c in reversed(sc.pos_children):
@@ -1254,7 +1284,7 @@ def paint_box_tree(
             if kind == "subtree":
                 _, sub_root, sub_skip, sub_decs = frame
                 if isinstance(sub_root, ReplacedBox):
-                    _emit_replaced_box(commands, sub_root, images)
+                    _emit_replaced_box(commands, sub_root, measurer, images)
                     continue
                 sc_stack.append(("inline_enter", sub_root, sub_decs))
                 if sub_root.has_paint_float:
@@ -1289,7 +1319,7 @@ def paint_box_tree(
             if kind == "block_enter":
                 _, box, cur_skip = frame
                 if isinstance(box, ReplacedBox):
-                    _emit_replaced_box(commands, box, images)
+                    _emit_replaced_box(commands, box, measurer, images)
                     continue
                 assert isinstance(box, BlockBox)
                 if box.table_role == "table" and box.table_data is not None:
@@ -1487,7 +1517,7 @@ def paint_box_tree(
         if kind == "subtree":
             _, sub_root, sub_skip, sub_decs = frame
             if isinstance(sub_root, ReplacedBox):
-                _emit_replaced_box(commands, sub_root, images)
+                _emit_replaced_box(commands, sub_root, measurer, images)
                 continue
             work_stack.append(("inline_enter", sub_root, sub_decs))
             if sub_root.has_paint_float:
@@ -1516,7 +1546,7 @@ def paint_box_tree(
         if kind == "block_enter":
             _, box, cur_skip = frame
             if isinstance(box, ReplacedBox):
-                _emit_replaced_box(commands, box, images)
+                _emit_replaced_box(commands, box, measurer, images)
                 continue
             assert isinstance(box, BlockBox)
             if box.table_role == "table" and box.table_data is not None:

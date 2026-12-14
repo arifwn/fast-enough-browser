@@ -23,7 +23,9 @@ from fastenough.utils.microsyntax import parse_non_negative_integer
 from fastenough.utils.progress import _Work
 
 from . import forms
-from .geometry import Edges, Rect
+from ._sources import ImageSources, apply_density, corrected_size
+from .geometry import Edges, NaturalSize, Rect
+from .images.decoder import BUILTIN_MIME_TYPES
 
 if TYPE_CHECKING:
     from .images import Image
@@ -604,20 +606,34 @@ class LineBreakBox(Box):
 
 
 class ReplacedBox(Box):
-    """A replaced element box (e.g. ``<img>`` with a decoded image)."""
+    """A replaced element box (e.g. ``<img>`` with a decoded image).
 
-    __slots__ = ("image", "is_block")
+    ``natural`` is the size layout works with, which belongs to the box: it is
+    the pixel size of ``image`` unless a ``srcset`` density corrects it.
+    ``image`` is ``None`` for an image whose size is known and which cannot be
+    drawn (SVG); ``alt`` is then drawn inside the box.
+    """
+
+    __slots__ = ("alt", "image", "is_block", "natural")
 
     def __init__(
         self,
         element: Any,
         style: Mapping[str, Any],
-        image: Image,
+        image: Image | None,
         *,
         is_block: bool = False,
+        natural: NaturalSize | None = None,
+        alt: str = "",
     ) -> None:
         super().__init__(element, style)
+        if natural is None:
+            if image is None:
+                raise ValueError("a box without an image needs a natural size")
+            natural = corrected_size(image.width, image.height, 1.0)
         self.image = image
+        self.natural = natural
+        self.alt = alt
         self.is_block = is_block
 
 
@@ -1870,14 +1886,19 @@ def build_box_tree(
     document: Any,
     resolver: css.StyleResolver,
     *,
-    image_loader: Callable[[str], Image | None] | None = None,
+    image_loader: Callable[[str], Image | NaturalSize | None] | None = None,
+    image_types: frozenset[str] = BUILTIN_MIME_TYPES,
     cells: bool = False,
     work: _Work | None = None,
 ) -> BlockBox:
     """Build the layout box tree for ``document`` using ``resolver``.
 
-    ``cells`` builds form controls for a character grid. ``work`` counts the
-    elements as their styles are computed.
+    ``image_loader`` is given the one URL an ``<img>`` chooses from ``src``,
+    ``srcset`` and ``<picture>``, for the viewport and resolution of
+    ``resolver.media``; it returns the image, or only the natural size of one
+    that cannot be drawn. ``image_types`` are the MIME types a ``<source>``
+    may name. ``cells`` builds form controls for a character grid. ``work``
+    counts the elements as their styles are computed.
     """
     doc_el = document.document_element
     if doc_el is None:
@@ -1892,6 +1913,9 @@ def build_box_tree(
     #   ("enter", node, parent_box, parent_style, block_align)
     #   ("exit", element, box_or_none, parent_box, element_style, is_list_container)
     dummy_parent = BlockBox(None, root_style, is_anonymous=True)
+    sources = (
+        None if image_loader is None else ImageSources(resolver.media, image_types)
+    )
     quote_depth = [0]
     # One ``[value, step]`` per list container: the ``list-item`` counter
     # and its increment (-1 for ``reversed(list-item)``).
@@ -2016,6 +2040,8 @@ def build_box_tree(
             stacking_style_cache[sid] = style_stacking
 
         local_name = node.local_name
+        if local_name == "picture" and sources is not None and _is_html_element(node):
+            sources.enter_picture(node)
         control = forms.control_kind(node) if local_name in _CONTROL_ELEMENTS else None
         if control is not None and display == "contents":
             # ``display: contents`` computes to none on form controls.
@@ -2075,16 +2101,35 @@ def build_box_tree(
             continue
 
         if local_name == "img" or control == "image":
-            img = None
+            found = None
+            density = 1.0
             if image_loader is not None:
-                src = node.get_attribute("src")
-                if src is not None:
-                    img = image_loader(src)
-            if img is not None:
+                assert sources is not None
+                if control == "image":
+                    src = node.get_attribute("src")
+                    source = None if src is None else (src, 1.0)
+                else:
+                    source = sources.select(node)
+                if source is not None:
+                    found = image_loader(source[0])
+                    density = source[1]
+            alt = node.get_attribute("alt")
+            # In text mode an image's name says more than an empty area.
+            if isinstance(found, NaturalSize) and cells and alt:
+                found = None
+            if found is not None:
+                if isinstance(found, NaturalSize):
+                    image = None
+                    natural = apply_density(found, density)
+                else:
+                    image = found
+                    natural = corrected_size(image.width, image.height, density)
                 replaced = ReplacedBox(
                     node,
                     el_style,
-                    img,
+                    image,
+                    natural=natural,
+                    alt="" if image is not None else alt or "",
                     is_block=(display in _BLOCK_DISPLAYS)
                     or is_float
                     or is_abs_pos
@@ -2113,7 +2158,6 @@ def build_box_tree(
                     replaced.block_align = block_align
                 _adopt(parent_box, replaced)
             else:
-                alt = node.get_attribute("alt")
                 if alt:
                     alt_text = TextBox(node, el_style, f"[{alt}]")
                     if is_float or is_abs_pos or (parent_is_fg and not is_abs_pos):

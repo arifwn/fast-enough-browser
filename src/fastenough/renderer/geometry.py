@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-__all__ = ["Edges", "Point", "Rect", "Size"]
+__all__ = ["Edges", "NaturalSize", "Point", "Rect", "Size"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +25,20 @@ class Size:
 
     width: float
     height: float
+
+
+@dataclass(frozen=True, slots=True)
+class NaturalSize:
+    """The natural size of a replaced element's content (CSS Images 3 §4).
+
+    ``width`` and ``height`` are in CSS pixels and ``ratio`` is width over
+    height. Each is ``None`` where the content has none, which is not the same
+    as a default size: an SVG image can have only a ratio.
+    """
+
+    width: float | None
+    height: float | None
+    ratio: float | None
 
 
 @dataclass(frozen=True, slots=True)

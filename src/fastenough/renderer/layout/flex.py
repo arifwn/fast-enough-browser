@@ -325,11 +325,10 @@ def _measure_item(
             ch = definite_h
         elif (
             item.style["height"] == "auto"
-            and item.image.width > 0
-            and item.image.height > 0
+            and item.natural.ratio is not None
             and content_w != rep_w
         ):
-            ch = measurer.snap_block(content_w * item.image.height / item.image.width)
+            ch = measurer.snap_block(content_w / item.natural.ratio)
         else:
             ch = rep_h
         return (None, content_w, max(0.0, _sanitize(ch)), None, None)

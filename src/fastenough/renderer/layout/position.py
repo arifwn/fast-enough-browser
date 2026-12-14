@@ -1001,8 +1001,16 @@ def layout_positioned_tree(
         sx, sy = static_pos.get(id(abox), (cb_rect.x, cb_rect.y))
 
         if isinstance(abox, ReplacedBox):
+            # An image with only a ratio stretches between the insets.
+            available = cb_rect.width
+            for side in ("left", "right"):
+                inset = abox.style[side]
+                if inset != "auto":
+                    available -= measurer.snap_inline(
+                        _resolve_length(inset, cb_rect.width)
+                    )
             rep_w, rep_h = compute_replaced_size(
-                abox, cb_rect.width, cb_rect.height, measurer
+                abox, cb_rect.width, cb_rect.height, measurer, available
             )
             bx, cw, ml, mr, pl, pr, bl, br = _solve_abs_horizontal(
                 abox,

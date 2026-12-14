@@ -38,7 +38,10 @@ CANCEL_HTML = (
     "<div style='position:relative;z-index:1'>r<span style='position:absolute;"
     "top:1px;left:3px'>abs</span></div><img src=i.png><img src=broken.png>"
     f"<img src='{DATA_URL}'><p style='height:2px;background:url(bg.png)'></p>"
+    "<img srcset='s.png 2x'><picture><source srcset=p.png><img></picture>"
+    "<img src=v.svg alt=v><img src=w.svg>"
 )
+SVG = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 1"/>'
 
 
 def load(url):
@@ -47,6 +50,8 @@ def load(url):
         return "@import 'b.css'; p{margin:0}"
     if name == "b.css":
         return "b{color:red}"
+    if name.endswith(".svg"):
+        return SVG
     if name.endswith(".png"):
         return b"not an image" if name == "broken.png" else RED
     return None

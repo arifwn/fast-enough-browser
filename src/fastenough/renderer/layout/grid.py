@@ -1579,7 +1579,7 @@ def _item_h_contrib(
     mar_sum = ml + mr
 
     if isinstance(item, ReplacedBox):
-        rep_w, _ = compute_replaced_size(item, basis, None, measurer)
+        rep_w, _ = compute_replaced_size(item, basis, None, measurer, 0.0)
         min_c = max_c = rep_w
     else:
         intr = compute_intrinsic_sizes(item, measurer, intrinsic_cache)
