@@ -764,3 +764,11 @@ def test_a_users_webp_decoder_wins():
     )
     (command,) = _drawn(page)
     assert (command.image.width, command.image.height) == (3, 2)
+
+
+def test_the_mask_cache_stays_small():
+    from fastenough.renderer.images import _vp8l
+
+    for length in range(1, 2000):
+        assert _vp8l._add_bytes(b"\xff" * length, b"\x02" * length) == b"\x01" * length
+    assert len(_vp8l._masks_by_length) <= _vp8l._MAX_MASKS

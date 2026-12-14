@@ -411,6 +411,7 @@ def _subsample(size: int, bits: int) -> int:
 
 # For a run of n bytes: the low 7 bits, the high bit and all but the low bit.
 _masks_by_length: dict[int, tuple[int, int, int]] = {}
+_MAX_MASKS = 256
 
 
 def _masks(length: int) -> tuple[int, int, int]:
@@ -418,8 +419,11 @@ def _masks(length: int) -> tuple[int, int, int]:
     if masks is None:
         ones = int.from_bytes(b"\x01" * length, "little")
         masks = (ones * 0x7F, ones * 0x80, ones * 0xFE)
-        # Only the lengths of tiles are worth keeping.
+        # Only the lengths of tiles and common rows are worth keeping, and not
+        # those of every picture a long session has shown.
         if length <= 4096:
+            if len(_masks_by_length) >= _MAX_MASKS:
+                _masks_by_length.clear()
             _masks_by_length[length] = masks
     return masks
 
