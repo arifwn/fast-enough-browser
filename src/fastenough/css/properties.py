@@ -781,6 +781,67 @@ def _parse_z_index(items):
     return _parse_integer(items)
 
 
+def _parse_line_clamp(items):
+    """``none | <integer [1,inf]>``."""
+    item = _single(items)
+    if isinstance(item, tokenizer.IdentToken):
+        return "none" if _ascii_lower(item.value) == "none" else None
+    value = _parse_integer(items)
+    if isinstance(value, int) and value < 1:
+        return None
+    return value
+
+
+def _compute_line_clamp(value, context):
+    value = _compute_integer(value, context)
+    return value if value == "none" else max(1, value)
+
+
+def _parse_white_space(items):
+    """One of the six old keywords, or a ``white-space-collapse`` and a
+    ``text-wrap-mode`` value in either order, each at most once."""
+    components = _significant(items)
+    if not 1 <= len(components) <= 2 or not all(
+        isinstance(item, tokenizer.IdentToken) for item in components
+    ):
+        return None
+    names = [_ascii_lower(item.value) for item in components]
+    if len(names) == 1 and names[0] in _WHITE_SPACE_KEYWORDS:
+        collapse, mode = _WHITE_SPACE_KEYWORDS[names[0]]
+    else:
+        collapse = mode = None
+        for name in names:
+            if name in _WHITE_SPACE_COLLAPSES and collapse is None:
+                collapse = name
+            elif name in _TEXT_WRAP_MODES and mode is None:
+                mode = name
+            else:
+                return None
+    return {
+        "white-space-collapse": collapse or "collapse",
+        "text-wrap-mode": mode or "wrap",
+    }
+
+
+def _parse_text_wrap(items):
+    """``<'text-wrap-mode'> || <'text-wrap-style'>``."""
+    components = _significant(items)
+    if not 1 <= len(components) <= 2:
+        return None
+    mode = style = None
+    for component in components:
+        if not isinstance(component, tokenizer.IdentToken):
+            return None
+        name = _ascii_lower(component.value)
+        if name in _TEXT_WRAP_MODES and mode is None:
+            mode = name
+        elif name in _TEXT_WRAP_STYLES and style is None:
+            style = name
+        else:
+            return None
+    return {"text-wrap-mode": mode or "wrap", "text-wrap-style": style or "auto"}
+
+
 def _parse_opacity(items):
     """``<opacity-value>``: a number or a percentage (CSS Color 4).
 
@@ -2362,6 +2423,8 @@ class ComputeContext:
     is_root: bool
     element: object = None
     pseudo_element: str | None = None
+    # Set by the ``display`` computation of a clamped ``-webkit-box``.
+    line_clamp: int = 0
     # The user's preferred color scheme is dark (``MediaContext``); with the
     # computed ``color-scheme`` it decides what ``light-dark()`` picks.
     prefers_dark: bool = False
@@ -3084,6 +3147,8 @@ def _parse_display(items):
 
 def _compute_display(value, context):
     value = _DISPLAY_ALIASES.get(value, value)
+    if value in _WEBKIT_BOXES:
+        return _compute_webkit_box(value, context)
     if value not in _BLOCKIFY:
         return value
     out_of_flow = context.computed.get("position") in ("absolute", "fixed")
@@ -3095,6 +3160,36 @@ def _compute_display(value, context):
     if context.is_root or out_of_flow or floating or in_flex_or_grid:
         return _BLOCKIFY[value]
     return value
+
+
+_WEBKIT_BOXES = frozenset({"-webkit-box", "-webkit-inline-box"})
+_VERTICAL_ORIENTS = frozenset({"vertical", "block-axis"})
+
+
+def _compute_webkit_box(value, context):
+    """``-webkit-box`` and ``-webkit-inline-box``. One that clamps its lines
+    (a vertical ``-webkit-box-orient`` and a ``-webkit-line-clamp``) computes
+    to ``flow-root`` or ``inline-block``, as in Chrome, and leaves the count
+    in ``context.line_clamp``."""
+    if value == "-webkit-inline-box" and (
+        context.is_root
+        or context.computed.get("position") in ("absolute", "fixed")
+        or context.computed.get("float", "none") != "none"
+        or (
+            context.parent is not None
+            and getattr(context.parent, "_layout_display", None)
+            in _BLOCKIFYING_CONTAINERS
+        )
+    ):
+        value = "-webkit-box"
+    clamp = context.computed.get("-webkit-line-clamp", "none")
+    if (
+        clamp == "none"
+        or context.computed.get("-webkit-box-orient") not in _VERTICAL_ORIENTS
+    ):
+        return value
+    context.line_clamp = int(clamp)
+    return "flow-root" if value == "-webkit-box" else "inline-block"
 
 
 # -- Roadmap step 9d: transforms and the common missing properties ----------------
@@ -3338,7 +3433,7 @@ def _parse_auto_color(items):
 
 
 def _parse_text_overflow(items):
-    """``[clip | ellipsis | <string> | fade | <fade()>]{1,2}``."""
+    """``[clip | ellipsis | <string>]{1,2}``."""
     components = _significant(items)
     if not 1 <= len(components) <= 2:
         return None
@@ -3346,29 +3441,13 @@ def _parse_text_overflow(items):
     for component in components:
         if isinstance(component, tokenizer.IdentToken):
             name = _ascii_lower(component.value)
-            if name not in ("clip", "ellipsis", "fade"):
+            if name not in ("clip", "ellipsis"):
                 return None
             parsed.append(name)
-            continue
-        if isinstance(component, tokenizer.StringToken):
+        elif isinstance(component, tokenizer.StringToken):
             parsed.append(("string", component.value))
-            continue
-        if isinstance(component, parser.Function):
-            if _ascii_lower(component.name) != "fade":
-                return None
-            arguments = _significant(component.arguments)
-            if len(arguments) > 1:
-                return None
-            distance = (
-                None
-                if not arguments
-                else values.parse_length_percentage([arguments[0]])
-            )
-            if arguments and distance is None:
-                return None
-            parsed.append(("fade", distance))
-            continue
-        return None
+        else:
+            return None
     return tuple(parsed)
 
 
@@ -3674,27 +3753,6 @@ def _compute_caret_color(value, context):
     return tuple(
         "auto" if item == "auto" else _compute_color(item, context) for item in value
     )
-
-
-def _compute_text_overflow(value, context):
-    result = []
-    for item in value:
-        if isinstance(item, tuple):
-            kind, distance = item
-            if kind == "string":
-                result.append(item)
-            else:
-                result.append(
-                    (
-                        kind,
-                        None
-                        if distance is None
-                        else _compute_length_percentage(distance, context),
-                    )
-                )
-        else:
-            result.append(item)
-    return tuple(result)
 
 
 # -- Roadmap step 9e: transitions, animations and @keyframes --------------------
@@ -4385,6 +4443,8 @@ def substitute_vars(items, lookup, limit=MAX_SUBSTITUTION_LENGTH):
 
 
 _DISPLAY_KEYWORDS = (
+    "-webkit-box",
+    "-webkit-inline-box",
     "block",
     "inline",
     "inline-block",
@@ -4466,14 +4526,20 @@ _TEXT_TRANSFORMS = (
     "full-width",
 )
 _TEXT_DECORATION_STYLES = ("solid", "double", "dotted", "dashed", "wavy")
-_WHITE_SPACES = (
-    "normal",
-    "pre",
-    "nowrap",
-    "pre-wrap",
-    "pre-line",
-    "break-spaces",
-)
+# The six old ``white-space`` keywords as ``(white-space-collapse,
+# text-wrap-mode)`` pairs (CSS Text 4).
+_WHITE_SPACE_KEYWORDS = {
+    "normal": ("collapse", "wrap"),
+    "pre": ("preserve", "nowrap"),
+    "nowrap": ("collapse", "nowrap"),
+    "pre-wrap": ("preserve", "wrap"),
+    "pre-line": ("preserve-breaks", "wrap"),
+    "break-spaces": ("break-spaces", "wrap"),
+}
+_WHITE_SPACE_COLLAPSES = ("collapse", "preserve", "preserve-breaks", "break-spaces")
+_TEXT_WRAP_MODES = ("wrap", "nowrap")
+_TEXT_WRAP_STYLES = ("auto", "balance", "pretty", "stable")
+_BOX_ORIENTS = ("horizontal", "vertical", "inline-axis", "block-axis")
 _LIST_STYLE_POSITIONS = ("inside", "outside")
 _OBJECT_FITS = ("fill", "contain", "cover", "none", "scale-down")
 _CAPTION_SIDES = ("top", "bottom", "inline-start", "inline-end")
@@ -5294,7 +5360,34 @@ def _build_longhands():
             "text-underline-position", True, "auto", _parse_text_underline_position
         )
     )
-    add(_property("white-space", True, "normal", _keyword_set(*_WHITE_SPACES)))
+    add(
+        _property(
+            "white-space-collapse",
+            True,
+            "collapse",
+            _keyword_set(*_WHITE_SPACE_COLLAPSES),
+        )
+    )
+    add(
+        _property("text-wrap-mode", True, "wrap", _keyword_set(*_TEXT_WRAP_MODES)),
+    )
+    add(
+        _property("text-wrap-style", True, "auto", _keyword_set(*_TEXT_WRAP_STYLES)),
+    )
+    add(
+        _property(
+            "-webkit-line-clamp",
+            False,
+            "none",
+            _parse_line_clamp,
+            _compute_line_clamp,
+        )
+    )
+    add(
+        _property(
+            "-webkit-box-orient", False, "horizontal", _keyword_set(*_BOX_ORIENTS)
+        )
+    )
     add(
         _property(
             "vertical-align",
@@ -5309,8 +5402,8 @@ def _build_longhands():
             "letter-spacing",
             True,
             "normal",
-            _length(keywords=("normal",)),
-            _compute_length,
+            _length_percentage(keywords=("normal",)),
+            _compute_length_percentage,
         )
     )
     add(
@@ -5615,7 +5708,6 @@ def _build_longhands():
             False,
             ("clip",),
             _parse_text_overflow,
-            _compute_text_overflow,
         )
     )
     add(_property("direction", True, "ltr", _keyword_set(*_DIRECTIONS)))
@@ -7610,6 +7702,14 @@ def _build_shorthands():
             "font-synthesis-position",
         ),
         _parse_font_synthesis,
+    )
+    shorthands["white-space"] = Shorthand(
+        "white-space",
+        ("white-space-collapse", "text-wrap-mode"),
+        _parse_white_space,
+    )
+    shorthands["text-wrap"] = Shorthand(
+        "text-wrap", ("text-wrap-mode", "text-wrap-style"), _parse_text_wrap
     )
     shorthands["flex-flow"] = Shorthand(
         "flex-flow", ("flex-direction", "flex-wrap"), _parse_flex_flow

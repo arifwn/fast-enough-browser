@@ -556,7 +556,6 @@ SPECIFIED = [
     ("tab-size", "2em", "2em"),
     ("text-overflow", "clip", "clip"),
     ("text-overflow", "'...' ellipsis", '"..." ellipsis'),
-    ("text-overflow", "fade(10px) fade", "fade(10px) fade"),
     ("direction", "rtl", "rtl"),
     ("unicode-bidi", "isolate-override", "isolate-override"),
     ("writing-mode", "vertical-rl", "vertical-rl"),
@@ -914,8 +913,7 @@ _TEXT_OVERFLOWS = (
     "ellipsis",
     "clip ellipsis",
     "'...'",
-    "fade",
-    "fade(10px) '...'",
+    "clip '...'",
 )
 _WILL_CHANGES = ("auto", "transform", "scroll-position, contents", "transform, opacity")
 _TAB_SIZES = ("3", "0", "2em", "calc(1 + 2)", "calc(2em * 2)")
@@ -1534,9 +1532,9 @@ def _computed(sheet, html="<p>x</p>"):
         ("p { tab-size: 3 }", "tab-size", "3"),
         ("p { tab-size: 2em }", "tab-size", "32px"),
         (
-            "p { text-overflow: fade(2em) ellipsis }",
+            "p { text-overflow: clip ellipsis }",
             "text-overflow",
-            "fade(32px) ellipsis",
+            "clip ellipsis",
         ),
         (
             "p { caret-color: red auto; color: blue }",

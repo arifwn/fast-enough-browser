@@ -150,12 +150,17 @@ class DrawBorder:
 
 @dataclass(frozen=True, slots=True)
 class DrawText:
-    """Draw ``text`` with baseline start at ``origin``."""
+    """Draw ``text`` with baseline start at ``origin``.
+
+    ``letter_spacing`` is added to the advance after each cluster (a base
+    character with its combining marks), as PDF's ``Tc`` operator does.
+    """
 
     origin: Point
     text: str
     font: FontSpec
     color: RGBA
+    letter_spacing: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)

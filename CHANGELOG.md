@@ -9,7 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Inline text CSS:** `vertical-align` on inline content, `letter-spacing` and `word-spacing`, `white-space-collapse`, `text-wrap` (with `balance`), `text-overflow: ellipsis` and `-webkit-line-clamp`. `DrawText.letter_spacing`.
 - **WebP images:** a pure Python decoder for lossy, lossless and transparent WebP, and the first frame of an animated one. `decode_webp`, `WebpDecoder`. Pages show WebP images and choose `<source type="image/webp">`.
+
+### Changed
+
+- `ComputedStyle` has no `white-space` key any more: read `white-space-collapse` and `text-wrap-mode`. `white-space` still parses, as their shorthand.
+- `text-overflow: fade` and `fade()` are rejected, since nothing draws them.
+- A `Surface` that draws its own text should honour `DrawText.letter_spacing`.
 
 ## [0.4.0] - 2026-12-14
 

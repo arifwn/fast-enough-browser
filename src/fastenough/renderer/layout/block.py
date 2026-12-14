@@ -18,7 +18,16 @@ from typing import Any
 from fastenough.css import values
 from fastenough.utils.progress import _Work
 
-from ..boxes import BlockBox, Box, ControlBox, InlineBox, ReplacedBox, TextBox
+from ..boxes import (
+    BlockBox,
+    Box,
+    ControlBox,
+    InlineBox,
+    LineBox,
+    LineEllipsis,
+    ReplacedBox,
+    TextBox,
+)
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
 from ._lengths import has_percentage as _has_percentage
@@ -766,6 +775,95 @@ def _clamp_height(st: _BlockState, h: float) -> float:
     return max(0.0, h)
 
 
+def _mark_text_overflow(box: BlockBox) -> None:
+    """Give the lines of a block container their ``text-overflow`` ellipsis.
+
+    It is not inherited, so it reaches the lines of the container and of the
+    anonymous blocks in it, not those of its block children.
+    """
+    style = box.style
+    end = style["text-overflow"][-1]
+    if end == "clip" or style["overflow-x"] == "visible" or box.is_flex:
+        return
+    text = None if end == "ellipsis" else end[1]
+    targets = [box]
+    targets += [
+        child
+        for child in box.children
+        if isinstance(child, BlockBox) and child.is_anonymous
+    ]
+    for target in targets:
+        for line in target.lines:
+            line.ellipsis = LineEllipsis(text, style, box.element, line.room)
+
+
+def _clamp_lines(
+    ctx: _Ctx,
+    box: BlockBox,
+    st: _BlockState,
+    states: Mapping[int, _BlockState],
+    absolute: bool,
+) -> float | None:
+    """Apply the ``-webkit-line-clamp`` of ``box``, whose subtree is laid out.
+
+    Counts the lines of the in-flow blocks in order, leaving out those in a
+    formatting context of their own. When something follows the last line
+    that counts, that line gets an ellipsis, and the content height that ends
+    below it is returned. ``absolute`` says whether the states hold ``y``
+    positions (the float pass) or offsets in their parent.
+    """
+    limit = getattr(getattr(box.style, "_base", box.style), "_line_clamp", 0)
+    if not limit:
+        return None
+    count = 0
+    found: tuple[LineBox, float, float] | None = None  # line, top, bottom
+    followed = False
+    # (block, its content top, what its ancestors add below it)
+    stack: list[tuple[BlockBox | ReplacedBox, float, float]] = [(box, 0.0, 0.0)]
+    top = (st.y + st.bor_t + st.pad_t) if absolute else 0.0
+    while stack and not followed:
+        cur, y, below = stack.pop()
+        if cur is not box:
+            followed = found is not None
+            if isinstance(cur, ReplacedBox) or _bfc_info(ctx, cur):
+                continue
+        assert isinstance(cur, BlockBox)
+        children = [c for c in cur.children if _is_block_level(c)]
+        if not children:
+            for line in cur.lines:
+                if found is not None:
+                    followed = True
+                    break
+                count += 1
+                if count == limit:
+                    found = line, y, y + line.rect.bottom + below
+            continue
+        cur_state = st if cur is box else states[id(cur)]
+        for number in range(len(children) - 1, -1, -1):
+            child = children[number]
+            if child.is_float or child.is_abs_pos:
+                continue
+            cst = states.get(id(child))
+            if cst is None or isinstance(child, ReplacedBox) or _bfc_info(ctx, child):
+                # A formatting context of its own: only that it follows
+                # matters, and the float pass may not have positioned it.
+                stack.append((child, y, below))
+                continue
+            if absolute:
+                child_y = (cst.y or 0.0) - top
+            else:
+                rel = cur_state.child_rel_y
+                child_y = y + (rel[number] if number < len(rel) else 0.0)
+            child_y += cst.bor_t + cst.pad_t
+            stack.append((child, child_y, below + cst.pad_b + cst.bor_b))
+    if not followed or found is None:
+        return None
+    line, line_top, height = found
+    line.ellipsis = LineEllipsis(None, box.style, box.element, line.room, clamped=True)
+    st.last_line_baseline = st.bor_t + st.pad_t + line_top + line.baseline
+    return height
+
+
 def _finalize_legend_box(
     st: _BlockState, child_states: list[_BlockState], measurer: TextMeasurer
 ) -> None:
@@ -1365,7 +1463,7 @@ def _only_floats(box: BlockBox) -> bool:
             continue
         if not isinstance(child, TextBox) or child.text.strip(" \t\n\r\f"):
             return False
-        if child.text and child.style["white-space"] not in ("normal", "nowrap"):
+        if child.text and child.style["white-space-collapse"] != "collapse":
             return False
     return True
 
@@ -1576,10 +1674,15 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
         ct = st.y + st.bor_t + st.pad_t
         if is_ifc:
             ih = _fill_viewport(st, ih, st.mar_t, st.mar_b)
+        if box.style["text-overflow"][-1] != "clip":
+            _mark_text_overflow(box)
         if is_root:
             auto = ih if is_ifc else y - ct
             if fc.count and fc.max_bottom - ct > auto:
                 auto = fc.max_bottom - ct
+            clamped = _clamp_lines(ctx, box, st, states, True)
+            if clamped is not None:
+                auto = clamped
             auto = _fill_viewport(st, auto, st.mar_t, st.mar_b)
             st.auto_h = auto
             st.content_h = _clamp_height(
@@ -1906,6 +2009,11 @@ def _frame(
                 quirks=ctx.quirks,
                 tick=ctx.tick,
             )
+            if box.style["text-overflow"][-1] != "clip":
+                _mark_text_overflow(box)
+            clamped = _clamp_lines(ctx, box, st, states, False)
+            if clamped is not None and st.definite_h is None:
+                st.content_h = _clamp_height(st, clamped)
             keeps_baseline = box.overflow_clip == 0 or isinstance(box, ControlBox)
             if keeps_baseline:
                 if st.first_line_baseline is not None:

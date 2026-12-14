@@ -909,20 +909,10 @@ def _caret_color_text(value, computed):
     )
 
 
-def _text_overflow_text(value, computed):
-    parts = []
-    for item in value:
-        if isinstance(item, tuple):
-            kind, payload = item
-            if kind == "string":
-                parts.append(serialize_string(payload))
-            elif payload is None:
-                parts.append("fade()")
-            else:
-                parts.append("fade(" + _length_percentage_text(payload, computed) + ")")
-        else:
-            parts.append(item)
-    return " ".join(parts)
+def _text_overflow_text(value):
+    return " ".join(
+        serialize_string(item[1]) if isinstance(item, tuple) else item for item in value
+    )
 
 
 _TRANSITION_ANIMATION_LONGHANDS = frozenset(
@@ -1688,7 +1678,7 @@ def serialize_specified(name: str, value: Any) -> str:
         if name == "caret-color":
             return _caret_color_text(value, computed=False)
         if name == "text-overflow":
-            return _text_overflow_text(value, computed=False)
+            return _text_overflow_text(value)
         if name == "will-change":
             return _will_change_text(value)
         if name == "color-scheme":
@@ -1820,7 +1810,7 @@ def serialize_computed(name: str, value: Any) -> str:
         if name == "caret-color":
             return _caret_color_text(value, computed=True)
         if name == "text-overflow":
-            return _text_overflow_text(value, computed=True)
+            return _text_overflow_text(value)
         if name == "will-change":
             return _will_change_text(value)
         if name == "color-scheme":
@@ -2846,6 +2836,17 @@ def _shorthand_text(name, mapping):
         return _font_variant_text(mapping)
     if name == "font-synthesis":
         return _font_synthesis_text(mapping)
+    if name == "white-space":
+        pair = (mapping["white-space-collapse"], mapping["text-wrap-mode"])
+        for keyword, longhands in properties._WHITE_SPACE_KEYWORDS.items():
+            if longhands == pair:
+                return keyword
+        return " ".join(pair)
+    if name == "text-wrap":
+        mode, style = mapping["text-wrap-mode"], mapping["text-wrap-style"]
+        if style == "auto":
+            return mode
+        return style if mode == "wrap" else f"{mode} {style}"
     if name == "flex-flow":
         return _omit_initial_text(mapping, ("flex-direction", "flex-wrap"))
     if name == "flex":

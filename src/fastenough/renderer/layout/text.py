@@ -1,8 +1,8 @@
 """Text processing for layout: white-space, transforms, tabs, and line breaking.
 
 Implements CSS Text 3 white-space processing (collapsing, segment break
-transformation, ``normal``, ``nowrap``, ``pre``, ``pre-wrap``, ``pre-line``,
-``break-spaces``), ``tab-size``, ``text-transform``, combining-mark cluster
+transformation, driven by ``white-space-collapse`` and ``text-wrap-mode``),
+``tab-size``, ``text-transform``, combining-mark cluster
 grouping, and line-break opportunities (spaces, hyphens, ``word-break``, and
 ``overflow-wrap``).
 """
@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import math
 import unicodedata
+from collections.abc import Mapping
 from typing import Any
 
 from fastenough.css import values
+
+from ..fonts.metrics import TextMeasurer
 
 __all__ = [
     "apply_text_transform",
@@ -22,10 +25,10 @@ __all__ = [
     "tab_advance",
 ]
 
-_COLLAPSIBLE_WS = frozenset({"normal", "nowrap", "pre-line"})
-_PRESERVE_NEWLINES = frozenset({"pre", "pre-wrap", "pre-line", "break-spaces"})
-_PRESERVE_SPACES = frozenset({"pre", "pre-wrap", "break-spaces"})
-_WRAPPING_WS = frozenset({"normal", "pre-wrap", "pre-line", "break-spaces"})
+# Values of ``white-space-collapse``.
+COLLAPSIBLE = frozenset({"collapse", "preserve-breaks"})
+_PRESERVE_NEWLINES = frozenset({"preserve", "preserve-breaks", "break-spaces"})
+_PRESERVE_SPACES = frozenset({"preserve", "break-spaces"})
 _ZERO_WIDTH_CATS = frozenset({"Mn", "Me", "Cf"})
 _CJK_WIDTHS = frozenset({"W", "F", "H"})
 
@@ -63,19 +66,70 @@ _NO_BREAK_BEFORE_CHARS = frozenset(
 )
 
 
-def is_wrapping_ws(ws: str) -> bool:
-    """Return whether ``white-space`` value ``ws`` allows soft line wrapping."""
-    return ws in _WRAPPING_WS
+def is_wrapping(style: Mapping[str, Any]) -> bool:
+    """Return whether ``style`` allows soft line wrapping."""
+    return style["text-wrap-mode"] == "wrap"
 
 
-def preserves_spaces(ws: str) -> bool:
-    """Return whether ``white-space`` value ``ws`` preserves spaces and tabs."""
-    return ws in _PRESERVE_SPACES
+def preserves_spaces(collapse: str) -> bool:
+    """Return whether ``white-space-collapse`` keeps spaces and tabs."""
+    return collapse in _PRESERVE_SPACES
 
 
-def preserves_newlines(ws: str) -> bool:
-    """Return whether ``white-space`` value ``ws`` preserves segment breaks."""
-    return ws in _PRESERVE_NEWLINES
+def preserves_newlines(collapse: str) -> bool:
+    """Return whether ``white-space-collapse`` keeps segment breaks."""
+    return collapse in _PRESERVE_NEWLINES
+
+
+def _spacing_length(value: Any, font_size: float) -> float:
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, values.Percentage):
+        return value.value / 100.0 * font_size
+    if isinstance(value, values.Calc):
+        return float(value.resolve(font_size))
+    return 0.0  # normal
+
+
+def text_spacing(
+    style: Mapping[str, Any], measurer: TextMeasurer
+) -> tuple[float, float]:
+    """The ``letter-spacing`` and ``word-spacing`` of ``style``, snapped."""
+    letter = style["letter-spacing"]
+    word = style["word-spacing"]
+    if (letter == "normal" or letter == 0.0) and (word == "normal" or word == 0.0):
+        return 0.0, 0.0
+    size = float(style["font-size"])
+    return (
+        measurer.snap_inline(_spacing_length(letter, size)),
+        measurer.snap_inline(_spacing_length(word, size)),
+    )
+
+
+def cluster_count(text: str) -> int:
+    """How many clusters ``text`` has: a combining mark adds none."""
+    if text.isascii():
+        return len(text)
+    return sum(unicodedata.category(ch) not in _ZERO_WIDTH_CATS for ch in text)
+
+
+def spacing_width(text: str, letter: float, word: float) -> float:
+    """What the spacing of :func:`text_spacing` adds to the width of ``text``:
+    ``letter`` after every cluster and ``word`` for every space and no-break
+    space."""
+    added = letter * cluster_count(text) if letter else 0.0
+    if word:
+        added += word * (text.count(" ") + text.count("\xa0"))
+    return added
+
+
+def measure_text(text: str, style: Mapping[str, Any], measurer: TextMeasurer) -> float:
+    """The advance width of ``text`` with its spacing."""
+    width = measurer.measure_width(text, style)
+    letter, word = text_spacing(style, measurer)
+    if letter or word:
+        width += spacing_width(text, letter, word)
+    return width
 
 
 def _is_cjk_char(ch: str) -> bool:
@@ -193,10 +247,10 @@ def tab_advance(
 
 def collapse_inline_text(
     text: str,
-    ws: str,
+    collapse: str,
     prev_was_space: bool,
 ) -> tuple[str, bool]:
-    """Normalize and collapse ``text`` according to ``white-space`` mode ``ws``.
+    """Normalize and collapse ``text`` according to ``white-space-collapse``.
 
     Returns ``(processed_text, ending_was_space)``.
     """
@@ -207,12 +261,12 @@ def collapse_inline_text(
     if "\r" in text:
         text = text.replace("\r\n", "\n").replace("\r", "\n")
 
-    if ws in _PRESERVE_SPACES:
-        # 'pre', 'pre-wrap', 'break-spaces': keep spaces, tabs, and newlines.
+    if collapse in _PRESERVE_SPACES:
+        # 'preserve', 'break-spaces': keep spaces, tabs, and newlines.
         return text, False
 
-    # Collapsible spaces/tabs ('normal', 'nowrap', 'pre-line').
-    if ws == "pre-line":
+    # Collapsible spaces/tabs ('collapse', 'preserve-breaks').
+    if collapse == "preserve-breaks":
         # Preserve '\n', collapse spaces/tabs around '\n' and in runs.
         out: list[str] = []
         in_space = prev_was_space
@@ -231,7 +285,7 @@ def collapse_inline_text(
                 in_space = False
         return "".join(out), in_space
 
-    # 'normal' and 'nowrap': collapse spaces, tabs, and segment breaks.
+    # 'collapse': collapse spaces, tabs, and segment breaks.
     out = []
     in_space = prev_was_space
     n = len(text)
@@ -265,18 +319,3 @@ def collapse_inline_text(
             in_space = False
             i += 1
     return "".join(out), in_space
-
-
-def is_break_opportunity(
-    cluster: str,
-    ws: str,
-    word_break: str,
-) -> bool:
-    """Return whether a line break is allowed *after* ``cluster``."""
-    if ws not in _WRAPPING_WS:
-        return False
-    if cluster == " ":
-        return True
-    if word_break == "break-all":
-        return True
-    return cluster in ("-", "\u00ad")

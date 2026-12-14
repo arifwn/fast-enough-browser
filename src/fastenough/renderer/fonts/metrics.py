@@ -40,6 +40,9 @@ class TextMetrics:
     height: float
     ascent: float
     descent: float
+    # The height of a lowercase ``x`` above the baseline, for
+    # ``vertical-align: middle``; ``None`` counts as half the font size.
+    x_height: float | None = None
 
 
 class TextMeasurer(Protocol):
@@ -115,6 +118,7 @@ class CellMeasurer:
                 height=float(self.cell_height),
                 ascent=float(self.cell_height),
                 descent=0.0,
+                x_height=float(self.cell_height) / 2.0,
             ),
         )
 

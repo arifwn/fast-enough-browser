@@ -757,6 +757,7 @@ class ComputedStyle(Mapping[str, Any]):
         "_element_dependent",
         "_has_custom",
         "_layout_display",
+        "_line_clamp",
         "_quirky_margins",
         "_root_font_size",
         "_root_line_height",
@@ -781,6 +782,10 @@ class ComputedStyle(Mapping[str, Any]):
         # Which vertical margins layout treats as quirky (quirks mode only):
         # 1 for ``margin-top``, 2 for ``margin-bottom``. See ``_quirks``.
         self._quirky_margins = 0
+        # How many lines a ``display: -webkit-box`` element clamps to, or 0.
+        # Its computed ``display`` is ``flow-root`` or ``inline-block``, which
+        # does not tell it from an element that says so.
+        self._line_clamp = 0
         # The same for ``rlh``: the root element's used line height.
         self._root_line_height = 16.0 * properties.LINE_HEIGHT_NORMAL
         disp = values.get("display")
@@ -2745,6 +2750,7 @@ class StyleResolver:
             ordered["font-size"] if is_root else parent._root_font_size
         )
         style._root_line_height = context.root_line_height
+        style._line_clamp = context.line_clamp
         disp = ordered["display"]
         style._layout_display = (
             (None if parent is None else parent._layout_display)
@@ -2979,6 +2985,7 @@ class StyleResolver:
                 style._root_line_height,
                 style._layout_display,
                 style._quirky_margins,
+                style._line_clamp,
             )
             interned = self._style_intern_cache.get(key)
         except TypeError:

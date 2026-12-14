@@ -43,11 +43,10 @@ def test_cjk_and_combining_mark_widths() -> None:
 @pytest.mark.parametrize(
     ("ws", "raw", "expected"),
     [
-        ("normal", "  a   b\n  c  ", "a b c "),
-        ("nowrap", "  a\t\tb\nc  ", "a b c "),
-        ("pre", "  a  \n  b  ", "  a  \n  b  "),
-        ("pre-wrap", "  a  \n  b  ", "  a  \n  b  "),
-        ("pre-line", "  a   b \n  c  ", "a b\nc "),
+        ("collapse", "  a   b\n  c  ", "a b c "),
+        ("collapse", "  a\t\tb\nc  ", "a b c "),
+        ("preserve", "  a  \n  b  ", "  a  \n  b  "),
+        ("preserve-breaks", "  a   b \n  c  ", "a b\nc "),
         ("break-spaces", "a   b", "a   b"),
     ],
 )
@@ -57,7 +56,7 @@ def test_collapse_inline_text(ws: str, raw: str, expected: str) -> None:
 
 
 def test_segment_break_cjk_removal() -> None:
-    out, _ = collapse_inline_text("日本\n語", "normal", prev_was_space=True)
+    out, _ = collapse_inline_text("日本\n語", "collapse", prev_was_space=True)
     assert out == "日本語"
 
 

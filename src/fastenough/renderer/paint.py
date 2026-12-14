@@ -31,12 +31,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from fastenough.css import values
 from fastenough.utils.progress import _stride, _Work
 
+from ._ellipsis import painted_fragments
 from ._stacking import StackingContext, build_stacking_tree, is_stacking_participant
 from .boxes import (
     BlockBox,
@@ -70,6 +71,7 @@ from .geometry import Edges, Point, Rect, Size
 from .images import Image
 from .images.decoder import BUILTIN_MIME_TYPES
 from .layout.replaced import compute_image_draw_rect
+from .layout.text import spacing_width, text_spacing
 
 __all__ = ["paint_box_tree"]
 
@@ -87,6 +89,9 @@ class _ActiveDecoration:
     ascent: float
     descent: float
     offset: float | None = None  # text-underline-offset; None is "auto"
+    # The decorating box's baseline where ``vertical-align`` moved the text
+    # away from it; None follows the text's.
+    baseline: float | None = None
 
 
 def _font_spec(style: Mapping[str, Any]) -> tuple[FontSpec, int]:
@@ -522,6 +527,16 @@ def _extend_decorations(
     return (*parent_decs, *added)
 
 
+def _pin_decorations(
+    decs: tuple[_ActiveDecoration, ...], baseline: float
+) -> tuple[_ActiveDecoration, ...]:
+    """Keep the decorations that have no baseline yet at ``baseline``."""
+    return tuple(
+        dec if dec.baseline is not None else replace(dec, baseline=baseline)
+        for dec in decs
+    )
+
+
 def _push_clip(commands: list[DisplayCommand], rect: Rect) -> None:
     commands.append(PushClip(rect))
 
@@ -544,9 +559,11 @@ def _emit_decoration_lines(
 ) -> None:
     if x1 <= x0:
         return
+    text_baseline = baseline
     for dec in decs:
         if dec.kind not in kinds:
             continue
+        baseline = text_baseline if dec.baseline is None else dec.baseline
         if dec.kind == "overline":
             y = baseline - dec.ascent + dec.thickness * 0.5
         elif dec.kind == "underline":
@@ -651,6 +668,7 @@ def _paint_line_resume(
     run_font: FontSpec | None = None
     run_color: RGBA | None = None
     run_decs: tuple[_ActiveDecoration, ...] = ()
+    run_spacing = 0.0
 
     def _flush_run() -> None:
         nonlocal run_font, run_color
@@ -673,6 +691,7 @@ def _paint_line_resume(
                 text=text,
                 font=run_font,
                 color=run_color,
+                letter_spacing=run_spacing,
             )
         )
         _emit_decoration_lines(
@@ -753,7 +772,46 @@ def _paint_line_resume(
             if border_cmd is not None:
                 commands.append(border_cmd)
 
-    frags = line.fragments
+    # The decorations of the line's block, and of each inline box met: an
+    # ancestor chain is walked up only to a box already known.
+    line_decs = _pin_decorations(box_decs, line.baseline) if line.shifted else box_decs
+    chain_decs: dict[int, tuple[_ActiveDecoration, ...]] = {}
+
+    def _chain(ancestors: tuple[InlineBox, ...]) -> tuple[_ActiveDecoration, ...]:
+        start = len(ancestors) - 1
+        while start > 0 and id(ancestors[start - 1]) not in chain_decs:
+            start -= 1
+        decs = chain_decs[id(ancestors[start - 1])] if start else line_decs
+        for anc in ancestors[start:]:
+            aid = id(anc)
+            if has_inline_boxes:
+                assert painted_inline is not None
+                assert ibf_by_id is not None
+                if aid not in painted_inline:
+                    painted_inline.add(aid)
+                    if not skip_stacking or (
+                        (inline_owners.get(aid) if inline_owners else None)
+                        is only_inline
+                    ):
+                        ibf = ibf_by_id.get(aid)
+                        if ibf is not None:
+                            _paint_inline_box(ibf)
+            astyle = anc.style
+            if astyle["text-decoration-line"]:
+                before = len(decs)
+                decs = _extend_decorations(decs, astyle, measurer)
+                if line.shifted and ibf_by_id is not None:
+                    ibf = ibf_by_id.get(aid)
+                    if ibf is not None:
+                        decs = decs[:before] + _pin_decorations(
+                            decs[before:], ibf.baseline
+                        )
+            chain_decs[aid] = decs
+        return decs
+
+    frags = (
+        line.fragments if line.ellipsis is None else painted_fragments(line, measurer)
+    )
     for idx in range(start_idx, len(frags)):
         frag = frags[idx]
         if skip_stacking:
@@ -766,26 +824,11 @@ def _paint_line_resume(
                 _flush_run()
                 continue
         fr = frag.rect
-        frag_decs = box_decs
         if frag.ancestors:
-            for anc in frag.ancestors:
-                if has_inline_boxes:
-                    aid = id(anc)
-                    assert painted_inline is not None
-                    assert ibf_by_id is not None
-                    if aid not in painted_inline:
-                        painted_inline.add(aid)
-                        if not skip_stacking or (
-                            (inline_owners.get(aid) if inline_owners else None)
-                            is only_inline
-                        ):
-                            ibf = ibf_by_id.get(aid)
-                            if ibf is not None:
-                                _paint_inline_box(ibf)
-                astyle = anc.style
-                if astyle["text-decoration-line"]:
-                    frag_decs = _extend_decorations(frag_decs, astyle, measurer)
-
+            known = chain_decs.get(id(frag.ancestors[-1]))
+            frag_decs = _chain(frag.ancestors) if known is None else known
+        else:
+            frag_decs = line_decs
         fstyle = frag.style
         if fstyle["text-decoration-line"]:
             frag_decs = _extend_decorations(frag_decs, fstyle, measurer)
@@ -808,11 +851,17 @@ def _paint_line_resume(
             if fg is not None:
                 spec = cached_font_spec(fstyle)
                 adv = measurer.measure_width(frag.text, fstyle)
+                # Word spacing is not in the advance, so the run ends at a
+                # widened space, as at a justified one.
+                letter = text_spacing(fstyle, measurer)[0]
+                if letter:
+                    adv += spacing_width(frag.text, letter, 0.0)
                 if (
                     run_parts
                     and run_font == spec
                     and run_color == fg
                     and run_decs == frag_decs
+                    and run_spacing == letter
                     and abs(frag.baseline - run_baseline) <= 1e-4
                     and abs(fr.x - run_expected_x) <= 1e-4
                 ):
@@ -829,6 +878,7 @@ def _paint_line_resume(
                 run_font = spec
                 run_color = fg
                 run_decs = frag_decs
+                run_spacing = letter
                 continue
 
         _flush_run()

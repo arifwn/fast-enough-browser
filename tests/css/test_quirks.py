@@ -40,7 +40,7 @@ def test_user_agent_rules(body, name, quirks, standard):
         ("font-size", 16.0, 20.0),
         ("font-weight", 400, 700),
         ("font-style", "normal", "italic"),
-        ("white-space", "normal", "nowrap"),
+        ("text-wrap-mode", "wrap", "nowrap"),
         ("line-height", "normal", 40.0),
         ("text-align", "start", "center"),
     ],

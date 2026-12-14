@@ -35,6 +35,7 @@ from ..display_list import color_to_rgba
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Rect
 from .inline import layout_inline
+from .text import measure_text
 
 __all__ = [
     "center_offset",
@@ -137,7 +138,7 @@ def _natural_size(
     widest = 0.0
     for label, indent, bold in box.labels:
         label_style = control_part_style(style, {"font-weight": 700}) if bold else style
-        widest = max(widest, measurer.measure_width(label, label_style) + indent)
+        widest = max(widest, measure_text(label, label_style, measurer) + indent)
     if kind == "list":
         row = line + measurer.snap_block(_ROW_BOTTOM)
         width = widest if cells else widest + _ROW_PADDING
@@ -152,10 +153,10 @@ def _natural_size(
 def _file_width(box: ControlBox, measurer: TextMeasurer) -> float:
     """The button and the file name, and at least 34 characters."""
     button, button_text, label = box.state
-    width = measurer.measure_width(label, box.style)
+    width = measure_text(label, box.style, measurer)
     if button is not None:
         style = button.style
-        width += measurer.snap_inline(measurer.measure_width(button_text, style))
+        width += measurer.snap_inline(measure_text(button_text, style, measurer))
         for name in ("margin", "padding"):
             for side in ("left", "right"):
                 value = style[f"{name}-{side}"]
@@ -282,10 +283,6 @@ def control_baseline(box: BlockBox, st: Any) -> None:
     ):
         baseline = edges + st.content_h + st.pad_b + st.bor_b
         st.first_line_baseline = st.last_line_baseline = baseline
-        if box.kind in ("progress", "meter"):
-            # Chrome's ``vertical-align: -0.2em``: in a line the bar reaches
-            # below the baseline. Flex and grid align its bottom.
-            st.last_line_baseline = baseline - 0.2 * box.style["font-size"]
     elif box.kind == "color" and not box.cells:
         baseline = edges + max(0.0, st.content_h - _COLOR_BASELINE)
         st.first_line_baseline = st.last_line_baseline = baseline
@@ -503,7 +500,7 @@ def _fit_select_label(box: ControlBox, width: float, measurer: TextMeasurer) -> 
                 used = 0.0
                 count = 0
                 for ch in text:
-                    used += measurer.measure_width(ch, frag.style)
+                    used += measure_text(ch, frag.style, measurer)
                     if used > room + 0.01:
                         break
                     count += 1
@@ -514,7 +511,7 @@ def _fit_select_label(box: ControlBox, width: float, measurer: TextMeasurer) -> 
                 frag.rect = Rect(
                     r.x,
                     r.y,
-                    measurer.measure_width(frag.text, frag.style),
+                    measure_text(frag.text, frag.style, measurer),
                     r.height,
                 )
                 kept.append(frag)

@@ -410,6 +410,17 @@ def _is_ascii_uniform(font: BitmapFont) -> bool:
     return uniform
 
 
+def _x_height(font: BitmapFont, scale: int) -> float | None:
+    """The height of the ink of ``x`` above the baseline, if the font has one."""
+    glyph = font.glyphs.get(ord("x"))
+    if glyph is None:
+        return None
+    for number, row in enumerate(glyph.rows):
+        if row:
+            return float((glyph.y_offset + glyph.height - number) * scale)
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class BitmapFontMeasurer:
     """``TextMeasurer`` backed by the bundled Spleen bitmap font.
@@ -490,6 +501,7 @@ class BitmapFontMeasurer:
             height=ascent + descent,
             ascent=ascent,
             descent=descent,
+            x_height=_x_height(font, scale),
         )
         # Bounded: a hostile page can ask for any number of huge font
         # sizes (each its own scale), and this cache lives for the process.

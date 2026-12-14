@@ -304,6 +304,8 @@ class RasterBackend:
         color = cmd.color
         default_glyph = font.replacement_glyph
         glyphs = font.glyphs
+        # The integer 0 keeps the pen on whole pixels.
+        spacing = cmd.letter_spacing or 0
 
         for ch in cmd.text:
             code = ord(ch)
@@ -318,13 +320,18 @@ class RasterBackend:
             adv = (2 * font.cell_width if is_wide else glyph.dwidth) * scale
             top_rel = glyph.y_offset + glyph.height
             gx_base = cursor_x + glyph.x_offset * scale
+            if spacing:
+                gx_base = _snap(gx_base)
             shear_max = (max(0, top_rel) // 4) * scale if italic else 0
 
             if gx_base + (glyph.width + 1) * scale + shear_max <= cx0:
-                cursor_x += adv
+                cursor_x += adv + spacing
                 continue
             if gx_base - shear_max >= cx1:
-                break
+                if spacing >= 0.0:
+                    break
+                cursor_x += adv + spacing
+                continue
 
             row_spans = _glyph_spans(bundled_h, glyph, scale, bold)
             gy_top = by - top_rel * scale
@@ -341,7 +348,7 @@ class RasterBackend:
                     self._fill_rect_clipped(
                         rx_base + sx0, ry0, rx_base + sx1, ry1, color, clip
                     )
-            cursor_x += adv
+            cursor_x += adv + spacing
 
     def _draw_image(
         self,

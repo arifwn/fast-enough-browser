@@ -40,12 +40,15 @@ from ._lengths import (
     resolve_non_pct_length as _resolve_non_pct_length,
 )
 from .text import (
+    COLLAPSIBLE,
     apply_text_transform,
     collapse_inline_text,
     is_cjk_break_between,
-    is_wrapping_ws,
+    is_wrapping,
+    spacing_width,
     split_clusters,
     tab_advance,
+    text_spacing,
 )
 
 __all__ = [
@@ -55,7 +58,6 @@ __all__ = [
     "resolve_fit_content",
 ]
 
-_COLLAPSIBLE_WS = frozenset({"normal", "nowrap", "pre-line"})
 _ZERO_WIDTH_CATS = frozenset({"Mn", "Me", "Cf"})
 _SIZING_KEYWORDS = frozenset({"min-content", "max-content", "fit-content"})
 
@@ -312,8 +314,8 @@ def _measure_ifc_intrinsic(
             continue
 
         if _is_atomic_inline(box):
-            parent_wrap = is_wrapping_ws(
-                (inline_stack[-1].style if inline_stack else block.style)["white-space"]
+            parent_wrap = is_wrapping(
+                inline_stack[-1].style if inline_stack else block.style
             )
             contrib = compute_intrinsic_contribution(box, measurer, cache)
             line_w += pending_space_w + contrib.max_content
@@ -335,18 +337,22 @@ def _measure_ifc_intrinsic(
 
         assert isinstance(box, (TextBox, MarkerBox))
         style = box.style
-        ws = style["white-space"]
+        collapse = style["white-space-collapse"]
         transform = style["text-transform"]
         word_break = style["word-break"]
         overflow_wrap = style["overflow-wrap"]
-        space_w = measurer.space_width(style)
+        letter, word = text_spacing(style, measurer)
+        spaced = letter != 0.0 or word != 0.0
+        space_w = measurer.space_width(style) + letter + word
 
-        collapsed, prev_was_space = collapse_inline_text(box.text, ws, prev_was_space)
+        collapsed, prev_was_space = collapse_inline_text(
+            box.text, collapse, prev_was_space
+        )
         transformed = apply_text_transform(collapsed, transform)
         if not transformed:
             continue
 
-        wrap = is_wrapping_ws(ws)
+        wrap = is_wrapping(style)
         break_anywhere = wrap and (
             word_break == "break-all" or overflow_wrap == "anywhere"
         )
@@ -392,7 +398,7 @@ def _measure_ifc_intrinsic(
                 if wrap:
                     min_run_w = max(min_run_w, run_w)
                     run_w = 0.0
-                    if ws in _COLLAPSIBLE_WS:
+                    if collapse in COLLAPSIBLE:
                         pending_space_w += space_w
                     else:
                         line_w += pending_space_w + space_w
@@ -454,6 +460,8 @@ def _measure_ifc_intrinsic(
                 seg = transformed[i:j]
                 i = j
                 w = measurer.measure_width(seg, style)
+                if spaced:
+                    w += spacing_width(seg, letter, word)
                 line_w += pending_space_w + w
                 pending_space_w = 0.0
                 run_w += w
@@ -481,12 +489,16 @@ def _measure_ifc_intrinsic(
                 run_w = 0.0
                 for sub in split_clusters(cluster):
                     cw = measurer.measure_width(sub, style)
+                    if spaced:
+                        cw += spacing_width(sub, letter, word)
                     line_w += pending_space_w + cw
                     pending_space_w = 0.0
                     min_run_w = max(min_run_w, cw)
                 prev_char = ""
             else:
                 cw = measurer.measure_width(cluster, style)
+                if spaced:
+                    cw += spacing_width(cluster, letter, word)
                 line_w += pending_space_w + cw
                 pending_space_w = 0.0
                 run_w += cw

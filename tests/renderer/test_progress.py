@@ -42,6 +42,11 @@ CANCEL_HTML = (
     "<img srcset='s.png 2x'><picture><source srcset=p.png><img></picture>"
     "<img src=v.svg alt=v><img src=w.svg>"
     "<img src=lossy.webp><img src=lossless.webp>"
+    "<div style='display:-webkit-box;-webkit-box-orient:vertical;"
+    "-webkit-line-clamp:1'>clamped<br>gone</div>"
+    "<div style='text-wrap:balance;width:90px'>one two three four five</div>"
+    "<p style='letter-spacing:2px;width:40px;overflow:hidden;"
+    "text-overflow:ellipsis;white-space:nowrap'>spaced<sup>up</sup></p>"
 )
 _WEBP_DATA = Path(__file__).parent / "data" / "webp"
 # Lossy with alpha, and lossless with transforms: each reports from its loops.

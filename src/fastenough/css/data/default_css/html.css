@@ -574,6 +574,7 @@ progress, meter {
   box-sizing: border-box;
   width: 10em;
   height: 1em;
+  vertical-align: -0.2em;
 }
 meter { width: 5em; }
 /* A rendered legend is placed by text-align, which align sets in Chrome. */

@@ -111,7 +111,7 @@ VALID = [
     ("text-decoration-line", "none", frozenset()),
     ("text-decoration-style", "wavy", "wavy"),
     ("text-decoration-color", "currentColor", "currentcolor"),
-    ("white-space", "pre-wrap", "pre-wrap"),
+    ("white-space-collapse", "preserve-breaks", "preserve-breaks"),
     ("vertical-align", "super", "super"),
     ("vertical-align", "-2px", L(-2, "px")),
     ("letter-spacing", "normal", "normal"),
@@ -279,7 +279,7 @@ VALID = [
     ("tab-size", "3", values.Number(3.0)),
     ("tab-size", "2em", L(2, "em")),
     ("text-overflow", "clip", ("clip",)),
-    ("text-overflow", "fade(10px) '...'", (("fade", L(10, "px")), ("string", "..."))),
+    ("text-overflow", "clip '...'", ("clip", ("string", "..."))),
     ("direction", "rtl", "rtl"),
     ("unicode-bidi", "isolate-override", "isolate-override"),
     ("writing-mode", "vertical-rl", "vertical-rl"),
@@ -390,7 +390,6 @@ INVALID = [
     ("text-decoration-color", "1px"),
     ("white-space", "normal nowrap"),
     ("vertical-align", "auto"),
-    ("letter-spacing", "10%"),
     ("word-spacing", "1deg"),
     ("list-style-type", "1"),
     ("list-style-position", "middle"),
@@ -847,7 +846,7 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
             ):
                 dropped[declaration.name] += 1
 
-    assert total == 307
+    assert total == 308
     assert sum(dropped.values()) == 6
     # Step 9a made ten of the 23 previously dropped declarations valid:
     # cursor (line 170), outline (171), the three align-content values
@@ -864,7 +863,8 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
     # The th text-align rule (HTML 15.3.8) made it 227; it is valid for the
     # user-agent parser, so the dropped count stays 6. Renderer step 6c-2
     # added 38 form control declarations (227 -> 265), all valid. Step 6c-3
-    # added 36 more (265 -> 301), all valid.
+    # added 36 more (265 -> 301), all valid. Step 6c-4 gave
+    # progress and meter their vertical-align (307 -> 308).
     assert sorted(dropped) == [
         "contain",
         "contain-intrinsic-size",
@@ -1999,19 +1999,12 @@ def test_tab_size_keeps_numbers_and_lengths_apart():
     assert style["tab-size"] == 32.0
 
 
-def test_text_overflow_fade_lengths_compute():
-    parent = ComputeElement()
-    parent.style = "text-overflow: fade(2em) ellipsis"
-    style = css.StyleResolver(user_agent=()).computed_style(parent)
-    assert style["text-overflow"] == (("fade", 32.0), "ellipsis")
-
-
 def test_new_computed_values_are_hashable_and_compare_by_value():
     style_text = (
         "transform: translateX(2em) rotate(30deg);"
         " transform-origin: left top 5px; translate: 10% 2em;"
         " rotate: 0 0 1 45deg; scale: 50% 2; aspect-ratio: auto 16/9;"
-        " text-overflow: fade(2em) ellipsis; caret-color: red auto;"
+        " text-overflow: clip ellipsis; caret-color: red auto;"
         " tab-size: 3; will-change: transform, opacity"
     )
     first = ComputeElement()
@@ -3008,11 +3001,9 @@ def test_prefixed_names(name, value, standard, standard_value):
     ("name", "value"),
     [
         ("-webkit-box-flex", "1"),
-        ("-webkit-line-clamp", "2"),
         ("-webkit-text-fill-color", "transparent"),
         ("-webkit-text-stroke", "1px red"),
         ("-moz-box-sizing", "border-box"),
-        ("display", "-webkit-box"),
         ("display", "run-in"),
         ("display", "block inline"),
         ("display", "list-item flex"),

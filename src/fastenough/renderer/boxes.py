@@ -26,6 +26,7 @@ from . import forms
 from ._sources import ImageSources, apply_density, corrected_size
 from .geometry import Edges, NaturalSize, Rect
 from .images.decoder import BUILTIN_MIME_TYPES
+from .layout.text import COLLAPSIBLE
 
 if TYPE_CHECKING:
     from .images import Image
@@ -119,7 +120,6 @@ _INLINE_LEVEL_DISPLAYS = frozenset(
     }
 )
 
-_COLLAPSIBLE_WS = frozenset({"normal", "nowrap", "pre-line"})
 # English typographic quotes for ``quotes: auto``; per-language quotes are a gap.
 _DEFAULT_QUOTES: tuple[tuple[str, str], ...] = (
     ("\u201c", "\u201d"),
@@ -128,6 +128,9 @@ _DEFAULT_QUOTES: tuple[tuple[str, str], ...] = (
 _TRANSPARENT = values.Color(0.0, 0.0, 0.0, alpha=0.0)
 _BLACK = values.Color(0.0, 0.0, 0.0, alpha=1.0)
 _EMPTY_FROZENSET: frozenset[str] = frozenset()
+
+# ``white-space: pre``, for the text a form control shows.
+_PREFORMATTED = {"white-space-collapse": "preserve", "text-wrap-mode": "nowrap"}
 
 _ANONYMOUS_OVERRIDES: dict[str, Any] = {
     "display": "block",
@@ -186,7 +189,9 @@ _FALLBACK_STYLE_DICT: dict[str, Any] = {
     "color": _BLACK,
     "font-weight": 400,
     "font-style": "normal",
-    "white-space": "normal",
+    "white-space-collapse": "collapse",
+    "text-wrap-mode": "wrap",
+    "text-wrap-style": "auto",
     "word-break": "normal",
     "overflow-wrap": "normal",
     "tab-size": values.Number(8.0),
@@ -430,9 +435,23 @@ class InlineBoxFragment:
 
 
 class LineBox:
-    """One horizontal line inside an inline formatting context."""
+    """One horizontal line inside an inline formatting context.
 
-    __slots__ = ("baseline", "fragments", "inline_boxes", "rect")
+    ``baseline`` is the line's own baseline, the one its block gives to flex,
+    grid and table rows. With ``shifted``, ``vertical-align`` has moved
+    something: the ``baseline`` of a fragment or an inline box fragment is its
+    own, and may differ from the line's.
+    """
+
+    __slots__ = (
+        "baseline",
+        "ellipsis",
+        "fragments",
+        "inline_boxes",
+        "rect",
+        "room",
+        "shifted",
+    )
 
     def __init__(
         self,
@@ -449,6 +468,39 @@ class LineBox:
         self.inline_boxes: list[InlineBoxFragment] = (
             inline_boxes if inline_boxes is not None else []
         )
+        self.shifted = False
+        # The left and right edge of the space the line had, from ``rect.x``.
+        self.room = (0.0, 0.0)
+        self.ellipsis: LineEllipsis | None = None
+
+
+class LineEllipsis:
+    """Where the painting of a line is cut and what is drawn instead.
+
+    ``text`` is ``None`` for the default ellipsis, ``style`` that of the
+    block and ``source`` its element. With ``clamped`` the ellipsis is drawn
+    also when the line fits, after its last character. ``room`` is the line's
+    own, and ``rtl`` cuts at the left edge.
+    """
+
+    __slots__ = ("cache", "clamped", "room", "rtl", "source", "style", "text")
+
+    def __init__(
+        self,
+        text: str | None,
+        style: Mapping[str, Any],
+        source: Any,
+        room: tuple[float, float],
+        *,
+        clamped: bool = False,
+    ) -> None:
+        self.text = text
+        self.style = style
+        self.source = source
+        self.room = room
+        self.clamped = clamped
+        self.rtl = style["direction"] == "rtl"
+        self.cache: tuple[Any, list[InlineFragment]] | None = None
 
 
 class MarkerBox(Box):
@@ -723,6 +775,37 @@ class _OverrideStyle(Mapping[str, Any]):
         return len(self._base)
 
 
+_WEBKIT_BOXES = {"-webkit-box": "flex", "-webkit-inline-box": "inline-flex"}
+
+
+def _webkit_box_style(style: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The flex container that stands in for a ``-webkit-box`` that does not
+    clamp lines: one line in the direction of ``-webkit-box-orient``. The
+    other ``-webkit-box-*`` properties are not supported."""
+    vertical = style["-webkit-box-orient"] in ("vertical", "block-axis")
+    return _OverrideStyle(
+        style,
+        {
+            "display": _WEBKIT_BOXES[style["display"]],
+            "flex-direction": "column" if vertical else "row",
+            "flex-wrap": "nowrap",
+            "align-items": "normal",
+            "justify-content": "normal",
+        },
+    )
+
+
+def _legacy_box_items(block: BlockBox) -> None:
+    """Make the items of a ``-webkit-box`` ``flex: none``."""
+    rigid = {"flex-grow": 0.0, "flex-shrink": 0.0, "flex-basis": "auto"}
+    for item in block.flex_items:
+        style = item.style
+        if isinstance(style, _OverrideStyle):
+            item.style = _OverrideStyle(style._base, {**style._overrides, **rigid})
+        else:
+            item.style = _OverrideStyle(style, rigid)
+
+
 def restyle(box: BlockBox, overrides: Mapping[str, Any]) -> None:
     """Replace more computed values of a box that already has some replaced."""
     style = box.style
@@ -808,7 +891,7 @@ def _fill_control(box: ControlBox, resolver: css.StyleResolver) -> None:
     """Build the inside of a control other than ``<button>`` from its state."""
     element = box.element
     kind = box.kind
-    single_line = control_part_style(box.style, {"white-space": "pre"})
+    single_line = control_part_style(box.style, _PREFORMATTED)
 
     def placeholder_style(overrides: Mapping[str, Any]) -> Mapping[str, Any]:
         return _OverrideStyle(
@@ -819,9 +902,7 @@ def _fill_control(box: ControlBox, resolver: css.StyleResolver) -> None:
         text, is_placeholder = forms.shown_value(element)
         if box.cells and kind == "password" and not is_placeholder:
             text = "*" * len(text)
-        style = (
-            placeholder_style({"white-space": "pre"}) if is_placeholder else single_line
-        )
+        style = placeholder_style(_PREFORMATTED) if is_placeholder else single_line
         _control_text(box, style, text)
         if kind != "button":
             box.columns = forms.size_attribute(element, "size", 20)
@@ -888,7 +969,7 @@ def _fill_file(box: ControlBox, resolver: css.StyleResolver) -> None:
         _control_text(button, control_part_style(button.style, {}), button_text)
         box.children.append(button)
     box.state = (button, button_text, label)
-    _control_text(box, control_part_style(box.style, {"white-space": "pre"}), label)
+    _control_text(box, control_part_style(box.style, _PREFORMATTED), label)
 
 
 def _fill_list_box(box: ControlBox) -> None:
@@ -908,7 +989,7 @@ def _fill_list_box(box: ControlBox) -> None:
         option = visible[number] if number < len(visible) else None
         overrides: dict[str, Any] = {
             "display": "block",
-            "white-space": "pre",
+            **_PREFORMATTED,
             "padding-left": 0.0 if box.cells else 2.0,
             "padding-right": 0.0 if box.cells else 2.0,
             "padding-bottom": 0.0 if box.cells else 1.0,
@@ -1254,6 +1335,9 @@ def _pseudo_box(
     if text is None:
         return None
     text_box = TextBox(element, pstyle, text)
+    if pdisplay in _WEBKIT_BOXES:
+        pstyle = text_box.style = _webkit_box_style(pstyle)
+        pdisplay = pstyle["display"]
     if pstyle["position"] in ("absolute", "fixed"):
         abs_box = BlockBox(element, pstyle, pseudo_element=pseudo, children=[text_box])
         abs_box.is_abs_pos = True
@@ -1323,7 +1407,7 @@ def _is_whitespace_only_inline_run(run: list[Box]) -> bool:
         if box.out_of_flow:
             continue
         if isinstance(box, TextBox):
-            if box.style["white-space"] not in _COLLAPSIBLE_WS:
+            if box.style["white-space-collapse"] not in COLLAPSIBLE:
                 return False
             if box.text.strip(" \t\r\n\f"):
                 return False
@@ -1419,13 +1503,16 @@ def _finalize_flex_or_grid_children(block: BlockBox) -> None:
         block.grid_items = items
     else:
         block.flex_items = items
+        base = getattr(block.style, "_base", block.style)
+        if base["display"] in _WEBKIT_BOXES:
+            _legacy_box_items(block)
 
 
 def _is_irrelevant_table_ws(box: Box) -> bool:
     """Whether ``box`` is collapsible whitespace-only text inside a table."""
     return (
         isinstance(box, TextBox)
-        and box.style["white-space"] in _COLLAPSIBLE_WS
+        and box.style["white-space-collapse"] in COLLAPSIBLE
         and not box.text.strip(" \t\r\n\f")
     )
 
@@ -2024,6 +2111,9 @@ def build_box_tree(
         display = el_style["display"]
         if display == "none":
             continue
+        if display in _WEBKIT_BOXES:
+            el_style = _webkit_box_style(el_style)
+            display = el_style["display"]
 
         # ``display: contents`` has no box for ``opacity`` to apply to.
         if (el_style["opacity"] == 0 and display != "contents") or (

@@ -33,18 +33,20 @@ from ..geometry import Edges, Rect
 from .float import FloatEnv, logical_float_side
 from .replaced import compute_replaced_size
 from .text import (
+    COLLAPSIBLE,
     apply_text_transform,
     collapse_inline_text,
     is_cjk_break_between,
-    is_wrapping_ws,
+    is_wrapping,
     preserves_spaces,
+    spacing_width,
     split_clusters,
     tab_advance,
+    text_spacing,
 )
 
 __all__ = ["layout_inline"]
 
-_COLLAPSIBLE_WS = frozenset({"normal", "nowrap", "pre-line"})
 _ZERO_WIDTH_CATS = frozenset({"Mn", "Me", "Cf"})
 
 
@@ -138,6 +140,145 @@ def _inline_box_extents(
     return fm.ascent + half_leading, fm.descent + half_leading
 
 
+def _baseline_shift(
+    value: Any,
+    parent_style: Mapping[str, Any],
+    ascent: float,
+    descent: float,
+    style: Mapping[str, Any],
+    measurer: TextMeasurer,
+) -> float:
+    """How far down ``vertical-align: value`` moves a box's baseline from its
+    parent's (CSS 2.2 §10.8, with Chrome's ``sub`` and ``super``).
+
+    ``ascent`` and ``descent`` are the box's own, around its baseline.
+    """
+    if value == "baseline":
+        return 0.0
+    if isinstance(value, str):
+        fm = measurer.font_metrics(parent_style)
+        # A bitmap or cell font can be smaller than the font size.
+        size = min(float(parent_style["font-size"]), fm.ascent + fm.descent)
+        if value == "sub":
+            return size / 5.0 + 1.0
+        if value == "super":
+            return -(size / 3.0 + 1.0)
+        if value == "middle":
+            x_height = size / 2.0 if fm.x_height is None else fm.x_height
+            return (ascent - descent - x_height) / 2.0
+        if value == "text-top":
+            return ascent - fm.ascent
+        return fm.descent - descent  # text-bottom
+    return -_resolve_length_pct(value, measurer.line_height(style))
+
+
+def _align_line(
+    items: list[_LineItem],
+    block_style: Mapping[str, Any],
+    measurer: TextMeasurer,
+    extents_cache: dict[int, tuple[float, float]],
+    inline_block_baselines: Mapping[int, float] | None,
+) -> tuple[float, float, dict[int, float], list[float]]:
+    """Place the boxes of one line by ``vertical-align``.
+
+    Returns the line's ascent and descent around its baseline, how far below
+    that baseline each inline box's own lies (by ``id``), and the same for
+    every item. Iterative and linear in the items and boxes of the line.
+
+    A ``top`` or ``bottom`` box heads a group of its own: it and its
+    descendants are placed around its baseline and the group is aligned to
+    the line afterwards.
+    """
+
+    def extents(style: Mapping[str, Any]) -> tuple[float, float]:
+        ext = extents_cache.get(id(style))
+        if ext is None:
+            ext = extents_cache[id(style)] = _inline_box_extents(style, measurer)
+        return ext
+
+    above, below = extents(block_style)
+    # [highest top, lowest bottom, "top" or "bottom"] around the group's
+    # baseline; group 0 is the strut's.
+    groups: list[list[Any]] = [[-above, below, None]]
+    root = (0, 0.0, block_style)
+    # id(inline box) -> (group, offset from the group's baseline, style)
+    placed: dict[int, tuple[int, float, Mapping[str, Any]]] = {}
+
+    def include(group: int, offset: float, ascent: float, descent: float) -> None:
+        bounds = groups[group]
+        bounds[0] = min(bounds[0], offset - ascent)
+        bounds[1] = max(bounds[1], offset + descent)
+
+    def place(
+        parent: tuple[int, float, Mapping[str, Any]],
+        style: Mapping[str, Any],
+        ascent: float,
+        descent: float,
+    ) -> tuple[int, float, Mapping[str, Any]]:
+        value = style["vertical-align"]
+        if value == "top" or value == "bottom":
+            groups.append([-ascent, descent, value])
+            return len(groups) - 1, 0.0, style
+        group, offset, parent_style = parent
+        offset += measurer.snap_block(
+            _baseline_shift(value, parent_style, ascent, descent, style, measurer)
+        )
+        include(group, offset, ascent, descent)
+        return group, offset, style
+
+    item_places: list[tuple[int, float]] = []
+    for it in items:
+        ancestors = it.ancestors
+        parent = root
+        if ancestors:
+            found = placed.get(id(ancestors[-1]))
+            if found is None:
+                start = len(ancestors) - 1
+                while start > 0 and id(ancestors[start - 1]) not in placed:
+                    start -= 1
+                if start:
+                    parent = placed[id(ancestors[start - 1])]
+                for anc in ancestors[start:]:
+                    parent = place(parent, anc.style, *extents(anc.style))
+                    placed[id(anc)] = parent
+            else:
+                parent = found
+        if it.kind == "replaced" or it.kind == "inline_block":
+            box = it.box
+            assert isinstance(box, (BlockBox, ReplacedBox))
+            height = box.margin.top + box.border_box.height + box.margin.bottom
+            ascent = height
+            if it.kind == "inline_block" and inline_block_baselines is not None:
+                ascent = inline_block_baselines.get(id(box), height)
+            group, offset, _ = place(parent, box.style, ascent, height - ascent)
+        else:
+            group, offset = parent[0], parent[1]
+            include(group, offset, *extents(it.style))
+        item_places.append((group, offset))
+
+    root_height = groups[0][1] - groups[0][0]
+    tallest = {"top": 0.0, "bottom": 0.0}
+    for low, high, edge in groups[1:]:
+        tallest[edge] = max(tallest[edge], high - low)
+    height = max(root_height, tallest["top"], tallest["bottom"])
+    # Chrome: the tallest group decides where the rest goes; ``top`` wins a
+    # tie.
+    if tallest["bottom"] > tallest["top"] and tallest["bottom"] > root_height:
+        baseline = height - groups[0][1]
+    else:
+        baseline = -groups[0][0]
+    bases = [
+        baseline if edge is None else -low if edge == "top" else height - high
+        for low, high, edge in groups
+    ]
+    box_offsets = {
+        key: bases[group] + offset - baseline
+        for key, (group, offset, _) in placed.items()
+    }
+    item_offsets = [bases[group] + offset - baseline for group, offset in item_places]
+    return baseline, height - baseline, box_offsets, item_offsets
+
+
 def _flush_line(
     items: list[_LineItem],
     y: float,
@@ -158,11 +299,13 @@ def _flush_line(
         idx = len(items) - 1
         while idx >= 0 and items[idx].kind == "inline_end":
             idx -= 1
-        if idx >= 0 and items[idx].is_space:
-            ws = items[idx].style["white-space"]
-            if ws in _COLLAPSIBLE_WS:
-                items.pop(idx)
-                continue
+        if (
+            idx >= 0
+            and items[idx].is_space
+            and items[idx].style["white-space-collapse"] in COLLAPSIBLE
+        ):
+            items.pop(idx)
+            continue
         break
 
     if extents_cache is None:
@@ -175,13 +318,24 @@ def _flush_line(
     max_above, max_below = bext
     total_w = 0.0
     seen_styles: set[int] = {bsid}
+    # Whether ``vertical-align`` moves anything, which is the uncommon case.
+    shifted = False
+    # The inline boxes on the line, outermost first, and each one's parent.
+    # Every walk up an item's ancestors stops at a known box, so a deep nest
+    # costs its depth once per line and not once per item.
+    inline_order: list[InlineBox] = []
+    parents: dict[int, int] = {}
     for it in items:
         if it.kind == "replaced":
             assert isinstance(it.box, ReplacedBox)
+            if it.style["vertical-align"] != "baseline":
+                shifted = True
             above = it.box.margin.top + it.box.border_box.height + it.box.margin.bottom
             max_above = max(max_above, above)
         elif it.kind == "inline_block":
             assert isinstance(it.box, BlockBox)
+            if it.style["vertical-align"] != "baseline":
+                shifted = True
             total_h = (
                 it.box.margin.top + it.box.border_box.height + it.box.margin.bottom
             )
@@ -204,8 +358,18 @@ def _flush_line(
                 above, below = ext
                 max_above = max(max_above, above)
                 max_below = max(max_below, below)
-        if it.ancestors:
-            for anc in it.ancestors:
+        ancestors = it.ancestors
+        if ancestors and id(ancestors[-1]) not in parents:
+            start = len(ancestors) - 1
+            while start > 0 and id(ancestors[start - 1]) not in parents:
+                start -= 1
+            parent = id(ancestors[start - 1]) if start else 0
+            for anc in ancestors[start:]:
+                parents[id(anc)] = parent
+                parent = id(anc)
+                inline_order.append(anc)
+                if anc.style["vertical-align"] != "baseline":
+                    shifted = True
                 asid = id(anc.style)
                 if asid not in seen_styles:
                     seen_styles.add(asid)
@@ -218,6 +382,17 @@ def _flush_line(
                     max_below = max(max_below, below)
         total_w += it.width
 
+    box_offsets: dict[int, float] | None = None
+    item_offsets: list[float] | None = None
+    if shifted:
+        max_above, max_below, box_offsets, item_offsets = _align_line(
+            items,
+            block_style,
+            measurer,
+            extents_cache,
+            inline_block_baselines,
+        )
+
     line_h = max(0.0, max_above + max_below)
     baseline = y + max_above
 
@@ -225,7 +400,13 @@ def _flush_line(
 
     # Alignment offset
     offset_x = x_shift + line_x_start
-    if align == "right":
+    if (
+        line_x_start + total_w > content_width + 1e-6
+        and block_style["direction"] == "rtl"
+    ):
+        # A line that does not fit sticks out of its left edge.
+        offset_x = x_shift + content_width - total_w
+    elif align == "right":
         offset_x = x_shift + line_x_start + measurer.snap_inline(extra)
     elif align == "center":
         offset_x = x_shift + line_x_start + measurer.snap_inline(extra / 2.0)
@@ -250,7 +431,9 @@ def _flush_line(
     # in linear time using a pending text-parts buffer, while tracking
     # inline box extents on this line.
     fragments: list[InlineFragment] = []
-    inline_order: list[InlineBox] = []
+    # An inline box's extent: that of the items directly in it here, then of
+    # the boxes inside it below. ``first_item`` says whose left edge it is.
+    first_item: dict[int, int] = {}
     inline_min_x: dict[int, float] = {}
     inline_max_x: dict[int, float] = {}
     inline_has_start: set[int] = set()
@@ -262,6 +445,7 @@ def _flush_line(
     pending_style: Mapping[str, Any] | None = None
     pending_box: Box | None = None
     pending_ancestors: tuple[InlineBox, ...] = ()
+    pending_baseline = baseline
 
     def _emit_pending() -> None:
         if pending_box is None or pending_style is None:
@@ -274,22 +458,24 @@ def _flush_line(
                 pending_style,
                 pending_box,
                 pending_ancestors,
-                baseline=baseline,
+                baseline=pending_baseline,
             )
         )
         pending_parts.clear()
 
-    for it in items:
+    item_baseline = baseline
+    for number, it in enumerate(items):
+        if item_offsets is not None:
+            item_baseline = baseline + item_offsets[number]
         it_end = cx + it.width
         if it.ancestors:
-            for anc in it.ancestors:
-                aid = id(anc)
-                if aid not in inline_min_x:
-                    inline_order.append(anc)
-                    inline_min_x[aid] = cx
-                    inline_max_x[aid] = it_end
-                elif it_end > inline_max_x[aid]:
-                    inline_max_x[aid] = it_end
+            aid = id(it.ancestors[-1])
+            if aid not in first_item:
+                first_item[aid] = number
+                inline_min_x[aid] = cx
+                inline_max_x[aid] = it_end
+            elif it_end > inline_max_x[aid]:
+                inline_max_x[aid] = it_end
         if it.kind == "inline_start":
             inline_has_start.add(id(it.box))
             if pending_box is not None:
@@ -313,7 +499,7 @@ def _flush_line(
             rb = it.box.border_box
             it.box.border_box = Rect(
                 cx + it.box.margin.left,
-                baseline - it.box.margin.bottom - rb.height,
+                item_baseline - it.box.margin.bottom - rb.height,
                 rb.width,
                 rb.height,
             )
@@ -324,7 +510,7 @@ def _flush_line(
                     it.style,
                     it.box,
                     it.ancestors,
-                    baseline=baseline,
+                    baseline=item_baseline,
                 )
             )
             cx = it_end
@@ -345,7 +531,7 @@ def _flush_line(
             )
             ib.border_box = Rect(
                 cx + ib.margin.left,
-                baseline - above + ib.margin.top,
+                item_baseline - above + ib.margin.top,
                 rb.width,
                 rb.height,
             )
@@ -356,7 +542,7 @@ def _flush_line(
                     it.style,
                     ib,
                     it.ancestors,
-                    baseline=baseline,
+                    baseline=item_baseline,
                 )
             )
             cx = it_end
@@ -373,7 +559,7 @@ def _flush_line(
                     it.style,
                     it.box,
                     it.ancestors,
-                    baseline=baseline,
+                    baseline=item_baseline,
                 )
             )
         elif (
@@ -392,10 +578,22 @@ def _flush_line(
             pending_style = it.style
             pending_box = it.box
             pending_ancestors = it.ancestors
+            pending_baseline = item_baseline
         cx = it_end
 
     if pending_box is not None:
         _emit_pending()
+
+    for anc in reversed(inline_order):
+        aid = id(anc)
+        parent = parents[aid]
+        if not parent:
+            continue
+        if parent not in first_item or first_item[aid] < first_item[parent]:
+            first_item[parent] = first_item[aid]
+            inline_min_x[parent] = inline_min_x[aid]
+        if parent not in inline_max_x or inline_max_x[aid] > inline_max_x[parent]:
+            inline_max_x[parent] = inline_max_x[aid]
 
     inline_boxes: list[InlineBoxFragment] = []
     for anc in inline_order:
@@ -405,24 +603,111 @@ def _flush_line(
         left_x = inline_min_x[aid] + (anc.margin.left if has_s else 0.0)
         right_x = inline_max_x[aid] - (anc.margin.right if has_e else 0.0)
         afm = measurer.font_metrics(anc.style)
-        top_y = baseline - afm.ascent - anc.padding.top - anc.border.top
-        bot_y = baseline + afm.descent + anc.padding.bottom + anc.border.bottom
+        own = baseline
+        if box_offsets is not None:
+            own += box_offsets.get(aid, 0.0)
+        top_y = own - afm.ascent - anc.padding.top - anc.border.top
+        bot_y = own + afm.descent + anc.padding.bottom + anc.border.bottom
         inline_boxes.append(
             InlineBoxFragment(
                 anc,
                 Rect(
                     left_x, top_y, max(0.0, right_x - left_x), max(0.0, bot_y - top_y)
                 ),
-                baseline=baseline,
+                baseline=own,
                 is_first=has_s,
                 is_last=has_e,
             )
         )
 
     line_rect = Rect(offset_x, y, total_w, line_h)
-    return LineBox(
-        line_rect, fragments, baseline=baseline, inline_boxes=inline_boxes
-    ), line_h
+    line = LineBox(line_rect, fragments, baseline=baseline, inline_boxes=inline_boxes)
+    line.shifted = shifted
+    line.room = (x_shift - offset_x, x_shift + content_width - offset_x)
+    return line, line_h
+
+
+# ``text-wrap: balance`` leaves longer blocks alone, as Chrome does, and
+# blocks with more places to break than this many lines can use.
+_BALANCE_LINES = 6
+_BALANCE_UNITS = 1000
+
+
+class _Breaks:
+    """What one pass over a balanced block found, and where the next breaks.
+
+    A segment is the content between two forced breaks and a unit a run that
+    a line cannot be broken in. ``units`` holds, per segment, each unit's
+    ``(space before it, width, width of a hyphen if a line ends there)``;
+    ``starts`` the numbers of the units that begin a line in the next pass.
+    """
+
+    __slots__ = ("counts", "floated", "gap", "starts", "units")
+
+    def __init__(self, starts: list[set[int]] | None = None) -> None:
+        self.starts = starts
+        self.counts = [0]  # lines of each segment
+        self.units: list[list[tuple[float, float, float]]] = [[]]
+        self.gap = 0.0  # the spaces since the last unit
+        self.floated = False
+
+
+def _balanced_starts(
+    units: list[tuple[float, float, float]],
+    lines: int,
+    width: float,
+    indent: float,
+    tick: Callable[[], object] | None,
+) -> set[int]:
+    """The units that begin a line when ``units`` fill ``lines`` lines with
+    the least sum of squared space left over, as Chrome balances them. Empty
+    when they cannot.
+
+    A tie goes to the longest last line. The work is ``lines`` times the
+    units times the units that fit on one line.
+    """
+    count = len(units)
+    if lines < 2 or not lines <= count <= _BALANCE_UNITS:
+        return set()
+    # ``best[end]``: the score and the start of the last line of the best
+    # way to set the units before ``end`` on the lines so far.
+    best: dict[int, float] = {0: 0.0}
+    chosen: list[dict[int, int]] = []
+    for line in range(lines):
+        row: dict[int, float] = {}
+        starts: dict[int, int] = {}
+        ends = (count,) if line == lines - 1 else range(1, count + 1)
+        for end in ends:
+            if tick is not None:
+                tick()
+            length = units[end - 1][2]
+            for start in range(end - 1, -1, -1):
+                gap, size, _hyphen = units[start]
+                length += size
+                room = width - length - (indent if start == 0 else 0.0)
+                if room < -1e-6:
+                    break
+                score = best.get(start)
+                if score is not None:
+                    score += room * room
+                    if (
+                        end not in row
+                        or score < row[end] - 1e-6
+                        or (end == count and score <= row[end] + 1e-6)
+                    ):
+                        row[end] = score
+                        starts[end] = start
+                length += gap
+        best = row
+        chosen.append(starts)
+    result: set[int] = set()
+    end = count
+    for starts in reversed(chosen):
+        if end not in starts:
+            return set()
+        end = starts[end]
+        result.add(end)
+    return result
 
 
 def layout_inline(
@@ -439,13 +724,74 @@ def layout_inline(
 ) -> float:
     """Lay out ``block``'s inline children into ``block.lines``.
 
+    See :func:`_break_lines`. With ``text-wrap-style: balance`` a block of 2
+    to 6 lines without floats beside them is broken a second time, each part
+    between forced breaks into as many lines as before, filled as evenly as
+    they can be. Alignment uses the whole width either way.
+    """
+
+    if block.style["text-wrap-style"] != "balance":
+        return _break_lines(
+            block,
+            content_width,
+            measurer,
+            resolved_align,
+            force_wrap=force_wrap,
+            inline_block_baselines=inline_block_baselines,
+            floats=floats,
+            static_pos=static_pos,
+            tick=tick,
+        )
+    args = (block, content_width, measurer, resolved_align)
+    options: dict[str, Any] = {
+        "force_wrap": force_wrap,
+        "inline_block_baselines": inline_block_baselines,
+        "floats": floats,
+        "static_pos": static_pos,
+        "tick": tick,
+    }
+    first = _Breaks()
+    height = _break_lines(*args, **options, breaks=first)
+    if first.floated or not 2 <= len(block.lines) <= _BALANCE_LINES:
+        return height
+    indent = measurer.snap_inline(
+        _resolve_length_pct(block.style["text-indent"], content_width)
+    )
+    starts = [
+        _balanced_starts(
+            units, lines, content_width, indent if number == 0 else 0.0, tick
+        )
+        for number, (units, lines) in enumerate(
+            zip(first.units, first.counts, strict=True)
+        )
+    ]
+    if not any(starts):
+        return height
+    return _break_lines(*args, **options, breaks=_Breaks(starts))
+
+
+def _break_lines(
+    block: BlockBox,
+    content_width: float,
+    measurer: TextMeasurer,
+    resolved_align: str,
+    *,
+    force_wrap: bool = False,
+    inline_block_baselines: Mapping[int, float] | None = None,
+    floats: FloatEnv | None = None,
+    static_pos: dict[int, tuple[float, float]] | None = None,
+    tick: Callable[[], object] | None = None,
+    breaks: _Breaks | None = None,
+) -> float:
+    """Break ``block``'s inline children into ``block.lines``.
+
     With ``floats``, floats met among the inline items are placed through the
     block formatting context's float context, and every line is shortened to
     the space the floats leave at its height (CSS 2.2 §9.5, §9.5.1).
 
     Returns the total inline content height in CSS pixels. When
-    ``force_wrap`` is ``True``, any run (including ``white-space: nowrap`` or
-    ``pre``) that still overflows its line box is broken between grapheme
+    ``force_wrap`` is ``True``, any run (including one that does not
+    wrap) that still overflows its line box is broken between grapheme
     clusters so text never extends past ``content_width``.
     """
     inline_items = _collect_inline_items(block.children)
@@ -507,9 +853,15 @@ def layout_inline(
         right = min(rx, cb_r) - ox
         return left, (right - left if right > left else 0.0)
 
+    segment = 0
+    # The spacing of the styles of the text, by ``id``.
+    spacings: dict[int, tuple[float, float]] = {}
+
     def _band() -> None:
         nonlocal avail_w, band_left
         band_left, avail_w = _query_band(bfc_y, strut_h)
+        if breaks is not None and (band_left > 0.0 or avail_w < content_width):
+            breaks.floated = True
 
     def _place_float(fbox: Box) -> None:
         side = logical_float_side(fbox.style["float"], block_dir)
@@ -534,7 +886,7 @@ def layout_inline(
 
     def _flush_current(forced_break: bool, is_last_line: bool) -> None:
         nonlocal current_items, y, bfc_y, line_start_x, cursor_x, pending_shy
-        nonlocal avail_w, band_left
+        nonlocal avail_w, band_left, segment
         if tick is not None:
             tick()
         if not forced_break and not is_last_line and pending_shy is not None:
@@ -587,6 +939,13 @@ def layout_inline(
             y = ny - oy
             _band()
         lines.append(line_box)
+        if breaks is not None:
+            breaks.counts[segment] += 1
+            if forced_break:
+                breaks.counts.append(0)
+                breaks.units.append([])
+                breaks.gap = 0.0
+                segment += 1
         y += lh
         current_items = []
         line_start_x = 0.0
@@ -600,9 +959,7 @@ def layout_inline(
         if force_wrap:
             return True
         for it in run_items:
-            if is_wrapping_ws(it.style["white-space"]) and it.style[
-                "overflow-wrap"
-            ] in (
+            if is_wrapping(it.style) and it.style["overflow-wrap"] in (
                 "anywhere",
                 "break-word",
             ):
@@ -639,7 +996,19 @@ def layout_inline(
                 bfc_y = ny
                 y = ny - oy
                 _band()
-        if current_items and cursor_x + run_width + extra_w > avail_w + 1e-6:
+        balanced = False
+        if breaks is not None:
+            units = breaks.units[segment]
+            balanced = (
+                breaks.starts is not None
+                and segment < len(breaks.starts)
+                and len(units) in breaks.starts[segment]
+            )
+            units.append((breaks.gap, run_width, extra_w))
+            breaks.gap = 0.0
+        if current_items and (
+            balanced or cursor_x + run_width + extra_w > avail_w + 1e-6
+        ):
             _flush_current(forced_break=False, is_last_line=False)
 
         if cursor_x + run_width > avail_w + 1e-6 and _can_break_within_run():
@@ -650,8 +1019,11 @@ def layout_inline(
                     current_items.append(it)
                     cursor_x += it.width
                     continue
+                letter, word = text_spacing(it.style, measurer)
                 for cluster in split_clusters(it.text):
                     cw = measurer.measure_width(cluster, it.style)
+                    if letter or word:
+                        cw += spacing_width(cluster, letter, word)
                     if current_items and cursor_x + cw > avail_w + 1e-6:
                         _flush_current(forced_break=False, is_last_line=False)
                     current_items.append(
@@ -829,6 +1201,8 @@ def layout_inline(
             continue
 
         if ev == "float":
+            if breaks is not None:
+                breaks.floated = True
             if floats is None:
                 continue
             fmw = box.margin.left + box.border_box.width + box.margin.right
@@ -858,9 +1232,7 @@ def layout_inline(
             continue
 
         if isinstance(box, BlockBox) and box.is_inline_block:
-            parent_wrap = is_wrapping_ws(
-                (ancestors[-1].style if ancestors else block.style)["white-space"]
-            )
+            parent_wrap = is_wrapping(ancestors[-1].style if ancestors else block.style)
             if parent_wrap:
                 _commit_run()
             total_w = box.margin.left + box.border_box.width + box.margin.right
@@ -883,9 +1255,7 @@ def layout_inline(
             continue
 
         if isinstance(box, ReplacedBox):
-            parent_wrap = is_wrapping_ws(
-                (ancestors[-1].style if ancestors else block.style)["white-space"]
-            )
+            parent_wrap = is_wrapping(ancestors[-1].style if ancestors else block.style)
             if parent_wrap:
                 _commit_run()
             rstyle = box.style
@@ -968,18 +1338,25 @@ def layout_inline(
             continue
 
         style = box.style
-        ws = style["white-space"]
+        collapse = style["white-space-collapse"]
         transform = style["text-transform"]
         word_break = style["word-break"]
-        space_w = measurer.space_width(style)
+        spacing = spacings.get(id(style))
+        if spacing is None:
+            spacing = spacings[id(style)] = text_spacing(style, measurer)
+        letter, word = spacing
+        spaced = letter != 0.0 or word != 0.0
+        space_w = measurer.space_width(style) + letter + word
 
-        collapsed, prev_was_space = collapse_inline_text(box.text, ws, prev_was_space)
+        collapsed, prev_was_space = collapse_inline_text(
+            box.text, collapse, prev_was_space
+        )
         transformed = apply_text_transform(collapsed, transform)
         if not transformed:
             continue
 
-        wrap = is_wrapping_ws(ws)
-        pres_sp = preserves_spaces(ws)
+        wrap = is_wrapping(style)
+        pres_sp = preserves_spaces(collapse)
         n = len(transformed)
         i = 0
 
@@ -1010,6 +1387,8 @@ def layout_inline(
                     )
                     cursor_x += w
                     pending_shy = None
+                    if breaks is not None:
+                        breaks.gap += w
                 else:
                     w = tab_advance(cursor_x + run_width, style["tab-size"], space_w)
                     run_items.append(
@@ -1026,7 +1405,7 @@ def layout_inline(
                 if wrap:
                     _commit_run()
                     if (
-                        (ws == "break-spaces" or (force_wrap and pres_sp))
+                        (collapse == "break-spaces" or (force_wrap and pres_sp))
                         and current_items
                         and cursor_x + space_w > avail_w + 1e-6
                     ):
@@ -1035,6 +1414,8 @@ def layout_inline(
                         _LineItem(" ", space_w, style, box, ancestors, is_space=True)
                     )
                     cursor_x += space_w
+                    if breaks is not None:
+                        breaks.gap += space_w
                     pending_shy = None
                 else:
                     run_items.append(
@@ -1091,6 +1472,8 @@ def layout_inline(
                 seg = transformed[i:j]
                 i = j
                 w = measurer.measure_width(seg, style)
+                if spaced:
+                    w += spacing_width(seg, letter, word)
                 run_items.append(
                     _LineItem(seg, w, style, box, ancestors, is_space=False)
                 )
@@ -1114,6 +1497,8 @@ def layout_inline(
             cluster = transformed[i:j]
             i = j
             cw = measurer.measure_width(cluster, style)
+            if spaced:
+                cw += spacing_width(cluster, letter, word)
             run_items.append(
                 _LineItem(cluster, cw, style, box, ancestors, is_space=False)
             )

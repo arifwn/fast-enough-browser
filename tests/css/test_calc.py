@@ -191,10 +191,10 @@ def test_relaxed_product_rules_accept_unit_cancellation(text):
         ("text-indent", "calc(10% + 1px)"),
         ("vertical-align", "calc(10% + 1px)"),
         ("word-spacing", "calc(10% + 1px)"),
+        ("letter-spacing", "calc(1% + 1px)"),
         # ... and not where the property takes no <length-percentage>.
         ("border-top-width", "calc(1% + 1px)"),
         ("border-spacing", "calc(1% + 1px)"),
-        ("letter-spacing", "calc(1% + 1px)"),
         ("font-weight", "calc(1% + 1)"),
     ],
 )
@@ -208,6 +208,7 @@ def test_percentages_follow_the_property_context(name, text):
         "text-indent",
         "vertical-align",
         "word-spacing",
+        "letter-spacing",
     ):
         assert isinstance(result[name], values.Calc)
     else:
@@ -257,13 +258,13 @@ _LENGTH_PERCENTAGE_PROPERTIES = [
     "text-indent",
     "vertical-align",
     "word-spacing",
+    "letter-spacing",
 ]
 _LENGTH_PROPERTIES = [
     "border-top-width",
     "border-right-width",
     "border-bottom-width",
     "border-left-width",
-    "letter-spacing",
 ]
 
 

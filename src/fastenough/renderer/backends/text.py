@@ -19,6 +19,7 @@ from fastenough.css import values
 from fastenough.utils.progress import _Work
 from fastenough.utils.url import resolve_url
 
+from .._ellipsis import painted_fragments
 from .._stacking import StackingContext, build_stacking_tree, is_stacking_participant
 from .._terminal_safe import safe_text, safe_url
 from ..boxes import (
@@ -34,6 +35,7 @@ from ..fonts.metrics import CellMeasurer, char_cell_width
 from ..geometry import Rect
 from ..images import Image
 from ..layout.replaced import compute_image_draw_rect
+from ..layout.text import split_clusters, text_spacing
 from ..page import Page, _work
 
 __all__ = ["Cell", "ImagePlacement", "TextBackend", "TextGrid"]
@@ -446,6 +448,16 @@ def _format_text_for_marker(marker: MarkerBox, ascii_mode: bool) -> str:
         if replacement is not None:
             return replacement
     return marker.text
+
+
+def _spaced_cells(text: str, letter: int, word: int) -> str:
+    """``text`` with ``letter`` empty cells after every cluster and ``word``
+    more after every space; negative spacing adds none."""
+    letter, word = max(0, letter), max(0, word)
+    return "".join(
+        cluster + " " * (letter + (word if cluster in (" ", "\xa0") else 0))
+        for cluster in split_clusters(text)
+    )
 
 
 def _format_marker_fragment_text(
@@ -1455,7 +1467,11 @@ class TextBackend:
                                 prev.link,
                             )
 
-                frags = line.fragments
+                frags = (
+                    line.fragments
+                    if line.ellipsis is None
+                    else painted_fragments(line, self._measurer, ascii=self.ascii)
+                )
                 n_frags = len(frags)
                 while frag_idx < n_frags:
                     frag = frags[frag_idx]
@@ -1572,6 +1588,11 @@ class TextBackend:
                             and _has_quote_keyword(fstyle["content"])
                         ):
                             text = text.translate(_ASCII_QUOTES_TRANS)
+                        letter, word = text_spacing(fstyle, self._measurer)
+                        if letter or word:
+                            text = _spaced_cells(
+                                text, int(letter // cw), int(word // cw)
+                            )
 
                     _draw_text(
                         rows,
