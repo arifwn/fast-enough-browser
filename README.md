@@ -307,6 +307,7 @@ From the command line: `python tools/render.py page.html --text --images braille
 - Interactive form controls (typing, focus, clicking, opening a list or a picker)
 - JavaScript engine (`js`)
 - Networking (`net`)
+- A sandbox. The engine runs inside your process, so treat pages you do not trust with care. Text output is safe to print to a terminal since 0.4.0
 
 The `feb` command and platform UI shells (`terminal`, `gnome`, `macos`, `windows`, `android`) are placeholders that print `"not implemented yet"`.
 

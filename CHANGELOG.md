@@ -7,21 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-14
+
+### Security
+
+- **Versions 0.2.0 and 0.3.0 are affected; upgrade if you print pages you do not trust to a terminal.** A page could send control sequences to the terminal it was printed on, from its text, its attributes and its link URLs, for example to write the clipboard. `TextGrid.to_string`, `TextGrid.to_ansi` and `terminal.grid_to_terminal` now write U+FFFD for control characters, drop the characters that reorder text, and percent-encode both in link URLs. The log warning about a failed image is cleaned too.
+
 ### Added
 
-- Progress reports and cancellation (ADR 0020): `dom.parse`, `dom.parse_bytes`, `css.document_stylesheets`, `css.parse_stylesheet` and `renderer.Page` take `progress=`, a callback that hears what the engine is doing and can stop it by raising `ProgressCancelled`. `ProgressLog` lists the slowest work, and `tools/render.py --progress` shows both. Image decoders may report through `DecodeRequest.progress`; `decode_image`, `decode_png`, `decode_jpeg` and `decode_gif` take `progress=`.
+- **Image formats:** a JPEG decoder (sequential and progressive, with EXIF orientation) and a GIF decoder that returns every frame, both pure Python. Pages show the first frame of an animation. `decode_jpeg`, `decode_gif`.
+- **Replaceable image decoders** (ADR 0019): `Page(image_decoders=...)` adds or replaces decoders through the `ImageDecoder` protocol, and `Page.image_errors` lists the images that failed. A loader can return a `Resource` to pass on the `Content-Type`.
+- **Form controls:** text inputs, text areas, buttons, check boxes, radio buttons, selects, file, range and color inputs, `<progress>` and `<meter>` are drawn in the state their attributes describe, in pixels and in text. A `<legend>` sits on the border of its `<fieldset>`. Nothing is interactive yet.
 - Responsive images: `<img srcset sizes>` and `<picture>` with `<source media type>` choose one image for the viewport and resolution, which has its density-corrected natural size.
 - SVG images take their natural size from `width`, `height` and `viewBox`, with their `alt` text inside the box. They are not drawn yet.
+- Progress reports and cancellation (ADR 0020): `dom.parse`, `dom.parse_bytes`, `css.document_stylesheets`, `css.parse_stylesheet` and `renderer.Page` take `progress=`, a callback that hears what the engine is doing and can stop it by raising `ProgressCancelled`. `ProgressLog` lists the slowest work, and `tools/render.py --progress` shows both. Image decoders may report through `DecodeRequest.progress`; `decode_image`, `decode_png`, `decode_jpeg` and `decode_gif` take `progress=`.
 - `css.media.parse_media_condition` and `css.media.resolve_media_length`, `renderer.NaturalSize`, and `ReplacedBox.natural` (`ReplacedBox.image` is now `None` for an image that cannot be drawn).
 - `@property`: registered custom properties, typed and computed, as Tailwind 4 needs for its borders and shadows (`css.PropertyRule`, `StyleResolver.registered_property`).
+- **Quirks mode:** documents without a modern doctype get the quirks-mode style rules and layout (`StyleResolver(document_mode=...)`, which `Page` takes from the document).
+- **CSS values:** the small, large and dynamic viewport units, `vi`, `vb`, `lh`, `rlh`, `cap`, `ic` and the root font units; `round()`, `mod()`, `rem()`, `abs()`, `sign()`, the trigonometric and exponential functions; `env()`; relative colors and `contrast-color()`; `image-set()`.
+- **CSS properties:** `all`, `background-position-x`/`-y`, `text-decoration-thickness`, `text-underline-offset` and related ones, multi-keyword `display`, and the `-webkit-` names browsers still accept.
+- **CSS selectors:** `:lang()`, `:dir()`, `:indeterminate`, the media state and `-webkit-any` pseudo-classes, `@namespace` with prefixes, the highlight pseudo-elements, and the shadow tree selectors (`:host`, `::part()`, `::slotted()`), which match nothing but no longer drop their whole rule. More media features.
 
 ### Changed
 
 - Quirks mode applies the margin collapsing quirks in layout, so computed styles keep the default margins.
-
-### Security
-
-- A page could send control sequences to the terminal it was printed on, from its text, its attributes and its link URLs, for example to write the clipboard. `TextGrid.to_string`, `TextGrid.to_ansi` and `terminal.grid_to_terminal` now write U+FFFD for control characters, drop the characters that reorder text, and percent-encode both in link URLs. The log warning about a failed image is cleaned too.
+- `background-position` is now a shorthand: computed styles hold `background-position-x` and `background-position-y` instead.
+- Form controls now take space in layout, so pages that have them lay out differently than in 0.3.0.
 
 ### Fixed
 
@@ -32,6 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An image that is a flex or grid item stretches as in browsers: by default in flex, and with `stretch` in grid, with its other size following its ratio. An enlarged image in a flex row can shrink to its own width.
 - `image-set()` chooses for the resolution of the resolver's `MediaContext`, not always for 1.
 - Layout time of a table with collapsed borders grows with its size, not with the square of its row count.
+- `<th>` text is centred by default, and `text-align: match-parent` resolves to the parent's alignment.
+- Percentage heights on the root element resolve against the viewport, and floats get their parent's definite height.
+- `opacity: 0` is laid out but not painted, and the text backend no longer draws `visibility: hidden` text.
+- Colors are rounded half up, as browsers do.
 
 ## [0.3.0] - 2026-12-11
 
