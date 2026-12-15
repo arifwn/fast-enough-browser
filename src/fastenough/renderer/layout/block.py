@@ -31,7 +31,7 @@ from ..boxes import (
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
 from ._lengths import has_percentage as _has_percentage
-from ._ratio import h_to_w, style_ratio, w_to_h
+from ._ratio import h_to_w, ratio_border_box, style_ratio, w_to_h
 from .control import (
     center_offset,
     control_baseline,
@@ -368,7 +368,7 @@ def _ratio_width_terms(
         0.0, measurer.snap_block(float(style["border-bottom-width"]))
     )
     chrome_v = pad_v + bor_v
-    border_box = style["box-sizing"] == "border-box"
+    border_box = ratio_border_box(style)
     definite_h, min_h, max_h = _vertical_sizes(style, parent_def_h, measurer, chrome_v)
     if definite_h is not None:
         if max_h is not None:
@@ -492,7 +492,11 @@ def _compute_horizontal_geometry(
             xw -= pad_h + bor_h
         max_w = max(0.0, xw)
 
-    if raw_w == "auto" and style["aspect-ratio"] != "auto":
+    # The ratio also gives a box its min-content and max-content widths
+    # (CSS Box Sizing 4 §5.1), so the sizing keywords take them too.
+    if (raw_w == "auto" or raw_w in _SIZING_KEYWORDS) and style[
+        "aspect-ratio"
+    ] != "auto":
         terms = _ratio_width_terms(
             box, style, containing_width, parent_def_h, measurer, pad_h + bor_h
         )
@@ -501,6 +505,12 @@ def _compute_horizontal_geometry(
             if ratio_w is not None:
                 spec_w = ratio_w
             else:
+                # A transferred limit never overrides the inline axis's own
+                # ``min-width`` and ``max-width`` (CSS Box Sizing 4 §5.1).
+                if max_w is not None:
+                    low = min(low, max_w)
+                if high is not None:
+                    high = max(high, min_w)
                 min_w = max(min_w, low)
                 if high is not None:
                     max_w = high if max_w is None else min(max_w, high)
@@ -564,7 +574,9 @@ def _compute_inline_block_horizontal_geometry(
 
     raw_w = style["width"]
     terms = None
-    if raw_w == "auto" and style["aspect-ratio"] != "auto":
+    if (raw_w == "auto" or raw_w in _SIZING_KEYWORDS) and style[
+        "aspect-ratio"
+    ] != "auto":
         terms = _ratio_width_terms(
             box, style, containing_width, parent_def_h, measurer, pad_h + bor_h
         )
@@ -599,6 +611,13 @@ def _compute_inline_block_horizontal_geometry(
         if is_border_box:
             w -= pad_h + bor_h
         content_w = max(0.0, w)
+
+    if terms is not None and terms[0] is None:
+        # The ratio carries ``min-height`` and ``max-height`` to the width,
+        # before ``min-width`` and ``max-width`` apply (they win).
+        if terms[2] is not None:
+            content_w = min(content_w, terms[2])
+        content_w = max(content_w, terms[1])
 
     raw_max_w = style["max-width"]
     if raw_max_w != "none":
@@ -641,12 +660,6 @@ def _compute_inline_block_horizontal_geometry(
                 mw -= pad_h + bor_h
             min_w = max(0.0, mw)
         content_w = max(content_w, min_w)
-
-    if terms is not None and terms[0] is None:
-        # The ratio carries ``min-height`` and ``max-height`` to the width.
-        if terms[2] is not None:
-            content_w = min(content_w, terms[2])
-        content_w = max(content_w, terms[1])
 
     return pad_l, pad_r, bor_l, bor_r, ml, content_w, mr
 
@@ -851,7 +864,7 @@ def _apply_ratio_height(
         st.content_w,
         horizontal,
         vert_chrome,
-        style["box-sizing"] == "border-box",
+        ratio_border_box(style),
     )
     height = measurer.snap_block(height)
     if style["min-height"] == "auto" and style["overflow-y"] == "visible":
@@ -2354,6 +2367,14 @@ def _frame(
             if abs_size[1] is not None:
                 st.min_h = 0.0
                 st.max_h = None
+            elif style["aspect-ratio"] != "auto":
+                # The ratio height follows the width the box was given, not
+                # the in-flow width computed above.
+                vert_chrome = st.pad_t + st.pad_b + st.bor_t + st.bor_b
+                st.min_h, st.max_h = _vertical_sizes(
+                    style, None, measurer, vert_chrome
+                )[1:]
+                _apply_ratio_height(st, style, vert_chrome, measurer)
 
         states[id(box)] = st
 

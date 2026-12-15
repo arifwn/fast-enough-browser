@@ -3009,8 +3009,7 @@ def test_prefixed_names(name, value, standard, standard_value):
         ("display", "list-item flex"),
         ("display", "flow flow"),
         ("display", "list-item list-item"),
-        ("width", "-webkit-fill-available"),
-        ("width", "stretch"),
+        ("width", "-moz-available"),
         ("flex-basis", "-webkit-min-content"),
     ],
 )

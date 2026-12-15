@@ -1290,6 +1290,8 @@ def _stretch_style(
         if (
             vertical
             and not insets
+            and style["float"] == "none"
+            and style["display"] in _COLLAPSING_DISPLAYS
             and parent_style is not None
             and parent_style["display"] in ("block", "list-item")
             and parent_style["overflow-y"] == "visible"
@@ -1304,14 +1306,14 @@ def _stretch_style(
                 parent_style["border-bottom-width"] == 0
                 and parent_style["padding-bottom"] == 0
             )
+        # A margin that collapses with the parent's takes no room from the
+        # size; the box keeps it.
         overrides[name] = _stretch_fill(style, vertical, insets, zero_start, zero_end)
-        # Chrome counts a margin that collapses with the parent's as none at all.
-        if zero_start:
-            overrides["margin-top"] = 0.0
-        if zero_end:
-            overrides["margin-bottom"] = 0.0
     return _OverrideStyle(style, overrides, frozenset(overrides) & _STRETCH_NAMES)
 
+
+# Block-level boxes whose margins can collapse with their parent's.
+_COLLAPSING_DISPLAYS = frozenset({"block", "list-item", "flow-root", "table"})
 
 _LIST_CONTAINERS = frozenset({"ol", "ul", "menu"})
 

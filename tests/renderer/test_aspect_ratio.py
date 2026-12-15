@@ -76,6 +76,36 @@ def rect(inner, width=400, measurer=None):
 
 
 CASES = [
+    # From the review of 6c-4b: absolutely positioned boxes take the ratio
+    # height from the width they get, also without a content minimum.
+    (
+        "<div id=t style='position:absolute;width:100px;aspect-ratio:2;overflow:hidden'>ab</div>",
+        (0.0, 0.0, 100.0, 50.0),
+    ),
+    (
+        "<div id=t style='position:absolute;aspect-ratio:2;padding:7px 2px;box-sizing:border-box'>abcdefgh ij</div>",
+        (0.0, 0.0, 136.45, 68.23),
+    ),
+    # ``auto && <ratio>`` sizes the content box whatever ``box-sizing`` says.
+    (
+        "<div id=t style='width:200px;aspect-ratio:auto 2;padding:10px;box-sizing:border-box'></div>",
+        (0.0, 0.0, 200.0, 110.0),
+    ),
+    # ``max-width`` caps a minimum carried over from ``min-height``, and
+    # ``min-width`` beats a maximum carried over from ``max-height``.
+    (
+        "<div id=t style='aspect-ratio:16/9;max-width:20px;min-height:90px;box-sizing:border-box;padding:3px'>ab</div>",
+        (0.0, 0.0, 20.0, 90.0),
+    ),
+    (
+        "<div id=t style='display:inline-block;aspect-ratio:2;min-width:90px;max-height:20px'>ab</div>",
+        (0.0, 0.0, 90.0, 20.0),
+    ),
+    # The ratio gives the min-content width when the height is definite.
+    (
+        "<div id=t style='aspect-ratio:2;width:min-content;height:150px;padding:3px'>ab cd</div>",
+        (0.0, 0.0, 306.0, 156.0),
+    ),
     ("<div id=t style='width:200px;aspect-ratio:2'></div>", (0.0, 0.0, 200.0, 100.0)),
     ("<div id=t style='aspect-ratio:16/9'></div>", (0.0, 0.0, 400.0, 225.0)),
     (

@@ -17,7 +17,7 @@ from ..boxes import (
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
 from ._lengths import resolve_non_pct_length
-from ._ratio import h_to_w, style_ratio
+from ._ratio import h_to_w, ratio_border_box, style_ratio
 from .flex import compute_alignment_offset
 from .intrinsic import IntrinsicSizes, compute_intrinsic_sizes
 from .replaced import compute_replaced_size
@@ -207,7 +207,7 @@ def _abs_ratio_width(
         + max(0.0, measurer.snap_block(float(style["border-top-width"])))
         + max(0.0, measurer.snap_block(float(style["border-bottom-width"])))
     )
-    border_box = style["box-sizing"] == "border-box"
+    border_box = ratio_border_box(style)
     raw_h = style["height"]
     height: float | None = None
     if raw_h not in _KEYWORD_SIZES:

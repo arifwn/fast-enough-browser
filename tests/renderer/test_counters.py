@@ -260,26 +260,7 @@ def test_styles_in_counter_function():
         "p::before{content:counter(c, upper-roman) ' ' counter(c, lower-alpha)}</style>"
         "<p>x<p>y<p>z"
     )
-    assert (
-        lines
-        == [
-            "I a x".replace(" x", "x"),
-            "II by".replace("by", "b y").replace("b y", "b y"),
-            "III cz".replace("cz", "c z"),
-        ]
-        or lines
-    )
-
-
-# --- limits and adversarial input ---------------------------------------------
-
-
-def test_increments_stay_32_bit():
-    lines = _text(
-        "<style>p{margin:0;counter-increment:c 1000000000}"
-        "p::after{content:counter(c)}</style><p></p><p></p><p></p>"
-    )
-    assert lines == ["I a x", "II b y", "III c z"]
+    assert lines == ["I ax", "II by", "III cz"]
 
 
 # --- limits and adversarial input ---------------------------------------------

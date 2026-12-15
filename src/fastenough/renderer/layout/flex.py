@@ -11,7 +11,7 @@ from ..boxes import BlockBox, Box, ReplacedBox
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
 from ._lengths import has_percentage, resolve_non_pct_length
-from ._ratio import h_to_w, style_ratio
+from ._ratio import h_to_w, ratio_border_box, style_ratio
 from .intrinsic import (
     IntrinsicSizes,
     compute_intrinsic_sizes,
@@ -824,7 +824,11 @@ def layout_flex_container(
                         )
                     if ratio is not None and cross is not None:
                         ratio_main = h_to_w(
-                            ratio, cross, ist.main_chrome, ist.cross_chrome, is_bb
+                            ratio,
+                            cross,
+                            ist.main_chrome,
+                            ist.cross_chrome,
+                            ratio_border_box(istyle),
                         )
                 if ratio_main is not None:
                     ist.base_size = measurer.snap_inline(ratio_main)

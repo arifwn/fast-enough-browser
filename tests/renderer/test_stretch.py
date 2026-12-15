@@ -122,8 +122,22 @@ CASES = [
         (1.0, 11.0, 398.0, 180.0),
     ),
     (
+        # The margins take no room from the size, yet the box keeps them: the
+        # collapsed margin moves both boxes down.
         "<div style='height:200px'><div id=t style='height:stretch;margin:10px 0;padding:5px'></div></div>",
-        (0.0, 0.0, 400.0, 200.0),
+        (0.0, 10.0, 400.0, 200.0),
+    ),
+    (
+        "<div style='height:200px'><div id=t style='display:inline-block;height:stretch;margin:16px;border:2px solid'>x</div></div>",
+        (16.0, 16.0, 16.04, 168.0),
+    ),
+    (
+        "<div style='height:200px'><div id=t style='float:left;width:50px;height:stretch;margin:10px 0;padding:5px'></div></div>",
+        (0.0, 10.0, 60.0, 180.0),
+    ),
+    (
+        "<div><div id=t style='min-height:stretch;margin:5px'>x</div></div>",
+        (5.0, 5.0, 390.0, 30.0),
     ),
     (
         "<div style='height:200px;border:1px solid'><div style='height:30px'></div><div id=t style='height:stretch'>x</div></div>",

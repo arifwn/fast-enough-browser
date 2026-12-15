@@ -39,7 +39,7 @@ from ._lengths import (
 from ._lengths import (
     resolve_non_pct_length as _resolve_non_pct_length,
 )
-from ._ratio import h_to_w, style_ratio
+from ._ratio import h_to_w, ratio_border_box, style_ratio
 from .text import (
     COLLAPSIBLE,
     apply_text_transform,
@@ -765,7 +765,7 @@ def _ratio_contribution(
         + max(0.0, measurer.snap_block(float(style["border-top-width"])))
         + max(0.0, measurer.snap_block(float(style["border-bottom-width"])))
     )
-    border_box = style["box-sizing"] == "border-box"
+    border_box = ratio_border_box(style)
 
     def length(raw: Any) -> float | None:
         value = _resolve_non_pct_length(raw)
@@ -831,6 +831,23 @@ def compute_intrinsic_contribution(
         else:
             c_min, c_max = inner.min_content, inner.max_content
 
+    if (
+        raw_w == "auto"
+        and style["aspect-ratio"] != "auto"
+        and isinstance(box, BlockBox)
+    ):
+        ratio_terms = _ratio_contribution(box, style, measurer, chrome_h)
+        if ratio_terms is not None:
+            ratio_w, low, high = ratio_terms
+            if ratio_w is not None:
+                c_min = c_max = ratio_w
+            else:
+                if high is not None:
+                    c_min = min(c_min, high)
+                    c_max = min(c_max, high)
+                c_min = max(c_min, low)
+                c_max = max(c_max, low)
+
     raw_max_w = style["max-width"]
     if raw_max_w == "min-content":
         c_min = min(c_min, inner.min_content)
@@ -864,23 +881,6 @@ def compute_intrinsic_contribution(
             mw = max(0.0, mw)
             c_min = max(c_min, mw)
             c_max = max(c_max, mw)
-
-    if (
-        raw_w == "auto"
-        and style["aspect-ratio"] != "auto"
-        and isinstance(box, BlockBox)
-    ):
-        ratio_terms = _ratio_contribution(box, style, measurer, chrome_h)
-        if ratio_terms is not None:
-            ratio_w, low, high = ratio_terms
-            if ratio_w is not None:
-                c_min = c_max = ratio_w
-            else:
-                if high is not None:
-                    c_min = min(c_min, high)
-                    c_max = min(c_max, high)
-                c_min = max(c_min, low)
-                c_max = max(c_max, low)
 
     if isinstance(box, ControlBox) and (
         _has_percentage(raw_w) or _has_percentage(raw_max_w)

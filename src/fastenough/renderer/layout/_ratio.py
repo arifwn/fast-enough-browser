@@ -13,7 +13,7 @@ import math
 from collections.abc import Mapping
 from typing import Any
 
-__all__ = ["MAX_SIZE", "h_to_w", "style_ratio", "w_to_h"]
+__all__ = ["MAX_SIZE", "h_to_w", "ratio_border_box", "style_ratio", "w_to_h"]
 
 MAX_SIZE = 33554432.0  # 2**25
 
@@ -40,6 +40,14 @@ def style_ratio_is_auto(style: Mapping[str, Any]) -> bool:
     """Whether the computed ``aspect-ratio`` starts with ``auto``."""
     value = style["aspect-ratio"]
     return value != "auto" and bool(value[0])
+
+
+def ratio_border_box(style: Mapping[str, Any]) -> bool:
+    """Whether the ratio applies to the border box: ``box-sizing:
+    border-box`` without ``auto``. An ``auto && <ratio>`` value sizes the
+    content box of a non-replaced box whatever ``box-sizing`` says (CSS Box
+    Sizing 4 §5.1), as Chrome does."""
+    return style["box-sizing"] == "border-box" and not style_ratio_is_auto(style)
 
 
 def w_to_h(
