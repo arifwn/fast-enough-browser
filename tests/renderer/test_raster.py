@@ -225,3 +225,265 @@ def test_synthetic_bold_widens_strokes_with_the_font_size() -> None:
     # One extra column of ink per glyph row at 16px, four at 64px.
     assert ink(700, 16) > ink(400, 16)
     assert ink(700, 64) - ink(400, 64) >= 3 * (ink(700, 16) - ink(400, 16))
+
+
+# --- DrawPath (step 6d) -------------------------------------------------------------
+import pytest
+
+from fastenough.renderer import (
+    BuiltinPathRasterizer,
+    DrawPath,
+    Mask,
+    Path,
+    PathBuilder,
+    PathRasterizerError,
+    Stroke,
+    Transform,
+)
+
+RECT = Path.rect(2, 2, 5, 4)
+
+
+def _draw(
+    commands, size=16, background=(255, 255, 255, 255), offset=(0.0, 0.0), **kwargs
+) -> RasterBackend:
+    buf = RasterBackend(size, size, background, **kwargs)
+    buf.draw(DisplayList(commands), offset)
+    return buf
+
+
+@pytest.mark.parametrize(
+    "background",
+    [(255, 255, 255, 255), (0, 0, 0, 0), (50, 60, 70, 100)],
+    ids=["opaque", "transparent", "translucent"],
+)
+@pytest.mark.parametrize(
+    "color", [(10, 20, 30, 255), (200, 100, 50, 128), (9, 9, 9, 0)]
+)
+def test_a_covered_path_blends_exactly_like_a_fill_rect(background, color):
+    path = _draw([DrawPath(RECT, Transform(), color)], background=background)
+    rect = _draw([FillRect(Rect(2, 2, 5, 4), color)], background=background)
+    assert path.rgba == rect.rgba
+
+
+def test_partial_coverage_blends_by_hand_calculated_bytes():
+    half = Path.rect(1.5, 1, 3, 1)  # pixel (1, 1) is half covered
+    # coverage 128: effective alpha (255 * 128 + 127) // 255 = 128
+    # over opaque white: (0 * 128 + 255 * 127 + 127) // 255 = 127
+    assert _px(_draw([DrawPath(half, Transform(), (0, 0, 0, 255))]), 1, 1) == (
+        127,
+        127,
+        127,
+        255,
+    )
+    # over transparent: the colour, with the alpha of the coverage
+    assert _px(
+        _draw([DrawPath(half, Transform(), (0, 0, 0, 255))], background=(0, 0, 0, 0)),
+        1,
+        1,
+    ) == (0, 0, 0, 128)
+    # over a translucent pixel (200, 100, 50, 100) with (10, 20, 30): da_inv = 100 * 127 = 12700,
+    # out_a * 255 = 128 * 255 + 12700 = 45340, so r = (10 * 32640 + 200 * 12700 + 22670) // 45340 = 63, ...
+    got = _px(
+        _draw(
+            [DrawPath(half, Transform(), (10, 20, 30, 255))],
+            background=(200, 100, 50, 100),
+        ),
+        1,
+        1,
+    )
+    assert got == (63, 42, 36, 178)
+    # a translucent colour scales its alpha by the coverage: (128 * 128 + 127) // 255 = 64
+    assert _px(
+        _draw([DrawPath(half, Transform(), (0, 0, 0, 128))], background=(0, 0, 0, 0)),
+        1,
+        1,
+    ) == (0, 0, 0, 64)
+
+
+def test_a_path_obeys_the_clip_stack_and_the_scroll_offset():
+    big = Path.rect(0, 0, 40, 40)
+    clipped = _draw(
+        [
+            PushClip(Rect(3, 3, 4, 5)),
+            DrawPath(big, Transform(), (0, 0, 0, 255)),
+            PopClip(),
+        ]
+    )
+    inside = {
+        (x, y)
+        for y in range(16)
+        for x in range(16)
+        if _px(clipped, x, y) == (0, 0, 0, 255)
+    }
+    assert inside == {(x, y) for x in range(3, 7) for y in range(3, 8)}
+    scrolled = _draw([DrawPath(RECT, Transform(), (0, 0, 0, 255))], offset=(1.0, 2.0))
+    assert _px(scrolled, 1, 0) == (0, 0, 0, 255)
+    assert _px(scrolled, 5, 3) == (
+        0,
+        0,
+        0,
+        255,
+    )
+    assert _px(scrolled, 6, 3) == (255, 255, 255, 255)
+    assert _px(scrolled, 1, 4) == (
+        255,
+        255,
+        255,
+        255,
+    )
+    fractional = _draw([DrawPath(RECT, Transform(), (0, 0, 0, 255))], offset=(0.5, 0.0))
+    assert _px(fractional, 1, 3) == (
+        127,
+        127,
+        127,
+        255,
+    )  # not snapped: half of column 1 is covered
+
+
+def test_the_transform_of_a_command_is_applied_after_the_scroll_offset():
+    shifted = _draw(
+        [DrawPath(RECT, Transform.translate(4, 0), (0, 0, 0, 255))], offset=(4.0, 0.0)
+    )
+    assert shifted.rgba == _draw([DrawPath(RECT, Transform(), (0, 0, 0, 255))]).rgba
+
+
+def test_a_translucent_stroke_that_crosses_itself_has_one_even_colour():
+    cross = (
+        PathBuilder()
+        .move_to(2, 2)
+        .line_to(14, 14)
+        .line_to(14, 2)
+        .line_to(2, 14)
+        .build()
+    )
+    buf = _draw(
+        [DrawPath(cross, Transform(), (0, 0, 200, 100), stroke=Stroke(3, join="round"))]
+    )
+    colours = {_px(buf, x, y) for y in range(16) for x in range(16)}
+    inked = {c for c in colours if c != (255, 255, 255, 255)}
+    # fully covered pixels all have the colour of one pass; partly covered ones are between it and white
+    full = (
+        155,
+        155,
+        233,
+        255,
+    )  # (0 * 100 + 255 * 155 + 127) // 255 for red, (200 * 100 + 255 * 155 + 127) // 255 for blue
+    assert full in inked
+    assert not any(
+        c[0] < 155 for c in colours
+    )  # nowhere is it darker: no double blending
+
+
+def test_invisible_paths_draw_nothing():
+    assert _draw([DrawPath(RECT, Transform(), (0, 0, 0, 0))]).rgba == _draw([]).rgba
+    assert (
+        _draw([DrawPath(RECT, Transform(), (0, 0, 0, 255), stroke=Stroke(0))]).rgba
+        == _draw([]).rgba
+    )
+    assert _draw([DrawPath(Path(), Transform(), (0, 0, 0, 255))]).rgba == _draw([]).rgba
+
+
+def test_a_command_it_does_not_know_is_an_error():
+    with pytest.raises(TypeError, match="unknown display list command"):
+        _draw([object()])  # type: ignore[list-item]
+    with pytest.raises(TypeError, match="unknown display list command"):
+        DisplayList([object()]).dump()  # type: ignore[list-item]
+
+
+class Recording:
+    """A replacement path rasterizer: fills the rectangle (2, 2)-(6, 5) with ``coverage``."""
+
+    def __init__(self, result=None):
+        self.calls = []
+        self.result = result
+
+    def fill(self, path, transform, fill_rule, clip):
+        self.calls.append(("fill", path, transform, fill_rule, clip))
+        return (
+            self.result
+            if self.result is not None
+            else Mask.from_bytes(2, 2, 4, 3, bytes([255] * 12))
+        )
+
+    def stroke(self, path, transform, stroke, clip):
+        self.calls.append(("stroke", path, transform, stroke, clip))
+        return Mask.from_bytes(0, 0, 2, 1, bytes([128, 255]))
+
+
+def test_a_replacement_rasterizer_is_used_and_called_with_device_values():
+    rec = Recording()
+    buf = _draw(
+        [
+            PushClip(Rect(0, 0, 10, 10)),
+            DrawPath(RECT, Transform.translate(1, 1), (0, 0, 0, 255), "evenodd"),
+        ],
+        offset=(0.5, 0.0),
+        path_rasterizer=rec,
+    )
+    ((kind, path, transform, rule, clip),) = rec.calls
+    assert (kind, path, rule, clip) == ("fill", RECT, "evenodd", (0, 0, 10, 10))
+    assert transform == Transform(
+        1, 0, 0, 1, 0.5, 1
+    )  # the offset is part of the transform
+    assert {(x, y) for y in range(16) for x in range(16) if _px(buf, x, y)[0] == 0} == {
+        (x, y) for x in range(2, 6) for y in range(2, 5)
+    }
+    s = Stroke(2)
+    rec2 = Recording()
+    buf2 = _draw(
+        [DrawPath(RECT, Transform(), (0, 0, 0, 255), stroke=s)], path_rasterizer=rec2
+    )
+    assert rec2.calls[0][0] == "stroke"
+    assert rec2.calls[0][3] is s
+    assert _px(buf2, 0, 0) == (127, 127, 127, 255)
+    assert _px(buf2, 1, 0) == (0, 0, 0, 255)
+
+
+def test_a_replacement_that_returns_nothing_draws_nothing():
+    class Nothing:
+        def fill(self, *args):
+            return None
+
+        stroke = fill
+
+    assert (
+        _draw(
+            [DrawPath(RECT, Transform(), (0, 0, 0, 255))], path_rasterizer=Nothing()
+        ).rgba
+        == _draw([]).rgba
+    )
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        "not a mask",
+        Mask.from_bytes(14, 2, 4, 3, bytes([255] * 12)),  # sticks out of the buffer
+        Mask(2, 2, 4, 3, [None, None]),  # two rows for a height of three
+        Mask(2, 2, 4, 1, [((0, 9, 255),)]),  # a run wider than the mask
+        Mask(2, 2, 4, 1, [((0, 2, b"\xff"),)]),  # two pixels, one byte
+    ],
+)
+def test_a_wrong_answer_from_a_replacement_is_an_error_not_a_fallback(result):
+    rec = Recording(result)
+    with pytest.raises(PathRasterizerError):
+        _draw([DrawPath(RECT, Transform(), (0, 0, 0, 255))], path_rasterizer=rec)
+
+
+def test_a_failing_replacement_raises_its_own_error():
+    class Broken:
+        def fill(self, *args):
+            raise RuntimeError("native library failed")
+
+        stroke = fill
+
+    with pytest.raises(RuntimeError, match="native library failed"):
+        _draw([DrawPath(RECT, Transform(), (0, 0, 0, 255))], path_rasterizer=Broken())
+
+
+def test_the_builtin_rasterizer_is_shared_and_replaceable_per_backend():
+    a, b = RasterBackend(4, 4), RasterBackend(4, 4)
+    assert a.path_rasterizer is b.path_rasterizer
+    own = BuiltinPathRasterizer()
+    assert RasterBackend(4, 4, path_rasterizer=own).path_rasterizer is own

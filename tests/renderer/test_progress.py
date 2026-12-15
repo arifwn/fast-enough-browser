@@ -493,3 +493,141 @@ def test_two_threads_do_not_mix(make_events, every_report):
     for events in (first, second):
         ids = {e.id for e in events}
         assert all(e.parent is None or e.parent in ids for e in events)
+
+
+# --- DrawPath (step 6d) ----------------------------------------------------------------
+def _path_commands():
+    from fastenough.renderer import (
+        DisplayList,
+        DrawPath,
+        FillRect,
+        Path,
+        PathBuilder,
+        Rect,
+        Stroke,
+        Transform,
+    )
+
+    star = (
+        PathBuilder()
+        .move_to(20, 2)
+        .line_to(26, 36)
+        .line_to(2, 14)
+        .line_to(38, 14)
+        .line_to(14, 36)
+        .close()
+        .build()
+    )
+    return DisplayList(
+        [
+            FillRect(Rect(0, 0, 40, 40), (255, 255, 255, 255)),
+            DrawPath(Path.ellipse(20, 20, 15), Transform(), (200, 0, 0, 255)),
+            DrawPath(star, Transform.translate(0.25, 0), (0, 0, 200, 128), "evenodd"),
+            DrawPath(
+                Path.ellipse(20, 20, 12),
+                Transform(),
+                (0, 100, 0, 255),
+                stroke=Stroke(3, dashes=(5, 3)),
+            ),
+            DrawPath(
+                star, Transform(), (0, 0, 0, 200), stroke=Stroke(2, "round", "round")
+            ),
+        ]
+    )
+
+
+class _PathPage(Page):
+    """A page whose display list is ours, so that ``paint`` reports the drawing."""
+
+    commands = None
+
+    def display_list(self, width=None):
+        return self.commands
+
+
+def _path_page(events=None):
+    page = _PathPage(dom.parse("<p>x</p>"), progress=events)
+    page.commands = _path_commands()
+    return page
+
+
+def _paint_path_page(page, rasterizer):
+    target = RasterBackend(40, 40, path_rasterizer=rasterizer)
+    page.paint(target)
+    return bytes(target.rgba)
+
+
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_draw_path_cancel_at_every_report(make_events, every_report, error):
+    from fastenough.renderer import BuiltinPathRasterizer, DisplayList
+
+    expected = _paint_path_page(_path_page(), BuiltinPathRasterizer())
+    # What the buffer may hold after a cancel: the result of a whole number of commands.
+    commands = list(_path_commands())
+    states = set()
+    for k in range(len(commands) + 1):
+        target = RasterBackend(40, 40)
+        target.draw(DisplayList(commands[:k]))
+        states.add(bytes(target.rgba))
+    assert expected in states
+
+    all_events = make_events()
+    _paint_path_page(_path_page(all_events), BuiltinPathRasterizer())
+    total = len(all_events.events)
+    assert any(e.phase == "step" and e.work == "paint" for e in all_events.events)
+    for n in range(1, total + 1):
+        events = make_events(n, error)
+        rasterizer = BuiltinPathRasterizer()
+        page = _path_page(events)
+        target = RasterBackend(40, 40, path_rasterizer=rasterizer)
+        try:
+            page.paint(target)
+        except error as caught:
+            assert caught is events.raised  # noqa: PT017
+            assert bytes(target.rgba) in states, n  # only whole masks were blended in
+            # the cache holds no entry of a shape that did not finish: a repeat is right
+            events.cancel_at = None
+            target = RasterBackend(40, 40, path_rasterizer=rasterizer)
+            page.paint(target)
+        events.finish()
+        assert bytes(target.rgba) == expected, n
+
+
+def test_draw_path_reports_from_inside_a_long_shape(make_events, every_report):
+    from fastenough.renderer import DisplayList, DrawPath, Path
+
+    events = make_events()
+    page = _PathPage(dom.parse("<p>x</p>"), progress=events)
+    page.commands = DisplayList(
+        [DrawPath(Path.ellipse(50, 50, 45), renderer_transform(), (0, 0, 0, 255))]
+    )
+    page.paint(RasterBackend(100, 100))
+    steps = [e for e in events.finish() if (e.phase, e.work) == ("step", "paint")]
+    assert len(steps) > 50  # a report for about every row, from inside the one command
+
+
+def renderer_transform():
+    from fastenough.renderer import Transform
+
+    return Transform()
+
+
+def test_a_replacement_rasterizer_is_reported_around_not_inside(
+    make_events, every_report
+):
+    from fastenough.renderer import DisplayList, DrawPath, Mask, Path
+
+    class Native:
+        def fill(self, path, transform, fill_rule, clip):
+            return Mask.from_bytes(0, 0, 2, 2, bytes([255] * 4))
+
+        stroke = fill
+
+    events = make_events()
+    page = _PathPage(dom.parse("<p>x</p>"), progress=events)
+    page.commands = DisplayList(
+        [DrawPath(Path.rect(0, 0, 2, 2), renderer_transform(), (0, 0, 0, 255))]
+    )
+    page.paint(RasterBackend(8, 8, path_rasterizer=Native()))
+    steps = [e for e in events.finish() if (e.phase, e.work) == ("step", "paint")]
+    assert len(steps) >= 2  # before and after the call, none from inside it

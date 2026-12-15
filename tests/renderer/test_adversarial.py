@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import math
 import random
 import re
 import time
@@ -1335,3 +1336,231 @@ def test_decode_webp_scales_linearly_with_area(make) -> None:
     assert large_t < small_t * 6.0, (
         f"4x WebP area decode took {large_t / small_t:.2f}x as long"
     )
+
+
+# --- path filling (step 6d): hostile input -----------------------------------------------
+def _paint_path(path, transform=None, stroke=None, rule="nonzero", size=(1024, 768)):
+    from fastenough.renderer import DisplayList, DrawPath, RasterBackend, Transform
+
+    target = RasterBackend(*size)
+    t0 = time.perf_counter()
+    target.draw(
+        DisplayList(
+            [DrawPath(path, transform or Transform(), (0, 0, 0, 255), rule, stroke)]
+        )
+    )
+    return target, time.perf_counter() - t0
+
+
+def _inked(target) -> int:
+    return sum(1 for i in range(0, len(target.rgba), 4) if target.rgba[i] != 255)
+
+
+def test_non_finite_numbers_draw_nothing():
+    from fastenough.renderer import Path, Stroke, Transform
+
+    nan, inf = float("nan"), float("inf")
+    for bad in (nan, inf, -inf):
+        poly = Path.polygon([(0, 0), (bad, 5), (10, 10)])
+        assert _inked(_paint_path(poly, size=(32, 32))[0]) == 0
+        assert _inked(_paint_path(poly, stroke=Stroke(3), size=(32, 32))[0]) == 0
+        assert (
+            _inked(
+                _paint_path(
+                    Path.rect(0, 0, 9, 9), Transform(bad, 0, 0, 1, 0, 0), size=(32, 32)
+                )[0]
+            )
+            == 0
+        )
+        assert (
+            _inked(
+                _paint_path(
+                    Path.rect(0, 0, 9, 9), Transform(1, 0, 0, 1, bad, 0), size=(32, 32)
+                )[0]
+            )
+            == 0
+        )
+        assert (
+            _inked(
+                _paint_path(Path.rect(0, 0, 9, 9), stroke=Stroke(bad), size=(32, 32))[0]
+            )
+            == 0
+        )
+        assert (
+            _inked(
+                _paint_path(
+                    Path.rect(0, 0, 9, 9),
+                    stroke=Stroke(2, dashes=(bad, 1)),
+                    size=(32, 32),
+                )[0]
+            )
+            > 0
+        )
+
+
+def test_huge_coordinates_and_singular_transforms_are_fast_and_safe():
+    from fastenough.renderer import Path, Stroke, Transform
+
+    tri = Path.polygon([(0, 0), (1e30, 1e30), (-1e30, 5e29)])
+    target, dt = _paint_path(tri, size=(256, 256))
+    assert dt < 2.0
+    assert _inked(target) > 0
+    _, dt = _paint_path(
+        Path.polygon([(0, 0), (1e30, 1e29), (100, 200)], closed=False),
+        stroke=Stroke(4, cap="round"),
+        size=(256, 256),
+    )
+    assert dt < 3.0
+    _, dt = _paint_path(
+        Path.rect(0, 0, 1e300, 1e300),
+        Transform(1e300, 0, 0, 1e300, 0, 0),
+        size=(64, 64),
+    )
+    assert dt < 2.0
+    for t in (
+        Transform(1, 1, 1, 1, 0, 0),
+        Transform(0, 0, 0, 0, 5, 5),
+        Transform(1e-200, 0, 0, 1e-200, 0, 0),
+    ):
+        for stroke in (None, Stroke(3)):
+            target, dt = _paint_path(Path.rect(0, 0, 50, 50), t, stroke, size=(64, 64))
+            assert dt < 1.0
+    assert (
+        _inked(
+            _paint_path(
+                Path.rect(0, 0, 50, 50), Transform(1, 1, 1, 1, 0, 0), size=(64, 64)
+            )[0]
+        )
+        == 0
+    )
+
+
+def test_a_million_segment_path_takes_linear_time():
+    from fastenough.renderer import Path
+
+    n = 1_000_000
+    coords = [800.0, 380.0]
+    for i in range(n):
+        a = i / n * 2 * math.pi
+        r = 300 * (1 + 0.1 * math.sin(a * 50))
+        coords += (500 + r * math.cos(a), 380 + r * math.sin(a))
+    ring = Path(bytes([0]) + bytes([1]) * n, coords)
+    del coords
+    for rule in ("nonzero", "evenodd"):
+        target, dt = _paint_path(ring, rule=rule)
+        assert dt < 40.0
+        assert _inked(target) > 100_000
+
+
+def test_a_stroke_of_a_hundred_thousand_segments():
+    from fastenough.renderer import Path, Stroke
+
+    rng = random.Random(3)
+    n = 100_000
+    coords = []
+    for _ in range(n + 1):
+        coords += (rng.uniform(0, 1000), rng.uniform(0, 700))
+    _, dt = _paint_path(Path(bytes([0]) + bytes([1]) * n, coords), stroke=Stroke(2))
+    assert dt < 40.0
+
+
+def test_tiny_dashes_on_a_huge_line_are_capped_and_only_the_visible_part_is_dashed():
+    from fastenough.renderer import Path, Stroke
+
+    line = Path.polygon([(0, 10), (1e9, 10)], closed=False)
+    _, dt = _paint_path(line, stroke=Stroke(3, dashes=(1e-9, 1e-9)), size=(128, 64))
+    assert dt < 3.0
+    target, dt = _paint_path(line, stroke=Stroke(3, dashes=(5, 5)), size=(128, 64))
+    assert dt < 1.0
+    assert 0 < _inked(target) < 128 * 3
+    _, dt = _paint_path(
+        Path.polygon([(0, 10), (1e300, 10)], closed=False),
+        stroke=Stroke(3, dashes=(5, 5)),
+        size=(128, 64),
+    )
+    assert dt < 1.0
+
+
+def test_a_huge_stroke_width_and_a_huge_circle():
+    from fastenough.renderer import Path, Stroke, Transform
+
+    tri = Path.polygon([(100, 100), (200, 300), (300, 120)], closed=False)
+    for join in ("miter", "round", "bevel"):
+        target, dt = _paint_path(
+            tri,
+            stroke=Stroke(1e9, join=join, cap="round", miter_limit=1e9),
+            size=(256, 256),
+        )
+        assert dt < 2.0
+        assert _inked(target) == 256 * 256
+    _, dt = _paint_path(
+        Path.ellipse(0, 0, 1e8), Transform.translate(500, -1e8 + 300), size=(1024, 768)
+    )
+    assert dt < 2.0
+    _, dt = _paint_path(
+        Path.ellipse(0, 0, 1e8),
+        Transform.translate(500, -1e8 + 300),
+        Stroke(5, dashes=(7, 3)),
+        size=(1024, 768),
+    )
+    assert dt < 5.0
+
+
+def test_thousands_of_overlapping_subpaths_in_one_place():
+    from fastenough.renderer import Path, Stroke
+
+    verbs, coords = bytearray(), []
+    for i in range(5000):
+        verbs += bytes([0, 1, 1, 4])
+        coords += [100, 100, 300 + (i % 7), 120, 200, 300 + (i % 5)]
+    tris = Path(bytes(verbs), coords)
+    target, dt = _paint_path(tris, size=(512, 512))
+    assert dt < 30.0
+    assert _inked(target) > 10_000
+    _, dt = _paint_path(tris, stroke=Stroke(3, join="round"), size=(512, 512))
+    assert dt < 30.0
+
+
+def test_work_outside_the_clip_costs_next_to_nothing():
+    from fastenough.renderer import Path, Stroke, Transform
+
+    for stroke in (None, Stroke(2, join="miter", miter_limit=1e9, dashes=(1, 1))):
+        icon = Path.ellipse(10, 10, 8)
+        best = min(
+            _paint_path(icon, Transform.translate(0, 100_000), stroke, size=(64, 64))[1]
+            for _ in range(3)
+        )
+        assert best < 0.02
+    big = Path.polygon([(i, (i * 37) % 11) for i in range(100_000)])
+    _, dt = _paint_path(big, Transform.translate(0, 1e6), size=(64, 64))
+    assert dt < 3.0  # the bounding box is the one pass over the numbers
+
+
+def test_the_edge_and_work_limits_cut_a_shape_off_instead_of_failing(monkeypatch):
+    from fastenough.renderer import (
+        BuiltinPathRasterizer,
+        DisplayList,
+        DrawPath,
+        Path,
+        RasterBackend,
+        Transform,
+    )
+    from fastenough.renderer.vector import fill
+
+    zigzag = Path.polygon([(i % 50, (i * 7) % 60) for i in range(2000)])
+
+    def inked() -> int:
+        target = RasterBackend(
+            64, 64, path_rasterizer=BuiltinPathRasterizer(cache_bytes=0)
+        )
+        target.draw(DisplayList([DrawPath(zigzag, Transform(), (0, 0, 0, 255))]))
+        return _inked(target)
+
+    whole = inked()
+    monkeypatch.setattr(fill, "MAX_EDGES", 50)
+    few_edges = inked()
+    monkeypatch.undo()
+    monkeypatch.setattr(fill, "MAX_WORK", 2000)
+    little_work = inked()
+    assert 0 < few_edges < whole
+    assert 0 < little_work < whole

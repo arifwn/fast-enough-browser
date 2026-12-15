@@ -215,8 +215,9 @@ The keyword `progress=None` is taken by `dom.parse`, `dom.parse_bytes`, `css.doc
 | `BitmapFontMeasurer` | `TextMeasurer` backed by the bundled Spleen bitmap font. | 0.x |
 | `DisplayList` | Immutable, backend-independent sequence of drawing commands with `.dump()`. | 0.x |
 | `FontSpec` | Font metadata (`size`, `weight`, `style`, `key`) attached to `DrawText`. | 0.x |
-| `FillCanvas`, `FillRect`, `DrawBorder`, `DrawText`, `DrawLine`, `DrawImage`, `DrawTiledImage`, `PushClip`, `PopClip` | Immutable display list command classes. `DrawText.letter_spacing` (0 by default) is added after every cluster. | 0.x |
+| `FillCanvas`, `FillRect`, `DrawBorder`, `DrawText`, `DrawLine`, `DrawImage`, `DrawTiledImage`, `DrawPath`, `PushClip`, `PopClip` | Immutable display list command classes. `DrawText.letter_spacing` (0 by default) is added after every cluster. | 0.x |
 | `RasterBackend` | Deterministic software rasterizer into a straight-alpha RGBA `bytearray`, with `.to_image()`. | 0.x |
+| `Path`, `PathBuilder`, `Transform`, `Stroke`, `Mask`, `PathRasterizer`, `PathRasterizerError`, `BuiltinPathRasterizer` | Vector paths (step 6d, ADR 0022): immutable paths with arcs, the affine `Transform`, SVG 2 strokes, the sparse coverage `Mask`, the replaceable rasterizer protocol and the built-in anti-aliased filler with a mask cache. `RasterBackend(path_rasterizer=...)` replaces it. | 0.x |
 | `Image`, `ImageDecodeError`, `scale_image`, `decode_png`, `encode_png`, `write_png` | Pure Python PNG decoder/encoder (`zlib` + `struct`), deterministic integer image scaling, and immutable RGBA `Image`. | 0.x |
 | `decode_jpeg` | Pure Python Huffman JPEG decoder, sequential and progressive (SOF0, SOF1 and SOF2, 8-bit), with the EXIF orientation applied. | 0.x |
 | `decode_gif` | Pure Python GIF87a/GIF89a decoder returning every frame composited, with durations and the loop count. | 0.x |

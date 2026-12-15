@@ -232,3 +232,53 @@ def test_underline_offset_is_inherited_from_the_decorating_box():
     commands = renderer.Page(document, viewport_width=200).display_list()
     lines = [command for command in commands if isinstance(command, DrawLine)]
     assert {line.start.y for line in lines} == {17.5}
+
+
+# --- DrawPath (step 6d) -------------------------------------------------------------
+def test_draw_path_dump_is_one_deterministic_line():
+    from fastenough.renderer import DrawPath, Path, Stroke, Transform
+
+    fill = DrawPath(
+        Path.polygon([(0, 0), (10, 0), (5.5, 8)]),
+        Transform(),
+        (1, 2, 3, 255),
+        "evenodd",
+    )
+    assert fill.__class__ is DrawPath
+    assert DisplayList([fill]).dump() == (
+        "DrawPath [M 0 0; L 10 0; L 5.5 8; Z] (4 segments) matrix=(1, 0, 0, 1, 0, 0) "
+        "fill=evenodd rgba(1, 2, 3, 255)"
+    )
+    stroked = DrawPath(
+        Path.rect(0, 0, 1, 1),
+        Transform(2, 0, 0, 3, 4, 5),
+        (0, 0, 0, 128),
+        stroke=Stroke(2.5, "round", "square", 3, (4, 1), 0.5),
+    )
+    assert DisplayList([stroked]).dump() == (
+        "DrawPath [M 0 0; L 1 0; L 1 1; L 0 1; Z] (5 segments) matrix=(2, 0, 0, 3, 4, 5) "
+        "stroke(width=2.5 join=round cap=square miter=3 dash=[4, 1] offset=0.5) rgba(0, 0, 0, 128)"
+    )
+
+
+def test_a_long_path_is_shortened_with_its_segment_count():
+    from fastenough.renderer import DrawPath, Path, Transform
+
+    long_path = Path.polygon([(i, i % 7) for i in range(1000)])
+    line = DisplayList([DrawPath(long_path, Transform(), (0, 0, 0, 255))]).dump()
+    assert "\n" not in line
+    assert len(line) < 300
+    assert "...+" in line
+    assert "(1001 segments)" in line
+
+
+def test_draw_path_is_value_equal_and_validates_its_fill_rule():
+    from fastenough.renderer import DrawPath, Path, Transform
+
+    a = DrawPath(Path.rect(0, 0, 4, 4), Transform(), (0, 0, 0, 255))
+    b = DrawPath(Path.rect(0, 0, 4, 4), Transform(), (0, 0, 0, 255))
+    assert a == b
+    assert hash(a) == hash(b)
+    assert DisplayList([a]) == DisplayList([b])
+    with pytest.raises(ValueError):  # noqa: PT011
+        DrawPath(Path.rect(0, 0, 4, 4), Transform(), (0, 0, 0, 255), "winding")

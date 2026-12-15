@@ -112,6 +112,136 @@ def _best_of(fn, runs: int = RUNS) -> tuple[float, object]:
     return best, result
 
 
+def _bench_paths() -> None:
+    """Path filler (step 6d): an icon new and cached, a stroke, a full-viewport shape, hostile input."""
+    from fastenough.renderer import (
+        BuiltinPathRasterizer,
+        DisplayList,
+        DrawPath,
+        PathBuilder,
+        RasterBackend,
+        Stroke,
+        Transform,
+    )
+
+    def icon():
+        b = PathBuilder().move_to(12, 2)
+        for i in range(1, 24):  # about 100 segments: lines, quadratics and cubics
+            a = i * math.pi / 12
+            r = 9 if i % 2 else 5
+            if i % 3 == 0:
+                b.cubic_to(
+                    12 + r * math.cos(a - 0.2),
+                    12 + r * math.sin(a - 0.2),
+                    12 + r * math.cos(a),
+                    12 + r * math.sin(a),
+                    12 + 10 * math.cos(a),
+                    12 + 10 * math.sin(a),
+                )
+            elif i % 3 == 1:
+                b.quad_to(
+                    12 + r * math.cos(a),
+                    12 + r * math.sin(a),
+                    12 + 9 * math.cos(a),
+                    12 + 9 * math.sin(a),
+                )
+            else:
+                b.line_to(12 + r * math.cos(a), 12 + r * math.sin(a))
+        b.close()
+        for k in range(15):
+            b.move_to(6 + k % 4, 6 + k // 4).line_to(8 + k % 4, 6 + k // 4).line_to(
+                7 + k % 4, 8 + k // 4
+            ).close()
+        for k in range(12):
+            b.move_to(14, 14 + k * 0.3).quad_to(18, 12, 20, 16 + k * 0.1).cubic_to(
+                18, 20, 16, 20, 14, 14 + k * 0.3
+            )
+        return b.build()
+
+    path = icon()
+    n_seg = len(path)
+
+    def draw(commands, rasterizer=None, size=(1024, 768)):
+        target = RasterBackend(*size, path_rasterizer=rasterizer)
+        target.draw(DisplayList(commands))
+        return target
+
+    cmd = DrawPath(path, Transform(), (0, 0, 0, 255))
+    new_t, _ = _best_of(lambda: draw([cmd], BuiltinPathRasterizer(), (24, 24)))
+    warm = BuiltinPathRasterizer()
+    draw([cmd], warm, (24, 24))
+    cached_t, _ = _best_of(lambda: draw([cmd], warm, (24, 24)))
+    stroke_cmd = DrawPath(
+        path, Transform(), (0, 0, 0, 255), stroke=Stroke(1.5, "round", "round")
+    )
+    stroke_t, _ = _best_of(
+        lambda: draw([stroke_cmd], BuiltinPathRasterizer(), (24, 24))
+    )
+    dash_cmd = DrawPath(
+        Path_ellipse(), Transform(), (0, 0, 0, 255), stroke=Stroke(2, dashes=(5, 3))
+    )
+    dash_t, _ = _best_of(lambda: draw([dash_cmd], BuiltinPathRasterizer(), (24, 24)))
+    print(
+        f"Path icon:   {new_t * 1000:7.2f} ms new ({n_seg} segments, 24x24, buffer included)"
+    )
+    print(
+        f"Path cached: {cached_t * 1000:7.3f} ms (same icon, same position within a pixel)"
+    )
+    print(
+        f"Path stroke: {stroke_t * 1000:7.2f} ms (the icon stroked, round joins and caps) / dashed circle {dash_t * 1000:.2f} ms"
+    )
+    big = renderer.Path.ellipse(512, 384, 600, 500)
+    big_t, _ = _best_of(
+        lambda: draw(
+            [DrawPath(big, Transform(), (0, 0, 0, 255))], BuiltinPathRasterizer()
+        )
+    )
+    big_s, _ = _best_of(
+        lambda: draw(
+            [
+                DrawPath(
+                    renderer.Path.rect(20, 20, 984, 728, 60),
+                    Transform(),
+                    (0, 0, 0, 255),
+                    stroke=Stroke(6),
+                )
+            ],
+            BuiltinPathRasterizer(),
+        )
+    )
+    print(
+        f"Path 1024x768: {big_t * 1000:7.2f} ms (ellipse covering the viewport) / rounded rect stroke {big_s * 1000:.2f} ms"
+    )
+    far = DrawPath(
+        path,
+        Transform.translate(0, 100_000),
+        (0, 0, 0, 255),
+        stroke=Stroke(2, miter_limit=100),
+    )
+    far_t, _ = _best_of(lambda: draw([far], BuiltinPathRasterizer(), (1024, 768)))
+    print(
+        f"Path far:    {far_t * 1000:7.3f} ms (icon 100,000 px below the viewport, stroked)"
+    )
+    n = 200_000
+    coords = [800.0, 380.0]
+    for i in range(n):
+        a = i / n * 2 * math.pi
+        r = 300 * (1 + 0.1 * math.sin(a * 50))
+        coords += (500 + r * math.cos(a), 380 + r * math.sin(a))
+    ring = renderer.Path(bytes([0]) + bytes([1]) * n, coords)
+    ring_t, _ = _best_of(
+        lambda: draw(
+            [DrawPath(ring, Transform(), (0, 0, 0, 255))], BuiltinPathRasterizer()
+        ),
+        runs=1,
+    )
+    print(f"Path ring:   {ring_t * 1000:7.1f} ms ({n:,} segments, 1024x768)")
+
+
+def Path_ellipse():
+    return renderer.Path.ellipse(12, 12, 9)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Benchmark renderer pipeline.")
     parser.add_argument("--sections", type=int, default=800)
@@ -490,6 +620,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     print(f"Grid:        {grid_t * 1000:7.2f} ms (areas + 180 cards + 40 nested)")
+
+    _bench_paths()
 
     if args.profile or layout_t > cascade_t or text_t > cascade_t:
         print("\nProfiling layout + text render:")

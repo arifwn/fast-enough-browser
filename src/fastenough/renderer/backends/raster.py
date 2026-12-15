@@ -41,6 +41,7 @@ from ..display_list import (
     DrawBorder,
     DrawImage,
     DrawLine,
+    DrawPath,
     DrawText,
     DrawTiledImage,
     FillCanvas,
@@ -51,6 +52,7 @@ from ..display_list import (
 from ..fonts.bitmap import BitmapFont, BitmapGlyph, load_spleen_font, parse_font_key
 from ..images import Image
 from ..images.scale import _resample_region
+from ..vector import BuiltinPathRasterizer, PathRasterizer, Transform, check_mask
 
 __all__ = ["RasterBackend"]
 
@@ -172,16 +174,66 @@ def _slices(display_list: DisplayList, work: _Work) -> Iterator[list[object]]:
         work.step(first + len(part))
 
 
+_DEFAULT_PATH_RASTERIZER: BuiltinPathRasterizer | None = None
+
+
+def _default_path_rasterizer() -> BuiltinPathRasterizer:
+    global _DEFAULT_PATH_RASTERIZER
+    if _DEFAULT_PATH_RASTERIZER is None:
+        _DEFAULT_PATH_RASTERIZER = BuiltinPathRasterizer()
+    return _DEFAULT_PATH_RASTERIZER
+
+
+def _blend_pixels(
+    rgba: bytearray, idx: int, cover: bytes, sr: int, sg: int, sb: int, sa: int
+) -> None:
+    """Source-over blend colour ``(sr, sg, sb, sa)`` scaled by each coverage byte, from byte ``idx``."""
+    for c in cover:
+        if c:
+            a = sa if c == 255 else (sa * c + 127) // 255
+            if a:
+                da = rgba[idx + 3]
+                if a == 255:
+                    rgba[idx] = sr
+                    rgba[idx + 1] = sg
+                    rgba[idx + 2] = sb
+                    rgba[idx + 3] = 255
+                elif da == 255:
+                    inv = 255 - a
+                    rgba[idx] = (sr * a + rgba[idx] * inv + 127) // 255
+                    rgba[idx + 1] = (sg * a + rgba[idx + 1] * inv + 127) // 255
+                    rgba[idx + 2] = (sb * a + rgba[idx + 2] * inv + 127) // 255
+                elif da == 0:
+                    rgba[idx] = sr
+                    rgba[idx + 1] = sg
+                    rgba[idx + 2] = sb
+                    rgba[idx + 3] = a
+                else:
+                    da_inv = da * (255 - a)
+                    out_a_255 = a * 255 + da_inv
+                    half = out_a_255 >> 1
+                    rgba[idx] = (sr * a * 255 + rgba[idx] * da_inv + half) // out_a_255
+                    rgba[idx + 1] = (
+                        sg * a * 255 + rgba[idx + 1] * da_inv + half
+                    ) // out_a_255
+                    rgba[idx + 2] = (
+                        sb * a * 255 + rgba[idx + 2] * da_inv + half
+                    ) // out_a_255
+                    rgba[idx + 3] = (out_a_255 + 127) // 255
+        idx += 4
+
+
 class RasterBackend:
     """Software RGBA rasterizer consuming :class:`DisplayList`s."""
 
-    __slots__ = ("height", "rgba", "width")
+    __slots__ = ("height", "path_rasterizer", "rgba", "width")
 
     def __init__(
         self,
         width: int,
         height: int,
         background: RGBA = (255, 255, 255, 255),
+        path_rasterizer: PathRasterizer | None = None,
     ) -> None:
         if width < 0 or height < 0:
             raise ValueError(
@@ -193,6 +245,13 @@ class RasterBackend:
         if len(bg) != 4:
             raise ValueError(f"background must be a 4-tuple RGBA, got {background!r}")
         self.rgba = bytearray(bg * (self.width * self.height))
+        #: Fills and strokes paths (ADR 0022); the built-in one, shared so that
+        #: its mask cache serves every backend, unless the caller gives another.
+        self.path_rasterizer: PathRasterizer = (
+            path_rasterizer
+            if path_rasterizer is not None
+            else _default_path_rasterizer()
+        )
 
     def to_image(self) -> Image:
         """Return a snapshot of the raster buffer as an immutable :class:`Image`."""
@@ -609,6 +668,90 @@ class RasterBackend:
                         opaque_alpha,
                     )
 
+    def _draw_path(
+        self,
+        cmd: DrawPath,
+        ox: float,
+        oy: float,
+        clip: tuple[int, int, int, int],
+        work: _Work | None,
+    ) -> None:
+        """Fill or stroke a path: ask the rasterizer for a mask, then blend it whole.
+
+        The rasterizer may be cancelled through ``tick`` (the built-in one is),
+        which leaves the buffer as it was. Once there is a mask nothing
+        reports, so the buffer only ever gets whole masks.
+        """
+        color = cmd.color
+        if color[3] <= 0 or clip[2] <= clip[0] or clip[3] <= clip[1]:
+            return
+        stroke = cmd.stroke
+        if stroke is not None and not stroke.is_visible:
+            return
+        transform = Transform(1.0, 0.0, 0.0, 1.0, -ox, -oy) @ cmd.transform
+        rasterizer = self.path_rasterizer
+        kwargs = {}
+        if work is not None:
+            work.step()
+            if getattr(rasterizer, "reports_progress", False):
+                kwargs["tick"] = work.tick
+        if stroke is None:
+            mask = rasterizer.fill(cmd.path, transform, cmd.fill_rule, clip, **kwargs)
+        else:
+            mask = rasterizer.stroke(cmd.path, transform, stroke, clip, **kwargs)
+        if work is not None:
+            work.step()
+        mask = check_mask(mask, clip)
+        if mask is not None:
+            self._blend_mask(mask, color, clip)
+
+    def _blend_mask(self, mask, color: RGBA, clip: tuple[int, int, int, int]) -> None:
+        """Source-over blend ``color`` through the coverage of ``mask``.
+
+        Runs of constant coverage that repeat on consecutive rows become one
+        :meth:`_fill_rect_clipped`, which for a fully covered run of an opaque
+        colour is the existing slice assignment.
+        """
+        sr, sg, sb, sa = color
+        rgba = self.rgba
+        stride = self.width * 4
+        mx, my = mask.x, mask.y
+        open_runs: dict[tuple[int, int, int], int] = {}
+        fill = self._fill_rect_clipped
+        for ry, row in enumerate(mask.rows):
+            y = my + ry
+            here: set[tuple[int, int, int]] = set()
+            for rx, n, cov in row or ():
+                if type(cov) is int:
+                    key = (mx + rx, n, cov)
+                    here.add(key)
+                    if key not in open_runs:
+                        open_runs[key] = y
+                else:
+                    _blend_pixels(rgba, y * stride + (mx + rx) * 4, cov, sr, sg, sb, sa)
+            if open_runs:
+                for key in [k for k in open_runs if k not in here]:
+                    self._fill_run(key, open_runs.pop(key), y, color, clip)
+        end = my + len(mask.rows)
+        for key, start in open_runs.items():
+            self._fill_run(key, start, end, color, clip)
+        del fill
+
+    def _fill_run(
+        self,
+        key: tuple[int, int, int],
+        y0: int,
+        y1: int,
+        color: RGBA,
+        clip: tuple[int, int, int, int],
+    ) -> None:
+        x, n, cov = key
+        sa = color[3] if cov == 255 else (color[3] * cov + 127) // 255
+        if sa:
+            self._fill_rect_clipped(
+                x, y0, x + n, y1, (color[0], color[1], color[2], sa), clip
+            )
+
     def draw(
         self,
         display_list: DisplayList,
@@ -692,6 +835,8 @@ class RasterBackend:
                 self._draw_image(cmd, ox, oy, clip, scale_cache, tick)
             elif isinstance(cmd, DrawTiledImage):
                 self._draw_tiled_image(cmd, ox, oy, clip, scale_cache, tick)
+            elif isinstance(cmd, DrawPath):
+                self._draw_path(cmd, ox, oy, clip, work)
             elif isinstance(cmd, PushClip):
                 r = cmd.rect
                 nx0 = max(clip[0], _snap(r.x - ox))
@@ -701,5 +846,8 @@ class RasterBackend:
                 nx1 = max(nx1, nx0)
                 ny1 = max(ny1, ny0)
                 clip_stack.append((nx0, ny0, nx1, ny1))
-            elif isinstance(cmd, PopClip) and len(clip_stack) > 1:
-                clip_stack.pop()
+            elif isinstance(cmd, PopClip):
+                if len(clip_stack) > 1:
+                    clip_stack.pop()
+            else:
+                raise TypeError(f"unknown display list command {type(cmd).__name__}")

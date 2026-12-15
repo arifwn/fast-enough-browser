@@ -13,6 +13,9 @@ CSS pixel page coordinates:
 - :class:`DrawImage`: single image rectangle (with optional source crop).
 - :class:`DrawTiledImage`: tiled background image layer (clip rect, tile origin,
   tile size, spacing, and repeat flags).
+- :class:`DrawPath`: a path filled, or stroked when it carries a
+  :class:`~fastenough.renderer.vector.Stroke` (step 6d); an SVG shape with both
+  is two commands.
 - :class:`PushClip` / :class:`PopClip`: axis-aligned clip rectangle stack.
 
 Colors are ``(r, g, b, a)`` integer tuples in ``0..255`` with straight
@@ -31,6 +34,7 @@ from fastenough.css import values
 
 from .geometry import Edges, Point, Rect, Size
 from .images import Image
+from .vector import Path, Stroke, Transform
 
 RGBA: TypeAlias = tuple[int, int, int, int]
 
@@ -41,6 +45,7 @@ __all__ = [
     "DrawBorder",
     "DrawImage",
     "DrawLine",
+    "DrawPath",
     "DrawText",
     "DrawTiledImage",
     "FillCanvas",
@@ -197,6 +202,30 @@ class DrawTiledImage:
 
 
 @dataclass(frozen=True, slots=True)
+class DrawPath:
+    """Fill ``path`` (or stroke it, if ``stroke`` is given) with ``color``.
+
+    ``transform`` maps the path's coordinates to page coordinates. ``fill_rule``
+    is ``"nonzero"`` or ``"evenodd"`` and is ignored for a stroke. A stroke
+    is computed in the path's own space, so a non-uniform ``transform``
+    stretches it, and it stays a stroke here so that a PDF writer can write it
+    as one.
+    """
+
+    path: Path
+    transform: Transform
+    color: RGBA
+    fill_rule: str = "nonzero"
+    stroke: Stroke | None = None
+
+    def __post_init__(self) -> None:
+        if self.fill_rule not in ("nonzero", "evenodd"):
+            raise ValueError(
+                f"fill_rule must be 'nonzero' or 'evenodd', got {self.fill_rule!r}"
+            )
+
+
+@dataclass(frozen=True, slots=True)
 class PushClip:
     """Push an axis-aligned clip rectangle onto the clip stack."""
 
@@ -216,6 +245,7 @@ DisplayCommand: TypeAlias = (
     | DrawLine
     | DrawImage
     | DrawTiledImage
+    | DrawPath
     | PushClip
     | PopClip
 )
@@ -261,9 +291,44 @@ def _dump_command(cmd: DisplayCommand) -> str:
             f"spacing=({_fmt_num(cmd.spacing.width)}, {_fmt_num(cmd.spacing.height)}) "
             f"repeat=({cmd.repeat_x}, {cmd.repeat_y})"
         )
+    if isinstance(cmd, DrawPath):
+        return _dump_path(cmd)
     if isinstance(cmd, PushClip):
         return f"PushClip {_fmt_rect(cmd.rect)}"
-    return "PopClip"
+    if isinstance(cmd, PopClip):
+        return "PopClip"
+    raise TypeError(f"unknown display list command {type(cmd).__name__}")
+
+
+_DUMP_SEGMENTS = 8
+
+
+def _dump_path(cmd: DrawPath) -> str:
+    segments = []
+    for i, (letter, nums) in enumerate(cmd.path.segments()):
+        if i == _DUMP_SEGMENTS:
+            break
+        segments.append(" ".join([letter, *(_fmt_num(v) for v in nums)]))
+    total = len(cmd.path)
+    more = f" ...+{total - _DUMP_SEGMENTS}" if total > _DUMP_SEGMENTS else ""
+    t = cmd.transform
+    matrix = ", ".join(_fmt_num(v) for v in (t.a, t.b, t.c, t.d, t.e, t.f))
+    s = cmd.stroke
+    if s is None:
+        how = f"fill={cmd.fill_rule}"
+    else:
+        dash = ""
+        if s.dashes:
+            dash = f" dash=[{', '.join(_fmt_num(v) for v in s.dashes[:8])}{', ...' if len(s.dashes) > 8 else ''}]"
+            dash += f" offset={_fmt_num(s.dash_offset)}"
+        how = (
+            f"stroke(width={_fmt_num(s.width)} join={s.join} cap={s.cap} "
+            f"miter={_fmt_num(s.miter_limit)}{dash})"
+        )
+    return (
+        f"DrawPath [{'; '.join(segments)}{more}] ({total} segments) "
+        f"matrix=({matrix}) {how} {_fmt_color(cmd.color)}"
+    )
 
 
 class DisplayList(Sequence[DisplayCommand]):

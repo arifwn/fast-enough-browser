@@ -44,6 +44,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0019](0019-replaceable-components-and-image-decoders.md) | Replaceable components and image decoders | Accepted |
 | [0020](0020-progress-reports-and-cancellation.md) | Progress reports and cancellation | Accepted |
 | [0021](0021-sandboxed-engine-process.md) | The engine runs in a sandboxed process | Accepted |
+| [0022](0022-vector-paths-and-replaceable-path-rasterizer.md) | Vector paths in the display list, and the replaceable path rasterizer | Accepted |
 
 ## Template
 
