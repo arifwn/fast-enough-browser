@@ -67,7 +67,7 @@ from .display_list import (
 )
 from .fonts.bitmap import font_key, select_font_size
 from .fonts.metrics import TextMeasurer
-from .geometry import Edges, Point, Rect, Size
+from .geometry import Edges, Point, Radii, Rect, Size, fit_radii, shrink_radii
 from .images import Image
 from .images.decoder import BUILTIN_MIME_TYPES
 from .layout.replaced import compute_image_draw_rect
@@ -78,6 +78,7 @@ __all__ = ["paint_box_tree"]
 _HTML_NAMESPACE = "http://www.w3.org/1999/xhtml"
 _NO_BORDER_STYLES = frozenset({"none", "hidden"})
 _UNCLIPPED_BOUND = 1e9
+_FOCUS_RING: RGBA = (16, 16, 16, 255)
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,6 +132,200 @@ def _resolve_canvas_background(
                     return body_bg, child
                 break
     return None, None
+
+
+_SQUARE = (0.0, 0.0)
+_RADIUS_PROPERTIES = (
+    "border-top-left-radius",
+    "border-top-right-radius",
+    "border-bottom-right-radius",
+    "border-bottom-left-radius",
+)
+
+
+def _specified_radii(style: Mapping[str, Any]) -> tuple[Any, ...] | None:
+    """The four computed corner radii, or ``None`` when all are zero."""
+    corners = (
+        style["border-top-left-radius"],
+        style["border-top-right-radius"],
+        style["border-bottom-right-radius"],
+        style["border-bottom-left-radius"],
+    )
+    if all(corner == _SQUARE for corner in corners):
+        return None
+    return corners
+
+
+def _used_radii(corners: tuple[Any, ...] | None, rect: Rect) -> Radii | None:
+    """``corners`` on the border box ``rect``: percentages and overlap applied."""
+    if corners is None:
+        return None
+    radii = tuple(
+        (_resolve_bg_length(h, rect.width), _resolve_bg_length(v, rect.height))
+        for h, v in corners
+    )
+    return fit_radii(radii, rect.width, rect.height)  # type: ignore[arg-type]
+
+
+def _box_radii(style: Mapping[str, Any], rect: Rect) -> Radii | None:
+    return _used_radii(_specified_radii(style), rect)
+
+
+def _area_radii(
+    radii: Radii | None, border: Edges, padding: Edges, area_kw: str
+) -> Radii | None:
+    """The radii of the box ``area_kw`` inside a border box with ``radii``."""
+    if radii is None or area_kw not in ("padding-box", "content-box"):
+        return radii
+    top, right, bottom, left = border.top, border.right, border.bottom, border.left
+    if area_kw == "content-box":
+        top += padding.top
+        right += padding.right
+        bottom += padding.bottom
+        left += padding.left
+    return shrink_radii(radii, top, right, bottom, left)
+
+
+def _fill_box_color(
+    commands: list[DisplayCommand],
+    box: Box,
+    style: Mapping[str, Any],
+    color: RGBA,
+    radii: Radii | None,
+) -> None:
+    """The background colour of ``box``, clipped as ``background-clip`` says."""
+    clips = style.get("background-clip", ("border-box",))
+    clip_kw = clips[-1] if isinstance(clips, tuple) and clips else "border-box"
+    rect = _box_area(box, clip_kw)
+    if rect.width > 0.0 and rect.height > 0.0:
+        commands.append(
+            FillRect(rect, color, _area_radii(radii, box.border, box.padding, clip_kw))
+        )
+
+
+def _outline_command(
+    style: Mapping[str, Any], rect: Rect, radii: Radii | None
+) -> DrawBorder | None:
+    """The outline of a box with border box ``rect``, or ``None``.
+
+    As Chrome 158 draws it: the outline is a border round the border box grown
+    by ``outline-offset`` (which cannot shrink it past its own centre), and a
+    rounded corner's outer radius is the box's radius plus offset and width.
+    ``auto`` is a 2px ring centred on the offset edge, whatever the width, with
+    at least a 3px radius at its middle and Chrome's focus colour,
+    ``rgb(16, 16, 16)``, unless ``outline-color`` names one. (Chrome gives an
+    author's ``outline: auto`` the text colour instead, but its ring for
+    ``:focus-visible`` the focus colour, and the two cannot be told apart in
+    computed values.)
+    """
+    kind = style["outline-style"]
+    if kind == "none" or style["visibility"] != "visible":
+        return None
+    auto = kind == "auto"
+    value = style["outline-color"]
+    color = _FOCUS_RING if value == "auto" else color_to_rgba(value)
+    if color is None:
+        return None
+    width = 2.0
+    if not auto:
+        width = style["outline-width"]
+        if width <= 0.0:
+            return None
+        width = max(1.0, math.floor(width))
+    offset = style["outline-offset"]
+    if isinstance(offset, values.Calc):
+        offset = offset.resolve(0.0)
+    offset = float(offset)
+    dx = max(offset, -rect.width / 2.0)
+    dy = max(offset, -rect.height / 2.0)
+    reach = 1.0 if auto else width
+    outer = Rect(
+        rect.x - dx - reach,
+        rect.y - dy - reach,
+        rect.width + 2.0 * (dx + reach),
+        rect.height + 2.0 * (dy + reach),
+    )
+    corners = []
+    for h, v in radii or (_SQUARE,) * 4:
+        rounded = h > 0.0
+        if auto:
+            h = max(3.0, h + offset if rounded else 0.0) + 1.0
+            v = max(3.0, v + offset if rounded else 0.0) + 1.0
+        elif rounded:
+            h, v = max(0.0, h + offset + width), max(0.0, v + offset + width)
+        corners.append((h, v))
+    return DrawBorder(
+        rect=outer,
+        widths=Edges(width, width, width, width),
+        colors=(color, color, color, color),
+        styles=("solid",) * 4 if auto else (str(kind),) * 4,
+        radii=fit_radii(tuple(corners), outer.width, outer.height),  # type: ignore[arg-type]
+    )
+
+
+class _Clip:
+    """One open clip and those outside it, shared between outlines."""
+
+    __slots__ = ("depth", "outer", "push")
+
+    def __init__(self, push: PushClip, outer: _Clip | None) -> None:
+        self.push = push
+        self.outer = outer
+        self.depth = 1 if outer is None else outer.depth + 1
+
+
+class _Outlines:
+    """Outlines waiting for the content of their stacking context (CSS 2.2 E).
+
+    Each keeps the clips that were open when its box was painted. There is one
+    bucket for each stacking context being painted.
+    """
+
+    def __init__(self, commands: list[DisplayCommand]) -> None:
+        self.commands = commands
+        self.buckets: list[list[tuple[_Clip | None, DrawBorder]]] = [[]]
+        self._seen = 0
+        self._clip: _Clip | None = None
+
+    def add(
+        self, style: Mapping[str, Any], rect: Rect, radii: Radii | None = None
+    ) -> None:
+        border = _outline_command(style, rect, radii)
+        if border is None:
+            return
+        for cmd in self.commands[self._seen :]:
+            if type(cmd) is PushClip:
+                self._clip = _Clip(cmd, self._clip)
+            elif type(cmd) is PopClip and self._clip is not None:
+                self._clip = self._clip.outer
+        self._seen = len(self.commands)
+        self.buckets[-1].append((self._clip, border))
+
+    def flush(self) -> None:
+        """Paint the current bucket, each outline inside the clips of its box."""
+        commands = self.commands
+        now: _Clip | None = None
+        for clip, border in self.buckets.pop():
+            _move_clip(commands, now, clip)
+            now = clip
+            commands.append(border)
+        _move_clip(commands, now, None)
+
+
+def _move_clip(
+    commands: list[DisplayCommand], now: _Clip | None, then: _Clip | None
+) -> None:
+    """Pop and push clips to get from the open clips ``now`` to ``then``."""
+    pushes: list[PushClip] = []
+    while now is not then:
+        if now is not None and (then is None or now.depth >= then.depth):
+            commands.append(PopClip())
+            now = now.outer
+        else:
+            assert then is not None
+            pushes.append(then.push)
+            then = then.outer
+    commands.extend(reversed(pushes))
 
 
 def _rect_for_area(
@@ -201,6 +396,7 @@ def _emit_background_layers(
     is_canvas: bool = False,
     pos_rects: tuple[Rect, Edges, Edges] | None = None,
     clip_rects: tuple[Rect, Edges, Edges] | None = None,
+    radii: Radii | None = None,
 ) -> None:
     """Emit ``DrawTiledImage`` commands for ``url()`` layers, bottom-to-top."""
     if image_loader is None:
@@ -260,6 +456,15 @@ def _emit_background_layers(
             paint_area.width <= 0.0 or paint_area.height <= 0.0
         ):
             continue
+
+        layer_radii = None
+        if radii is not None and paint_area is not None:
+            if clip_rects is not None:
+                edges = clip_rects[1], clip_rects[2]
+            else:
+                assert box is not None
+                edges = box.border, box.padding
+            layer_radii = _area_radii(radii, edges[0], edges[1], clip_kw)
 
         aw, ah = pos_area.width, pos_area.height
         iw, ih = img.width / density, img.height / density
@@ -360,6 +565,7 @@ def _emit_background_layers(
                 spacing=Size(sp_x, sp_y),
                 repeat_x=repeat_x,
                 repeat_y=repeat_y,
+                radii=layer_radii,
             )
         )
 
@@ -383,6 +589,7 @@ def _box_border_payload(
     rect: Rect,
     widths: Edges,
     style: Mapping[str, Any],
+    radii: Radii | None = None,
 ) -> DrawBorder | None:
     if rect.width <= 0.0 or rect.height <= 0.0:
         return None
@@ -401,7 +608,9 @@ def _box_border_payload(
     )
     for w, st, col in zip(w_vals, s_vals, c_vals, strict=True):
         if w > 0.0 and st not in _NO_BORDER_STYLES and col is not None:
-            return DrawBorder(rect=rect, widths=widths, colors=c_vals, styles=s_vals)
+            return DrawBorder(
+                rect=rect, widths=widths, colors=c_vals, styles=s_vals, radii=radii
+            )
     return None
 
 
@@ -410,8 +619,9 @@ def _emit_box_border(
     rect: Rect,
     widths: Edges,
     style: Mapping[str, Any],
+    radii: Radii | None = None,
 ) -> None:
-    border_cmd = _box_border_payload(rect, widths, style)
+    border_cmd = _box_border_payload(rect, widths, style, radii)
     if border_cmd is not None:
         commands.append(border_cmd)
 
@@ -440,6 +650,7 @@ def _emit_fieldset_box(
         outer.width,
         max(0.0, outer.height - info.offset),
     )
+    radii = _box_radii(style, painted)
     if background:
         bg = color_to_rgba(style["background-color"])
         if bg is not None:
@@ -447,12 +658,20 @@ def _emit_fieldset_box(
             top = max(clip.y, painted.y)
             if clip.width > 0.0 and clip.bottom > top:
                 rect = Rect(clip.x, top, clip.width, clip.bottom - top)
-                commands.append(FillRect(rect, bg))
+                clips = style.get("background-clip", ("border-box",))
+                inner = _area_radii(radii, box.border, box.padding, clips[-1])
+                commands.append(FillRect(rect, bg, inner))
         rects = (painted, box.border, box.padding)
         _emit_background_layers(
-            commands, box, style, image_loader, pos_rects=rects, clip_rects=rects
+            commands,
+            box,
+            style,
+            image_loader,
+            pos_rects=rects,
+            clip_rects=rects,
+            radii=radii,
         )
-    border = _box_border_payload(painted, box.border, style)
+    border = _box_border_payload(painted, box.border, style, radii)
     if border is None:
         return
     left = max(painted.x, min(painted.right, outer.x + info.gap[0]))
@@ -590,17 +809,19 @@ def _emit_replaced_box(
     box: ReplacedBox,
     measurer: TextMeasurer,
     image_loader: _ImageSource | None = None,
+    outlines: _Outlines | None = None,
 ) -> None:
     rstyle = box.style
     if rstyle["visibility"] != "visible":
         return
+    radii = _box_radii(rstyle, box.border_box)
+    if outlines is not None and rstyle["outline-style"] != "none":
+        outlines.add(rstyle, box.border_box, radii)
     bg = color_to_rgba(rstyle["background-color"])
     if bg is not None:
-        bg_rect = _bg_color_clip_rect(box, rstyle)
-        if bg_rect.width > 0.0 and bg_rect.height > 0.0:
-            commands.append(FillRect(bg_rect, bg))
-    _emit_background_layers(commands, box, rstyle, image_loader)
-    _emit_box_border(commands, box.border_box, box.border, rstyle)
+        _fill_box_color(commands, box, rstyle, bg, radii)
+    _emit_background_layers(commands, box, rstyle, image_loader, radii=radii)
+    _emit_box_border(commands, box.border_box, box.border, rstyle, radii)
     cbox = box.content_box
     if cbox.width <= 0.0 or cbox.height <= 0.0:
         return
@@ -609,6 +830,13 @@ def _emit_replaced_box(
         return
     dest_rect, needs_clip = compute_image_draw_rect(cbox, box.natural, rstyle)
     if dest_rect.width <= 0.0 or dest_rect.height <= 0.0:
+        return
+    content_radii = _area_radii(radii, box.border, box.padding, "content-box")
+    if content_radii is not None:
+        # The rounded content box clips what overflows it too.
+        commands.append(
+            DrawImage(dest_rect, box.image, clip_rect=cbox, radii=content_radii)
+        )
         return
     if needs_clip:
         _push_clip(commands, cbox)
@@ -651,6 +879,7 @@ def _paint_line_resume(
     skip_stacking: bool = False,
     inline_owners: dict[int, InlineBox] | None = None,
     only_inline: InlineBox | None = None,
+    outlines: _Outlines | None = None,
 ) -> tuple[int, set[int] | None, dict[int, InlineBoxFragment] | None] | None:
     """Paint ``line`` from ``start_idx``; return resume state if an inline-block is hit."""
     has_inline_boxes = bool(line.inline_boxes)
@@ -725,7 +954,20 @@ def _paint_line_resume(
             anc.border.bottom,
             anc.border.left if ibf.is_first else 0.0,
         )
-        border_cmd = _box_border_payload(ibf.rect, widths, astyle)
+        radii = None
+        corners = _specified_radii(astyle)
+        if corners is not None:
+            # ``slice``: only the box's real ends are rounded.
+            tl, tr, br, bl = corners
+            if not ibf.is_first:
+                tl = bl = _SQUARE
+            if not ibf.is_last:
+                tr = br = _SQUARE
+            radii = _used_radii((tl, tr, br, bl), ibf.rect)
+        border_cmd = _box_border_payload(ibf.rect, widths, astyle, radii)
+        if outlines is not None and astyle["outline-style"] != "none":
+            _flush_run()
+            outlines.add(astyle, ibf.rect, radii)
         if has_bg or has_bg_img or border_cmd is not None:
             _flush_run()
             frag_padding = (
@@ -746,7 +988,13 @@ def _paint_line_resume(
                 )
                 bg_rect = _rect_for_area(ibf.rect, widths, frag_padding, clip_kw)
                 if bg_rect.width > 0.0 and bg_rect.height > 0.0:
-                    commands.append(FillRect(bg_rect, abg))
+                    commands.append(
+                        FillRect(
+                            bg_rect,
+                            abg,
+                            _area_radii(radii, widths, frag_padding, clip_kw),
+                        )
+                    )
             if has_bg_img:
                 sc = slice_cache
                 if sc is None:
@@ -768,6 +1016,7 @@ def _paint_line_resume(
                     image_loader,
                     pos_rects=(joined_border, anc.border, anc.padding),
                     clip_rects=(ibf.rect, widths, frag_padding),
+                    radii=radii,
                 )
             if border_cmd is not None:
                 commands.append(border_cmd)
@@ -835,7 +1084,7 @@ def _paint_line_resume(
         if isinstance(frag.box, ReplacedBox):
             _flush_run()
             if not (skip_stacking and is_stacking_participant(frag.box)):
-                _emit_replaced_box(commands, frag.box, measurer, image_loader)
+                _emit_replaced_box(commands, frag.box, measurer, image_loader, outlines)
             continue
         if isinstance(frag.box, BlockBox) and frag.box.is_inline_block:
             _flush_run()
@@ -927,6 +1176,8 @@ _TABLE_INTERNAL_BG_ROLES = frozenset(
 
 
 _ZERO_EDGES = Edges()
+#: CSS 2.2 §17.6.2: what ``inset`` and ``outset`` mean in a collapsed table.
+_COLLAPSED_STYLES = {"inset": "ridge", "outset": "groove"}
 
 
 def _intersect_rects(a: Rect, b: Rect) -> Rect | None:
@@ -952,16 +1203,20 @@ def _emit_table_backgrounds_and_borders(
     tstyle = table_box.style
     is_separate = tdata.border_collapse == "separate"
     if tstyle["visibility"] == "visible":
+        # ``border-radius`` does not apply in the collapsing border model.
+        radii = _box_radii(tstyle, table_box.border_box) if is_separate else None
         if table_box is not cur_skip:
             bg = color_to_rgba(tstyle["background-color"])
             if bg is not None:
-                bg_rect = _bg_color_clip_rect(table_box, tstyle)
-                if bg_rect.width > 0.0 and bg_rect.height > 0.0:
-                    commands.append(FillRect(bg_rect, bg))
+                _fill_box_color(commands, table_box, tstyle, bg, radii)
             if image_loader is not None:
-                _emit_background_layers(commands, table_box, tstyle, image_loader)
+                _emit_background_layers(
+                    commands, table_box, tstyle, image_loader, radii=radii
+                )
         if is_separate:
-            _emit_box_border(commands, table_box.border_box, table_box.border, tstyle)
+            _emit_box_border(
+                commands, table_box.border_box, table_box.border, tstyle, radii
+            )
 
     pushed_clip = False
     if table_box.overflow_clip:
@@ -1024,15 +1279,14 @@ def _emit_table_backgrounds_and_borders(
         if id(cbox) in empty_hidden or cbox.style["visibility"] != "visible":
             continue
         cstyle = cbox.style
+        radii = _box_radii(cstyle, cbox.border_box) if is_separate else None
         bg = color_to_rgba(cstyle["background-color"])
         if bg is not None:
-            bg_rect = _bg_color_clip_rect(cbox, cstyle)
-            if bg_rect.width > 0.0 and bg_rect.height > 0.0:
-                commands.append(FillRect(bg_rect, bg))
+            _fill_box_color(commands, cbox, cstyle, bg, radii)
         if image_loader is not None:
-            _emit_background_layers(commands, cbox, cstyle, image_loader)
+            _emit_background_layers(commands, cbox, cstyle, image_loader, radii=radii)
         if is_separate:
-            _emit_box_border(commands, cbox.border_box, cbox.border, cstyle)
+            _emit_box_border(commands, cbox.border_box, cbox.border, cstyle, radii)
 
     # Collapsed borders painted after all cell backgrounds and before cell contents.
     if (
@@ -1058,7 +1312,14 @@ def _emit_table_backgrounds_and_borders(
                     seg.width,
                     (seg.y1 - seg.y0) + seg.width,
                 )
-            commands.append(FillRect(rect, seg.color))
+            style = _COLLAPSED_STYLES.get(seg.style, seg.style)
+            if style == "solid":
+                commands.append(FillRect(rect, seg.color))
+                continue
+            # A segment is the top or left side of a border of its own.
+            w = seg.width
+            widths = Edges(w, 0, 0, 0) if seg.is_horizontal else Edges(0, 0, 0, w)
+            commands.append(DrawBorder(rect, widths, (seg.color,) * 4, (style,) * 4))
 
     if pushed_clip:
         _pop_clip(commands)
@@ -1121,6 +1382,21 @@ def paint_box_tree(
             is_canvas=True,
         )
 
+    outlines = _Outlines(commands)
+    radius_cache: dict[int, tuple[Any, ...] | None] = {}
+
+    def _corners(style: Mapping[str, Any]) -> tuple[Any, ...] | None:
+        sid = id(style)
+        if sid not in radius_cache:
+            radius_cache[sid] = _specified_radii(style)
+        return radius_cache[sid]
+
+    def _queue_outline(box: Box) -> None:
+        style = box.style
+        if style["outline-style"] != "none":
+            rect = box.border_box
+            outlines.add(style, rect, _used_radii(_corners(style), rect))
+
     def _emit_block_bg_and_border(box: BlockBox, cur_skip: BlockBox | None) -> None:
         bstyle = box.style
         if bstyle["visibility"] == "visible":
@@ -1130,15 +1406,15 @@ def paint_box_tree(
                     commands, box, images, background=box is not cur_skip
                 )
                 return
+            corners = _corners(bstyle)
+            radii = None if corners is None else _used_radii(corners, box.border_box)
             if box is not cur_skip:
                 bg = color_to_rgba(bstyle["background-color"])
                 if bg is not None:
-                    bg_rect = _bg_color_clip_rect(box, bstyle)
-                    if bg_rect.width > 0.0 and bg_rect.height > 0.0:
-                        commands.append(FillRect(bg_rect, bg))
+                    _fill_box_color(commands, box, bstyle, bg, radii)
                 if images is not None:
-                    _emit_background_layers(commands, box, bstyle, images)
-            _emit_box_border(commands, box.border_box, box.border, bstyle)
+                    _emit_background_layers(commands, box, bstyle, images, radii=radii)
+            _emit_box_border(commands, box.border_box, box.border, bstyle, radii)
 
     def _emit_outside_marker(box: BlockBox) -> None:
         if box.marker is None or not box.marker.is_outside:
@@ -1207,6 +1483,7 @@ def paint_box_tree(
                 skip_stacking=skip_stacking,
                 inline_owners=inline_owners,
                 only_inline=only_inline,
+                outlines=outlines,
             )
             if paused is not None:
                 ib_idx, next_painted, next_ibf_by_id = paused
@@ -1303,13 +1580,16 @@ def paint_box_tree(
                     if not painted % every:
                         work.step(painted)
                 if isinstance(sbox, ReplacedBox):
-                    _emit_replaced_box(commands, sbox, measurer, images)
+                    _emit_replaced_box(commands, sbox, measurer, images, outlines)
                     continue
                 if sc.is_real_sc:
                     for c in reversed(sc.pos_children):
                         sc_stack.append(("sc_enter", c, None, ()))
                     for c in reversed(sc.zero_children):
                         sc_stack.append(("sc_enter", c, None, ()))
+                # Outlines come after this box's content, below positioned boxes.
+                outlines.buckets.append([])
+                sc_stack.append(("outlines",))
                 if isinstance(sbox, BlockBox):
                     sc_stack.append(("inline_enter", sbox, sub_decs))
                     if sbox.has_paint_float:
@@ -1329,12 +1609,17 @@ def paint_box_tree(
                         sc_stack.append(("sc_enter", c, None, ()))
                 if isinstance(sbox, BlockBox):
                     _emit_block_bg_and_border(sbox, sub_skip)
+                    _queue_outline(sbox)
+                continue
+
+            if kind == "outlines":
+                outlines.flush()
                 continue
 
             if kind == "subtree":
                 _, sub_root, sub_skip, sub_decs = frame
                 if isinstance(sub_root, ReplacedBox):
-                    _emit_replaced_box(commands, sub_root, measurer, images)
+                    _emit_replaced_box(commands, sub_root, measurer, images, outlines)
                     continue
                 sc_stack.append(("inline_enter", sub_root, sub_decs))
                 if sub_root.has_paint_float:
@@ -1369,13 +1654,14 @@ def paint_box_tree(
             if kind == "block_enter":
                 _, box, cur_skip = frame
                 if isinstance(box, ReplacedBox):
-                    _emit_replaced_box(commands, box, measurer, images)
+                    _emit_replaced_box(commands, box, measurer, images, outlines)
                     continue
                 assert isinstance(box, BlockBox)
                 if box.table_role == "table" and box.table_data is not None:
                     _emit_table_backgrounds_and_borders(commands, box, cur_skip, images)
                 elif box.table_role not in _TABLE_INTERNAL_BG_ROLES:
                     _emit_block_bg_and_border(box, cur_skip)
+                _queue_outline(box)
                 if (
                     box.table_role
                     in ("row", "row-group", "header-group", "footer-group")
@@ -1548,6 +1834,7 @@ def paint_box_tree(
                     only_inline=only_inline,
                     line_indices=line_indices,
                 )
+        outlines.flush()
         return DisplayList(commands)
 
     # 2-3. Iterative work stack supporting atomic inline-blocks in Appendix E order.
@@ -1567,7 +1854,7 @@ def paint_box_tree(
         if kind == "subtree":
             _, sub_root, sub_skip, sub_decs = frame
             if isinstance(sub_root, ReplacedBox):
-                _emit_replaced_box(commands, sub_root, measurer, images)
+                _emit_replaced_box(commands, sub_root, measurer, images, outlines)
                 continue
             work_stack.append(("inline_enter", sub_root, sub_decs))
             if sub_root.has_paint_float:
@@ -1596,13 +1883,14 @@ def paint_box_tree(
         if kind == "block_enter":
             _, box, cur_skip = frame
             if isinstance(box, ReplacedBox):
-                _emit_replaced_box(commands, box, measurer, images)
+                _emit_replaced_box(commands, box, measurer, images, outlines)
                 continue
             assert isinstance(box, BlockBox)
             if box.table_role == "table" and box.table_data is not None:
                 _emit_table_backgrounds_and_borders(commands, box, cur_skip, images)
             elif box.table_role not in _TABLE_INTERNAL_BG_ROLES:
                 _emit_block_bg_and_border(box, cur_skip)
+            _queue_outline(box)
             if (
                 box.table_role in ("row", "row-group", "header-group", "footer-group")
                 and box.style["visibility"] == "collapse"
@@ -1724,4 +2012,5 @@ def paint_box_tree(
                 slice_cache,
             )
 
+    outlines.flush()
     return DisplayList(commands)

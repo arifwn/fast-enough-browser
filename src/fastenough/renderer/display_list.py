@@ -32,7 +32,7 @@ from typing import Any, TypeAlias
 
 from fastenough.css import values
 
-from .geometry import Edges, Point, Rect, Size
+from .geometry import Edges, Point, Radii, Rect, Size
 from .images import Image
 from .vector import Path, Stroke, Transform
 
@@ -114,6 +114,14 @@ def _fmt_color(c: RGBA | None) -> str:
 _ZERO_SIZE = Size(0.0, 0.0)
 
 
+def _fmt_radii(radii: Radii | None) -> str:
+    """`` radii=(...)`` in ``top-left ... bottom-left`` order, or nothing."""
+    if radii is None:
+        return ""
+    corners = ", ".join(f"{_fmt_num(h)} {_fmt_num(v)}" for h, v in radii)
+    return f" radii=({corners})"
+
+
 @dataclass(frozen=True, slots=True)
 class FontSpec:
     """Font metadata attached to a :class:`DrawText` command."""
@@ -137,20 +145,30 @@ class FillCanvas:
 
 @dataclass(frozen=True, slots=True)
 class FillRect:
-    """Fill an axis-aligned rectangle with a solid or translucent color."""
+    """Fill an axis-aligned rectangle with a solid or translucent color.
+
+    ``radii`` rounds its corners (``None`` for square ones).
+    """
 
     rect: Rect
     color: RGBA
+    radii: Radii | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class DrawBorder:
-    """Draw a four-sided box border around ``rect`` (the border box)."""
+    """Draw a four-sided box border inside ``rect`` (the border box).
+
+    ``styles`` are CSS border styles and ``radii`` the used radii of the outer
+    edge (``None`` for square corners). An outline is a ``DrawBorder`` too,
+    whose ``rect`` is its outer edge.
+    """
 
     rect: Rect
     widths: Edges
     colors: tuple[RGBA | None, RGBA | None, RGBA | None, RGBA | None]
     styles: tuple[str, str, str, str]
+    radii: Radii | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,16 +199,25 @@ class DrawLine:
 
 @dataclass(frozen=True, slots=True)
 class DrawImage:
-    """Draw ``image`` into ``rect`` (optionally cropping ``source_rect``)."""
+    """Draw ``image`` into ``rect`` (optionally cropping ``source_rect``).
+
+    With ``radii`` the image is also clipped to the rounded rectangle
+    ``clip_rect`` (``rect`` itself when ``clip_rect`` is ``None``).
+    """
 
     rect: Rect
     image: Image
     source_rect: Rect | None = None
+    clip_rect: Rect | None = None
+    radii: Radii | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class DrawTiledImage:
-    """Draw ``image`` as a tiled background layer inside ``clip_rect`` (or canvas)."""
+    """Draw ``image`` as a tiled background layer inside ``clip_rect`` (or canvas).
+
+    ``radii`` rounds the corners of ``clip_rect``.
+    """
 
     image: Image
     clip_rect: Rect | None
@@ -199,6 +226,7 @@ class DrawTiledImage:
     spacing: Size = _ZERO_SIZE
     repeat_x: bool = True
     repeat_y: bool = True
+    radii: Radii | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,7 +283,10 @@ def _dump_command(cmd: DisplayCommand) -> str:
     if isinstance(cmd, FillCanvas):
         return f"FillCanvas {_fmt_color(cmd.color)}"
     if isinstance(cmd, FillRect):
-        return f"FillRect {_fmt_rect(cmd.rect)} {_fmt_color(cmd.color)}"
+        return (
+            f"FillRect {_fmt_rect(cmd.rect)} {_fmt_color(cmd.color)}"
+            f"{_fmt_radii(cmd.radii)}"
+        )
     if isinstance(cmd, DrawBorder):
         w = cmd.widths
         widths_s = (
@@ -264,7 +295,10 @@ def _dump_command(cmd: DisplayCommand) -> str:
         )
         colors_s = "(" + ", ".join(_fmt_color(c) for c in cmd.colors) + ")"
         styles_s = "(" + ", ".join(cmd.styles) + ")"
-        return f"DrawBorder {_fmt_rect(cmd.rect)} widths={widths_s} colors={colors_s} styles={styles_s}"
+        return (
+            f"DrawBorder {_fmt_rect(cmd.rect)} widths={widths_s} colors={colors_s} "
+            f"styles={styles_s}{_fmt_radii(cmd.radii)}"
+        )
     if isinstance(cmd, DrawText):
         return (
             f"DrawText ({_fmt_num(cmd.origin.x)}, {_fmt_num(cmd.origin.y)}) "
@@ -280,8 +314,10 @@ def _dump_command(cmd: DisplayCommand) -> str:
     if isinstance(cmd, DrawImage):
         base = f"DrawImage {_fmt_rect(cmd.rect)} {cmd.image.width}x{cmd.image.height}"
         if cmd.source_rect is not None:
-            return f"{base} src={_fmt_rect(cmd.source_rect)}"
-        return base
+            base = f"{base} src={_fmt_rect(cmd.source_rect)}"
+        if cmd.clip_rect is not None:
+            base = f"{base} clip={_fmt_rect(cmd.clip_rect)}"
+        return base + _fmt_radii(cmd.radii)
     if isinstance(cmd, DrawTiledImage):
         clip_s = "canvas" if cmd.clip_rect is None else _fmt_rect(cmd.clip_rect)
         return (
@@ -289,7 +325,7 @@ def _dump_command(cmd: DisplayCommand) -> str:
             f"origin=({_fmt_num(cmd.origin.x)}, {_fmt_num(cmd.origin.y)}) "
             f"tile=({_fmt_num(cmd.tile_size.width)}, {_fmt_num(cmd.tile_size.height)}) "
             f"spacing=({_fmt_num(cmd.spacing.width)}, {_fmt_num(cmd.spacing.height)}) "
-            f"repeat=({cmd.repeat_x}, {cmd.repeat_y})"
+            f"repeat=({cmd.repeat_x}, {cmd.repeat_y}){_fmt_radii(cmd.radii)}"
         )
     if isinstance(cmd, DrawPath):
         return _dump_path(cmd)

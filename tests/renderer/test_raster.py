@@ -178,7 +178,7 @@ def test_page_paint_determinism_sha256() -> None:
     ]
 
 
-def test_border_top_bottom_cover_corners() -> None:
+def test_border_corners_split_on_the_diagonal() -> None:
     html = (
         "<body style='margin:0'>"
         "<div style='width:6px;height:6px;"
@@ -188,12 +188,17 @@ def test_border_top_bottom_cover_corners() -> None:
     )
     buf = RasterBackend(12, 12, background=(255, 255, 255, 255))
     renderer.Page(dom.parse(html), viewport_width=12).paint(buf)
-    # Top-left and top-right corners belong to top border (red).
-    assert _px(buf, 0, 0) == (255, 0, 0, 255)
-    assert _px(buf, 9, 0) == (255, 0, 0, 255)
-    # Bottom-left and bottom-right corners belong to bottom border (green).
-    assert _px(buf, 0, 9) == (0, 255, 0, 255)
-    assert _px(buf, 9, 9) == (0, 255, 0, 255)
+    # Each corner is a 2x2 square cut by the line to the inner corner, as in
+    # Chrome: one pixel to either side, and half each on the line.
+    assert _px(buf, 1, 0) == (255, 0, 0, 255)
+    assert _px(buf, 0, 1) == (0, 0, 255, 255)
+    assert _px(buf, 0, 0) == (128, 0, 128, 255)
+    assert _px(buf, 8, 0) == (255, 0, 0, 255)
+    assert _px(buf, 9, 1) == (255, 255, 0, 255)
+    assert _px(buf, 1, 9) == (0, 255, 0, 255)
+    assert _px(buf, 0, 8) == (0, 0, 255, 255)
+    assert _px(buf, 8, 9) == (0, 255, 0, 255)
+    assert _px(buf, 9, 8) == (255, 255, 0, 255)
     # Middle left/right are blue/yellow; center is white.
     assert _px(buf, 0, 4) == (0, 0, 255, 255)
     assert _px(buf, 9, 4) == (255, 255, 0, 255)

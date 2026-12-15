@@ -45,6 +45,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0020](0020-progress-reports-and-cancellation.md) | Progress reports and cancellation | Accepted |
 | [0021](0021-sandboxed-engine-process.md) | The engine runs in a sandboxed process | Accepted |
 | [0022](0022-vector-paths-and-replaceable-path-rasterizer.md) | Vector paths in the display list, and the replaceable path rasterizer | Accepted |
+| [0023](0023-semantic-borders-radii-and-outlines-in-the-display-list.md) | Borders, rounded corners and outlines stay semantic in the display list | Accepted |
 
 ## Template
 

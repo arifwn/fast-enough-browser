@@ -1643,3 +1643,56 @@ def test_an_infinite_miter_limit_still_draws():
     assert inf.rgba[(50 * 400 + 150) * 4] != 255
     assert inf.rgba[(51 * 400 + 230) * 4] == 255
     assert inf.rgba[(52 * 400 + 230) * 4] == 255
+
+
+# --- borders, radii and outlines (step 6d-2a): hostile input ------------------------------
+def _paint_page(body: str, size=(1024, 768)) -> float:
+    doc = dom.parse("<!DOCTYPE html><style>body{margin:0}</style>" + body)
+    page = renderer.Page(doc, viewport_width=float(size[0]))
+    target = renderer.RasterBackend(*size)
+    t0 = time.perf_counter()
+    page.paint(target)
+    return time.perf_counter() - t0
+
+
+@pytest.mark.parametrize(
+    "css",
+    [
+        "width:100px;height:100px;background:red;border-radius:1e9px",
+        "width:100px;height:1e9px;background:red;border:5px solid;border-radius:40px",
+        "width:1e9px;height:1e9px;background:red;border-radius:50%",
+        "width:1e9px;height:1e9px;border:8px dotted;border-radius:1e9px",
+        "width:1e9px;height:100px;border:1e9px solid red",
+        "width:100px;height:100px;border:1e9px dotted red",
+        "width:100px;height:100px;border:1e9px double red;border-radius:1e9px",
+        "width:100px;height:100px;border:1e9px groove red",
+        "width:100px;height:100px;outline:1e9px dashed red",
+        "width:100px;height:100px;outline:5px solid red;outline-offset:1e9px",
+        "width:100px;height:100px;outline:5px dotted red;outline-offset:-1e9px",
+        "width:100px;height:100px;outline:auto;outline-offset:1e9px;border-radius:9px",
+    ]
+    + [
+        f"width:1e9px;height:30px;border:{width}px {style} red"
+        for style in ("dotted", "dashed")
+        for width in (1, 3, 9)
+    ],
+)
+def test_huge_borders_radii_and_outlines(css: str) -> None:
+    assert _paint_page(f'<div style="{css}"></div>') < 5.0
+
+
+def test_10000_nested_rounded_dotted_borders() -> None:
+    style = (
+        "<style>div{border:1px dotted red;border-radius:8px;outline:1px solid}</style>"
+    )
+    assert _paint_page(style + "<div>" * 10_000 + "</div>" * 10_000) < 90.0
+
+
+def test_10000_nested_clipped_outlines_stay_linear() -> None:
+    body = "<style>div{overflow:hidden;position:relative;outline:1px solid red}</style>"
+    body += "<div>" * 5_000 + "x" + "</div>" * 5_000
+    doc = dom.parse(body)
+    t0 = time.perf_counter()
+    commands = renderer.Page(doc).display_list()
+    assert time.perf_counter() - t0 < 10.0
+    assert len(commands) < 60_000

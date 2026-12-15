@@ -14,10 +14,14 @@ Coordinate and rasterization rules:
 - **Alpha blending**: opaque fills use ``bytearray`` slice assignment of a
   pre-built row pattern; translucent fills blend source-over in pure integer
   arithmetic with no floating point in per-pixel loops.
-- **Borders**: each visible side is drawn as a rectangle; top and bottom sides
-  cover the corners, and left and right sides span between them. Non-solid
-  border styles (``double``, ``dashed``, ``dotted``, ``groove``, ``ridge``,
-  ``inset``, ``outset``) are currently drawn solid.
+- **Borders**: square boxes whose sides are solid and whose adjacent sides
+  have one colour are drawn as rectangles, top and bottom sides covering the
+  corners. Every other border (other styles, two colours meeting at a corner,
+  rounded corners) is built from coverage masks of the ``path_rasterizer``;
+  ``backends/_borders.py`` describes what each style looks like.
+- **Rounded corners**: a rounded ``FillRect`` is a filled path. An image with
+  radii is drawn as usual and then taken back, in proportion to the missing
+  coverage, on the pixels outside the rounded rectangle.
 - **Text**: glyphs from the bundled Spleen bitmap font are blitted from cached
   per-row horizontal bit spans at the baseline, with synthetic bold (each row
   smeared right by one stroke width: one font pixel up to the 24px font, two
@@ -31,6 +35,7 @@ from __future__ import annotations
 import math
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from itertools import chain
 
 from fastenough.utils.progress import _stride, _Work
@@ -50,9 +55,19 @@ from ..display_list import (
     PushClip,
 )
 from ..fonts.bitmap import BitmapFont, BitmapGlyph, load_spleen_font, parse_font_key
+from ..geometry import Radii, Rect, fit_radii
 from ..images import Image
 from ..images.scale import _resample_region
-from ..vector import BuiltinPathRasterizer, PathRasterizer, Transform, check_mask
+from ..vector import (
+    BuiltinPathRasterizer,
+    Mask,
+    Path,
+    PathRasterizer,
+    Stroke,
+    Transform,
+    check_mask,
+)
+from ._borders import Painter, border_layers, normalize_side
 
 __all__ = ["RasterBackend"]
 
@@ -159,6 +174,28 @@ def _blit_row(
             dst[dp + 1] = (sg * sa_255 + dst[dp + 1] * da_inv + half) // out_a_255
             dst[dp + 2] = (sb * sa_255 + dst[dp + 2] * da_inv + half) // out_a_255
             dst[dp + 3] = (out_a_255 + 127) // 255
+
+
+def _mix_back(rgba: bytearray, start: int, cover: bytes, old: bytes) -> None:
+    """Keep ``cover``/255 of what was drawn over ``old``, pixel by pixel."""
+    for i, c in enumerate(cover):
+        p = start + i * 4
+        o = i * 4
+        if c == 255:
+            continue
+        if c == 0:
+            rgba[p : p + 4] = old[o : o + 4]
+            continue
+        keep = rgba[p + 3] * c
+        back = old[o + 3] * (255 - c)
+        alpha = keep + back
+        if not alpha:
+            rgba[p : p + 4] = old[o : o + 4]
+            continue
+        half = alpha // 2
+        for k in range(3):
+            rgba[p + k] = (rgba[p + k] * keep + old[o + k] * back + half) // alpha
+        rgba[p + 3] = (alpha + 127) // 255
 
 
 def _slices(display_list: DisplayList, work: _Work) -> Iterator[list[object]]:
@@ -752,6 +789,290 @@ class RasterBackend:
                 x, y0, x + n, y1, (color[0], color[1], color[2], sa), clip
             )
 
+    # -- borders and rounded corners ------------------------------------
+
+    def _painter(
+        self,
+        x: int,
+        y: int,
+        clip: tuple[int, int, int, int],
+        work: _Work | None,
+    ) -> Painter:
+        """Masks of shapes on the box at ``(x, y)``, from the path rasterizer."""
+        rasterizer = self.path_rasterizer
+        kwargs = {}
+        if work is not None and getattr(rasterizer, "reports_progress", False):
+            kwargs["tick"] = work.tick
+
+        def fill(
+            path: Path, px: int, py: int, rule: str, stroke: Stroke | None
+        ) -> Mask | None:
+            if work is not None:
+                work.tick()
+            transform = Transform(1.0, 0.0, 0.0, 1.0, float(px), float(py))
+            if stroke is None:
+                mask = rasterizer.fill(path, transform, rule, clip, **kwargs)
+            else:
+                mask = rasterizer.stroke(path, transform, stroke, clip, **kwargs)
+            return check_mask(mask, clip)
+
+        return Painter(fill, x, y, clip, None if work is None else work.tick)
+
+    def _draw_square_border(
+        self,
+        cmd: DrawBorder,
+        ox: float,
+        oy: float,
+        clip: tuple[int, int, int, int],
+        colors: tuple[RGBA | None, ...],
+    ) -> None:
+        """A square border of solid sides as four rectangles."""
+        r = cmd.rect
+        x0 = _snap(r.x - ox)
+        y0 = _snap(r.y - oy)
+        x1 = _snap(r.right - ox)
+        y1 = _snap(r.bottom - oy)
+        wt = _snap(cmd.widths.top)
+        wr = _snap(cmd.widths.right)
+        wb = _snap(cmd.widths.bottom)
+        wl = _snap(cmd.widths.left)
+        ct, cr, cb, cl = colors
+        st, sr, sb, sl = cmd.styles
+
+        y_top_end = min(y1, y0 + wt)
+        y_bot_start = max(y_top_end, y1 - wb)
+        if wt > 0 and ct is not None and st not in _NO_BORDER_STYLES:
+            self._fill_rect_clipped(x0, y0, x1, y_top_end, ct, clip)
+        if wb > 0 and cb is not None and sb not in _NO_BORDER_STYLES:
+            self._fill_rect_clipped(x0, y_bot_start, x1, y1, cb, clip)
+        if wl > 0 and cl is not None and sl not in _NO_BORDER_STYLES:
+            self._fill_rect_clipped(
+                x0, y_top_end, min(x1, x0 + wl), y_bot_start, cl, clip
+            )
+        if wr > 0 and cr is not None and sr not in _NO_BORDER_STYLES:
+            self._fill_rect_clipped(
+                max(x0 + wl, x1 - wr), y_top_end, x1, y_bot_start, cr, clip
+            )
+
+    def _draw_border(
+        self,
+        cmd: DrawBorder,
+        ox: float,
+        oy: float,
+        clip: tuple[int, int, int, int],
+        work: _Work | None,
+    ) -> None:
+        """A border with corners to join: other styles, two colours or radii."""
+        r = cmd.rect
+        x0 = _snap(r.x - ox)
+        y0 = _snap(r.y - oy)
+        x1 = _snap(r.right - ox)
+        y1 = _snap(r.bottom - oy)
+        inner = (
+            max(clip[0], x0),
+            max(clip[1], y0),
+            min(clip[2], x1),
+            min(clip[3], y1),
+        )
+        if inner[2] <= inner[0] or inner[3] <= inner[1]:
+            return
+        w, h = x1 - x0, y1 - y0
+        e = cmd.widths
+        widths = (_snap(e.top), _snap(e.right), _snap(e.bottom), _snap(e.left))
+        radii = None if cmd.radii is None else fit_radii(cmd.radii, w, h)
+        if radii is None:
+            # Sides that come out solid, in one colour wherever two of them
+            # meet, need no joins.
+            colors = list(cmd.colors)
+            for side, (style, color) in enumerate(
+                zip(cmd.styles, cmd.colors, strict=True)
+            ):
+                if color is None or widths[side] <= 0 or style in _NO_BORDER_STYLES:
+                    colors[side] = None
+                    continue
+                kind, shade, _ = normalize_side(style, widths[side], color, side)
+                if kind != "solid":
+                    break
+                colors[side] = shade
+            else:
+                if all(
+                    colors[a] == colors[b]
+                    for a, b in ((0, 1), (1, 2), (2, 3), (3, 0))
+                    if widths[a] > 0 and widths[b] > 0
+                ):
+                    self._draw_square_border(cmd, ox, oy, clip, tuple(colors))
+                    return
+        tick = None if work is None else work.tick
+        layers = border_layers(
+            w,
+            h,
+            widths,
+            cmd.colors,
+            cmd.styles,
+            radii,
+            self._painter(x0, y0, inner, work),
+            (inner[0] - x0, inner[1] - y0, inner[2] - x0, inner[3] - y0),
+            tick,
+        )
+        # Every mask is made by now, so the buffer gets all of the border.
+        self._composite(layers, inner)
+
+    def _composite(
+        self, layers: list[tuple[RGBA, Mask]], clip: tuple[int, int, int, int]
+    ) -> None:
+        """Blend masks whose coverage adds up, such as the two sides of a corner.
+
+        Where masks overlap, their coverage is summed before blending, so a
+        seam lets no background through and a colour is not applied twice.
+        """
+        if len(layers) == 1:
+            self._blend_mask(layers[0][1], layers[0][0], clip)
+            return
+        rows: dict[int, list] = {}
+        for color, mask in layers:
+            for ry, row in enumerate(mask.rows):
+                if row:
+                    runs = rows.setdefault(mask.y + ry, [])
+                    for rx, n, cov in row:
+                        runs.append((mask.x + rx, n, cov, color))
+        rgba = self.rgba
+        stride = self.width * 4
+        for y, runs in rows.items():
+            runs.sort(key=lambda run: run[0])
+            first = 0
+            while first < len(runs):
+                start, end = runs[first][0], runs[first][0] + runs[first][1]
+                last = first + 1
+                while last < len(runs) and runs[last][0] < end:
+                    end = max(end, runs[last][0] + runs[last][1])
+                    last += 1
+                if last == first + 1:
+                    x, n, cov, color = runs[first]
+                    if type(cov) is int:
+                        self._fill_run((x, n, cov), y, y + 1, color, clip)
+                    else:
+                        _blend_pixels(rgba, y * stride + x * 4, cov, *color)
+                else:
+                    self._blend_sum(
+                        y * stride + start * 4, start, end, runs[first:last]
+                    )
+                first = last
+
+    def _blend_sum(self, index: int, start: int, end: int, runs: list) -> None:
+        """Blend one stretch of a row where several runs add up."""
+        sums = [[0, 0, 0, 0] for _ in range(end - start)]
+        for x, n, cov, color in runs:
+            r, g, b, a = color
+            for i in range(n):
+                c = cov if type(cov) is int else cov[i]
+                weight = c * a
+                total = sums[x - start + i]
+                total[0] += weight * r
+                total[1] += weight * g
+                total[2] += weight * b
+                total[3] += weight
+        for offset, (r, g, b, a) in enumerate(sums):
+            if a:
+                half = a // 2
+                _blend_pixels(
+                    self.rgba,
+                    index + offset * 4,
+                    b"\xff",
+                    (r + half) // a,
+                    (g + half) // a,
+                    (b + half) // a,
+                    min(255, (a + 127) // 255),
+                )
+
+    def _rounded_mask(
+        self,
+        rect: Rect,
+        radii: Radii,
+        ox: float,
+        oy: float,
+        clip: tuple[int, int, int, int],
+        work: _Work | None,
+    ) -> tuple[Mask | None, tuple[int, int, int, int]]:
+        """The coverage of a rounded rectangle and its box inside ``clip``."""
+        x0 = _snap(rect.x - ox)
+        y0 = _snap(rect.y - oy)
+        x1 = _snap(rect.right - ox)
+        y1 = _snap(rect.bottom - oy)
+        inner = (
+            max(clip[0], x0),
+            max(clip[1], y0),
+            min(clip[2], x1),
+            min(clip[3], y1),
+        )
+        if inner[2] <= inner[0] or inner[3] <= inner[1]:
+            return None, (inner[0], inner[1], inner[0], inner[1])
+        w, h = x1 - x0, y1 - y0
+        painter = self._painter(x0, y0, inner, work)
+        return painter.rounded(0, 0, w, h, fit_radii(radii, w, h)), inner
+
+    def _fill_rounded(
+        self,
+        rect: Rect,
+        radii: Radii,
+        color: RGBA,
+        ox: float,
+        oy: float,
+        clip: tuple[int, int, int, int],
+        work: _Work | None,
+    ) -> None:
+        if color[3] <= 0:
+            return
+        mask, inner = self._rounded_mask(rect, radii, ox, oy, clip, work)
+        if mask is not None:
+            self._blend_mask(mask, color, inner)
+
+    @contextmanager
+    def _rounded_clip(
+        self,
+        rect: Rect,
+        radii: Radii,
+        ox: float,
+        oy: float,
+        clip: tuple[int, int, int, int],
+        work: _Work | None,
+    ) -> Iterator[tuple[int, int, int, int]]:
+        """Clip what is drawn inside the block to a rounded rectangle.
+
+        Yields the rectangle to clip to while drawing. The pixels that the
+        curve leaves out, wholly or partly, are saved and mixed back.
+        """
+        mask, inner = self._rounded_mask(rect, radii, ox, oy, clip, work)
+        rgba = self.rgba
+        stride = self.width * 4
+        saved: list[tuple[int, int | bytes, bytes]] = []
+        x0, y0, x1, y1 = inner
+        for y in range(y0, y1):
+            row = None
+            if mask is not None and mask.y <= y < mask.y + mask.height:
+                row = mask.rows[y - mask.y]
+            at = x0
+            for rx, n, cov in row or ():
+                x = mask.x + rx  # type: ignore[union-attr]
+                if x > at:
+                    start = y * stride + at * 4
+                    saved.append((start, 0, bytes(rgba[start : start + (x - at) * 4])))
+                if cov != 255:
+                    start = y * stride + x * 4
+                    part = cov if type(cov) is bytes else bytes((cov,)) * n
+                    saved.append((start, part, bytes(rgba[start : start + n * 4])))
+                at = x + n
+            if x1 > at:
+                start = y * stride + at * 4
+                saved.append((start, 0, bytes(rgba[start : start + (x1 - at) * 4])))
+        try:
+            yield inner
+        finally:
+            for start, cov, old in saved:
+                if type(cov) is int:
+                    rgba[start : start + len(old)] = old
+                else:
+                    _mix_back(rgba, start, cov, old)
+
     def draw(
         self,
         display_list: DisplayList,
@@ -788,6 +1109,9 @@ class RasterBackend:
                 self._fill_rect_clipped(0, 0, self.width, self.height, cmd.color, clip)
             elif isinstance(cmd, FillRect):
                 r = cmd.rect
+                if cmd.radii is not None:
+                    self._fill_rounded(r, cmd.radii, cmd.color, ox, oy, clip, work)
+                    continue
                 self._fill_rect_clipped(
                     _snap(r.x - ox),
                     _snap(r.y - oy),
@@ -797,32 +1121,16 @@ class RasterBackend:
                     clip,
                 )
             elif isinstance(cmd, DrawBorder):
-                r = cmd.rect
-                x0 = _snap(r.x - ox)
-                y0 = _snap(r.y - oy)
-                x1 = _snap(r.right - ox)
-                y1 = _snap(r.bottom - oy)
-                wt = _snap(cmd.widths.top)
-                wr = _snap(cmd.widths.right)
-                wb = _snap(cmd.widths.bottom)
-                wl = _snap(cmd.widths.left)
-                ct, cr, cb, cl = cmd.colors
                 st, sr, sb, sl = cmd.styles
-
-                y_top_end = min(y1, y0 + wt)
-                y_bot_start = max(y_top_end, y1 - wb)
-                if wt > 0 and ct is not None and st not in _NO_BORDER_STYLES:
-                    self._fill_rect_clipped(x0, y0, x1, y_top_end, ct, clip)
-                if wb > 0 and cb is not None and sb not in _NO_BORDER_STYLES:
-                    self._fill_rect_clipped(x0, y_bot_start, x1, y1, cb, clip)
-                if wl > 0 and cl is not None and sl not in _NO_BORDER_STYLES:
-                    self._fill_rect_clipped(
-                        x0, y_top_end, min(x1, x0 + wl), y_bot_start, cl, clip
-                    )
-                if wr > 0 and cr is not None and sr not in _NO_BORDER_STYLES:
-                    self._fill_rect_clipped(
-                        max(x0 + wl, x1 - wr), y_top_end, x1, y_bot_start, cr, clip
-                    )
+                ct, cr, cb, cl = cmd.colors
+                if (
+                    cmd.radii is None
+                    and st == sr == sb == sl == "solid"
+                    and ct == cr == cb == cl
+                ):
+                    self._draw_square_border(cmd, ox, oy, clip, cmd.colors)
+                else:
+                    self._draw_border(cmd, ox, oy, clip, work)
             elif isinstance(cmd, DrawLine):
                 x0 = _snap(cmd.start.x - ox)
                 x1 = _snap(cmd.end.x - ox)
@@ -832,9 +1140,21 @@ class RasterBackend:
             elif isinstance(cmd, DrawText):
                 self._draw_text(cmd, ox, oy, clip, fonts)
             elif isinstance(cmd, DrawImage):
-                self._draw_image(cmd, ox, oy, clip, scale_cache, tick)
+                if cmd.radii is None:
+                    self._draw_image(cmd, ox, oy, clip, scale_cache, tick)
+                else:
+                    with self._rounded_clip(
+                        cmd.clip_rect or cmd.rect, cmd.radii, ox, oy, clip, work
+                    ) as inner:
+                        self._draw_image(cmd, ox, oy, inner, scale_cache, tick)
             elif isinstance(cmd, DrawTiledImage):
-                self._draw_tiled_image(cmd, ox, oy, clip, scale_cache, tick)
+                if cmd.radii is None or cmd.clip_rect is None:
+                    self._draw_tiled_image(cmd, ox, oy, clip, scale_cache, tick)
+                else:
+                    with self._rounded_clip(
+                        cmd.clip_rect, cmd.radii, ox, oy, clip, work
+                    ) as inner:
+                        self._draw_tiled_image(cmd, ox, oy, inner, scale_cache, tick)
             elif isinstance(cmd, DrawPath):
                 self._draw_path(cmd, ox, oy, clip, work)
             elif isinstance(cmd, PushClip):

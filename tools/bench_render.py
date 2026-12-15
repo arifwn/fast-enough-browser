@@ -9,6 +9,7 @@ inline styling) and times each stage separately, best of three runs.
 from __future__ import annotations
 
 import argparse
+import base64
 import cProfile
 import io
 import math
@@ -239,6 +240,48 @@ def _bench_paths() -> None:
         runs=1,
     )
     print(f"Path ring:   {ring_t * 1000:7.1f} ms ({n:,} segments, 1024x768)")
+
+
+def _bench_borders() -> None:
+    """Rounded dotted borders, round avatars and outlines (step 6d-2a)."""
+    png = renderer.encode_png(32, 32, bytes((40, 90, 160, 255)) * (32 * 32))
+    src = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+    cases = (
+        (
+            "dotted",
+            "width:40px;height:20px;border:3px dotted #246;border-radius:8px",
+            "",
+        ),
+        ("avatars", "width:32px;height:32px", f'<img src="{src}">'),
+        (
+            "outlines",
+            "width:40px;height:20px;outline:2px solid #246;outline-offset:2px",
+            "",
+        ),
+    )
+    for name, css_text, inner in cases:
+        html = (
+            "<!doctype html><style>body{margin:8px;line-height:0}"
+            f".b{{display:inline-block;margin:4px;{css_text}}}"
+            "img{width:32px;height:32px;border-radius:50%}</style>"
+            + f'<div class="b">{inner}</div>'
+            * 1000
+        )
+        page = renderer.Page(dom.parse(html), viewport_width=1024.0)
+        height = int(page.content_size().height) + 1
+        page.display_list()
+
+        def run(page=page, height=height):
+            target = renderer.RasterBackend(1024, height)
+            page.paint(target)
+            return target
+
+        elapsed, target = _best_of(run)
+        entries, _, hits, misses = target.path_rasterizer.cache_info()
+        print(
+            f"Borders {name + ':':9} {elapsed * 1000:7.2f} ms (1,000 boxes, 1024x{height};"
+            f" mask cache {entries} entries, {hits:,} hits, {misses} misses)"
+        )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -621,6 +664,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Grid:        {grid_t * 1000:7.2f} ms (areas + 180 cards + 40 nested)")
 
     _bench_paths()
+    _bench_borders()
 
     if args.profile or layout_t > cascade_t or text_t > cascade_t:
         print("\nProfiling layout + text render:")

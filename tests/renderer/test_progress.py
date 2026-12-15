@@ -675,3 +675,46 @@ def test_stroke_reports_while_building_joins(monkeypatch):
     total = run(seen.append)
     assert total > 2 * pieces
     assert any(pieces < n < total for n in seen)
+
+
+# --- borders, radii and outlines (step 6d-2a) -------------------------------------------
+def _border_page(events=None):
+    page = _PathPage(dom.parse("<p>x</p>"), progress=events)
+    source = Page(
+        dom.parse(
+            "<!DOCTYPE html><style>body{margin:0}div{width:14px;height:9px;margin:1px}"
+            "</style>"
+            '<div style="border:3px dotted red;border-radius:5px"></div>'
+            '<div style="border:4px groove #888;outline:2px dashed blue"></div>'
+            '<div style="background:red;border-radius:50%"></div>'
+            '<div style="border-top:5px double green;border-left:5px solid blue"></div>'
+        ),
+        viewport_width=40,
+    )
+    page.commands = source.display_list()
+    return page
+
+
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_borders_cancel_at_every_report(make_events, every_report, error):
+    from fastenough.renderer import BuiltinPathRasterizer
+
+    expected = _paint_path_page(_border_page(), BuiltinPathRasterizer())
+    all_events = make_events()
+    _paint_path_page(_border_page(all_events), BuiltinPathRasterizer())
+    total = len(all_events.events)
+    assert total > 4
+    for n in range(1, total + 1):
+        events = make_events(n, error)
+        rasterizer = BuiltinPathRasterizer()
+        page = _border_page(events)
+        target = RasterBackend(40, 40, path_rasterizer=rasterizer)
+        try:
+            page.paint(target)
+        except error as caught:
+            assert caught is events.raised  # noqa: PT017
+            events.cancel_at = None
+            target = RasterBackend(40, 40, path_rasterizer=rasterizer)
+            page.paint(target)
+        events.finish()
+        assert bytes(target.rgba) == expected, n
