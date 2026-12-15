@@ -188,6 +188,64 @@ def test_a_top_group_holds_its_descendants_and_nests():
     assert tops["d"] == line.rect.height - 8
 
 
+@pytest.mark.parametrize(
+    ("html", "top", "height"),
+    [
+        # Chrome sizes the line without the parent's shift, then moves the
+        # group by it, so the box sticks out of the line.
+        (
+            (
+                "<span style='vertical-align:5px;font-size:14px'>"
+                "<i style='height:55px;vertical-align:bottom'></i>x</span>"
+            ),
+            -5,
+            55,
+        ),
+        (
+            (
+                "<span style='vertical-align:5px'>"
+                "<i style='height:55px;vertical-align:top'></i>x</span>"
+            ),
+            -5,
+            55,
+        ),
+        (
+            (
+                "<span style='vertical-align:5px;font-size:14px'>"
+                "<i style='height:55px;margin:5px 0;vertical-align:bottom'></i>x</span>"
+            ),
+            0,
+            65,
+        ),
+        (
+            (
+                "<span style='vertical-align:bottom;font-size:14px;line-height:normal'>"
+                "<span style='vertical-align:sub'>"
+                "<i style='height:36px;vertical-align:bottom'></i>x</span></span>"
+            ),
+            3.8,
+            36,
+        ),
+    ],
+)
+def test_a_top_or_bottom_box_keeps_its_parents_shift(html, top, height):
+    (line,) = _lines(f"<div style='line-height:1'>{html}</div>")
+    box = next(f for f in line.fragments if not f.text)
+    assert box.box.border_box.y - line.rect.y == pytest.approx(top, abs=0.01)
+    assert line.rect.height == pytest.approx(height, abs=0.01)
+
+
+@pytest.mark.parametrize("value", ["1e308px", "-1e308px", "1e300%"])
+def test_a_huge_shift_stays_finite(value):
+    html = (
+        f"<p>a<span style='vertical-align:{value}'>b"
+        f"<span style='vertical-align:{value}'>c</span></span></p><p>d</p>"
+    )
+    for line in _lines(html):
+        for fragment in line.fragments:
+            assert abs(fragment.baseline) < 1e9
+
+
 def test_middle_without_an_x_height_takes_half_the_font_size():
     html = "<div>x<i style='height:10px;vertical-align:middle'></i></div>"
     (line,) = _lines(html, measurer=Fixed(x_height=False))
@@ -373,6 +431,20 @@ def test_raster_draws_letter_spacing():
 )
 def test_text_mode_snaps_spacing(html, rows):
     assert _text(html).strip("\n") == rows
+
+
+@pytest.mark.parametrize("value", ["1e308px", "-1e308px", "1e300%", "1e8px"])
+@pytest.mark.parametrize("name", ["letter-spacing", "word-spacing"])
+def test_a_huge_spacing_renders(name, value):
+    html = (
+        f"<p style='{name}:{value}'>abc def</p>"
+        f"<p style='text-align:justify;{name}:{value}'>{'a b ' * 30}</p>"
+    )
+    page = renderer.Page(dom.parse(html))
+    grid = renderer.TextBackend(columns=30).render(page)
+    assert grid.width <= 10_000
+    canvas = renderer.RasterBackend(300, 100)
+    canvas.draw(page.display_list(width=300))
 
 
 def test_max_content_never_wraps_its_text():

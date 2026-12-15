@@ -9,6 +9,7 @@ and ``overflow-wrap`` / ``force_wrap``). Text widths come from the
 
 from __future__ import annotations
 
+import math
 import unicodedata
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -140,6 +141,9 @@ def _inline_box_extents(
     return fm.ascent + half_leading, fm.descent + half_leading
 
 
+_MAX_SHIFT = float(2**25)
+
+
 def _baseline_shift(
     value: Any,
     parent_style: Mapping[str, Any],
@@ -169,7 +173,12 @@ def _baseline_shift(
         if value == "text-top":
             return ascent - fm.ascent
         return fm.descent - descent  # text-bottom
-    return -_resolve_length_pct(value, measurer.line_height(style))
+    shift = -_resolve_length_pct(value, measurer.line_height(style))
+    # Chrome's layout units end at 2**25 px; past them a nest of shifts adds
+    # up to infinity.
+    if math.isnan(shift):
+        return 0.0
+    return max(-_MAX_SHIFT, min(shift, _MAX_SHIFT))
 
 
 def _align_line(
@@ -197,9 +206,10 @@ def _align_line(
         return ext
 
     above, below = extents(block_style)
-    # [highest top, lowest bottom, "top" or "bottom"] around the group's
-    # baseline; group 0 is the strut's.
-    groups: list[list[Any]] = [[-above, below, None]]
+    # [highest top, lowest bottom, "top" or "bottom", shift] around the
+    # group's baseline; group 0 is the strut's. Chrome moves a group by the
+    # shift its box had in its parent's group, after the line is sized.
+    groups: list[list[Any]] = [[-above, below, None, 0.0]]
     root = (0, 0.0, block_style)
     # id(inline box) -> (group, offset from the group's baseline, style)
     placed: dict[int, tuple[int, float, Mapping[str, Any]]] = {}
@@ -216,10 +226,10 @@ def _align_line(
         descent: float,
     ) -> tuple[int, float, Mapping[str, Any]]:
         value = style["vertical-align"]
-        if value == "top" or value == "bottom":
-            groups.append([-ascent, descent, value])
-            return len(groups) - 1, 0.0, style
         group, offset, parent_style = parent
+        if value == "top" or value == "bottom":
+            groups.append([-ascent, descent, value, offset])
+            return len(groups) - 1, 0.0, style
         offset += measurer.snap_block(
             _baseline_shift(value, parent_style, ascent, descent, style, measurer)
         )
@@ -258,7 +268,7 @@ def _align_line(
 
     root_height = groups[0][1] - groups[0][0]
     tallest = {"top": 0.0, "bottom": 0.0}
-    for low, high, edge in groups[1:]:
+    for low, high, edge, _shift in groups[1:]:
         tallest[edge] = max(tallest[edge], high - low)
     height = max(root_height, tallest["top"], tallest["bottom"])
     # Chrome: the tallest group decides where the rest goes; ``top`` wins a
@@ -268,8 +278,8 @@ def _align_line(
     else:
         baseline = -groups[0][0]
     bases = [
-        baseline if edge is None else -low if edge == "top" else height - high
-        for low, high, edge in groups
+        baseline if edge is None else (-low if edge == "top" else height - high) + shift
+        for low, high, edge, shift in groups
     ]
     box_offsets = {
         key: bases[group] + offset - baseline

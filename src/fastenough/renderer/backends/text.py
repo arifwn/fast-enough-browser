@@ -450,14 +450,24 @@ def _format_text_for_marker(marker: MarkerBox, ascii_mode: bool) -> str:
     return marker.text
 
 
-def _spaced_cells(text: str, letter: int, word: int) -> str:
+def _spaced_cells(text: str, letter: float, word: float, limit: int) -> str:
     """``text`` with ``letter`` empty cells after every cluster and ``word``
-    more after every space; negative spacing adds none."""
-    letter, word = max(0, letter), max(0, word)
-    return "".join(
-        cluster + " " * (letter + (word if cluster in (" ", "\xa0") else 0))
-        for cluster in split_clusters(text)
-    )
+    more after every space; negative spacing adds none.
+
+    Stops once the result is ``limit`` cells long: what lies past the grid's
+    edge is never drawn, and a huge spacing must not build a huge string.
+    """
+    letter = int(min(max(0.0, letter), limit))
+    word = int(min(max(0.0, word), limit))
+    parts: list[str] = []
+    length = 0
+    for cluster in split_clusters(text):
+        gap = letter + (word if cluster in (" ", "\xa0") else 0)
+        parts.append(cluster + " " * gap)
+        length += len(cluster) + gap
+        if length >= limit:
+            break
+    return "".join(parts)
 
 
 def _format_marker_fragment_text(
@@ -1591,7 +1601,7 @@ class TextBackend:
                         letter, word = text_spacing(fstyle, self._measurer)
                         if letter or word:
                             text = _spaced_cells(
-                                text, int(letter // cw), int(word // cw)
+                                text, letter // cw, word // cw, max(0, grid_width - c)
                             )
 
                     _draw_text(

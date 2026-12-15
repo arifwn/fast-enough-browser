@@ -81,14 +81,23 @@ def preserves_newlines(collapse: str) -> bool:
     return collapse in _PRESERVE_NEWLINES
 
 
+# Chrome's layout units end at 2**25 px. A spacing past it would make the
+# sum of a line's advances infinite.
+_MAX_SPACING = float(2**25)
+
+
 def _spacing_length(value: Any, font_size: float) -> float:
     if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, values.Percentage):
-        return value.value / 100.0 * font_size
-    if isinstance(value, values.Calc):
-        return float(value.resolve(font_size))
-    return 0.0  # normal
+        length = float(value)
+    elif isinstance(value, values.Percentage):
+        length = value.value / 100.0 * font_size
+    elif isinstance(value, values.Calc):
+        length = float(value.resolve(font_size))
+    else:
+        return 0.0  # normal
+    if math.isnan(length):
+        return 0.0
+    return max(-_MAX_SPACING, min(length, _MAX_SPACING))
 
 
 def text_spacing(
