@@ -31,6 +31,7 @@ from ..boxes import (
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
 from ._lengths import has_percentage as _has_percentage
+from ._ratio import h_to_w, style_ratio, w_to_h
 from .control import (
     center_offset,
     control_baseline,
@@ -335,6 +336,59 @@ def _resolve_width_keyword(
     return resolve_fit_content(intrinsic, avail)
 
 
+def _ratio_width_terms(
+    box: BlockBox,
+    style: Mapping[str, Any],
+    containing_width: float,
+    parent_def_h: float | None,
+    measurer: TextMeasurer,
+    chrome_h: float,
+) -> tuple[float | None, float, float | None] | None:
+    """What ``aspect-ratio`` says about the width of a box whose width is
+    ``auto``: ``(width, min width, max width)`` in content-box pixels, or
+    ``None`` when there is no usable ratio.
+
+    With a definite height the width follows from it (the first term). With
+    an ``auto`` height the ratio carries ``min-height`` and ``max-height`` over
+    to the width (the other two terms; CSS Box Sizing 4 §5.1).
+    """
+    if box.table_role is not None:
+        return None
+    ratio = style_ratio(style)
+    if ratio is None:
+        return None
+    pad_v = max(
+        0.0,
+        measurer.snap_block(_resolve_length(style["padding-top"], containing_width)),
+    ) + max(
+        0.0,
+        measurer.snap_block(_resolve_length(style["padding-bottom"], containing_width)),
+    )
+    bor_v = max(0.0, measurer.snap_block(float(style["border-top-width"]))) + max(
+        0.0, measurer.snap_block(float(style["border-bottom-width"]))
+    )
+    chrome_v = pad_v + bor_v
+    border_box = style["box-sizing"] == "border-box"
+    definite_h, min_h, max_h = _vertical_sizes(style, parent_def_h, measurer, chrome_v)
+    if definite_h is not None:
+        if max_h is not None:
+            definite_h = min(definite_h, max_h)
+        definite_h = max(definite_h, min_h)
+        width = h_to_w(ratio, definite_h, chrome_h, chrome_v, border_box)
+        return measurer.snap_inline(width), 0.0, None
+    low = (
+        measurer.snap_inline(h_to_w(ratio, min_h, chrome_h, chrome_v, border_box))
+        if min_h > 0.0
+        else 0.0
+    )
+    high = (
+        None
+        if max_h is None
+        else measurer.snap_inline(h_to_w(ratio, max_h, chrome_h, chrome_v, border_box))
+    )
+    return None, low, high
+
+
 def _compute_horizontal_geometry(
     box: BlockBox,
     style: Mapping[str, Any],
@@ -343,6 +397,7 @@ def _compute_horizontal_geometry(
     intrinsic_cache: dict[int, IntrinsicSizes],
     eq_width: float | None = None,
     parent_dir: str = "ltr",
+    parent_def_h: float | None = None,
 ) -> tuple[float, float, float, float, float, float, float]:
     """Compute horizontal padding, borders, margins, and content width.
 
@@ -437,6 +492,19 @@ def _compute_horizontal_geometry(
             xw -= pad_h + bor_h
         max_w = max(0.0, xw)
 
+    if raw_w == "auto" and style["aspect-ratio"] != "auto":
+        terms = _ratio_width_terms(
+            box, style, containing_width, parent_def_h, measurer, pad_h + bor_h
+        )
+        if terms is not None:
+            ratio_w, low, high = terms
+            if ratio_w is not None:
+                spec_w = ratio_w
+            else:
+                min_w = max(min_w, low)
+                if high is not None:
+                    max_w = high if max_w is None else min(max_w, high)
+
     direction = parent_dir
     eq = containing_width if eq_width is None else eq_width
 
@@ -463,6 +531,7 @@ def _compute_inline_block_horizontal_geometry(
     containing_width: float,
     measurer: TextMeasurer,
     intrinsic_cache: dict[int, IntrinsicSizes],
+    parent_def_h: float | None = None,
 ) -> tuple[float, float, float, float, float, float, float]:
     """Compute horizontal geometry for an ``inline-block`` (CSS 2.2 §10.3.9)."""
     pad_l = max(
@@ -494,7 +563,14 @@ def _compute_inline_block_horizontal_geometry(
     is_border_box = style["box-sizing"] == "border-box"
 
     raw_w = style["width"]
-    if raw_w == "auto" or raw_w == "fit-content":
+    terms = None
+    if raw_w == "auto" and style["aspect-ratio"] != "auto":
+        terms = _ratio_width_terms(
+            box, style, containing_width, parent_def_h, measurer, pad_h + bor_h
+        )
+    if terms is not None and terms[0] is not None:
+        content_w = terms[0]
+    elif raw_w == "auto" or raw_w == "fit-content":
         content_w = _resolve_width_keyword(
             "fit-content",
             box,
@@ -565,6 +641,12 @@ def _compute_inline_block_horizontal_geometry(
                 mw -= pad_h + bor_h
             min_w = max(0.0, mw)
         content_w = max(content_w, min_w)
+
+    if terms is not None and terms[0] is None:
+        # The ratio carries ``min-height`` and ``max-height`` to the width.
+        if terms[2] is not None:
+            content_w = min(content_w, terms[2])
+        content_w = max(content_w, terms[1])
 
     return pad_l, pad_r, bor_l, bor_r, ml, content_w, mr
 
@@ -679,22 +761,38 @@ def _resolve_vertical_box_props(
         else measurer.snap_block(_resolve_length(raw_mb, containing_width))
     )
 
-    is_border_box = style["box-sizing"] == "border-box"
     vert_chrome = st.pad_t + st.pad_b + st.bor_t + st.bor_b
+    st.definite_h, st.min_h, st.max_h = _vertical_sizes(
+        style, parent_definite_h, measurer, vert_chrome
+    )
+    if style["aspect-ratio"] != "auto":
+        _apply_ratio_height(st, style, vert_chrome, measurer)
 
+
+def _vertical_sizes(
+    style: Mapping[str, Any],
+    parent_definite_h: float | None,
+    measurer: TextMeasurer,
+    vert_chrome: float,
+) -> tuple[float | None, float, float | None]:
+    """The content-box ``height`` (``None`` when it is not definite),
+    ``min-height`` and ``max-height`` (``None`` for ``none``)."""
+    is_border_box = style["box-sizing"] == "border-box"
+    definite_h: float | None
+    max_h: float | None
     raw_h = style["height"]
     if (
         raw_h == "auto"
         or raw_h in _SIZING_KEYWORDS
         or (_has_percentage(raw_h) and parent_definite_h is None)
     ):
-        st.definite_h = None
+        definite_h = None
     else:
         basis = parent_definite_h if parent_definite_h is not None else 0.0
         h = measurer.snap_block(_resolve_length(raw_h, basis))
         if is_border_box:
             h -= vert_chrome
-        st.definite_h = max(0.0, h)
+        definite_h = max(0.0, h)
 
     raw_min_h = style["min-height"]
     if (
@@ -702,13 +800,13 @@ def _resolve_vertical_box_props(
         or raw_min_h in _SIZING_KEYWORDS
         or (_has_percentage(raw_min_h) and parent_definite_h is None)
     ):
-        st.min_h = 0.0
+        min_h = 0.0
     else:
         basis = parent_definite_h if parent_definite_h is not None else 0.0
         mh = measurer.snap_block(_resolve_length(raw_min_h, basis))
         if is_border_box:
             mh -= vert_chrome
-        st.min_h = max(0.0, mh)
+        min_h = max(0.0, mh)
 
     raw_max_h = style["max-height"]
     if (
@@ -716,13 +814,52 @@ def _resolve_vertical_box_props(
         or raw_max_h in _SIZING_KEYWORDS
         or (_has_percentage(raw_max_h) and parent_definite_h is None)
     ):
-        st.max_h = None
+        max_h = None
     else:
         basis = parent_definite_h if parent_definite_h is not None else 0.0
         xh = measurer.snap_block(_resolve_length(raw_max_h, basis))
         if is_border_box:
             xh -= vert_chrome
-        st.max_h = max(0.0, xh)
+        max_h = max(0.0, xh)
+    return definite_h, min_h, max_h
+
+
+def _apply_ratio_height(
+    st: _BlockState,
+    style: Mapping[str, Any],
+    vert_chrome: float,
+    measurer: TextMeasurer,
+) -> None:
+    """``aspect-ratio`` on a box with an ``auto`` height: the height follows
+    from the width the box got (CSS Box Sizing 4 §5.1).
+
+    Unless ``min-height`` is set or the box scrolls, its automatic minimum
+    height is its content (a floor under the ratio height, which ``max-height``
+    still caps), so a ratio box grows with what it holds.
+    """
+    box = st.box
+    if st.definite_h is not None or not isinstance(box, BlockBox):
+        return
+    if box.table_role is not None:
+        return
+    ratio = style_ratio(style)
+    if ratio is None:
+        return
+    horizontal = st.pad_l + st.pad_r + st.bor_l + st.bor_r
+    height = w_to_h(
+        ratio,
+        st.content_w,
+        horizontal,
+        vert_chrome,
+        style["box-sizing"] == "border-box",
+    )
+    height = measurer.snap_block(height)
+    if style["min-height"] == "auto" and style["overflow-y"] == "visible":
+        if st.max_h is not None:
+            height = min(height, st.max_h)
+        st.min_h = max(st.min_h, height)
+    else:
+        st.definite_h = height
 
 
 def _apply_height_quirks(
@@ -1383,6 +1520,7 @@ def _new_state(
         measurer,
         ctx.intrinsic_cache,
         parent_dir=parent_dir,
+        parent_def_h=parent_def_h,
     )
     st.pad_l, st.pad_r, st.bor_l, st.bor_r = pad_l, pad_r, bor_l, bor_r
     st.mar_l, st.mar_r, st.content_w = ml, mr, cw
@@ -2157,7 +2295,12 @@ def _frame(
         if box.is_inline_block or box.is_float or box.is_legend:
             pad_l, pad_r, bor_l, bor_r, ml, cw, mr = (
                 _compute_inline_block_horizontal_geometry(
-                    box, style, containing_w, measurer, intrinsic_cache
+                    box,
+                    style,
+                    containing_w,
+                    measurer,
+                    intrinsic_cache,
+                    parent_def_h,
                 )
             )
         else:
@@ -2169,6 +2312,7 @@ def _frame(
                 intrinsic_cache,
                 eq_width if box is root else None,
                 parent_dir,
+                parent_def_h,
             )
         st.pad_l = pad_l
         st.pad_r = pad_r

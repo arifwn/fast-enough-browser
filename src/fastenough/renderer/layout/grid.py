@@ -13,6 +13,7 @@ from ..boxes import BlockBox, Box, ReplacedBox
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
 from ._lengths import has_percentage
+from ._ratio import style_ratio
 from .flex import (
     _clamp,
     _measure_item,
@@ -1589,14 +1590,40 @@ def _item_h_contrib(
         intr = compute_intrinsic_sizes(item, measurer, intrinsic_cache)
         min_c, max_c = intr.min_content, intr.max_content
 
+    # A stretched size does not feed the track sizing (it is cyclic).
+    stretched = getattr(ist, "stretched", ())
     spec_w = _resolve_size_kw_or_len(
-        ist["width"], container_w, h_chrome, is_bb, measurer, horizontal=True
+        "auto" if "width" in stretched else ist["width"],
+        container_w,
+        h_chrome,
+        is_bb,
+        measurer,
+        horizontal=True,
+        item=item,
+        cache=intrinsic_cache,
+        avail=None if container_w is None else container_w - h_chrome - mar_sum,
     )
     min_w = _resolve_size_kw_or_len(
-        ist["min-width"], container_w, h_chrome, is_bb, measurer, horizontal=True
+        "auto" if "min-width" in stretched else ist["min-width"],
+        container_w,
+        h_chrome,
+        is_bb,
+        measurer,
+        horizontal=True,
+        item=item,
+        cache=intrinsic_cache,
+        avail=None if container_w is None else container_w - h_chrome - mar_sum,
     ) or fieldset_min_width(item, ist["min-width"], measurer, intrinsic_cache)
     max_w = _resolve_size_kw_or_len(
-        ist["max-width"], container_w, h_chrome, is_bb, measurer, horizontal=True
+        "none" if "max-width" in stretched else ist["max-width"],
+        container_w,
+        h_chrome,
+        is_bb,
+        measurer,
+        horizontal=True,
+        item=item,
+        cache=intrinsic_cache,
+        avail=None if container_w is None else container_w - h_chrome - mar_sum,
     )
 
     if spec_w is not None:
@@ -2224,6 +2251,9 @@ def layout_grid_container(
             gs.is_bb,
             measurer,
             horizontal=True,
+            item=item,
+            cache=ctx.intrinsic_cache,
+            avail=col_area_w - gs.h_chrome - (gs.mar_l or 0.0) - (gs.mar_r or 0.0),
         )
         min_w = _resolve_size_kw_or_len(
             istyle["min-width"],
@@ -2232,6 +2262,9 @@ def layout_grid_container(
             gs.is_bb,
             measurer,
             horizontal=True,
+            item=item,
+            cache=ctx.intrinsic_cache,
+            avail=col_area_w - gs.h_chrome - (gs.mar_l or 0.0) - (gs.mar_r or 0.0),
         ) or fieldset_min_width(
             item, istyle["min-width"], measurer, ctx.intrinsic_cache
         )
@@ -2242,6 +2275,9 @@ def layout_grid_container(
             gs.is_bb,
             measurer,
             horizontal=True,
+            item=item,
+            cache=ctx.intrinsic_cache,
+            avail=col_area_w - gs.h_chrome - (gs.mar_l or 0.0) - (gs.mar_r or 0.0),
         )
         mar_l_val = gs.mar_l or 0.0
         mar_r_val = gs.mar_r or 0.0
@@ -2462,7 +2498,14 @@ def layout_grid_container(
             and gs.mar_b is not None
             and (
                 a_kw == "stretch"
-                or (a_kw == "normal" and not isinstance(gs.box, ReplacedBox))
+                or (
+                    a_kw == "normal"
+                    and not isinstance(gs.box, ReplacedBox)
+                    # An item with a ratio keeps the height its width gives it.
+                    and (
+                        istyle["aspect-ratio"] == "auto" or style_ratio(istyle) is None
+                    )
+                )
             )
         )
         if spec_h is not None:

@@ -11,6 +11,7 @@ from ..boxes import BlockBox, Box, ReplacedBox
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
 from ._lengths import has_percentage, resolve_non_pct_length
+from ._ratio import h_to_w, style_ratio
 from .intrinsic import (
     IntrinsicSizes,
     compute_intrinsic_sizes,
@@ -84,9 +85,31 @@ def _resolve_size_kw_or_len(
     measurer: TextMeasurer,
     *,
     horizontal: bool,
+    item: Box | None = None,
+    cache: dict[int, IntrinsicSizes] | None = None,
+    avail: float | None = None,
 ) -> float | None:
-    """Resolve a definite length/percentage size to content-box px, or ``None``."""
-    if raw in ("auto", "none", "content", "min-content", "max-content", "fit-content"):
+    """Resolve a definite length/percentage size to content-box px, or ``None``.
+
+    With ``item`` and ``cache`` a width keyword (``min-content``,
+    ``max-content``, ``fit-content``) of the item resolves to its content size,
+    ``fit-content`` against ``avail`` (the room left for the content, the
+    item's own when ``None``); the block axis keywords behave as ``auto``.
+    """
+    if raw in ("min-content", "max-content", "fit-content"):
+        if not horizontal or item is None or cache is None:
+            return None
+        if isinstance(item, ReplacedBox):
+            return None
+        intrinsic = compute_intrinsic_sizes(item, measurer, cache)
+        if raw == "min-content":
+            return intrinsic.min_content
+        if raw == "max-content":
+            return intrinsic.max_content
+        if avail is None:
+            return intrinsic.max_content
+        return resolve_fit_content(intrinsic, max(0.0, avail))
+    if raw in ("auto", "none", "content"):
         return None
     if has_percentage(raw):
         if basis is None:
@@ -637,6 +660,9 @@ def layout_flex_container(
                 is_bb,
                 measurer,
                 horizontal=not is_row,
+                item=item,
+                cache=ctx.intrinsic_cache,
+                avail=container_w - ist.cross_chrome - cross_mar_sum,
             )
             or (
                 None
@@ -654,6 +680,9 @@ def layout_flex_container(
             is_bb,
             measurer,
             horizontal=not is_row,
+            item=item,
+            cache=ctx.intrinsic_cache,
+            avail=container_w - ist.cross_chrome - cross_mar_sum,
         )
         spec_cross = _resolve_size_kw_or_len(
             raw_cross_spec,
@@ -662,6 +691,9 @@ def layout_flex_container(
             is_bb,
             measurer,
             horizontal=not is_row,
+            item=item,
+            cache=ctx.intrinsic_cache,
+            avail=container_w - ist.cross_chrome - cross_mar_sum,
         )
         ist.spec_cross = (
             _clamp(spec_cross, ist.min_cross, ist.max_cross)
@@ -693,6 +725,13 @@ def layout_flex_container(
             is_bb,
             measurer,
             horizontal=is_row,
+            item=item,
+            cache=ctx.intrinsic_cache,
+            avail=(
+                None
+                if container_main_def is None
+                else container_main_def - ist.main_chrome - main_mar_sum
+            ),
         )
 
         intr: IntrinsicSizes | None = None
@@ -763,7 +802,33 @@ def layout_flex_container(
                 ist.base_size = rep_main
             else:
                 assert intr is not None
-                if effective_basis == "min-content":
+                ratio_main = None
+                if effective_basis == "auto" and istyle["aspect-ratio"] != "auto":
+                    # Flexbox 1 §9.2: a definite cross size and a ratio give
+                    # the flex base size.
+                    ratio = style_ratio(istyle)
+                    cross: float | None = None
+                    if ist.spec_cross is not None:
+                        cross = ist.spec_cross
+                    elif (
+                        is_single_line
+                        and container_def_h is not None
+                        and ist.can_stretch
+                    ):
+                        cross = _clamp(
+                            max(
+                                0.0, container_def_h - ist.cross_chrome - cross_mar_sum
+                            ),
+                            ist.min_cross,
+                            ist.max_cross,
+                        )
+                    if ratio is not None and cross is not None:
+                        ratio_main = h_to_w(
+                            ratio, cross, ist.main_chrome, ist.cross_chrome, is_bb
+                        )
+                if ratio_main is not None:
+                    ist.base_size = measurer.snap_inline(ratio_main)
+                elif effective_basis == "min-content":
                     ist.base_size = intr.min_content
                 elif (
                     effective_basis == "fit-content" and container_main_def is not None
@@ -795,6 +860,13 @@ def layout_flex_container(
                     is_bb,
                     measurer,
                     horizontal=is_row,
+                    item=item,
+                    cache=ctx.intrinsic_cache,
+                    avail=(
+                        None
+                        if container_main_def is None
+                        else container_main_def - ist.main_chrome - main_mar_sum
+                    ),
                 )
                 or (
                     fieldset_min_width(
@@ -848,6 +920,13 @@ def layout_flex_container(
                     is_bb,
                     measurer,
                     horizontal=is_row,
+                    item=item,
+                    cache=ctx.intrinsic_cache,
+                    avail=(
+                        None
+                        if container_main_def is None
+                        else container_main_def - ist.main_chrome - main_mar_sum
+                    ),
                 )
                 auto_min = (
                     content_sugg if spec_sugg is None else min(content_sugg, spec_sugg)

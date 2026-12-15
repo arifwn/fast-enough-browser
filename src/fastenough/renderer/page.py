@@ -406,6 +406,7 @@ class Page:
                 image_loader=self._load_image if load_images else None,
                 image_types=self._image_types(),
                 cells=isinstance(m, CellMeasurer),
+                ascii=isinstance(m, CellMeasurer) and m.ascii,
                 work=work,
             )
         with _work(reporter, "layout", self.url) as work:

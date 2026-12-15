@@ -1642,7 +1642,13 @@ def _parse_flex_basis(items):
     return _length_percentage(
         allow_auto=True,
         allow_negative=False,
-        keywords=("min-content", "max-content", "fit-content", "content"),
+        keywords=(
+            "min-content",
+            "max-content",
+            "fit-content",
+            "content",
+            *_STRETCH_KEYWORDS,
+        ),
     )(items)
 
 
@@ -2612,6 +2618,10 @@ def _compute_length(value, context):
         return _calc.compute(value, _length_resolver(context), None)
     return value
 
+
+# CSS Sizing 4's stretch-fit size, and the name Chrome gave it first: two
+# keywords, each kept as written (``-moz-available`` is not one of them).
+_STRETCH_KEYWORDS = ("stretch", "-webkit-fill-available")
 
 _SIZE_ALIASES = (
     "-webkit-min-content",
@@ -5108,11 +5118,24 @@ def _build_longhands():
     size = _length_percentage(
         allow_auto=True,
         allow_negative=False,
-        keywords=("min-content", "max-content", "fit-content", *_SIZE_ALIASES),
+        keywords=(
+            "min-content",
+            "max-content",
+            "fit-content",
+            *_STRETCH_KEYWORDS,
+            *_SIZE_ALIASES,
+        ),
     )
     max_size = _length_percentage(
         allow_negative=False,
-        keywords=("none", "min-content", "max-content", "fit-content", *_SIZE_ALIASES),
+        keywords=(
+            "none",
+            "min-content",
+            "max-content",
+            "fit-content",
+            *_STRETCH_KEYWORDS,
+            *_SIZE_ALIASES,
+        ),
     )
     add(_property("width", False, "auto", size, _compute_length_percentage))
     add(_property("height", False, "auto", size, _compute_length_percentage))

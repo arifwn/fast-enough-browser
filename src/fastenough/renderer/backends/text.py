@@ -837,7 +837,7 @@ class TextBackend:
             )
         self.max_cells = max_cells
         self.max_image_cells = max_image_cells
-        self._measurer = CellMeasurer()
+        self._measurer = CellMeasurer(ascii=ascii)
 
     def render(self, page: Page) -> TextGrid:
         """Lay out ``page`` at ``columns * 8`` CSS px and build a :class:`TextGrid`."""

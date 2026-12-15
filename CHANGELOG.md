@@ -9,11 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Counters:** `counter()`, `counters()`, `counter-reset`, `counter-increment` and `counter-set` work in `content` and `::marker`, with the predefined counter styles of CSS Counter Styles 3 (roman, alphabetic, Greek, Armenian, Georgian, Hebrew, the Indic and other digit sets, the Japanese kana, the CJK ones and the bullets). List markers use the same formatter, so `list-style-type` now covers all of them, and `list-style-type: "<string>"` shows its string.
+- **`aspect-ratio`** in layout: blocks, floats, inline-blocks, absolutely positioned boxes, flex and grid items, replaced elements (`<img width height>` included) and intrinsic sizes.
+- **`stretch` and `-webkit-fill-available`** in `width`, `height`, `min-*`, `max-*` and `flex-basis` (and their logical twins), in `css` and in layout.
+- **Sizing keywords on flex and grid items:** `min-content`, `max-content` and `fit-content` in `width`, `min-width` and `max-width` now take effect.
 - **Inline text CSS:** `vertical-align` on inline content, `letter-spacing` and `word-spacing`, `white-space-collapse`, `text-wrap` (with `balance`), `text-overflow: ellipsis` and `-webkit-line-clamp`. `DrawText.letter_spacing`.
 - **WebP images:** a pure Python decoder for lossy, lossless and transparent WebP, and the first frame of an animated one. `decode_webp`, `WebpDecoder`. Pages show WebP images and choose `<source type="image/webp">`.
 
 ### Changed
 
+- `list-item` is an ordinary counter: it starts in the element that resets it and ends where its scope does, so a `<li>` outside a list restarts at 1 instead of continuing a document-wide count, and `counter-reset` on any element (not only `ul`, `ol` and `menu`) and `counter-increment` on a list item are honoured.
+- `CellMeasurer` has an `ascii` field, set by `TextBackend(ascii=True)`.
 - `ComputedStyle` has no `white-space` key any more: read `white-space-collapse` and `text-wrap-mode`. `white-space` still parses, as their shorthand.
 - `text-overflow: fade` and `fade()` are rejected, since nothing draws them.
 - A `Surface` that draws its own text should honour `DrawText.letter_spacing`.

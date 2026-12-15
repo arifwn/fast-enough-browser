@@ -78,3 +78,10 @@ target-version = "py311"
 
 [tool.ruff.lint]
 extend-select = ["I", "B", "UP", "PT", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+# The counter styles are digits and letters of many scripts, some of which look
+# like ASCII ones.
+"src/fastenough/renderer/_counter_style_data.py" = ["RUF001", "RUF003"]
+# The same scripts appear as expected output in the counter tests.
+"tests/renderer/test_counters.py" = ["RUF001"]

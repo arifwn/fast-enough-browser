@@ -107,6 +107,8 @@ class CellMeasurer:
 
     cell_width: float = 8.0
     cell_height: float = 16.0
+    #: Write counters and markers in ASCII (set by ``TextBackend(ascii=True)``).
+    ascii: bool = False
     _metrics: TextMetrics = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:

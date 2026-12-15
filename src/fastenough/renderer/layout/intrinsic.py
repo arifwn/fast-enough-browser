@@ -39,6 +39,7 @@ from ._lengths import (
 from ._lengths import (
     resolve_non_pct_length as _resolve_non_pct_length,
 )
+from ._ratio import h_to_w, style_ratio
 from .text import (
     COLLAPSIBLE,
     apply_text_transform,
@@ -735,6 +736,69 @@ def fieldset_min_width(
     return compute_intrinsic_sizes(box, measurer, cache).min_content
 
 
+def _ratio_contribution(
+    box: BlockBox,
+    style: Mapping[str, Any],
+    measurer: TextMeasurer,
+    chrome_h: float,
+) -> tuple[float | None, float, float | None] | None:
+    """What ``aspect-ratio`` gives the inline-size contribution of a box with
+    an ``auto`` width, as ``(width, min width, max width)``: the width follows
+    from a definite height, and ``min-height`` and ``max-height`` carry over
+    through the ratio when the height is ``auto`` (the same rule as layout)."""
+    if box.table_role is not None:
+        return None
+    ratio = style_ratio(style)
+    if ratio is None:
+        return None
+    chrome_v = (
+        max(
+            0.0,
+            measurer.snap_block(_resolve_non_pct_length(style["padding-top"]) or 0.0),
+        )
+        + max(
+            0.0,
+            measurer.snap_block(
+                _resolve_non_pct_length(style["padding-bottom"]) or 0.0
+            ),
+        )
+        + max(0.0, measurer.snap_block(float(style["border-top-width"])))
+        + max(0.0, measurer.snap_block(float(style["border-bottom-width"])))
+    )
+    border_box = style["box-sizing"] == "border-box"
+
+    def length(raw: Any) -> float | None:
+        value = _resolve_non_pct_length(raw)
+        if value is None:
+            return None
+        value = measurer.snap_block(value)
+        return max(0.0, value - chrome_v if border_box else value)
+
+    height = length(style["height"])
+    max_h = None if style["max-height"] == "none" else length(style["max-height"])
+    min_h = length(style["min-height"]) or 0.0
+    if height is not None:
+        if max_h is not None:
+            height = min(height, max_h)
+        height = max(height, min_h)
+        return (
+            measurer.snap_inline(h_to_w(ratio, height, chrome_h, chrome_v, border_box)),
+            0.0,
+            None,
+        )
+    low = (
+        measurer.snap_inline(h_to_w(ratio, min_h, chrome_h, chrome_v, border_box))
+        if min_h > 0.0
+        else 0.0
+    )
+    high = (
+        None
+        if max_h is None
+        else measurer.snap_inline(h_to_w(ratio, max_h, chrome_h, chrome_v, border_box))
+    )
+    return None, low, high
+
+
 def compute_intrinsic_contribution(
     box: Box,
     measurer: TextMeasurer,
@@ -800,6 +864,23 @@ def compute_intrinsic_contribution(
             mw = max(0.0, mw)
             c_min = max(c_min, mw)
             c_max = max(c_max, mw)
+
+    if (
+        raw_w == "auto"
+        and style["aspect-ratio"] != "auto"
+        and isinstance(box, BlockBox)
+    ):
+        ratio_terms = _ratio_contribution(box, style, measurer, chrome_h)
+        if ratio_terms is not None:
+            ratio_w, low, high = ratio_terms
+            if ratio_w is not None:
+                c_min = c_max = ratio_w
+            else:
+                if high is not None:
+                    c_min = min(c_min, high)
+                    c_max = min(c_max, high)
+                c_min = max(c_min, low)
+                c_max = max(c_max, low)
 
     if isinstance(box, ControlBox) and (
         _has_percentage(raw_w) or _has_percentage(raw_max_w)

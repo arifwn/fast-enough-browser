@@ -17,6 +17,7 @@ from ..boxes import (
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
 from ._lengths import resolve_non_pct_length
+from ._ratio import h_to_w, style_ratio
 from .flex import compute_alignment_offset
 from .intrinsic import IntrinsicSizes, compute_intrinsic_sizes
 from .replaced import compute_replaced_size
@@ -181,6 +182,74 @@ def _shift_box_geometry(
             box.marker.border_box = Rect(mb.x + dx, mb.y + dy, mb.width, mb.height)
 
 
+_KEYWORD_SIZES = ("auto", "min-content", "max-content", "fit-content")
+
+
+def _abs_ratio_width(
+    box: BlockBox,
+    style: Mapping[str, Any],
+    cb_rect: Rect,
+    measurer: TextMeasurer,
+    chrome_h: float,
+) -> float | None:
+    """The content width an ``auto`` width gets from ``aspect-ratio`` and the
+    height of an absolutely positioned box, or ``None`` when its height is
+    not known before its width (CSS Box Sizing 4 §5.1)."""
+    if box.table_role is not None:
+        return None
+    ratio = style_ratio(style)
+    if ratio is None:
+        return None
+    cb_w, cb_h = cb_rect.width, cb_rect.height
+    chrome_v = (
+        max(0.0, measurer.snap_block(_resolve_length(style["padding-top"], cb_w)))
+        + max(0.0, measurer.snap_block(_resolve_length(style["padding-bottom"], cb_w)))
+        + max(0.0, measurer.snap_block(float(style["border-top-width"])))
+        + max(0.0, measurer.snap_block(float(style["border-bottom-width"])))
+    )
+    border_box = style["box-sizing"] == "border-box"
+    raw_h = style["height"]
+    height: float | None = None
+    if raw_h not in _KEYWORD_SIZES:
+        value = _resolve_length_pct(raw_h, cb_h)
+        if value is not None:
+            height = measurer.snap_block(value)
+            if border_box:
+                height -= chrome_v
+    elif style["top"] != "auto" and style["bottom"] != "auto":
+        top = measurer.snap_block(_resolve_length(style["top"], cb_h))
+        bottom = measurer.snap_block(_resolve_length(style["bottom"], cb_h))
+        margins = 0.0
+        for side in ("margin-top", "margin-bottom"):
+            if style[side] != "auto":
+                margins += measurer.snap_block(_resolve_length(style[side], cb_w))
+        height = cb_h - top - bottom - margins - chrome_v
+    if height is None:
+        return None
+    height = max(0.0, height)
+    raw_max = style["max-height"]
+    if raw_max not in ("none", *_KEYWORD_SIZES[1:]):
+        value = _resolve_length_pct(raw_max, cb_h)
+        if value is not None:
+            height = min(
+                height,
+                max(
+                    0.0, measurer.snap_block(value) - (chrome_v if border_box else 0.0)
+                ),
+            )
+    raw_min = style["min-height"]
+    if raw_min not in _KEYWORD_SIZES:
+        value = _resolve_length_pct(raw_min, cb_h)
+        if value is not None:
+            height = max(
+                height,
+                max(
+                    0.0, measurer.snap_block(value) - (chrome_v if border_box else 0.0)
+                ),
+            )
+    return measurer.snap_inline(h_to_w(ratio, height, chrome_h, chrome_v, border_box))
+
+
 def _solve_abs_horizontal(
     box: BlockBox | ReplacedBox,
     cb_rect: Rect,
@@ -243,6 +312,12 @@ def _solve_abs_horizontal(
         is_bb = w_style["box-sizing"] == "border-box"
         if raw_w == "auto":
             spec_w = None
+            if (
+                style["aspect-ratio"] != "auto"
+                and isinstance(box, BlockBox)
+                and (left is None or right is None)
+            ):
+                spec_w = _abs_ratio_width(box, style, cb_rect, measurer, chrome)
         elif raw_w in ("min-content", "max-content", "fit-content"):
             intr = compute_intrinsic_sizes(box, measurer, intrinsic_cache)
             if raw_w == "min-content":

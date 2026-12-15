@@ -47,6 +47,13 @@ CANCEL_HTML = (
     "<div style='text-wrap:balance;width:90px'>one two three four five</div>"
     "<p style='letter-spacing:2px;width:40px;overflow:hidden;"
     "text-overflow:ellipsis;white-space:nowrap'>spaced<sup>up</sup></p>"
+    # Step 6c-4b: a counter page.
+    "<style>.k::before{content:counters(c,'.') ' '}</style>"
+    "<ol style='counter-reset:c'><li class=k style='counter-increment:c'>n"
+    "<li class=k style='counter-increment:c'>m</ol>"
+    # A ratio box and a stretched box.
+    "<div style='width:20px;aspect-ratio:2'>r</div>"
+    "<div style='display:inline-block;width:stretch;margin:0 3px'>s</div>"
 )
 _WEBP_DATA = Path(__file__).parent / "data" / "webp"
 # Lossy with alpha, and lossless with transforms: each reports from its loops.

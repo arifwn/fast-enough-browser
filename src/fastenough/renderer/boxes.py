@@ -19,13 +19,16 @@ from typing import TYPE_CHECKING, Any
 
 from fastenough import css, dom
 from fastenough.css import values
-from fastenough.utils.microsyntax import parse_non_negative_integer
+from fastenough.utils.microsyntax import parse_integer, parse_non_negative_integer
 from fastenough.utils.progress import _Work
 
 from . import forms
+from ._counter_styles import marker_text as _counter_marker_text
+from ._counters import Counters, counter_ops
 from ._sources import ImageSources, apply_density, corrected_size
 from .geometry import Edges, NaturalSize, Rect
 from .images.decoder import BUILTIN_MIME_TYPES
+from .layout._ratio import style_ratio, style_ratio_is_auto
 from .layout.text import COLLAPSIBLE
 
 if TYPE_CHECKING:
@@ -755,13 +758,22 @@ def any_table_part_visible(table_box: Box, table_data: Any) -> bool:
 
 
 class _OverrideStyle(Mapping[str, Any]):
-    """``base`` with some computed values replaced."""
+    """``base`` with some computed values replaced. ``stretched`` names the
+    size properties that were ``stretch`` (their value is then the percentage
+    that fills the containing block), for the layout that must treat them as
+    ``auto`` while sizing from content."""
 
-    __slots__ = ("_base", "_overrides")
+    __slots__ = ("_base", "_overrides", "stretched")
 
-    def __init__(self, base: Mapping[str, Any], overrides: Mapping[str, Any]) -> None:
+    def __init__(
+        self,
+        base: Mapping[str, Any],
+        overrides: Mapping[str, Any],
+        stretched: frozenset[str] = frozenset(),
+    ) -> None:
         self._base = base
         self._overrides = overrides
+        self.stretched = stretched
 
     def __getitem__(self, key: str) -> Any:
         if key in self._overrides:
@@ -1183,105 +1195,167 @@ def _always_bfc(box: Box) -> bool:
     return isinstance(box, ReplacedBox)
 
 
-def _to_alpha(index: int, *, upper: bool) -> str:
-    """Convert a 1-based positive integer to alphabetic list numbering."""
-    if index <= 0:
-        return str(index)
-    chars: list[str] = []
-    base = ord("A") if upper else ord("a")
-    n = index
-    while n > 0:
-        n -= 1
-        chars.append(chr(base + (n % 26)))
-        n //= 26
-    chars.reverse()
-    return "".join(chars)
+def _with_style_ratio(natural: NaturalSize, style: Mapping[str, Any]) -> NaturalSize:
+    """``natural`` with the preferred ratio ``aspect-ratio`` asks for: its own
+    for ``auto`` (when the content has one) and no change for a degenerate
+    ratio, the given one otherwise (CSS Box Sizing 4 §5)."""
+    ratio = style_ratio(style)
+    if ratio is None or (natural.ratio is not None and style_ratio_is_auto(style)):
+        return natural
+    return NaturalSize(natural.width, natural.height, ratio)
 
 
-_ROMAN_NUMERALS: tuple[tuple[int, str], ...] = (
-    (1000, "M"),
-    (900, "CM"),
-    (500, "D"),
-    (400, "CD"),
-    (100, "C"),
-    (90, "XC"),
-    (50, "L"),
-    (40, "XL"),
-    (10, "X"),
-    (9, "IX"),
-    (5, "V"),
-    (4, "IV"),
-    (1, "I"),
+_STRETCH_KEYWORDS = frozenset({"stretch", "-webkit-fill-available"})
+_STRETCH_NAMES = frozenset(
+    {"width", "min-width", "max-width", "height", "min-height", "max-height"}
+)
+_STRETCH_PROPERTIES = (
+    "width",
+    "min-width",
+    "max-width",
+    "height",
+    "min-height",
+    "max-height",
+    "flex-basis",
 )
 
 
-def _to_roman(index: int, *, upper: bool) -> str:
-    """Convert a 1-based positive integer to Roman numerals (fallback to decimal outside 1..3999)."""
-    if index <= 0 or index >= 4000:
-        return str(index)
-    parts: list[str] = []
-    n = index
-    for value, numeral in _ROMAN_NUMERALS:
-        while n >= value:
-            parts.append(numeral)
-            n -= value
-    result = "".join(parts)
-    return result if upper else result.lower()
+def _has_stretch(style: Mapping[str, Any]) -> bool:
+    """Whether a size property of ``style`` is ``stretch``."""
+    for name in _STRETCH_PROPERTIES:
+        if style[name] in _STRETCH_KEYWORDS:
+            return True
+    return False
 
 
-def _list_counter(node: Any, style: Any) -> list[int]:
-    """The ``[value, step]`` a list container starts its ``list-item`` counter at.
+def _stretch_fill(
+    style: Mapping[str, Any],
+    vertical: bool,
+    insets: bool,
+    zero_start: bool,
+    zero_end: bool,
+) -> Any:
+    """The size that fills the containing block (CSS Sizing 4 §6.1): its
+    size less the margins, the insets of an absolutely positioned box and,
+    for ``box-sizing: content-box``, the padding and borders.
 
-    Reads ``counter-reset: list-item N`` and ``reversed(list-item)`` (which
-    ``<ol start>`` and ``<ol reversed>`` produce as presentational hints). A
-    reversed counter without a value starts at the number of list items
-    plus one, counted here as the container's ``li`` children (CSS Lists 3
-    counts every list item the counter scope reaches).
+    That is a percentage of the containing block, less lengths, which every
+    layout mode already resolves for ``width: <percentage>``: against the
+    containing block, the grid area or the flex container, and with an
+    indefinite height treated as ``auto``. ``zero_start`` and ``zero_end``
+    leave out a margin that collapses with the parent's.
     """
-    reset = style["counter-reset"]
-    if isinstance(reset, tuple):
-        for name, value, is_reversed in reset:
-            if name != "list-item":
+    percent = 100.0
+    pixels = 0.0
+    content_box = style["box-sizing"] != "border-box"
+    sides = ("top", "bottom") if vertical else ("left", "right")
+    for index, side in enumerate(sides):
+        names = [f"margin-{side}"]
+        if insets:
+            names.append(side)
+        if content_box:
+            names.append(f"padding-{side}")
+            names.append(f"border-{side}-width")
+        for name in names:
+            if name == f"margin-{side}" and (zero_end if index else zero_start):
                 continue
-            if not is_reversed:
-                return [0 if value is None else value, 1]
-            if value is None:
-                value = 1 + sum(
-                    1
-                    for child in node.child_nodes
-                    if getattr(child, "local_name", None) == "li"
-                )
-            return [value, -1]
-    return [0, 1]
+            value = style[name]
+            if isinstance(value, (int, float)):
+                pixels += value
+            elif isinstance(value, values.Percentage):
+                percent -= value.value
+    if pixels == 0.0:
+        return values.Percentage(max(percent, 0.0))
+    return values.Calc(("sum", (values.Percentage(percent), -pixels)), minimum=0.0)
 
 
-def _format_marker_text(list_style_type: str, index: int) -> str:
-    """Format the default marker string for ``list_style_type`` and 1-based ``index``."""
-    if list_style_type == "none":
-        return ""
-    if list_style_type == "disc":
-        return "• "
-    if list_style_type == "circle":
-        return "◦ "
-    if list_style_type == "square":
-        return "▪ "
-    if list_style_type == "decimal":
-        return f"{index}. "
-    if list_style_type in ("lower-alpha", "lower-latin"):
-        return f"{_to_alpha(index, upper=False)}. "
-    if list_style_type in ("upper-alpha", "upper-latin"):
-        return f"{_to_alpha(index, upper=True)}. "
-    if list_style_type == "lower-roman":
-        return f"{_to_roman(index, upper=False)}. "
-    if list_style_type == "upper-roman":
-        return f"{_to_roman(index, upper=True)}. "
-    return f"{index}. "
+def _stretch_style(
+    style: Mapping[str, Any], parent_style: Mapping[str, Any] | None
+) -> Mapping[str, Any]:
+    """``style`` with each ``stretch`` size resolved to what fills the
+    containing block (see ``_stretch_fill``)."""
+    insets = style["position"] in ("absolute", "fixed")
+    overrides: dict[str, Any] = {}
+    for name in _STRETCH_PROPERTIES:
+        if style[name] not in _STRETCH_KEYWORDS:
+            continue
+        vertical = name.endswith("height")
+        if name == "flex-basis":
+            vertical = (
+                parent_style is not None
+                and parent_style["display"] in ("flex", "inline-flex")
+                and parent_style["flex-direction"] in ("column", "column-reverse")
+            )
+        zero_start = zero_end = False
+        if (
+            vertical
+            and not insets
+            and parent_style is not None
+            and parent_style["display"] in ("block", "list-item")
+            and parent_style["overflow-y"] == "visible"
+            and parent_style["float"] == "none"
+            and parent_style["position"] not in ("absolute", "fixed")
+        ):
+            zero_start = (
+                parent_style["border-top-width"] == 0
+                and parent_style["padding-top"] == 0
+            )
+            zero_end = (
+                parent_style["border-bottom-width"] == 0
+                and parent_style["padding-bottom"] == 0
+            )
+        overrides[name] = _stretch_fill(style, vertical, insets, zero_start, zero_end)
+        # Chrome counts a margin that collapses with the parent's as none at all.
+        if zero_start:
+            overrides["margin-top"] = 0.0
+        if zero_end:
+            overrides["margin-bottom"] = 0.0
+    return _OverrideStyle(style, overrides, frozenset(overrides) & _STRETCH_NAMES)
+
+
+_LIST_CONTAINERS = frozenset({"ol", "ul", "menu"})
+
+
+def _with_list_reset(ops: Any, node: Any, local_name: str) -> Any:
+    """``ops`` with the ``list-item`` reset every list owner makes.
+
+    Chrome starts that counter for ``ol``, ``ul`` and ``menu`` whatever the
+    style says (an author ``counter-reset: b`` replaces the user-agent
+    ``counter-reset: list-item``, yet ``counters(list-item)`` still nests), so
+    a reset that does not name ``list-item`` gets the one the attributes give.
+    """
+    reset, increment, set_ = ops if ops is not None else ((), (), ())
+    if any(name == "list-item" for name, _, _ in reset):
+        return ops
+    start = None
+    reversed_ = False
+    if local_name == "ol":
+        raw = node.get_attribute("start")
+        start = None if raw is None else parse_integer(raw)
+        reversed_ = node.get_attribute("reversed") is not None
+    if reversed_:
+        entry = ("list-item", None if start is None else start + 1, True)
+    else:
+        entry = ("list-item", 0 if start is None else start - 1, False)
+    return ((*reset, entry), increment, set_)
+
+
+_LIST_ITEM_DISPLAYS = frozenset({"list-item", "flow-root list-item"})
+
+
+def _generated_marker_text(list_style_type: Any, index: int, ascii: bool) -> str:
+    """The marker string of ``list-style-type`` for the ``list-item`` counter
+    value ``index``: the counter text and its suffix, or a ``<string>`` as it is."""
+    if isinstance(list_style_type, values.MarkerString):
+        return list_style_type.value
+    return _counter_marker_text(index, list_style_type, ascii=ascii)
 
 
 def _resolve_content_items(
     content: Any,
     quotes: Any,
     quote_depth: list[int],
+    counters: Counters,
 ) -> str | None:
     """Resolve a computed ``content`` value into a string, or ``None`` if no box."""
     if content in ("normal", "none") or not isinstance(content, tuple):
@@ -1314,6 +1388,10 @@ def _resolve_content_items(
                 quote_depth[0] += 1
             elif kw == "no-close-quote":
                 quote_depth[0] = max(0, quote_depth[0] - 1)
+        elif isinstance(item, values.CounterValue):
+            parts.append(counters.text(item.name, item.style))
+        elif isinstance(item, values.CountersValue):
+            parts.append(counters.texts(item.name, item.separator, item.style))
     return "".join(parts)
 
 
@@ -1322,6 +1400,7 @@ def _pseudo_box(
     resolver: css.StyleResolver,
     pseudo: str,
     quote_depth: list[int],
+    counters: Counters,
     parent_style: Mapping[str, Any] | None = None,
     parent_is_flex: bool = False,
     parent_is_grid: bool = False,
@@ -1331,7 +1410,17 @@ def _pseudo_box(
     pdisplay = pstyle["display"]
     if pdisplay == "none":
         return None
-    text = _resolve_content_items(pstyle["content"], pstyle["quotes"], quote_depth)
+    content = pstyle["content"]
+    if not isinstance(content, tuple):
+        return None
+    # A pseudo-element with a box is a child of its element, so the counters it
+    # makes belong to the element's frame.
+    ops = counter_ops(pstyle, False)
+    counters.frames.append(None)
+    if ops is not None:
+        counters.apply(ops, element)
+    text = _resolve_content_items(content, pstyle["quotes"], quote_depth, counters)
+    counters.pop_frame()
     if text is None:
         return None
     text_box = TextBox(element, pstyle, text)
@@ -1976,6 +2065,7 @@ def build_box_tree(
     image_loader: Callable[[str], Image | NaturalSize | None] | None = None,
     image_types: frozenset[str] = BUILTIN_MIME_TYPES,
     cells: bool = False,
+    ascii: bool = False,
     work: _Work | None = None,
 ) -> BlockBox:
     """Build the layout box tree for ``document`` using ``resolver``.
@@ -1984,8 +2074,9 @@ def build_box_tree(
     ``srcset`` and ``<picture>``, for the viewport and resolution of
     ``resolver.media``; it returns the image, or only the natural size of one
     that cannot be drawn. ``image_types`` are the MIME types a ``<source>``
-    may name. ``cells`` builds form controls for a character grid. ``work``
-    counts the elements as their styles are computed.
+    may name. ``cells`` builds form controls for a character grid and
+    ``ascii`` writes counters and markers in ASCII. ``work`` counts the
+    elements as their styles are computed.
     """
     doc_el = document.document_element
     if doc_el is None:
@@ -2004,10 +2095,11 @@ def build_box_tree(
         None if image_loader is None else ImageSources(resolver.media, image_types)
     )
     quote_depth = [0]
-    # One ``[value, step]`` per list container: the ``list-item`` counter
-    # and its increment (-1 for ``reversed(list-item)``).
-    list_counters: list[list[int]] = [[0, 1]]
-    stacking_style_cache: dict[int, bool] = {}
+    counters = Counters(ascii=ascii)
+    # The counter effects of a computed style (``None``: none), by ``id``.
+    counter_cache: dict[int, Any] = {}
+    # Per computed style: does it make a stacking context, has it a ``stretch``.
+    stacking_style_cache: dict[int, tuple[bool, bool]] = {}
     stack: list[Any] = [("enter", doc_el, dummy_parent, root_style, None)]
     # DOM nodes inside an element with ``opacity: 0``, by ``id``. Boxes can be
     # hoisted out of their parent's box, so the DOM decides what is inside.
@@ -2018,7 +2110,7 @@ def build_box_tree(
         kind = frame[0]
 
         if kind == "exit":
-            _, element, box, parent_box, el_style, pushed_list = frame
+            _, element, box, parent_box, el_style, pops_frame = frame
             target_parent = box if box is not None else parent_box
             after_box = (
                 None
@@ -2031,6 +2123,7 @@ def build_box_tree(
                     resolver,
                     "::after",
                     quote_depth,
+                    counters,
                     parent_style=el_style,
                     parent_is_flex=isinstance(target_parent, BlockBox)
                     and target_parent.is_flex,
@@ -2043,8 +2136,8 @@ def build_box_tree(
                     transparent.add(id(after_box))
                 _adopt(target_parent, after_box)
 
-            if pushed_list:
-                list_counters.pop()
+            if pops_frame:
+                counters.pop_frame()
 
             if isinstance(box, BlockBox):
                 if box.is_flex or box.is_grid:
@@ -2122,12 +2215,16 @@ def build_box_tree(
             transparent.add(id(node))
 
         sid = id(el_style)
-        style_stacking = stacking_style_cache.get(sid)
-        if style_stacking is None:
-            style_stacking = el_style[
-                "position"
-            ] != "static" or _creates_stacking_context_style(el_style)
-            stacking_style_cache[sid] = style_stacking
+        cached_flags = stacking_style_cache.get(sid)
+        if cached_flags is None:
+            cached_flags = stacking_style_cache[sid] = (
+                el_style["position"] != "static"
+                or _creates_stacking_context_style(el_style),
+                _has_stretch(el_style),
+            )
+        style_stacking, has_stretch = cached_flags
+        if has_stretch:
+            el_style = _stretch_style(el_style, parent_style)
 
         local_name = node.local_name
         if local_name == "picture" and sources is not None and _is_html_element(node):
@@ -2143,14 +2240,15 @@ def build_box_tree(
 
         if display == "contents":
             children = list(node.child_nodes)
-            pushed_list = local_name in ("ul", "ol", "menu")
-            if pushed_list:
-                list_counters.append(_list_counter(node, el_style))
+            # No box, so no counter effect, but the children's counters need a
+            # frame.
+            counters.frames.append(None)
             before_box = _pseudo_box(
                 node,
                 resolver,
                 "::before",
                 quote_depth,
+                counters,
                 parent_style=parent_style,
                 parent_is_flex=parent_is_flex,
                 parent_is_grid=parent_is_grid,
@@ -2159,11 +2257,22 @@ def build_box_tree(
                 if before_box.style["opacity"] == 0:
                     transparent.add(id(before_box))
                 _adopt(parent_box, before_box)
-            stack.append(("exit", node, None, parent_box, el_style, pushed_list))
+            stack.append(("exit", node, None, parent_box, el_style, True))
             child_align = _BLOCK_ALIGNS.get(el_style["text-align"])
             for child in reversed(children):
                 stack.append(("enter", child, parent_box, el_style, child_align))
             continue
+
+        ops = counter_cache.get(sid, counter_cache)
+        if ops is counter_cache:
+            ops = counter_cache[sid] = counter_ops(
+                el_style, display in _LIST_ITEM_DISPLAYS
+            )
+        counters.frames.append(None)
+        if local_name in _LIST_CONTAINERS:
+            ops = _with_list_reset(ops, node, local_name)
+        if ops is not None:
+            counters.apply(ops, node)
 
         is_abs_pos = (
             el_style["position"] in ("absolute", "fixed")
@@ -2188,6 +2297,7 @@ def build_box_tree(
                 _adopt(parent_box, br_box)
             else:
                 parent_box.children.append(LineBreakBox(node, el_style))
+            counters.pop_frame()
             continue
 
         if local_name == "img" or control == "image":
@@ -2204,6 +2314,12 @@ def build_box_tree(
                     found = image_loader(source[0])
                     density = source[1]
             alt = node.get_attribute("alt")
+            if found is None and not alt and el_style["aspect-ratio"] != "auto":
+                # No image and no text, but a ratio (``width`` and ``height``
+                # attributes): the box keeps its shape.
+                missing_ratio = style_ratio(el_style)
+                if missing_ratio is not None:
+                    found = NaturalSize(None, None, missing_ratio)
             # In text mode an image's name says more than an empty area.
             if isinstance(found, NaturalSize) and cells and alt:
                 found = None
@@ -2214,6 +2330,8 @@ def build_box_tree(
                 else:
                     image = found
                     natural = corrected_size(image.width, image.height, density)
+                if el_style["aspect-ratio"] != "auto":
+                    natural = _with_style_ratio(natural, el_style)
                 replaced = ReplacedBox(
                     node,
                     el_style,
@@ -2268,6 +2386,7 @@ def build_box_tree(
                         _adopt(parent_box, alt_box)
                     else:
                         parent_box.children.append(alt_text)
+            counters.pop_frame()
             continue
 
         is_block = display in _BLOCK_DISPLAYS
@@ -2380,25 +2499,18 @@ def build_box_tree(
         if display in ("list-item", "flow-root list-item") and isinstance(
             box, BlockBox
         ):
-            counter = list_counters[-1]
-            counter[0] += counter[1]
-            counter_set = el_style["counter-set"]
-            if isinstance(counter_set, tuple):
-                for name, value in counter_set:
-                    if name == "list-item":
-                        counter[0] = value
-            idx = counter[0]
+            idx = counters.value("list-item")
             marker_style = resolver.computed_style(node, "::marker")
             marker_content = marker_style["content"]
             list_style_type = marker_style["list-style-type"]
             custom_text = _resolve_content_items(
-                marker_content, marker_style["quotes"], quote_depth
+                marker_content, marker_style["quotes"], quote_depth, counters
             )
             if custom_text is not None:
                 marker_text = custom_text
                 custom_content = True
             else:
-                marker_text = _format_marker_text(list_style_type, idx)
+                marker_text = _generated_marker_text(list_style_type, idx, ascii)
                 custom_content = False
 
             if marker_text:
@@ -2419,11 +2531,8 @@ def build_box_tree(
         if control is not None and control != "button-element":
             _fill_control(box, resolver)
             _adopt(parent_box, box)
+            counters.pop_frame()
             continue
-
-        pushed_list = local_name in ("ul", "ol", "menu")
-        if pushed_list:
-            list_counters.append(_list_counter(node, el_style))
 
         children = list(node.child_nodes)
         content_box = box
@@ -2451,6 +2560,7 @@ def build_box_tree(
             resolver,
             "::before",
             quote_depth,
+            counters,
             parent_style=el_style,
             parent_is_flex=is_flex,
             parent_is_grid=is_grid,
@@ -2460,7 +2570,7 @@ def build_box_tree(
                 transparent.add(id(before_box))
             _adopt(content_box, before_box)
 
-        stack.append(("exit", node, box, parent_box, el_style, pushed_list))
+        stack.append(("exit", node, box, parent_box, el_style, True))
         if content_box is not box:
             stack.append(("exit", node, content_box, box, el_style, False))
         # Flex and grid items are not moved themselves, but the blocks inside

@@ -114,7 +114,9 @@ def test_before_after_attr_and_nested_quotes() -> None:
         ("upper-alpha", "B. "),
         ("lower-roman", "ii. "),
         ("upper-roman", "II. "),
-        ("georgian", "2. "),
+        ("georgian", "ბ. "),
+        ("cjk-decimal", "二、"),
+        ("no-such-style", "2. "),
     ],
 )
 def test_marker_list_style_types(list_style: str, expected: str) -> None:
