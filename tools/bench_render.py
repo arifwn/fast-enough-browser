@@ -178,7 +178,10 @@ def _bench_paths() -> None:
         lambda: draw([stroke_cmd], BuiltinPathRasterizer(), (24, 24))
     )
     dash_cmd = DrawPath(
-        Path_ellipse(), Transform(), (0, 0, 0, 255), stroke=Stroke(2, dashes=(5, 3))
+        renderer.Path.ellipse(12, 12, 9),
+        Transform(),
+        (0, 0, 0, 255),
+        stroke=Stroke(2, dashes=(5, 3)),
     )
     dash_t, _ = _best_of(lambda: draw([dash_cmd], BuiltinPathRasterizer(), (24, 24)))
     print(
@@ -236,10 +239,6 @@ def _bench_paths() -> None:
         runs=1,
     )
     print(f"Path ring:   {ring_t * 1000:7.1f} ms ({n:,} segments, 1024x768)")
-
-
-def Path_ellipse():
-    return renderer.Path.ellipse(12, 12, 9)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -631,3 +631,47 @@ def test_a_replacement_rasterizer_is_reported_around_not_inside(
     page.paint(RasterBackend(8, 8, path_rasterizer=Native()))
     steps = [e for e in events.finish() if (e.phase, e.work) == ("step", "paint")]
     assert len(steps) >= 2  # before and after the call, none from inside it
+
+
+def test_stroke_reports_while_building_joins(monkeypatch):
+    # The joins come after all the line pieces; they used to be built with no
+    # report, so 20,000 wide round joins were seconds of silence. Some report
+    # must come after the line pieces are done and before the joins are.
+    import random
+
+    from fastenough.renderer import PathBuilder, Stroke
+    from fastenough.renderer.vector import stroke as stroke_module
+    from fastenough.renderer.vector.fill import EdgeBuilder
+
+    rng = random.Random(3)
+    b = PathBuilder().move_to(50, 50)
+    for _ in range(2000):
+        b.line_to(rng.uniform(0, 100), rng.uniform(0, 100))
+    path = b.build()
+
+    def run(tick=None):
+        eb = EdgeBuilder(100, 100)
+        stroke_module.stroke_edges(
+            path,
+            1.0,
+            0.0,
+            0.0,
+            1.0,
+            0,
+            0,
+            eb,
+            Stroke(40, join="round"),
+            0.02,
+            None,
+            None if tick is None else lambda: tick(len(eb.yt)),
+        )
+        assert not eb.full
+        return len(eb.yt)
+
+    with monkeypatch.context() as m:
+        m.setattr(stroke_module._Stroker, "join", lambda *args: None)
+        pieces = run()  # the line pieces alone
+    seen: list[int] = []
+    total = run(seen.append)
+    assert total > 2 * pieces
+    assert any(pieces < n < total for n in seen)

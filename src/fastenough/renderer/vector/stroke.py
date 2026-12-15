@@ -45,6 +45,7 @@ MAX_ARC_STEPS = 256
 _JOINS = ("miter", "round", "bevel")
 _CAPS = ("butt", "round", "square")
 _SQRT2 = math.sqrt(2.0)
+_MAX_MITER_REACH = 1e9
 
 Tick = Callable[[], object]
 Point = tuple[float, float]
@@ -86,7 +87,12 @@ class Stroke:
             return None
         if len(d) % 2:
             d = d + d
-        total = math.fsum(d)
+        try:
+            total = math.fsum(d)
+        except (
+            OverflowError
+        ):  # the sum is past the float range: one dash covers any path
+            return None
         if not total > 0.0 or not math.isfinite(total):
             return None
         return d
@@ -98,7 +104,10 @@ def stroke_reach(stroke: Stroke) -> float:
     if stroke.cap == "square":
         reach = _SQRT2
     if stroke.join == "miter":
-        reach = max(reach, max(1.0, stroke.miter_limit))
+        # A miter tip is at most about 1.4e8 half widths away (1 + dot >= 2**-53
+        # in ``join``), so a larger or infinite limit reaches no farther; NaN
+        # (never a miter) falls to 1.
+        reach = max(reach, max(1.0, min(stroke.miter_limit, _MAX_MITER_REACH)))
     return reach
 
 
@@ -263,9 +272,14 @@ class _Stroker:
 
     # --- emitting -------------------------------------------------------
     def emit(self, poly: list[Point]) -> None:
-        """Add one convex piece, given the same orientation as all others."""
+        """Add one convex piece, given the same orientation as all others.
+
+        Once the edge builder is full (``MAX_EDGES``) nothing more is added, so a
+        hostile path stops costing work there instead of computing pieces that
+        would be dropped one edge at a time.
+        """
         n = len(poly)
-        if n < 3:
+        if n < 3 or self.eb.full:
             return
         area = 0.0
         px, py = poly[-1]
@@ -399,13 +413,16 @@ class _Stroker:
         if n == 1:
             self.dot(pts[0], dot_dir)
             return
-        hw, box, tick = self.hw, self.box, self.tick
+        hw, box, tick, eb = self.hw, self.box, self.tick, self.eb
         count = n if closed else n - 1
         dirs: list[Point | None] = []
         emit = self.emit
         for i in range(count):
-            if tick is not None and not i & 255:
-                tick()
+            if not i & 255:
+                if eb.full:
+                    return
+                if tick is not None:
+                    tick()
             p, q = pts[i], pts[(i + 1) % n]
             dx, dy = q[0] - p[0], q[1] - p[1]
             length = math.hypot(dx, dy)
@@ -433,6 +450,11 @@ class _Stroker:
         join = self.join
         rng = range(n) if closed else range(1, n - 1)
         for i in rng:
+            if not i & 255:
+                if eb.full:
+                    return
+                if tick is not None:
+                    tick()
             d0, d1 = dirs[i - 1], dirs[i % count]
             if d0 is None or d1 is None:
                 continue
@@ -585,7 +607,12 @@ class _Stroker:
                 cur = None
             else:
                 finish()
-        for dpts, dsm, extra in out:
+        for k, (dpts, dsm, extra) in enumerate(out):
+            if not k & 255:
+                if self.eb.full:
+                    return True
+                if self.tick is not None:
+                    self.tick()
             if extra == "closed":
                 self.polyline(dpts, dsm, True)
             elif len(dpts) == 1:
@@ -599,9 +626,12 @@ class _Stroker:
 
     def run(self, subs: list[_Sub]) -> None:
         dl = self.stroke.dash_pattern()
-        for sub in subs:
+        tick = self.tick
+        for k, sub in enumerate(subs):
             if self.eb.full:
                 return
+            if tick is not None and not k & 255:
+                tick()
             if not sub.drawn:
                 continue
             pts, smooth = sub.pts, sub.smooth

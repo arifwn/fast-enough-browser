@@ -1564,3 +1564,82 @@ def test_the_edge_and_work_limits_cut_a_shape_off_instead_of_failing(monkeypatch
     little_work = inked()
     assert 0 < few_edges < whole
     assert 0 < little_work < whole
+
+
+def test_stroke_stops_building_pieces_once_the_edges_are_full(monkeypatch):
+    # 200,000 wide round joins used to take minutes: the stroker kept computing
+    # joins after MAX_EDGES had been reached, only for each edge to be dropped.
+    from fastenough.renderer.vector import fill
+    from fastenough.renderer.vector.fill import EdgeBuilder
+    from fastenough.renderer.vector.stroke import stroke_edges
+
+    monkeypatch.setattr(fill, "MAX_EDGES", 20_000)
+    rng = random.Random(1)
+    b = renderer.PathBuilder().move_to(500, 500)
+    for _ in range(200_000):
+        b.line_to(rng.uniform(0, 1000), rng.uniform(0, 1000))
+    path = b.build()
+    eb = EdgeBuilder(1000, 1000)
+    t0 = time.perf_counter()
+    stroke_edges(
+        path,
+        1.0,
+        0.0,
+        0.0,
+        1.0,
+        0,
+        0,
+        eb,
+        renderer.Stroke(300, join="round", cap="round"),
+        0.02,
+        None,
+    )
+    assert time.perf_counter() - t0 < 5.0
+    assert eb.full
+    assert len(eb.yt) == 20_000
+
+
+def test_dash_values_whose_sum_overflows_draw_a_solid_line():
+    from fastenough.renderer import Path, Stroke
+
+    huge = Stroke(4, dashes=(1e308, 1e308))
+    assert huge.dash_pattern() is None
+    assert Stroke(4, dashes=(1e308,)).dash_pattern() is None
+    rect = Path.rect(8, 8, 40, 40)
+    solid, _ = _paint_path(rect, stroke=Stroke(4), size=(64, 64))
+    dashed, _ = _paint_path(rect, stroke=huge, size=(64, 64))
+    assert dashed.rgba == solid.rgba
+
+
+def test_an_infinite_miter_limit_still_draws():
+    from fastenough.renderer import Path, PathBuilder, Stroke
+
+    # A square's corners have a miter ratio of sqrt(2), under any limit >= 4,
+    # so an infinite limit draws exactly what the default does.
+    square = Path.rect(10, 10, 40, 40)
+    default, _ = _paint_path(square, stroke=Stroke(4), size=(64, 64))
+    inf, _ = _paint_path(
+        square, stroke=Stroke(4, miter_limit=float("inf")), size=(64, 64)
+    )
+    assert _inked(default) > 0
+    assert inf.rgba == default.rgba
+    # A 2 degree spike: ratio 1 / sin(1 deg) = 57.3, so any limit above that
+    # draws the same miter, about 115 px past the vertex at x = 100.
+    th = math.radians(2.0)
+    spike = (
+        PathBuilder()
+        .move_to(0, 50)
+        .line_to(100, 50)
+        .line_to(0, 50 + 100 * math.tan(th))
+        .build()
+    )
+    big, _ = _paint_path(spike, stroke=Stroke(4, miter_limit=1e300), size=(400, 100))
+    inf, _ = _paint_path(
+        spike, stroke=Stroke(4, miter_limit=float("inf")), size=(400, 100)
+    )
+    assert inf.rgba == big.rgba
+    # 50 px past the vertex the tip is centred near y = 50.9, about 1.1 px each
+    # side; it ends near x = 214.6, centred near y = 52.
+    assert inf.rgba[(50 * 400 + 150) * 4] != 255
+    assert inf.rgba[(51 * 400 + 230) * 4] == 255
+    assert inf.rgba[(52 * 400 + 230) * 4] == 255
