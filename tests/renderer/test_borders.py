@@ -297,7 +297,8 @@ def test_percentages_and_huge_radii_are_resolved_on_the_border_box() -> None:
 @pytest.mark.parametrize(
     ("clip", "radius", "rect"),
     [
-        ("border-box", 20.0, Rect(20, 20, 68, 58)),
+        # Half way under the opaque border, as Chrome avoids bleeding.
+        ("border-box", 16.0, Rect(24, 24, 60, 50)),
         ("padding-box", 12.0, Rect(28, 28, 52, 42)),
         ("content-box", 6.0, Rect(34, 34, 40, 30)),
     ],
@@ -307,6 +308,42 @@ def test_background_clip_radii(clip: str, radius: float, rect: Rect) -> None:
     (fill,) = _commands(_box(css), renderer.FillRect)
     assert fill.rect == rect
     assert fill.radii == ((radius, radius),) * 4
+
+
+@pytest.mark.parametrize(
+    ("border", "rect", "radius"),
+    [
+        # Chrome 158 shows no red in the outer edge of these two.
+        ("6px solid #000", Rect(23, 23, 74, 54), 17.0),
+        ("6px groove #444", Rect(23, 23, 74, 54), 17.0),
+        # A sixth of the width under a double side, as in Chromium.
+        ("6px double #000", Rect(21, 21, 78, 58), 19.0),
+        # A dashed side or a translucent colour shows the background anyway.
+        ("6px dashed #000", Rect(20, 20, 80, 60), 20.0),
+        ("6px solid rgba(0,0,0,.5)", Rect(20, 20, 80, 60), 20.0),
+    ],
+)
+def test_background_stops_under_an_opaque_rounded_border(
+    border: str, rect: Rect, radius: float
+) -> None:
+    css = f"border:{border};border-radius:20px;background:red"
+    (fill,) = _commands(_box(css, 68, 48), renderer.FillRect)
+    assert fill.rect == rect
+    assert fill.radii == ((radius, radius),) * 4
+
+
+def test_background_bleed_needs_a_radius() -> None:
+    (fill,) = _commands(_box("border:6px solid #000;background:red"), renderer.FillRect)
+    assert fill.rect == Rect(20, 20, 52, 42)
+    assert fill.radii is None
+
+
+def test_opaque_rounded_border_edge_shows_no_background() -> None:
+    buf = _render(_box("border:6px solid #000;border-radius:20px;background:red"))
+    for y in range(20, 80):
+        for x in range(20, 80):
+            r, g, _ = _px(buf, x, y)
+            assert r - g <= 1 or (26 <= x < 66 and 26 <= y < 56), (x, y)
 
 
 def test_dump_writes_radii_on_the_same_line() -> None:
@@ -423,13 +460,14 @@ def test_outline_of_a_square_box_stays_square() -> None:
 
 
 @pytest.mark.parametrize("width", ["1px", "10px"])
-def test_auto_outline_is_chromes_focus_ring(width: str) -> None:
-    # Measured: 2px at rows 19 and 20 whatever the width, rgb(16, 16, 16).
-    buf = _render(_box(f"outline:auto {width}"))
+def test_auto_outline_is_a_ring_in_the_text_colour(width: str) -> None:
+    # Measured in Chrome 158: 2px at rows 19 and 20 whatever the width, in
+    # the element's colour.
+    buf = _render(_box(f"outline:auto {width};color:rgb(16,96,48)"))
     assert [_px(buf, 40, y) for y in (18, 19, 20, 21)] == [
         WHITE,
-        (16, 16, 16),
-        (16, 16, 16),
+        (16, 96, 48),
+        (16, 96, 48),
         WHITE,
     ]
     assert _px(buf, 19, 19) == WHITE  # the ring has rounded corners
@@ -601,6 +639,39 @@ def test_borders_go_through_the_path_rasterizer() -> None:
     buf = renderer.RasterBackend(100, 100, path_rasterizer=rasterizer)
     _page(_box("border:6px groove red")).paint(buf)
     assert rasterizer.calls > 0
+
+
+@pytest.mark.parametrize("style", ["dashed", "dotted"])
+@pytest.mark.parametrize("radius", [1, 2, 3, 6])
+def test_small_radius_dashes_follow_the_square_rule(style: str, radius: int) -> None:
+    # Measured in Chrome 158: while the inner edge of the border stays square
+    # (radius at most the 6px width), each side is dashed or dotted as on a
+    # square box and only cut to the outer curve, so every corner is inked.
+    css = f"border:6px {style} #000;border-radius:{radius}px"
+    square = _render(_box(f"border:6px {style} #000", 100, 60), 160, 100)
+    rounded = _render(_box(css, 100, 60), 160, 100)
+    for y in (23, 89):
+        for x in range(20 + radius, 132 - radius):
+            assert _px(rounded, x, y) == _px(square, x, y), (x, y)
+    for x in (23, 129):
+        for y in range(20 + radius, 92 - radius):
+            assert _px(rounded, x, y) == _px(square, x, y), (x, y)
+    for x, y in ((24, 24), (127, 24), (127, 87), (24, 87)):
+        assert _px(rounded, x, y) == (0, 0, 0), (x, y)
+
+
+def test_large_radius_dashes_follow_the_closed_curve() -> None:
+    # Above the width, Chrome strokes the middle of the border as one closed
+    # path. Measured in Chrome 158 along the middle of the top side: dashes
+    # end at 12 and run from 20 to 31, where the square rule has a gap at 29
+    # to 32 and a dash from 33.
+    buf = _render(_box("border:6px dashed #000;border-radius:20px", 100, 60), 160, 100)
+    assert [_px(buf, 20 + x, 23) for x in (10, 16, 30, 35)] == [
+        (0, 0, 0),
+        WHITE,
+        (0, 0, 0),
+        WHITE,
+    ]
 
 
 @pytest.mark.parametrize("radius", ["20px", "17.5px / 9px", "50%", "40px / 12px"])

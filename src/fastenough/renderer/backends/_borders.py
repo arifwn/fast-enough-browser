@@ -48,6 +48,9 @@ rectangle, whose radii are the outer ones less the border widths. ``double``,
 ``groove`` and ``ridge`` are two such rings. ``dashed`` and ``dotted`` stroke
 the line in the middle of the border as one closed path, clockwise from where
 the top left curve ends; the number of dashes is chosen for the closed length.
+A dashed or dotted side whose inner edge does not curve at either end (the
+radii there are no larger than the border widths) is drawn as on a square box
+instead and cut to the outer curve, so its corners keep their dashes.
 """
 
 from __future__ import annotations
@@ -441,10 +444,7 @@ def _square_layers(
             continue
         kind, color, second = info
         width = widths[side]
-        length = w if side in (TOP, BOTTOM) else h
-        if (kind == "dashed" and length <= 2 * _dash_sizes(width)[0]) or (
-            kind == "dotted" and width <= 3 and length <= 2 * width + (width == 3)
-        ):
+        if _is_short(kind, side, w, h, width):
             kind = "solid"
         if kind in ("solid", "double", "bands"):
             for index, (a, b) in enumerate(_bands(kind, width, side)):
@@ -466,24 +466,61 @@ def _square_layers(
                         poly
                     )
         elif kind == "dotted" and width <= 3:
-            for rect in _square_dots(side, w, h, width, window):
-                poly = _clip_polygon(rect, trapezoids[side])
-                if len(poly) >= 3:
-                    by_color.setdefault(color, []).append(poly)
+            by_color.setdefault(color, []).extend(
+                _square_dot_polygons(side, w, h, width, window, trapezoids[side])
+            )
         else:
-            mask = _line_mask(kind, side, w, h, width, paint)
-            if mask is None:
-                continue
-            clip = paint(_polygons_path([trapezoids[side]]), "nonzero", None)
-            if clip is not None:
-                mask = intersect(mask, clip, tick)
-                if mask is not None:
-                    layers.append((color, mask))
+            mask = _line_in(kind, side, w, h, width, paint, trapezoids[side], tick)
+            if mask is not None:
+                layers.append((color, mask))
     for color, polygons in by_color.items():
         mask = paint(_polygons_path(polygons), "nonzero", None)
         if mask is not None:
             layers.append((color, mask))
     return layers
+
+
+def _is_short(kind: str, side: int, w: int, h: int, width: int) -> bool:
+    """Whether a dashed or dotted side is too short for its pattern, so solid."""
+    length = w if side in (TOP, BOTTOM) else h
+    return (kind == "dashed" and length <= 2 * _dash_sizes(width)[0]) or (
+        kind == "dotted" and width <= 3 and length <= 2 * width + (width == 3)
+    )
+
+
+def _square_dot_polygons(
+    side: int,
+    w: int,
+    h: int,
+    width: int,
+    window: tuple[int, int, int, int],
+    trapezoid: list[tuple[float, float]],
+) -> list[list[tuple[float, float]]]:
+    """The visible square dots of a thin dotted side, cut to its ``trapezoid``."""
+    polygons = []
+    for rect in _square_dots(side, w, h, width, window):
+        poly = _clip_polygon(rect, trapezoid)
+        if len(poly) >= 3:
+            polygons.append(poly)
+    return polygons
+
+
+def _line_in(
+    kind: str,
+    side: int,
+    w: int,
+    h: int,
+    width: int,
+    paint: Painter,
+    trapezoid: list[tuple[float, float]],
+    tick: Callable[[], object] | None,
+) -> Mask | None:
+    """The dashes or round dots of a side, cut to its ``trapezoid``."""
+    mask = _line_mask(kind, side, w, h, width, paint)
+    if mask is None:
+        return None
+    clip = paint(_polygons_path([trapezoid]), "nonzero", None)
+    return None if clip is None else intersect(mask, clip, tick)
 
 
 def _side_rect(
@@ -615,15 +652,37 @@ def _rounded_layers(
     sides: list[tuple[str, RGBA, RGBA] | None],
     radii: Radii,
     paint: Painter,
+    window: tuple[int, int, int, int],
     tick: Callable[[], object] | None,
 ) -> list[tuple[RGBA, Mask]]:
     polygons = _side_polygons(w, h, widths, radii)
     visible = [i for i in range(4) if sides[i] is not None]
+    curves = shrink_radii(radii, *widths) or ((0.0, 0.0),) * 4
     groups: dict[tuple, list[int]] = {}
+    layers: list[tuple[RGBA, Mask]] = []
+    outline: list[Mask | None] = []
     for side in visible:
         kind, color, second = sides[side]  # type: ignore[misc]
         if kind in ("dotted", "dashed"):
-            groups.setdefault((color, kind, widths[side]), []).append(side)
+            if curves[side][0] or curves[(side + 1) % 4][0]:
+                groups.setdefault((color, kind, widths[side]), []).append(side)
+                continue
+            # A side whose inner edge does not curve is drawn as on a square
+            # box and cut to the outer curve, as Chrome does.
+            width = widths[side]
+            if _is_short(kind, side, w, h, width):
+                mask = paint(_polygons_path([polygons[side]]), "nonzero", None)
+            elif kind == "dotted" and width <= 3:
+                dots = _square_dot_polygons(side, w, h, width, window, polygons[side])
+                mask = paint(_polygons_path(dots), "nonzero", None) if dots else None
+            else:
+                mask = _line_in(kind, side, w, h, width, paint, polygons[side], tick)
+            if mask is not None:
+                if not outline:
+                    outline.append(paint.rounded(0, 0, w, h, radii))
+                mask = None if outline[0] is None else intersect(mask, outline[0], tick)
+            if mask is not None:
+                layers.append((color, mask))
             continue
         count = len(_bands(kind, widths[side], side))
         for index in range(count):
@@ -634,7 +693,6 @@ def _rounded_layers(
             key = (color if index == 0 else second, "ring", outer, inner)
             groups.setdefault(key, []).append(side)
 
-    layers: list[tuple[RGBA, Mask]] = []
     whole = len([i for i in range(4) if widths[i] > 0])
     for key, members in groups.items():
         color, kind = key[0], key[1]
@@ -723,4 +781,4 @@ def border_layers(
             sides.append(normalize_side(style, widths[side], color, side))
     if radii is None:
         return _square_layers(w, h, widths, sides, paint, window, tick)
-    return _rounded_layers(w, h, widths, sides, radii, paint, tick)
+    return _rounded_layers(w, h, widths, sides, radii, paint, window, tick)

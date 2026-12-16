@@ -78,7 +78,6 @@ __all__ = ["paint_box_tree"]
 _HTML_NAMESPACE = "http://www.w3.org/1999/xhtml"
 _NO_BORDER_STYLES = frozenset({"none", "hidden"})
 _UNCLIPPED_BOUND = 1e9
-_FOCUS_RING: RGBA = (16, 16, 16, 255)
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,6 +185,56 @@ def _area_radii(
     return shrink_radii(radii, top, right, bottom, left)
 
 
+#: How far Chrome pulls a background in under a border side that hides it.
+_BLEED_FRACTION = {
+    "solid": 0.5,
+    "groove": 0.5,
+    "ridge": 0.5,
+    "inset": 0.5,
+    "outset": 0.5,
+    "double": 1.0 / 6.0,
+}
+
+
+def _bleed_insets(style: Mapping[str, Any], border: Edges) -> Edges | None:
+    """How far a rounded border-box background is pulled in, or ``None``.
+
+    Chrome's background bleed avoidance: when every side of a rounded border is
+    opaque and not dotted or dashed, the background stops half way under it
+    (a sixth of the way under a ``double`` side), so that the anti-aliased
+    outer edge of the border shows none of it.
+    """
+    insets = []
+    for side in ("top", "right", "bottom", "left"):
+        width = getattr(border, side)
+        fraction = _BLEED_FRACTION.get(style[f"border-{side}-style"])
+        color = color_to_rgba(style[f"border-{side}-color"])
+        if width <= 0.0 or fraction is None or color is None or color[3] < 255:
+            return None
+        insets.append(width * fraction)
+    return Edges(*insets)
+
+
+def _clip_area(
+    rect: Rect,
+    radii: Radii | None,
+    style: Mapping[str, Any],
+    border: Edges,
+    padding: Edges,
+    area_kw: str,
+) -> tuple[Rect, Radii | None]:
+    """The background painting area ``rect`` of ``area_kw`` and its radii."""
+    area_radii = _area_radii(radii, border, padding, area_kw)
+    if area_radii is None or area_kw != "border-box":
+        return rect, area_radii
+    insets = _bleed_insets(style, border)
+    if insets is None:
+        return rect, area_radii
+    return rect.inset(insets), shrink_radii(
+        area_radii, insets.top, insets.right, insets.bottom, insets.left
+    )
+
+
 def _fill_box_color(
     commands: list[DisplayCommand],
     box: Box,
@@ -196,11 +245,11 @@ def _fill_box_color(
     """The background colour of ``box``, clipped as ``background-clip`` says."""
     clips = style.get("background-clip", ("border-box",))
     clip_kw = clips[-1] if isinstance(clips, tuple) and clips else "border-box"
-    rect = _box_area(box, clip_kw)
+    rect, rect_radii = _clip_area(
+        _box_area(box, clip_kw), radii, style, box.border, box.padding, clip_kw
+    )
     if rect.width > 0.0 and rect.height > 0.0:
-        commands.append(
-            FillRect(rect, color, _area_radii(radii, box.border, box.padding, clip_kw))
-        )
+        commands.append(FillRect(rect, color, rect_radii))
 
 
 def _outline_command(
@@ -212,18 +261,17 @@ def _outline_command(
     by ``outline-offset`` (which cannot shrink it past its own centre), and a
     rounded corner's outer radius is the box's radius plus offset and width.
     ``auto`` is a 2px ring centred on the offset edge, whatever the width, with
-    at least a 3px radius at its middle and Chrome's focus colour,
-    ``rgb(16, 16, 16)``, unless ``outline-color`` names one. (Chrome gives an
-    author's ``outline: auto`` the text colour instead, but its ring for
-    ``:focus-visible`` the focus colour, and the two cannot be told apart in
-    computed values.)
+    at least a 3px radius at its middle, in the text colour unless
+    ``outline-color`` names one, as Chrome draws an author's ``outline: auto``.
+    (Chrome's own ``:focus-visible`` ring names its focus colour in its
+    user-agent sheet; ours says ``auto``, and no element has focus yet.)
     """
     kind = style["outline-style"]
     if kind == "none" or style["visibility"] != "visible":
         return None
     auto = kind == "auto"
     value = style["outline-color"]
-    color = _FOCUS_RING if value == "auto" else color_to_rgba(value)
+    color = color_to_rgba(style["color"] if value == "auto" else value)
     if color is None:
         return None
     width = 2.0
@@ -464,7 +512,9 @@ def _emit_background_layers(
             else:
                 assert box is not None
                 edges = box.border, box.padding
-            layer_radii = _area_radii(radii, edges[0], edges[1], clip_kw)
+            paint_area, layer_radii = _clip_area(
+                paint_area, radii, style, edges[0], edges[1], clip_kw
+            )
 
         aw, ah = pos_area.width, pos_area.height
         iw, ih = img.width / density, img.height / density
@@ -659,7 +709,9 @@ def _emit_fieldset_box(
             if clip.width > 0.0 and clip.bottom > top:
                 rect = Rect(clip.x, top, clip.width, clip.bottom - top)
                 clips = style.get("background-clip", ("border-box",))
-                inner = _area_radii(radii, box.border, box.padding, clips[-1])
+                rect, inner = _clip_area(
+                    rect, radii, style, box.border, box.padding, clips[-1]
+                )
                 commands.append(FillRect(rect, bg, inner))
         rects = (painted, box.border, box.padding)
         _emit_background_layers(
