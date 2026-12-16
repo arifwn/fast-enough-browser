@@ -284,6 +284,64 @@ def _bench_borders() -> None:
         )
 
 
+def _bench_effects() -> None:
+    """Step 6d-2b: gradients, box and text shadows."""
+    from fastenough.renderer.backends import _effects
+
+    def page_of(style: str, count: int, body: str = "") -> renderer.Page:
+        boxes = "".join(
+            f"<div style='{style}'>{body.format(i=i)}</div>" for i in range(count)
+        )
+        html = f"<body style=margin:0><style>div{{float:left}}</style>{boxes}"
+        return renderer.Page(
+            dom.parse(html),
+            viewport_width=1024.0,
+            viewport_height=768.0,
+            measurer=renderer.BitmapFontMeasurer(),
+        )
+
+    size = "width:90px;height:40px;margin:5px;"
+    cases = (
+        (
+            "linear",
+            page_of(size + "background:linear-gradient(33deg,red,blue)", 1000),
+        ),
+        ("radial", page_of(size + "background:radial-gradient(red,blue)", 1000)),
+        (
+            "box-shadow",
+            page_of(
+                size + "border-radius:8px;box-shadow:0 4px 12px rgba(0,0,0,.2)", 1000
+            ),
+        ),
+        (
+            "text-shadow",
+            page_of(size + "text-shadow:1px 1px 3px #888", 1000, "run {i}"),
+        ),
+        (
+            "full radial",
+            page_of(
+                "width:1024px;height:768px;background:radial-gradient(red,blue)", 1
+            ),
+        ),
+        (
+            "full conic",
+            page_of("width:1024px;height:768px;background:conic-gradient(red,blue)", 1),
+        ),
+    )
+    for name, page in cases:
+        display_list = page.display_list()
+        height = max(768, math.ceil(page.layout().border_box.height))
+
+        def run(display_list=display_list, height=height):
+            _effects._CACHE.clear()
+            target = renderer.RasterBackend(1024, height)
+            target.draw(display_list)
+            return target
+
+        seconds, _ = _best_of(run, 1)
+        print(f"Effects:     {seconds * 1000:7.1f} ms {name} (1024x{height})")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Benchmark renderer pipeline.")
     parser.add_argument("--sections", type=int, default=800)
@@ -665,6 +723,7 @@ def main(argv: list[str] | None = None) -> int:
 
     _bench_paths()
     _bench_borders()
+    _bench_effects()
 
     if args.profile or layout_t > cascade_t or text_t > cascade_t:
         print("\nProfiling layout + text render:")

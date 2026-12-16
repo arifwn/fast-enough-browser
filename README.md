@@ -300,9 +300,9 @@ From the command line: `python tools/render.py page.html --text --images braille
 
 ## What is not there yet
 
-- Image formats other than PNG, JPEG, GIF and WebP (SVG images only take their space), animation, gradients
+- Image formats other than PNG, JPEG, GIF and WebP (SVG images only take their space), animation; gradients only as CSS backgrounds
 - TrueType fonts and anti-aliased text (text uses the bundled Spleen bitmap font)
-- Painting of `opacity`, `transform`, `filter` and `clip-path` (they create stacking contexts but are not drawn yet), non-solid border styles
+- Painting of `opacity`, `transform`, `filter` and `clip-path` (they create stacking contexts but are not drawn yet)
 - Grid `subgrid`, vertical writing modes, bidirectional text, fragmentation (paged output)
 - Interactive form controls (typing, focus, clicking, opening a list or a picker)
 - JavaScript engine (`js`)

@@ -145,7 +145,9 @@ __all__ = [
     "TransformFunction",
     "XywhShape",
     "angle_to_degrees",
+    "color_channels",
     "convert_color",
+    "interpolate_colors",
     "is_color",
     "mix_colors",
     "parse_angle",
@@ -2325,6 +2327,26 @@ def _carry_missing(color, space, converted):
         for index in target_remaining:
             result[index] = None
     return tuple(result)
+
+
+def color_channels(
+    color: Color | ColorFunction, space: str
+) -> tuple[tuple[float | None, ...], float | None]:
+    """The three channels of ``color`` in ``space`` and its alpha, ``None``
+    for a missing component, as interpolation takes them (CSS Color 4 §13)."""
+    channels, alpha = _channels_in_space(color, space)
+    return tuple(channels), alpha
+
+
+def interpolate_colors(
+    a: tuple[tuple[float | None, ...], float | None],
+    b: tuple[tuple[float | None, ...], float | None],
+    progress: float,
+    space: str,
+    hue: str = "shorter",
+) -> tuple[tuple[float | None, ...], float | None]:
+    """Premultiplied interpolation of two :func:`color_channels` results."""
+    return _interpolate(a, b, progress, space, hue)
 
 
 def convert_color(color: Color | ColorFunction, space: str) -> Color | ColorFunction:

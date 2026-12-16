@@ -22,6 +22,10 @@ Coordinate and rasterization rules:
 - **Rounded corners**: a rounded ``FillRect`` is a filled path. An image with
   radii is drawn as usual and then taken back, in proportion to the missing
   coverage, on the pixels outside the rounded rectangle.
+- **Gradients and shadows**: gradient pixels are computed, not resampled
+  (``_gradients.py``); box and text shadows are blurred coverage masks
+  (``_shadows.py``, ``_effects.py``), and ``background-clip: text`` takes the
+  content back outside the glyphs (ADR 0024).
 - **Text**: glyphs from the bundled Spleen bitmap font are blitted from cached
   per-row horizontal bit spans at the baseline, with synthetic bold (each row
   smeared right by one stroke width: one font pixel up to the 24px font, two
@@ -44,10 +48,13 @@ from ..display_list import (
     RGBA,
     DisplayList,
     DrawBorder,
+    DrawGradient,
     DrawImage,
     DrawLine,
     DrawPath,
+    DrawShadow,
     DrawText,
+    DrawTextClip,
     DrawTiledImage,
     FillCanvas,
     FillRect,
@@ -68,6 +75,8 @@ from ..vector import (
     check_mask,
 )
 from ._borders import Painter, border_layers, normalize_side
+from ._effects import Effects
+from ._gradients import gradient_pixels
 
 __all__ = ["RasterBackend"]
 
@@ -564,6 +573,7 @@ class RasterBackend:
         scale_cache: dict[tuple[int, int, int, tuple[int, int, int, int]], bytes],
         tick: Callable[[], object] | None = None,
     ) -> None:
+        """Tile an image or a gradient (the latter computed, not resampled)."""
         vx0, vy0, vx1, vy1 = clip
         if cmd.clip_rect is not None:
             cr = cmd.clip_rect
@@ -578,10 +588,30 @@ class RasterBackend:
             return
         tw = max(1, _snap(cmd.tile_size.width))
         th = max(1, _snap(cmd.tile_size.height))
-        img = cmd.image
-        iw, ih = img.width, img.height
-        if iw <= 0 or ih <= 0:
-            return
+        if type(cmd) is DrawGradient:
+            gradient = cmd.gradient
+            scale_x = tw / cmd.tile_size.width
+            scale_y = th / cmd.tile_size.height
+            if not (scale_x > 0.0 and scale_y > 0.0):
+                return
+            key = (gradient, tw, th, (scale_x, scale_y))
+
+            def sample(x: int, y: int, w: int, h: int) -> bytes:
+                return gradient_pixels(gradient, scale_x, scale_y, x, y, w, h, tick)
+
+        else:
+            img = cmd.image
+            iw, ih = img.width, img.height
+            if iw <= 0 or ih <= 0:
+                return
+            key = (id(img), tw, th, (0, 0, iw, ih))
+
+            def sample(x: int, y: int, w: int, h: int) -> bytes:
+                return bytes(
+                    _resample_region(
+                        img.rgba, iw, 0, 0, iw, ih, tw, th, x, y, w, h, tick
+                    )
+                )
 
         tx0 = _snap(cmd.origin.x - ox)
         ty0 = _snap(cmd.origin.y - oy)
@@ -605,16 +635,14 @@ class RasterBackend:
         dst_x0 = vx0 * 4
         max_cache_pixels = max(65_536, self.width * self.height * 2)
 
-        if tw * th <= max_cache_pixels:
-            ckey = (id(img), tw, th, (0, 0, iw, ih))
-            scaled = scale_cache.get(ckey)
+        # A gradient that shows only in part is computed for that part.
+        if tw * th <= max_cache_pixels and (
+            type(cmd) is not DrawGradient
+            or tw * th <= max(65_536, 4 * vw * (vy1 - vy0))
+        ):
+            scaled = scale_cache.get(key)
             if scaled is None:
-                scaled = bytes(
-                    _resample_region(
-                        img.rgba, iw, 0, 0, iw, ih, tw, th, 0, 0, tw, th, tick
-                    )
-                )
-                scale_cache[ckey] = scaled
+                scaled = scale_cache[key] = sample(0, 0, tw, th)
 
             opaque_alpha = b"\xff" * vw
             row_strips: dict[int, tuple[bytes, bool]] = {}
@@ -674,21 +702,7 @@ class RasterBackend:
                 if ix1 <= ix0:
                     continue
                 rw = ix1 - ix0
-                src_buf = _resample_region(
-                    img.rgba,
-                    iw,
-                    0,
-                    0,
-                    iw,
-                    ih,
-                    tw,
-                    th,
-                    ix0 - tile_x0,
-                    iy0 - tile_y0,
-                    rw,
-                    rh,
-                    tick,
-                )
+                src_buf = sample(ix0 - tile_x0, iy0 - tile_y0, rw, rh)
                 opaque_alpha = b"\xff" * rw
                 src_stride = rw * 4
                 row_bytes = rw * 4
@@ -742,7 +756,13 @@ class RasterBackend:
         if mask is not None:
             self._blend_mask(mask, color, clip)
 
-    def _blend_mask(self, mask, color: RGBA, clip: tuple[int, int, int, int]) -> None:
+    def _blend_mask(
+        self,
+        mask,
+        color: RGBA,
+        clip: tuple[int, int, int, int],
+        memo: dict[tuple, bytes] | None = None,
+    ) -> None:
         """Source-over blend ``color`` through the coverage of ``mask``.
 
         Runs of constant coverage that repeat on consecutive rows become one
@@ -764,8 +784,18 @@ class RasterBackend:
                     here.add(key)
                     if key not in open_runs:
                         open_runs[key] = y
-                else:
+                elif memo is None:
                     _blend_pixels(rgba, y * stride + (mx + rx) * 4, cov, sr, sg, sb, sa)
+                else:
+                    start = y * stride + (mx + rx) * 4
+                    end = start + n * 4
+                    seen = (bytes(rgba[start:end]), cov, color)
+                    done = memo.get(seen)
+                    if done is None:
+                        _blend_pixels(rgba, start, cov, sr, sg, sb, sa)
+                        memo[seen] = bytes(rgba[start:end])
+                    else:
+                        rgba[start:end] = done
             if open_runs:
                 for key in [k for k in open_runs if k not in here]:
                     self._fill_run(key, open_runs.pop(key), y, color, clip)
@@ -1073,6 +1103,45 @@ class RasterBackend:
                 else:
                     _mix_back(rgba, start, cov, old)
 
+    def _draw_fill(
+        self,
+        cmd: FillRect,
+        ox: float,
+        oy: float,
+        clip: tuple[int, int, int, int],
+        work: _Work | None,
+    ) -> None:
+        r = cmd.rect
+        if cmd.radii is not None:
+            self._fill_rounded(r, cmd.radii, cmd.color, ox, oy, clip, work)
+            return
+        self._fill_rect_clipped(
+            _snap(r.x - ox),
+            _snap(r.y - oy),
+            _snap(r.right - ox),
+            _snap(r.bottom - oy),
+            cmd.color,
+            clip,
+        )
+
+    def _draw_background(
+        self,
+        cmd: DrawTiledImage | DrawGradient,
+        ox: float,
+        oy: float,
+        clip: tuple[int, int, int, int],
+        scale_cache: dict,
+        work: _Work | None,
+    ) -> None:
+        tick = None if work is None else work.tick
+        if cmd.radii is None or cmd.clip_rect is None:
+            self._draw_tiled_image(cmd, ox, oy, clip, scale_cache, tick)
+        else:
+            with self._rounded_clip(
+                cmd.clip_rect, cmd.radii, ox, oy, clip, work
+            ) as inner:
+                self._draw_tiled_image(cmd, ox, oy, inner, scale_cache, tick)
+
     def draw(
         self,
         display_list: DisplayList,
@@ -1103,23 +1172,20 @@ class RasterBackend:
             work.every(16)
             work.step(0, len(display_list))
             commands = chain.from_iterable(_slices(display_list, work))
+        effects = Effects(self, work)
+
+        def clipped_content(command: object, clip: tuple[int, int, int, int]) -> None:
+            if isinstance(command, FillRect):
+                self._draw_fill(command, ox, oy, clip, work)
+            else:
+                self._draw_background(command, ox, oy, clip, scale_cache, work)
+
         for cmd in commands:
             clip = clip_stack[-1]
             if isinstance(cmd, FillCanvas):
                 self._fill_rect_clipped(0, 0, self.width, self.height, cmd.color, clip)
             elif isinstance(cmd, FillRect):
-                r = cmd.rect
-                if cmd.radii is not None:
-                    self._fill_rounded(r, cmd.radii, cmd.color, ox, oy, clip, work)
-                    continue
-                self._fill_rect_clipped(
-                    _snap(r.x - ox),
-                    _snap(r.y - oy),
-                    _snap(r.right - ox),
-                    _snap(r.bottom - oy),
-                    cmd.color,
-                    clip,
-                )
+                self._draw_fill(cmd, ox, oy, clip, work)
             elif isinstance(cmd, DrawBorder):
                 st, sr, sb, sl = cmd.styles
                 ct, cr, cb, cl = cmd.colors
@@ -1136,8 +1202,12 @@ class RasterBackend:
                 x1 = _snap(cmd.end.x - ox)
                 th = max(1, _snap(cmd.thickness))
                 y0 = _snap(cmd.start.y - oy - th * 0.5)
+                if cmd.shadows:
+                    effects.line_shadows(cmd, ox, oy, clip)
                 self._fill_rect_clipped(x0, y0, x1, y0 + th, cmd.color, clip)
             elif isinstance(cmd, DrawText):
+                if cmd.shadows:
+                    effects.text_shadows(cmd, ox, oy, clip, fonts)
                 self._draw_text(cmd, ox, oy, clip, fonts)
             elif isinstance(cmd, DrawImage):
                 if cmd.radii is None:
@@ -1147,14 +1217,12 @@ class RasterBackend:
                         cmd.clip_rect or cmd.rect, cmd.radii, ox, oy, clip, work
                     ) as inner:
                         self._draw_image(cmd, ox, oy, inner, scale_cache, tick)
-            elif isinstance(cmd, DrawTiledImage):
-                if cmd.radii is None or cmd.clip_rect is None:
-                    self._draw_tiled_image(cmd, ox, oy, clip, scale_cache, tick)
-                else:
-                    with self._rounded_clip(
-                        cmd.clip_rect, cmd.radii, ox, oy, clip, work
-                    ) as inner:
-                        self._draw_tiled_image(cmd, ox, oy, inner, scale_cache, tick)
+            elif isinstance(cmd, DrawTiledImage | DrawGradient):
+                self._draw_background(cmd, ox, oy, clip, scale_cache, work)
+            elif isinstance(cmd, DrawShadow):
+                effects.shadow(cmd, ox, oy, clip)
+            elif isinstance(cmd, DrawTextClip):
+                effects.text_clip(cmd, ox, oy, clip, fonts, clipped_content)
             elif isinstance(cmd, DrawPath):
                 self._draw_path(cmd, ox, oy, clip, work)
             elif isinstance(cmd, PushClip):

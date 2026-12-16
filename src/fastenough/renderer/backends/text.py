@@ -20,6 +20,7 @@ from fastenough.utils.progress import _Work
 from fastenough.utils.url import resolve_url
 
 from .._ellipsis import painted_fragments
+from .._gradient_geometry import GRADIENT_TYPES, resolve_gradient
 from .._stacking import StackingContext, build_stacking_tree, is_stacking_participant
 from .._terminal_safe import safe_text, safe_url
 from ..boxes import (
@@ -94,8 +95,9 @@ _ASCII_BULLETS = {
 
 
 def _raw_fg_color(style: Mapping[str, Any]) -> tuple[int, int, int] | None:
-    """Extract foreground RGB, or ``None`` if transparent."""
-    rgba = color_to_rgba(style["color"])
+    """The RGB glyphs are filled with, or ``None`` if transparent."""
+    fill = style["-webkit-text-fill-color"]
+    rgba = color_to_rgba(style["color"] if fill == "currentcolor" else fill)
     if rgba is None:
         return None
     return (rgba[0], rgba[1], rgba[2])
@@ -111,8 +113,59 @@ def _fg_color(
     return rgb
 
 
+def _clips_text(style: Mapping[str, Any]) -> bool:
+    return "text" in style["background-clip"]
+
+
+def _clipped_text_color(style: Mapping[str, Any]) -> tuple[int, int, int]:
+    """The colour that stands for a background clipped to transparent text:
+    the middle of the first gradient, else ``background-color``. Black, which
+    is the terminal's own colour, when the background is an image."""
+    for item in style["background-image"]:
+        if isinstance(item, GRADIENT_TYPES):
+            gradient = resolve_gradient(item, 100.0, 100.0)
+            first, last = gradient.stops[0].offset, gradient.stops[-1].offset
+            pixel = color_at(gradient, (first + last) / 2.0)
+            if pixel[3]:
+                return (pixel[0], pixel[1], pixel[2])
+    rgba = color_to_rgba(style["background-color"])
+    return (0, 0, 0) if rgba is None else (rgba[0], rgba[1], rgba[2])
+
+
+def _clipped_text_colors(root: BlockBox) -> dict[int, tuple[int, int, int]]:
+    """The colour for transparent text, by the id of each line and inline box
+    inside a box with ``background-clip: text``."""
+    found: dict[int, tuple[int, int, int]] = {}
+    stack: list[tuple[Any, tuple[int, int, int] | None]] = [(root, None)]
+    while stack:
+        box, color = stack.pop()
+        if _clips_text(box.style):
+            color = _clipped_text_color(box.style)
+        if isinstance(box, BlockBox):
+            for line in box.lines:
+                if color is not None:
+                    found[id(line)] = color
+                for ibf in line.inline_boxes:
+                    if _clips_text(ibf.box.style):
+                        found[id(ibf.box)] = _clipped_text_color(ibf.box.style)
+                    elif color is not None:
+                        found[id(ibf.box)] = color
+                for frag in line.fragments:
+                    if isinstance(frag.box, BlockBox):
+                        stack.append((frag.box, color))
+        stack.extend(
+            (child, color)
+            for child in getattr(box, "children", ())
+            if isinstance(child, BlockBox)
+        )
+    return found
+
+
 def _bg_color(style: Mapping[str, Any]) -> tuple[int, int, int] | None:
-    """Extract background RGB, suppressing transparent and default Canvas white."""
+    """Extract background RGB, suppressing transparent, default Canvas white
+    and a background clipped to text."""
+    if style["background-clip"][-1] == "text":
+        return None
     rgba = color_to_rgba(style["background-color"])
     if rgba is None:
         return None
@@ -196,6 +249,7 @@ class ImagePlacement:
     source: Rect
 
 
+from ._gradients import color_at
 from .cellart import VALID_IMAGE_METHODS, render_image_cells
 
 
@@ -1387,6 +1441,19 @@ class TextBackend:
                 fg_cache[sid] = _raw_fg_color(style)
             return fg_cache[sid]
 
+        clipped: dict[int, tuple[int, int, int]] | None = None
+
+        def _transparent_text_color(line: Any, frag: Any) -> tuple | None:
+            """For transparent text on a background clipped to it."""
+            nonlocal clipped
+            if clipped is None:
+                clipped = _clipped_text_colors(root)
+            for anc in reversed(frag.ancestors):
+                color = clipped.get(id(anc))
+                if color is not None:
+                    return color
+            return clipped.get(id(line))
+
         def _cached_bg(style: Mapping[str, Any]) -> tuple[int, int, int] | None:
             sid = id(style)
             if sid not in bg_cache:
@@ -1433,7 +1500,10 @@ class TextBackend:
                             continue
                         if skip_stacking:
                             rgba = color_to_rgba(ibf.box.style["background-color"])
-                            if rgba is None:
+                            if (
+                                rgba is None
+                                or ibf.box.style["background-clip"][-1] == "text"
+                            ):
                                 continue
                             if rgba[3] == 255:
                                 rgb = (rgba[0], rgba[1], rgba[2])
@@ -1499,6 +1569,8 @@ class TextBackend:
                     c = round(fr.x / cw)
                     fstyle = frag.style
                     fg_raw = _cached_fg(fstyle)
+                    if fg_raw is None:
+                        fg_raw = _transparent_text_color(line, frag)
                     bold = fstyle["font-weight"] >= 600
                     italic = fstyle["font-style"] in ("italic", "oblique")
                     frag_ul = cur_ul
@@ -1638,7 +1710,7 @@ class TextBackend:
                 return
             if overlap_opaque:
                 rgba = color_to_rgba(box.style["background-color"])
-                if rgba is None:
+                if rgba is None or box.style["background-clip"][-1] == "text":
                     return
                 if rgba[3] == 255:
                     pb = box.padding_box

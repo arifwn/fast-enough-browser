@@ -29,6 +29,7 @@ selected bitmap font's integer scale factor); any other
 
 from __future__ import annotations
 
+import copy
 import math
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
@@ -38,6 +39,7 @@ from fastenough.css import values
 from fastenough.utils.progress import _stride, _Work
 
 from ._ellipsis import painted_fragments
+from ._gradient_geometry import GRADIENT_TYPES, resolve_gradient
 from ._stacking import StackingContext, build_stacking_tree, is_stacking_participant
 from .boxes import (
     BlockBox,
@@ -54,15 +56,19 @@ from .display_list import (
     DisplayCommand,
     DisplayList,
     DrawBorder,
+    DrawGradient,
     DrawImage,
     DrawLine,
+    DrawShadow,
     DrawText,
+    DrawTextClip,
     DrawTiledImage,
     FillCanvas,
     FillRect,
     FontSpec,
     PopClip,
     PushClip,
+    TextShadow,
     color_to_rgba,
 )
 from .fonts.bitmap import font_key, select_font_size
@@ -104,6 +110,102 @@ def _font_spec(style: Mapping[str, Any]) -> tuple[FontSpec, int]:
     return FontSpec(
         size=size, weight=weight, style=fstyle, key=font_key(bundled_h, scale)
     ), scale
+
+
+#: Shadows beyond this many are not painted (the first is on top).
+_MAX_SHADOWS = 32
+#: Lines and boxes walked for ``background-clip: text`` in one paint, at most;
+#: past it such backgrounds are left out.
+_MAX_MASK_WORK = 200_000
+_BLACK = (0, 0, 0, 255)
+_CLEAR = (0, 0, 0, 0)
+
+
+def _text_color(style: Mapping[str, Any]) -> RGBA | None:
+    """What glyphs are filled with: ``-webkit-text-fill-color``."""
+    fill = style["-webkit-text-fill-color"]
+    return color_to_rgba(style["color"] if fill == "currentcolor" else fill)
+
+
+def _text_shadows(style: Mapping[str, Any]) -> tuple[TextShadow, ...]:
+    shadows = style["text-shadow"]
+    if shadows == "none":
+        return ()
+    result = []
+    for x, y, blur, color in shadows[:_MAX_SHADOWS]:
+        rgba = color_to_rgba(color)
+        if rgba is not None:
+            result.append(TextShadow(Point(float(x), float(y)), float(blur), rgba))
+    return tuple(result)
+
+
+def _emit_box_shadows(
+    commands: list[DisplayCommand],
+    style: Mapping[str, Any],
+    rect: Rect,
+    radii: Radii | None,
+    *,
+    inset: bool,
+) -> None:
+    """The outer or ``inset`` shadows of a box, the last one first.
+
+    ``rect`` is the border box for outer shadows and the padding box for
+    inset ones, with ``radii`` to match.
+    """
+    shadows = style["box-shadow"]
+    if shadows == "none" or rect.width <= 0.0 or rect.height <= 0.0:
+        return
+    for x, y, blur, spread, color, is_inset in reversed(shadows[:_MAX_SHADOWS]):
+        rgba = color_to_rgba(color)
+        if is_inset is inset and rgba is not None:
+            commands.append(
+                DrawShadow(
+                    rect,
+                    Point(float(x), float(y)),
+                    float(blur),
+                    float(spread),
+                    rgba,
+                    inset,
+                    radii,
+                )
+            )
+
+
+def _emit_inset_shadows(
+    commands: list[DisplayCommand],
+    style: Mapping[str, Any],
+    border_box: Rect,
+    border: Edges,
+    padding: Edges,
+    radii: Radii | None,
+) -> None:
+    if style["box-shadow"] != "none":
+        _emit_box_shadows(
+            commands,
+            style,
+            border_box.inset(border),
+            _area_radii(radii, border, padding, "padding-box"),
+            inset=True,
+        )
+
+
+def _clips_text(style: Mapping[str, Any]) -> bool:
+    return "text" in style["background-clip"]
+
+
+def _clip_to_text(
+    commands: list[DisplayCommand],
+    start: int,
+    mask: Callable[[], tuple[DrawText | DrawLine, ...]],
+) -> None:
+    """Make the commands from ``start`` on show only through the glyphs."""
+    if len(commands) == start:
+        return
+    glyphs = mask()
+    content = tuple(commands[start:])
+    del commands[start:]
+    if glyphs:
+        commands.append(DrawTextClip(content, glyphs))  # type: ignore[arg-type]
 
 
 def _has_bg_image(style: Mapping[str, Any]) -> bool:
@@ -241,15 +343,22 @@ def _fill_box_color(
     style: Mapping[str, Any],
     color: RGBA,
     radii: Radii | None,
+    text_mask: Callable[[], tuple[DrawText | DrawLine, ...]] | None = None,
 ) -> None:
-    """The background colour of ``box``, clipped as ``background-clip`` says."""
+    """The background colour of ``box``, clipped as ``background-clip`` says.
+
+    ``text_mask`` gives the glyphs for ``background-clip: text``.
+    """
     clips = style.get("background-clip", ("border-box",))
     clip_kw = clips[-1] if isinstance(clips, tuple) and clips else "border-box"
     rect, rect_radii = _clip_area(
         _box_area(box, clip_kw), radii, style, box.border, box.padding, clip_kw
     )
     if rect.width > 0.0 and rect.height > 0.0:
+        start = len(commands)
         commands.append(FillRect(rect, color, rect_radii))
+        if clip_kw == "text" and text_mask is not None:
+            _clip_to_text(commands, start, text_mask)
 
 
 def _outline_command(
@@ -422,6 +531,8 @@ class _ImageSource:
     load: Callable[[str, str | None], Image | None]
     types: Collection[str]
     resolution: float
+    #: Gradients resolved so far, by value and tile size.
+    gradients: dict[tuple[int, float, float], Any]
 
 
 def _resolve_bg_length(val: Any, basis: float) -> float:
@@ -445,14 +556,13 @@ def _emit_background_layers(
     pos_rects: tuple[Rect, Edges, Edges] | None = None,
     clip_rects: tuple[Rect, Edges, Edges] | None = None,
     radii: Radii | None = None,
+    text_mask: Callable[[], tuple[DrawText | DrawLine, ...]] | None = None,
 ) -> None:
-    """Emit ``DrawTiledImage`` commands for ``url()`` layers, bottom-to-top."""
+    """Emit ``DrawTiledImage`` and ``DrawGradient`` commands, bottom-to-top."""
     if image_loader is None:
         return
     bg_images = style.get("background-image", ())
-    if not isinstance(bg_images, tuple) or not any(
-        isinstance(it, values.URL | values.ImageSet) for it in bg_images
-    ):
+    if not isinstance(bg_images, tuple) or not any(it != "none" for it in bg_images):
         return
 
     xs = style["background-position-x"]
@@ -476,11 +586,14 @@ def _emit_background_layers(
             if option is None:
                 continue
             item, density = option.image, option.dppx
-        if not isinstance(item, values.URL):
-            continue
-        img = image_loader.load(item.value, item.base)
-        if img is None or img.width <= 0 or img.height <= 0:
-            continue
+        gradient = item if isinstance(item, GRADIENT_TYPES) else None
+        img = None
+        if gradient is None:
+            if not isinstance(item, values.URL):
+                continue
+            img = image_loader.load(item.value, item.base)
+            if img is None or img.width <= 0 or img.height <= 0:
+                continue
 
         origin_kw = origins[i % len(origins)]
         clip_kw = clips[i % len(clips)]
@@ -517,7 +630,13 @@ def _emit_background_layers(
             )
 
         aw, ah = pos_area.width, pos_area.height
-        iw, ih = img.width / density, img.height / density
+        if img is not None:
+            iw, ih = img.width / density, img.height / density
+        elif aw > 0.0 and ah > 0.0:
+            # A gradient has no natural size: it takes the area's.
+            iw, ih = aw, ah
+        else:
+            continue
         size_spec = sizes[i % len(sizes)]
         sx_is_auto = False
         sy_is_auto = False
@@ -538,6 +657,11 @@ def _emit_background_layers(
             sy_is_auto = sy == "auto"
             rw = None if sx_is_auto else max(0.0, _resolve_bg_length(sx, aw))
             rh = None if sy_is_auto else max(0.0, _resolve_bg_length(sy, ah))
+            if gradient is not None:
+                # No ratio: each ``auto`` is the area's own side.
+                rw = aw if rw is None else rw
+                rh = ah if rh is None else rh
+                sx_is_auto = sy_is_auto = False
             if rw is None and rh is None:
                 tile_w, tile_h = iw, ih
             elif rw is not None and rh is None:
@@ -582,7 +706,7 @@ def _emit_background_layers(
                 sp_x = (aw - n_fit * tile_w) / (n_fit - 1)
                 repeat_x = True
             else:
-                ox = pos_area.x + (aw - tile_w) * 0.5
+                # One tile or none fits: ``background-position`` places it.
                 sp_x = 0.0
                 repeat_x = False
         else:
@@ -599,25 +723,49 @@ def _emit_background_layers(
                 sp_y = (ah - n_fit * tile_h) / (n_fit - 1)
                 repeat_y = True
             else:
-                oy = pos_area.y + (ah - tile_h) * 0.5
+                # One tile or none fits: ``background-position`` places it.
                 sp_y = 0.0
                 repeat_y = False
         else:
             repeat_y = True
             sp_y = 0.0
 
-        commands.append(
-            DrawTiledImage(
-                image=img,
-                clip_rect=paint_area,
-                origin=Point(ox, oy),
-                tile_size=Size(tile_w, tile_h),
-                spacing=Size(sp_x, sp_y),
-                repeat_x=repeat_x,
-                repeat_y=repeat_y,
-                radii=layer_radii,
+        start = len(commands)
+        if gradient is None:
+            assert img is not None
+            commands.append(
+                DrawTiledImage(
+                    image=img,
+                    clip_rect=paint_area,
+                    origin=Point(ox, oy),
+                    tile_size=Size(tile_w, tile_h),
+                    spacing=Size(sp_x, sp_y),
+                    repeat_x=repeat_x,
+                    repeat_y=repeat_y,
+                    radii=layer_radii,
+                )
             )
-        )
+        else:
+            key = (id(gradient), tile_w, tile_h)
+            resolved = image_loader.gradients.get(key)
+            if resolved is None:
+                resolved = image_loader.gradients[key] = resolve_gradient(
+                    gradient, tile_w, tile_h
+                )
+            commands.append(
+                DrawGradient(
+                    gradient=resolved,
+                    clip_rect=paint_area,
+                    origin=Point(ox, oy),
+                    tile_size=Size(tile_w, tile_h),
+                    spacing=Size(sp_x, sp_y),
+                    repeat_x=repeat_x,
+                    repeat_y=repeat_y,
+                    radii=layer_radii,
+                )
+            )
+        if clip_kw == "text" and text_mask is not None and not is_canvas:
+            _clip_to_text(commands, start, text_mask)
 
 
 def _overflow_clip_rect(box: BlockBox) -> Rect | None:
@@ -701,6 +849,7 @@ def _emit_fieldset_box(
         max(0.0, outer.height - info.offset),
     )
     radii = _box_radii(style, painted)
+    _emit_box_shadows(commands, style, painted, radii, inset=False)
     if background:
         bg = color_to_rgba(style["background-color"])
         if bg is not None:
@@ -723,6 +872,7 @@ def _emit_fieldset_box(
             clip_rects=rects,
             radii=radii,
         )
+    _emit_inset_shadows(commands, style, painted, box.border, box.padding, radii)
     border = _box_border_payload(painted, box.border, style, radii)
     if border is None:
         return
@@ -765,11 +915,18 @@ def _extend_decorations(
     parent_decs: tuple[_ActiveDecoration, ...],
     style: Mapping[str, Any],
     measurer: TextMeasurer,
+    mask: bool = False,
 ) -> tuple[_ActiveDecoration, ...]:
     lines = style["text-decoration-line"]
     if not lines:
         return parent_decs
     color = color_to_rgba(style["text-decoration-color"])
+    fill = style["-webkit-text-fill-color"]
+    if fill != "currentcolor" and color == color_to_rgba(style["color"]):
+        # A decoration in ``currentcolor`` takes the fill colour, as in Chrome.
+        color = color_to_rgba(fill)
+    if mask:
+        color = _BLACK
     if color is None:
         return parent_decs
     dec_style = str(style["text-decoration-style"])
@@ -827,6 +984,7 @@ def _emit_decoration_lines(
     baseline: float,
     *,
     kinds: tuple[str, ...],
+    shadows: tuple[TextShadow, ...] = (),
 ) -> None:
     if x1 <= x0:
         return
@@ -852,6 +1010,7 @@ def _emit_decoration_lines(
                 thickness=dec.thickness,
                 color=dec.color,
                 style=dec.style,
+                shadows=shadows,
             )
         )
 
@@ -869,10 +1028,14 @@ def _emit_replaced_box(
     radii = _box_radii(rstyle, box.border_box)
     if outlines is not None and rstyle["outline-style"] != "none":
         outlines.add(rstyle, box.border_box, radii)
+    _emit_box_shadows(commands, rstyle, box.border_box, radii, inset=False)
     bg = color_to_rgba(rstyle["background-color"])
     if bg is not None:
         _fill_box_color(commands, box, rstyle, bg, radii)
     _emit_background_layers(commands, box, rstyle, image_loader, radii=radii)
+    _emit_inset_shadows(
+        commands, rstyle, box.border_box, box.border, box.padding, radii
+    )
     _emit_box_border(commands, box.border_box, box.border, rstyle, radii)
     cbox = box.content_box
     if cbox.width <= 0.0 or cbox.height <= 0.0:
@@ -905,13 +1068,18 @@ def _emit_alt_text(
 ) -> None:
     """The ``alt`` text of an image that cannot be drawn, clipped to its box."""
     text = " ".join(box.alt.split())
-    color = color_to_rgba(box.style["color"])
+    color = _text_color(box.style)
+    shadows = _text_shadows(box.style)
+    if color is None and shadows:
+        color = _CLEAR
     if not text or color is None:
         return
     font, _ = _font_spec(box.style)
     baseline = area.y + measurer.font_metrics(box.style).ascent
     _push_clip(commands, area)
-    commands.append(DrawText(Point(area.x, baseline), text, font, color))
+    commands.append(
+        DrawText(Point(area.x, baseline), text, font, color, shadows=shadows)
+    )
     _pop_clip(commands)
 
 
@@ -932,9 +1100,15 @@ def _paint_line_resume(
     inline_owners: dict[int, InlineBox] | None = None,
     only_inline: InlineBox | None = None,
     outlines: _Outlines | None = None,
+    mask: bool = False,
+    text_mask: Callable[[LineBox, InlineBox], tuple] | None = None,
 ) -> tuple[int, set[int] | None, dict[int, InlineBoxFragment] | None] | None:
-    """Paint ``line`` from ``start_idx``; return resume state if an inline-block is hit."""
-    has_inline_boxes = bool(line.inline_boxes)
+    """Paint ``line`` from ``start_idx``; return resume state if an inline-block is hit.
+
+    With ``mask``, only the glyphs and lines are wanted, all drawn opaque.
+    ``text_mask`` gives those of one inline box on a line.
+    """
+    has_inline_boxes = bool(line.inline_boxes) and not mask
     if has_inline_boxes:
         if ibf_by_id is None:
             ibf_by_id = {id(ibf.box): ibf for ibf in line.inline_boxes}
@@ -950,6 +1124,7 @@ def _paint_line_resume(
     run_color: RGBA | None = None
     run_decs: tuple[_ActiveDecoration, ...] = ()
     run_spacing = 0.0
+    run_shadows: tuple[TextShadow, ...] = ()
 
     def _flush_run() -> None:
         nonlocal run_font, run_color
@@ -964,6 +1139,7 @@ def _paint_line_resume(
             run_end_x,
             run_baseline,
             kinds=("overline", "underline"),
+            shadows=run_shadows,
         )
         text = run_parts[0] if len(run_parts) == 1 else "".join(run_parts)
         commands.append(
@@ -973,6 +1149,7 @@ def _paint_line_resume(
                 font=run_font,
                 color=run_color,
                 letter_spacing=run_spacing,
+                shadows=run_shadows,
             )
         )
         _emit_decoration_lines(
@@ -982,6 +1159,7 @@ def _paint_line_resume(
             run_end_x,
             run_baseline,
             kinds=("line-through",),
+            shadows=run_shadows,
         )
         run_parts.clear()
         run_font = None
@@ -992,6 +1170,7 @@ def _paint_line_resume(
         astyle = anc.style
         if astyle["visibility"] != "visible":
             return
+        shadowed = astyle["box-shadow"] != "none"
         abg = color_to_rgba(astyle["background-color"])
         has_bg = abg is not None and ibf.rect.width > 0.0 and ibf.rect.height > 0.0
         has_bg_img = (
@@ -1020,7 +1199,7 @@ def _paint_line_resume(
         if outlines is not None and astyle["outline-style"] != "none":
             _flush_run()
             outlines.add(astyle, ibf.rect, radii)
-        if has_bg or has_bg_img or border_cmd is not None:
+        if has_bg or has_bg_img or border_cmd is not None or shadowed:
             _flush_run()
             frag_padding = (
                 Edges(
@@ -1029,9 +1208,16 @@ def _paint_line_resume(
                     anc.padding.bottom,
                     anc.padding.left if ibf.is_first else 0.0,
                 )
-                if (has_bg or has_bg_img)
+                if (has_bg or has_bg_img or shadowed)
                 else anc.padding
             )
+            mask_of = None
+            if text_mask is not None and _clips_text(astyle):
+
+                def mask_of() -> tuple:
+                    return text_mask(line, anc)
+
+            _emit_box_shadows(commands, astyle, ibf.rect, radii, inset=False)
             if has_bg:
                 assert abg is not None
                 clips = astyle.get("background-clip", ("border-box",))
@@ -1040,6 +1226,7 @@ def _paint_line_resume(
                 )
                 bg_rect = _rect_for_area(ibf.rect, widths, frag_padding, clip_kw)
                 if bg_rect.width > 0.0 and bg_rect.height > 0.0:
+                    start = len(commands)
                     commands.append(
                         FillRect(
                             bg_rect,
@@ -1047,6 +1234,8 @@ def _paint_line_resume(
                             _area_radii(radii, widths, frag_padding, clip_kw),
                         )
                     )
+                    if clip_kw == "text" and mask_of is not None:
+                        _clip_to_text(commands, start, mask_of)
             if has_bg_img:
                 sc = slice_cache
                 if sc is None:
@@ -1069,7 +1258,9 @@ def _paint_line_resume(
                     pos_rects=(joined_border, anc.border, anc.padding),
                     clip_rects=(ibf.rect, widths, frag_padding),
                     radii=radii,
+                    text_mask=mask_of,
                 )
+            _emit_inset_shadows(commands, astyle, ibf.rect, widths, frag_padding, radii)
             if border_cmd is not None:
                 commands.append(border_cmd)
 
@@ -1100,7 +1291,7 @@ def _paint_line_resume(
             astyle = anc.style
             if astyle["text-decoration-line"]:
                 before = len(decs)
-                decs = _extend_decorations(decs, astyle, measurer)
+                decs = _extend_decorations(decs, astyle, measurer, mask)
                 if line.shifted and ibf_by_id is not None:
                     ibf = ibf_by_id.get(aid)
                     if ibf is not None:
@@ -1132,7 +1323,7 @@ def _paint_line_resume(
             frag_decs = line_decs
         fstyle = frag.style
         if fstyle["text-decoration-line"]:
-            frag_decs = _extend_decorations(frag_decs, fstyle, measurer)
+            frag_decs = _extend_decorations(frag_decs, fstyle, measurer, mask)
         if isinstance(frag.box, ReplacedBox):
             _flush_run()
             if not (skip_stacking and is_stacking_participant(frag.box)):
@@ -1147,8 +1338,11 @@ def _paint_line_resume(
             _flush_run()
             continue
 
+        shadows = () if mask else _text_shadows(fstyle)
         if frag.text and frag.text != "\t":
             fg = cached_fg(fstyle)
+            if fg is None and shadows:
+                fg = _CLEAR
             if fg is not None:
                 spec = cached_font_spec(fstyle)
                 adv = measurer.measure_width(frag.text, fstyle)
@@ -1163,6 +1357,7 @@ def _paint_line_resume(
                     and run_color == fg
                     and run_decs == frag_decs
                     and run_spacing == letter
+                    and run_shadows == shadows
                     and abs(frag.baseline - run_baseline) <= 1e-4
                     and abs(fr.x - run_expected_x) <= 1e-4
                 ):
@@ -1180,6 +1375,7 @@ def _paint_line_resume(
                 run_color = fg
                 run_decs = frag_decs
                 run_spacing = letter
+                run_shadows = shadows
                 continue
 
         _flush_run()
@@ -1190,6 +1386,7 @@ def _paint_line_resume(
             fr.right,
             frag.baseline,
             kinds=("overline", "underline"),
+            shadows=shadows,
         )
         _emit_decoration_lines(
             commands,
@@ -1198,6 +1395,7 @@ def _paint_line_resume(
             fr.right,
             frag.baseline,
             kinds=("line-through",),
+            shadows=shadows,
         )
 
     _flush_run()
@@ -1247,6 +1445,7 @@ def _emit_table_backgrounds_and_borders(
     table_box: BlockBox,
     cur_skip: BlockBox | None,
     image_loader: _ImageSource | None,
+    mask_of: Callable[[BlockBox], Callable[[], tuple] | None],
 ) -> None:
     """Paint table layers 1-6 (CSS 2.2 §17.5.1) and collapsed borders (§17.6.2)."""
     tdata = table_box.table_data
@@ -1257,14 +1456,29 @@ def _emit_table_backgrounds_and_borders(
     if tstyle["visibility"] == "visible":
         # ``border-radius`` does not apply in the collapsing border model.
         radii = _box_radii(tstyle, table_box.border_box) if is_separate else None
+        _emit_box_shadows(commands, tstyle, table_box.border_box, radii, inset=False)
         if table_box is not cur_skip:
+            mask = mask_of(table_box)
             bg = color_to_rgba(tstyle["background-color"])
             if bg is not None:
-                _fill_box_color(commands, table_box, tstyle, bg, radii)
+                _fill_box_color(commands, table_box, tstyle, bg, radii, mask)
             if image_loader is not None:
                 _emit_background_layers(
-                    commands, table_box, tstyle, image_loader, radii=radii
+                    commands,
+                    table_box,
+                    tstyle,
+                    image_loader,
+                    radii=radii,
+                    text_mask=mask,
                 )
+        _emit_inset_shadows(
+            commands,
+            tstyle,
+            table_box.border_box,
+            table_box.border,
+            table_box.padding,
+            radii,
+        )
         if is_separate:
             _emit_box_border(
                 commands, table_box.border_box, table_box.border, tstyle, radii
@@ -1332,11 +1546,18 @@ def _emit_table_backgrounds_and_borders(
             continue
         cstyle = cbox.style
         radii = _box_radii(cstyle, cbox.border_box) if is_separate else None
+        _emit_box_shadows(commands, cstyle, cbox.border_box, radii, inset=False)
         bg = color_to_rgba(cstyle["background-color"])
+        mask = mask_of(cbox)
         if bg is not None:
-            _fill_box_color(commands, cbox, cstyle, bg, radii)
+            _fill_box_color(commands, cbox, cstyle, bg, radii, mask)
         if image_loader is not None:
-            _emit_background_layers(commands, cbox, cstyle, image_loader, radii=radii)
+            _emit_background_layers(
+                commands, cbox, cstyle, image_loader, radii=radii, text_mask=mask
+            )
+        _emit_inset_shadows(
+            commands, cstyle, cbox.border_box, cbox.border, cbox.padding, radii
+        )
         if is_separate:
             _emit_box_border(commands, cbox.border_box, cbox.border, cstyle, radii)
 
@@ -1394,10 +1615,8 @@ def paint_box_tree(
     ``resolution`` in dppx between its resolutions. ``work``
     counts the boxes painted, and lines say that it is still working.
     """
-    images = (
-        None
-        if image_loader is None
-        else _ImageSource(image_loader, image_types, resolution)
+    images = _ImageSource(
+        image_loader or (lambda url, base: None), image_types, resolution, {}
     )
     # Boxes painted, counted in line: a call for each would cost too much.
     painted = 0
@@ -1417,8 +1636,77 @@ def paint_box_tree(
     def _cached_fg(style: Mapping[str, Any]) -> RGBA | None:
         sid = id(style)
         if sid not in fg_cache:
-            fg_cache[sid] = color_to_rgba(style["color"])
+            fg_cache[sid] = _text_color(style)
         return fg_cache[sid]
+
+    mask_work = _MAX_MASK_WORK
+
+    def _glyphs(
+        box: BlockBox | None, lines: list[LineBox]
+    ) -> tuple[DrawText | DrawLine, ...]:
+        """The glyphs and decoration lines of ``lines``, or of ``box`` and its
+        in-flow descendants, for ``background-clip: text``."""
+        nonlocal mask_work
+        found: list[DisplayCommand] = []
+        pending: list[tuple[BlockBox | None, list[LineBox], tuple]] = [(box, lines, ())]
+        while pending and mask_work > 0:
+            current, rows, decs = pending.pop()
+            mask_work -= 1
+            if current is not None:
+                decs = _extend_decorations(decs, current.style, measurer, mask=True)
+                rows = current.lines
+                if not rows:
+                    pending.extend(
+                        (child, [], decs)
+                        for child in reversed(current.children)
+                        if isinstance(child, BlockBox)
+                        and not (child.is_float or child.is_abs_pos)
+                    )
+                    continue
+            for line in rows:
+                mask_work -= 1 + len(line.fragments)
+                start = 0
+                while True:
+                    paused = _paint_line_resume(
+                        found,
+                        line,
+                        decs,
+                        measurer,
+                        lambda style: _BLACK,
+                        _cached_font_spec,
+                        start_idx=start,
+                        mask=True,
+                    )
+                    if paused is None:
+                        break
+                    inner = line.fragments[paused[0]].box
+                    assert isinstance(inner, BlockBox)
+                    pending.append((inner, [], decs))
+                    start = paused[0] + 1
+                if mask_work <= 0:
+                    break
+        if mask_work <= 0:
+            return ()
+        return tuple(c for c in found if isinstance(c, DrawText | DrawLine))
+
+    def _box_mask(box: BlockBox) -> Callable[[], tuple] | None:
+        if not _clips_text(box.style):
+            return None
+        cached: list[tuple] = []
+
+        def glyphs() -> tuple:
+            if not cached:
+                cached.append(_glyphs(box, []))
+            return cached[0]
+
+        return glyphs
+
+    def _inline_glyphs(line: LineBox, ib: InlineBox) -> tuple:
+        part = [f for f in line.fragments if ib in f.ancestors]
+        narrowed = copy.copy(line)
+        narrowed.fragments = part
+        narrowed.ellipsis = None
+        return _glyphs(None, [narrowed])
 
     # 1. Canvas background (CSS Backgrounds 3 §2.11.2).
     canvas_bg, skip_bg_box = _resolve_canvas_background(root)
@@ -1460,12 +1748,19 @@ def paint_box_tree(
                 return
             corners = _corners(bstyle)
             radii = None if corners is None else _used_radii(corners, box.border_box)
+            _emit_box_shadows(commands, bstyle, box.border_box, radii, inset=False)
             if box is not cur_skip:
+                mask = _box_mask(box)
                 bg = color_to_rgba(bstyle["background-color"])
                 if bg is not None:
-                    _fill_box_color(commands, box, bstyle, bg, radii)
+                    _fill_box_color(commands, box, bstyle, bg, radii, mask)
                 if images is not None:
-                    _emit_background_layers(commands, box, bstyle, images, radii=radii)
+                    _emit_background_layers(
+                        commands, box, bstyle, images, radii=radii, text_mask=mask
+                    )
+            _emit_inset_shadows(
+                commands, bstyle, box.border_box, box.border, box.padding, radii
+            )
             _emit_box_border(commands, box.border_box, box.border, bstyle, radii)
 
     def _emit_outside_marker(box: BlockBox) -> None:
@@ -1475,7 +1770,7 @@ def paint_box_tree(
         mstyle = m.style
         if mstyle["visibility"] != "visible":
             return
-        m_fg = color_to_rgba(mstyle["color"])
+        m_fg = _text_color(mstyle)
         m_spec, _ = _font_spec(mstyle)
         m_fm = measurer.font_metrics(mstyle)
         m_baseline = (
@@ -1492,6 +1787,7 @@ def paint_box_tree(
                     text=m.text,
                     font=m_spec,
                     color=m_fg,
+                    shadows=_text_shadows(mstyle),
                 )
             )
 
@@ -1536,6 +1832,7 @@ def paint_box_tree(
                 inline_owners=inline_owners,
                 only_inline=only_inline,
                 outlines=outlines,
+                text_mask=_inline_glyphs,
             )
             if paused is not None:
                 ib_idx, next_painted, next_ibf_by_id = paused
@@ -1710,7 +2007,9 @@ def paint_box_tree(
                     continue
                 assert isinstance(box, BlockBox)
                 if box.table_role == "table" and box.table_data is not None:
-                    _emit_table_backgrounds_and_borders(commands, box, cur_skip, images)
+                    _emit_table_backgrounds_and_borders(
+                        commands, box, cur_skip, images, _box_mask
+                    )
                 elif box.table_role not in _TABLE_INTERNAL_BG_ROLES:
                     _emit_block_bg_and_border(box, cur_skip)
                 _queue_outline(box)
@@ -1939,7 +2238,9 @@ def paint_box_tree(
                 continue
             assert isinstance(box, BlockBox)
             if box.table_role == "table" and box.table_data is not None:
-                _emit_table_backgrounds_and_borders(commands, box, cur_skip, images)
+                _emit_table_backgrounds_and_borders(
+                    commands, box, cur_skip, images, _box_mask
+                )
             elif box.table_role not in _TABLE_INTERNAL_BG_ROLES:
                 _emit_block_bg_and_border(box, cur_skip)
             _queue_outline(box)
@@ -1998,7 +2299,7 @@ def paint_box_tree(
                 m: MarkerBox = box.marker
                 mstyle = m.style
                 if mstyle["visibility"] == "visible":
-                    m_fg = color_to_rgba(mstyle["color"])
+                    m_fg = _text_color(mstyle)
                     m_spec, _ = _font_spec(mstyle)
                     m_fm = measurer.font_metrics(mstyle)
                     m_baseline = (
@@ -2021,6 +2322,7 @@ def paint_box_tree(
                                 text=m.text,
                                 font=m_spec,
                                 color=m_fg,
+                                shadows=_text_shadows(mstyle),
                             )
                         )
 

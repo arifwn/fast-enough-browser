@@ -718,3 +718,55 @@ def test_borders_cancel_at_every_report(make_events, every_report, error):
             page.paint(target)
         events.finish()
         assert bytes(target.rgba) == expected, n
+
+
+_EFFECTS_HTML = (
+    "<body style='margin:0'><div style='width:30px;height:12px;"
+    "background:linear-gradient(30deg,red,blue),radial-gradient(red,blue),"
+    "conic-gradient(red,blue);box-shadow:2px 2px 4px black,inset 0 0 3px red;"
+    "border-radius:4px'></div>"
+    "<p style='margin:0;text-shadow:1px 1px 30px red;text-decoration:underline'>ab</p>"
+    "<div style='background:linear-gradient(red,blue);background-clip:text;"
+    "color:transparent'>cd</div>"
+)
+
+
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_effects_cancel_at_every_report(make_events, every_report, error):
+    from fastenough.renderer.backends import _effects
+
+    def build(events=None):
+        _effects._CACHE.clear()
+        page = Page(
+            dom.parse(_EFFECTS_HTML),
+            viewport_width=40,
+            viewport_height=40,
+            progress=events,
+        )
+        return page, RasterBackend(40, 40)
+
+    page, target = build()
+    page.paint(target)
+    expected = bytes(target.rgba)
+
+    all_events = make_events()
+    page, target = build(all_events)
+    page.paint(target)
+    total = len(all_events.events)
+    assert any(e.phase == "step" and e.work == "paint" for e in all_events.events)
+    for n in range(1, total + 1):
+        events = make_events(n, error)
+        try:
+            page, target = build(events)
+            page.paint(target)
+        except error as caught:
+            assert caught is events.raised  # noqa: PT017
+            assert len(events.events) == n
+            # A repeat on a new target is right: nothing half made was kept.
+            events.cancel_at = None
+            # A repeat is right: nothing half made was kept in the caches.
+            page = Page(dom.parse(_EFFECTS_HTML), viewport_width=40, viewport_height=40)
+            target = RasterBackend(40, 40)
+            page.paint(target)
+        events.finish()
+        assert bytes(target.rgba) == expected, n

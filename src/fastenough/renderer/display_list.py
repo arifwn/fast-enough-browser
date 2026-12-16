@@ -13,6 +13,13 @@ CSS pixel page coordinates:
 - :class:`DrawImage`: single image rectangle (with optional source crop).
 - :class:`DrawTiledImage`: tiled background image layer (clip rect, tile origin,
   tile size, spacing, and repeat flags).
+- :class:`DrawGradient`: a gradient used as a background image, with the same
+  tiling fields as :class:`DrawTiledImage`; the :class:`Gradient` keeps its
+  kind, geometry and resolved stops, so a PDF writer can write a shading.
+- :class:`DrawShadow`: one ``box-shadow`` of one box (the backend blurs it).
+- :class:`DrawTextClip`: commands painted only inside glyphs
+  (``background-clip: text``).
+- :class:`DrawText` and :class:`DrawLine` carry their ``text-shadow``s.
 - :class:`DrawPath`: a path filled, or stroked when it carries a
   :class:`~fastenough.renderer.vector.Stroke` (step 6d); an SVG shape with both
   is two commands.
@@ -43,16 +50,22 @@ __all__ = [
     "DisplayCommand",
     "DisplayList",
     "DrawBorder",
+    "DrawGradient",
     "DrawImage",
     "DrawLine",
     "DrawPath",
+    "DrawShadow",
     "DrawText",
+    "DrawTextClip",
     "DrawTiledImage",
     "FillCanvas",
     "FillRect",
     "FontSpec",
+    "Gradient",
+    "GradientStop",
     "PopClip",
     "PushClip",
+    "TextShadow",
     "channel_byte",
     "color_to_rgba",
 ]
@@ -172,6 +185,16 @@ class DrawBorder:
 
 
 @dataclass(frozen=True, slots=True)
+class TextShadow:
+    """One ``text-shadow``: offset, blur radius (the Gaussian's standard
+    deviation is half of it) and colour."""
+
+    offset: Point
+    blur: float
+    color: RGBA
+
+
+@dataclass(frozen=True, slots=True)
 class DrawText:
     """Draw ``text`` with baseline start at ``origin``.
 
@@ -184,6 +207,7 @@ class DrawText:
     font: FontSpec
     color: RGBA
     letter_spacing: float = 0.0
+    shadows: tuple[TextShadow, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,6 +219,7 @@ class DrawLine:
     thickness: float
     color: RGBA
     style: str = "solid"
+    shadows: tuple[TextShadow, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,6 +252,92 @@ class DrawTiledImage:
     repeat_x: bool = True
     repeat_y: bool = True
     radii: Radii | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class GradientStop:
+    """A colour stop of a :class:`Gradient`.
+
+    ``offset`` is a fraction of the gradient line (a fraction of a full turn
+    for a conic gradient) and may lie outside 0 to 1. ``channels`` are the
+    colour's three channels in the gradient's space, in the units of
+    :class:`fastenough.css.values.ColorFunction`, ``None`` for a missing one,
+    and are not premultiplied. ``hint`` is the offset of a transition hint
+    between this stop and the next.
+    """
+
+    offset: float
+    channels: tuple[float | None, float | None, float | None]
+    alpha: float | None
+    hint: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Gradient:
+    """A resolved gradient, in the coordinates of its tile (CSS pixels).
+
+    ``geometry`` is ``(x0, y0, x1, y1)``, the ends of the gradient line, for
+    ``kind="linear"``; ``(cx, cy, rx, ry)``, the centre and the radii of the
+    ending shape, for ``"radial"`` (offsets measure along the ray, so 1 is on
+    the ending shape); and ``(cx, cy, degrees)``, the centre and the start
+    angle clockwise from the top, for ``"conic"``. ``stops`` is not empty and
+    its offsets do not decrease. Colours are interpolated premultiplied in
+    ``space`` (``"srgb"``, ``"oklab"`` ...), hues by ``hue``. A single stop is
+    a solid colour, which is also how degenerate gradients are resolved.
+    """
+
+    kind: str
+    geometry: tuple[float, ...]
+    stops: tuple[GradientStop, ...]
+    space: str = "srgb"
+    hue: str = "shorter"
+    repeating: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class DrawGradient:
+    """Draw ``gradient`` as a tiled background layer; see :class:`DrawTiledImage`."""
+
+    gradient: Gradient
+    clip_rect: Rect | None
+    origin: Point
+    tile_size: Size
+    spacing: Size = _ZERO_SIZE
+    repeat_x: bool = True
+    repeat_y: bool = True
+    radii: Radii | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DrawShadow:
+    """One box shadow (CSS Backgrounds 3 §6).
+
+    For an outer shadow ``rect`` and ``radii`` are the border box, and nothing
+    is drawn inside it. For an ``inset`` one they are the padding box, and
+    nothing is drawn outside it. ``spread`` grows the shadow's shape (shrinks
+    the hole of an inset one) and ``blur`` is twice the standard deviation of
+    the Gaussian.
+    """
+
+    rect: Rect
+    offset: Point
+    blur: float
+    spread: float
+    color: RGBA
+    inset: bool = False
+    radii: Radii | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DrawTextClip:
+    """Paint ``content`` only where the glyphs and lines of ``mask`` are.
+
+    ``background-clip: text``. The colours of ``mask`` do not matter; its
+    commands cover what they would cover when drawn opaque.
+    """
+
+    content: tuple[FillRect | DrawTiledImage | DrawGradient, ...]
+    mask: tuple[DrawText | DrawLine, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -273,6 +384,9 @@ DisplayCommand: TypeAlias = (
     | DrawLine
     | DrawImage
     | DrawTiledImage
+    | DrawGradient
+    | DrawShadow
+    | DrawTextClip
     | DrawPath
     | PushClip
     | PopClip
@@ -304,12 +418,14 @@ def _dump_command(cmd: DisplayCommand) -> str:
             f"DrawText ({_fmt_num(cmd.origin.x)}, {_fmt_num(cmd.origin.y)}) "
             f"{cmd.text!r} font=({cmd.font.key}, {_fmt_num(cmd.font.size)}, "
             f"w={cmd.font.weight}, {cmd.font.style}) {_fmt_color(cmd.color)}"
+            f"{_fmt_shadows(cmd.shadows)}"
         )
     if isinstance(cmd, DrawLine):
         return (
             f"DrawLine ({_fmt_num(cmd.start.x)}, {_fmt_num(cmd.start.y)})->"
             f"({_fmt_num(cmd.end.x)}, {_fmt_num(cmd.end.y)}) "
             f"thickness={_fmt_num(cmd.thickness)} {cmd.style} {_fmt_color(cmd.color)}"
+            f"{_fmt_shadows(cmd.shadows)}"
         )
     if isinstance(cmd, DrawImage):
         base = f"DrawImage {_fmt_rect(cmd.rect)} {cmd.image.width}x{cmd.image.height}"
@@ -327,6 +443,27 @@ def _dump_command(cmd: DisplayCommand) -> str:
             f"spacing=({_fmt_num(cmd.spacing.width)}, {_fmt_num(cmd.spacing.height)}) "
             f"repeat=({cmd.repeat_x}, {cmd.repeat_y}){_fmt_radii(cmd.radii)}"
         )
+    if isinstance(cmd, DrawGradient):
+        clip_s = "canvas" if cmd.clip_rect is None else _fmt_rect(cmd.clip_rect)
+        return (
+            f"DrawGradient {_fmt_gradient(cmd.gradient)} clip={clip_s} "
+            f"origin=({_fmt_num(cmd.origin.x)}, {_fmt_num(cmd.origin.y)}) "
+            f"tile=({_fmt_num(cmd.tile_size.width)}, {_fmt_num(cmd.tile_size.height)}) "
+            f"spacing=({_fmt_num(cmd.spacing.width)}, {_fmt_num(cmd.spacing.height)}) "
+            f"repeat=({cmd.repeat_x}, {cmd.repeat_y}){_fmt_radii(cmd.radii)}"
+        )
+    if isinstance(cmd, DrawShadow):
+        return (
+            f"DrawShadow {_fmt_rect(cmd.rect)} "
+            f"offset=({_fmt_num(cmd.offset.x)}, {_fmt_num(cmd.offset.y)}) "
+            f"blur={_fmt_num(cmd.blur)} spread={_fmt_num(cmd.spread)} "
+            f"{_fmt_color(cmd.color)}{' inset' if cmd.inset else ''}"
+            f"{_fmt_radii(cmd.radii)}"
+        )
+    if isinstance(cmd, DrawTextClip):
+        content = "; ".join(_dump_command(c) for c in cmd.content)
+        mask = "; ".join(_dump_command(c) for c in cmd.mask)
+        return f"DrawTextClip content=[{content}] mask=[{mask}]"
     if isinstance(cmd, DrawPath):
         return _dump_path(cmd)
     if isinstance(cmd, PushClip):
@@ -337,6 +474,37 @@ def _dump_command(cmd: DisplayCommand) -> str:
 
 
 _DUMP_SEGMENTS = 8
+_DUMP_STOPS = 8
+
+
+def _fmt_shadows(shadows: tuple[TextShadow, ...]) -> str:
+    if not shadows:
+        return ""
+    parts = ", ".join(
+        f"({_fmt_num(s.offset.x)}, {_fmt_num(s.offset.y)}) "
+        f"{_fmt_num(s.blur)} {_fmt_color(s.color)}"
+        for s in shadows
+    )
+    return f" shadows=[{parts}]"
+
+
+def _fmt_part(v: float | None) -> str:
+    return "none" if v is None else _fmt_num(v)
+
+
+def _fmt_gradient(g: Gradient) -> str:
+    stops = []
+    for stop in g.stops[:_DUMP_STOPS]:
+        channels = " ".join(_fmt_part(v) for v in stop.channels)
+        text = f"{_fmt_num(stop.offset)}: {channels} / {_fmt_part(stop.alpha)}"
+        if stop.hint is not None:
+            text += f" hint={_fmt_num(stop.hint)}"
+        stops.append(text)
+    if len(g.stops) > _DUMP_STOPS:
+        stops.append(f"...+{len(g.stops) - _DUMP_STOPS}")
+    geometry = ", ".join(_fmt_num(v) for v in g.geometry)
+    how = f"{g.space} {g.hue}" + (" repeating" if g.repeating else "")
+    return f"{g.kind}({geometry}) {how} [{', '.join(stops)}]"
 
 
 def _dump_path(cmd: DrawPath) -> str:

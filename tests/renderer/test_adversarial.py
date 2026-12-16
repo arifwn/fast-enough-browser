@@ -1696,3 +1696,114 @@ def test_10000_nested_clipped_outlines_stay_linear() -> None:
     commands = renderer.Page(doc).display_list()
     assert time.perf_counter() - t0 < 10.0
     assert len(commands) < 60_000
+
+
+_HUGE_BOX = "width:100px;height:100px;"
+_MANY = ",".join(f"{i % 50}px 2px {i % 20}px red" for i in range(10_000))
+_STOPS = ",".join(["red,blue"] * 5_000)
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        _HUGE_BOX + "box-shadow:0 0 1e9px black",
+        _HUGE_BOX + "box-shadow:0 0 4px 1e9px black,inset 0 0 4px 1e9px red",
+        _HUGE_BOX + "box-shadow:0 0 4px -1e9px black,inset 0 0 4px -1e9px red",
+        _HUGE_BOX + "box-shadow:1e9px 1e9px 4px red,inset -1e9px 1e9px 4px red",
+        _HUGE_BOX + "border-radius:9px;box-shadow:" + _MANY,
+        _HUGE_BOX + "box-shadow:" + ",".join(["1px 1px 1e9px red"] * 100),
+        (
+            "width:1e9px;height:1e9px;border-radius:1e9px;"
+            "box-shadow:0 0 1e9px red,inset 0 0 1e9px red"
+        ),
+        _HUGE_BOX + f"background:linear-gradient(45deg,{_STOPS})",
+        _HUGE_BOX + f"background:radial-gradient({_STOPS})",
+        _HUGE_BOX + "background:repeating-linear-gradient(45deg,red,blue 1e-9px),"
+        "repeating-radial-gradient(red,blue 1e-9px),"
+        "repeating-conic-gradient(red,blue 1e-9deg)",
+        _HUGE_BOX + "background:linear-gradient(33deg,red,blue);"
+        "background-size:1e9px 1e9px",
+        _HUGE_BOX + "background:radial-gradient(circle 1e9px,red,blue),"
+        "radial-gradient(circle 0px,red,blue)",
+        "width:1e9px;height:1e9px;background:conic-gradient(red,blue)",
+    ],
+    ids=[
+        "blur",
+        "spread",
+        "negative-spread",
+        "offset",
+        "10000-shadows",
+        "100-huge-shadows",
+        "huge-box",
+        "linear-stops",
+        "radial-stops",
+        "tiny-period",
+        "huge-tile",
+        "radial-sizes",
+        "huge-canvas",
+    ],
+)
+def test_hostile_gradients_and_shadows_are_bounded(style: str) -> None:
+    t0 = time.perf_counter()
+    page = renderer.Page(
+        dom.parse(f"<div style='{style}'>x</div>"),
+        viewport_width=400,
+        viewport_height=300,
+    )
+    page.paint(renderer.RasterBackend(400, 300))
+    assert time.perf_counter() - t0 < 60.0
+
+
+@pytest.mark.parametrize(
+    "shadow",
+    [
+        "0 0 1e9px black",
+        ",".join(["0 0 3px red"] * 10_000),
+        "1e9px 1e9px 3px red,-1e9px 0 1e9px red",
+    ],
+    ids=["huge-blur", "10000-shadows", "huge-offset"],
+)
+def test_hostile_text_shadows_on_a_long_paragraph(shadow: str) -> None:
+    t0 = time.perf_counter()
+    page = renderer.Page(
+        dom.parse(f"<p style='text-shadow:{shadow}'>{'word ' * 3000}</p>"),
+        viewport_width=400,
+        viewport_height=300,
+    )
+    page.paint(renderer.RasterBackend(400, 300))
+    assert time.perf_counter() - t0 < 60.0
+
+
+def test_nested_clipped_text_is_bounded() -> None:
+    t0 = time.perf_counter()
+    open_tag = "<div style='background:red;background-clip:text'>x "
+    page = renderer.Page(dom.parse(open_tag * 2000), viewport_width=400)
+    page.paint(renderer.RasterBackend(400, 300))
+    assert time.perf_counter() - t0 < 60.0
+
+
+@pytest.mark.parametrize(
+    "color",
+    [
+        "red",
+        "transparent",
+        "currentcolor",
+        "#abcd",
+        "hsl(1 2% 3%)",
+        "hwb(1 2% 3%)",
+        "lab(50 1 2)",
+        "lch(50 1 2)",
+        "oklab(0.5 0.1 0.1)",
+        "oklch(0.5 0.1 2)",
+        "color(display-p3 1 0 none)",
+        "color-mix(in oklab, red, currentcolor)",
+        "rgb(from red r g b)",
+        "contrast-color(red)",
+        "light-dark(red, blue)",
+    ],
+)
+def test_text_fill_color_takes_every_colour_syntax(color: str) -> None:
+    html = f"<div style='-webkit-text-fill-color:{color};text-shadow:1px 1px'>a"
+    page = renderer.Page(dom.parse(html))
+    page.paint(renderer.RasterBackend(40, 20))
+    renderer.TextBackend().render(page)

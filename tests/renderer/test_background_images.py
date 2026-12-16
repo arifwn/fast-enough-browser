@@ -212,9 +212,11 @@ def test_background_repeat_space_and_round() -> None:
     assert _pixel(buf, 5, 5) == (255, 0, 0, 255)
     assert _pixel(buf, 25, 5) == (255, 0, 0, 255)
 
-    # .sp1 (y=10..20): 16px fits 1 tile -> centered at x=3..13
-    assert _pixel(buf, 1, 15) == (0, 0, 255, 255)
+    # .sp1 (y=10..20): 16px fits 1 tile, which ``background-position``
+    # places (0% here), as in Chrome 158 and CSS Backgrounds 3 -> x=0..10
+    assert _pixel(buf, 1, 15) == (255, 0, 0, 255)
     assert _pixel(buf, 8, 15) == (255, 0, 0, 255)
+    assert _pixel(buf, 11, 15) == (0, 0, 255, 255)
     assert _pixel(buf, 14, 15) == (0, 0, 255, 255)
 
     # .rnd (y=20..30): 24px / 10px -> rounds to 2 tiles of 12px each -> covers 0..24

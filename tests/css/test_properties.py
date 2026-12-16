@@ -3001,7 +3001,6 @@ def test_prefixed_names(name, value, standard, standard_value):
     ("name", "value"),
     [
         ("-webkit-box-flex", "1"),
-        ("-webkit-text-fill-color", "transparent"),
         ("-webkit-text-stroke", "1px red"),
         ("-moz-box-sizing", "border-box"),
         ("display", "run-in"),

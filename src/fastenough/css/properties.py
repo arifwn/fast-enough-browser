@@ -2656,6 +2656,16 @@ def _compute_color(value, context):
     return value
 
 
+def _parse_text_fill_color(items):
+    return values.parse_color(items)
+
+
+def _compute_text_fill_color(value, context):
+    if value == "currentcolor":
+        return value
+    return _compute_color(value, context)
+
+
 def _compute_gradient_stops(stops, context, angular):
     result = []
     for stop in stops:
@@ -5742,6 +5752,17 @@ def _build_longhands():
         _property("caret-color", True, "auto", _parse_caret_color, _compute_caret_color)
     )
     add(_property("accent-color", True, "auto", _parse_auto_color, _compute_color))
+    # Compat Standard: inherited as the keyword, so that a child's
+    # ``currentcolor`` is its own colour.
+    add(
+        _property(
+            "-webkit-text-fill-color",
+            True,
+            "currentcolor",
+            _parse_text_fill_color,
+            _compute_text_fill_color,
+        )
+    )
     add(_property("color-scheme", True, "normal", _parse_color_scheme))
     add(_property("appearance", False, "none", _keyword_set(*_APPEARANCE_KEYWORDS)))
     add(_property("touch-action", False, "auto", _parse_touch_action))
