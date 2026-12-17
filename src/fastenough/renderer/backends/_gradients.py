@@ -67,14 +67,6 @@ def _sampler(gradient: Gradient) -> Callable[[float], bytes]:
         a, b = stops[i], stops[i + 1]
         span = b.offset - a.offset
         p = (t - a.offset) / span
-        if a.hint is not None:
-            h = (a.hint - a.offset) / span
-            if h <= 0.0:
-                p = 1.0
-            elif h >= 1.0:
-                p = 0.0
-            elif p > 0.0:
-                p **= math.log(0.5) / math.log(h)
         # 1/4096 of a segment is well below a colour level.
         key = (i, int(p * 4096.0 + 0.5))
         color = memo.get(key)

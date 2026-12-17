@@ -1807,3 +1807,76 @@ def test_text_fill_color_takes_every_colour_syntax(color: str) -> None:
     page = renderer.Page(dom.parse(html))
     page.paint(renderer.RasterBackend(40, 20))
     renderer.TextBackend().render(page)
+
+
+def test_thin_huge_conic_tile_is_computed_once_per_visible_part() -> None:
+    """A conic tile of 1e9px by 3px at -5e8px is a hundred tiles in the
+    viewport, all showing the same 400 by 3 pixels; they used to be computed
+    one by one (4 to 7 s) and take a tenth of a second now."""
+    html = (
+        "<body style='margin:0'><div style='width:400px;height:300px;"
+        "background:conic-gradient(red,blue,red) -5e8px 0 / 1e9px 3px repeat'></div>"
+    )
+    page = renderer.Page(dom.parse(html), viewport_width=400, viewport_height=300)
+    target = renderer.RasterBackend(400, 300)
+    t0 = time.perf_counter()
+    page.paint(target)
+    assert time.perf_counter() - t0 < 2.0
+    rows = [bytes(target.rgba[y * 1600 : (y + 1) * 1600]) for y in (0, 3, 150)]
+    assert rows[0] == rows[1] == rows[2]  # every tile row shows the same part
+
+
+# -- layers (step 6d-2c) -----------------------------------------------------
+
+
+def _nested(depth: int, style: str) -> str:
+    return f"<div style='{style}'>" * depth + "x" + "</div>" * depth
+
+
+_LAYER_CASES = {
+    "10000-opacity": _nested(
+        10_000, "opacity:.99;background:rgba(0,0,255,.1);padding:1px"
+    ),
+    "10000-rounded-clips": _nested(
+        10_000, "overflow:hidden;border-radius:8px;background:#fdd;padding:1px"
+    ),
+    "huge-rounded-clip": (
+        "<div style='width:1e9px;height:1e9px;overflow:hidden;border-radius:1e9px;"
+        "background:red'><div style='width:1e9px;height:1e9px;background:blue'></div></div>"
+    ),
+    "huge-group": (
+        "<div style='width:300px;height:1e9px;opacity:.5;background:red'>"
+        "<div style='width:100px;height:1e9px;background:blue'></div></div>"
+    ),
+    "huge-nested-groups": _nested(
+        50, "opacity:.5;width:1e9px;height:1e9px;background:red"
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(_LAYER_CASES))
+def test_hostile_layers_are_bounded_in_time_and_memory(name: str) -> None:
+    import tracemalloc
+
+    html = _LAYER_CASES[name]
+    # Memory is watched where layers are made (it slows a run down a lot).
+    watch = "opacity" in name or "group" in name
+
+    page = renderer.Page(
+        dom.parse(f"<body style='margin:0'>{html}"),
+        viewport_width=200,
+        viewport_height=150,
+    )
+    target = renderer.RasterBackend(200, 150)
+    if watch:
+        tracemalloc.start()
+    t0 = time.perf_counter()
+    try:
+        page.paint(target)
+        peak = tracemalloc.get_traced_memory()[1] if watch else 0
+    finally:
+        if watch:
+            tracemalloc.stop()
+    assert time.perf_counter() - t0 < 120.0
+    # Layers are kept to 24M pixels (96MB) alive at once; the rest is the page.
+    assert peak < 600 * 1024 * 1024

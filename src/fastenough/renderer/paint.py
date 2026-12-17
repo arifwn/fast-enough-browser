@@ -67,15 +67,27 @@ from .display_list import (
     FillRect,
     FontSpec,
     PopClip,
+    PopGroup,
     PushClip,
+    PushGroup,
     TextShadow,
     color_to_rgba,
 )
 from .fonts.bitmap import font_key, select_font_size
 from .fonts.metrics import TextMeasurer
-from .geometry import Edges, Point, Radii, Rect, Size, fit_radii, shrink_radii
+from .geometry import (
+    Edges,
+    Point,
+    Radii,
+    Rect,
+    Size,
+    fit_radii,
+    grow_radii,
+    shrink_radii,
+)
 from .images import Image
 from .images.decoder import BUILTIN_MIME_TYPES
+from .layout.position import clip_reference, overflow_clip_edge
 from .layout.replaced import compute_image_draw_rect
 from .layout.text import spacing_width, text_spacing
 
@@ -84,6 +96,8 @@ __all__ = ["paint_box_tree"]
 _HTML_NAMESPACE = "http://www.w3.org/1999/xhtml"
 _NO_BORDER_STYLES = frozenset({"none", "hidden"})
 _UNCLIPPED_BOUND = 1e9
+#: Most rounded clips of ancestors a positioned box pushes, innermost first.
+_MAX_ROUNDED_OWNERS = 64
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,8 +126,6 @@ def _font_spec(style: Mapping[str, Any]) -> tuple[FontSpec, int]:
     ), scale
 
 
-#: Shadows beyond this many are not painted (the first is on top).
-_MAX_SHADOWS = 32
 #: Lines and boxes walked for ``background-clip: text`` in one paint, at most;
 #: past it such backgrounds are left out.
 _MAX_MASK_WORK = 200_000
@@ -132,7 +144,7 @@ def _text_shadows(style: Mapping[str, Any]) -> tuple[TextShadow, ...]:
     if shadows == "none":
         return ()
     result = []
-    for x, y, blur, color in shadows[:_MAX_SHADOWS]:
+    for x, y, blur, color in shadows:
         rgba = color_to_rgba(color)
         if rgba is not None:
             result.append(TextShadow(Point(float(x), float(y)), float(blur), rgba))
@@ -155,7 +167,7 @@ def _emit_box_shadows(
     shadows = style["box-shadow"]
     if shadows == "none" or rect.width <= 0.0 or rect.height <= 0.0:
         return
-    for x, y, blur, spread, color, is_inset in reversed(shadows[:_MAX_SHADOWS]):
+    for x, y, blur, spread, color, is_inset in reversed(shadows):
         rgba = color_to_rgba(color)
         if is_inset is inset and rgba is not None:
             commands.append(
@@ -768,19 +780,44 @@ def _emit_background_layers(
             _clip_to_text(commands, start, text_mask)
 
 
-def _overflow_clip_rect(box: BlockBox) -> Rect | None:
-    """Return the padding-box clip rect when ``overflow-x`` or ``overflow-y`` clips."""
+def _overflow_clip(box: BlockBox) -> PushClip | None:
+    """The clip ``box`` makes of its contents, or ``None`` when it does not clip.
+
+    On an axis that does not clip it is very large. With both axes clipped and
+    a ``border-radius`` it is the padding box with its inner radii (CSS
+    Backgrounds 3 §5.4), or the box ``overflow-clip-margin`` names with its
+    radii grown by the margin (Chrome 158 measured: ``overflow: clip`` only,
+    a radius of 10px grown by 30px is about 31px, a square corner stays
+    square). Chrome does not round a clip of one axis.
+    """
     mask = box.overflow_clip
     if mask == 0:
         return None
-    clip_x = bool(mask & 1)
-    clip_y = bool(mask & 2)
-    pb = box.padding_box
-    x = pb.x if clip_x else -_UNCLIPPED_BOUND
-    w = pb.width if clip_x else 2.0 * _UNCLIPPED_BOUND
-    y = pb.y if clip_y else -_UNCLIPPED_BOUND
-    h = pb.height if clip_y else 2.0 * _UNCLIPPED_BOUND
-    return Rect(x, y, w, h)
+    x0, y0, x1, y1 = overflow_clip_edge(box)
+    x0 = -_UNCLIPPED_BOUND if x0 is None else x0
+    y0 = -_UNCLIPPED_BOUND if y0 is None else y0
+    x1 = _UNCLIPPED_BOUND if x1 is None else x1
+    y1 = _UNCLIPPED_BOUND if y1 is None else y1
+    rect = Rect(x0, y0, x1 - x0, y1 - y0)
+    if mask == 3:
+        radii = _clip_radii(box)
+        if radii is not None:
+            return PushClip(rect, radii)
+    return PushClip(rect)
+
+
+def _clip_radii(box: BlockBox) -> Radii | None:
+    """The radii of the edge ``box`` clips to, or ``None`` for square corners."""
+    style = box.style
+    corners = _specified_radii(style)
+    if corners is None:
+        return None
+    outer = _used_radii(corners, box.border_box)
+    kw, grow_x, grow_y = clip_reference(box)
+    if grow_x != grow_y:
+        return None
+    radii = _area_radii(outer, box.border, box.padding, kw)
+    return grow_radii(radii, grow_x)
 
 
 def _box_border_payload(
@@ -965,8 +1002,8 @@ def _pin_decorations(
     )
 
 
-def _push_clip(commands: list[DisplayCommand], rect: Rect) -> None:
-    commands.append(PushClip(rect))
+def _push_clip(commands: list[DisplayCommand], clip: Rect | PushClip) -> None:
+    commands.append(PushClip(clip) if isinstance(clip, Rect) else clip)
 
 
 def _pop_clip(commands: list[DisplayCommand]) -> None:
@@ -974,6 +1011,14 @@ def _pop_clip(commands: list[DisplayCommand]) -> None:
         commands.pop()
     else:
         commands.append(PopClip())
+
+
+def _pop_group(commands: list[DisplayCommand]) -> None:
+    """End a group, or take it back if nothing was drawn in it."""
+    if commands and isinstance(commands[-1], PushGroup):
+        commands.pop()
+    else:
+        commands.append(PopGroup())
 
 
 def _emit_decoration_lines(
@@ -1088,7 +1133,9 @@ def _paint_line_resume(
     line: LineBox,
     box_decs: tuple[_ActiveDecoration, ...],
     measurer: TextMeasurer,
-    cached_fg: Callable[[Mapping[str, Any]], RGBA | None],
+    cached_fg: Callable[
+        [Mapping[str, Any]], tuple[RGBA | None, tuple[TextShadow, ...]]
+    ],
     cached_font_spec: Callable[[Mapping[str, Any]], FontSpec],
     start_idx: int = 0,
     painted_inline: set[int] | None = None,
@@ -1338,9 +1385,11 @@ def _paint_line_resume(
             _flush_run()
             continue
 
-        shadows = () if mask else _text_shadows(fstyle)
+        shadows: tuple[TextShadow, ...] = ()
         if frag.text and frag.text != "\t":
-            fg = cached_fg(fstyle)
+            fg, shadows = cached_fg(fstyle)
+            if mask:
+                shadows = ()
             if fg is None and shadows:
                 fg = _CLEAR
             if fg is not None:
@@ -1486,9 +1535,9 @@ def _emit_table_backgrounds_and_borders(
 
     pushed_clip = False
     if table_box.overflow_clip:
-        clip_rect = _overflow_clip_rect(table_box)
-        if clip_rect is not None:
-            _push_clip(commands, clip_rect)
+        clip_cmd = _overflow_clip(table_box)
+        if clip_cmd is not None:
+            _push_clip(commands, clip_cmd)
             pushed_clip = True
 
     tx = table_box.border_box.x
@@ -1623,7 +1672,7 @@ def paint_box_tree(
     every = _stride(64)
     commands: list[DisplayCommand] = []
     font_spec_cache: dict[int, tuple[FontSpec, int]] = {}
-    fg_cache: dict[int, RGBA | None] = {}
+    fg_cache: dict[int, tuple[RGBA | None, tuple[TextShadow, ...]]] = {}
 
     def _cached_font_spec(style: Mapping[str, Any]) -> FontSpec:
         sid = id(style)
@@ -1633,10 +1682,13 @@ def paint_box_tree(
             font_spec_cache[sid] = entry
         return entry[0]
 
-    def _cached_fg(style: Mapping[str, Any]) -> RGBA | None:
+    def _cached_fg(
+        style: Mapping[str, Any],
+    ) -> tuple[RGBA | None, tuple[TextShadow, ...]]:
+        """The fill colour and the ``text-shadow``s of ``style``, once each."""
         sid = id(style)
         if sid not in fg_cache:
-            fg_cache[sid] = _text_color(style)
+            fg_cache[sid] = (_text_color(style), _text_shadows(style))
         return fg_cache[sid]
 
     mask_work = _MAX_MASK_WORK
@@ -1672,7 +1724,7 @@ def paint_box_tree(
                         line,
                         decs,
                         measurer,
-                        lambda style: _BLACK,
+                        lambda style: (_BLACK, ()),
                         _cached_font_spec,
                         start_idx=start,
                         mask=True,
@@ -1689,8 +1741,22 @@ def paint_box_tree(
             return ()
         return tuple(c for c in found if isinstance(c, DrawText | DrawLine))
 
+    flags_cache: dict[int, tuple[bool, bool, bool]] = {}
+
+    def _flags(style: Mapping[str, Any]) -> tuple[bool, bool, bool]:
+        """Whether ``style`` clips its background to text, has a box shadow
+        and has a background image."""
+        sid = id(style)
+        if sid not in flags_cache:
+            flags_cache[sid] = (
+                _clips_text(style),
+                style["box-shadow"] != "none",
+                _has_bg_image(style),
+            )
+        return flags_cache[sid]
+
     def _box_mask(box: BlockBox) -> Callable[[], tuple] | None:
-        if not _clips_text(box.style):
+        if not _flags(box.style)[0]:
             return None
         cached: list[tuple] = []
 
@@ -1748,19 +1814,22 @@ def paint_box_tree(
                 return
             corners = _corners(bstyle)
             radii = None if corners is None else _used_radii(corners, box.border_box)
-            _emit_box_shadows(commands, bstyle, box.border_box, radii, inset=False)
+            clips, shadowed, has_image = _flags(bstyle)
+            if shadowed:
+                _emit_box_shadows(commands, bstyle, box.border_box, radii, inset=False)
             if box is not cur_skip:
-                mask = _box_mask(box)
+                mask = _box_mask(box) if clips else None
                 bg = color_to_rgba(bstyle["background-color"])
                 if bg is not None:
                     _fill_box_color(commands, box, bstyle, bg, radii, mask)
-                if images is not None:
+                if images is not None and has_image:
                     _emit_background_layers(
                         commands, box, bstyle, images, radii=radii, text_mask=mask
                     )
-            _emit_inset_shadows(
-                commands, bstyle, box.border_box, box.border, box.padding, radii
-            )
+            if shadowed:
+                _emit_inset_shadows(
+                    commands, bstyle, box.border_box, box.border, box.padding, radii
+                )
             _emit_box_border(commands, box.border_box, box.border, bstyle, radii)
 
     def _emit_outside_marker(box: BlockBox) -> None:
@@ -1903,6 +1972,10 @@ def paint_box_tree(
                 _pop_clip(commands)
                 continue
 
+            if kind == "pop_group":
+                _pop_group(commands)
+                continue
+
             if kind == "sc_enter":
                 _, sc, sub_skip, sub_decs = frame
                 assert isinstance(sc, StackingContext)
@@ -1923,7 +1996,23 @@ def paint_box_tree(
                             Rect(rx0, ry0, max(0.0, rx1 - rx0), max(0.0, ry1 - ry0)),
                         )
                         sc_stack.append(("pop_clip",))
+                    # The boxes with rounded corners that clipped it: the
+                    # rounding is what the square rectangle above cannot say.
+                    owners = []
+                    link = getattr(sc.paint_clip, "chain", None)
+                    while link is not None and len(owners) < _MAX_ROUNDED_OWNERS:
+                        owners.append(link[0])
+                        link = link[1]
+                    for owner in reversed(owners):
+                        round_cmd = _overflow_clip(owner)
+                        if round_cmd is not None and round_cmd.radii is not None:
+                            _push_clip(commands, round_cmd)
+                            sc_stack.append(("pop_clip",))
                 sbox = sc.box
+                if sc.is_real_sc and 0.0 < sbox.style["opacity"] < 1.0:
+                    # Everything of the stacking context is one group.
+                    commands.append(PushGroup(float(sbox.style["opacity"])))
+                    sc_stack.append(("pop_group",))
                 if work is not None:
                     painted += 1
                     if not painted % every:
@@ -1980,9 +2069,9 @@ def paint_box_tree(
                 _, box, cur_skip = frame
                 assert isinstance(box, BlockBox)
                 if box.overflow_clip:
-                    clip_rect = _overflow_clip_rect(box)
-                    if clip_rect is not None:
-                        _push_clip(commands, clip_rect)
+                    clip_cmd = _overflow_clip(box)
+                    if clip_cmd is not None:
+                        _push_clip(commands, clip_cmd)
                         sc_stack.append(("pop_clip",))
                 if not (box.is_flex or box.is_grid):
                     for child in reversed(box.children):
@@ -2024,9 +2113,9 @@ def paint_box_tree(
                 ):
                     continue
                 if box.overflow_clip:
-                    clip_rect = _overflow_clip_rect(box)
-                    if clip_rect is not None:
-                        _push_clip(commands, clip_rect)
+                    clip_cmd = _overflow_clip(box)
+                    if clip_cmd is not None:
+                        _push_clip(commands, clip_cmd)
                         sc_stack.append(("pop_clip",))
                 if not (box.is_flex or box.is_grid):
                     for child in reversed(box.children):
@@ -2047,9 +2136,9 @@ def paint_box_tree(
             if kind == "float_enter":
                 _, box = frame
                 if isinstance(box, BlockBox) and box.overflow_clip:
-                    clip_rect = _overflow_clip_rect(box)
-                    if clip_rect is not None:
-                        _push_clip(commands, clip_rect)
+                    clip_cmd = _overflow_clip(box)
+                    if clip_cmd is not None:
+                        _push_clip(commands, clip_cmd)
                         sc_stack.append(("pop_clip",))
                 if not (isinstance(box, BlockBox) and (box.is_flex or box.is_grid)):
                     for child in reversed(box.children):
@@ -2081,9 +2170,9 @@ def paint_box_tree(
                     else ()
                 )
                 if oblock.overflow_clip:
-                    clip_rect = _overflow_clip_rect(oblock)
-                    if clip_rect is not None:
-                        _push_clip(commands, clip_rect)
+                    clip_cmd = _overflow_clip(oblock)
+                    if clip_cmd is not None:
+                        _push_clip(commands, clip_cmd)
                         sc_stack.append(("pop_clip",))
                 _paint_lines_from(
                     oblock,
@@ -2122,9 +2211,9 @@ def paint_box_tree(
                 ):
                     continue
                 if box.overflow_clip:
-                    clip_rect = _overflow_clip_rect(box)
-                    if clip_rect is not None:
-                        _push_clip(commands, clip_rect)
+                    clip_cmd = _overflow_clip(box)
+                    if clip_cmd is not None:
+                        _push_clip(commands, clip_cmd)
                         sc_stack.append(("pop_clip",))
                 _emit_outside_marker(box)
                 if box.is_flex or box.is_grid:
@@ -2216,9 +2305,9 @@ def paint_box_tree(
         if kind == "float_enter":
             _, box = frame
             if isinstance(box, BlockBox) and box.overflow_clip:
-                clip_rect = _overflow_clip_rect(box)
-                if clip_rect is not None:
-                    _push_clip(commands, clip_rect)
+                clip_cmd = _overflow_clip(box)
+                if clip_cmd is not None:
+                    _push_clip(commands, clip_cmd)
                     work_stack.append(("pop_clip",))
             if not (isinstance(box, BlockBox) and (box.is_flex or box.is_grid)):
                 for child in reversed(box.children):
@@ -2255,9 +2344,9 @@ def paint_box_tree(
                 continue
 
             if box.overflow_clip:
-                clip_rect = _overflow_clip_rect(box)
-                if clip_rect is not None:
-                    _push_clip(commands, clip_rect)
+                clip_cmd = _overflow_clip(box)
+                if clip_cmd is not None:
+                    _push_clip(commands, clip_cmd)
                     work_stack.append(("pop_clip",))
             if not (box.is_flex or box.is_grid):
                 for child in reversed(box.children):
@@ -2289,9 +2378,9 @@ def paint_box_tree(
                 continue
 
             if box.overflow_clip:
-                clip_rect = _overflow_clip_rect(box)
-                if clip_rect is not None:
-                    _push_clip(commands, clip_rect)
+                clip_cmd = _overflow_clip(box)
+                if clip_cmd is not None:
+                    _push_clip(commands, clip_cmd)
                     work_stack.append(("pop_clip",))
 
             # Outside ::marker.

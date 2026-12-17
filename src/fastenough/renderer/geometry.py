@@ -176,3 +176,27 @@ def shrink_radii(
     if all(h == 0.0 for h, _ in out):
         return None
     return out
+
+
+def _grown(radius: float, spread: float) -> float:
+    if radius <= 0.0:
+        return 0.0
+    if spread > radius:
+        ratio = radius / spread
+        return radius + spread * (1.0 + (ratio - 1.0) ** 3)
+    return radius + spread
+
+
+def grow_radii(radii: Radii | None, spread: float) -> Radii | None:
+    """``radii`` of a shape grown by ``spread`` on every side (CSS Backgrounds 3
+    §6.1, which Chrome also uses for ``overflow-clip-margin``): a corner with a
+    radius less than ``spread`` grows by less than ``spread``, and a square
+    corner stays square."""
+    if radii is None or spread <= 0.0:
+        return radii
+    return tuple(  # type: ignore[return-value]
+        _corner(_grown(h, spread), _grown(v, spread))
+        if h > 0.0 and v > 0.0
+        else (0.0, 0.0)
+        for h, v in radii
+    )

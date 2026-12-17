@@ -21,7 +21,20 @@ Coordinate and rasterization rules:
   ``backends/_borders.py`` describes what each style looks like.
 - **Rounded corners**: a rounded ``FillRect`` is a filled path. An image with
   radii is drawn as usual and then taken back, in proportion to the missing
-  coverage, on the pixels outside the rounded rectangle.
+  coverage, on the pixels outside the rounded rectangle. A ``PushClip`` with
+  ``radii`` works the same way for everything drawn until its ``PopClip``: the
+  pixels outside the curve are saved at the push and mixed back at the pop, so
+  only the corners cost anything, and clips nest.
+- **Opacity groups** (``PushGroup`` / ``PopGroup``, step 6d-2c): one pass over
+  the list works out each group's bounds (generous, never short). A group is
+  drawn into a transparent layer of the bounds, the clip and the buffer, which
+  is blended source-over with the group's alpha when it ends, in runs of one
+  colour; the arithmetic is that of :func:`_blend_pixels`. A group that cannot
+  overlap itself (one simple command, or text and lines of one colour) has no
+  layer and its alpha is multiplied into the colours, to the same pixels.
+  Layers alive at once are held to ``LAYER_BUDGET`` pixels, and a group past
+  that is drawn faded command by command (images, gradients and paths are
+  then not faded). A group that shows nothing is skipped with what is inside.
 - **Gradients and shadows**: gradient pixels are computed, not resampled
   (``_gradients.py``); box and text shadows are blurred coverage masks
   (``_shadows.py``, ``_effects.py``), and ``background-clip: text`` takes the
@@ -37,9 +50,11 @@ Coordinate and rasterization rules:
 from __future__ import annotations
 
 import math
+import re
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from itertools import chain
 
 from fastenough.utils.progress import _stride, _Work
@@ -59,7 +74,9 @@ from ..display_list import (
     FillCanvas,
     FillRect,
     PopClip,
+    PopGroup,
     PushClip,
+    PushGroup,
 )
 from ..fonts.bitmap import BitmapFont, BitmapGlyph, load_spleen_font, parse_font_key
 from ..geometry import Radii, Rect, fit_radii
@@ -207,12 +224,14 @@ def _mix_back(rgba: bytearray, start: int, cover: bytes, old: bytes) -> None:
         rgba[p + 3] = (alpha + 127) // 255
 
 
-def _slices(display_list: DisplayList, work: _Work) -> Iterator[list[object]]:
+def _slices(
+    display_list: DisplayList, work: _Work, listed: list[object] | None = None
+) -> Iterator[list[object]]:
     """The commands in pieces, with a report after each.
 
     Looping over them through ``chain`` costs nothing per command.
     """
-    commands = list(display_list)
+    commands = list(display_list) if listed is None else listed
     size = _stride(32)
     for first in range(0, len(commands), size):
         part = commands[first : first + size]
@@ -267,6 +286,252 @@ def _blend_pixels(
                     ) // out_a_255
                     rgba[idx + 3] = (out_a_255 + 127) // 255
         idx += 4
+
+
+# -- transparency groups (step 6d-2c) -----------------------------------------
+
+#: Pixels of all layers alive at once, at most (a layer is 4 bytes a pixel);
+#: groups past it are not made into a layer but drawn with their alpha
+#: multiplied into each command, which is exact unless commands overlap.
+LAYER_BUDGET = 24_000_000
+#: Whether a group of commands that cannot overlap skips the layer. A test
+#: turns it off to see that both ways give the same pixels.
+_FAST_GROUPS = True
+_RUN = re.compile(rb"(.{4})\1*", re.DOTALL)
+
+
+def _over(src: bytes, dst: bytes, a: int) -> bytes:
+    """The straight RGBA ``src`` colour at alpha ``a`` over ``dst``: the blend of
+    :func:`_blend_pixels`, for one pixel."""
+    sr, sg, sb = src[0], src[1], src[2]
+    if a == 255:
+        return bytes((sr, sg, sb, 255))
+    da = dst[3]
+    if da == 255:
+        inv = 255 - a
+        return bytes(
+            (
+                (sr * a + dst[0] * inv + 127) // 255,
+                (sg * a + dst[1] * inv + 127) // 255,
+                (sb * a + dst[2] * inv + 127) // 255,
+                255,
+            )
+        )
+    if da == 0:
+        return bytes((sr, sg, sb, a))
+    da_inv = da * (255 - a)
+    total = a * 255 + da_inv
+    half = total >> 1
+    return bytes(
+        (
+            (sr * a * 255 + dst[0] * da_inv + half) // total,
+            (sg * a * 255 + dst[1] * da_inv + half) // total,
+            (sb * a * 255 + dst[2] * da_inv + half) // total,
+            (total + 127) // 255,
+        )
+    )
+
+
+def _fade(color: RGBA, alpha: int) -> RGBA:
+    """``color`` with its alpha scaled by ``alpha`` / 255."""
+    return (color[0], color[1], color[2], (color[3] * alpha + 127) // 255)
+
+
+def _faded(cmd: object, alpha: int) -> object:
+    """``cmd`` drawn with ``alpha`` / 255 of its opacity, where that is just a
+    colour (images, gradients and paths are drawn as they are)."""
+    kind = type(cmd)
+    if kind is FillRect or kind is DrawShadow or kind is DrawPath:
+        return replace(cmd, color=_fade(cmd.color, alpha))  # type: ignore[type-var,attr-defined]
+    if kind is DrawText or kind is DrawLine:
+        return replace(  # type: ignore[type-var]
+            cmd,
+            color=_fade(cmd.color, alpha),  # type: ignore[attr-defined]
+            shadows=tuple(
+                replace(sh, color=_fade(sh.color, alpha))
+                for sh in cmd.shadows  # type: ignore[attr-defined]
+            ),
+        )
+    if kind is DrawBorder:
+        return replace(  # type: ignore[type-var]
+            cmd,
+            colors=tuple(  # type: ignore[attr-defined]
+                None if c is None else _fade(c, alpha)
+                for c in cmd.colors  # type: ignore[attr-defined]
+            ),
+        )
+    return cmd
+
+
+@dataclass(slots=True)
+class _Group:
+    """What the backend works out about one :class:`PushGroup` before drawing."""
+
+    opacity: float
+    #: Page rectangle that can hold what the group draws, ``None`` when it is
+    #: not known (the group fills what is visible).
+    bounds: tuple[float, float, float, float] | None = None
+    #: Commands drawn inside, the nested groups' included, and groups inside.
+    commands: int = 0
+    inner: int = 0
+    #: Commands that are not groups, directly inside.
+    direct: int = 0
+    #: Every direct command is one that a colour's alpha can stand in for.
+    simple: bool = True
+    #: Every direct command is text or a line, in these colours.
+    colors: set | None = None
+    #: The group holds nothing but one group: the two are one with the product.
+    wraps: bool = False
+
+    @property
+    def cannot_overlap(self) -> bool:
+        """One simple command, or text and lines of one colour, nothing else."""
+        if self.inner or not self.simple or not self.direct:
+            return False
+        return self.direct == 1 or (self.colors is not None and len(self.colors) == 1)
+
+
+def _union(
+    a: tuple[float, float, float, float] | None,
+    b: tuple[float, float, float, float] | None,
+    a_known: bool,
+) -> tuple[float, float, float, float] | None:
+    """``a`` and ``b`` together (``None`` is everything), where ``a_known`` is
+    false while nothing has been added."""
+    if not a_known:
+        return b
+    if a is None or b is None:
+        return None
+    return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+
+
+def _command_bounds(cmd: object) -> tuple[float, float, float, float] | None:
+    """A page rectangle that holds everything ``cmd`` draws (``None``: unknown).
+
+    Generous, never short: text is as wide as a line of wide characters.
+    """
+    kind = type(cmd)
+    if kind is FillRect or kind is DrawBorder:
+        r = cmd.rect  # type: ignore[attr-defined]
+        return (r.x - 1.0, r.y - 1.0, r.right + 1.0, r.bottom + 1.0)
+    if kind is DrawText:
+        size = cmd.font.size  # type: ignore[attr-defined]
+        advance = 1.2 * size + abs(cmd.letter_spacing or 0.0)  # type: ignore[attr-defined]
+        width = len(cmd.text) * advance + size  # type: ignore[attr-defined]
+        o = cmd.origin  # type: ignore[attr-defined]
+        box = (o.x - size, o.y - 1.5 * size, o.x + width, o.y + size)
+        return _with_shadows(box, cmd.shadows)  # type: ignore[attr-defined]
+    if kind is DrawLine:
+        a, b = cmd.start, cmd.end  # type: ignore[attr-defined]
+        t = cmd.thickness + 2.0  # type: ignore[attr-defined]
+        box = (
+            min(a.x, b.x) - t,
+            min(a.y, b.y) - t,
+            max(a.x, b.x) + t,
+            max(a.y, b.y) + t,
+        )
+        return _with_shadows(box, cmd.shadows)  # type: ignore[attr-defined]
+    if kind is DrawImage:
+        r = cmd.clip_rect or cmd.rect  # type: ignore[attr-defined]
+        i = cmd.rect  # type: ignore[attr-defined]
+        return (
+            max(r.x, i.x) - 1.0,
+            max(r.y, i.y) - 1.0,
+            min(r.right, i.right) + 1.0,
+            min(r.bottom, i.bottom) + 1.0,
+        )
+    if kind is DrawTiledImage or kind is DrawGradient:
+        r = cmd.clip_rect  # type: ignore[attr-defined]
+        return (
+            None if r is None else (r.x - 1.0, r.y - 1.0, r.right + 1.0, r.bottom + 1.0)
+        )
+    if kind is DrawShadow:
+        r = cmd.rect  # type: ignore[attr-defined]
+        o = cmd.offset  # type: ignore[attr-defined]
+        grow = 2.0 * cmd.blur + abs(cmd.spread) + 2.0  # type: ignore[attr-defined]
+        if cmd.inset:  # type: ignore[attr-defined]
+            return (r.x - 1.0, r.y - 1.0, r.right + 1.0, r.bottom + 1.0)
+        return (
+            r.x + o.x - grow,
+            r.y + o.y - grow,
+            r.right + o.x + grow,
+            r.bottom + o.y + grow,
+        )
+    if kind is DrawTextClip:
+        found: tuple[float, float, float, float] | None = None
+        known = False
+        for part in cmd.mask:  # type: ignore[attr-defined]
+            found = _union(found, _command_bounds(part), known)
+            known = True
+        return found if known else (0.0, 0.0, 0.0, 0.0)
+    return None
+
+
+def _with_shadows(
+    box: tuple[float, float, float, float], shadows: tuple
+) -> tuple[float, float, float, float]:
+    for sh in shadows:
+        grow = 2.0 * sh.blur + 2.0
+        box = (
+            min(box[0], box[0] + sh.offset.x - grow),
+            min(box[1], box[1] + sh.offset.y - grow),
+            max(box[2], box[2] + sh.offset.x + grow),
+            max(box[3], box[3] + sh.offset.y + grow),
+        )
+    return box
+
+
+def _plan_groups(commands: list[object]) -> list[_Group]:
+    """The :class:`_Group` of every ``PushGroup``, in the order they occur."""
+    plans: list[_Group] = []
+    open_groups: list[tuple[_Group, int, int]] = []
+    seen: list[bool] = []  # whether something was drawn in each open group
+    for at, cmd in enumerate(commands):
+        kind = type(cmd)
+        if kind is PushGroup:
+            group = _Group(cmd.opacity)
+            plans.append(group)
+            open_groups.append((group, len(plans), at))
+            seen.append(False)
+            continue
+        if kind is PopGroup:
+            if not open_groups:
+                continue
+            group, mark, start = open_groups.pop()
+            seen.pop()
+            group.commands = at - start - 1
+            group.inner = len(plans) - mark
+            group.wraps = group.direct == 0 and group.inner == 1
+            if group.direct == 0 and group.inner == 0:
+                group.bounds = (0.0, 0.0, 0.0, 0.0)
+            if open_groups:
+                outer = open_groups[-1][0]
+                outer.bounds = _union(outer.bounds, group.bounds, seen[-1])
+                seen[-1] = True
+                outer.simple = False
+            continue
+        if not open_groups:
+            continue
+        if kind is PushClip or kind is PopClip:
+            continue
+        group = open_groups[-1][0]
+        group.direct += 1
+        group.bounds = _union(group.bounds, _command_bounds(cmd), seen[-1])
+        seen[-1] = True
+        if kind not in _SIMPLE or getattr(cmd, "shadows", None):
+            group.simple = False
+        if kind is DrawText or kind is DrawLine:
+            if group.direct == 1:
+                group.colors = set()
+            if group.colors is not None:
+                group.colors.add(cmd.color)  # type: ignore[attr-defined]
+        else:
+            group.colors = None
+    return plans
+
+
+_SIMPLE = frozenset({FillRect, DrawShadow, DrawText, DrawLine})
+_STRUCTURE = frozenset({PushClip, PopClip, PushGroup, PopGroup})
 
 
 class RasterBackend:
@@ -688,6 +953,9 @@ class RasterBackend:
         else:
             ky_start = ky_end = 0
 
+        # Rows of tiles that show the same part of the tile are computed once:
+        # a 1e9px by 3px tile is a hundred of these in a viewport.
+        parts: dict[tuple[int, int, int, int], bytes] = {}
         for ky in range(ky_start, ky_end + 1):
             tile_y0 = ty0 + ky * step_y
             iy0 = max(vy0, tile_y0)
@@ -702,7 +970,12 @@ class RasterBackend:
                 if ix1 <= ix0:
                     continue
                 rw = ix1 - ix0
-                src_buf = sample(ix0 - tile_x0, iy0 - tile_y0, rw, rh)
+                part = (ix0 - tile_x0, iy0 - tile_y0, rw, rh)
+                src_buf = parts.get(part)
+                if src_buf is None:
+                    src_buf = sample(*part)
+                    if len(parts) < 64 and len(src_buf) <= 1 << 20:
+                        parts[part] = src_buf
                 opaque_alpha = b"\xff" * rw
                 src_stride = rw * 4
                 row_bytes = rw * 4
@@ -1056,8 +1329,7 @@ class RasterBackend:
         if mask is not None:
             self._blend_mask(mask, color, inner)
 
-    @contextmanager
-    def _rounded_clip(
+    def _rounded_begin(
         self,
         rect: Rect,
         radii: Radii,
@@ -1065,11 +1337,12 @@ class RasterBackend:
         oy: float,
         clip: tuple[int, int, int, int],
         work: _Work | None,
-    ) -> Iterator[tuple[int, int, int, int]]:
-        """Clip what is drawn inside the block to a rounded rectangle.
+    ) -> tuple[tuple[int, int, int, int], list[tuple[int, int | bytes, bytes]]]:
+        """Start clipping to a rounded rectangle: ``(rectangle to draw in, saved)``.
 
-        Yields the rectangle to clip to while drawing. The pixels that the
-        curve leaves out, wholly or partly, are saved and mixed back.
+        The pixels that the curve leaves out, wholly or partly, are saved, to
+        be mixed back by :meth:`_rounded_end` once everything is drawn, so
+        however much is drawn inside, only the corners cost anything.
         """
         mask, inner = self._rounded_mask(rect, radii, ox, oy, clip, work)
         rgba = self.rgba
@@ -1077,6 +1350,8 @@ class RasterBackend:
         saved: list[tuple[int, int | bytes, bytes]] = []
         x0, y0, x1, y1 = inner
         for y in range(y0, y1):
+            if work is not None and not y & 31:
+                work.tick()
             row = None
             if mask is not None and mask.y <= y < mask.y + mask.height:
                 row = mask.rows[y - mask.y]
@@ -1094,14 +1369,89 @@ class RasterBackend:
             if x1 > at:
                 start = y * stride + at * 4
                 saved.append((start, 0, bytes(rgba[start : start + (x1 - at) * 4])))
+        return inner, saved
+
+    def _rounded_end(self, saved: list[tuple[int, int | bytes, bytes]]) -> None:
+        """Put back what the rounded clip kept out (see :meth:`_rounded_begin`)."""
+        rgba = self.rgba
+        for start, cov, old in saved:
+            if type(cov) is int:
+                rgba[start : start + len(old)] = old
+            else:
+                _mix_back(rgba, start, cov, old)
+
+    @contextmanager
+    def _rounded_clip(
+        self,
+        rect: Rect,
+        radii: Radii,
+        ox: float,
+        oy: float,
+        clip: tuple[int, int, int, int],
+        work: _Work | None,
+    ) -> Iterator[tuple[int, int, int, int]]:
+        """Clip what is drawn inside the block to a rounded rectangle.
+
+        Yields the rectangle to clip to while drawing.
+        """
+        inner, saved = self._rounded_begin(rect, radii, ox, oy, clip, work)
         try:
             yield inner
         finally:
-            for start, cov, old in saved:
-                if type(cov) is int:
-                    rgba[start : start + len(old)] = old
-                else:
-                    _mix_back(rgba, start, cov, old)
+            self._rounded_end(saved)
+
+    def _composite_layer(
+        self,
+        layer: bytes,
+        w: int,
+        h: int,
+        x0: int,
+        y0: int,
+        alpha: int,
+        work: _Work | None = None,
+    ) -> None:
+        """Blend the straight-alpha ``layer`` (``w`` by ``h``, at ``(x0, y0)``)
+        source-over onto the buffer with ``alpha`` / 255 of its opacity.
+
+        Runs of one colour are blended once, and the blend of a colour over a
+        colour is remembered, so a flat card costs a row at a time.
+        """
+        dst = self.rgba
+        stride = self.width * 4
+        row_bytes = w * 4
+        blank = bytes(row_bytes)
+        memo: dict[tuple[bytes, bytes], bytes] = {}
+        for j in range(h):
+            if work is not None and not j & 15:
+                work.tick()
+            row = bytes(layer[j * row_bytes : (j + 1) * row_bytes])
+            if row == blank:
+                continue
+            base = (y0 + j) * stride + x0 * 4
+            for run in _RUN.finditer(row):
+                px = run.group(1)
+                a = (px[3] * alpha + 127) // 255
+                if not a:
+                    continue
+                start = base + run.start()
+                n = (run.end() - run.start()) // 4
+                seg = bytes(dst[start : start + n * 4])
+                first = seg[:4]
+                if seg == first * n:
+                    key = (px, first)
+                    out = memo.get(key)
+                    if out is None:
+                        out = memo[key] = _over(px, first, a)
+                    dst[start : start + n * 4] = out * n
+                    continue
+                for k in range(n):
+                    here = seg[k * 4 : k * 4 + 4]
+                    out = memo.get((px, here))
+                    if out is None:
+                        out = _over(px, here, a)
+                        if len(memo) < 1 << 16:
+                            memo[px, here] = out
+                    dst[start + k * 4 : start + k * 4 + 4] = out
 
     def _draw_fill(
         self,
@@ -1162,16 +1512,27 @@ class RasterBackend:
         ox = float(offset[0])
         oy = float(offset[1])
         clip_stack: list[tuple[int, int, int, int]] = [(0, 0, self.width, self.height)]
+        # What each rounded clip keeps out (``None`` for a square one).
+        rounded: list[list[tuple[int, int | bytes, bytes]] | None] = []
+        # Open groups: ``("fade", fade before)`` for one drawn with its alpha
+        # in each command's colour, ``("layer", ...)`` for one drawn apart.
+        frames: list[tuple] = []
+        fade = 255  # alpha of the groups drawn without a layer, out of 255
+        live = 0  # pixels of the layers open
         fonts: dict[int, BitmapFont] = {}
         scale_cache: dict[tuple[int, int, int, tuple[int, int, int, int]], bytes] = {}
 
         tick = None
         commands: Iterable[object] = display_list
+        listed: list[object] | None = None
+        if any(type(c) is PushGroup for c in display_list):
+            listed = list(display_list)
+        plans = iter(_plan_groups(listed) if listed is not None else ())
         if work is not None:
             tick = work.tick
             work.every(16)
             work.step(0, len(display_list))
-            commands = chain.from_iterable(_slices(display_list, work))
+            commands = chain.from_iterable(_slices(display_list, work, listed))
         effects = Effects(self, work)
 
         def clipped_content(command: object, clip: tuple[int, int, int, int]) -> None:
@@ -1180,62 +1541,176 @@ class RasterBackend:
             else:
                 self._draw_background(command, ox, oy, clip, scale_cache, work)
 
-        for cmd in commands:
-            clip = clip_stack[-1]
-            if isinstance(cmd, FillCanvas):
-                self._fill_rect_clipped(0, 0, self.width, self.height, cmd.color, clip)
-            elif isinstance(cmd, FillRect):
-                self._draw_fill(cmd, ox, oy, clip, work)
-            elif isinstance(cmd, DrawBorder):
-                st, sr, sb, sl = cmd.styles
-                ct, cr, cb, cl = cmd.colors
-                if (
-                    cmd.radii is None
-                    and st == sr == sb == sl == "solid"
-                    and ct == cr == cb == cl
-                ):
-                    self._draw_square_border(cmd, ox, oy, clip, cmd.colors)
+        try:
+            stream = iter(commands)
+            for cmd in stream:
+                clip = clip_stack[-1]
+                if fade != 255 and type(cmd) not in _STRUCTURE:
+                    cmd = _faded(cmd, fade)
+                if isinstance(cmd, FillCanvas):
+                    self._fill_rect_clipped(
+                        0, 0, self.width, self.height, cmd.color, clip
+                    )
+                elif isinstance(cmd, FillRect):
+                    self._draw_fill(cmd, ox, oy, clip, work)
+                elif isinstance(cmd, DrawBorder):
+                    st, sr, sb, sl = cmd.styles
+                    ct, cr, cb, cl = cmd.colors
+                    if (
+                        cmd.radii is None
+                        and st == sr == sb == sl == "solid"
+                        and ct == cr == cb == cl
+                    ):
+                        self._draw_square_border(cmd, ox, oy, clip, cmd.colors)
+                    else:
+                        self._draw_border(cmd, ox, oy, clip, work)
+                elif isinstance(cmd, DrawLine):
+                    x0 = _snap(cmd.start.x - ox)
+                    x1 = _snap(cmd.end.x - ox)
+                    th = max(1, _snap(cmd.thickness))
+                    y0 = _snap(cmd.start.y - oy - th * 0.5)
+                    if cmd.shadows:
+                        effects.line_shadows(cmd, ox, oy, clip)
+                    self._fill_rect_clipped(x0, y0, x1, y0 + th, cmd.color, clip)
+                elif isinstance(cmd, DrawText):
+                    if cmd.shadows:
+                        effects.text_shadows(cmd, ox, oy, clip, fonts)
+                    self._draw_text(cmd, ox, oy, clip, fonts)
+                elif isinstance(cmd, DrawImage):
+                    if cmd.radii is None:
+                        self._draw_image(cmd, ox, oy, clip, scale_cache, tick)
+                    else:
+                        with self._rounded_clip(
+                            cmd.clip_rect or cmd.rect, cmd.radii, ox, oy, clip, work
+                        ) as inner:
+                            self._draw_image(cmd, ox, oy, inner, scale_cache, tick)
+                elif isinstance(cmd, DrawTiledImage | DrawGradient):
+                    self._draw_background(cmd, ox, oy, clip, scale_cache, work)
+                elif isinstance(cmd, DrawShadow):
+                    effects.shadow(cmd, ox, oy, clip)
+                elif isinstance(cmd, DrawTextClip):
+                    effects.text_clip(cmd, ox, oy, clip, fonts, clipped_content)
+                elif isinstance(cmd, DrawPath):
+                    self._draw_path(cmd, ox, oy, clip, work)
+                elif isinstance(cmd, PushClip):
+                    r = cmd.rect
+                    nx0 = max(clip[0], _snap(r.x - ox))
+                    ny0 = max(clip[1], _snap(r.y - oy))
+                    nx1 = min(clip[2], _snap(r.right - ox))
+                    ny1 = min(clip[3], _snap(r.bottom - oy))
+                    nx1 = max(nx1, nx0)
+                    ny1 = max(ny1, ny0)
+                    new_clip = (nx0, ny0, nx1, ny1)
+                    if cmd.radii is None or nx1 <= nx0 or ny1 <= ny0:
+                        clip_stack.append(new_clip)
+                        rounded.append(None)
+                    else:
+                        # Drawn square inside, the corners put back at the pop.
+                        new_clip, saved = self._rounded_begin(
+                            r, cmd.radii, ox, oy, clip, work
+                        )
+                        clip_stack.append(new_clip)
+                        rounded.append(saved)
+                elif isinstance(cmd, PushGroup):
+                    plan = next(plans)
+                    alpha = math.floor(plan.opacity * 255.0 + 0.5)
+                    total = (fade * alpha + 127) // 255
+                    skip = alpha == 0 or total == 0
+                    region = clip
+                    if not skip and plan.bounds is not None:
+                        bx0, by0, bx1, by1 = plan.bounds
+                        region = (
+                            max(clip[0], math.floor(bx0 - ox) - 1),
+                            max(clip[1], math.floor(by0 - oy) - 1),
+                            min(clip[2], math.ceil(bx1 - ox) + 1),
+                            min(clip[3], math.ceil(by1 - oy) + 1),
+                        )
+                    if skip or region[2] <= region[0] or region[3] <= region[1]:
+                        # Nothing of it shows: skip it, and the groups inside.
+                        for _ in range(plan.commands + 1):
+                            next(stream, None)
+                        for _ in range(plan.inner):
+                            next(plans, None)
+                        continue
+                    area = (region[2] - region[0]) * (region[3] - region[1])
+                    if plan.wraps or (_FAST_GROUPS and plan.cannot_overlap):
+                        frames.append(("fade", fade))
+                        fade = total
+                    elif live + area > LAYER_BUDGET:
+                        # Too much is open already: draw it as it is, faded.
+                        frames.append(("fade", fade))
+                        fade = total
+                    else:
+                        rx0, ry0, rx1, ry1 = region
+                        frames.append(
+                            (
+                                "layer",
+                                self.rgba,
+                                self.width,
+                                self.height,
+                                ox,
+                                oy,
+                                clip_stack,
+                                rounded,
+                                region,
+                                total,
+                                fade,
+                            )
+                        )
+                        live += area
+                        self.rgba = bytearray(area * 4)
+                        self.width = rx1 - rx0
+                        self.height = ry1 - ry0
+                        ox += rx0
+                        oy += ry0
+                        clip_stack = [(0, 0, self.width, self.height)]
+                        rounded = []
+                        fade = 255
+                elif isinstance(cmd, PopGroup):
+                    if frames:
+                        frame = frames.pop()
+                        if frame[0] == "fade":
+                            fade = frame[1]
+                        else:
+                            layer, lw, lh = self.rgba, self.width, self.height
+                            (
+                                _,
+                                self.rgba,
+                                self.width,
+                                self.height,
+                                ox,
+                                oy,
+                                clip_stack,
+                                rounded,
+                                region,
+                                total,
+                                fade,
+                            ) = frame
+                            live -= lw * lh
+                            self._composite_layer(
+                                layer, lw, lh, region[0], region[1], total, work
+                            )
+                elif isinstance(cmd, PopClip):
+                    if len(clip_stack) > 1:
+                        clip_stack.pop()
+                        saved = rounded.pop()
+                        if saved is not None:
+                            self._rounded_end(saved)
                 else:
-                    self._draw_border(cmd, ox, oy, clip, work)
-            elif isinstance(cmd, DrawLine):
-                x0 = _snap(cmd.start.x - ox)
-                x1 = _snap(cmd.end.x - ox)
-                th = max(1, _snap(cmd.thickness))
-                y0 = _snap(cmd.start.y - oy - th * 0.5)
-                if cmd.shadows:
-                    effects.line_shadows(cmd, ox, oy, clip)
-                self._fill_rect_clipped(x0, y0, x1, y0 + th, cmd.color, clip)
-            elif isinstance(cmd, DrawText):
-                if cmd.shadows:
-                    effects.text_shadows(cmd, ox, oy, clip, fonts)
-                self._draw_text(cmd, ox, oy, clip, fonts)
-            elif isinstance(cmd, DrawImage):
-                if cmd.radii is None:
-                    self._draw_image(cmd, ox, oy, clip, scale_cache, tick)
-                else:
-                    with self._rounded_clip(
-                        cmd.clip_rect or cmd.rect, cmd.radii, ox, oy, clip, work
-                    ) as inner:
-                        self._draw_image(cmd, ox, oy, inner, scale_cache, tick)
-            elif isinstance(cmd, DrawTiledImage | DrawGradient):
-                self._draw_background(cmd, ox, oy, clip, scale_cache, work)
-            elif isinstance(cmd, DrawShadow):
-                effects.shadow(cmd, ox, oy, clip)
-            elif isinstance(cmd, DrawTextClip):
-                effects.text_clip(cmd, ox, oy, clip, fonts, clipped_content)
-            elif isinstance(cmd, DrawPath):
-                self._draw_path(cmd, ox, oy, clip, work)
-            elif isinstance(cmd, PushClip):
-                r = cmd.rect
-                nx0 = max(clip[0], _snap(r.x - ox))
-                ny0 = max(clip[1], _snap(r.y - oy))
-                nx1 = min(clip[2], _snap(r.right - ox))
-                ny1 = min(clip[3], _snap(r.bottom - oy))
-                nx1 = max(nx1, nx0)
-                ny1 = max(ny1, ny0)
-                clip_stack.append((nx0, ny0, nx1, ny1))
-            elif isinstance(cmd, PopClip):
-                if len(clip_stack) > 1:
-                    clip_stack.pop()
-            else:
-                raise TypeError(f"unknown display list command {type(cmd).__name__}")
+                    raise TypeError(
+                        f"unknown display list command {type(cmd).__name__}"
+                    )
+        finally:
+            # Layers left open (an unbalanced list, or a cancelled draw) are
+            # dropped, so that the buffer is the one that was drawn on.
+            while frames:
+                frame = frames.pop()
+                if frame[0] == "layer":
+                    self.rgba, self.width, self.height = frame[1:4]
+                    rounded = frame[7]
+            # Clips left open (an unbalanced list, or a cancelled draw) are
+            # closed, so that no corner stays drawn square.
+            while rounded:
+                saved = rounded.pop()
+                if saved is not None:
+                    self._rounded_end(saved)

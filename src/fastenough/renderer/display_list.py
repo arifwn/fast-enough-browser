@@ -23,7 +23,10 @@ CSS pixel page coordinates:
 - :class:`DrawPath`: a path filled, or stroked when it carries a
   :class:`~fastenough.renderer.vector.Stroke` (step 6d); an SVG shape with both
   is two commands.
-- :class:`PushClip` / :class:`PopClip`: axis-aligned clip rectangle stack.
+- :class:`PushClip` / :class:`PopClip`: clip rectangle stack, with optional
+  corner ``radii``.
+- :class:`PushGroup` / :class:`PopGroup`: a transparency group with an opacity
+  (step 6d-2c, ADR 0025).
 
 Colors are ``(r, g, b, a)`` integer tuples in ``0..255`` with straight
 (non-premultiplied) alpha. :meth:`DisplayList.dump` produces a deterministic
@@ -64,7 +67,9 @@ __all__ = [
     "Gradient",
     "GradientStop",
     "PopClip",
+    "PopGroup",
     "PushClip",
+    "PushGroup",
     "TextShadow",
     "channel_byte",
     "color_to_rgba",
@@ -262,14 +267,14 @@ class GradientStop:
     for a conic gradient) and may lie outside 0 to 1. ``channels`` are the
     colour's three channels in the gradient's space, in the units of
     :class:`fastenough.css.values.ColorFunction`, ``None`` for a missing one,
-    and are not premultiplied. ``hint`` is the offset of a transition hint
-    between this stop and the next.
+    and are not premultiplied. A transition hint is already cut into the
+    stops (``_gradient_geometry._hint_stops``), so a PDF writer needs no
+    separate rule for it.
     """
 
     offset: float
     channels: tuple[float | None, float | None, float | None]
     alpha: float | None
-    hint: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -366,14 +371,45 @@ class DrawPath:
 
 @dataclass(frozen=True, slots=True)
 class PushClip:
-    """Push an axis-aligned clip rectangle onto the clip stack."""
+    """Push an axis-aligned clip rectangle onto the clip stack.
+
+    ``radii`` rounds its corners, as ``overflow`` does for a box with a
+    ``border-radius`` (the padding box with its inner radii, CSS Backgrounds 3
+    §5.4); ``None`` is a square clip. A backend clips what is drawn until the
+    matching :class:`PopClip` to the rounded shape, so a PDF writer can write
+    it as a clipping path.
+    """
 
     rect: Rect
+    radii: Radii | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class PopClip:
     """Pop the top clip rectangle from the clip stack."""
+
+
+@dataclass(frozen=True, slots=True)
+class PushGroup:
+    """Start a transparency group (CSS Color 4 §3.2, ``opacity``).
+
+    Everything drawn until the matching :class:`PopGroup` is drawn as one
+    picture and blended with ``opacity`` (0 to 1, exclusive), so that
+    overlapping commands inside do not show through each other. Groups nest,
+    and a group's alpha multiplies those of the groups around it. A PDF writer
+    writes a transparency group with a constant alpha (``ca``) for it.
+    """
+
+    opacity: float
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.opacity <= 1.0:
+            raise ValueError(f"opacity must be in 0..1, got {self.opacity!r}")
+
+
+@dataclass(frozen=True, slots=True)
+class PopGroup:
+    """End the innermost :class:`PushGroup` and blend it."""
 
 
 DisplayCommand: TypeAlias = (
@@ -390,6 +426,8 @@ DisplayCommand: TypeAlias = (
     | DrawPath
     | PushClip
     | PopClip
+    | PushGroup
+    | PopGroup
 )
 
 
@@ -467,9 +505,13 @@ def _dump_command(cmd: DisplayCommand) -> str:
     if isinstance(cmd, DrawPath):
         return _dump_path(cmd)
     if isinstance(cmd, PushClip):
-        return f"PushClip {_fmt_rect(cmd.rect)}"
+        return f"PushClip {_fmt_rect(cmd.rect)}{_fmt_radii(cmd.radii)}"
     if isinstance(cmd, PopClip):
         return "PopClip"
+    if isinstance(cmd, PushGroup):
+        return f"PushGroup opacity={_fmt_num(cmd.opacity)}"
+    if isinstance(cmd, PopGroup):
+        return "PopGroup"
     raise TypeError(f"unknown display list command {type(cmd).__name__}")
 
 
@@ -497,8 +539,6 @@ def _fmt_gradient(g: Gradient) -> str:
     for stop in g.stops[:_DUMP_STOPS]:
         channels = " ".join(_fmt_part(v) for v in stop.channels)
         text = f"{_fmt_num(stop.offset)}: {channels} / {_fmt_part(stop.alpha)}"
-        if stop.hint is not None:
-            text += f" hint={_fmt_num(stop.hint)}"
         stops.append(text)
     if len(g.stops) > _DUMP_STOPS:
         stops.append(f"...+{len(g.stops) - _DUMP_STOPS}")

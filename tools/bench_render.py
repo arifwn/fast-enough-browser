@@ -284,6 +284,49 @@ def _bench_borders() -> None:
         )
 
 
+def _bench_layers() -> None:
+    """Step 6d-2c: rounded clips holding an image, and opacity groups."""
+    png = renderer.encode_png(64, 64, bytes((40, 90, 160, 255)) * (64 * 64))
+    src = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+    cards = (
+        "<div class=g><div class=a></div><div class=b></div>"
+        "<p>Card text over the boxes</p></div>"
+    )
+    style = (
+        "body{margin:8px}.g{display:inline-block;position:relative;width:80px;"
+        "height:60px;margin:4px;opacity:.9}.a,.b{position:absolute;width:50px;"
+        "height:40px}.a{left:0;top:0;background:#c33}.b{left:20px;top:15px;"
+        "background:#36c}p{position:absolute;margin:0;left:2px;top:2px;font-size:12px}"
+    )
+    cases = (
+        ("opacity", style, cards * 1000),
+        (
+            "clipped images",
+            (
+                "body{margin:8px}.c{display:inline-block;margin:4px;width:48px;"
+                "height:48px;overflow:hidden;border-radius:12px}.c img{width:64px;"
+                "height:64px}"
+            ),
+            f'<div class="c"><img src="{src}"></div>' * 1000,
+        ),
+    )
+    for name, css_text, body in cases:
+        html = f"<!doctype html><style>{css_text}</style>{body}"
+        page = renderer.Page(dom.parse(html), viewport_width=1024.0)
+        height = int(page.content_size().height) + 1
+        page.display_list()
+
+        def run(page=page, height=height):
+            target = renderer.RasterBackend(1024, height)
+            page.paint(target)
+            return target
+
+        elapsed, _ = _best_of(run)
+        print(
+            f"Layers {name + ':':15} {elapsed * 1000:8.2f} ms (1,000 boxes, 1024x{height})"
+        )
+
+
 def _bench_effects() -> None:
     """Step 6d-2b: gradients, box and text shadows."""
     from fastenough.renderer.backends import _effects
@@ -724,6 +767,7 @@ def main(argv: list[str] | None = None) -> int:
     _bench_paths()
     _bench_borders()
     _bench_effects()
+    _bench_layers()
 
     if args.profile or layout_t > cascade_t or text_t > cascade_t:
         print("\nProfiling layout + text render:")

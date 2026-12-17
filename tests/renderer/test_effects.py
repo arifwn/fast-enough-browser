@@ -596,3 +596,67 @@ def test_a_page_without_these_features_is_as_before():
     assert hashlib.sha256(bytes(target.rgba)).hexdigest() == (
         "50d836d749d9704b0afd1e424b16a9f08671c3a6ae8074b23be9811f3266ffd2"
     )
+
+
+# -- shadow lists are not cut off (6d-2c review) --------------------------------
+
+
+def test_box_shadow_pixel_art_draws_every_shadow() -> None:
+    """200 sharp one-pixel shadows draw every cell. A cap of 32 shadows used to
+    draw 31; Chrome 158 draws all 199 that are visible."""
+    shadows = ",".join(f"{i}px 0 0 black" for i in range(1, 200))
+    pixel = paint(box(f"box-shadow:{shadows}", 1, 1), width=210, height=4)
+    drawn = sum(pixel(x, 0) == BLACK for x in range(210))
+    assert drawn == 199
+    assert pixel(150, 0) == BLACK
+    assert pixel(0, 0) == WHITE  # the box itself has no background
+
+
+def test_text_shadow_list_is_not_cut_off() -> None:
+    shadows = ",".join(f"{i}px 0 0 red" for i in range(1, 41))
+    page = renderer.Page(
+        dom.parse(f"<body style='margin:0'><p style='margin:0;text-shadow:{shadows}'>a")
+    )
+    texts = [c for c in page.display_list() if isinstance(c, renderer.DrawText)]
+    assert [len(t.shadows) for t in texts] == [40]
+
+
+# -- transition hints are cut into stops as Chrome does (6d-2c review) ---------
+
+
+def _hint_row(css: str, width: int):
+    pixel = paint(box(f"background:{css}", width, 20), width=width, height=20)
+    return pixel
+
+
+def test_hint_near_the_start_is_nearly_a_step_like_chrome() -> None:
+    # Chrome 158 on red, 15%, blue at 400px. The exact curve of the
+    # specification gives 233 at x=0, and 159 at x=100.
+    pixel = _hint_row("linear-gradient(90deg, red, 15%, blue)", 400)
+    for x, want in ((0, (253, 0, 2)), (10, (210, 0, 45)), (60, (127, 0, 128))):
+        assert near(pixel(x, 5), want, 3), (x, pixel(x, 5))
+    assert near(pixel(300, 5), (28, 0, 227), 3)
+
+
+@pytest.mark.parametrize(
+    ("hint", "samples"),
+    [
+        (15, {0: 1, 50: 86, 100: 110, 300: 164, 600: 211}),
+        (85, {100: 2, 500: 14, 700: 57, 840: 122, 900: 163, 950: 205}),
+    ],
+)
+def test_hint_stops_follow_blinks_nine_pieces(hint: int, samples: dict) -> None:
+    # Chrome 158, black to white over 1000px (it dithers, so 2 levels).
+    pixel = _hint_row(
+        f"linear-gradient(90deg, rgb(0,0,0), {hint}%, rgb(255,255,255))", 1000
+    )
+    for x, want in samples.items():
+        assert abs(pixel(x, 5)[0] - want) <= 2, (x, pixel(x, 5))
+
+
+def test_hint_stops_are_mixed_in_srgb_even_for_modern_colours() -> None:
+    # Chrome 158: the added stops are sRGB mixes, the pieces oklab lines.
+    # With the mix in oklab, x=100 is (68, 40, 240).
+    pixel = _hint_row("linear-gradient(90deg, lab(50% 40 -60), 15%, blue)", 400)
+    for x, want in ((30, (86, 59, 236)), (100, (56, 38, 242)), (300, (18, 12, 252))):
+        assert near(pixel(x, 5), want, 3), (x, pixel(x, 5))

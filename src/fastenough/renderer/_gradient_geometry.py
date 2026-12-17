@@ -13,6 +13,8 @@ screenshots:
 - A repeating gradient whose first and last stops are at one place paints the
   last colour. A tiny but non-zero period is sampled at pixel centres like any
   other (it aliases, it is not averaged).
+- A transition hint is cut into nine straight pieces as Blink does, with the
+  new stops mixed in sRGB (``_hint_stops`` has the rule).
 - Chrome dithers gradients; this engine does not.
 """
 
@@ -61,7 +63,9 @@ def _space(value: Any) -> tuple[str, str]:
     return "srgb", "shorter"
 
 
-def _stops(value: Any, space: str, line: float) -> list[GradientStop]:
+def _stops(
+    value: Any, space: str, hue: str, mix: str, line: float
+) -> list[GradientStop]:
     """The fixed up stops; positions are fractions of ``line`` (CSS Images 4
     §3.5.3). ``line`` is 0 for a conic gradient, whose positions are degrees."""
     # (colour or None for a hint, position or None), in order.
@@ -113,17 +117,90 @@ def _stops(value: Any, space: str, line: float) -> list[GradientStop]:
         at = end
 
     result: list[GradientStop] = []
+    previous: Any = None  # the colour of the last stop, as written
+    hint: float | None = None
     for color, offset in items:
         if color is None:
-            if result:
-                last = result[-1]
-                result[-1] = GradientStop(
-                    last.offset, last.channels, last.alpha, offset
-                )
+            hint = offset
             continue
         channels, alpha = values.color_channels(color, space)
-        result.append(GradientStop(offset, channels, alpha))  # type: ignore[arg-type]
+        stop = GradientStop(offset, channels, alpha)  # type: ignore[arg-type]
+        if hint is not None and result:
+            result.extend(
+                _hint_stops(result[-1], stop, previous, color, hint, space, hue, mix)
+            )
+        hint = None
+        result.append(stop)
+        previous = color
     return result
+
+
+#: Colours of the stops that replace a transition hint are mixed here when the
+#: gradient has a modern colour and no ``in <space>``.
+_HINT_MIX_SPACE = "srgb"
+_LONG_DIV = 13.0
+
+
+def _hint_stops(
+    a: GradientStop,
+    b: GradientStop,
+    a_color: Any,
+    b_color: Any,
+    hint: float,
+    space: str,
+    hue: str,
+    mix: str,
+) -> list[GradientStop]:
+    """The stops that stand for a transition hint between ``a`` and ``b``.
+
+    Chrome does not draw the curve of CSS Images 4 §3.5.2 (``p = t ** e`` with
+    ``e = log(.5) / log(h)``, ``h`` the hint's place between the stops). Blink's
+    ``ReplaceColorHintsWithColorStops`` cuts the hint into straight pieces,
+    nine new stops that this reproduces: black to white at hints of 15%, 30%,
+    50%, 70% and 85% on Chrome 158.0.8127.107 differ from it by one level at
+    most (the curve itself is up to 20 levels away near its steep end). Each
+    new stop has the colour of the curve at its place:
+
+    - On the shorter side of the hint (the left one when ``h <= 0.5``) the stops
+      are at 1/3 and 2/3 of its length, and the hint's own stop is the middle
+      colour.
+    - On the longer side six stops are at ``k / 13`` of its length from the
+      hint, ``k = 1`` to 6, and the last piece goes on straight to the stop.
+    - A hint at or before ``a``, or at or after ``b``, is a hard step.
+    - The colours of the new stops are mixed in ``mix``, which is the
+      gradient's space when ``in <space>`` is written or all the colours are
+      legacy ones, and else always sRGB (:data:`_HINT_MIX_SPACE`), whatever
+      space the gradient is interpolated in; the stops are then taken to that
+      space, whose straight lines join them. ``lab(50% 40 -60)`` to ``blue`` at
+      a 15% hint is within one level of Chrome this way, and 12 off with the
+      mix in oklab.
+    """
+    span = b.offset - a.offset
+    if span <= 0.0:
+        return []
+    rel = (hint - a.offset) / span
+    if rel <= 0.0:
+        return [GradientStop(a.offset, b.channels, b.alpha)]
+    if rel >= 1.0:
+        return [GradientStop(b.offset, a.channels, a.alpha)]
+    exponent = math.log(0.5) / math.log(rel)
+    if rel <= 0.5:
+        places = [rel * i / 3.0 for i in (1, 2)] + [rel]
+        places += [rel + (1.0 - rel) * k / _LONG_DIV for k in range(1, 7)]
+    else:
+        places = [rel - rel * k / _LONG_DIV for k in range(6, 0, -1)] + [rel]
+        places += [rel + (1.0 - rel) * i / 3.0 for i in (1, 2)]
+    points = [(t, 0.5 if t == rel else t**exponent) for t in places]
+    ca, cb = values.color_channels(a_color, mix), values.color_channels(b_color, mix)
+    stops = []
+    for place, p in points:
+        channels, alpha = values.interpolate_colors(ca, cb, p, mix, hue)
+        if mix != space:
+            channels, alpha = values.color_channels(
+                values.ColorFunction(mix, tuple(channels), alpha), space
+            )
+        stops.append(GradientStop(a.offset + place * span, channels, alpha))  # type: ignore[arg-type]
+    return stops
 
 
 def _average(stops: list[GradientStop], space: str, hue: str) -> GradientStop:
@@ -207,6 +284,9 @@ def _radii(
 def resolve_gradient(value: Any, width: float, height: float) -> Gradient:
     """``value``, a computed CSS gradient, in a tile ``width`` by ``height``."""
     space, hue = _space(value)
+    mix = space if value.interpolation is not None else _HINT_MIX_SPACE
+    if space == "srgb":
+        mix = space
     repeating = value.repeating
     if isinstance(value, values.LinearGradient):
         kind = "linear"
@@ -235,7 +315,7 @@ def resolve_gradient(value: Any, width: float, height: float) -> Gradient:
                     else (stop.position,)
                 )
             )
-            stops = _stops(value, space, 1.0)
+            stops = _stops(value, space, hue, mix, 1.0)
             if repeating and percent and stops[-1].offset > stops[0].offset:
                 return _solid(kind, _average(stops, space, hue), space)
             return _solid(kind, stops[-1], space)
@@ -245,7 +325,7 @@ def resolve_gradient(value: Any, width: float, height: float) -> Gradient:
         angle = 0.0 if value.angle is None else _length(value.angle, 360.0)
         line = 0.0
         geometry = (cx, cy, angle % 360.0)
-    stops = _stops(value, space, line)
+    stops = _stops(value, space, hue, mix, line)
     if len(stops) == 1 or (
         repeating and not stops[-1].offset - stops[0].offset > 1e-12
     ):

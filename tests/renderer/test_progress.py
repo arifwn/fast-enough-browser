@@ -770,3 +770,52 @@ def test_effects_cancel_at_every_report(make_events, every_report, error):
             page.paint(target)
         events.finish()
         assert bytes(target.rgba) == expected, n
+
+
+_LAYERS_HTML = (
+    "<body style='margin:0'><div style='width:30px;height:30px;overflow:hidden;"
+    "border-radius:12px;background:#fcc'><div style='width:60px;height:60px;"
+    "background:red'></div></div>"
+    "<div style='opacity:.5;position:relative;width:30px;height:20px'>"
+    "<div style='position:absolute;left:0;top:0;width:20px;height:20px;"
+    "background:blue'></div><div style='position:absolute;left:10px;top:0;"
+    "width:20px;height:20px;background:red'></div></div>"
+)
+
+
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_layers_cancel_at_every_report(make_events, every_report, error):
+    def build(events=None):
+        page = Page(
+            dom.parse(_LAYERS_HTML),
+            viewport_width=40,
+            viewport_height=60,
+            progress=events,
+        )
+        return page, RasterBackend(40, 60)
+
+    page, target = build()
+    page.paint(target)
+    expected = bytes(target.rgba)
+    assert any(
+        bytes(target.rgba[i : i + 3]) == bytes((255, 127, 127))
+        for i in range(0, len(expected), 4)
+    )
+
+    all_events = make_events()
+    page, target = build(all_events)
+    page.paint(target)
+    total = len(all_events.events)
+    assert total > 4
+    for n in range(1, total + 1):
+        events = make_events(n, error)
+        try:
+            page, target = build(events)
+            page.paint(target)
+        except error as caught:
+            assert caught is events.raised  # noqa: PT017
+            events.cancel_at = None
+            target = RasterBackend(40, 60)
+            page.paint(target)
+        events.finish()
+        assert bytes(target.rgba) == expected, n

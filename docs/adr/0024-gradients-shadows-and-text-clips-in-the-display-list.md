@@ -9,7 +9,7 @@ Step 6d-2b paints gradients, `box-shadow`, `text-shadow` and `background-clip: t
 
 ## Decision
 
-1. A gradient is a `Gradient`: its kind, its geometry in the coordinates of its tile, the fixed up stops (offsets as fractions, colour channels in the interpolation space, hints), the space, the hue method and whether it repeats. Keywords, angles, lengths, stop fixup and degenerate shapes are resolved in `paint`, once.
+1. A gradient is a `Gradient`: its kind, its geometry in the coordinates of its tile, the fixed up stops (offsets as fractions, colour channels in the interpolation space; a transition hint is cut into stops, as Chrome does, since step 6d-2c), the space, the hue method and whether it repeats. Keywords, angles, lengths, stop fixup and degenerate shapes are resolved in `paint`, once.
 2. It is drawn by its own command, `DrawGradient`, with the tiling fields of `DrawTiledImage`. A paint on `FillRect` could not express `background-size` and `background-repeat`, and a gradient as the `image` of `DrawTiledImage` would hand consumers an object without `width`, `height` or pixels. A new command makes a consumer that does not know it fail with `TypeError`, as the others do.
 3. A box shadow is a `DrawShadow`: the box it belongs to (the border box, or the padding box of an `inset` one) with its radii, the offset, blur, spread, colour and `inset` flag. One command per shadow, painted last to first.
 4. A text shadow is a `TextShadow` on `DrawText.shadows` and `DrawLine.shadows`, so it stays with what casts it.

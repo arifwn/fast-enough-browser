@@ -22,7 +22,7 @@ from .flex import compute_alignment_offset
 from .intrinsic import IntrinsicSizes, compute_intrinsic_sizes
 from .replaced import compute_replaced_size
 
-__all__ = ["ClipRect", "layout_positioned_tree"]
+__all__ = ["ClipRect", "clip_reference", "layout_positioned_tree", "overflow_clip_edge"]
 
 ClipRect = tuple[float | None, float | None, float | None, float | None]
 
@@ -49,20 +49,86 @@ def _resolve_length(val: Any, basis: float) -> float:
     return 0.0 if resolved is None else resolved
 
 
+def clip_reference(box: BlockBox) -> tuple[str, float, float]:
+    """The box ``overflow-clip-margin`` measures from, and how far it grows the
+    clip on x and y: ``("padding-box", 0, 0)`` unless ``overflow: clip`` says
+    otherwise (``hidden``, ``scroll`` and ``auto`` ignore the margin, as in
+    Chrome)."""
+    mask = box.overflow_clip
+    style = box.style
+    clip_x = style["overflow-x"] == "clip" if mask & 1 else False
+    clip_y = style["overflow-y"] == "clip" if mask & 2 else False
+    if not (clip_x or clip_y):
+        return "padding-box", 0.0, 0.0
+    margin = style.get("overflow-clip-margin")
+    if margin is None:
+        return "padding-box", 0.0, 0.0
+    length = margin.length
+    grow = float(length) if isinstance(length, (int, float)) and length > 0 else 0.0
+    return margin.box, grow if clip_x else 0.0, grow if clip_y else 0.0
+
+
+def overflow_clip_edge(box: BlockBox) -> ClipRect:
+    """The rectangle ``box`` clips its contents to, ``None`` on an axis it does not clip.
+
+    CSS Overflow 3: the padding box, or with ``overflow: clip`` on an axis, the
+    box ``overflow-clip-margin`` names grown by its length on that axis.
+    """
+    mask = box.overflow_clip
+    kw, grow_x, grow_y = clip_reference(box)
+    if kw == "content-box":
+        ref = box.content_box
+    elif kw == "border-box":
+        ref = box.border_box
+    else:
+        ref = box.padding_box
+    return (
+        ref.x - grow_x if mask & 1 else None,
+        ref.y - grow_y if mask & 2 else None,
+        ref.right + grow_x if mask & 1 else None,
+        ref.bottom + grow_y if mask & 2 else None,
+    )
+
+
+class _Clip(tuple):  # type: ignore[type-arg]
+    """A :data:`ClipRect` that also knows the boxes with rounded corners that
+    clipped it (``chain``, innermost first as ``(box, outer chain)``), which
+    the painter draws as rounded clips. Plain tuples are every clip of a page
+    without a ``border-radius`` on a clipping box."""
+
+    chain: Any = None
+
+
+def _rounded_corners(style: Mapping[str, Any]) -> bool:
+    return (
+        style["border-top-left-radius"] != (0.0, 0.0)
+        or style["border-top-right-radius"] != (0.0, 0.0)
+        or style["border-bottom-right-radius"] != (0.0, 0.0)
+        or style["border-bottom-left-radius"] != (0.0, 0.0)
+    )
+
+
 def _intersect_clip(clip: ClipRect | None, box: BlockBox) -> ClipRect | None:
-    """Intersect ``clip`` with ``box``'s padding box according to ``box.overflow_clip``."""
+    """Intersect ``clip`` with the edge ``box`` clips to (:func:`overflow_clip_edge`)."""
     mask = box.overflow_clip
     if not mask:
         return clip
-    pb = box.padding_box
+    ex0, ey0, ex1, ey1 = overflow_clip_edge(box)
     x0, y0, x1, y1 = (None, None, None, None) if clip is None else clip
-    if mask & 1:
-        x0 = pb.x if x0 is None else max(x0, pb.x)
-        x1 = pb.right if x1 is None else min(x1, pb.right)
-    if mask & 2:
-        y0 = pb.y if y0 is None else max(y0, pb.y)
-        y1 = pb.bottom if y1 is None else min(y1, pb.bottom)
-    return (x0, y0, x1, y1)
+    if ex0 is not None and ex1 is not None:
+        x0 = ex0 if x0 is None else max(x0, ex0)
+        x1 = ex1 if x1 is None else min(x1, ex1)
+    if ey0 is not None and ey1 is not None:
+        y0 = ey0 if y0 is None else max(y0, ey0)
+        y1 = ey1 if y1 is None else min(y1, ey1)
+    chain = getattr(clip, "chain", None)
+    if mask == 3 and _rounded_corners(box.style):
+        chain = (box, chain)
+    if chain is None:
+        return (x0, y0, x1, y1)
+    result = _Clip((x0, y0, x1, y1))
+    result.chain = chain
+    return result
 
 
 def _relative_offset(
