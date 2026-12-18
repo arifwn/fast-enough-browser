@@ -68,8 +68,10 @@ __all__ = [
     "GradientStop",
     "PopClip",
     "PopGroup",
+    "PopTransform",
     "PushClip",
     "PushGroup",
+    "PushTransform",
     "TextShadow",
     "channel_byte",
     "color_to_rgba",
@@ -412,6 +414,26 @@ class PopGroup:
     """End the innermost :class:`PushGroup` and blend it."""
 
 
+@dataclass(frozen=True, slots=True)
+class PushTransform:
+    """Draw what follows, until the matching :class:`PopTransform`, through
+    ``matrix`` (ADR 0026).
+
+    The commands inside are in the page coordinates the element has without
+    its transform; ``matrix`` takes a point of those to where it is drawn, in
+    the coordinates of the commands around the pair. Pairs nest, and each
+    matrix applies inside the ones around it. The matrix always has an
+    inverse.
+    """
+
+    matrix: Transform
+
+
+@dataclass(frozen=True, slots=True)
+class PopTransform:
+    """End the innermost :class:`PushTransform`."""
+
+
 DisplayCommand: TypeAlias = (
     FillCanvas
     | FillRect
@@ -428,6 +450,8 @@ DisplayCommand: TypeAlias = (
     | PopClip
     | PushGroup
     | PopGroup
+    | PushTransform
+    | PopTransform
 )
 
 
@@ -512,6 +536,12 @@ def _dump_command(cmd: DisplayCommand) -> str:
         return f"PushGroup opacity={_fmt_num(cmd.opacity)}"
     if isinstance(cmd, PopGroup):
         return "PopGroup"
+    if isinstance(cmd, PushTransform):
+        m = cmd.matrix
+        numbers = ", ".join(_fmt_num(v) for v in (m.a, m.b, m.c, m.d, m.e, m.f))
+        return f"PushTransform matrix({numbers})"
+    if isinstance(cmd, PopTransform):
+        return "PopTransform"
     raise TypeError(f"unknown display list command {type(cmd).__name__}")
 
 

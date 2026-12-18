@@ -167,6 +167,9 @@ def _hint_stops(
     - On the longer side six stops are at ``k / 13`` of its length from the
       hint, ``k = 1`` to 6, and the last piece goes on straight to the stop.
     - A hint at or before ``a``, or at or after ``b``, is a hard step.
+    - A hint in the middle changes nothing (Chrome: ``red, 50%, blue`` in
+      ``hsl longer hue`` equals ``red, blue``; in pieces each would go the
+      long way round).
     - The colours of the new stops are mixed in ``mix``, which is the
       gradient's space when ``in <space>`` is written or all the colours are
       legacy ones, and else always sRGB (:data:`_HINT_MIX_SPACE`), whatever
@@ -183,6 +186,8 @@ def _hint_stops(
         return [GradientStop(a.offset, b.channels, b.alpha)]
     if rel >= 1.0:
         return [GradientStop(b.offset, a.channels, a.alpha)]
+    if abs(rel - 0.5) < 1e-6:
+        return []  # Blink drops it: the straight line between the two stops
     exponent = math.log(0.5) / math.log(rel)
     if rel <= 0.5:
         places = [rel * i / 3.0 for i in (1, 2)] + [rel]

@@ -308,27 +308,248 @@ def test_the_display_list_has_a_group() -> None:
     )
 
 
+def _words(extra: str) -> str:
+    return f"<a style='color:#000;{extra}'>gypsy jpq \u2588\u2588 gypsy jpq</a>"
+
+
 @pytest.mark.parametrize(
     "inner",
     [
         _box(10, 10, 60, 60, "rgba(255,0,0,.5)"),
         "<p style='margin:0;color:blue;position:absolute;left:5px;top:5px'>Hello world</p>",
         _box(10, 10, 60, 60, "red", "border-radius:20px"),
+        _words("text-decoration:underline;font-size:32px"),
+        _words("text-decoration:line-through;font-size:32px"),
+        _words("text-decoration:underline wavy;font-size:32px"),
+        _words("line-height:8px;font-size:24px;width:80px"),
+        _words("letter-spacing:-9px;font-size:32px"),
+        _words("font-weight:bold;font-size:24px"),
+        _words("font-style:italic;font-size:24px"),
+        _words("font-size:3px"),
     ],
-    ids=["translucent-box", "text", "rounded-box"],
+    ids=[
+        "translucent-box",
+        "text",
+        "rounded-box",
+        "underline",
+        "line-through",
+        "wavy",
+        "tight-lines",
+        "negative-spacing",
+        "bold",
+        "italic",
+        "tiny",
+    ],
 )
 def test_the_fast_path_and_the_layer_agree(monkeypatch, inner: str) -> None:
     """A group that cannot overlap itself fades its commands instead of making
     a layer; the pixels are those of the layer."""
     from fastenough.renderer.backends import raster
 
-    body = _group("0.4", inner)
+    body = _group("0.4" if inner.startswith("<div") else "0.5", inner)
     fast = paint(body)
     monkeypatch.setattr(raster, "_FAST_GROUPS", False)
     layered = paint(body)
-    for y in range(0, 160, 3):
-        for x in range(0, 200, 3):
+    for y in range(160):
+        for x in range(200):
             assert fast(x, y) == layered(x, y), (x, y)
+
+
+# -- fixes from the 6d-2c review ---------------------------------------------
+
+_CLIP = "<div style='overflow:hidden;width:100px;height:100px;background:#eee'>"
+_ESCAPED = (
+    "<div style='position:absolute;left:60px;top:60px;width:100px;height:100px;"
+    "background:red'></div>"
+)
+
+
+@pytest.mark.parametrize(
+    ("inner", "samples"),
+    [
+        # Chrome: the box has the page as its containing block, so the clip of
+        # #eee does not apply to it, though it does to its faded parent.
+        (
+            "<div style='opacity:.5;height:80px'>" + _ESCAPED,
+            {(80, 80): (247, 119, 119), (120, 120): (255, 127, 127)},
+        ),
+        # The float is still clipped at 100px.
+        (
+            "<div style='opacity:.5;height:80px'><div style='float:left;width:150px;"
+            "height:30px;background:blue'></div>" + _ESCAPED,
+            {(3, 3): (118, 118, 246), (130, 10): WHITE, (120, 120): (255, 127, 127)},
+        ),
+        # So is a positioned inline box.
+        (
+            "<div style='opacity:.5;height:80px'><span style='position:relative;"
+            "background:lime;font-size:40px'>mmmmmmmmmmmmm</span>" + _ESCAPED,
+            {(130, 10): WHITE, (120, 120): (255, 127, 127)},
+        ),
+        # Two groups, one inside the other.
+        (
+            "<div style='opacity:.5;height:80px;background:#0ff'><div style="
+            "'opacity:.5;height:80px;width:150px;background:#ff0'>"
+            + _ESCAPED
+            + "</div>",
+            {(30, 30): (182, 246, 181), (120, 120): (255, 191, 191)},
+        ),
+        # A positioned sibling of the escaping box stays clipped.
+        (
+            "<div style='opacity:.5;height:80px;width:200px;background:blue'>"
+            "<div style='position:relative;left:30px;top:30px;width:200px;"
+            "height:200px;background:lime'></div>" + _ESCAPED,
+            {(30, 30): (118, 246, 118), (130, 10): WHITE, (120, 120): (255, 127, 127)},
+        ),
+        # The same with a negative z-index.
+        (
+            "<div style='opacity:.5;height:80px;background:rgba(0,0,255,.3)'>"
+            + _ESCAPED.replace("background:red", "z-index:-1;background:red"),
+            {(30, 30): (202, 202, 241), (120, 120): (255, 127, 127)},
+        ),
+    ],
+    ids=["basic", "float", "inline", "nested", "relative-sibling", "negative"],
+)
+def test_a_faded_parent_does_not_trap_an_escaping_box(inner, samples) -> None:
+    pixel = paint(_CLIP + inner + "</div></div>", 200, 200)
+    for at, expected in samples.items():
+        assert near(pixel(*at), expected), (at, pixel(*at))
+
+
+def test_a_rounded_clip_stays_around_the_parent_of_an_escaping_box() -> None:
+    body = (
+        "<div style='overflow:hidden;width:100px;height:100px;border-radius:30px;"
+        "background:#eee'>"
+        "<div style='opacity:.5;height:80px;width:200px;background:blue'>"
+        + _ESCAPED
+        + "</div></div>"
+    )
+    pixel = paint(body, 200, 200)
+    assert pixel(3, 3) == WHITE  # Chrome: rounded off
+    assert near(pixel(30, 30), (118, 118, 246))
+    assert near(pixel(120, 120), (255, 127, 127))
+
+
+def test_the_square_clip_of_a_rounded_one_is_not_pushed_twice() -> None:
+    _, text = render(
+        "<div style='width:60px;height:60px;overflow:hidden;border-radius:8px'>"
+        "<div style='height:9px;background:blue'></div>"
+        "<div style='position:relative;height:9px;background:red'></div></div>"
+    )
+    pushes = [line for line in text.splitlines() if line.startswith("PushClip")]
+    # One around the box's in-flow content, one around the positioned child.
+    assert pushes == ["PushClip (0, 0, 60, 60) radii=(8 8, 8 8, 8 8, 8 8)"] * 2
+
+
+def test_an_underline_through_descenders_is_not_blended_twice() -> None:
+    # Black at .5 on white is 127 wherever there is any ink (Chrome and a
+    # layer); blending the glyphs and the line one after the other gave 63.
+    body = _group(
+        "0.5",
+        "<a style='font-size:32px;text-decoration:underline;color:#000'>gypsy jpq</a>",
+    )
+    pixel = paint(body)
+    seen = {pixel(x, y)[0] for y in range(60) for x in range(200)}
+    assert seen == {127, 255}
+
+
+def test_plain_lines_of_text_need_no_layer() -> None:
+    from fastenough.renderer.backends.raster import _plan_groups
+    from fastenough.renderer.display_list import PushGroup
+
+    html = _group("0.5", "<p>Some plain words<br>and more of them</p>")
+    page = renderer.Page(dom.parse(html), viewport_width=200, viewport_height=160)
+    commands = list(page.display_list())
+    assert any(type(c) is PushGroup for c in commands)
+    assert [g.cannot_overlap for g in _plan_groups(commands)] == [True]
+
+
+def test_a_chain_of_groups_is_one_group() -> None:
+    from fastenough.renderer.backends.raster import _plan_groups
+
+    html = _group("0.9", _group("0.9", _group("0.9", _box(1, 1, 5, 5, "red"))))
+    page = renderer.Page(dom.parse(html), viewport_width=40, viewport_height=40)
+    plans = _plan_groups(list(page.display_list()))
+    assert [g.wraps for g in plans] == [True, True, False]
+    # .9 ** 3 = .729: 255 * (1 - .729) = 69.
+    assert near(paint(html)(3, 3), (255, 69, 69), 1)
+
+
+def test_tiny_text_is_not_cut_off_in_a_layer(monkeypatch) -> None:
+    # A 2px font is drawn with the smallest bitmap one, 12px high.
+    from fastenough.renderer.backends import raster
+
+    monkeypatch.setattr(raster, "_FAST_GROUPS", False)
+    text = "<div style='font-size:2px;line-height:30px;margin-left:5px'>MMMMMMMM</div>"
+    grouped = paint(_group("0.5", text))
+    plain = paint(text)
+    inked = [(x, y) for y in range(60) for x in range(200) if plain(x, y) != WHITE]
+    assert max(x for x, _ in inked) > 40
+    for x, y in inked:
+        assert grouped(x, y) != WHITE, (x, y)
+
+
+_TABLE = (
+    "<style>table{border-spacing:10px;background:#00f}td{width:40px;height:30px;"
+    "background:#f00;padding:0}tr{background:#0f0}tbody{background:#ff0}</style>"
+    "<table><tbody><tr><td></td><td></td></tr><tr><td></td><td></td></tr>"
+    "</tbody></table>"
+)
+
+
+# Chrome, at the middle of the first cell, of the second and of the one below.
+@pytest.mark.parametrize(
+    ("style", "first", "second", "below"),
+    [
+        ("tr:first-child td:first-child{opacity:.5}", (128, 127, 0), BLUE, RED),
+        ("tr:first-child{opacity:.5}", (255, 126, 0), BLUE, RED),
+        ("tbody{opacity:.5}", (128, 0, 126), BLUE, (128, 0, 126)),
+        (
+            "tr:first-child,tr:first-child td:first-child{opacity:.5}",
+            (191, 190, 0),
+            BLUE,
+            RED,
+        ),
+        (
+            "tr:first-child{opacity:.5}td{background:none}",
+            (126, 255, 0),
+            BLUE,
+            (0, 255, 0),
+        ),
+    ],
+    ids=["cell", "row", "row-group", "cell-in-row", "row-only"],
+)
+def test_opacity_fades_the_background_of_a_table_part(
+    style, first, second, below
+) -> None:
+    pixel = paint(f"{_TABLE}<style>{style}</style>")
+    assert near(pixel(30, 25), first), pixel(30, 25)
+    assert near(pixel(55, 25), second)  # the spacing keeps the table's colour
+    assert near(pixel(30, 65), below), pixel(30, 65)
+
+
+def test_cell_borders_fade_with_the_cell() -> None:
+    style = "<style>td{border:6px solid #000}tr:first-child td{opacity:.5}</style>"
+    pixel = paint(_TABLE + style)
+    assert near(pixel(30, 13), (0, 126, 0))  # Chrome
+
+
+def test_collapsed_borders_stay_on_top_of_a_faded_cell() -> None:
+    style = (
+        "<style>table{border-collapse:collapse}td{border:6px solid #000}"
+        "tr:first-child td:first-child{opacity:.5}</style>"
+    )
+    pixel = paint(_TABLE + style)
+    for y in (0, 2, 4):
+        assert pixel(30, y) == (0, 0, 0), y  # Chrome
+    assert near(pixel(30, 20), (128, 126, 0))
+
+
+def test_a_transition_hint_in_the_middle_changes_nothing() -> None:
+    bar = "<div style='width:200px;height:10px;background:linear-gradient({})'></div>"
+    space = "90deg in hsl longer hue, red, {}blue"
+    hinted = paint(bar.format(space.format("50%, ")))
+    plain = paint(bar.format(space.format("")))
+    assert [hinted(x, 5) for x in range(200)] == [plain(x, 5) for x in range(200)]
 
 
 # -- pages without the new features are as they were --------------------------
@@ -337,15 +558,16 @@ _UNCHANGED = [
     "<body style='margin:8px'><h1>Title</h1><p>Some <b>bold</b> and <i>italic</i> text, <a href='#'>a link</a>.</p><ul><li>one<li>two</ul>",
     "<body style='margin:0'><div style='width:80px;height:50px;border:4px solid #246;border-radius:10px;background:#fc0;box-shadow:3px 3px 5px #000'></div><div style='width:60px;height:40px;overflow:hidden;background:#eee'><div style='width:100px;height:80px;background:linear-gradient(45deg,red,blue)'></div></div>",
     "<body style='margin:0'><div style='position:relative;width:100px;height:80px;background:#ddd'><div style='position:absolute;left:10px;top:10px;width:50px;height:40px;background:rgba(0,0,255,.5);z-index:2'></div><div style='position:absolute;left:30px;top:20px;width:50px;height:40px;background:#0a0;opacity:0'></div></div>",
-    "<body style='margin:0'><table border=1 cellpadding=3><tr><td>a<td>b<tr><td>c<td>d</table><div style='transform:translate(5px,5px);width:30px;height:30px;background:#f0f'></div>",
+    "<body style='margin:0'><table border=1 cellpadding=3><tr><td>a<td>b<tr><td>c<td>d</table>",
 ]
 #: SHA-256 prefixes of the display list dump and the pixels of each page,
-#: taken at fd6b0bc (step 6d-2b), before this step.
+#: taken at fd6b0bc (step 6d-2b); the fourth page lost its `transform` box in
+#: step 6d-2c-2, which draws it, and was taken again at 9c16a56.
 _UNCHANGED_HASHES = [
     ("020dc9ccfc97baf2", "6a357d35c913e3e4"),
     ("86e7f6bd6fb4c274", "22b3baad5f08f8a4"),
     ("5dea2b3dab9df8b7", "20e3b8e6177c55f3"),
-    ("42eba08657f3a120", "374f5346cc3d9d37"),
+    ("300f75e67a32a267", "97705fd39c4e1632"),
 ]
 
 

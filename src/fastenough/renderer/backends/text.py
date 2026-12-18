@@ -11,6 +11,7 @@ are drawn across their content box using ``─`` (or ``-`` when ``ascii=True``).
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -21,8 +22,14 @@ from fastenough.utils.url import resolve_url
 
 from .._ellipsis import painted_fragments
 from .._gradient_geometry import GRADIENT_TYPES, resolve_gradient
-from .._stacking import StackingContext, build_stacking_tree, is_stacking_participant
+from .._stacking import (
+    StackingContext,
+    build_stacking_tree,
+    is_stacking_participant,
+    is_transformed,
+)
 from .._terminal_safe import safe_text, safe_url
+from .._transforms import HIDDEN, box_matrix, has_transform
 from ..boxes import (
     BlockBox,
     Box,
@@ -38,6 +45,7 @@ from ..images import Image
 from ..layout.replaced import compute_image_draw_rect
 from ..layout.text import split_clusters, text_spacing
 from ..page import Page, _work
+from ..vector.transform import Transform
 
 __all__ = ["Cell", "ImagePlacement", "TextBackend", "TextGrid"]
 
@@ -788,6 +796,44 @@ _BOX_DRAW_MAP: dict[tuple[int, int, int, int], str] = {
 }
 
 
+def _cell_shift(matrix: Transform, box: Box, cw: int, ch: int) -> tuple[int, int]:
+    """How many columns and rows ``matrix`` moves the centre of ``box``.
+
+    Text mode moves a transformed box and never rotates or scales it.
+    """
+    rect = box.border_box
+    x, y = rect.x + rect.width * 0.5, rect.y + rect.height * 0.5
+    nx, ny = matrix.apply(x, y)
+    return math.floor((nx - x) / cw + 0.5), math.floor((ny - y) / ch + 0.5)
+
+
+def _moved_extent(
+    root: StackingContext, cw: int, ch: int, work: _Work | None
+) -> tuple[float, float]:
+    """The right and bottom edges of the boxes that transforms move."""
+    max_x = max_y = 0.0
+    pending = [(root, 0, 0)]
+    while pending:
+        sc, dc, dr = pending.pop()
+        if work is not None:
+            work.tick()
+        box = sc.box
+        if is_transformed(box):
+            matrix = box_matrix(box)
+            if matrix is HIDDEN:
+                continue
+            if matrix is not None:
+                more_c, more_r = _cell_shift(matrix, box, cw, ch)
+                dc, dr = dc + more_c, dr + more_r
+        if dc > 0 or dr > 0:
+            rect = box.border_box
+            max_x = max(max_x, rect.right + dc * cw)
+            max_y = max(max_y, rect.bottom + dr * ch)
+        for children in (sc.neg_children, sc.zero_children, sc.pos_children):
+            pending.extend((child, dc, dr) for child in children)
+    return max_x, max_y
+
+
 def _box_draw_char(u: int, r: int, d: int, l: int, *, ascii_mode: bool) -> str:
     """Select the box-drawing glyph for arms ``(up, right, down, left)`` in ``{0, 1, 2}``."""
     if ascii_mode:
@@ -1262,6 +1308,16 @@ class TextBackend:
                         ):
                             pstack.append((child, ncx0, ncy0, ncx1, ncy1))
 
+        root_sc = None
+        if (
+            root.has_stacking
+            or root.style["position"] != "static"
+            or has_transform(root.style)
+        ):
+            root_sc = build_stacking_tree(root)
+            moved_x, moved_y = _moved_extent(root_sc, cw, ch, work)
+            max_x, max_y = max(max_x, moved_x), max(max_y, moved_y)
+
         raw_rows = max(1, int((max_y + ch - 1e-6) // ch))
         raw_width = max(self.columns, int((max_x + cw - 1e-6) // cw))
         num_rows = (
@@ -1306,6 +1362,9 @@ class TextBackend:
             else self.images
         )
 
+        # What transforms move the box being painted by, in cells.
+        sdc = sdr = 0
+
         def _link_for_element(
             el: Any,
             inherited_key: int,
@@ -1340,10 +1399,10 @@ class TextBackend:
             # object-fit / object-position, as the raster backend paints it.
             dest, needs_clip = compute_image_draw_rect(cbox, rbox.natural, rbox.style)
             # The image's full cell box, which may extend far past the grid.
-            fc0 = round(dest.x / cw)
-            fr0 = round(dest.y / ch)
-            full_cols = round(dest.right / cw) - fc0
-            full_rows = round(dest.bottom / ch) - fr0
+            fc0 = round(dest.x / cw) + sdc
+            fr0 = round(dest.y / ch) + sdr
+            full_cols = (round(dest.right / cw) + sdc) - fc0
+            full_rows = (round(dest.bottom / ch) + sdr) - fr0
             if full_cols <= 0 or full_rows <= 0:
                 return
             # Visible cells: clipped to the content box when object-fit
@@ -1353,10 +1412,10 @@ class TextBackend:
             c1 = min(clip[2], fc0 + full_cols)
             r1 = min(clip[3], fr0 + full_rows)
             if needs_clip:
-                c0 = max(c0, round(cbox.x / cw))
-                r0 = max(r0, round(cbox.y / ch))
-                c1 = min(c1, round(cbox.right / cw))
-                r1 = min(r1, round(cbox.bottom / ch))
+                c0 = max(c0, (round(cbox.x / cw) + sdc))
+                r0 = max(r0, (round(cbox.y / ch) + sdr))
+                c1 = min(c1, (round(cbox.right / cw) + sdc))
+                r1 = min(r1, (round(cbox.bottom / ch) + sdr))
             if c1 <= c0 or r1 <= r0:
                 return
             for rr in range(r0, r1):
@@ -1425,11 +1484,11 @@ class TextBackend:
             pb = box.padding_box
             c0, r0, c1, r1 = clip
             if mask & 1:
-                c0 = max(c0, round(pb.x / cw))
-                c1 = min(c1, round(pb.right / cw))
+                c0 = max(c0, (round(pb.x / cw) + sdc))
+                c1 = min(c1, (round(pb.right / cw) + sdc))
             if mask & 2:
-                r0 = max(r0, round(pb.y / ch))
-                r1 = min(r1, round(pb.bottom / ch))
+                r0 = max(r0, (round(pb.y / ch) + sdr))
+                r1 = min(r1, (round(pb.bottom / ch) + sdr))
             return (c0, r0, max(c0, c1), max(r0, r1))
 
         fg_cache: dict[int, tuple[int, int, int] | None] = {}
@@ -1493,9 +1552,9 @@ class TextBackend:
                             continue
                         if ibf.rect.width <= 0 or ibf.rect.height <= 0:
                             continue
-                        r = round(ibf.baseline / ch) - 1
-                        c0 = max(clip_c0, round(ibf.rect.x / cw))
-                        c1 = min(clip_c1, round(ibf.rect.right / cw))
+                        r = (round(ibf.baseline / ch) + sdr) - 1
+                        c0 = max(clip_c0, (round(ibf.rect.x / cw) + sdc))
+                        c1 = min(clip_c1, (round(ibf.rect.right / cw) + sdc))
                         if not (clip_r0 <= r < clip_r1 and c1 > c0):
                             continue
                         if skip_stacking:
@@ -1565,8 +1624,8 @@ class TextBackend:
                             frag_idx += 1
                             continue
                     fr = frag.rect
-                    r = round(frag.baseline / ch) - 1
-                    c = round(fr.x / cw)
+                    r = (round(frag.baseline / ch) + sdr) - 1
+                    c = round(fr.x / cw) + sdc
                     fstyle = frag.style
                     fg_raw = _cached_fg(fstyle)
                     if fg_raw is None:
@@ -1716,10 +1775,10 @@ class TextBackend:
                     pb = box.padding_box
                     if pb.width <= 0 or pb.height <= 0:
                         return
-                    c0 = max(clip[0], round(pb.x / cw))
-                    c1 = min(clip[2], round(pb.right / cw))
-                    r0 = max(clip[1], round(pb.y / ch))
-                    r1 = min(clip[3], round(pb.bottom / ch))
+                    c0 = max(clip[0], (round(pb.x / cw) + sdc))
+                    c1 = min(clip[2], (round(pb.right / cw) + sdc))
+                    r0 = max(clip[1], (round(pb.y / ch) + sdr))
+                    r1 = min(clip[3], (round(pb.bottom / ch) + sdr))
                     if c1 > c0 and r1 > r0:
                         rgb = (rgba[0], rgba[1], rgba[2])
                         bg = None if rgb == (255, 255, 255) else rgb
@@ -1748,10 +1807,10 @@ class TextBackend:
                 and box.border_box.width > 0
                 and box.border_box.height > 0
             ):
-                c0 = max(clip[0], round(box.border_box.x / cw))
-                c1 = min(clip[2], round(box.border_box.right / cw))
-                r0 = max(clip[1], round(box.border_box.y / ch))
-                r1 = min(clip[3], round(box.border_box.bottom / ch))
+                c0 = max(clip[0], (round(box.border_box.x / cw) + sdc))
+                c1 = min(clip[2], (round(box.border_box.right / cw) + sdc))
+                r0 = max(clip[1], (round(box.border_box.y / ch) + sdr))
+                r1 = min(clip[3], (round(box.border_box.bottom / ch) + sdr))
                 if c1 > c0 and r1 > r0:
                     bg_cell = Cell(bg=bg)
                     for r in range(r0, r1):
@@ -1788,10 +1847,10 @@ class TextBackend:
         ) -> None:
             if bg is None or rx1 <= rx0 or ry1 <= ry0:
                 return
-            c0 = max(clip[0], round(rx0 / cw))
-            c1 = min(clip[2], round(rx1 / cw))
-            r0 = max(clip[1], round(ry0 / ch))
-            r1 = min(clip[3], round(ry1 / ch))
+            c0 = max(clip[0], (round(rx0 / cw) + sdc))
+            c1 = min(clip[2], (round(rx1 / cw) + sdc))
+            r0 = max(clip[1], (round(ry0 / ch) + sdr))
+            r1 = min(clip[3], (round(ry1 / ch) + sdr))
             if c1 <= c0 or r1 <= r0:
                 return
             bg_cell = Cell(bg=bg)
@@ -1888,6 +1947,8 @@ class TextBackend:
                     continue
                 if id(cbox) in empty_hidden or cbox.style["visibility"] != "visible":
                     continue
+                if is_transformed(cbox):
+                    continue  # painted with its own stacking context
                 cbg = _cached_bg(cbox.style)
                 if cbg is not None:
                     cbb = cbox.border_box
@@ -1895,8 +1956,8 @@ class TextBackend:
 
             # Box-drawing borders (collapsed or outer table border).
             if tdata.collapsed_borders and any_table_part_visible(table_box, tdata):
-                base_r = round(ty / ch)
-                base_c = round(tx / cw)
+                base_r = round(ty / ch) + sdr
+                base_c = round(tx / cw) + sdc
                 # (r, c) -> [up, right, down, left, color_rgb]
                 junctions: dict[tuple[int, int], list[Any]] = {}
                 for seg in tdata.collapsed_borders:
@@ -1992,10 +2053,10 @@ class TextBackend:
                 and getattr(bel, "local_name", None) == "hr"
                 and bstyle["visibility"] == "visible"
             ):
-                r = round(box.border_box.y / ch)
+                r = round(box.border_box.y / ch) + sdr
                 cb = box.content_box
-                c0 = max(child_clip[0], round(cb.x / cw))
-                c1 = min(child_clip[2], round(cb.right / cw))
+                c0 = max(child_clip[0], (round(cb.x / cw) + sdc))
+                c1 = min(child_clip[2], (round(cb.right / cw) + sdc))
                 if child_clip[1] <= r < child_clip[3] and c1 > c0:
                     touched_rows[r] = 1
                     hr_char = "-" if self.ascii else "─"
@@ -2026,8 +2087,8 @@ class TextBackend:
                 and box.marker.style["visibility"] == "visible"
             ):
                 m = box.marker
-                mr = round(m.border_box.y / ch)
-                mc = round(m.border_box.x / cw)
+                mr = round(m.border_box.y / ch) + sdr
+                mc = round(m.border_box.x / cw) + sdc
                 if child_clip[1] <= mr < child_clip[3]:
                     touched_rows[mr] = 1
                 m_text = _format_text_for_marker(m, self.ascii)
@@ -2060,12 +2121,8 @@ class TextBackend:
         #   ("inline_enter", box, anc_ul, anc_st, anc_lkey, anc_lurl, clip)
         #   ("lines", box, line_idx, frag_idx, cur_ul, cur_st, cur_lkey, cur_lurl, clip)
         full_clip = (0, 0, grid_width, num_rows)
-        is_stacking_tree = (
-            root.has_stacking
-            or root.style["position"] != "static"
-            or root.style["transform"] != "none"
-        )
-        if not is_stacking_tree:
+        is_stacking_tree = root_sc is not None
+        if root_sc is None:
             paint_stack: list[Any] = [
                 ("subtree", root, False, False, 0, None, full_clip)
             ]
@@ -2081,16 +2138,15 @@ class TextBackend:
                 x0, y0, x1, y1 = pc
                 c0, r0, c1, r1 = base
                 if x0 is not None:
-                    c0 = max(c0, round(x0 / cw))
+                    c0 = max(c0, (round(x0 / cw) + sdc))
                 if y0 is not None:
-                    r0 = max(r0, round(y0 / ch))
+                    r0 = max(r0, (round(y0 / ch) + sdr))
                 if x1 is not None:
-                    c1 = min(c1, round(x1 / cw))
+                    c1 = min(c1, (round(x1 / cw) + sdc))
                 if y1 is not None:
-                    r1 = min(r1, round(y1 / ch))
+                    r1 = min(r1, (round(y1 / ch) + sdr))
                 return (c0, r0, max(c0, c1), max(r0, r1))
 
-            root_sc = build_stacking_tree(root)
             inline_owners = root_sc.inline_owners or {}
             inline_line_index: dict[int, dict[int, list[int]]] = {}
 
@@ -2131,11 +2187,26 @@ class TextBackend:
                     work.visit(id(frame[1].box))
                 else:
                     work.tick()
+            if kind == "shift":
+                _, sdc, sdr = frame
+                continue
+
             if kind == "sc_enter":
                 _, sc, anc_ul, anc_st, anc_lkey, anc_lurl, base_clip = frame
                 assert isinstance(sc, StackingContext)
-                clip = _clip_to_cells(sc.paint_clip, base_clip)
                 sbox = sc.box
+                matrix = box_matrix(sbox) if is_transformed(sbox) else None
+                if matrix is HIDDEN:
+                    continue
+                # The clips around the box are where it is not transformed.
+                clip = _clip_to_cells(sc.paint_clip, base_clip)
+                child_base = base_clip
+                if matrix is not None:
+                    paint_stack.append(("shift", sdc, sdr))
+                    dc, dr = _cell_shift(matrix, sbox, cw, ch)
+                    sdc += dc
+                    sdr += dr
+                    child_base = clip
                 bel = sbox.element
                 cur_lkey, cur_lurl = (
                     _link_for_element(bel, anc_lkey, anc_lurl)
@@ -2155,7 +2226,7 @@ class TextBackend:
                                 anc_st,
                                 cur_lkey,
                                 cur_lurl,
-                                full_clip,
+                                child_base,
                             )
                         )
                     for c in reversed(sc.zero_children):
@@ -2167,7 +2238,7 @@ class TextBackend:
                                 anc_st,
                                 cur_lkey,
                                 cur_lurl,
-                                full_clip,
+                                child_base,
                             )
                         )
                 if isinstance(sbox, BlockBox):
@@ -2223,7 +2294,7 @@ class TextBackend:
                                 anc_st,
                                 cur_lkey,
                                 cur_lurl,
-                                full_clip,
+                                child_base,
                             )
                         )
                 if isinstance(sbox, BlockBox):

@@ -8,6 +8,7 @@ from typing import Any
 
 from fastenough.css import values
 
+from .._transforms import has_transform
 from ..boxes import (
     BlockBox,
     Box,
@@ -644,7 +645,7 @@ def _compute_inline_cb_rects(
     for line in block.lines:
         for ibf in line.inline_boxes:
             ib = ibf.box
-            if ib.style["position"] == "static" and ib.style["transform"] == "none":
+            if ib.style["position"] == "static":
                 continue
             bid = id(ib)
             boxes_by_id[bid] = ib
@@ -805,7 +806,7 @@ def layout_positioned_tree(
     if (
         not root.has_stacking
         and root.style["position"] == "static"
-        and root.style["transform"] == "none"
+        and not has_transform(root.style)
     ):
         return
 
@@ -960,19 +961,14 @@ def layout_positioned_tree(
                     cur_fixed_cb = fixed_cb
                     cur_fixed_clip = fixed_clip
                     cur_inline_cb = inline_abs_cb
-                    if (
-                        box.style["position"] != "static"
-                        or box.style["transform"] != "none"
-                    ):
+                    # A transform does not apply to an inline box.
+                    if box.style["position"] != "static":
                         box.paint_clip = inflow_clip
                         cb_rect = inline_cb_rects.get(id(box), abs_cb)
                         cur_inline_cb = cb_rect
                         cur_abs_cb = cb_rect
                         cur_abs_dir = box.style["direction"]
                         cur_abs_clip = inflow_clip
-                        if box.style["transform"] != "none":
-                            cur_fixed_cb = cb_rect
-                            cur_fixed_clip = inflow_clip
                     for child in reversed(box.children):
                         walk.append(
                             (
@@ -998,7 +994,7 @@ def layout_positioned_tree(
 
                 is_doc_root = box is root
                 pos = box.style["position"]
-                has_tf = box.style["transform"] != "none"
+                has_tf = has_transform(box.style)
                 if (
                     not is_doc_root
                     and (
@@ -1059,7 +1055,11 @@ def layout_positioned_tree(
                 if isinstance(box, ReplacedBox):
                     continue
 
-                child_inflow_clip = _intersect_clip(inflow_clip, box)
+                # What a transformed box clips is in its own coordinates, and
+                # the clips around it stay around its transform.
+                child_inflow_clip = _intersect_clip(
+                    None if has_tf else inflow_clip, box
+                )
                 pb = box.padding_box
                 cb = box.content_box
 
@@ -1133,7 +1133,7 @@ def layout_positioned_tree(
             and abox.style["position"] == "absolute"
             and (
                 flex_parent.style["position"] != "static"
-                or flex_parent.style["transform"] != "none"
+                or has_transform(flex_parent.style)
             )
         ):
             from .grid import resolve_abspos_grid_area
@@ -1203,8 +1203,8 @@ def layout_positioned_tree(
         abox.border_box = Rect(bx, by, bw, bh)
 
         # Enqueue abox's own subtree so its relative/sticky/abs-pos descendants are processed.
-        child_clip = _intersect_clip(p_clip, abox)
-        has_tf = abox.style["transform"] != "none"
+        has_tf = has_transform(abox.style)
+        child_clip = _intersect_clip(None if has_tf else p_clip, abox)
         ox = abox.style["overflow-x"]
         oy = abox.style["overflow-y"]
         abox_sticky_view = (

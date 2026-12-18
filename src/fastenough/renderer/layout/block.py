@@ -18,6 +18,7 @@ from typing import Any
 from fastenough.css import values
 from fastenough.utils.progress import _Work
 
+from .._transforms import has_transform
 from ..boxes import (
     BlockBox,
     Box,
@@ -2597,7 +2598,7 @@ def layout_block_tree(
         root.has_stacking
         or root.has_abs_pos
         or root.style["position"] != "static"
-        or root.style["transform"] != "none"
+        or has_transform(root.style)
     )
     ctx = _Ctx(
         measurer,

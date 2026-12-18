@@ -24,17 +24,23 @@ Coordinate and rasterization rules:
   coverage, on the pixels outside the rounded rectangle. A ``PushClip`` with
   ``radii`` works the same way for everything drawn until its ``PopClip``: the
   pixels outside the curve are saved at the push and mixed back at the pop, so
-  only the corners cost anything, and clips nest.
+  only the corner rows cost anything, and clips nest. The corners of each
+  clip are computed once in a draw.
 - **Opacity groups** (``PushGroup`` / ``PopGroup``, step 6d-2c): one pass over
   the list works out each group's bounds (generous, never short). A group is
   drawn into a transparent layer of the bounds, the clip and the buffer, which
   is blended source-over with the group's alpha when it ends, in runs of one
   colour; the arithmetic is that of :func:`_blend_pixels`. A group that cannot
-  overlap itself (one simple command, or text and lines of one colour) has no
-  layer and its alpha is multiplied into the colours, to the same pixels.
+  overlap itself (one simple command, or text and lines of one colour whose
+  ink rectangles are apart, :func:`_drawn_apart`) has no layer and its alpha is multiplied into the colours, to the same pixels.
   Layers alive at once are held to ``LAYER_BUDGET`` pixels, and a group past
   that is drawn faded command by command (images, gradients and paths are
   then not faded). A group that shows nothing is skipped with what is inside.
+- **Transforms** (``PushTransform`` / ``PopTransform``, step 6d-2c-2): the
+  list is first rewritten by :func:`~._transform.lower`, which maps what can
+  be mapped and marks the rest as layers to resample; see ``_transform.py``.
+  Resampled layers of one draw are held to ``TRANSFORM_BUDGET`` pixels, and
+  content past that is left out.
 - **Gradients and shadows**: gradient pixels are computed, not resampled
   (``_gradients.py``); box and text shadows are blurred coverage masks
   (``_shadows.py``, ``_effects.py``), and ``background-clip: text`` takes the
@@ -52,9 +58,12 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
+from bisect import bisect_left
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from functools import lru_cache
+from heapq import heappop, heappush
 from itertools import chain
 
 from fastenough.utils.progress import _stride, _Work
@@ -77,6 +86,7 @@ from ..display_list import (
     PopGroup,
     PushClip,
     PushGroup,
+    PushTransform,
 )
 from ..fonts.bitmap import BitmapFont, BitmapGlyph, load_spleen_font, parse_font_key
 from ..geometry import Radii, Rect, fit_radii
@@ -94,6 +104,7 @@ from ..vector import (
 from ._borders import Painter, border_layers, normalize_side
 from ._effects import Effects
 from ._gradients import gradient_pixels
+from ._transform import EndTurn, Turn, lower, resample
 
 __all__ = ["RasterBackend"]
 
@@ -297,6 +308,17 @@ LAYER_BUDGET = 24_000_000
 #: Whether a group of commands that cannot overlap skips the layer. A test
 #: turns it off to see that both ways give the same pixels.
 _FAST_GROUPS = True
+#: Rounded clips whose corners one draw remembers.
+_MAX_CACHED_CLIPS = 4096
+#: Rounded clips at most this tall are masked in one piece.
+_SHORT_CLIP = 256
+#: Pixels of transformed content one draw resamples (several seconds of work); what
+#: comes after is left out.
+TRANSFORM_BUDGET = 12_000_000
+#: A resampled layer of at most this many pixels is kept for equal ones.
+_MAX_PICTURE = 1 << 16
+#: A place no pixel is at: coordinates past it are not turned into integers.
+_FAR_PIXELS = 1e12
 _RUN = re.compile(rb"(.{4})\1*", re.DOTALL)
 
 
@@ -378,17 +400,17 @@ class _Group:
     direct: int = 0
     #: Every direct command is one that a colour's alpha can stand in for.
     simple: bool = True
+    #: Groups directly inside.
+    children: int = 0
     #: Every direct command is text or a line, in these colours.
     colors: set | None = None
+    #: The direct commands, while they may all be text or lines of one colour.
+    drawn: list = field(default_factory=list)
     #: The group holds nothing but one group: the two are one with the product.
     wraps: bool = False
-
-    @property
-    def cannot_overlap(self) -> bool:
-        """One simple command, or text and lines of one colour, nothing else."""
-        if self.inner or not self.simple or not self.direct:
-            return False
-        return self.direct == 1 or (self.colors is not None and len(self.colors) == 1)
+    #: One simple command, or text and lines of one colour that do not touch a
+    #: pixel twice, and nothing else: its alpha can go into the colours.
+    cannot_overlap: bool = False
 
 
 def _union(
@@ -415,7 +437,9 @@ def _command_bounds(cmd: object) -> tuple[float, float, float, float] | None:
         r = cmd.rect  # type: ignore[attr-defined]
         return (r.x - 1.0, r.y - 1.0, r.right + 1.0, r.bottom + 1.0)
     if kind is DrawText:
-        size = cmd.font.size  # type: ignore[attr-defined]
+        # A font under the smallest bitmap one is drawn at that one's size.
+        bundled_h, scale = parse_font_key(cmd.font.key)  # type: ignore[attr-defined]
+        size = max(cmd.font.size, float(bundled_h * scale))  # type: ignore[attr-defined]
         advance = 1.2 * size + abs(cmd.letter_spacing or 0.0)  # type: ignore[attr-defined]
         width = len(cmd.text) * advance + size  # type: ignore[attr-defined]
         o = cmd.origin  # type: ignore[attr-defined]
@@ -481,43 +505,217 @@ def _with_shadows(
     return box
 
 
-def _plan_groups(commands: list[object]) -> list[_Group]:
-    """The :class:`_Group` of every ``PushGroup``, in the order they occur."""
+@lru_cache(maxsize=4096)
+def _glyph_ink(
+    bundled_h: int, code: int, scale: int, bold: bool
+) -> tuple[int, int, int, int, int] | None:
+    """``(left, right, top, bottom, advance)`` of the pixels one glyph sets,
+    from the pen on the baseline; ``None`` when it sets none."""
+    font = load_spleen_font(bundled_h)
+    glyph = font.glyphs.get(code, font.replacement_glyph)
+    wide = code >= 0x7F and unicodedata.east_asian_width(chr(code)) in _WIDE_EAST_ASIAN
+    advance = (2 * font.cell_width if wide else glyph.dwidth) * scale
+    rows = _glyph_spans(bundled_h, glyph, scale, bold)
+    inked = [i for i, spans in enumerate(rows) if spans]
+    if not inked:
+        return None
+    top = -(glyph.y_offset + glyph.height) * scale
+    x = glyph.x_offset * scale
+    return (
+        x + min(rows[i][0][0] for i in inked),
+        x + max(rows[i][-1][1] for i in inked),
+        top + inked[0] * scale,
+        top + (inked[-1] + 1) * scale,
+        advance,
+    )
+
+
+def _text_ink(cmd: DrawText, ox: float, oy: float) -> list | None:
+    """The device rectangles ``cmd`` draws in, or ``None`` when it may draw a
+    pixel twice by itself."""
+    spacing = cmd.letter_spacing or 0
+    if spacing < 0:
+        return None
+    bundled_h, scale = parse_font_key(cmd.font.key)
+    bold = cmd.font.weight >= 600
+    pen = _snap(cmd.origin.x - ox)
+    by = _snap(cmd.origin.y - oy)
+    left = right = top = bottom = None
+    for ch in cmd.text:
+        code = ord(ch)
+        if (code >= 0x7F or code < 0x20) and (
+            unicodedata.category(ch) in _ZERO_WIDTH_CATEGORIES
+        ):
+            continue
+        ink = _glyph_ink(bundled_h, code, scale, bold)
+        if ink is None:
+            font = load_spleen_font(bundled_h)
+            glyph = font.glyphs.get(code, font.replacement_glyph)
+            pen += glyph.dwidth * scale + spacing
+            continue
+        x = _snap(pen) if spacing else pen
+        x0, x1 = x + ink[0], x + ink[1]
+        if right is None:
+            left, right, top, bottom = x0, x1, ink[2], ink[3]
+        else:
+            if x0 < right:
+                return None
+            right = x1
+            top, bottom = min(top, ink[2]), max(bottom, ink[3])
+        pen += ink[4] + spacing
+    if right is None:
+        return []
+    if cmd.font.style in ("italic", "oblique"):
+        # Rows lean right above the baseline and left below it.
+        left -= (bottom // 4 + 1) * scale if bottom > 0 else 0
+        right += max(0, -top // 4) * scale
+    return [(left, by + top, right, by + bottom)]
+
+
+def _apart(rects: list[tuple[int, int, int, int]]) -> bool:
+    """Whether no two of ``rects`` share a pixel: a sweep down the page that
+    keeps the x intervals of the rectangles it is inside, which are apart from
+    each other, in order."""
+    rects.sort(key=lambda r: r[1])
+    active: list[tuple[int, int]] = []  # (x0, x1), sorted
+    ends: list[tuple[int, int, int]] = []  # heap of (y1, x0, x1)
+    for x0, y0, x1, y1 in rects:
+        while ends and ends[0][0] <= y0:
+            _, a, b = heappop(ends)
+            del active[bisect_left(active, (a, b))]
+        at = bisect_left(active, (x0, x1))
+        if at and active[at - 1][1] > x0:
+            return False
+        if at < len(active) and active[at][0] < x1:
+            return False
+        active.insert(at, (x0, x1))
+        heappush(ends, (y1, x0, x1))
+    return True
+
+
+def _drawn_apart(commands: list, ox: float, oy: float, work: _Work | None) -> bool:
+    """Whether text and lines of one colour never draw a pixel twice."""
+    rects: list[tuple[int, int, int, int]] = []
+    for at, cmd in enumerate(commands):
+        if work is not None and not at & 63:
+            work.tick()
+        if type(cmd) is DrawText:
+            ink = _text_ink(cmd, ox, oy)
+            if ink is None:
+                return False
+            rects.extend(ink)
+        else:
+            x0, x1 = _snap(cmd.start.x - ox), _snap(cmd.end.x - ox)
+            th = max(1, _snap(cmd.thickness))
+            y0 = _snap(cmd.start.y - oy - th * 0.5)
+            if x1 > x0:
+                rects.append((x0, y0, x1, y0 + th))
+    return _apart(rects)
+
+
+def _mapped_bounds(
+    matrix: Transform, box: tuple[float, float, float, float] | None
+) -> tuple[float, float, float, float] | None:
+    """A rectangle around ``box`` taken through ``matrix``, and a pixel more."""
+    if box is None:
+        return None
+    x0, y0, x1, y1 = box
+    if x1 <= x0 or y1 <= y0:
+        return (0.0, 0.0, 0.0, 0.0)
+    xs, ys = zip(*(matrix.apply(x, y) for x in (x0, x1) for y in (y0, y1)), strict=True)
+    return (min(xs) - 1.0, min(ys) - 1.0, max(xs) + 1.0, max(ys) + 1.0)
+
+
+class _Scope:
+    """A group or a turn that is open while planning."""
+
+    __slots__ = ("at", "bounds", "group", "mark", "seen", "turn")
+
+    def __init__(
+        self, group: _Group | None, turn: Turn | None, mark: int, at: int
+    ) -> None:
+        self.group = group
+        self.turn = turn
+        self.mark = mark
+        self.at = at
+        self.bounds: tuple[float, float, float, float] | None = None
+        self.seen = False  # whether something was drawn in it
+
+    def add(self, box: tuple[float, float, float, float] | None) -> None:
+        self.bounds = _union(self.bounds, box, self.seen)
+        self.seen = True
+
+
+def _plan_groups(
+    commands: list[object],
+    ox: float = 0.0,
+    oy: float = 0.0,
+    work: _Work | None = None,
+) -> list[_Group]:
+    """The :class:`_Group` of every ``PushGroup``, in the order they occur,
+    with the bounds of every :class:`~._transform.Turn` filled in."""
     plans: list[_Group] = []
-    open_groups: list[tuple[_Group, int, int]] = []
-    seen: list[bool] = []  # whether something was drawn in each open group
+    scopes: list[_Scope] = []
     for at, cmd in enumerate(commands):
         kind = type(cmd)
         if kind is PushGroup:
             group = _Group(cmd.opacity)
             plans.append(group)
-            open_groups.append((group, len(plans), at))
-            seen.append(False)
+            scopes.append(_Scope(group, None, len(plans), at))
+            continue
+        if kind is Turn:
+            if scopes and scopes[-1].group is not None:
+                # Content of the group's own: it is not a chain of groups.
+                outer = scopes[-1].group
+                outer.simple = False
+                outer.colors = None
+                outer.direct += 1
+            scopes.append(_Scope(None, cmd, 0, at))
+            continue
+        if kind is EndTurn:
+            scope = scopes.pop()
+            turn = scope.turn
+            assert turn is not None
+            turn.bounds = scope.bounds if scope.seen else (0.0, 0.0, 0.0, 0.0)
+            if scopes:
+                scopes[-1].add(_mapped_bounds(turn.matrix, turn.bounds))
             continue
         if kind is PopGroup:
-            if not open_groups:
+            if not scopes:
                 continue
-            group, mark, start = open_groups.pop()
-            seen.pop()
-            group.commands = at - start - 1
-            group.inner = len(plans) - mark
-            group.wraps = group.direct == 0 and group.inner == 1
-            if group.direct == 0 and group.inner == 0:
-                group.bounds = (0.0, 0.0, 0.0, 0.0)
-            if open_groups:
-                outer = open_groups[-1][0]
-                outer.bounds = _union(outer.bounds, group.bounds, seen[-1])
-                seen[-1] = True
-                outer.simple = False
+            scope = scopes.pop()
+            group = scope.group
+            assert group is not None
+            group.commands = at - scope.at - 1
+            group.inner = len(plans) - scope.mark
+            group.wraps = group.direct == 0 and group.children == 1
+            if not group.inner and group.simple and group.direct:
+                if group.colors is not None and len(group.colors) == 1:
+                    group.cannot_overlap = _drawn_apart(group.drawn, ox, oy, work)
+                elif group.direct == 1:
+                    group.cannot_overlap = type(group.drawn[0]) not in (
+                        DrawText,
+                        DrawLine,
+                    )
+            group.drawn = []
+            group.bounds = scope.bounds if scope.seen else (0.0, 0.0, 0.0, 0.0)
+            if scopes:
+                outer = scopes[-1]
+                outer.add(group.bounds)
+                if outer.group is not None:
+                    outer.group.simple = False
+                    outer.group.children += 1
             continue
-        if not open_groups:
+        if not scopes or kind is PushClip or kind is PopClip:
             continue
-        if kind is PushClip or kind is PopClip:
+        scope = scopes[-1]
+        scope.add(_command_bounds(cmd))
+        group = scope.group
+        if group is None:
             continue
-        group = open_groups[-1][0]
         group.direct += 1
-        group.bounds = _union(group.bounds, _command_bounds(cmd), seen[-1])
-        seen[-1] = True
+        if group.direct == 1 or group.colors is not None:
+            group.drawn.append(cmd)
         if kind not in _SIMPLE or getattr(cmd, "shadows", None):
             group.simple = False
         if kind is DrawText or kind is DrawLine:
@@ -530,8 +728,47 @@ def _plan_groups(commands: list[object]) -> list[_Group]:
     return plans
 
 
+def _turn_region(
+    turn: Turn,
+    inverse: Transform,
+    ox: float,
+    oy: float,
+    clip: tuple[int, int, int, int],
+) -> tuple[tuple[int, int, int, int] | None, int]:
+    """``(region, pixels)``: the rectangle of the space inside ``turn`` whose
+    picture can be seen (``None``: nothing), and about how many pixels of the
+    buffer that picture has."""
+    cx0, cy0, cx1, cy1 = clip
+    if cx1 <= cx0 or cy1 <= cy0:
+        return None, 0
+    xs, ys = zip(
+        *(inverse.apply(x + ox, y + oy) for x in (cx0, cx1) for y in (cy0, cy1)),
+        strict=True,
+    )
+    x0, y0, x1, y1 = min(xs) - 2.0, min(ys) - 2.0, max(xs) + 2.0, max(ys) + 2.0
+    if turn.bounds is not None:
+        bx0, by0, bx1, by1 = turn.bounds
+        if bx1 <= bx0 or by1 <= by0:
+            return None, 0
+        x0, y0 = max(x0, bx0 - 1.0), max(y0, by0 - 1.0)
+        x1, y1 = min(x1, bx1 + 1.0), min(y1, by1 + 1.0)
+    if not (x1 > x0 and y1 > y0 and -_FAR_PIXELS < x0 and x1 < _FAR_PIXELS):
+        return None, 0
+    if not (-_FAR_PIXELS < y0 and y1 < _FAR_PIXELS):
+        return None, 0
+    region = (math.floor(x0), math.floor(y0), math.ceil(x1), math.ceil(y1))
+    xs, ys = zip(
+        *(turn.matrix.apply(x, y) for x in region[::2] for y in region[1::2]),
+        strict=True,
+    )
+    pixels = min(cx1 - cx0, max(xs) - min(xs) + 2.0) * min(
+        cy1 - cy0, max(ys) - min(ys) + 2.0
+    )
+    return region, max(0, int(pixels))
+
+
 _SIMPLE = frozenset({FillRect, DrawShadow, DrawText, DrawLine})
-_STRUCTURE = frozenset({PushClip, PopClip, PushGroup, PopGroup})
+_STRUCTURE = frozenset({PushClip, PopClip, PushGroup, PopGroup, Turn, EndTurn})
 
 
 class RasterBackend:
@@ -1329,6 +1566,79 @@ class RasterBackend:
         if mask is not None:
             self._blend_mask(mask, color, inner)
 
+    def _rounded_segments(
+        self,
+        rect: Rect,
+        radii: Radii,
+        ox: float,
+        oy: float,
+        clip: tuple[int, int, int, int],
+        work: _Work | None,
+    ) -> tuple[tuple[int, int, int, int], list[tuple[int, int | bytes, int]]]:
+        """``(rectangle to draw in, segments)``: the runs of pixels, as
+        ``(start, coverage, bytes)``, that the curve of a rounded rectangle
+        leaves out wholly (coverage 0) or partly.
+
+        Only the rows of the corners are looked at, since every other row of
+        the rectangle is wholly inside it: the cost depends on the radii and
+        not on the size of the box.
+        """
+        x0 = _snap(rect.x - ox)
+        y0 = _snap(rect.y - oy)
+        x1 = _snap(rect.right - ox)
+        y1 = _snap(rect.bottom - oy)
+        inner = (
+            max(clip[0], x0),
+            max(clip[1], y0),
+            min(clip[2], x1),
+            min(clip[3], y1),
+        )
+        segments: list[tuple[int, int | bytes, int]] = []
+        cx0, cy0, cx1, cy1 = inner
+        if cx1 <= cx0 or cy1 <= cy0:
+            return (cx0, cy0, cx0, cy0), segments
+        w, h = x1 - x0, y1 - y0
+        fitted = fit_radii(radii, w, h)
+        if fitted is None:
+            return inner, segments
+        top = max(math.ceil(fitted[0][1]), math.ceil(fitted[1][1]))
+        bottom = max(math.ceil(fitted[2][1]), math.ceil(fitted[3][1]))
+        bands = [(y0, y0 + top), (y1 - bottom, y1)]
+        if bands[1][0] <= bands[0][1]:
+            bands = [(y0, y1)]
+        stride = self.width * 4
+        # A short box has one mask for both bands, which costs less than two
+        # parts of it; a tall one is only masked where its corners are.
+        whole = None
+        if cy1 - cy0 <= _SHORT_CLIP:
+            whole = self._painter(x0, y0, inner, work).rounded(0, 0, w, h, fitted)
+        for band_top, band_bottom in bands:
+            band = (cx0, max(cy0, band_top), cx1, min(cy1, band_bottom))
+            if band[3] <= band[1]:
+                continue
+            mask = whole
+            if cy1 - cy0 > _SHORT_CLIP:
+                painter = self._painter(x0, y0, band, work)
+                mask = painter.rounded(0, 0, w, h, fitted)
+            for y in range(band[1], band[3]):
+                if work is not None and not y & 31:
+                    work.tick()
+                row = None
+                if mask is not None and mask.y <= y < mask.y + mask.height:
+                    row = mask.rows[y - mask.y]
+                at = cx0
+                for rx, n, cov in row or ():
+                    x = mask.x + rx  # type: ignore[union-attr]
+                    if x > at:
+                        segments.append((y * stride + at * 4, 0, (x - at) * 4))
+                    if cov != 255:
+                        part = cov if type(cov) is bytes else bytes((cov,)) * n
+                        segments.append((y * stride + x * 4, part, n * 4))
+                    at = x + n
+                if cx1 > at:
+                    segments.append((y * stride + at * 4, 0, (cx1 - at) * 4))
+        return inner, segments
+
     def _rounded_begin(
         self,
         rect: Rect,
@@ -1337,39 +1647,33 @@ class RasterBackend:
         oy: float,
         clip: tuple[int, int, int, int],
         work: _Work | None,
+        cache: dict | None = None,
     ) -> tuple[tuple[int, int, int, int], list[tuple[int, int | bytes, bytes]]]:
         """Start clipping to a rounded rectangle: ``(rectangle to draw in, saved)``.
 
         The pixels that the curve leaves out, wholly or partly, are saved, to
         be mixed back by :meth:`_rounded_end` once everything is drawn, so
         however much is drawn inside, only the corners cost anything.
+        ``cache`` keeps the corners of each rectangle, radii and clip of one
+        draw, for the many positioned descendants of a box that each push it
+        again.
         """
-        mask, inner = self._rounded_mask(rect, radii, ox, oy, clip, work)
+        found = None
+        if cache is not None:
+            # The buffer's width is part of the key: segments are positions
+            # in it, and a layer has its own.
+            key = (rect, radii, ox, oy, clip, self.width)
+            found = cache.get(key)
+        if found is None:
+            found = self._rounded_segments(rect, radii, ox, oy, clip, work)
+            if cache is not None and len(cache) < _MAX_CACHED_CLIPS:
+                cache[key] = found
+        inner, segments = found
         rgba = self.rgba
-        stride = self.width * 4
-        saved: list[tuple[int, int | bytes, bytes]] = []
-        x0, y0, x1, y1 = inner
-        for y in range(y0, y1):
-            if work is not None and not y & 31:
-                work.tick()
-            row = None
-            if mask is not None and mask.y <= y < mask.y + mask.height:
-                row = mask.rows[y - mask.y]
-            at = x0
-            for rx, n, cov in row or ():
-                x = mask.x + rx  # type: ignore[union-attr]
-                if x > at:
-                    start = y * stride + at * 4
-                    saved.append((start, 0, bytes(rgba[start : start + (x - at) * 4])))
-                if cov != 255:
-                    start = y * stride + x * 4
-                    part = cov if type(cov) is bytes else bytes((cov,)) * n
-                    saved.append((start, part, bytes(rgba[start : start + n * 4])))
-                at = x + n
-            if x1 > at:
-                start = y * stride + at * 4
-                saved.append((start, 0, bytes(rgba[start : start + (x1 - at) * 4])))
-        return inner, saved
+        return inner, [
+            (start, cov, bytes(rgba[start : start + size]))
+            for start, cov, size in segments
+        ]
 
     def _rounded_end(self, saved: list[tuple[int, int | bytes, bytes]]) -> None:
         """Put back what the rounded clip kept out (see :meth:`_rounded_begin`)."""
@@ -1377,7 +1681,7 @@ class RasterBackend:
         for start, cov, old in saved:
             if type(cov) is int:
                 rgba[start : start + len(old)] = old
-            else:
+            elif rgba[start : start + len(old)] != old:
                 _mix_back(rgba, start, cov, old)
 
     @contextmanager
@@ -1492,6 +1796,95 @@ class RasterBackend:
             ) as inner:
                 self._draw_tiled_image(cmd, ox, oy, inner, scale_cache, tick)
 
+    def _draw_turned(
+        self,
+        layer: bytearray,
+        region: tuple[int, int, int, int],
+        matrix: Transform,
+        ox: float,
+        oy: float,
+        clip: tuple[int, int, int, int],
+        alpha: int,
+        pictures: dict,
+        work: _Work | None,
+    ) -> None:
+        """Blend ``layer``, which holds ``region`` of the space inside
+        ``matrix``, resampled onto the buffer.
+
+        ``pictures`` keeps small resampled layers: equal boxes under equal
+        matrices give equal layers at equal places between pixels.
+        """
+        lx0, ly0, lx1, ly1 = region
+        lw, lh = lx1 - lx0, ly1 - ly0
+        inverse = matrix.inverse()
+        assert inverse is not None
+        xs, ys = zip(
+            *(matrix.apply(x, y) for x in (lx0, lx1) for y in (ly0, ly1)),
+            strict=True,
+        )
+        # The rectangle of the buffer the picture falls in, and its part shown.
+        full = (
+            math.floor(max(-_FAR_PIXELS, min(xs) - ox)) - 1,
+            math.floor(max(-_FAR_PIXELS, min(ys) - oy)) - 1,
+            math.ceil(min(_FAR_PIXELS, max(xs) - ox)) + 1,
+            math.ceil(min(_FAR_PIXELS, max(ys) - oy)) + 1,
+        )
+        shown = (
+            max(full[0], clip[0]),
+            max(full[1], clip[1]),
+            min(full[2], clip[2]),
+            min(full[3], clip[3]),
+        )
+        if shown[2] <= shown[0] or shown[3] <= shown[1]:
+            return
+        # From a point of the buffer to one of the layer.
+        to_layer = (
+            Transform.translate(-lx0, -ly0) @ inverse @ Transform.translate(ox, oy)
+        )
+        sharp = (math.hypot(matrix.a, matrix.b), math.hypot(matrix.c, matrix.d))
+        small = (full[2] - full[0]) * (full[3] - full[1]) <= _MAX_PICTURE
+        box = full if small else shown
+        key = None
+        if small:
+            start = to_layer.apply(full[0], full[1])
+            key = (
+                bytes(layer),
+                lw,
+                to_layer.a,
+                to_layer.b,
+                to_layer.c,
+                to_layer.d,
+                round(start[0] * 256.0),
+                round(start[1] * 256.0),
+                full[2] - full[0],
+                full[3] - full[1],
+            )
+        picture = None if key is None else pictures.get(key)
+        if picture is None:
+            picture = resample(layer, lw, lh, to_layer, box, sharp, work)
+            if key is not None and len(pictures) < 256:
+                pictures[key] = picture
+        width = box[2] - box[0]
+        if box != shown:
+            picture = b"".join(
+                picture[
+                    ((y - box[1]) * width + shown[0] - box[0]) * 4 : (
+                        (y - box[1]) * width + shown[2] - box[0]
+                    )
+                    * 4
+                ]
+                for y in range(shown[1], shown[3])
+            )
+        self._composite_layer(
+            picture,
+            shown[2] - shown[0],
+            shown[3] - shown[1],
+            shown[0],
+            shown[1],
+            alpha,
+            work,
+        )
+
     def draw(
         self,
         display_list: DisplayList,
@@ -1520,18 +1913,26 @@ class RasterBackend:
         fade = 255  # alpha of the groups drawn without a layer, out of 255
         live = 0  # pixels of the layers open
         fonts: dict[int, BitmapFont] = {}
+        corner_cache: dict = {}  # see _rounded_begin
         scale_cache: dict[tuple[int, int, int, tuple[int, int, int, int]], bytes] = {}
 
         tick = None
         commands: Iterable[object] = display_list
         listed: list[object] | None = None
-        if any(type(c) is PushGroup for c in display_list):
+        kinds = set(map(type, display_list))
+        if PushTransform in kinds:
+            listed = lower(display_list, work)
+        elif PushGroup in kinds:
             listed = list(display_list)
-        plans = iter(_plan_groups(listed) if listed is not None else ())
+        turned = 0  # pixels resampled
+        pictures: dict = {}  # see _draw_turned
+        plans = iter(_plan_groups(listed, ox, oy, work) if listed is not None else ())
+        if listed is not None:
+            commands = listed
         if work is not None:
             tick = work.tick
             work.every(16)
-            work.step(0, len(display_list))
+            work.step(0, len(display_list if listed is None else listed))
             commands = chain.from_iterable(_slices(display_list, work, listed))
         effects = Effects(self, work)
 
@@ -1607,7 +2008,7 @@ class RasterBackend:
                     else:
                         # Drawn square inside, the corners put back at the pop.
                         new_clip, saved = self._rounded_begin(
-                            r, cmd.radii, ox, oy, clip, work
+                            r, cmd.radii, ox, oy, clip, work, corner_cache
                         )
                         clip_stack.append(new_clip)
                         rounded.append(saved)
@@ -1696,6 +2097,78 @@ class RasterBackend:
                         saved = rounded.pop()
                         if saved is not None:
                             self._rounded_end(saved)
+                elif type(cmd) is Turn:
+                    inverse = cmd.matrix.inverse()
+                    region = None
+                    if inverse is not None:
+                        region, shown = _turn_region(cmd, inverse, ox, oy, clip)
+                    if region is not None:
+                        area = (region[2] - region[0]) * (region[3] - region[1])
+                    if (
+                        region is None
+                        or live + area > LAYER_BUDGET
+                        or turned + shown > TRANSFORM_BUDGET
+                    ):
+                        # Nothing of it shows, or too much has been turned:
+                        # leave it out, with what is inside.
+                        for _ in range(cmd.length):
+                            next(stream, None)
+                        for _ in range(cmd.groups):
+                            next(plans, None)
+                        continue
+                    turned += shown
+                    frames.append(
+                        (
+                            "turn",
+                            self.rgba,
+                            self.width,
+                            self.height,
+                            ox,
+                            oy,
+                            clip_stack,
+                            rounded,
+                            region,
+                            cmd.matrix,
+                            fade,
+                        )
+                    )
+                    live += area
+                    rx0, ry0, rx1, ry1 = region
+                    self.rgba = bytearray(area * 4)
+                    self.width = rx1 - rx0
+                    self.height = ry1 - ry0
+                    ox, oy = float(rx0), float(ry0)
+                    clip_stack = [(0, 0, self.width, self.height)]
+                    rounded = []
+                    fade = 255
+                elif type(cmd) is EndTurn:
+                    if frames:
+                        layer, lw, lh = self.rgba, self.width, self.height
+                        (
+                            _,
+                            self.rgba,
+                            self.width,
+                            self.height,
+                            ox,
+                            oy,
+                            clip_stack,
+                            rounded,
+                            region,
+                            matrix,
+                            fade,
+                        ) = frames.pop()
+                        live -= lw * lh
+                        self._draw_turned(
+                            layer,
+                            region,
+                            matrix,
+                            ox,
+                            oy,
+                            clip_stack[-1],
+                            fade,
+                            pictures,
+                            work,
+                        )
                 else:
                     raise TypeError(
                         f"unknown display list command {type(cmd).__name__}"
@@ -1705,7 +2178,7 @@ class RasterBackend:
             # dropped, so that the buffer is the one that was drawn on.
             while frames:
                 frame = frames.pop()
-                if frame[0] == "layer":
+                if frame[0] != "fade":
                     self.rgba, self.width, self.height = frame[1:4]
                     rounded = frame[7]
             # Clips left open (an unbalanced list, or a cancelled draw) are

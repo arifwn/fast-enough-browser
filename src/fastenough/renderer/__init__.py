@@ -55,8 +55,10 @@ from .display_list import (
     GradientStop,
     PopClip,
     PopGroup,
+    PopTransform,
     PushClip,
     PushGroup,
+    PushTransform,
     TextShadow,
 )
 from .fonts.bitmap import BitmapFontMeasurer
@@ -148,8 +150,10 @@ __all__ = [
     "Point",
     "PopClip",
     "PopGroup",
+    "PopTransform",
     "PushClip",
     "PushGroup",
+    "PushTransform",
     "RasterBackend",
     "Rect",
     "ReplacedBox",

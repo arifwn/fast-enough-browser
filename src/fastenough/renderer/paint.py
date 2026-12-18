@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import copy
 import math
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -40,7 +40,14 @@ from fastenough.utils.progress import _stride, _Work
 
 from ._ellipsis import painted_fragments
 from ._gradient_geometry import GRADIENT_TYPES, resolve_gradient
-from ._stacking import StackingContext, build_stacking_tree, is_stacking_participant
+from ._stacking import (
+    StackingContext,
+    build_stacking_tree,
+    creates_stacking_context,
+    is_stacking_participant,
+    is_transformed,
+)
+from ._transforms import HIDDEN, box_matrix, has_transform
 from .boxes import (
     BlockBox,
     Box,
@@ -68,8 +75,10 @@ from .display_list import (
     FontSpec,
     PopClip,
     PopGroup,
+    PopTransform,
     PushClip,
     PushGroup,
+    PushTransform,
     TextShadow,
     color_to_rgba,
 )
@@ -87,7 +96,7 @@ from .geometry import (
 )
 from .images import Image
 from .images.decoder import BUILTIN_MIME_TYPES
-from .layout.position import clip_reference, overflow_clip_edge
+from .layout.position import ClipRect, clip_reference, overflow_clip_edge
 from .layout.replaced import compute_image_draw_rect
 from .layout.text import spacing_width, text_spacing
 
@@ -1002,6 +1011,51 @@ def _pin_decorations(
     )
 
 
+def _paint_clip_commands(
+    clip: ClipRect | None,
+    in_force: ClipRect | None,
+    rounded_of: Callable[[BlockBox], PushClip | None],
+) -> list[PushClip]:
+    """The clips that put ``clip`` in force inside ``in_force``, which already
+    is: its rectangle, and the rounded corners of the boxes that made it.
+
+    The rectangle of a rounded clip clips as a square one of the same
+    rectangle would, so that square one is left out.
+    """
+    if clip is None:
+        return []
+    owners: list[BlockBox] = []
+    link = getattr(clip, "chain", None)
+    while link is not None and len(owners) < _MAX_ROUNDED_OWNERS:
+        owners.append(link[0])
+        link = link[1]
+    if owners and in_force is not None:
+        held = set()
+        link = getattr(in_force, "chain", None)
+        while link is not None and len(held) < _MAX_ROUNDED_OWNERS:
+            held.add(id(link[0]))
+            link = link[1]
+        owners = [o for o in owners if id(o) not in held]
+    rounded = []
+    for owner in reversed(owners):
+        cmd = rounded_of(owner)
+        if cmd is not None and cmd.radii is not None:
+            rounded.append(cmd)
+    x0, y0, x1, y1 = clip
+    if (x0 is None and y0 is None and x1 is None and y1 is None) or (
+        in_force is not None and tuple(clip) == tuple(in_force)
+    ):
+        return rounded
+    rx0 = -1e9 if x0 is None else x0
+    ry0 = -1e9 if y0 is None else y0
+    rx1 = 1e9 if x1 is None else x1
+    ry1 = 1e9 if y1 is None else y1
+    rect = Rect(rx0, ry0, max(0.0, rx1 - rx0), max(0.0, ry1 - ry0))
+    if any(cmd.rect == rect for cmd in rounded):
+        return rounded
+    return [PushClip(rect), *rounded]
+
+
 def _push_clip(commands: list[DisplayCommand], clip: Rect | PushClip) -> None:
     commands.append(PushClip(clip) if isinstance(clip, Rect) else clip)
 
@@ -1011,6 +1065,13 @@ def _pop_clip(commands: list[DisplayCommand]) -> None:
         commands.pop()
     else:
         commands.append(PopClip())
+
+
+def _pop_transform(commands: list[DisplayCommand]) -> None:
+    if commands and isinstance(commands[-1], PushTransform):
+        commands.pop()
+    else:
+        commands.append(PopTransform())
 
 
 def _pop_group(commands: list[DisplayCommand]) -> None:
@@ -1489,6 +1550,202 @@ def _intersect_rects(a: Rect, b: Rect) -> Rect | None:
     return Rect(x0, y0, x1 - x0, y1 - y0)
 
 
+_TABLE_PART_ROLES = frozenset(
+    {"cell", "row", "row-group", "header-group", "footer-group"}
+)
+
+
+def _is_own_part(box: BlockBox) -> bool:
+    """Whether a table cell, row or row group paints its own backgrounds."""
+    return box.table_role in _TABLE_PART_ROLES and creates_stacking_context(box)
+
+
+def _own_parts(table_box: BlockBox) -> frozenset[int]:
+    """``id`` of every part of the table that the table does not paint: the
+    stacking contexts and everything inside them."""
+    own: set[int] = set()
+    pending = [(c, False) for c in table_box.children if isinstance(c, BlockBox)]
+    while pending:
+        part, inside = pending.pop()
+        inside = inside or _is_own_part(part)
+        if inside:
+            own.add(id(part))
+        if part.table_role != "cell":
+            pending.extend(
+                (c, inside) for c in part.children if isinstance(c, BlockBox)
+            )
+    return frozenset(own)
+
+
+def _emit_table_layer(
+    commands: list[DisplayCommand],
+    table_box: BlockBox,
+    layer: Any,
+    cells: list[Any],
+    image_loader: _ImageSource | None,
+    inside_borders: bool,
+) -> None:
+    """The background of a column, column group, row or row group, where its
+    visible cells are; ``inside_borders`` keeps off their collapsed borders."""
+    tdata = table_box.table_data
+    lstyle = layer.style
+    lbg = color_to_rgba(lstyle["background-color"])
+    has_limg = image_loader is not None and _has_bg_image(lstyle)
+    if lbg is None and not has_limg:
+        return
+    lr = layer.rect
+    lrect = Rect(
+        table_box.border_box.x + lr.x,
+        table_box.border_box.y + lr.y,
+        lr.width,
+        lr.height,
+    )
+    is_col = layer.kind in ("colgroup", "col")
+    for cell in cells:
+        if cell.row in tdata.collapsed_rows or cell.col in tdata.collapsed_cols:
+            continue
+        if (
+            id(cell.box) in tdata.empty_hidden_cells
+            or cell.box.style["visibility"] != "visible"
+        ):
+            continue
+        if is_col:
+            if cell.col + cell.colspan <= layer.idx0 or cell.col >= layer.idx1:
+                continue
+        elif cell.row + cell.rowspan <= layer.idx0 or cell.row >= layer.idx1:
+            continue
+        area = (
+            _inside_borders(table_box, cell) if inside_borders else cell.box.border_box
+        )
+        inter = _intersect_rects(lrect, area)
+        if inter is None:
+            continue
+        if lbg is not None:
+            commands.append(FillRect(inter, lbg))
+        if has_limg:
+            _emit_background_layers(
+                commands,
+                None,
+                lstyle,
+                image_loader,
+                pos_rects=(lrect, _ZERO_EDGES, _ZERO_EDGES),
+                clip_rects=(inter, _ZERO_EDGES, _ZERO_EDGES),
+            )
+
+
+def _inside_borders(table_box: BlockBox, cell: Any) -> Rect:
+    """The part of a cell that no collapsed border is drawn on.
+
+    A line between two cells is centred on their edge, so it reaches the
+    padding box. The table's outer lines are centred half its border width in
+    from its edge.
+    """
+    tdata = table_box.table_data
+    box, border = cell.box.border_box, cell.box.border
+    table, outer = table_box.border_box, table_box.border
+    left, top, right, bottom = border.left, border.top, border.right, border.bottom
+    if cell.col == 0:
+        left = max(0.0, outer.left * 0.5 + left - (box.x - table.x))
+    if cell.row == 0:
+        top = max(0.0, outer.top * 0.5 + top - (box.y - table.y))
+    if cell.col + cell.colspan >= tdata.num_cols:
+        right = max(0.0, outer.right * 0.5 + right - (table.right - box.right))
+    if cell.row + cell.rowspan >= tdata.num_rows:
+        bottom = max(0.0, outer.bottom * 0.5 + bottom - (table.bottom - box.bottom))
+    return Rect(
+        box.x + left,
+        box.y + top,
+        max(0.0, box.width - left - right),
+        max(0.0, box.height - top - bottom),
+    )
+
+
+def _emit_table_cell(
+    commands: list[DisplayCommand],
+    table_box: BlockBox,
+    cell: Any,
+    image_loader: _ImageSource | None,
+    mask_of: Callable[[BlockBox], Callable[[], tuple] | None],
+    inside_borders: bool,
+) -> None:
+    """A cell's background, shadows and (separate borders model) border."""
+    tdata = table_box.table_data
+    cbox = cell.box
+    if cell.row in tdata.collapsed_rows or cell.col in tdata.collapsed_cols:
+        return
+    if id(cbox) in tdata.empty_hidden_cells or cbox.style["visibility"] != "visible":
+        return
+    is_separate = tdata.border_collapse == "separate"
+    cstyle = cbox.style
+    radii = _box_radii(cstyle, cbox.border_box) if is_separate else None
+    if inside_borders:
+        commands.append(PushClip(_inside_borders(table_box, cell)))
+    _emit_box_shadows(commands, cstyle, cbox.border_box, radii, inset=False)
+    bg = color_to_rgba(cstyle["background-color"])
+    mask = mask_of(cbox)
+    if bg is not None:
+        _fill_box_color(commands, cbox, cstyle, bg, radii, mask)
+    if image_loader is not None:
+        _emit_background_layers(
+            commands, cbox, cstyle, image_loader, radii=radii, text_mask=mask
+        )
+    _emit_inset_shadows(
+        commands, cstyle, cbox.border_box, cbox.border, cbox.padding, radii
+    )
+    if is_separate:
+        _emit_box_border(commands, cbox.border_box, cbox.border, cstyle, radii)
+    if inside_borders:
+        _pop_clip(commands)
+
+
+def _emit_table_part(
+    commands: list[DisplayCommand],
+    table_box: BlockBox,
+    part: BlockBox,
+    image_loader: _ImageSource | None,
+    mask_of: Callable[[BlockBox], Callable[[], tuple] | None],
+) -> None:
+    """What the table leaves to a cell, row or row group that is a stacking
+    context (Chrome 158: its group holds its background, its rows' and cells'
+    backgrounds and separate borders; collapsed borders stay the table's,
+    unfaded and on top, so the backgrounds stay inside them)."""
+    tdata = table_box.table_data
+    if tdata is None:
+        return
+    inside = tdata.border_collapse != "separate"
+    if part.table_role == "cell":
+        for cell in tdata.cells:
+            if cell.box is part:
+                _emit_table_cell(
+                    commands, table_box, cell, image_loader, mask_of, inside
+                )
+        return
+    if part.table_role == "row":
+        rows = [part]
+    else:
+        rows = [c for c in part.children if isinstance(c, BlockBox)]
+    mine = {id(c) for row in rows for c in row.children}
+    cells = [c for c in tdata.cells if id(c.box) in mine]
+    kept = [part] if part.table_role != "row" else []
+    kept += [row for row in rows if row is part or not _is_own_part(row)]
+    for box in kept:
+        for layer in tdata.bg_layers:
+            if layer.box is box:
+                _emit_table_layer(
+                    commands, table_box, layer, cells, image_loader, inside
+                )
+    theirs = {
+        id(c)
+        for row in rows
+        if row is part or not _is_own_part(row)
+        for c in row.children
+        if not (isinstance(c, BlockBox) and _is_own_part(c))
+    }
+    for cell in cells:
+        if id(cell.box) in theirs:
+            _emit_table_cell(commands, table_box, cell, image_loader, mask_of, inside)
+
+
 def _emit_table_backgrounds_and_borders(
     commands: list[DisplayCommand],
     table_box: BlockBox,
@@ -1542,73 +1799,23 @@ def _emit_table_backgrounds_and_borders(
 
     tx = table_box.border_box.x
     ty = table_box.border_box.y
-    collapsed_rows = tdata.collapsed_rows
-    collapsed_cols = tdata.collapsed_cols
-    empty_hidden = tdata.empty_hidden_cells
+
+    # Rows, row groups and cells that are stacking contexts paint their own
+    # backgrounds and borders, inside their own groups and transforms.
+    own = _own_parts(table_box) if table_box.has_stacking else frozenset()
 
     # Layers 2-5: colgroup, col, rowgroup, row backgrounds clipped to visible cells.
     if tdata.bg_layers and tdata.cells:
         for layer in tdata.bg_layers:
-            lstyle = layer.style
-            lbg = color_to_rgba(lstyle["background-color"])
-            has_limg = image_loader is not None and _has_bg_image(lstyle)
-            if lbg is None and not has_limg:
-                continue
-            lr = layer.rect
-            lrect = Rect(tx + lr.x, ty + lr.y, lr.width, lr.height)
-            is_col = layer.kind in ("colgroup", "col")
-            for cell in tdata.cells:
-                if cell.row in collapsed_rows or cell.col in collapsed_cols:
-                    continue
-                if (
-                    id(cell.box) in empty_hidden
-                    or cell.box.style["visibility"] != "visible"
-                ):
-                    continue
-                if is_col:
-                    if cell.col + cell.colspan <= layer.idx0 or cell.col >= layer.idx1:
-                        continue
-                else:
-                    if cell.row + cell.rowspan <= layer.idx0 or cell.row >= layer.idx1:
-                        continue
-                inter = _intersect_rects(lrect, cell.box.border_box)
-                if inter is None:
-                    continue
-                if lbg is not None:
-                    commands.append(FillRect(inter, lbg))
-                if has_limg:
-                    _emit_background_layers(
-                        commands,
-                        None,
-                        lstyle,
-                        image_loader,
-                        pos_rects=(lrect, _ZERO_EDGES, _ZERO_EDGES),
-                        clip_rects=(inter, _ZERO_EDGES, _ZERO_EDGES),
-                    )
+            if id(layer.box) not in own:
+                _emit_table_layer(
+                    commands, table_box, layer, tdata.cells, image_loader, False
+                )
 
     # Layer 6: cell backgrounds and separate-model cell borders.
     for cell in tdata.cells:
-        cbox = cell.box
-        if cell.row in collapsed_rows or cell.col in collapsed_cols:
-            continue
-        if id(cbox) in empty_hidden or cbox.style["visibility"] != "visible":
-            continue
-        cstyle = cbox.style
-        radii = _box_radii(cstyle, cbox.border_box) if is_separate else None
-        _emit_box_shadows(commands, cstyle, cbox.border_box, radii, inset=False)
-        bg = color_to_rgba(cstyle["background-color"])
-        mask = mask_of(cbox)
-        if bg is not None:
-            _fill_box_color(commands, cbox, cstyle, bg, radii, mask)
-        if image_loader is not None:
-            _emit_background_layers(
-                commands, cbox, cstyle, image_loader, radii=radii, text_mask=mask
-            )
-        _emit_inset_shadows(
-            commands, cstyle, cbox.border_box, cbox.border, cbox.padding, radii
-        )
-        if is_separate:
-            _emit_box_border(commands, cbox.border_box, cbox.border, cstyle, radii)
+        if id(cell.box) not in own:
+            _emit_table_cell(commands, table_box, cell, image_loader, mask_of, False)
 
     # Collapsed borders painted after all cell backgrounds and before cell contents.
     if (
@@ -1645,6 +1852,23 @@ def _emit_table_backgrounds_and_borders(
 
     if pushed_clip:
         _pop_clip(commands)
+
+
+def _enter_child(
+    stack: list[Any],
+    child: StackingContext,
+    in_force: ClipRect | None,
+    around: Sequence[PushClip],
+) -> None:
+    """Push the frame of a child context. ``around`` are the clips of a parent
+    that does not keep them around its children; a child with no clip of its
+    own that could not escape them gets them back."""
+    if around and child.paint_clip is None and not child.box.is_abs_pos:
+        stack.extend((("pop_clip",),) * len(around))
+        stack.append(("sc_enter", child, None, (), in_force))
+        stack.append(("push_clips", around))
+    else:
+        stack.append(("sc_enter", child, None, (), in_force))
 
 
 def paint_box_tree(
@@ -1932,7 +2156,7 @@ def paint_box_tree(
     if (
         root.has_stacking
         or root.style["position"] != "static"
-        or root.style["transform"] != "none"
+        or has_transform(root.style)
     ):
         root_sc = build_stacking_tree(root)
         inline_owners = root_sc.inline_owners or {}
@@ -1963,7 +2187,16 @@ def paint_box_tree(
                 inline_line_index[bid] = by_ib
             return by_ib.get(id(ib), [])
 
-        sc_stack: list[Any] = [("sc_enter", root_sc, skip_bg_box, ())]
+        table_of = root_sc.table_of or {}
+        clip_cache: dict[int, PushClip | None] = {}
+
+        def _rounded_of(owner: BlockBox) -> PushClip | None:
+            key = id(owner)
+            if key not in clip_cache:
+                clip_cache[key] = _overflow_clip(owner)
+            return clip_cache[key]
+
+        sc_stack: list[Any] = [("sc_enter", root_sc, skip_bg_box, (), None)]
         while sc_stack:
             frame = sc_stack.pop()
             kind = frame[0]
@@ -1976,43 +2209,52 @@ def paint_box_tree(
                 _pop_group(commands)
                 continue
 
+            if kind == "pop_transform":
+                _pop_transform(commands)
+                continue
+
+            if kind == "push_clips":
+                for cmd in frame[1]:
+                    _push_clip(commands, cmd)
+                continue
+
             if kind == "sc_enter":
-                _, sc, sub_skip, sub_decs = frame
+                _, sc, sub_skip, sub_decs, in_force = frame
                 assert isinstance(sc, StackingContext)
-                if sc.paint_clip is not None:
-                    x0, y0, x1, y1 = sc.paint_clip
-                    if (
-                        x0 is not None
-                        or y0 is not None
-                        or x1 is not None
-                        or y1 is not None
-                    ):
-                        rx0 = -1e9 if x0 is None else x0
-                        ry0 = -1e9 if y0 is None else y0
-                        rx1 = 1e9 if x1 is None else x1
-                        ry1 = 1e9 if y1 is None else y1
-                        _push_clip(
-                            commands,
-                            Rect(rx0, ry0, max(0.0, rx1 - rx0), max(0.0, ry1 - ry0)),
-                        )
-                        sc_stack.append(("pop_clip",))
-                    # The boxes with rounded corners that clipped it: the
-                    # rounding is what the square rectangle above cannot say.
-                    owners = []
-                    link = getattr(sc.paint_clip, "chain", None)
-                    while link is not None and len(owners) < _MAX_ROUNDED_OWNERS:
-                        owners.append(link[0])
-                        link = link[1]
-                    for owner in reversed(owners):
-                        round_cmd = _overflow_clip(owner)
-                        if round_cmd is not None and round_cmd.radii is not None:
-                            _push_clip(commands, round_cmd)
-                            sc_stack.append(("pop_clip",))
                 sbox = sc.box
+                matrix = box_matrix(sbox) if is_transformed(sbox) else None
+                if matrix is HIDDEN:
+                    continue  # nothing of it, or in it, is seen
+                own = (
+                    []
+                    if sc.paint_clip is None
+                    else _paint_clip_commands(sc.paint_clip, in_force, _rounded_of)
+                )
+                # A clip goes around the whole context, unless something in
+                # it is positioned beyond that clip: then around what this
+                # box paints itself, each child context bringing its own.
+                escapes = sc.escapes
+                if matrix is not None:
+                    child_force = None  # a new coordinate space inside
+                elif escapes or sc.paint_clip is None:
+                    child_force = in_force
+                else:
+                    child_force = sc.paint_clip
+                if not escapes:
+                    for cmd in own:
+                        _push_clip(commands, cmd)
+                    sc_stack.extend((("pop_clip",),) * len(own))
                 if sc.is_real_sc and 0.0 < sbox.style["opacity"] < 1.0:
                     # Everything of the stacking context is one group.
                     commands.append(PushGroup(float(sbox.style["opacity"])))
                     sc_stack.append(("pop_group",))
+                if escapes:
+                    for cmd in own:
+                        _push_clip(commands, cmd)
+                if matrix is not None:
+                    # Inside the group, whose opacity is that of the result.
+                    commands.append(PushTransform(matrix))
+                    sc_stack.append(("pop_transform",))
                 if work is not None:
                     painted += 1
                     if not painted % every:
@@ -2022,9 +2264,11 @@ def paint_box_tree(
                     continue
                 if sc.is_real_sc:
                     for c in reversed(sc.pos_children):
-                        sc_stack.append(("sc_enter", c, None, ()))
+                        _enter_child(sc_stack, c, child_force, own if escapes else ())
                     for c in reversed(sc.zero_children):
-                        sc_stack.append(("sc_enter", c, None, ()))
+                        _enter_child(sc_stack, c, child_force, own if escapes else ())
+                if escapes:
+                    sc_stack.extend((("pop_clip",),) * len(own))
                 # Outlines come after this box's content, below positioned boxes.
                 outlines.buckets.append([])
                 sc_stack.append(("outlines",))
@@ -2042,11 +2286,19 @@ def paint_box_tree(
                             )
                     if sbox.has_paint_float:
                         sc_stack.append(("float_enter", sbox))
-                if sc.is_real_sc:
+                if sc.is_real_sc and sc.neg_children:
+                    if escapes:
+                        sc_stack.append(("push_clips", own))
                     for c in reversed(sc.neg_children):
-                        sc_stack.append(("sc_enter", c, None, ()))
+                        _enter_child(sc_stack, c, child_force, own if escapes else ())
+                    if escapes:
+                        sc_stack.extend((("pop_clip",),) * len(own))
                 if isinstance(sbox, BlockBox):
-                    _emit_block_bg_and_border(sbox, sub_skip)
+                    table = table_of.get(id(sbox))
+                    if table is not None and _is_own_part(sbox):
+                        _emit_table_part(commands, table, sbox, images, _box_mask)
+                    else:
+                        _emit_block_bg_and_border(sbox, sub_skip)
                     _queue_outline(sbox)
                 continue
 

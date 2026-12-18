@@ -780,6 +780,11 @@ _LAYERS_HTML = (
     "<div style='position:absolute;left:0;top:0;width:20px;height:20px;"
     "background:blue'></div><div style='position:absolute;left:10px;top:0;"
     "width:20px;height:20px;background:red'></div></div>"
+    "<div style='position:absolute;left:4px;top:48px;width:20px;height:9px;"
+    "background:green;border-radius:3px;overflow:hidden;opacity:.7;"
+    "transform:rotate(20deg)'><div style='width:30px;height:30px;transform:"
+    "scale(1.2);box-shadow:1px 1px 2px black;background:navy'>ab</div></div>"
+    "<div style='width:9px;height:9px;background:red;translate:25px -5px'></div>"
 )
 
 

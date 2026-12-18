@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from ._transforms import has_transform
 from .boxes import BlockBox, Box, InlineBox, ReplacedBox
 from .layout.position import ClipRect
 
 __all__ = [
     "StackingContext",
     "build_stacking_tree",
+    "can_transform",
     "creates_stacking_context",
     "is_stacking_participant",
+    "is_transformed",
 ]
 
 
@@ -29,10 +32,27 @@ def creates_stacking_context(box: Box, *, is_root: bool = False) -> bool:
         return True
     return (
         style["opacity"] < 1.0
-        or style["transform"] != "none"
+        or (has_transform(style) and can_transform(box))
         or style["isolation"] == "isolate"
         or style["mix-blend-mode"] != "normal"
         or style["filter"] != "none"
+    )
+
+
+def can_transform(box: Box) -> bool:
+    """Whether a transform applies to ``box``: not to a non-replaced inline
+    box, a column or a column group."""
+    return not isinstance(box, InlineBox) and not (
+        isinstance(box, BlockBox) and box.table_role in ("column", "column-group")
+    )
+
+
+def is_transformed(box: Box) -> bool:
+    """Whether ``box`` is drawn through a transform of its own."""
+    return (
+        isinstance(box, (BlockBox, ReplacedBox))
+        and has_transform(box.style)
+        and can_transform(box)
     )
 
 
@@ -48,12 +68,14 @@ class StackingContext:
 
     __slots__ = (
         "box",
+        "escapes",
         "inline_owners",
         "is_real_sc",
         "neg_children",
         "owner_block",
         "paint_clip",
         "pos_children",
+        "table_of",
         "z_index",
         "zero_children",
     )
@@ -68,6 +90,9 @@ class StackingContext:
         owner_block: BlockBox | None = None,
     ) -> None:
         self.box = box
+        #: Whether an absolutely positioned descendant is not clipped by
+        #: ``paint_clip``, so the clip cannot go around the whole context.
+        self.escapes = False
         self.z_index = z_index
         self.paint_clip = paint_clip
         self.is_real_sc = is_real_sc
@@ -76,6 +101,9 @@ class StackingContext:
         self.neg_children: list[StackingContext] = []
         self.zero_children: list[StackingContext] = []
         self.pos_children: list[StackingContext] = []
+        #: ``id`` of each table cell, row and row group inside a table with
+        #: stacking descendants, to that table box (the root context's only).
+        self.table_of: dict[int, BlockBox] | None = None
 
 
 def build_stacking_tree(root: BlockBox) -> StackingContext:
@@ -87,6 +115,8 @@ def build_stacking_tree(root: BlockBox) -> StackingContext:
     ]
     all_real_scs: list[StackingContext] = [root_sc]
     inline_owners: dict[int, InlineBox] = {}
+    table_of: dict[int, BlockBox] = {}
+    clipped = False
 
     while stack:
         box, parent_sc, owner_block, inline_owner = stack.pop()
@@ -106,6 +136,8 @@ def build_stacking_tree(root: BlockBox) -> StackingContext:
                 is_real_sc=real_sc,
                 owner_block=owner_block if isinstance(box, InlineBox) else None,
             )
+            if box.paint_clip is not None:
+                clipped = True
             if not real_sc or z == 0:
                 parent_sc.zero_children.append(node)
             elif z < 0:
@@ -125,6 +157,8 @@ def build_stacking_tree(root: BlockBox) -> StackingContext:
                     if isinstance(child, (BlockBox, InlineBox, ReplacedBox)):
                         stack.append((child, next_sc, owner_block, next_inline_owner))
         elif isinstance(box, BlockBox) and box.children:
+            if box.table_role == "table" and box.has_stacking:
+                _note_table_parts(box, table_of)
             children = box.children
             if (box.is_flex or box.is_grid) and any(
                 not c.is_abs_pos and c.style["order"] != 0 for c in children
@@ -144,7 +178,87 @@ def build_stacking_tree(root: BlockBox) -> StackingContext:
             sc.pos_children.sort(key=_sc_z)
 
     root_sc.inline_owners = inline_owners
+    root_sc.table_of = table_of
+    if clipped:
+        _mark_escapes(all_real_scs)
     return root_sc
+
+
+def _note_table_parts(table: BlockBox, table_of: dict[int, BlockBox]) -> None:
+    pending = [c for c in table.children if isinstance(c, BlockBox)]
+    while pending:
+        part = pending.pop()
+        table_of[id(part)] = table
+        if part.table_role != "cell":
+            pending.extend(c for c in part.children if isinstance(c, BlockBox))
+
+
+#: A clip as ``(x0, y0, x1, y1, ids of the rounded owners)``; ``None`` on an
+#: axis that is not clipped.
+_Bounds = tuple[float | None, float | None, float | None, float | None, frozenset]
+_NOWHERE: _Bounds = (None, None, None, None, frozenset())
+
+
+def _bounds(clip: ClipRect | None) -> _Bounds:
+    if clip is None:
+        return _NOWHERE
+    owners = set()
+    link = getattr(clip, "chain", None)
+    while link is not None and len(owners) < _MAX_OWNERS:
+        owners.add(id(link[0]))
+        link = link[1]
+    return (*clip, frozenset(owners))
+
+
+_MAX_OWNERS = 64
+
+
+def _loosest(a: _Bounds, b: _Bounds) -> _Bounds:
+    """A clip that lets through everything either of ``a`` and ``b`` does."""
+    x0, y0 = (
+        None if p is None or q is None else min(p, q)
+        for p, q in zip(a[:2], b[:2], strict=True)
+    )
+    x1, y1 = (
+        None if p is None or q is None else max(p, q)
+        for p, q in zip(a[2:4], b[2:4], strict=True)
+    )
+    return (x0, y0, x1, y1, a[4] & b[4])
+
+
+def _within(inner: _Bounds, outer: _Bounds) -> bool:
+    for i in range(4):
+        limit = outer[i]
+        if limit is None:
+            continue
+        value = inner[i]
+        if value is None or (value < limit if i < 2 else value > limit):  # type: ignore[operator]
+            return False
+    return outer[4] <= inner[4]
+
+
+def _mark_escapes(contexts: list[StackingContext]) -> None:
+    """Set :attr:`StackingContext.escapes`. ``contexts`` are the real ones,
+    each before the contexts inside it."""
+    free: dict[int, _Bounds] = {}  # of the absolute descendants of each
+    for sc in reversed(contexts):
+        if is_transformed(sc.box):
+            # It contains its absolute and fixed descendants, and their
+            # clips are in its own coordinates: nothing of them goes up.
+            continue
+        found: _Bounds | None = None
+        for children in (sc.neg_children, sc.zero_children, sc.pos_children):
+            for child in children:
+                inside = free.get(id(child))
+                if child.box.is_abs_pos:
+                    own = _bounds(child.paint_clip)
+                    inside = own if inside is None else _loosest(own, inside)
+                if inside is not None:
+                    found = inside if found is None else _loosest(found, inside)
+        if found is not None:
+            free[id(sc)] = found
+            if sc.paint_clip is not None:
+                sc.escapes = not _within(found, _bounds(sc.paint_clip))
 
 
 def _sc_z(sc: StackingContext) -> int:

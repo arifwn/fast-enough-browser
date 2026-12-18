@@ -326,6 +326,49 @@ def _bench_layers() -> None:
             f"Layers {name + ':':15} {elapsed * 1000:8.2f} ms (1,000 boxes, 1024x{height})"
         )
 
+    def time_page(name: str, body: str, what: str, height: int | None = None) -> None:
+        page = renderer.Page(
+            dom.parse(f"<!doctype html><body style=margin:0>{body}"),
+            viewport_width=1024.0,
+            viewport_height=768.0,
+        )
+        rows = height or int(page.content_size().height) + 1
+        page.display_list()
+
+        def run():
+            target = renderer.RasterBackend(1024, rows)
+            page.paint(target)
+            return target
+
+        elapsed, _ = _best_of(run)
+        print(f"Layers {name + ':':15} {elapsed * 1000:8.2f} ms ({what}, 1024x{rows})")
+
+    row = "<div style='position:relative;padding:4px;height:24px'>Row {}</div>"
+    time_page(
+        "rounded list",
+        "<div style='overflow:hidden;border-radius:8px'>"
+        + "".join(row.format(i) for i in range(300))
+        + "</div>",
+        "300 relative rows",
+    )
+    box = (
+        "<div style='float:left;width:90px;height:40px;margin:5px;background:#9cf;"
+        "border:2px solid #246;{}'>Text</div>"
+    )
+    for name, value in (
+        ("centred", "translate(-50%,-50%)"),
+        ("rotated", "rotate(7deg)"),
+        ("scaled", "scale(1.05)"),
+    ):
+        time_page(name, box.format(f"transform:{value}") * 1000, "1,000 boxes")
+    time_page(
+        "one rotation",
+        "<div style='width:1024px;height:768px;background:#9cf;border:8px solid #246;"
+        "transform:rotate(7deg)'>Text</div>",
+        "1 box",
+        768,
+    )
+
 
 def _bench_effects() -> None:
     """Step 6d-2b: gradients, box and text shadows."""

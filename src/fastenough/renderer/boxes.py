@@ -26,6 +26,7 @@ from . import forms
 from ._counter_styles import marker_text as _counter_marker_text
 from ._counters import Counters, counter_ops
 from ._sources import ImageSources, apply_density, corrected_size
+from ._transforms import has_transform
 from .geometry import Edges, NaturalSize, Rect
 from .images.decoder import BUILTIN_MIME_TYPES
 from .layout._ratio import style_ratio, style_ratio_is_auto
@@ -168,6 +169,9 @@ _ANONYMOUS_OVERRIDES: dict[str, Any] = {
     "z-index": "auto",
     "opacity": 1.0,
     "transform": "none",
+    "translate": "none",
+    "rotate": "none",
+    "scale": "none",
     "isolation": "auto",
     "mix-blend-mode": "normal",
     "filter": "none",
@@ -267,6 +271,9 @@ _TABLE_INNER_OVERRIDES: dict[str, Any] = {
     "z-index": "auto",
     "opacity": 1.0,
     "transform": "none",
+    "translate": "none",
+    "rotate": "none",
+    "scale": "none",
     "isolation": "auto",
     "mix-blend-mode": "normal",
     "filter": "none",
@@ -1063,6 +1070,9 @@ _FIELDSET_CONTENT_RESET: Mapping[str, Any] = {
     "clear": "none",
     "opacity": 1.0,
     "transform": "none",
+    "translate": "none",
+    "rotate": "none",
+    "scale": "none",
     "z-index": "auto",
     "filter": "none",
     "isolation": "auto",
@@ -1110,7 +1120,7 @@ def _creates_stacking_context_style(style: Mapping[str, Any]) -> bool:
         return True
     return (
         style["opacity"] < 1.0
-        or style["transform"] != "none"
+        or has_transform(style)
         or style["isolation"] == "isolate"
         or style["mix-blend-mode"] != "normal"
         or style["filter"] != "none"

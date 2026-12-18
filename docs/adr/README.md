@@ -48,6 +48,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0023](0023-semantic-borders-radii-and-outlines-in-the-display-list.md) | Borders, rounded corners and outlines stay semantic in the display list | Accepted |
 | [0024](0024-gradients-shadows-and-text-clips-in-the-display-list.md) | Gradients, shadows and text clips stay semantic in the display list | Accepted |
 | [0025](0025-clips-with-radii-and-opacity-groups-in-the-display-list.md) | Clips with radii and opacity groups stay semantic in the display list | Accepted |
+| [0026](0026-transforms-as-matrices-in-the-display-list.md) | Transforms are matrices in the display list | Accepted |
 
 ## Template
 

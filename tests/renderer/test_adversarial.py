@@ -1877,6 +1877,138 @@ def test_hostile_layers_are_bounded_in_time_and_memory(name: str) -> None:
     finally:
         if watch:
             tracemalloc.stop()
-    assert time.perf_counter() - t0 < 120.0
+    # The ten thousand groups take 46 s here, the others at most 4 s.
+    assert time.perf_counter() - t0 < (100.0 if name == "10000-opacity" else 25.0)
     # Layers are kept to 24M pixels (96MB) alive at once; the rest is the page.
     assert peak < 600 * 1024 * 1024
+
+
+def _transformed(value: str, extra: str = "") -> str:
+    return (
+        "<div style='width:200px;height:100px;background:red;"
+        f"{extra}transform:{value}'>hello</div>"
+    )
+
+
+_TRANSFORM_CASES = {
+    "10000-rotations": _nested(10_000, "transform:rotate(1deg)"),
+    "10000-translations": _nested(10_000, "transform:translate(1px)"),
+    "10000-painted-rotations": _nested(
+        10_000, "transform:rotate(1deg);background:rgba(0,0,255,.1);padding:1px"
+    ),
+    **{
+        value: _transformed(value)
+        for value in (
+            "scale(1e9)",
+            "scale(1e-9)",
+            "scale(0)",
+            "scale(1e9, 1)",
+            "scale(1e-7, 1)",
+            "translate(1e9px)",
+            "rotate(1e9deg)",
+            "skew(89.9999deg)",
+            "matrix(1e300,1e300,1e300,1e300,1e300,1e300)",
+            "matrix(1e300,0,0,1e300,0,0)",
+            "matrix(1e-300,0,0,1e-300,0,0)",
+            "matrix(0,0,0,0,0,0)",
+            "matrix(1e8,1e8,-1e8,1e8,0,0)",
+        )
+    },
+    "10000-functions": _transformed("rotate(1deg) translate(1px) " * 5000),
+    "huge-turned-box": (
+        "<div style='width:1e9px;height:1e9px;transform:rotate(30deg);"
+        "background:red;border:5px dashed blue;border-radius:1e8px'></div>"
+    ),
+    "huge-effects": _transformed(
+        "rotate(20deg) scale(1000)",
+        "box-shadow:0 0 30px black;border:2px dashed black;border-radius:20px;"
+        "background:linear-gradient(red,blue);",
+    ),
+    "huge-tiles": _transformed(
+        "rotate(20deg) scale(1000)",
+        "background:url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAA"
+        "fFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==);",
+    ),
+    "500-turned-groups": _nested(
+        500,
+        "transform:rotate(3deg);opacity:.9;overflow:hidden;border-radius:6px;"
+        "background:#9cf;padding:1px",
+    ),
+    "2000-scaled": "".join(
+        "<div style='transform:rotate(30deg) scale(30);width:100px;height:20px;"
+        f"background:red'>a{i}</div>"
+        for i in range(2000)
+    ),
+}
+# Seconds at 1024 by 768 on an idle machine: about 16 for the ten thousand
+# painted rotations, 14 for the 2000 scaled boxes, 10 for the 500 groups, and
+# under 4 for every other case.
+_SLOW_TRANSFORMS = {"10000-painted-rotations", "2000-scaled", "500-turned-groups"}
+
+
+@pytest.mark.parametrize("size", [(200, 150), (1024, 768)], ids=["small", "large"])
+@pytest.mark.parametrize("name", list(_TRANSFORM_CASES))
+def test_hostile_transforms_are_bounded_in_time(name: str, size) -> None:
+    width, height = size
+    t0 = time.perf_counter()
+    page = renderer.Page(
+        dom.parse(f"<body style='margin:0'>{_TRANSFORM_CASES[name]}"),
+        viewport_width=width,
+        viewport_height=height,
+    )
+    page.paint(renderer.RasterBackend(width, height))
+    renderer.TextBackend().render(page)
+    assert time.perf_counter() - t0 < (45.0 if name in _SLOW_TRANSFORMS else 15.0)
+
+
+def test_hostile_turned_pictures_are_bounded_in_memory() -> None:
+    import tracemalloc
+
+    for name in ("huge-effects", "huge-tiles", "500-turned-groups"):
+        page = renderer.Page(
+            dom.parse(f"<body style='margin:0'>{_TRANSFORM_CASES[name]}"),
+            viewport_width=1024,
+            viewport_height=768,
+        )
+        target = renderer.RasterBackend(1024, 768)
+        tracemalloc.start()
+        try:
+            page.paint(target)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert peak < 600 * 1024 * 1024, name
+
+
+_ROUNDED_BOX = "width:1000px;border-radius:8px;overflow:hidden"
+_CHILD = "<div style='position:relative;height:5px;background:#369'></div>"
+
+
+@pytest.mark.parametrize(
+    ("html", "height", "limit"),
+    [
+        # 17.9 s before the corners alone were looked at (0.2 s now).
+        (f"<div style='{_ROUNDED_BOX}'>{_CHILD * 2000}</div>", 10001, 4.0),
+        # Over 70 s before (3 s now).
+        (
+            "<div style='position:relative;overflow:hidden;border-radius:8px'>" * 200
+            + _CHILD * 2000
+            + "</div>" * 200,
+            768,
+            30.0,
+        ),
+    ],
+    ids=["2000-children", "200-nested"],
+)
+def test_many_positioned_boxes_in_rounded_clips_are_quick(html, height, limit) -> None:
+    page = renderer.Page(
+        dom.parse(f"<body style='margin:0'>{html}"),
+        viewport_width=1024,
+        viewport_height=height,
+    )
+    page.layout()
+    target = renderer.RasterBackend(1024, height)
+    t0 = time.perf_counter()
+    page.paint(target)
+    assert time.perf_counter() - t0 < limit
+    assert bytes(target.rgba[1024 * 4 * 2 + 500 * 4 :][:3]) == bytes((0x33, 0x66, 0x99))
