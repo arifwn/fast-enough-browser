@@ -248,6 +248,71 @@ def test_nested_transforms_compose() -> None:
     assert extent(pixel, color=BLUE) == (125, 85, 135, 105)
 
 
+def test_nested_rotations_resample_once() -> None:
+    alone = box(
+        "border:3px solid black;transform:rotate(20deg)",
+        x=50,
+        y=50,
+        w=80,
+        h=40,
+        color="white",
+        inner="Hello",
+    )
+    nested = (
+        "<div style='position:absolute;left:50px;top:50px;width:80px;height:40px;"
+        "border:3px solid transparent;transform:rotate(5deg)'>"
+        "<div style='position:absolute;left:-3px;top:-3px;width:80px;height:40px;"
+        "border:3px solid transparent;transform:rotate(5deg)'>"
+        "<div style='position:absolute;left:-3px;top:-3px;width:80px;height:40px;"
+        "border:3px solid transparent;transform:rotate(5deg)'>"
+        "<div style='position:absolute;left:-3px;top:-3px;width:80px;height:40px;"
+        "border:3px solid black;background:white;transform:rotate(5deg)'>Hello</div>"
+        "</div></div></div>"
+    )
+    expected = paint(alone)
+    actual = paint(nested)
+    assert actual.data == expected.data
+
+
+def test_nested_transforms_with_opacity_group_between() -> None:
+    # An opacity group between rotated levels blends its children together
+    # before compositing over the outer rotated box.
+    overlapping = (
+        "<div style='opacity:.5'>"
+        + box("transform:rotate(10deg)", x=10, y=10, w=40, h=40, color="red")
+        + box("transform:rotate(10deg)", x=10, y=10, w=40, h=40, color="blue")
+        + "</div>"
+    )
+    outer = box(
+        "transform:rotate(10deg)",
+        x=20,
+        y=20,
+        w=100,
+        h=100,
+        color="white",
+        inner=overlapping,
+    )
+    pixel = paint(outer)
+    # Blue covers red inside the 0.5 group, then 0.5 blue over white = (127, 127, 255).
+    c = pixel(50, 50)
+    assert c[0] in (127, 128), c
+    assert c[1] in (127, 128), c
+    assert c[2] == 255, c
+
+
+def test_nested_cancelling_rotations_stay_sharp() -> None:
+    inner = box(
+        "transform:rotate(-90deg)", x=0, y=0, w=60, h=30, color="white", inner="Hi"
+    )
+    outer = box(
+        "transform:rotate(90deg)", x=40, y=40, w=60, h=30, color="white", inner=inner
+    )
+    pixel = paint(outer)
+    # Unresampled bitmap text has only pure black and white pixels.
+    colors = {pixel(x, y) for y in range(160) for x in range(200)}
+    assert colors == {WHITE, BLACK}
+
+
 def test_a_clip_around_a_transform_stays_as_it_is() -> None:
     clip = "<div style='width:100px;height:100px;overflow:hidden'>{}</div>"
     inner = "<div style='width:100px;height:100px;background:black;{}'></div>"

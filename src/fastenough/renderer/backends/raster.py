@@ -670,6 +670,8 @@ def _plan_groups(
                 outer.simple = False
                 outer.colors = None
                 outer.direct += 1
+                if outer.direct == 1:
+                    outer.drawn.append(cmd)
             scopes.append(_Scope(None, cmd, 0, at))
             continue
         if kind is EndTurn:
@@ -689,14 +691,17 @@ def _plan_groups(
             group.commands = at - scope.at - 1
             group.inner = len(plans) - scope.mark
             group.wraps = group.direct == 0 and group.children == 1
-            if not group.inner and group.simple and group.direct:
-                if group.colors is not None and len(group.colors) == 1:
-                    group.cannot_overlap = _drawn_apart(group.drawn, ox, oy, work)
-                elif group.direct == 1:
-                    group.cannot_overlap = type(group.drawn[0]) not in (
-                        DrawText,
-                        DrawLine,
-                    )
+            if not group.inner and group.direct:
+                if group.simple:
+                    if group.colors is not None and len(group.colors) == 1:
+                        group.cannot_overlap = _drawn_apart(group.drawn, ox, oy, work)
+                    elif group.direct == 1:
+                        group.cannot_overlap = type(group.drawn[0]) not in (
+                            DrawText,
+                            DrawLine,
+                        )
+                elif group.direct == 1 and type(group.drawn[0]) is Turn:
+                    group.cannot_overlap = True
             group.drawn = []
             group.bounds = scope.bounds if scope.seen else (0.0, 0.0, 0.0, 0.0)
             if scopes:
@@ -1739,6 +1744,9 @@ class RasterBackend:
                     continue
                 start = base + run.start()
                 n = (run.end() - run.start()) // 4
+                if a == 255:
+                    dst[start : start + n * 4] = px * n
+                    continue
                 seg = bytes(dst[start : start + n * 4])
                 first = seg[:4]
                 if seg == first * n:
@@ -1747,6 +1755,18 @@ class RasterBackend:
                     if out is None:
                         out = memo[key] = _over(px, first, a)
                     dst[start : start + n * 4] = out * n
+                    continue
+                if n >= 8:
+                    for srun in _RUN.finditer(seg):
+                        here = srun.group(1)
+                        out = memo.get((px, here))
+                        if out is None:
+                            out = _over(px, here, a)
+                            if len(memo) < 1 << 16:
+                                memo[px, here] = out
+                        s0, s1 = srun.start(), srun.end()
+                        m = (s1 - s0) // 4
+                        dst[start + s0 : start + s1] = out * m if m > 1 else out
                     continue
                 for k in range(n):
                     here = seg[k * 4 : k * 4 + 4]

@@ -830,3 +830,55 @@ def test_layers_cancel_at_every_report(make_events, every_report, error):
             page.paint(target)
         events.finish()
         assert bytes(target.rgba) == expected, n
+
+
+_CONTENT_IMG_HTML = (
+    "<body style='margin:0'>"
+    "<style>"
+    "p::before{display:block;width:20px;height:10px;content:linear-gradient(red,blue)}"
+    "p::after{content:url(https://ex.test/dot.png)}"
+    "div{width:20px;height:15px;content:url(https://ex.test/dot.png)}"
+    "li{list-style-image:url(https://ex.test/dot.png)}"
+    "</style>"
+    "<p>a</p><div>b</div><ul><li>c</ul>"
+)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_content_images_cancel_at_every_report(make_events, every_report, error):
+    from fastenough.renderer import encode_png
+
+    png = encode_png(4, 4, bytes((255, 0, 0, 255)) * 16)
+
+    def build(events=None):
+        page = Page(
+            dom.parse(_CONTENT_IMG_HTML),
+            viewport_width=40,
+            viewport_height=60,
+            loader=lambda _u: png,
+            progress=events,
+        )
+        return page, RasterBackend(40, 60)
+
+    page, target = build()
+    page.paint(target)
+    expected = bytes(target.rgba)
+
+    all_events = make_events()
+    page, target = build(all_events)
+    page.paint(target)
+    total = len(all_events.events)
+    assert any(e.work == "decode-image" for e in all_events.events)
+    for n in range(1, total + 1):
+        events = make_events(n, error)
+        try:
+            page, target = build(events)
+            page.paint(target)
+        except error as caught:
+            assert caught is events.raised  # noqa: PT017
+            events.cancel_at = None
+            target = RasterBackend(40, 60)
+            page.paint(target)
+        events.finish()
+        assert bytes(target.rgba) == expected, n

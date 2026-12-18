@@ -21,10 +21,12 @@ from fastenough import css, dom
 from fastenough.css import values
 from fastenough.utils.microsyntax import parse_integer, parse_non_negative_integer
 from fastenough.utils.progress import _Work
+from fastenough.utils.url import resolve_url
 
 from . import forms
 from ._counter_styles import marker_text as _counter_marker_text
 from ._counters import Counters, counter_ops
+from ._gradient_geometry import GRADIENT_TYPES
 from ._sources import ImageSources, apply_density, corrected_size
 from ._transforms import has_transform
 from .geometry import Edges, NaturalSize, Rect
@@ -136,6 +138,8 @@ _EMPTY_FROZENSET: frozenset[str] = frozenset()
 # ``white-space: pre``, for the text a form control shows.
 _PREFORMATTED = {"white-space-collapse": "preserve", "text-wrap-mode": "nowrap"}
 
+_CONTENT_IMAGE_VALUE_TYPES = (values.URL, values.ImageSet, *GRADIENT_TYPES)
+
 _ANONYMOUS_OVERRIDES: dict[str, Any] = {
     "display": "block",
     "margin-top": 0.0,
@@ -189,6 +193,20 @@ _ANONYMOUS_OVERRIDES: dict[str, Any] = {
     "align-content": "normal",
     "row-gap": "normal",
     "column-gap": "normal",
+}
+
+_CONTENT_IMAGE_OVERRIDES: dict[str, Any] = {
+    **_ANONYMOUS_OVERRIDES,
+    "display": "inline",
+    "background-image": (),
+    "box-shadow": (),
+    "aspect-ratio": "auto",
+    "vertical-align": "baseline",
+    "border-top-left-radius": (0.0, 0.0),
+    "border-top-right-radius": (0.0, 0.0),
+    "border-bottom-right-radius": (0.0, 0.0),
+    "border-bottom-left-radius": (0.0, 0.0),
+    "outline-style": "none",
 }
 
 _FALLBACK_STYLE_DICT: dict[str, Any] = {
@@ -516,7 +534,15 @@ class LineEllipsis:
 class MarkerBox(Box):
     """A ``::marker`` box for a ``display: list-item`` block."""
 
-    __slots__ = ("custom_content", "is_outside", "list_style_type", "text")
+    __slots__ = (
+        "custom_content",
+        "gap",
+        "is_list_style_image",
+        "is_outside",
+        "items",
+        "list_style_type",
+        "text",
+    )
 
     def __init__(
         self,
@@ -527,12 +553,18 @@ class MarkerBox(Box):
         is_outside: bool = True,
         list_style_type: str = "disc",
         custom_content: bool = False,
+        items: tuple[Any, ...] = (),
+        gap: float = 0.0,
+        is_list_style_image: bool = False,
     ) -> None:
         super().__init__(element, style)
         self.text = text
         self.is_outside = is_outside
         self.list_style_type = list_style_type
         self.custom_content = custom_content
+        self.items = items
+        self.gap = gap
+        self.is_list_style_image = is_list_style_image
 
 
 class BlockBox(Box):
@@ -668,15 +700,18 @@ class LineBreakBox(Box):
 
 
 class ReplacedBox(Box):
-    """A replaced element box (e.g. ``<img>`` with a decoded image).
+    """A replaced element box (e.g. ``<img>``, ``content: <image>``).
 
     ``natural`` is the size layout works with, which belongs to the box: it is
-    the pixel size of ``image`` unless a ``srcset`` density corrects it.
-    ``image`` is ``None`` for an image whose size is known and which cannot be
-    drawn (SVG); ``alt`` is then drawn inside the box.
+    the pixel size of ``image`` unless a ``srcset`` or ``image-set()`` density
+    corrects it. ``gradient`` holds a computed CSS gradient when the box
+    represents a gradient rather than a bitmap image; ``image`` is ``None`` for
+    a gradient or an image whose size is known and which cannot be drawn (SVG,
+    where ``alt`` is drawn inside the box). ``is_content_item`` marks an
+    anonymous replaced item inside ``::before`` or ``::after`` ``content``.
     """
 
-    __slots__ = ("alt", "image", "is_block", "natural")
+    __slots__ = ("alt", "gradient", "image", "is_block", "is_content_item", "natural")
 
     def __init__(
         self,
@@ -687,16 +722,23 @@ class ReplacedBox(Box):
         is_block: bool = False,
         natural: NaturalSize | None = None,
         alt: str = "",
+        gradient: Any = None,
+        is_content_item: bool = False,
     ) -> None:
         super().__init__(element, style)
         if natural is None:
-            if image is None:
+            if gradient is not None:
+                natural = NaturalSize(None, None, None)
+            elif image is None:
                 raise ValueError("a box without an image needs a natural size")
-            natural = corrected_size(image.width, image.height, 1.0)
+            else:
+                natural = corrected_size(image.width, image.height, 1.0)
         self.image = image
+        self.gradient = gradient
         self.natural = natural
         self.alt = alt
         self.is_block = is_block
+        self.is_content_item = is_content_item
 
 
 class ControlBox(BlockBox):
@@ -1363,6 +1405,49 @@ def _generated_marker_text(list_style_type: Any, index: int, ascii: bool) -> str
     return _counter_marker_text(index, list_style_type, ascii=ascii)
 
 
+def _resolve_css_image(
+    item: Any,
+    resolver: css.StyleResolver,
+    image_types: frozenset[str],
+    load_fn: Callable[[str, str | None], Image | NaturalSize | None] | None,
+) -> tuple[str, Any, NaturalSize | None] | None:
+    """Resolve a CSS ``<image>`` value into ``(kind, payload, natural)`` or ``None``."""
+    density = 1.0
+    if isinstance(item, values.ImageSet):
+        option = values.select_image_option(
+            item, resolver.media.resolution, image_types
+        )
+        if option is None:
+            return None
+        item, density = option.image, option.dppx
+    if isinstance(item, GRADIENT_TYPES):
+        return ("gradient", item, None)
+    if isinstance(item, values.URL):
+        if load_fn is None:
+            return None
+        found = load_fn(item.value, item.base)
+        if found is None:
+            return None
+        if isinstance(found, NaturalSize):
+            return ("svg", None, apply_density(found, density))
+        return ("image", found, corrected_size(found.width, found.height, density))
+    return None
+
+
+def _single_content_image(content: Any) -> tuple[Any, tuple | None] | None:
+    """Return ``(image_value, alt_items)`` if ``content`` is a single ``<image>``."""
+    alt_items: tuple | None = None
+    if isinstance(content, values.ContentWithAlt):
+        alt_items = content.alt
+        content = content.items
+    if not isinstance(content, tuple) or len(content) != 1:
+        return None
+    item = content[0]
+    if isinstance(item, _CONTENT_IMAGE_VALUE_TYPES):
+        return item, alt_items
+    return None
+
+
 def _resolve_content_items(
     content: Any,
     quotes: Any,
@@ -1370,6 +1455,8 @@ def _resolve_content_items(
     counters: Counters,
 ) -> str | None:
     """Resolve a computed ``content`` value into a string, or ``None`` if no box."""
+    if isinstance(content, values.ContentWithAlt):
+        content = content.items
     if content in ("normal", "none") or not isinstance(content, tuple):
         return None
     pairs: tuple[tuple[str, str], ...]
@@ -1407,6 +1494,131 @@ def _resolve_content_items(
     return "".join(parts)
 
 
+def _build_content_sequence(
+    items: tuple,
+    alt_items: tuple | None,
+    element: Any,
+    style: Mapping[str, Any],
+    quote_depth: list[int],
+    counters: Counters,
+    resolver: css.StyleResolver,
+    image_types: frozenset[str],
+    load_fn: Callable[[str, str | None], Image | NaturalSize | None] | None,
+    *,
+    cells: bool = False,
+    is_content_item: bool = True,
+    work: _Work | None = None,
+) -> tuple[list[str | ReplacedBox], bool, bool]:
+    """Resolve ``content`` items into a list of strings and ``ReplacedBox``es.
+
+    Returns ``(resolved_items, saw_image, loaded_any)``.
+    """
+    quotes = style["quotes"]
+    pairs: tuple[tuple[str, str], ...]
+    if quotes == "none":
+        pairs = ()
+    elif isinstance(quotes, tuple) and quotes:
+        pairs = quotes
+    else:
+        pairs = _DEFAULT_QUOTES
+
+    alt_text = ""
+    if alt_items is not None:
+        alt_text = (
+            _resolve_content_items(alt_items, quotes, quote_depth, counters) or ""
+        )
+
+    out: list[str | ReplacedBox] = []
+    parts: list[str] = []
+    saw_image = False
+    loaded_any = False
+    had_failed = False
+    child_style: Mapping[str, Any] | None = None
+
+    def _flush() -> None:
+        if parts:
+            out.append("".join(parts))
+            parts.clear()
+
+    for idx, item in enumerate(items):
+        if work is not None and idx and not idx & 63:
+            work.tick()
+        if isinstance(item, str):
+            parts.append(item)
+        elif isinstance(item, values.QuoteKeyword):
+            kw = item.keyword
+            if kw == "open-quote":
+                if pairs:
+                    pair = pairs[min(quote_depth[0], len(pairs) - 1)]
+                    parts.append(pair[0])
+                quote_depth[0] += 1
+            elif kw == "close-quote":
+                quote_depth[0] = max(0, quote_depth[0] - 1)
+                if pairs:
+                    pair = pairs[min(quote_depth[0], len(pairs) - 1)]
+                    parts.append(pair[1])
+            elif kw == "no-open-quote":
+                quote_depth[0] += 1
+            elif kw == "no-close-quote":
+                quote_depth[0] = max(0, quote_depth[0] - 1)
+        elif isinstance(item, values.CounterValue):
+            parts.append(counters.text(item.name, item.style))
+        elif isinstance(item, values.CountersValue):
+            parts.append(counters.texts(item.name, item.separator, item.style))
+        elif isinstance(item, _CONTENT_IMAGE_VALUE_TYPES):
+            saw_image = True
+            if cells and load_fn is None:
+                had_failed = True
+                continue
+            resolved = _resolve_css_image(item, resolver, image_types, load_fn)
+            if resolved is None:
+                had_failed = True
+                continue
+            kind, payload, natural = resolved
+            if cells and kind in ("svg", "gradient") and alt_text:
+                had_failed = True
+                continue
+            _flush()
+            if child_style is None:
+                child_style = _OverrideStyle(style, _CONTENT_IMAGE_OVERRIDES)
+            if kind == "gradient":
+                rep = ReplacedBox(
+                    element,
+                    child_style,
+                    None,
+                    gradient=payload,
+                    natural=NaturalSize(None, None, None),
+                    is_content_item=is_content_item,
+                )
+            elif kind == "svg":
+                rep = ReplacedBox(
+                    element,
+                    child_style,
+                    None,
+                    natural=natural,
+                    alt=alt_text,
+                    is_content_item=is_content_item,
+                )
+            else:
+                rep = ReplacedBox(
+                    element,
+                    child_style,
+                    payload,
+                    natural=natural,
+                    is_content_item=is_content_item,
+                )
+            out.append(rep)
+            loaded_any = True
+
+    _flush()
+    if had_failed and not loaded_any and alt_text:
+        if not out:
+            out.append(f"[{alt_text}]")
+        else:
+            out.insert(0, f"[{alt_text}]")
+    return out, saw_image, loaded_any
+
+
 def _pseudo_box(
     element: Any,
     resolver: css.StyleResolver,
@@ -1416,31 +1628,58 @@ def _pseudo_box(
     parent_style: Mapping[str, Any] | None = None,
     parent_is_flex: bool = False,
     parent_is_grid: bool = False,
+    *,
+    image_types: frozenset[str] = BUILTIN_MIME_TYPES,
+    load_fn: Callable[[str, str | None], Image | NaturalSize | None] | None = None,
+    cells: bool = False,
+    work: _Work | None = None,
 ) -> Box | None:
     """Build a ``::before`` or ``::after`` box if ``content`` generates one."""
     pstyle = resolver.computed_style(element, pseudo)
     pdisplay = pstyle["display"]
     if pdisplay == "none":
         return None
-    content = pstyle["content"]
+    raw_content = pstyle["content"]
+    alt_items: tuple | None = None
+    if isinstance(raw_content, values.ContentWithAlt):
+        alt_items = raw_content.alt
+        content = raw_content.items
+    else:
+        content = raw_content
     if not isinstance(content, tuple):
         return None
+    if pdisplay in _WEBKIT_BOXES:
+        pstyle = _webkit_box_style(pstyle)
+        pdisplay = pstyle["display"]
     # A pseudo-element with a box is a child of its element, so the counters it
     # makes belong to the element's frame.
     ops = counter_ops(pstyle, False)
     counters.frames.append(None)
     if ops is not None:
         counters.apply(ops, element)
-    text = _resolve_content_items(content, pstyle["quotes"], quote_depth, counters)
+    resolved_items, saw_image, _ = _build_content_sequence(
+        content,
+        alt_items,
+        element,
+        pstyle,
+        quote_depth,
+        counters,
+        resolver,
+        image_types,
+        load_fn,
+        cells=cells,
+        is_content_item=True,
+        work=work,
+    )
     counters.pop_frame()
-    if text is None:
-        return None
-    text_box = TextBox(element, pstyle, text)
-    if pdisplay in _WEBKIT_BOXES:
-        pstyle = text_box.style = _webkit_box_style(pstyle)
-        pdisplay = pstyle["display"]
+    if not resolved_items and not saw_image:
+        resolved_items = [""]
+    children: list[Box] = [
+        TextBox(element, pstyle, item) if isinstance(item, str) else item
+        for item in resolved_items
+    ]
     if pstyle["position"] in ("absolute", "fixed"):
-        abs_box = BlockBox(element, pstyle, pseudo_element=pseudo, children=[text_box])
+        abs_box = BlockBox(element, pstyle, pseudo_element=pseudo, children=children)
         abs_box.is_abs_pos = True
         abs_box.has_stacking = True
         if parent_style is not None:
@@ -1450,7 +1689,7 @@ def _pseudo_box(
         return abs_box
     parent_is_fg = parent_is_flex or parent_is_grid
     if pstyle["float"] != "none" and not parent_is_fg:
-        floated = BlockBox(element, pstyle, pseudo_element=pseudo, children=[text_box])
+        floated = BlockBox(element, pstyle, pseudo_element=pseudo, children=children)
         floated.is_float = True
         if pstyle["position"] != "static" or _creates_stacking_context_style(pstyle):
             floated.has_stacking = True
@@ -1469,7 +1708,7 @@ def _pseudo_box(
             is_grid=is_grid_pseudo,
             pseudo_element=pseudo,
             table_role=pseudo_table_role,
-            children=[text_box],
+            children=children,
         )
     elif pdisplay in _INLINE_BLOCK_DISPLAYS:
         b = BlockBox(
@@ -1480,10 +1719,10 @@ def _pseudo_box(
             is_grid=is_grid_pseudo,
             pseudo_element=pseudo,
             table_role=pseudo_table_role,
-            children=[text_box],
+            children=children,
         )
     else:
-        b = InlineBox(element, pstyle, pseudo_element=pseudo, children=[text_box])
+        b = InlineBox(element, pstyle, pseudo_element=pseudo, children=children)
     if parent_is_flex:
         b.is_flex_item = True
     if parent_is_grid:
@@ -2070,11 +2309,119 @@ def _parse_html_table_spans(el: Any, role: str) -> tuple[int, int]:
     return 1, 1
 
 
+def _emit_element_replaced(
+    parent_box: Box,
+    node: Any,
+    el_style: css.ComputedStyle,
+    parent_style: css.ComputedStyle,
+    resolver: css.StyleResolver,
+    display: str,
+    is_float: bool,
+    is_abs_pos: bool,
+    parent_is_flex: bool,
+    parent_is_grid: bool,
+    parent_is_fg: bool,
+    style_stacking: bool,
+    block_align: str | None,
+    image: Image | None,
+    gradient: Any,
+    natural: NaturalSize,
+    alt_text: str,
+) -> None:
+    """Create a replaced box for an element (<img> or single-image content) and adopt it."""
+    if el_style["aspect-ratio"] != "auto":
+        natural = _with_style_ratio(natural, el_style)
+    replaced = ReplacedBox(
+        node,
+        el_style,
+        image,
+        natural=natural,
+        alt=alt_text,
+        gradient=gradient,
+        is_block=(display in _BLOCK_DISPLAYS) or is_float or is_abs_pos or parent_is_fg,
+    )
+    replaced.is_float = is_float
+    replaced.is_abs_pos = is_abs_pos
+    replaced.is_flex_item = parent_is_flex and not is_abs_pos
+    replaced.is_grid_item = parent_is_grid and not is_abs_pos
+    replaced.has_stacking = style_stacking or (
+        (replaced.is_flex_item or replaced.is_grid_item)
+        and el_style["z-index"] != "auto"
+    )
+    if is_abs_pos:
+        replaced.abs_static_inline = _pre_blockify_inline(resolver, node, parent_style)
+    if (
+        replaced.is_block
+        and not is_float
+        and not is_abs_pos
+        and not replaced.is_flex_item
+        and not replaced.is_grid_item
+        and block_align is not None
+    ):
+        replaced.block_align = block_align
+    _adopt(parent_box, replaced)
+
+
+def _emit_element_alt(
+    parent_box: Box,
+    node: Any,
+    el_style: css.ComputedStyle,
+    parent_style: css.ComputedStyle,
+    resolver: css.StyleResolver,
+    display: str,
+    is_float: bool,
+    is_abs_pos: bool,
+    parent_is_flex: bool,
+    parent_is_grid: bool,
+    parent_is_fg: bool,
+    style_stacking: bool,
+    alt_text: str,
+    *,
+    include_block: bool = False,
+) -> None:
+    """Create fallback ``[alt]`` text box for an unloaded replaced element."""
+    alt_box_text = TextBox(node, el_style, f"[{alt_text}]")
+    if (
+        (include_block and display in _BLOCK_DISPLAYS)
+        or is_float
+        or is_abs_pos
+        or (parent_is_fg and not is_abs_pos)
+    ):
+        alt_box = BlockBox(
+            node,
+            el_style,
+            is_inline_block=(
+                display in _INLINE_BLOCK_DISPLAYS
+                and not is_float
+                and not is_abs_pos
+                and not parent_is_fg
+            ),
+        )
+        alt_box.is_float = is_float
+        alt_box.is_abs_pos = is_abs_pos
+        alt_box.is_flex_item = parent_is_flex and not is_abs_pos
+        alt_box.is_grid_item = parent_is_grid and not is_abs_pos
+        alt_box.has_stacking = style_stacking or (
+            (alt_box.is_flex_item or alt_box.is_grid_item)
+            and el_style["z-index"] != "auto"
+        )
+        if is_abs_pos:
+            alt_box.abs_static_inline = _pre_blockify_inline(
+                resolver, node, parent_style
+            )
+        alt_box.children.append(alt_box_text)
+        _adopt(parent_box, alt_box)
+    else:
+        parent_box.children.append(alt_box_text)
+
+
 def build_box_tree(
     document: Any,
     resolver: css.StyleResolver,
     *,
     image_loader: Callable[[str], Image | NaturalSize | None] | None = None,
+    url_image_loader: Callable[[str, str | None], Image | NaturalSize | None]
+    | None = None,
     image_types: frozenset[str] = BUILTIN_MIME_TYPES,
     cells: bool = False,
     ascii: bool = False,
@@ -2103,6 +2450,19 @@ def build_box_tree(
     #   ("enter", node, parent_box, parent_style, block_align)
     #   ("exit", element, box_or_none, parent_box, element_style, is_list_container)
     dummy_parent = BlockBox(None, root_style, is_anonymous=True)
+    load_url_image: Callable[[str, str | None], Image | NaturalSize | None] | None
+    if url_image_loader is not None:
+        load_url_image = url_image_loader
+    elif image_loader is not None:
+
+        def _load_with_base(
+            src: str, base: str | None = None
+        ) -> Image | NaturalSize | None:
+            return image_loader(resolve_url(src, base) if base else src)
+
+        load_url_image = _load_with_base
+    else:
+        load_url_image = None
     sources = (
         None if image_loader is None else ImageSources(resolver.media, image_types)
     )
@@ -2141,6 +2501,10 @@ def build_box_tree(
                     and target_parent.is_flex,
                     parent_is_grid=isinstance(target_parent, BlockBox)
                     and target_parent.is_grid,
+                    image_types=image_types,
+                    load_fn=load_url_image,
+                    cells=cells,
+                    work=work,
                 )
             )
             if after_box is not None:
@@ -2264,6 +2628,10 @@ def build_box_tree(
                 parent_style=parent_style,
                 parent_is_flex=parent_is_flex,
                 parent_is_grid=parent_is_grid,
+                image_types=image_types,
+                load_fn=load_url_image,
+                cells=cells,
+                work=work,
             )
             if before_box is not None:
                 if before_box.style["opacity"] == 0:
@@ -2342,62 +2710,173 @@ def build_box_tree(
                 else:
                     image = found
                     natural = corrected_size(image.width, image.height, density)
-                if el_style["aspect-ratio"] != "auto":
-                    natural = _with_style_ratio(natural, el_style)
-                replaced = ReplacedBox(
+                _emit_element_replaced(
+                    parent_box,
                     node,
                     el_style,
+                    parent_style,
+                    resolver,
+                    display,
+                    is_float,
+                    is_abs_pos,
+                    parent_is_flex,
+                    parent_is_grid,
+                    parent_is_fg,
+                    style_stacking,
+                    block_align,
                     image,
-                    natural=natural,
-                    alt="" if image is not None else alt or "",
-                    is_block=(display in _BLOCK_DISPLAYS)
-                    or is_float
-                    or is_abs_pos
-                    or parent_is_fg,
+                    None,
+                    natural,
+                    "" if image is not None else alt or "",
                 )
-                replaced.is_float = is_float
-                replaced.is_abs_pos = is_abs_pos
-                replaced.is_flex_item = parent_is_flex and not is_abs_pos
-                replaced.is_grid_item = parent_is_grid and not is_abs_pos
-                replaced.has_stacking = style_stacking or (
-                    (replaced.is_flex_item or replaced.is_grid_item)
-                    and el_style["z-index"] != "auto"
+            elif alt:
+                _emit_element_alt(
+                    parent_box,
+                    node,
+                    el_style,
+                    parent_style,
+                    resolver,
+                    display,
+                    is_float,
+                    is_abs_pos,
+                    parent_is_flex,
+                    parent_is_grid,
+                    parent_is_fg,
+                    style_stacking,
+                    alt,
                 )
-                if is_abs_pos:
-                    replaced.abs_static_inline = _pre_blockify_inline(
-                        resolver, node, parent_style
+            counters.pop_frame()
+            continue
+
+        if (
+            control is None
+            and (content_img := _single_content_image(el_style["content"])) is not None
+        ):
+            img_val, alt_items = content_img
+            alt_text = ""
+            if alt_items is not None:
+                alt_text = (
+                    _resolve_content_items(
+                        alt_items, el_style["quotes"], quote_depth, counters
                     )
-                if (
-                    replaced.is_block
-                    and not is_float
-                    and not is_abs_pos
-                    and not replaced.is_flex_item
-                    and not replaced.is_grid_item
-                    and block_align is not None
-                ):
-                    replaced.block_align = block_align
-                _adopt(parent_box, replaced)
-            else:
-                if alt:
-                    alt_text = TextBox(node, el_style, f"[{alt}]")
-                    if is_float or is_abs_pos or (parent_is_fg and not is_abs_pos):
-                        alt_box = BlockBox(node, el_style)
-                        alt_box.is_float = is_float
-                        alt_box.is_abs_pos = is_abs_pos
-                        alt_box.is_flex_item = parent_is_flex and not is_abs_pos
-                        alt_box.is_grid_item = parent_is_grid and not is_abs_pos
-                        alt_box.has_stacking = style_stacking or (
-                            (alt_box.is_flex_item or alt_box.is_grid_item)
-                            and el_style["z-index"] != "auto"
+                    or ""
+                )
+            resolved_el = (
+                None
+                if (cells and load_url_image is None)
+                else _resolve_css_image(img_val, resolver, image_types, load_url_image)
+            )
+            if resolved_el is not None:
+                rkind, rpayload, rnatural = resolved_el
+                if cells and rkind in ("svg", "gradient") and alt_text:
+                    resolved_el = None
+                else:
+                    if rkind == "gradient":
+                        _emit_element_replaced(
+                            parent_box,
+                            node,
+                            el_style,
+                            parent_style,
+                            resolver,
+                            display,
+                            is_float,
+                            is_abs_pos,
+                            parent_is_flex,
+                            parent_is_grid,
+                            parent_is_fg,
+                            style_stacking,
+                            block_align,
+                            None,
+                            rpayload,
+                            NaturalSize(None, None, None),
+                            "",
                         )
-                        if is_abs_pos:
-                            alt_box.abs_static_inline = _pre_blockify_inline(
-                                resolver, node, parent_style
-                            )
-                        alt_box.children.append(alt_text)
-                        _adopt(parent_box, alt_box)
+                    elif rkind == "svg":
+                        assert rnatural is not None
+                        _emit_element_replaced(
+                            parent_box,
+                            node,
+                            el_style,
+                            parent_style,
+                            resolver,
+                            display,
+                            is_float,
+                            is_abs_pos,
+                            parent_is_flex,
+                            parent_is_grid,
+                            parent_is_fg,
+                            style_stacking,
+                            block_align,
+                            None,
+                            None,
+                            rnatural,
+                            alt_text,
+                        )
                     else:
-                        parent_box.children.append(alt_text)
+                        assert rnatural is not None
+                        _emit_element_replaced(
+                            parent_box,
+                            node,
+                            el_style,
+                            parent_style,
+                            resolver,
+                            display,
+                            is_float,
+                            is_abs_pos,
+                            parent_is_flex,
+                            parent_is_grid,
+                            parent_is_fg,
+                            style_stacking,
+                            block_align,
+                            rpayload,
+                            None,
+                            rnatural,
+                            "",
+                        )
+                    counters.pop_frame()
+                    continue
+            if alt_text:
+                _emit_element_alt(
+                    parent_box,
+                    node,
+                    el_style,
+                    parent_style,
+                    resolver,
+                    display,
+                    is_float,
+                    is_abs_pos,
+                    parent_is_flex,
+                    parent_is_grid,
+                    parent_is_fg,
+                    style_stacking,
+                    alt_text,
+                    include_block=True,
+                )
+            elif not (cells and load_url_image is None):
+                missing_nat = (
+                    NaturalSize(None, None, style_ratio(el_style))
+                    if el_style["aspect-ratio"] != "auto"
+                    else NaturalSize(0.0, 0.0, None)
+                )
+                _emit_element_replaced(
+                    parent_box,
+                    node,
+                    el_style,
+                    parent_style,
+                    resolver,
+                    display,
+                    is_float,
+                    is_abs_pos,
+                    parent_is_flex,
+                    parent_is_grid,
+                    parent_is_fg,
+                    style_stacking,
+                    block_align,
+                    None,
+                    None,
+                    missing_nat,
+                    "",
+                )
             counters.pop_frame()
             continue
 
@@ -2515,26 +2994,115 @@ def build_box_tree(
             marker_style = resolver.computed_style(node, "::marker")
             marker_content = marker_style["content"]
             list_style_type = marker_style["list-style-type"]
-            custom_text = _resolve_content_items(
-                marker_content, marker_style["quotes"], quote_depth, counters
-            )
-            if custom_text is not None:
-                marker_text = custom_text
-                custom_content = True
+            fallback_text = _generated_marker_text(list_style_type, idx, ascii)
+            is_outside = marker_style["list-style-position"] != "inside"
+            if isinstance(marker_content, values.ContentWithAlt):
+                mc_items = marker_content.items
+                mc_alt = marker_content.alt
             else:
-                marker_text = _generated_marker_text(list_style_type, idx, ascii)
-                custom_content = False
+                mc_items = marker_content
+                mc_alt = None
 
-            if marker_text:
-                is_outside = marker_style["list-style-position"] != "inside"
-                marker_box = MarkerBox(
+            marker_box: MarkerBox | None = None
+            if isinstance(mc_items, tuple):
+                resolved_mc, saw_mc_img, _ = _build_content_sequence(
+                    mc_items,
+                    mc_alt,
                     node,
                     marker_style,
-                    marker_text,
-                    is_outside=is_outside,
-                    list_style_type=list_style_type,
-                    custom_content=custom_content,
+                    quote_depth,
+                    counters,
+                    resolver,
+                    image_types,
+                    load_url_image,
+                    cells=cells,
+                    is_content_item=True,
+                    work=work,
                 )
+                text_parts = [it for it in resolved_mc if isinstance(it, str)]
+                has_rep = any(isinstance(it, ReplacedBox) for it in resolved_mc)
+                if cells:
+                    m_text = "".join(text_parts) or (
+                        fallback_text if saw_mc_img else ""
+                    )
+                    if m_text:
+                        marker_box = MarkerBox(
+                            node,
+                            marker_style,
+                            m_text,
+                            is_outside=is_outside,
+                            list_style_type=list_style_type,
+                            custom_content=True,
+                        )
+                elif has_rep:
+                    marker_box = MarkerBox(
+                        node,
+                        marker_style,
+                        "".join(text_parts),
+                        is_outside=is_outside,
+                        list_style_type=list_style_type,
+                        custom_content=True,
+                        items=tuple(resolved_mc),
+                    )
+                elif text_parts:
+                    marker_box = MarkerBox(
+                        node,
+                        marker_style,
+                        "".join(text_parts),
+                        is_outside=is_outside,
+                        list_style_type=list_style_type,
+                        custom_content=True,
+                    )
+            elif marker_content == "normal":
+                lsi = marker_style["list-style-image"]
+                resolved_lsi = (
+                    _resolve_css_image(lsi, resolver, image_types, load_url_image)
+                    if lsi != "none"
+                    else None
+                )
+                if resolved_lsi is not None and not cells:
+                    lkind, lpayload, lnatural = resolved_lsi
+                    m_child_style = _OverrideStyle(
+                        marker_style, _CONTENT_IMAGE_OVERRIDES
+                    )
+                    if lkind == "gradient":
+                        lrep = ReplacedBox(
+                            node,
+                            m_child_style,
+                            None,
+                            gradient=lpayload,
+                            natural=NaturalSize(None, None, None),
+                        )
+                    elif lkind == "svg":
+                        assert lnatural is not None
+                        lrep = ReplacedBox(node, m_child_style, None, natural=lnatural)
+                    else:
+                        assert lnatural is not None
+                        lrep = ReplacedBox(
+                            node, m_child_style, lpayload, natural=lnatural
+                        )
+                    marker_box = MarkerBox(
+                        node,
+                        marker_style,
+                        fallback_text,
+                        is_outside=is_outside,
+                        list_style_type=list_style_type,
+                        custom_content=False,
+                        items=(lrep,),
+                        gap=7.0,
+                        is_list_style_image=True,
+                    )
+                elif fallback_text:
+                    marker_box = MarkerBox(
+                        node,
+                        marker_style,
+                        fallback_text,
+                        is_outside=is_outside,
+                        list_style_type=list_style_type,
+                        custom_content=False,
+                    )
+
+            if marker_box is not None:
                 if is_outside:
                     box.marker = marker_box
                 else:
@@ -2576,6 +3144,10 @@ def build_box_tree(
             parent_style=el_style,
             parent_is_flex=is_flex,
             parent_is_grid=is_grid,
+            image_types=image_types,
+            load_fn=load_url_image,
+            cells=cells,
+            work=work,
         )
         if before_box is not None:
             if before_box.style["opacity"] == 0:

@@ -566,6 +566,24 @@ def _resolve_bg_length(val: Any, basis: float) -> float:
     return 0.0
 
 
+def _resolved_gradient(
+    gradient: Any,
+    width: float,
+    height: float,
+    image_loader: _ImageSource | None,
+) -> Any:
+    """Resolve ``gradient`` at ``(width, height)``, caching on ``image_loader``."""
+    if image_loader is None:
+        return resolve_gradient(gradient, width, height)
+    key = (id(gradient), width, height)
+    resolved = image_loader.gradients.get(key)
+    if resolved is None:
+        resolved = image_loader.gradients[key] = resolve_gradient(
+            gradient, width, height
+        )
+    return resolved
+
+
 def _emit_background_layers(
     commands: list[DisplayCommand],
     box: Box | None,
@@ -767,12 +785,7 @@ def _emit_background_layers(
                 )
             )
         else:
-            key = (id(gradient), tile_w, tile_h)
-            resolved = image_loader.gradients.get(key)
-            if resolved is None:
-                resolved = image_loader.gradients[key] = resolve_gradient(
-                    gradient, tile_w, tile_h
-                )
+            resolved = _resolved_gradient(gradient, tile_w, tile_h, image_loader)
             commands.append(
                 DrawGradient(
                     gradient=resolved,
@@ -1121,6 +1134,91 @@ def _emit_decoration_lines(
         )
 
 
+def _emit_outside_marker_commands(
+    commands: list[DisplayCommand],
+    box: BlockBox,
+    measurer: TextMeasurer,
+    image_loader: _ImageSource | None,
+) -> None:
+    if box.marker is None or not box.marker.is_outside:
+        return
+    m: MarkerBox = box.marker
+    mstyle = m.style
+    if mstyle["visibility"] != "visible":
+        return
+    m_fg = _text_color(mstyle)
+    m_spec, _ = _font_spec(mstyle)
+    m_fm = measurer.font_metrics(mstyle)
+    m_bg = color_to_rgba(mstyle["background-color"])
+    if m_bg is not None and m.border_box.width > 0.0 and m.border_box.height > 0.0:
+        commands.append(FillRect(m.border_box, m_bg))
+    _emit_box_border(commands, m.border_box, m.border, mstyle)
+    if m.items:
+        if box.lines:
+            m_baseline = box.lines[0].baseline
+        else:
+            above = 0.0
+            for item in m.items:
+                if isinstance(item, ReplacedBox):
+                    above = max(above, item.border_box.height)
+                elif isinstance(item, str) and item:
+                    lh = measurer.line_height(mstyle)
+                    half_leading = (lh - (m_fm.ascent + m_fm.descent)) / 2.0
+                    above = max(above, m_fm.ascent + half_leading)
+            m_baseline = m.border_box.y + above
+        cx = m.border_box.x
+        for item in m.items:
+            if isinstance(item, str):
+                if item:
+                    if m_fg is not None:
+                        commands.append(
+                            DrawText(
+                                origin=Point(cx, m_baseline),
+                                text=item,
+                                font=m_spec,
+                                color=m_fg,
+                                shadows=_text_shadows(mstyle),
+                            )
+                        )
+                    cx += measurer.measure_width(item, mstyle)
+            elif isinstance(item, ReplacedBox):
+                rw, rh = item.border_box.width, item.border_box.height
+                if rw > 0.0 and rh > 0.0:
+                    dest = Rect(cx, m_baseline - rh, rw, rh)
+                    if item.gradient is not None:
+                        resolved = _resolved_gradient(
+                            item.gradient, rw, rh, image_loader
+                        )
+                        commands.append(
+                            DrawGradient(
+                                gradient=resolved,
+                                clip_rect=None,
+                                origin=Point(dest.x, dest.y),
+                                tile_size=Size(rw, rh),
+                                spacing=Size(0.0, 0.0),
+                                repeat_x=False,
+                                repeat_y=False,
+                            )
+                        )
+                    elif item.image is not None:
+                        commands.append(DrawImage(dest, item.image))
+                    elif item.alt:
+                        _emit_alt_text(commands, item, dest, measurer)
+                cx += rw
+        return
+    m_baseline = box.lines[0].baseline if box.lines else m.border_box.y + m_fm.ascent
+    if m.text and m_fg is not None:
+        commands.append(
+            DrawText(
+                origin=Point(m.border_box.x, m_baseline),
+                text=m.text,
+                font=m_spec,
+                color=m_fg,
+                shadows=_text_shadows(mstyle),
+            )
+        )
+
+
 def _emit_replaced_box(
     commands: list[DisplayCommand],
     box: ReplacedBox,
@@ -1146,13 +1244,31 @@ def _emit_replaced_box(
     cbox = box.content_box
     if cbox.width <= 0.0 or cbox.height <= 0.0:
         return
-    if box.image is None:
+    if box.image is None and box.gradient is None:
         _emit_alt_text(commands, box, cbox, measurer)
         return
     dest_rect, needs_clip = compute_image_draw_rect(cbox, box.natural, rstyle)
     if dest_rect.width <= 0.0 or dest_rect.height <= 0.0:
         return
     content_radii = _area_radii(radii, box.border, box.padding, "content-box")
+    if box.gradient is not None:
+        resolved = _resolved_gradient(
+            box.gradient, dest_rect.width, dest_rect.height, image_loader
+        )
+        commands.append(
+            DrawGradient(
+                gradient=resolved,
+                clip_rect=cbox if (needs_clip or content_radii is not None) else None,
+                origin=Point(dest_rect.x, dest_rect.y),
+                tile_size=Size(dest_rect.width, dest_rect.height),
+                spacing=Size(0.0, 0.0),
+                repeat_x=False,
+                repeat_y=False,
+                radii=content_radii,
+            )
+        )
+        return
+    assert box.image is not None
     if content_radii is not None:
         # The rounded content box clips what overflows it too.
         commands.append(
@@ -2057,32 +2173,7 @@ def paint_box_tree(
             _emit_box_border(commands, box.border_box, box.border, bstyle, radii)
 
     def _emit_outside_marker(box: BlockBox) -> None:
-        if box.marker is None or not box.marker.is_outside:
-            return
-        m: MarkerBox = box.marker
-        mstyle = m.style
-        if mstyle["visibility"] != "visible":
-            return
-        m_fg = _text_color(mstyle)
-        m_spec, _ = _font_spec(mstyle)
-        m_fm = measurer.font_metrics(mstyle)
-        m_baseline = (
-            box.lines[0].baseline if box.lines else m.border_box.y + m_fm.ascent
-        )
-        m_bg = color_to_rgba(mstyle["background-color"])
-        if m_bg is not None and m.border_box.width > 0.0 and m.border_box.height > 0.0:
-            commands.append(FillRect(m.border_box, m_bg))
-        _emit_box_border(commands, m.border_box, m.border, mstyle)
-        if m.text and m_fg is not None:
-            commands.append(
-                DrawText(
-                    origin=Point(m.border_box.x, m_baseline),
-                    text=m.text,
-                    font=m_spec,
-                    color=m_fg,
-                    shadows=_text_shadows(mstyle),
-                )
-            )
+        _emit_outside_marker_commands(commands, box, measurer, images)
 
     def _paint_lines_from(
         box: BlockBox,
@@ -2636,36 +2727,7 @@ def paint_box_tree(
                     work_stack.append(("pop_clip",))
 
             # Outside ::marker.
-            if box.marker is not None and box.marker.is_outside:
-                m: MarkerBox = box.marker
-                mstyle = m.style
-                if mstyle["visibility"] == "visible":
-                    m_fg = _text_color(mstyle)
-                    m_spec, _ = _font_spec(mstyle)
-                    m_fm = measurer.font_metrics(mstyle)
-                    m_baseline = (
-                        box.lines[0].baseline
-                        if box.lines
-                        else m.border_box.y + m_fm.ascent
-                    )
-                    m_bg = color_to_rgba(mstyle["background-color"])
-                    if (
-                        m_bg is not None
-                        and m.border_box.width > 0.0
-                        and m.border_box.height > 0.0
-                    ):
-                        commands.append(FillRect(m.border_box, m_bg))
-                    _emit_box_border(commands, m.border_box, m.border, mstyle)
-                    if m.text and m_fg is not None:
-                        commands.append(
-                            DrawText(
-                                origin=Point(m.border_box.x, m_baseline),
-                                text=m.text,
-                                font=m_spec,
-                                color=m_fg,
-                                shadows=_text_shadows(mstyle),
-                            )
-                        )
+            _emit_outside_marker_commands(commands, box, measurer, images)
 
             if box.is_flex or box.is_grid:
                 items = box.grid_items if box.is_grid else box.flex_items

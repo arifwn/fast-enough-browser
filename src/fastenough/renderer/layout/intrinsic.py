@@ -148,7 +148,9 @@ def _replaced_intrinsic_sizes(
     ratio = natural.ratio
     iw = natural.width
     if iw is None:
-        if ratio is None:
+        if box.gradient is not None:
+            iw = 0.0
+        elif ratio is None:
             iw = 300.0
         elif natural.height is None:
             # Only a ratio: the image takes whatever width it is given.
@@ -331,6 +333,22 @@ def _measure_ifc_intrinsic(
             else:
                 run_w += contrib.min_content
                 min_run_w = max(min_run_w, run_w)
+            at_line_start = False
+            prev_was_space = False
+            prev_char = ""
+            continue
+
+        if isinstance(box, MarkerBox) and box.items:
+            from .replaced import layout_marker_box
+
+            line_w += pending_space_w
+            pending_space_w = 0.0
+            items_w, _, _ = layout_marker_box(box, 0.0, None, measurer)
+            contrib_w = max(0.0, measurer.snap_inline(items_w + box.gap))
+            line_w += contrib_w
+            max_line_w = max(max_line_w, line_w + float_max_sum)
+            run_w += contrib_w
+            min_run_w = max(min_run_w, run_w)
             at_line_start = False
             prev_was_space = False
             prev_char = ""

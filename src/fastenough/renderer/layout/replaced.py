@@ -1,7 +1,36 @@
-"""Replaced elements, starting with ``<img>`` (step 1c).
+"""Replaced elements (``<img>`` and ``content: <image>``) and image markers.
 
-Implements CSS 2.2 §10.3.2 / §10.6.2 intrinsic sizing, the §10.4 min/max constraint
-table, and CSS Images 3 ``object-fit`` / ``object-position`` placement.
+Implements CSS 2.2 §10.3.2 / §10.6.2 intrinsic sizing, the §10.4 min/max
+constraint table, CSS Images 3 default sizing and ``object-fit`` /
+``object-position`` placement.
+
+Where the specifications leave room, these rules were measured on headless
+Google Chrome 158.0.8127.107:
+
+- ``content`` on an element replaces the element only when the computed value
+  is a single ``<image>`` (ignoring ``/ <alt-text>``); strings, multiple items
+  and mixed lists are ignored and the element's normal children lay out.
+  A gradient on an element uses a ``(0, 0)`` default object size (so both
+  dimensions must be definite, or transferred through ``aspect-ratio``, to be
+  visible), and a failed ``url()`` without ``alt`` yields a ``(0, 0)`` box
+  whose normal children remain suppressed.
+- ``content`` on ``::before`` and ``::after`` puts each image into an
+  anonymous inline replaced child inside the pseudo-element, so ``width`` and
+  ``height`` on the pseudo-element do not resize a bitmap or SVG child. A
+  gradient child takes the pseudo-element's (or parent's when inline) content
+  width and definite content height as its default object size (``0`` when
+  height is ``auto``). An SVG without dimensions defaults to ``300 x 150``.
+- ``list-style-image`` uses a square default object size of
+  ``floor(ascent / 2)`` (for gradients and SVGs without dimensions), resolves
+  ratio-only SVGs with a ``contain`` constraint against that square, aligns the
+  bottom of the image to the first line's baseline (expanding the first line's
+  ascent if taller), and places a constant ``7px`` gap after the image for
+  both ``outside`` and ``inside``. Failed loads and empty ``image-set()``s
+  fall back to ``list-style-type``.
+- ``::marker { content: <image> }`` aligns the bottom of the image to the first
+  line's baseline with ``0px`` gap, does not fall back to ``list-style-type``
+  on failure, uses ``300 x 150`` for an unsized SVG, and uses the marker
+  container's content size (``0 x 0`` for ``outside``) for a gradient.
 """
 
 from __future__ import annotations
@@ -11,7 +40,7 @@ from typing import Any
 
 from fastenough.css import values
 
-from ..boxes import ReplacedBox
+from ..boxes import MarkerBox, ReplacedBox
 from ..fonts.metrics import TextMeasurer
 from ..geometry import NaturalSize, Rect
 from ..images import Image
@@ -20,6 +49,7 @@ from ._lengths import has_percentage as _has_percentage
 __all__ = [
     "compute_image_draw_rect",
     "compute_replaced_size",
+    "layout_marker_box",
 ]
 
 _SIZING_KEYWORDS = frozenset({"min-content", "max-content", "fit-content"})
@@ -57,34 +87,44 @@ def _natural_content_size(
     width: float | None,
     height: float | None,
     available: float,
+    default_size: tuple[float, float] = (300.0, 150.0),
+    contain_default: bool = False,
 ) -> tuple[float, float]:
     """The content size before ``min-*`` and ``max-*`` (CSS 2.2 §10.3.2, §10.6.2).
 
     ``width`` and ``height`` are the specified ones and ``available`` is what an
-    image with only a ratio stretches to.
+    image with only a ratio stretches to (unless ``contain_default`` is set,
+    in which case it is contained inside ``default_size`` per CSS Images 3).
     """
+    dw, dh = default_size
     ratio = natural.ratio
     if width is not None:
         if height is None:
             if ratio is not None:
                 height = width / ratio
             else:
-                height = 150.0 if natural.height is None else natural.height
+                height = dh if natural.height is None else natural.height
         return width, height
     if height is not None:
         if ratio is not None:
             return height * ratio, height
-        return (300.0 if natural.width is None else natural.width), height
+        return (dw if natural.width is None else natural.width), height
     nw, nh = natural.width, natural.height
     if nw is not None:
         if nh is None:
-            nh = 150.0 if ratio is None else nw / ratio
+            nh = dh if ratio is None else nw / ratio
         return nw, nh
     if nh is not None:
-        return (300.0 if ratio is None else nh * ratio), nh
+        return (dw if ratio is None else nh * ratio), nh
     if ratio is not None:
+        if contain_default:
+            if dw <= 0.0 or dh <= 0.0:
+                return 0.0, 0.0
+            if dw / dh <= ratio:
+                return dw, dw / ratio
+            return dh * ratio, dh
         return available, available / ratio
-    return 300.0, 150.0
+    return dw, dh
 
 
 def compute_replaced_size(
@@ -93,6 +133,8 @@ def compute_replaced_size(
     containing_height: float | None,
     measurer: TextMeasurer,
     available_width: float | None = None,
+    default_size: tuple[float, float] | None = None,
+    contain_default: bool = False,
 ) -> tuple[float, float]:
     """Compute ``(content_width, content_height)`` for a :class:`ReplacedBox`.
 
@@ -103,6 +145,8 @@ def compute_replaced_size(
     style = box.style
     natural = box.natural
     ratio = natural.ratio
+    if default_size is None:
+        default_size = (0.0, 0.0) if box.gradient is not None else (300.0, 150.0)
 
     pad_l = max(
         0.0,
@@ -139,9 +183,13 @@ def compute_replaced_size(
             if style[side] != "auto":
                 available -= _resolve_length(style[side], containing_width)
         available = max(0.0, available - chrome_h)
-    w, h = _natural_content_size(natural, spec_w, spec_h, available)
+    w, h = _natural_content_size(
+        natural, spec_w, spec_h, available, default_size, contain_default
+    )
     # The size the content has by itself, for the intrinsic keywords.
-    own_w = _natural_content_size(natural, None, None, available)[0]
+    own_w = _natural_content_size(
+        natural, None, None, available, default_size, contain_default
+    )[0]
 
     raw_min_w = style["min-width"]
     if raw_min_w == "auto":
@@ -322,3 +370,63 @@ def compute_image_draw_rect(
         or dest.bottom > content_rect.bottom + 1e-6
     )
     return dest, needs_clip
+
+
+def layout_marker_box(
+    marker: MarkerBox,
+    content_width: float,
+    containing_height: float | None,
+    measurer: TextMeasurer,
+) -> tuple[float, float, float]:
+    """Size each item of a :class:`MarkerBox` holding images.
+
+    Sets ``border_box`` on each :class:`ReplacedBox` item (at ``(0, 0)``) and
+    returns ``(items_width, above_baseline, below_baseline)``.
+    """
+    mstyle = marker.style
+    fm = measurer.font_metrics(mstyle)
+    lh = measurer.line_height(mstyle)
+    half_leading = (lh - (fm.ascent + fm.descent)) / 2.0
+    total_w = 0.0
+    max_above = 0.0
+    max_below = 0.0
+
+    if marker.is_list_style_image:
+        side = max(1.0, float(int(fm.ascent) // 2))
+        default_size: tuple[float, float] = (side, side)
+        contain_default = True
+        avail_w = 0.0
+    elif marker.is_outside:
+        default_size = (0.0, 0.0)
+        contain_default = False
+        avail_w = 0.0
+    else:
+        default_size = (content_width, containing_height or 0.0)
+        contain_default = False
+        avail_w = content_width
+
+    for item in marker.items:
+        if isinstance(item, str):
+            if item:
+                total_w += measurer.measure_width(item, mstyle)
+                max_above = max(max_above, fm.ascent + half_leading)
+                max_below = max(max_below, fm.descent + half_leading)
+        elif isinstance(item, ReplacedBox):
+            use_default = (
+                marker.is_list_style_image
+                and (item.gradient is not None or item.image is None)
+            ) or item.gradient is not None
+            rep_w, rep_h = compute_replaced_size(
+                item,
+                content_width,
+                containing_height,
+                measurer,
+                available_width=avail_w,
+                default_size=default_size if use_default else None,
+                contain_default=contain_default and marker.is_list_style_image,
+            )
+            item.border_box = Rect(0.0, 0.0, rep_w, rep_h)
+            total_w += rep_w
+            max_above = max(max_above, rep_h)
+
+    return total_w, max_above, max_below

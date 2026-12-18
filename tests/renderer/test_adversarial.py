@@ -1931,6 +1931,9 @@ def _transformed(value: str, extra: str = "") -> str:
 
 _TRANSFORM_CASES = {
     "10000-rotations": _nested(10_000, "transform:rotate(1deg)"),
+    "50-rotations-300": _nested(
+        50, "width:300px;height:300px;background:red;transform:rotate(1deg)"
+    ),
     "10000-translations": _nested(10_000, "transform:translate(1px)"),
     "10000-painted-rotations": _nested(
         10_000, "transform:rotate(1deg);background:rgba(0,0,255,.1);padding:1px"
@@ -1998,7 +2001,13 @@ def test_hostile_transforms_are_bounded_in_time(name: str, size) -> None:
     )
     page.paint(renderer.RasterBackend(width, height))
     renderer.TextBackend().render(page)
-    assert time.perf_counter() - t0 < (45.0 if name in _SLOW_TRANSFORMS else 15.0)
+    assert time.perf_counter() - t0 < (
+        3.0
+        if name == "50-rotations-300" and size == (1024, 768)
+        else 45.0
+        if name in _SLOW_TRANSFORMS
+        else 15.0
+    )
 
 
 # Paints the page read from stdin and prints how much the peak resident size
@@ -2071,3 +2080,104 @@ def test_many_positioned_boxes_in_rounded_clips_are_quick(html, height, limit) -
     page.paint(target)
     assert time.perf_counter() - t0 < limit
     assert bytes(target.rgba[1024 * 4 * 2 + 500 * 4 :][:3]) == bytes((0x33, 0x66, 0x99))
+
+
+@pytest.mark.slow
+def test_hostile_content_and_marker_images_are_bounded() -> None:
+    import base64
+
+    def png_data(r: int, g: int, b: int) -> str:
+        raw = renderer.encode_png(2, 2, bytes((r, g, b, 255)) * 4)
+        return "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
+
+    # 10,000 list items with 10,000 distinct data: URLs.
+    lis_diff = "".join(
+        f"<li style='list-style-image:url({png_data(i & 255, (i >> 8) & 255, 0)})'>x"
+        for i in range(10_000)
+    )
+    t0 = time.perf_counter()
+    p1 = renderer.Page(
+        dom.parse(f"<body style='margin:0'><ul>{lis_diff}</ul>"),
+        viewport_width=1024,
+        viewport_height=768,
+    )
+    p1.paint(renderer.RasterBackend(1024, 768))
+    assert time.perf_counter() - t0 < 25.0
+
+    # 10,000 list items with the same data: URL.
+    same_url = png_data(255, 0, 0)
+    lis_same = (
+        f"<style>li{{list-style-image:url({same_url})}}</style>"
+        + "<ul>"
+        + "<li>x" * 10_000
+        + "</ul>"
+    )
+    t0 = time.perf_counter()
+    p2 = renderer.Page(
+        dom.parse(f"<body style='margin:0'>{lis_same}"),
+        viewport_width=1024,
+        viewport_height=768,
+    )
+    p2.paint(renderer.RasterBackend(1024, 768))
+    assert time.perf_counter() - t0 < 15.0
+
+    # 10,000 different failing URLs: loader is called once per URL.
+    calls: dict[str, int] = {}
+
+    def failing_loader(u: str) -> None:
+        calls[u] = calls.get(u, 0) + 1
+
+    lis_fail = "".join(
+        f"<li style='list-style-image:url(https://ex.test/{i}.png)'>x"
+        for i in range(10_000)
+    )
+    t0 = time.perf_counter()
+    p3 = renderer.Page(
+        dom.parse(f"<body style='margin:0'><ul>{lis_fail}</ul>"),
+        viewport_width=1024,
+        viewport_height=768,
+        loader=failing_loader,
+    )
+    p3.paint(renderer.RasterBackend(1024, 768))
+    assert len(calls) == 10_000
+    assert all(c == 1 for c in calls.values())
+    assert time.perf_counter() - t0 < 20.0
+
+    # One ::before with 1,000 images in its content.
+    items_1000 = " ".join(f"url({same_url})" for _ in range(1000))
+    t0 = time.perf_counter()
+    p4 = renderer.Page(
+        dom.parse(
+            f"<body style='margin:0'><style>p::before{{content:{items_1000}}}</style><p></p>"
+        ),
+        viewport_width=1024,
+        viewport_height=768,
+    )
+    p4.paint(renderer.RasterBackend(1024, 768))
+    assert time.perf_counter() - t0 < 5.0
+
+    # A gradient content image on a pseudo-element with width and height of 1e9px.
+    t0 = time.perf_counter()
+    p5 = renderer.Page(
+        dom.parse(
+            "<body style='margin:0'><style>p::before{display:block;width:1e9px;"
+            "height:1e9px;content:linear-gradient(red,blue)}</style><p></p>"
+        ),
+        viewport_width=1024,
+        viewport_height=768,
+    )
+    p5.paint(renderer.RasterBackend(1024, 768))
+    assert time.perf_counter() - t0 < 5.0
+
+    # An image-set() with 1,000 options.
+    opts = ", ".join(f"url({same_url}) {i + 1}x" for i in range(1000))
+    t0 = time.perf_counter()
+    p6 = renderer.Page(
+        dom.parse(
+            f"<body style='margin:0'><style>p::before{{content:image-set({opts})}}</style><p></p>"
+        ),
+        viewport_width=1024,
+        viewport_height=768,
+    )
+    p6.paint(renderer.RasterBackend(1024, 768))
+    assert time.perf_counter() - t0 < 5.0

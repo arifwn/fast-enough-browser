@@ -51,7 +51,7 @@ from .intrinsic import (
     resolve_fit_content,
 )
 from .position import layout_positioned_tree
-from .replaced import compute_replaced_size
+from .replaced import compute_replaced_size, layout_marker_box
 from .table import layout_table_wrapper
 
 __all__ = ["layout_block_tree"]
@@ -2084,11 +2084,8 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
         if box.marker is not None and box.marker.is_outside:
             content_x = st.x + ox0 + st.bor_l + st.pad_l
             content_y = st.y + oy0 + st.bor_t + st.pad_t
-            marker_w = measurer.measure_width(box.marker.text, box.marker.style)
-            marker_h = measurer.line_height(box.marker.style)
-            marker_y = box.lines[0].rect.y if box.lines else content_y
-            box.marker.border_box = Rect(
-                content_x - marker_w, marker_y, marker_w, marker_h
+            _place_outside_marker(
+                box, content_x, content_y, st.content_w, st.definite_h, measurer
             )
 
     rst.first_line_baseline = first_bl
@@ -2105,6 +2102,36 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
         else:
             ctx.ib_baselines[id(root)] = rst.mar_t + border_h + rst.mar_b
     return frame
+
+
+def _place_outside_marker(
+    box: BlockBox,
+    content_x: float,
+    content_y: float,
+    content_w: float,
+    definite_h: float | None,
+    measurer: TextMeasurer,
+) -> None:
+    m = box.marker
+    if m is None or not m.is_outside:
+        return
+    if m.items:
+        items_w, above, below = layout_marker_box(m, content_w, definite_h, measurer)
+        m_fm = measurer.font_metrics(m.style)
+        baseline = (
+            box.lines[0].baseline if box.lines else content_y + max(m_fm.ascent, above)
+        )
+        m.border_box = Rect(
+            content_x - items_w - m.gap,
+            baseline - above,
+            items_w,
+            above + below,
+        )
+    else:
+        marker_w = measurer.measure_width(m.text, m.style)
+        marker_h = measurer.line_height(m.style)
+        marker_y = box.lines[0].rect.y if box.lines else content_y
+        m.border_box = Rect(content_x - marker_w, marker_y, marker_w, marker_h)
 
 
 def _frame(
@@ -2493,11 +2520,8 @@ def _frame(
             _shift_lines(box, content_x, content_y, pos_stack, ctx.tick)
 
         if box.marker is not None and box.marker.is_outside:
-            marker_w = measurer.measure_width(box.marker.text, box.marker.style)
-            marker_h = measurer.line_height(box.marker.style)
-            marker_y = box.lines[0].rect.y if box.lines else content_y
-            box.marker.border_box = Rect(
-                content_x - marker_w, marker_y, marker_w, marker_h
+            _place_outside_marker(
+                box, content_x, content_y, st.content_w, st.definite_h, measurer
             )
 
         child_blocks = [c for c in box.children if _is_block_level(c)]

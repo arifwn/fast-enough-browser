@@ -368,6 +368,54 @@ def _bench_layers() -> None:
         "1 box",
         768,
     )
+    time_page(
+        "50 nested",
+        (
+            "<div style='width:300px;height:300px;background:red;transform:rotate(1deg)'>"
+            * 50
+        )
+        + ("</div>" * 50),
+        "50 levels",
+        768,
+    )
+
+
+def _bench_content_images() -> None:
+    """Step 6d-2d: list-style-image markers and ::before gradients."""
+    png = renderer.encode_png(12, 12, bytes((40, 90, 160, 255)) * 144)
+    src = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+    cases = (
+        (
+            "list-style-image",
+            f"<style>ul{{margin:0 0 0 24px;padding:0}}li{{list-style-image:url({src})}}</style>"
+            + "<ul>"
+            + "<li>Item</li>" * 1000
+            + "</ul>",
+            "1,000 items",
+        ),
+        (
+            "::before grad",
+            "<style>p{margin:2px}p::before{display:inline-block;width:16px;height:16px;"
+            "content:linear-gradient(red,blue)}</style>" + "<p>x</p>" * 1000,
+            "1,000 boxes",
+        ),
+    )
+    for name, body, what in cases:
+        page = renderer.Page(
+            dom.parse(f"<!doctype html><body style=margin:0>{body}"),
+            viewport_width=1024.0,
+            viewport_height=768.0,
+        )
+        rows = int(page.content_size().height) + 1
+        page.display_list()
+
+        def run(page=page, rows=rows):
+            target = renderer.RasterBackend(1024, rows)
+            page.paint(target)
+            return target
+
+        elapsed, _ = _best_of(run)
+        print(f"Content {name + ':':17} {elapsed * 1000:7.2f} ms ({what}, 1024x{rows})")
 
 
 def _bench_effects() -> None:
@@ -811,6 +859,7 @@ def main(argv: list[str] | None = None) -> int:
     _bench_borders()
     _bench_effects()
     _bench_layers()
+    _bench_content_images()
 
     if args.profile or layout_t > cascade_t or text_t > cascade_t:
         print("\nProfiling layout + text render:")

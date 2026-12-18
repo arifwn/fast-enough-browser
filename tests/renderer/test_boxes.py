@@ -148,6 +148,27 @@ def test_marker_inside_and_custom_content() -> None:
     assert li_custom.marker.custom_content is True
 
 
+def test_content_with_alt_text_keeps_pseudo_and_marker_boxes() -> None:
+    html = """
+    <style>
+      p::before { content: "X" / "alt"; }
+      li::marker { content: "Y" / "alt"; }
+    </style>
+    <p>body</p>
+    <ul><li>item</li></ul>
+    """
+    root = _build(html)
+    body = root.children[0]
+    p, ul = body.children[0], body.children[1]
+    assert isinstance(p.children[0], renderer.InlineBox)
+    assert p.children[0].pseudo_element == "::before"
+    assert p.children[0].children[0].text == "X"
+    li = ul.children[0]
+    assert li.marker is not None
+    assert li.marker.text == "Y"
+    assert li.marker.custom_content is True
+
+
 @pytest.mark.parametrize(
     "display", ["table", "flex", "grid", "flow-root", "inline-block", "inline-flex"]
 )

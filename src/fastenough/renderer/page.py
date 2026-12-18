@@ -353,12 +353,14 @@ class Page:
         _LOG.debug("traceback of the failed image", exc_info=error)
         _drop_tracebacks(error)
 
-    def _load_image(self, src: str) -> Image | NaturalSize | None:
-        """The image of an ``<img>``, or the size of one that cannot be drawn."""
-        image = self._load_image_url(src, None)
+    def _load_image(
+        self, src: str, base: str | None = None
+    ) -> Image | NaturalSize | None:
+        """The image of an ``<img>`` or CSS ``url()``, or the size of an SVG."""
+        image = self._load_image_url(src, base)
         if image is not None or not self._svg_sizes:
             return image
-        resolved = self._resolve_image_url(src, None)
+        resolved = self._resolve_image_url(src, base)
         return None if resolved is None else self._svg_sizes.get(resolved)
 
     def resolver_for_width(self, width: float) -> css.StyleResolver:
@@ -404,6 +406,7 @@ class Page:
                 self.document,
                 resolver,
                 image_loader=self._load_image if load_images else None,
+                url_image_loader=self._load_image if load_images else None,
                 image_types=self._image_types(),
                 cells=isinstance(m, CellMeasurer),
                 ascii=isinstance(m, CellMeasurer) and m.ascii,

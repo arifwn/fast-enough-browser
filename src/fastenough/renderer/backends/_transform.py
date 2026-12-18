@@ -25,6 +25,7 @@ product, when nothing else is drawn between the two.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import replace
 
 from fastenough.utils.progress import _Work
@@ -87,6 +88,7 @@ class EndTurn:
 
 
 _END = EndTurn()
+_RUN = re.compile(rb"(.{4})\1*", re.DOTALL)
 
 
 def _near(value: float) -> float:
@@ -244,91 +246,211 @@ def _classify(t: Transform) -> tuple[Transform | None, Transform | None]:
     return rest, None if sx == sy == 1.0 else Transform.scale(sx, sy)
 
 
+class _Layer:
+    """An enclosing layer whose clip stack is non-empty."""
+
+    __slots__ = (
+        "inv",
+        "scopes",
+        "turn_inner",
+        "turn_map",
+        "turn_matrix",
+        "turn_start",
+    )
+
+    def __init__(
+        self,
+        inv: Transform | None,
+        turn_start: int = -1,
+        turn_matrix: Transform | None = None,
+        turn_inner: Transform | None = None,
+        turn_map: _Map | None = None,
+    ) -> None:
+        self.inv = inv
+        self.turn_start = turn_start
+        self.turn_matrix = turn_matrix
+        self.turn_inner = turn_inner
+        self.turn_map = turn_map
+        self.scopes: list[str] = []
+
+
 def lower(commands, work: _Work | None = None) -> list:
     """``commands`` with every ``PushTransform`` pair resolved (see the module
-    docstring)."""
+    docstring).
+
+    Nested transforms are composed and flattened into the enclosing layer so
+    each level's content is resampled at most once into the coordinate space it
+    is finally composited in. A ``Turn`` is only kept open as an enclosing
+    layer while a ``PushClip`` is open inside it.
+    """
     out: list = []
-    current: Transform | None = None  # applies to the commands being read
-    mapping: _Map | None = None
-    open_pairs: list[tuple[Transform | None, _Map | None, int]] = []
-    pushes = []  # number of groups and turns seen at each open turn
+    full: Transform | None = None
+    full_ok = True
+    transform_stack: list[tuple[Transform | None, bool]] = []
+    layers: list[_Layer] = [_Layer(None)]
+    pushes: list[tuple[int, int]] = []
     groups = turns = 0
+    singular_groups = singular_clips = 0
+
+    turn_start = -1
+    turn_matrix: Transform | None = None
+    turn_inner: Transform | None = None
+    turn_map: _Map | None = None
+
+    want_rel: Transform | None = None
+    want_turn: Transform | None = None
+    want_inner: Transform | None = None
+    want_map: _Map | None = None
+
+    def _update_want() -> None:
+        nonlocal want_rel, want_turn, want_inner, want_map
+        inv = layers[-1].inv
+        if inv is None:
+            want_rel = full
+        elif full is None:
+            want_rel = inv
+        else:
+            want_rel = inv @ full
+        if want_rel is None:
+            want_turn = want_inner = want_map = None
+        else:
+            want_turn, want_inner = _classify(want_rel)
+            want_map = None if want_inner is None else _Map(want_inner)
+
+    def _open_turn(
+        matrix: Transform, inner: Transform | None, mapping: _Map | None
+    ) -> None:
+        nonlocal turn_start, turn_matrix, turn_inner, turn_map, turns
+        turn_start = len(out)
+        turn_matrix = matrix
+        turn_inner = inner
+        turn_map = mapping
+        pushes.append((groups, turns))
+        turns += 1
+        out.append(Turn(matrix))
+
+    def _close_turn() -> None:
+        nonlocal turn_start, turn_matrix, turn_inner, turn_map
+        if turn_start < 0:
+            return
+        before = pushes.pop()
+        _close(out, turn_start, groups - before[0], turns - before[1] - 1)
+        turn_start = -1
+        turn_matrix = None
+        turn_inner = None
+        turn_map = None
+
     for at, cmd in enumerate(commands):
         if work is not None and not at & 255:
             work.tick()
         kind = type(cmd)
         if kind is PushTransform:
-            total = cmd.matrix if current is None else current @ cmd.matrix
-            turn, inner = _classify(total)
-            if turn is None:
-                open_pairs.append((current, mapping, -1))
-            else:
-                open_pairs.append((current, mapping, len(out)))
-                pushes.append((groups, turns))
-                turns += 1
-                out.append(Turn(turn))
-            current = inner
-            mapping = None if current is None else _Map(current)
+            transform_stack.append((full, full_ok))
+            full = cmd.matrix if full is None else full @ cmd.matrix
+            full_ok = full.inverse() is not None
+            if full_ok:
+                _update_want()
         elif kind is PopTransform:
-            if not open_pairs:
+            if not transform_stack:
                 continue
-            current, mapping, start = open_pairs.pop()
-            if start >= 0:
-                before = pushes.pop()
-                _close(out, start, groups - before[0], turns - before[1] - 1)
-        else:
-            if kind is PushGroup:
-                groups += 1
-            if mapping is None or kind is PopClip or kind is PushGroup:
-                out.append(cmd)
+            full, full_ok = transform_stack.pop()
+            if full_ok:
+                _update_want()
+        elif kind is PushGroup:
+            if not full_ok:
+                singular_groups += 1
                 continue
-            if kind is PopGroup:
-                out.append(cmd)
+            _close_turn()
+            layers[-1].scopes.append("group")
+            groups += 1
+            out.append(cmd)
+        elif kind is PopGroup:
+            if not full_ok and singular_groups:
+                singular_groups -= 1
                 continue
-            mapped = mapping.apply(cmd)
-            if mapped is None:
-                assert current is not None
-                turn = Turn(current)
-                out.append(turn)
-                out.append(cmd)
-                _close(out, len(out) - 2, 0, 0)
-                turns += 1
+            _close_turn()
+            if layers[-1].scopes and layers[-1].scopes[-1] == "group":
+                layers[-1].scopes.pop()
+            out.append(cmd)
+        elif kind is PushClip:
+            if not full_ok:
+                singular_clips += 1
+                continue
+            if want_turn is None:
+                _close_turn()
+                layers[-1].scopes.append("clip")
+                out.append(cmd if want_map is None else want_map.apply(cmd))
             else:
-                out.append(mapped)
-    while open_pairs:  # an unbalanced list
-        current, mapping, start = open_pairs.pop()
-        if start >= 0:
-            before = pushes.pop()
-            _close(out, start, groups - before[0], turns - before[1] - 1)
-    if any(c is None for c in out):
-        # Merged pairs left holes: renumber the ends.
-        kept: list = []
-        starts: list[tuple[Turn, int]] = []
-        for cmd in out:
-            if cmd is None:
+                if (
+                    turn_start < 0
+                    or turn_matrix != want_turn
+                    or turn_inner != want_inner
+                ):
+                    _close_turn()
+                    _open_turn(want_turn, want_inner, want_map)
+                out.append(cmd if turn_map is None else turn_map.apply(cmd))
+                t_inv = want_turn.inverse()
+                assert t_inv is not None
+                prev_inv = layers[-1].inv
+                new_inv = t_inv if prev_inv is None else t_inv @ prev_inv
+                layers.append(
+                    _Layer(new_inv, turn_start, turn_matrix, turn_inner, turn_map)
+                )
+                layers[-1].scopes.append("clip")
+                turn_start = -1
+                turn_matrix = None
+                turn_inner = None
+                turn_map = None
+                _update_want()
+        elif kind is PopClip:
+            if not full_ok and singular_clips:
+                singular_clips -= 1
                 continue
-            if type(cmd) is Turn:
-                starts.append((cmd, len(kept)))
-            elif cmd is _END:
-                turn, start = starts.pop()
-                turn.end, turn.length = len(kept), len(kept) - start
-            kept.append(cmd)
-        return kept
+            _close_turn()
+            out.append(cmd)
+            if layers[-1].scopes and layers[-1].scopes[-1] == "clip":
+                layers[-1].scopes.pop()
+            if len(layers) > 1 and not layers[-1].scopes:
+                frame = layers.pop()
+                turn_start = frame.turn_start
+                turn_matrix = frame.turn_matrix
+                turn_inner = frame.turn_inner
+                turn_map = frame.turn_map
+                _update_want()
+        else:
+            if not full_ok:
+                continue
+            mapped = cmd if want_map is None else want_map.apply(cmd)
+            if mapped is None:
+                assert want_rel is not None
+                if turn_start < 0 or turn_matrix != want_rel or turn_inner is not None:
+                    _close_turn()
+                    _open_turn(want_rel, None, None)
+                out.append(cmd)
+            elif want_turn is None:
+                _close_turn()
+                out.append(mapped)
+            else:
+                if (
+                    turn_start < 0
+                    or turn_matrix != want_turn
+                    or turn_inner != want_inner
+                ):
+                    _close_turn()
+                    _open_turn(want_turn, want_inner, want_map)
+                out.append(mapped)
+    _close_turn()
+    while len(layers) > 1:
+        frame = layers.pop()
+        turn_start = frame.turn_start
+        _close_turn()
     return out
 
 
 def _close(out: list, start: int, groups: int, turns: int) -> None:
-    """End the turn at ``out[start]``, merging a turn that is all it holds."""
+    """End the turn at ``out[start]``."""
     turn = out[start]
     turn.groups, turn.turns = groups, turns
-    child = out[start + 1] if len(out) > start + 1 else None
-    if type(child) is Turn and child.end == len(out) - 1:
-        merged = turn.matrix @ child.matrix
-        if merged.inverse() is not None:
-            turn.matrix = merged
-            turn.turns -= 1
-            out[start + 1] = None
-            out[child.end] = None
     turn.end = len(out)
     turn.length = len(out) - start
     out.append(_END)
@@ -359,10 +481,42 @@ def resample(
     out = bytearray(w * h * 4)
     if w <= 0 or h <= 0 or width <= 0 or height <= 0:
         return out
+    row = width * 4
+    sx0 = sx1 = sy0 = sy1 = 0
+    solid_px = b""
+    if width >= 4 and height >= 4:
+        mid_y = height // 2
+        mid_row = bytes(layer[mid_y * row : (mid_y + 1) * row])
+        best_len = 0
+        for m in _RUN.finditer(mid_row):
+            mlen = m.end() - m.start()
+            if mlen > best_len:
+                best_len = mlen
+                sx0, sx1 = m.start() // 4, m.end() // 4
+                solid_px = m.group(1)
+        if sx1 - sx0 >= 16:
+            span = solid_px * (sx1 - sx0)
+            sy0 = mid_y
+            while (
+                sy0 > 0
+                and layer[(sy0 - 1) * row + sx0 * 4 : (sy0 - 1) * row + sx1 * 4] == span
+            ):
+                sy0 -= 1
+            sy1 = mid_y + 1
+            while (
+                sy1 < height
+                and layer[sy1 * row + sx0 * 4 : sy1 * row + sx1 * 4] == span
+            ):
+                sy1 += 1
+            if sy1 - sy0 < 4:
+                sx0 = sx1 = sy0 = sy1 = 0
+        else:
+            sx0 = sx1 = 0
+    if sx0 == 0 and sy0 == 0 and sx1 == width and sy1 == height and solid_px[3] == 0:
+        return out
     # A transparent pixel all round: sampling needs no bounds checks.
     pw, ph = width + 2, height + 2
     padded = bytearray(pw * ph * 4)
-    row = width * 4
     for j in range(height):
         at = ((j + 1) * pw + 1) * 4
         padded[at : at + row] = layer[j * row : (j + 1) * row]
@@ -392,35 +546,70 @@ def resample(
             elif not 0.0 <= start < limit:
                 last = 0
         base = j * w
-        u += first * du
-        v += first * dv
-        for i in range(first, last):
-            if 0.0 <= u < pw - 1 and 0.0 <= v < ph - 1:
-                iu, iv = int(u), int(v)
-                at = iv * pw + iu
-                p = source[at]
-                q = source[at + 1]
-                r = source[at + pw]
-                s = source[at + pw + 1]
-                if p == q == r == s:
-                    target[base + i] = p
-                else:
-                    fx, fy = u - iu, v - iv
-                    if kx > 1.0:
-                        fx = min(1.0, max(0.0, (fx - 0.5) * kx + 0.5))
-                    if ky > 1.0:
-                        fy = min(1.0, max(0.0, (fy - 0.5) * ky + 0.5))
-                    wx, wy = int(fx * 64.0 + 0.5), int(fy * 64.0 + 0.5)
-                    key = (p, q, r, s, wx, wy)
-                    value = memo.get(key)
-                    if value is None:
-                        _mix(data, at * 4, pw * 4, wx, wy, pack)
-                        value = word[0]
-                        if len(memo) < 1 << 16:
-                            memo[key] = value
-                    target[base + i] = value
-            u += du
-            v += dv
+        if sx1 - sx0 >= 2 and sy1 - sy0 >= 2 and first < last:
+            inf, inl = first, last
+            u_lo, u_hi = float(sx0 + 1), float(sx1)
+            v_lo, v_hi = float(sy0 + 1), float(sy1)
+            for start, step, lo, hi in ((u, du, u_lo, u_hi), (v, dv, v_lo, v_hi)):
+                if step > 1e-12 or step < -1e-12:
+                    a, b = (lo - start) / step, (hi - start) / step
+                    if a > b:
+                        a, b = b, a
+                    inf = max(inf, math.ceil(max(-1.0, min(a, w + 1.0))))
+                    inl = min(inl, math.floor(max(-1.0, min(b, w + 1.0))) + 1)
+                elif not (lo <= start < hi):
+                    inl = 0
+            while inf < inl:
+                uu, vv = u + inf * du, v + inf * dv
+                if u_lo <= uu < u_hi and v_lo <= vv < v_hi:
+                    break
+                inf += 1
+            while inl > inf:
+                uu, vv = u + (inl - 1) * du, v + (inl - 1) * dv
+                if u_lo <= uu < u_hi and v_lo <= vv < v_hi:
+                    break
+                inl -= 1
+            if inl > inf:
+                if solid_px[3]:
+                    out[(base + inf) * 4 : (base + inl) * 4] = solid_px * (inl - inf)
+                spans = ((first, inf), (inl, last))
+            else:
+                spans = ((first, last),)
+        else:
+            spans = ((first, last),)
+        u0, v0 = u, v
+        for s_first, s_last in spans:
+            if s_first >= s_last:
+                continue
+            u = u0 + s_first * du
+            v = v0 + s_first * dv
+            for i in range(s_first, s_last):
+                if 0.0 <= u < pw - 1 and 0.0 <= v < ph - 1:
+                    iu, iv = int(u), int(v)
+                    at = iv * pw + iu
+                    p = source[at]
+                    q = source[at + 1]
+                    r = source[at + pw]
+                    s = source[at + pw + 1]
+                    if p == q == r == s:
+                        target[base + i] = p
+                    else:
+                        fx, fy = u - iu, v - iv
+                        if kx > 1.0:
+                            fx = min(1.0, max(0.0, (fx - 0.5) * kx + 0.5))
+                        if ky > 1.0:
+                            fy = min(1.0, max(0.0, (fy - 0.5) * ky + 0.5))
+                        wx, wy = int(fx * 64.0 + 0.5), int(fy * 64.0 + 0.5)
+                        key = (p, q, r, s, wx, wy)
+                        value = memo.get(key)
+                        if value is None:
+                            _mix(data, at * 4, pw * 4, wx, wy, pack)
+                            value = word[0]
+                            if len(memo) < 1 << 16:
+                                memo[key] = value
+                        target[base + i] = value
+                u += du
+                v += dv
     return out
 
 

@@ -202,6 +202,7 @@ def layout_content(
         measurer,
         st.resolved_align,
         force_wrap=force_wrap,
+        containing_height=st.definite_h if st.box is box else None,
         **inline_args,
     )
     if not isinstance(box, ControlBox):

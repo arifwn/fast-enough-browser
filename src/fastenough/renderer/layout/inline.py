@@ -32,7 +32,7 @@ from ..boxes import (
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
 from .float import FloatEnv, logical_float_side
-from .replaced import compute_replaced_size
+from .replaced import compute_replaced_size, layout_marker_box
 from .text import (
     COLLAPSIBLE,
     apply_text_transform,
@@ -187,6 +187,7 @@ def _align_line(
     measurer: TextMeasurer,
     extents_cache: dict[int, tuple[float, float]],
     inline_block_baselines: Mapping[int, float] | None,
+    min_above: float = 0.0,
 ) -> tuple[float, float, dict[int, float], list[float]]:
     """Place the boxes of one line by ``vertical-align``.
 
@@ -206,6 +207,7 @@ def _align_line(
         return ext
 
     above, below = extents(block_style)
+    above = max(above, min_above)
     # [highest top, lowest bottom, "top" or "bottom", shift] around the
     # group's baseline; group 0 is the strut's. Chrome moves a group by the
     # shift its box had in its parent's group, after the line is sized.
@@ -302,6 +304,7 @@ def _flush_line(
     extents_cache: dict[int, tuple[float, float]] | None = None,
     inline_block_baselines: Mapping[int, float] | None = None,
     x_shift: float = 0.0,
+    min_above: float = 0.0,
 ) -> tuple[LineBox, float]:
     """Finalize one ``LineBox`` at vertical offset ``y`` with alignment applied."""
     # Trim trailing collapsible spaces (even if followed by inline_end chrome).
@@ -326,6 +329,7 @@ def _flush_line(
         bext = _inline_box_extents(block_style, measurer)
         extents_cache[bsid] = bext
     max_above, max_below = bext
+    max_above = max(max_above, min_above)
     total_w = 0.0
     seen_styles: set[int] = {bsid}
     # Whether ``vertical-align`` moves anything, which is the uncommon case.
@@ -401,6 +405,7 @@ def _flush_line(
             measurer,
             extents_cache,
             inline_block_baselines,
+            min_above=min_above,
         )
 
     line_h = max(0.0, max_above + max_below)
@@ -731,6 +736,7 @@ def layout_inline(
     floats: FloatEnv | None = None,
     static_pos: dict[int, tuple[float, float]] | None = None,
     tick: Callable[[], object] | None = None,
+    containing_height: float | None = None,
 ) -> float:
     """Lay out ``block``'s inline children into ``block.lines``.
 
@@ -751,6 +757,7 @@ def layout_inline(
             floats=floats,
             static_pos=static_pos,
             tick=tick,
+            containing_height=containing_height,
         )
     args = (block, content_width, measurer, resolved_align)
     options: dict[str, Any] = {
@@ -759,6 +766,7 @@ def layout_inline(
         "floats": floats,
         "static_pos": static_pos,
         "tick": tick,
+        "containing_height": containing_height,
     }
     first = _Breaks()
     height = _break_lines(*args, **options, breaks=first)
@@ -792,6 +800,7 @@ def _break_lines(
     static_pos: dict[int, tuple[float, float]] | None = None,
     tick: Callable[[], object] | None = None,
     breaks: _Breaks | None = None,
+    containing_height: float | None = None,
 ) -> float:
     """Break ``block``'s inline children into ``block.lines``.
 
@@ -808,6 +817,12 @@ def _break_lines(
     if not inline_items:
         block.lines = []
         return 0.0
+
+    outside_marker_above = 0.0
+    if block.marker is not None and block.marker.is_outside and block.marker.items:
+        _, outside_marker_above, _ = layout_marker_box(
+            block.marker, content_width, containing_height, measurer
+        )
 
     raw_indent = block.style["text-indent"]
     text_indent = measurer.snap_inline(_resolve_length_pct(raw_indent, content_width))
@@ -925,6 +940,7 @@ def _break_lines(
                 extents_cache=extents_cache,
                 inline_block_baselines=inline_block_baselines,
                 x_shift=band_left,
+                min_above=outside_marker_above if not lines else 0.0,
             )
             if floats is None:
                 break
@@ -1264,12 +1280,62 @@ def _break_lines(
             prev_char = ""
             continue
 
+        if isinstance(box, MarkerBox) and box.items:
+            layout_marker_box(box, content_width, containing_height, measurer)
+            parent_wrap = is_wrapping(ancestors[-1].style if ancestors else block.style)
+            for m_item in box.items:
+                if isinstance(m_item, ReplacedBox):
+                    if parent_wrap:
+                        _commit_run()
+                    gap_r = box.gap
+                    m_item.margin = Edges(0.0, gap_r, 0.0, 0.0)
+                    total_w = m_item.border_box.width + gap_r
+                    run_items.append(
+                        _LineItem(
+                            "",
+                            total_w,
+                            m_item.style,
+                            m_item,
+                            ancestors,
+                            is_space=False,
+                            kind="replaced",
+                        )
+                    )
+                    run_width += total_w
+                    if parent_wrap:
+                        _commit_run()
+                elif isinstance(m_item, str) and m_item:
+                    iw = measurer.measure_width(m_item, box.style)
+                    run_items.append(
+                        _LineItem(
+                            m_item,
+                            iw,
+                            box.style,
+                            box,
+                            ancestors,
+                            is_space=False,
+                        )
+                    )
+                    run_width += iw
+            prev_was_space = False
+            prev_char = ""
+            continue
+
         if isinstance(box, ReplacedBox):
             parent_wrap = is_wrapping(ancestors[-1].style if ancestors else block.style)
             if parent_wrap:
                 _commit_run()
             rstyle = box.style
-            rep_w, rep_h = compute_replaced_size(box, content_width, None, measurer)
+            if box.is_content_item and box.gradient is not None:
+                rep_w, rep_h = compute_replaced_size(
+                    box,
+                    content_width,
+                    containing_height,
+                    measurer,
+                    default_size=(content_width, containing_height or 0.0),
+                )
+            else:
+                rep_w, rep_h = compute_replaced_size(box, content_width, None, measurer)
             pad_l = max(
                 0.0,
                 measurer.snap_inline(

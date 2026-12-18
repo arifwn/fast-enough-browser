@@ -546,6 +546,8 @@ def _format_marker_fragment_text(
 
 
 def _has_quote_keyword(content: Any) -> bool:
+    if isinstance(content, values.ContentWithAlt):
+        content = content.items
     if not isinstance(content, tuple):
         return False
     for item in content:
