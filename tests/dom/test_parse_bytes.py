@@ -161,6 +161,7 @@ def test_parse_bytes_errors_and_buffer_types():
     assert doc.query_selector("p").text_content == "é"
 
 
+@pytest.mark.slow
 def test_10mb_prescan_stops_at_1024_and_reparses_once():
     # 10 MB of comments before a meta tag: prescan must stop at 1024 bytes,
     # and the parse + single re-parse must finish in linear time.

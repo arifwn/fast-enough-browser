@@ -816,6 +816,7 @@ def _resolve_many_layers(count):
     style.cascaded_values(E("p"))
 
 
+@pytest.mark.slow
 def test_many_layer_statements_scale_roughly_linearly():
     small = _best_time(lambda: _resolve_many_layers(2500))
     large = _best_time(lambda: _resolve_many_layers(10_000))
@@ -839,6 +840,7 @@ def _revert_chain_anonymous(count):
     return resolver(user_agent=(), author=parsed)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "build", [_revert_chain_named, _revert_chain_anonymous], ids=["named", "anonymous"]
 )
@@ -849,6 +851,7 @@ def test_a_revert_layer_chain_in_every_layer_scales_roughly_linearly(build):
     assert large < small * 12 + 0.2
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "build", [_revert_chain_named, _revert_chain_anonymous], ids=["named", "anonymous"]
 )
@@ -858,6 +861,7 @@ def test_a_revert_layer_chain_across_40000_layers_resolves_quickly(build):
     assert _best_time(lambda: style.cascaded_values(E("p")), runs=2) < 1.0
 
 
+@pytest.mark.slow
 def test_one_element_across_10000_layers_resolves():
     source = " ".join(
         f"@layer l{index} {{ p {{ color: red; margin-top: {index}px }} }}"

@@ -710,6 +710,7 @@ def test_cut_at_every_byte(name: str) -> None:
             _same(image, complete)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("name", ["size16x16", "restart3", "scans2", "q16bit"])
 def test_flipped_bytes(name: str) -> None:
     data = _insert(_read(name), _exif(6, "little"))
@@ -1101,6 +1102,7 @@ def test_oversized_progressive_dimensions_are_rejected_before_allocating() -> No
         assert peak < 1_000_000
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("name", ["p-size16x16", "p-restart1", "p-deep"])
 def test_cut_progressive_at_every_byte(name: str) -> None:
     data = _insert(_read(name), _exif(1, "big"))
@@ -1111,6 +1113,7 @@ def test_cut_progressive_at_every_byte(name: str) -> None:
             _same(image, complete)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "name", ["p-size16x16", "p-restart3", "p-deep", "p-spectral", "p-separate"]
 )

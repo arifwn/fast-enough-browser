@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from fastenough import css, dom
 from fastenough.renderer.boxes import BlockBox, ReplacedBox, TextBox, build_box_tree
 from fastenough.renderer.images import Image
@@ -839,6 +841,7 @@ def test_maximize_tracks_redone_at_max_height() -> None:
     assert (g["g"][3], g["a"][3], g["b"][3]) == (120.0, 60.0, 60.0)
 
 
+@pytest.mark.slow
 def test_grid_placement_never_fails_at_the_limit() -> None:
     from fastenough import renderer
 
@@ -888,6 +891,7 @@ def _walk(box):
         stack.extend(getattr(cur, "children", None) or [])
 
 
+@pytest.mark.slow
 def test_random_grid_pages_terminate_in_subprocess() -> None:
     import subprocess
     import sys

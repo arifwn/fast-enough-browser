@@ -588,6 +588,7 @@ def test_resolver_honours_disabled_and_media_on_root_sheets():
     assert toggled_resolver.matched_rules(p) == []
 
 
+@pytest.mark.slow
 def test_adversarial_10000_style_elements():
     styles = "".join("<style>p { color: red; }</style>" for _ in range(10_000))
     doc = dom.parse(f"<!doctype html><head>{styles}</head><p>hi</p>")
@@ -672,6 +673,7 @@ def test_adversarial_10000_deep_tree():
     assert len(sheets) == 1
 
 
+@pytest.mark.slow
 def test_adversarial_1mb_page_linear_time():
     chunk = "<div><span>text</span></div>" * 35_000  # ~1 MB
     doc = dom.parse(f"<!doctype html><style>p {{ color: red; }}</style>{chunk}")

@@ -12,7 +12,7 @@ The base install has no UI dependency: the terminal shell is stdlib only (ADR 00
 
 - Python 3.15.2, pinned in the committed `.tool-versions` (asdf/mise). `.venv/bin/python` is a symlink into the asdf 3.15.2 install, so the venv only works when that asdf version is installed.
 - There are no runtime dependencies (`dependencies = []` in `pyproject.toml`, `requires-python = ">=3.11"`). The core modules are standard library only (ADR 0002), enforced by `tests/test_dependencies.py`. Do not add a runtime dependency without a new ADR.
-- Dev tools live in PEP 735 dependency groups in `pyproject.toml`: `test` (pytest), `lint` (ruff), and `dev` (both). Installing groups needs pip >= 25.1.
+- Dev tools live in PEP 735 dependency groups in `pyproject.toml`: `test` (pytest, pytest-xdist), `lint` (ruff), and `dev` (both). Installing groups needs pip >= 25.1.
 - `lxml` and `cssselect` were removed (rationale in `docs/modules/dom.md`): HTML is parsed with our own WHATWG tokenizer and tree builder, and selectors are matched by `fastenough.css.selectors`. `html5lib`, `six` and `webencodings` were removed earlier (unused, html5lib unmaintained since 2020).
 
 ```sh
@@ -31,7 +31,8 @@ python -m venv .venv                  # only needed if .venv is missing
 
 ```sh
 python -m fastenough.browser [URL]    # run the app (same as `python -m fastenough` and `feb`)
-.venv/bin/pytest                      # run all tests
+.venv/bin/pytest -m "not slow"        # fast subset, about 2 minutes: run this while working
+.venv/bin/pytest -n auto              # whole suite on every core, about 10 minutes: checkpoints only
 .venv/bin/pytest tests/dom/test_element.py::test_invalid_selector_raises  # one test
 .venv/bin/ruff check .                # lint
 .venv/bin/ruff format .               # format
@@ -45,7 +46,7 @@ python -m fastenough.browser [URL]    # run the app (same as `python -m fastenou
 
 Spec pages are large (the HTML Standard's parsing page is about 870 KB, roughly 200k tokens), so do not load one whole. `tools/spec_section.py` prints only the sections you name, from the anchor to the next heading. The default page is the HTML parsing page; use `--page URL` for another (for example `https://dom.spec.whatwg.org/`) and `--list SUBSTRING` to find anchor ids. Downloads are cached in the system temporary directory. A section without inner headings, such as `parsing-main-inbody`, still prints in full.
 
-Run `pytest`, `ruff check .` and `ruff format --check .` before considering a change done.
+Before considering a change done, run the test files of the code you changed (slow tests included), `pytest -m "not slow"`, `ruff check .` and `ruff format --check .`. Do not run the whole suite (about 25 minutes on one core); it runs at checkpoints, when commits are reviewed and before a push, with `pytest -n auto`, where a timing failure is rerun alone with `--lf` before it counts. Mark any new test that takes about a second or more with `@pytest.mark.slow`.
 
 ## Testing
 

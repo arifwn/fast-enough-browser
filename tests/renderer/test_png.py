@@ -529,6 +529,7 @@ def test_decode_png_decompression_bomb_fails_fast() -> None:
     assert dt < 0.2
 
 
+@pytest.mark.slow
 def test_decode_png_1024x768_photo_like_speed() -> None:
     w, h = 1024, 768
     rgba = bytearray(w * h * 4)

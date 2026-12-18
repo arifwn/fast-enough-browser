@@ -6,6 +6,8 @@ import base64
 import random
 import time
 
+import pytest
+
 from fastenough import dom, renderer
 from fastenough.renderer.display_list import DrawText, FillRect
 from fastenough.renderer.fonts.bitmap import BitmapFontMeasurer
@@ -728,6 +730,7 @@ def test_floated_img_empty_alt_generates_nothing() -> None:
     assert p.lines[0].rect.y == 0.0
 
 
+@pytest.mark.slow
 def test_random_float_pages_terminate_fast() -> None:
     rng = random.Random(20260410)
     float_sides = ["left", "right", "inline-start", "inline-end"]

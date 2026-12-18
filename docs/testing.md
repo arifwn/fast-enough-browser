@@ -15,6 +15,7 @@ This document describes how `fastenough` is tested. It follows common practice i
 | Tool | Purpose | Status |
 | --- | --- | --- |
 | [pytest](https://docs.pytest.org/) | Test runner and framework. | In use (`test` dependency group) |
+| [pytest-xdist](https://pytest-xdist.readthedocs.io/) | Runs the suite on several cores (`-n auto`). | In use (`test` dependency group) |
 | [coverage.py](https://coverage.readthedocs.io/) via [pytest-cov](https://pytest-cov.readthedocs.io/) | Line and branch coverage. | Planned |
 | [Hypothesis](https://hypothesis.readthedocs.io/) | Property-based testing for parsers, serializers and value conversion. | Planned |
 | [nox](https://nox.thea.codes/) | Run tests, lint and docs checks in fresh virtualenvs across Python versions. | Planned |
@@ -127,7 +128,7 @@ Markers are registered under `[tool.pytest]` `markers` in `pyproject.toml`. With
 | Marker | Meaning | Run by default |
 | --- | --- | --- |
 | `conformance` | Generated from an external conformance suite (html5lib-tests, css-parsing-tests, Test262). | Yes |
-| `slow` | Takes more than about a second (large conformance suites, benchmarks used as tests). | Yes, deselect locally with `-m "not slow"` |
+| `slow` | Takes about a second or more (large conformance suites, adversarial and scaling tests, benchmarks used as tests). Mark the whole test function when any of its cases is that slow. | Yes, deselect with `-m "not slow"` |
 
 Planned marker:
 
@@ -203,14 +204,21 @@ pytest                                   # whole suite
 pytest tests/dom                         # one module
 pytest tests/dom/test_element.py::test_invalid_selector_raises   # one test
 pytest -k selector                       # by name
-pytest -m "not slow"                     # skip slow tests
+pytest -m "not slow"                     # skip slow tests (about 2 minutes)
+pytest -n auto                           # whole suite on every core (about 10 minutes)
 pytest -x --lf                           # stop at first failure, rerun last failures
 pytest --cov                             # with coverage (planned)
 nox                                      # all sessions in clean environments (planned)
 nox -s tests-3.11                        # one session (planned)
 ```
 
-Before a change is done: `pytest`, `ruff check .` and `ruff format --check .` all pass.
+The whole suite takes about 25 minutes on one core, almost all of it in the few hundred tests marked `slow`, so it is not run after every change:
+
+- **During work and before a change is done:** the test files of the code you changed (slow ones included), `pytest -m "not slow"`, `ruff check .` and `ruff format --check .`.
+- **At checkpoints** (reviewing a commit or a batch of them, before a push): the whole suite, `pytest -n auto`. Scaling tests assert wall-clock limits, and parallel workers slow each other down, so rerun a timing failure alone (`pytest --lf`) before treating it as a bug.
+- **When a release is cut:** the whole suite on each supported Python version, one process at a time (`CONTRIBUTING.md`, "Releasing").
+
+A new test that takes about a second or more gets `@pytest.mark.slow`; `pytest --durations=20` shows the slowest ones.
 
 ## nox and CI (planned)
 
@@ -227,5 +235,4 @@ GitHub Actions calls `nox` on Linux, macOS and Windows, so CI and local runs use
 
 ## Open questions
 
-- **Test runtime budget.** As conformance suites grow, decide whether the default `pytest` run includes them all, or whether a fast subset runs by default and the rest in nox and CI. Running tests in parallel with `pytest-xdist` is the usual answer once the suite gets slow.
 - **Benchmarks.** Parser speed is tracked with `tools/bench_parse.py`, kept out of the default test run. Layout speed will need a similar script once layout exists, likely with `pytest-benchmark`.

@@ -309,6 +309,7 @@ def test_controls_in_a_line():
     assert area.rect.bottom - line.baseline == pytest.approx(0, abs=0.01)
 
 
+@pytest.mark.slow
 def test_a_deep_nest_of_spans():
     html = "<span style='vertical-align:1px'>a " * 2000
     lines = _lines(html, 800)
@@ -433,6 +434,7 @@ def test_text_mode_snaps_spacing(html, rows):
     assert _text(html).strip("\n") == rows
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("value", ["1e308px", "-1e308px", "1e300%", "1e8px"])
 @pytest.mark.parametrize("name", ["letter-spacing", "word-spacing"])
 def test_a_huge_spacing_renders(name, value):

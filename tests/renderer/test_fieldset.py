@@ -541,6 +541,7 @@ def test_text_mode_gives_the_border_and_the_legend_their_own_rows():
 # Hostile input
 
 
+@pytest.mark.slow
 def test_deeply_nested_fieldsets():
     html = "<fieldset><legend>a</legend>" * 2000
     start = time.perf_counter()

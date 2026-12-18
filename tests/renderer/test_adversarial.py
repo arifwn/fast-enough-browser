@@ -14,6 +14,7 @@ import pytest
 from fastenough import dom, renderer
 
 
+@pytest.mark.slow
 def test_deep_nesting_10000_divs() -> None:
     html = "<div>" * 10_000 + "deep" + "</div>" * 10_000
     doc = dom.parse(html)
@@ -21,6 +22,7 @@ def test_deep_nesting_10000_divs() -> None:
     assert "deep" in grid.to_string()
 
 
+@pytest.mark.slow
 def test_100000_word_paragraph() -> None:
     words = " ".join(["word"] * 100_000)
     doc = dom.parse(f"<p>{words}</p>")
@@ -29,6 +31,7 @@ def test_100000_word_paragraph() -> None:
     assert out.count("word") == 100_000
 
 
+@pytest.mark.slow
 def test_10000_sibling_paragraphs() -> None:
     body = "".join("<p>hi</p>" for _ in range(10_000))
     doc = dom.parse(body)
@@ -36,6 +39,7 @@ def test_10000_sibling_paragraphs() -> None:
     assert grid.to_string().count("hi") == 10_000
 
 
+@pytest.mark.slow
 def test_10000_list_items() -> None:
     items = "".join("<li>item</li>" for _ in range(10_000))
     doc = dom.parse(f"<ol style='padding-left:64px'>{items}</ol>")
@@ -86,6 +90,7 @@ def test_layout_and_text_render_scale_linearly() -> None:
     assert large_t < small_t * 6.0, f"4x elements took {large_t / small_t:.2f}x as long"
 
 
+@pytest.mark.slow
 def test_50000_inline_elements_without_spaces() -> None:
     body = "".join("<b>a</b>" for _ in range(50_000))
     doc = dom.parse(f"<p>{body}</p>")
@@ -93,6 +98,7 @@ def test_50000_inline_elements_without_spaces() -> None:
     assert grid.to_string().count("a") == 50_000
 
 
+@pytest.mark.slow
 def test_100000_char_cjk_paragraph() -> None:
     text = "漢" * 100_000
     doc = dom.parse(f"<p>{text}</p>")
@@ -125,6 +131,7 @@ def test_one_wide_line_on_a_long_page_stays_linear_in_cells() -> None:
     assert sum(len(row) for row in grid.rows) < 80 * len(grid.rows) + 2 * n
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "style",
     [
@@ -162,6 +169,7 @@ def test_raster_backend_1e9px_box_bounded_and_fast(style: str) -> None:
     assert dt < 0.5, f"1e9px raster took {dt:.3f}s"
 
 
+@pytest.mark.slow
 def test_deep_nesting_10000_divs_raster() -> None:
     html = "<div>" * 10_000 + "deep" + "</div>" * 10_000
     page = renderer.Page(dom.parse(html), viewport_width=1024)
@@ -170,6 +178,7 @@ def test_deep_nesting_10000_divs_raster() -> None:
     assert len(buf.rgba) == 1024 * 768 * 4
 
 
+@pytest.mark.slow
 def test_100000_word_paragraph_raster() -> None:
     words = " ".join(["word"] * 100_000)
     page = renderer.Page(dom.parse(f"<p>{words}</p>"), viewport_width=1024)
@@ -282,6 +291,7 @@ def test_1e9px_image_bounded_in_both_backends() -> None:
     assert buf.rgba[0:4] == bytearray((255, 0, 0, 255))
 
 
+@pytest.mark.slow
 def test_decode_png_scales_linearly_with_area() -> None:
     def make_png(w: int, h: int) -> bytes:
         rgba = bytes((i & 0xFF) for i in range(w * h * 4))
@@ -295,6 +305,7 @@ def test_decode_png_scales_linearly_with_area() -> None:
     )
 
 
+@pytest.mark.slow
 def test_cellart_scales_linearly_with_cells() -> None:
     from fastenough.renderer.backends.cellart import render_image_cells
     from fastenough.renderer.images import Image
@@ -347,6 +358,7 @@ def test_1000_placements_sharing_one_image_transmits_once_in_kitty() -> None:
     assert out.count(b"a=p") == 999
 
 
+@pytest.mark.slow
 def test_terminal_encoders_scale_linearly_with_pixels() -> None:
     from fastenough.renderer.images import Image
     from fastenough.renderer.terminal import encode_kitty, encode_sixel
@@ -379,6 +391,7 @@ def test_terminal_encoders_scale_linearly_with_pixels() -> None:
     )
 
 
+@pytest.mark.slow
 def test_hostile_presentational_numbers_render():
     """Huge attribute numbers parse as errors or clamp; both backends finish."""
     import time
@@ -403,6 +416,7 @@ def test_hostile_presentational_numbers_render():
     assert time.perf_counter() - start < 10
 
 
+@pytest.mark.slow
 def test_10000_nested_inline_blocks_and_bfcs() -> None:
     ib_html = "<div style='display:inline-block'>" * 10_000 + "ok" + "</div>" * 10_000
     doc_ib = dom.parse(ib_html)
@@ -693,6 +707,7 @@ def test_hostile_position_values_bounded() -> None:
     assert len(grid.rows) <= 200
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("wrap_mode", ["nowrap", "wrap"])
 def test_10000_flex_items_in_one_row_linear(wrap_mode: str) -> None:
     def make_doc(n: int) -> dom.Document:
@@ -718,6 +733,7 @@ def test_10000_flex_items_in_one_row_linear(wrap_mode: str) -> None:
     run(make_doc(10_000))
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("mode", ["row", "column", "alternating"])
 def test_10000_nested_flex_containers_linear(mode: str) -> None:
     def make_doc(n: int) -> dom.Document:
@@ -756,6 +772,7 @@ def test_10000_nested_flex_containers_linear(mode: str) -> None:
     assert "leaf" in grid.to_string()
 
 
+@pytest.mark.slow
 def test_10000_flex_items_random_order_and_z_index_linear() -> None:
     import random
 
@@ -890,6 +907,7 @@ def test_10000_nested_tables_linear() -> None:
     assert "leaf" in grid.to_string()
 
 
+@pytest.mark.slow
 def test_2000_rows_colspan_1000_and_1000_cells_rowspan_65534_bounded() -> None:
     t0 = time.monotonic()
     rows_cs = '<tr><td colspan="1000">x</td></tr>' * 2_000
@@ -979,6 +997,7 @@ def test_hostile_table_values_bounded_and_finite() -> None:
     assert len(grid.rows) <= 200
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("flow", ["row", "row dense"])
 def test_grid_auto_placed_items_scale_linearly(flow: str) -> None:
     def make_doc(n: int) -> dom.Document:
@@ -1002,6 +1021,7 @@ def test_grid_auto_placed_items_scale_linearly(flow: str) -> None:
     run(make_doc(10_000))
 
 
+@pytest.mark.slow
 def test_grid_auto_fill_scales_linearly() -> None:
     def make_doc(n: int) -> dom.Document:
         items = "".join(f"<div>{i}</div>" for i in range(n))
@@ -1024,6 +1044,7 @@ def test_grid_auto_fill_scales_linearly() -> None:
     run(make_doc(10_000))
 
 
+@pytest.mark.slow
 def test_nested_grids_scale_linearly() -> None:
     def make_doc(n: int) -> dom.Document:
         open_tags = '<div style="display:grid;grid-template-columns:1fr">' * n
@@ -1045,6 +1066,7 @@ def test_nested_grids_scale_linearly() -> None:
     run(make_doc(10_000))
 
 
+@pytest.mark.slow
 def test_grid_random_spans_and_order_scale_linearly() -> None:
     import random
 
@@ -1143,6 +1165,7 @@ def _grid_scaling(make_html, small_n: int, large_n: int, label: str, width=400.0
     assert large_t < small_t * 8.0, f"4x {label} took {large_t / small_t:.2f}x as long"
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("axis", ["row", "column"])
 def test_grid_huge_spans_placement_scales_linearly(axis: str) -> None:
     # Three items spanning N lines of the primary axis in a 2-track grid.
@@ -1159,6 +1182,7 @@ def test_grid_huge_spans_placement_scales_linearly(axis: str) -> None:
     _grid_scaling(lambda n: html(n), 2_500, 10_000, f"span-N ({axis})")
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("axis", ["row", "column"])
 def test_grid_many_big_spans_placement_scales_linearly(axis: str) -> None:
     flow = "row" if axis == "row" else "column"
@@ -1174,6 +1198,7 @@ def test_grid_many_big_spans_placement_scales_linearly(axis: str) -> None:
     _grid_scaling(html, 500, 2_000, f"span-100 items ({axis})")
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("axis", ["row", "column"])
 def test_grid_dense_locked_items_scale_linearly(axis: str) -> None:
     # Items locked to a secondary line in dense flow restart at line 0.
@@ -1187,6 +1212,7 @@ def test_grid_dense_locked_items_scale_linearly(axis: str) -> None:
     _grid_scaling(html, 1_000, 4_000, f"dense locked items ({axis})")
 
 
+@pytest.mark.slow
 def test_grid_dense_primary_locked_items_scale_linearly() -> None:
     def html(n: int) -> str:
         item = '<div style="grid-row:1">x</div>'
@@ -1220,6 +1246,7 @@ def _tile_jpeg(data: bytes, copies: int) -> bytes:
     return bytes(tiled)
 
 
+@pytest.mark.slow
 def test_decode_jpeg_scales_linearly_with_area() -> None:
     photo = (Path(__file__).parent / "data" / "jpeg" / "photo.jpg").read_bytes()
     small = _tile_jpeg(photo, 1)
@@ -1231,6 +1258,7 @@ def test_decode_jpeg_scales_linearly_with_area() -> None:
     )
 
 
+@pytest.mark.slow
 def test_decode_progressive_jpeg_scales_linearly_with_area() -> None:
     photo = (Path(__file__).parent / "data" / "jpeg" / "p-photo.jpg").read_bytes()
     small = _tile_jpeg(photo, 1)
@@ -1274,6 +1302,7 @@ def _literal_gif(width: int, height: int, frames: int = 1) -> bytes:
     return header + bytes(image) + (control + bytes(image)) * (frames - 1) + b";"
 
 
+@pytest.mark.slow
 def test_decode_gif_scales_linearly_with_area() -> None:
     small = _literal_gif(256, 128, frames=2)
     large = _literal_gif(256, 512, frames=2)
@@ -1284,6 +1313,7 @@ def test_decode_gif_scales_linearly_with_area() -> None:
     )
 
 
+@pytest.mark.slow
 def test_decode_gif_scales_linearly_with_frames() -> None:
     small = _literal_gif(16, 16, frames=500)
     large = _literal_gif(16, 16, frames=2000)
@@ -1327,6 +1357,7 @@ def _zero_vp8(width: int, height: int) -> bytes:
     return _riff_webp(b"VP8 ", tag + b"\x9d\x01\x2a" + dimensions + bytes(2 * size))
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("make", [_noise_vp8l, _zero_vp8], ids=["vp8l", "vp8"])
 def test_decode_webp_scales_linearly_with_area(make) -> None:
     small = make(256, 128)
@@ -1435,6 +1466,7 @@ def test_huge_coordinates_and_singular_transforms_are_fast_and_safe():
     )
 
 
+@pytest.mark.slow
 def test_a_million_segment_path_takes_linear_time():
     from fastenough.renderer import Path
 
@@ -1452,6 +1484,7 @@ def test_a_million_segment_path_takes_linear_time():
         assert _inked(target) > 100_000
 
 
+@pytest.mark.slow
 def test_a_stroke_of_a_hundred_thousand_segments():
     from fastenough.renderer import Path, Stroke
 
@@ -1506,6 +1539,7 @@ def test_a_huge_stroke_width_and_a_huge_circle():
     assert dt < 5.0
 
 
+@pytest.mark.slow
 def test_thousands_of_overlapping_subpaths_in_one_place():
     from fastenough.renderer import Path, Stroke
 
@@ -1681,6 +1715,7 @@ def test_huge_borders_radii_and_outlines(css: str) -> None:
     assert _paint_page(f'<div style="{css}"></div>') < 5.0
 
 
+@pytest.mark.slow
 def test_10000_nested_rounded_dotted_borders() -> None:
     style = (
         "<style>div{border:1px dotted red;border-radius:8px;outline:1px solid}</style>"
@@ -1703,6 +1738,7 @@ _MANY = ",".join(f"{i % 50}px 2px {i % 20}px red" for i in range(10_000))
 _STOPS = ",".join(["red,blue"] * 5_000)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "style",
     [
@@ -1754,6 +1790,7 @@ def test_hostile_gradients_and_shadows_are_bounded(style: str) -> None:
     assert time.perf_counter() - t0 < 60.0
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "shadow",
     [
@@ -1774,6 +1811,7 @@ def test_hostile_text_shadows_on_a_long_paragraph(shadow: str) -> None:
     assert time.perf_counter() - t0 < 60.0
 
 
+@pytest.mark.slow
 def test_nested_clipped_text_is_bounded() -> None:
     t0 = time.perf_counter()
     open_tag = "<div style='background:red;background-clip:text'>x "
@@ -1854,6 +1892,7 @@ _LAYER_CASES = {
 }
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("name", list(_LAYER_CASES))
 def test_hostile_layers_are_bounded_in_time_and_memory(name: str) -> None:
     import tracemalloc
@@ -1946,6 +1985,7 @@ _TRANSFORM_CASES = {
 _SLOW_TRANSFORMS = {"10000-painted-rotations", "2000-scaled", "500-turned-groups"}
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("size", [(200, 150), (1024, 768)], ids=["small", "large"])
 @pytest.mark.parametrize("name", list(_TRANSFORM_CASES))
 def test_hostile_transforms_are_bounded_in_time(name: str, size) -> None:
@@ -1961,29 +2001,48 @@ def test_hostile_transforms_are_bounded_in_time(name: str, size) -> None:
     assert time.perf_counter() - t0 < (45.0 if name in _SLOW_TRANSFORMS else 15.0)
 
 
-def test_hostile_turned_pictures_are_bounded_in_memory() -> None:
-    import tracemalloc
+# Paints the page read from stdin and prints how much the peak resident size
+# grew. tracemalloc made this test take over ten minutes, so the peak is
+# measured by the operating system in a process of its own.
+_PEAK_SCRIPT = """
+import resource, sys
+from fastenough import dom, renderer
+page = renderer.Page(
+    dom.parse(sys.stdin.read()), viewport_width=1024, viewport_height=768
+)
+target = renderer.RasterBackend(1024, 768)
+before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+page.paint(target)
+after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+# Kilobytes on Linux, bytes on macOS.
+print((after - before) * (1 if sys.platform == "darwin" else 1024))
+"""
 
-    for name in ("huge-effects", "huge-tiles", "500-turned-groups"):
-        page = renderer.Page(
-            dom.parse(f"<body style='margin:0'>{_TRANSFORM_CASES[name]}"),
-            viewport_width=1024,
-            viewport_height=768,
-        )
-        target = renderer.RasterBackend(1024, 768)
-        tracemalloc.start()
-        try:
-            page.paint(target)
-            peak = tracemalloc.get_traced_memory()[1]
-        finally:
-            tracemalloc.stop()
-        assert peak < 600 * 1024 * 1024, name
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", ["huge-effects", "huge-tiles", "500-turned-groups"])
+def test_hostile_turned_pictures_are_bounded_in_memory(name: str) -> None:
+    pytest.importorskip("resource")
+    import subprocess
+    import sys
+
+    proc = subprocess.run(
+        [sys.executable, "-c", _PEAK_SCRIPT],
+        input=f"<body style='margin:0'>{_TRANSFORM_CASES[name]}",
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert int(proc.stdout) < 600 * 1024 * 1024
 
 
 _ROUNDED_BOX = "width:1000px;border-radius:8px;overflow:hidden"
 _CHILD = "<div style='position:relative;height:5px;background:#369'></div>"
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     ("html", "height", "limit"),
     [

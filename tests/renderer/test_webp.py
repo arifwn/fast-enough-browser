@@ -519,6 +519,7 @@ def test_memory_follows_the_pixels_and_the_file(data):
     assert _peak(data) < 200_000 + 16 * result.width * result.height + 40 * len(data)
 
 
+@pytest.mark.slow
 def test_many_prefix_code_groups_and_large_caches_stay_small():
     # An entropy image that names group 65535 declares 65,536 of them in a
     # few bytes: the stream ends long before they are read.
@@ -556,6 +557,7 @@ _SMALL = [
 ]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("name", _SMALL)
 def test_cut_at_every_byte(name):
     data = read(name)
@@ -573,6 +575,7 @@ def test_cut_at_every_byte(name):
                 assert result.image.rgba == whole.rgba, (tag, end)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "names",
     [

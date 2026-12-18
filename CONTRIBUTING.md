@@ -34,7 +34,7 @@ The first command upgrades pip, because installing dependency groups (`--group`)
 
 - the `fastenough` package itself in editable mode, so code changes take effect without reinstalling,
 - the `feb` command,
-- the dev tools from the `dev` group in `pyproject.toml` (pytest, ruff).
+- the dev tools from the `dev` group in `pyproject.toml` (pytest, pytest-xdist, ruff).
 
 ### 5. Run the tests
 
@@ -48,6 +48,8 @@ All tests should pass. To run a subset:
 pytest tests/dom/test_element.py                                    # one file
 pytest tests/dom/test_element.py::test_invalid_selector_raises      # one test
 pytest -k query_selector                                            # tests whose name matches
+pytest -m "not slow"                                                # everything but the slow tests (about 2 minutes)
+pytest -n auto                                                      # the whole suite on every core
 ```
 
 Tests import the installed package, so if you see `ModuleNotFoundError: No module named 'fastenough'`, the virtual environment is not active or step 4 was skipped.
@@ -71,7 +73,7 @@ ruff check .
 ruff format .
 ```
 
-Before opening a pull request, run `pytest`, `ruff check .` and `ruff format --check .`.
+Before opening a pull request, run the whole suite (`pytest -n auto`), `ruff check .` and `ruff format --check .`. While you work, the tests of the files you changed and `pytest -m "not slow"` are enough (see `docs/testing.md`, "Running tests"). A new test that takes about a second or more gets `@pytest.mark.slow`.
 
 ## Supporting older Python versions
 

@@ -649,6 +649,7 @@ def test_list_box_scrolls_to_the_selection():
     assert drawn[:3] == ["o3", "o4", "o5"]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("attributes", ["", "multiple", "size=5"])
 def test_many_options_take_linear_time(attributes):
     def seconds(count: int) -> float:
@@ -1293,6 +1294,7 @@ def test_text_mode_in_narrow_places(control):
         grid(control.replace(">", f" style=width:{width}>", 1), columns=3)
 
 
+@pytest.mark.slow
 def test_many_gauges_in_linear_time():
     html = (
         "<input type=range min=-1e308 max=1e308 value=1e308>"

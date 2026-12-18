@@ -139,6 +139,7 @@ def test_matching_scales_with_the_number_of_compounds():
     assert long < short * 8, f"4x the compounds took {long / short:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_media_prelude_parsing_scales_linearly():
     def measure(length):
         source = "(" * (length // 2) + "width" + ")" * (length // 2)
@@ -360,6 +361,7 @@ def _inner_nesting_case(depth, wrappers):
     return tree, leaf, selectors.compile(text).selectors[0]
 
 
+@pytest.mark.slow
 def test_nested_logical_matching_is_not_exponential():
     _, leaf, selector = _inner_nesting_case(200, 3)
 
@@ -368,6 +370,7 @@ def test_nested_logical_matching_is_not_exponential():
     assert elapsed < 0.3, f"k=3, d=200 took {elapsed:.2f}s"
 
 
+@pytest.mark.slow
 def test_nested_logical_matching_at_depth_eight():
     _, leaf, selector = _inner_nesting_case(200, 8)
 
@@ -376,6 +379,7 @@ def test_nested_logical_matching_at_depth_eight():
     assert elapsed < 0.75, f"k=8, d=200 took {elapsed:.2f}s"
 
 
+@pytest.mark.slow
 def test_one_shared_cache_serves_every_element():
     tree, _, selector = _inner_nesting_case(200, 8)
     elements = tree.query_selector_all("div")
@@ -390,6 +394,7 @@ def test_one_shared_cache_serves_every_element():
     assert elapsed < 1.0, f"matching {len(elements)} elements took {elapsed:.2f}s"
 
 
+@pytest.mark.slow
 def test_nested_logical_matching_is_polynomial_in_depth():
     def measure(depth):
         _, leaf, selector = _inner_nesting_case(depth, 3)
@@ -412,6 +417,7 @@ def _dag_selectors(levels=31):
     return parent, time.perf_counter() - start
 
 
+@pytest.mark.slow
 def test_a_shared_parent_dag_compiles_quickly():
     parent, elapsed = _dag_selectors()
     last = parent.selectors[0]
@@ -441,6 +447,7 @@ def _match_dag_tree(parent, elements):
     return _best_time(run, runs=3)
 
 
+@pytest.mark.slow
 def test_the_shared_parent_dag_matches_in_linear_time():
     parent, _ = _dag_selectors()
     small = _match_dag_tree(parent, 250)
@@ -485,6 +492,7 @@ def _nested_dag_stylesheet(levels=31):
     return "div { color: red; " + inner + " }"
 
 
+@pytest.mark.slow
 def test_the_shared_parent_dag_through_a_stylesheet():
     source = _nested_dag_stylesheet()
 
@@ -719,6 +727,7 @@ def _big_var_case(elements):
     return run
 
 
+@pytest.mark.slow
 def test_the_big_custom_property_case_scales_linearly():
     small = _best_time(_big_var_case(200))
     large = _best_time(_big_var_case(800))
@@ -748,6 +757,7 @@ def test_deeply_nested_supports_not_is_invalid_fast():
     assert _best_time(run, runs=1) < 5.0
 
 
+@pytest.mark.slow
 def test_twenty_thousand_nested_supports_blocks_do_not_recurse():
     depth = 20_000
     source = "@supports (color: green) {" * depth + "p { color: red }" + "}" * depth
@@ -786,6 +796,7 @@ def _best_select_time(count, text, runs=3):
     return _best_time(run, runs=runs)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "text",
     [
@@ -803,6 +814,7 @@ def test_sibling_selectors_scale_linearly(text):
     assert large < small * 6, f"4x the siblings took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_the_two_rule_sibling_cascade_scales_linearly():
     def measure(count):
         document = _sibling_list(count)
@@ -863,6 +875,7 @@ def _deepest(root):
     return current
 
 
+@pytest.mark.slow
 def test_ten_thousand_deep_disabled_fieldsets_scale_linearly():
     def measure(count):
         root = _deep_chain("fieldset", {"disabled": ""}, count, bottom="input")
@@ -882,6 +895,7 @@ def test_ten_thousand_deep_disabled_fieldsets_scale_linearly():
     assert large < small * 6, f"4x the depth took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_a_disabled_fieldset_ancestor_scales_linearly():
     """The memo adversary: without it every fieldset walks its whole chain."""
 
@@ -901,6 +915,7 @@ def test_a_disabled_fieldset_ancestor_scales_linearly():
     assert large < small * 6, f"4x the depth took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_ten_thousand_deep_editability_scales_linearly():
     def measure(count):
         root = _deep_inherited_chain("div", {"contenteditable": "true"}, count)
@@ -918,6 +933,7 @@ def test_ten_thousand_deep_editability_scales_linearly():
     assert large < small * 6, f"4x the depth took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_one_deep_state_walk_does_not_recurse():
     """One D and one editability computation over 10,000 ancestors, cold cache.
 
@@ -934,6 +950,7 @@ def test_one_deep_state_walk_does_not_recurse():
     assert selectors.compile("div:read-write").matches(_deepest(divs)) is True
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     ("build", "selector"),
     [
@@ -1014,6 +1031,7 @@ def test_nested_forgiving_lists_scale_linearly():
 # and :empty looks at the element itself only.
 
 
+@pytest.mark.slow
 def test_nth_of_s_scales_linearly():
     def measure(count):
         document = parse("<ul>" + "<li class='x'></li>" * count + "</ul>")
@@ -1030,6 +1048,7 @@ def test_nth_of_s_scales_linearly():
     assert large < small * 6, f"4x the siblings took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_deeply_nested_nth_of_s_stays_bounded():
     """32 nested of-S levels over 2,000 siblings, every level matching."""
     depth = selectors.MAX_NESTING_DEPTH
@@ -1045,6 +1064,7 @@ def test_deeply_nested_nth_of_s_stays_bounded():
     assert elapsed < 2.0, f"{depth} nested of-S levels took {elapsed:.2f}s"
 
 
+@pytest.mark.slow
 def test_empty_scales_linearly_over_a_deep_chain():
     def measure(count):
         root = _deep_chain("div", {}, count)
@@ -1084,6 +1104,7 @@ def _deep_ab_chain(count):
     return root
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     ("build", "text"),
     [
@@ -1112,6 +1133,7 @@ def test_deep_has_chains_scale_linearly(build, text):
     assert large < small * 6, f"4x the depth took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("text", ["li:has(~ .x)", "li:has(+ .x)"])
 def test_sibling_has_over_a_long_list_scales_linearly(text):
     def measure(count):
@@ -1216,6 +1238,7 @@ def test_deeply_nested_parentheses_inside_one_calc():
     assert elapsed < 5.0, f"{depth} nested parentheses took {elapsed:.1f}s"
 
 
+@pytest.mark.slow
 def test_a_100000_term_sum_parses_and_computes():
     count = 100_000
     text = "calc(1px" + " + 1px" * (count - 1) + ")"
@@ -1234,6 +1257,7 @@ def test_a_100000_term_sum_parses_and_computes():
     )
 
 
+@pytest.mark.slow
 def test_a_long_flat_sum_stays_linear():
     def measure(count):
         text = "calc(1px" + " + 1px" * (count - 1) + ")"
@@ -1260,6 +1284,7 @@ def test_a_long_flat_sum_stays_linear():
 # Serialization (roadmap step 7a).
 
 
+@pytest.mark.slow
 def test_a_100000_term_flat_calc_sum_serializes_linearly():
     def measure(count):
         text = "calc(1px" + " + 1px" * (count - 1) + ")"
@@ -1276,6 +1301,7 @@ def test_a_100000_term_flat_calc_sum_serializes_linearly():
     assert large < small * 8, f"4x the terms took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_a_100000_component_custom_property_serializes_linearly():
     def measure(count):
         items = parser.parse_component_value_list(" 2" * count)
@@ -1328,6 +1354,7 @@ def test_deep_component_value_nesting_serializes_without_recursion():
         assert isinstance(serialize.component_values_text(unclosed), str)
 
 
+@pytest.mark.slow
 def test_a_100000_component_block_serializes_linearly():
     """A declaration block whose longhands came from many shorthands."""
 
@@ -1349,6 +1376,7 @@ def test_a_100000_component_block_serializes_linearly():
     assert large < small * 8, f"4x the declarations took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_a_10000_declaration_block_of_unknown_properties_serializes_linearly():
     """Keeping unsupported declarations (roadmap step 9a) stays linear in
     the number of declarations and never recurses."""
@@ -1441,6 +1469,7 @@ def test_a_10000_deep_style_rule_input_serializes():
     assert serialize.serialize_stylesheet(css.parse_stylesheet(text)) == text
 
 
+@pytest.mark.slow
 def test_10000_nested_child_rules_serialize_linearly():
     """A style rule with 10,000 nested children, the width the ``&`` cap
     does not bound."""
@@ -1507,6 +1536,7 @@ def test_selector_serialization_scales_with_logical_depth():
 # mixed lists, and nothing quadratic in the cascade or the serializer.
 
 
+@pytest.mark.slow
 def test_10000_pseudo_element_rules_parse_and_drop_nothing_quickly():
     count = 10_000
     parts = [f".c{index}::before {{ color: red }}" for index in range(count)]
@@ -1533,6 +1563,7 @@ def test_a_10000_item_forgiving_list_of_pseudo_elements_parses_quickly():
     assert compiled.matches(dom.parse("<p>x</p>").query_selector("p")) is False
 
 
+@pytest.mark.slow
 def test_the_element_path_stays_cheap_with_pseudo_element_rules():
     """The element path never sees the pseudo-element index, so an element
     pass costs the same whatever the pseudo-element rule count."""
@@ -1558,6 +1589,7 @@ def test_the_element_path_stays_cheap_with_pseudo_element_rules():
     )
 
 
+@pytest.mark.slow
 def test_one_pseudo_element_query_stays_linear_in_the_rule_count():
     def measure(count):
         parts = [f".c{index}::before {{ color: red }}" for index in range(count)]
@@ -1599,6 +1631,7 @@ def test_a_long_mixed_selector_list_serializes_linearly():
     assert large < small * 8, f"4x the items took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_a_long_mixed_selector_list_matches_and_never_matches_elements():
     count = 10_000
     items = []
@@ -1627,6 +1660,7 @@ def test_a_long_mixed_selector_list_matches_and_never_matches_elements():
 # -- Roadmap step 9b: huge gradients and background layer lists --------------------
 
 
+@pytest.mark.slow
 def test_a_gradient_with_10000_stops_parses_and_serializes_linearly():
     def measure(count):
         stops = ", ".join(
@@ -1648,6 +1682,7 @@ def test_a_gradient_with_10000_stops_parses_and_serializes_linearly():
     assert large < small * 6, f"4x the stops took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_a_background_with_10000_layers_parses_and_serializes_linearly():
     def measure(count):
         text = ", ".join("url(a) no-repeat" for _ in range(count)) + ", red"
@@ -1708,6 +1743,7 @@ def test_ten_thousand_oklch_declarations_scale_linearly():
     assert large < small * 10, f"4x the declarations took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_a_wide_color_mix_scales_linearly():
     # The item stack once popped from the front of a list, which made a mix of
     # n colors quadratic.
@@ -1724,6 +1760,7 @@ def test_a_wide_color_mix_scales_linearly():
 # -- Roadmap step 9d: huge transform and will-change lists ---------------------------
 
 
+@pytest.mark.slow
 def test_a_transform_with_10000_functions_parses_computes_and_serializes_linearly():
     def measure(count):
         text = " ".join(
@@ -1746,6 +1783,7 @@ def test_a_transform_with_10000_functions_parses_computes_and_serializes_linearl
     assert large < small * 6, f"4x the functions took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_a_will_change_with_10000_idents_parses_computes_and_serializes_linearly():
     def measure(count):
         text = ", ".join(f"prop{index}" for index in range(count))
@@ -1776,6 +1814,7 @@ def test_deep_math_inside_a_transform_argument_is_capped_not_a_recursion_error()
 # -- Roadmap step 9e: huge transition and animation lists, and @keyframes ------
 
 
+@pytest.mark.slow
 def test_a_transition_with_10000_items_parses_computes_and_serializes_linearly():
     def measure(count):
         text = ", ".join(
@@ -1804,6 +1843,7 @@ def test_a_transition_with_10000_items_parses_computes_and_serializes_linearly()
     assert large < small * 6, f"4x the items took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_an_animation_name_list_with_10000_names_parses_and_serializes_linearly():
     def measure(count):
         text = ", ".join(f"slide{index}" for index in range(count))
@@ -1845,6 +1885,7 @@ def test_a_keyframes_rule_with_10000_keyframes_parses_serializes_and_looks_up():
     assert large < small * 6, f"4x the keyframes took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_linear_easing_with_10000_stops_parses_and_serializes_linearly():
     def measure(count):
         text = (
@@ -1878,6 +1919,7 @@ def test_deep_math_inside_a_time_is_capped_not_a_recursion_error():
     assert properties.parse_declaration("transition-duration", text) is not None
 
 
+@pytest.mark.slow
 def test_large_grid_track_list_is_linear():
     def measure(count):
         tracks = " ".join(f"{i + 1}px" for i in range(count))
@@ -1896,6 +1938,7 @@ def test_large_grid_track_list_is_linear():
     assert large < small * 6, f"4x the tracks took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_large_grid_repeat_is_linear():
     def measure(count):
         tracks = " ".join(f"{i + 1}px" for i in range(count))
@@ -1914,6 +1957,7 @@ def test_large_grid_repeat_is_linear():
     assert large < small * 6, f"4x the repeat tracks took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_large_grid_template_areas_is_linear():
     def measure(rows):
         row = '"' + " ".join(f"c{i}" for i in range(100)) + '"'
@@ -1932,6 +1976,7 @@ def test_large_grid_template_areas_is_linear():
     assert large < small * 6, f"4x the area rows took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_large_grid_template_ascii_art_is_linear():
     def measure(rows):
         body = " ".join(f'"r{i}" 10px' for i in range(rows))
@@ -1950,6 +1995,7 @@ def test_large_grid_template_ascii_art_is_linear():
     assert large < small * 6, f"4x the template rows took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_alternating_logical_and_physical_declarations_are_linear():
     def build(n):
         decls = []
@@ -1979,6 +2025,7 @@ def test_alternating_logical_and_physical_declarations_are_linear():
     assert large < small * 6, f"4x declarations took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_deep_alternating_direction_tree_is_linear():
     def measure(depth):
         open_tags = []
@@ -2011,6 +2058,7 @@ def test_deep_alternating_direction_tree_is_linear():
     assert large < small * 6, f"4x tree depth took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     ("prop", "unit_fn", "item_text"),
     [
@@ -2054,6 +2102,7 @@ def test_deeply_nested_calc_in_filter_does_not_raise_recursion_error():
     assert properties.parse_declaration("filter", f"blur(calc({expr}))") is None
 
 
+@pytest.mark.slow
 def test_large_polygon_is_linear():
     def measure(n):
         pts = ", ".join(f"{i}px {i % 100}px" for i in range(n))
@@ -2075,6 +2124,7 @@ def test_large_polygon_is_linear():
     assert large < small * 6, f"4x polygon points took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_large_mask_layers_is_linear():
     def measure(n):
         layers = ", ".join("url(a.png) center / cover no-repeat" for _ in range(n))
@@ -2096,6 +2146,7 @@ def test_large_mask_layers_is_linear():
     assert large < small * 6, f"4x mask layers took {large / small:.1f}x as long"
 
 
+@pytest.mark.slow
 def test_large_font_face_src_and_rules_are_linear():
     def measure_src(n):
         items = ", ".join(f"url(f{i}.woff2) format(woff2)" for i in range(n))
@@ -2229,6 +2280,7 @@ def test_deeply_nested_env_fallbacks_do_not_recurse():
     _bounded(lambda: _computed_p(f"width: {value}; --x: {value}; height: var(--x)"))
 
 
+@pytest.mark.slow
 def test_thousands_of_all_declarations():
     sheet = "".join(f".c{i} {{ all: unset; color: red }}" for i in range(2000))
     declarations = "all: initial; " * 2000 + "all: revert; all: unset"
@@ -2244,6 +2296,7 @@ def test_thousands_of_all_declarations():
     assert _bounded(run)["display"] == "inline"
 
 
+@pytest.mark.slow
 def test_an_image_set_with_100_000_options():
     options = ", ".join(f'"{i}.png" {i + 1}x' for i in range(100_000))
 
@@ -2263,6 +2316,7 @@ def test_deeply_nested_image_set_is_rejected():
         assert properties.parse_declaration("background-image", text) is None
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "text",
     [":lang(en)", ":dir(ltr)", "[dir=auto]:dir(ltr)"],
@@ -2324,6 +2378,7 @@ def _time_quirks_layout(depth: int) -> float:
     return time.perf_counter() - start
 
 
+@pytest.mark.slow
 def test_nested_quirks_percentage_heights_are_linear():
     small = _time_quirks_layout(2_500)
     large = _time_quirks_layout(10_000)
@@ -2368,6 +2423,7 @@ def test_long_syntax_strings_are_bounded(syntax):
     assert time.perf_counter() - start < 10
 
 
+@pytest.mark.slow
 def test_many_property_rules_are_bounded():
     rules = "".join(_property(f"--p{n}") for n in range(20_000))
     start = time.perf_counter()
@@ -2393,6 +2449,7 @@ def test_long_chains_of_registered_properties_are_bounded(closed):
     assert time.perf_counter() - start < 20
 
 
+@pytest.mark.slow
 def test_a_long_registered_list_is_bounded():
     sheet = _property("--x", "<length>+") + "p { --x: " + "1em " * 100_000 + "}"
     start = time.perf_counter()
@@ -2401,6 +2458,7 @@ def test_a_long_registered_list_is_bounded():
     assert time.perf_counter() - start < 30
 
 
+@pytest.mark.slow
 def test_nested_registered_em_lengths_are_bounded():
     document = dom.parse("<!DOCTYPE html>" + "<div>" * 10_000)
     sheet = _property("--x", inherits="true") + (
@@ -2413,6 +2471,7 @@ def test_nested_registered_em_lengths_are_bounded():
     assert time.perf_counter() - start < 60
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "page",
     [

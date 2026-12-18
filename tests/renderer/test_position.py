@@ -6,6 +6,8 @@ import base64
 import subprocess
 import sys
 
+import pytest
+
 from fastenough import dom, renderer
 from fastenough.renderer.display_list import DrawText
 from fastenough.renderer.fonts.bitmap import BitmapFontMeasurer
@@ -642,6 +644,7 @@ def test_content_size_includes_relative_inline_offsets() -> None:
     assert p3.content_size(width=40.0) == renderer.Size(40.0, 16.0)
 
 
+@pytest.mark.slow
 def test_10000_nested_relative_blocks_with_inline_block_linear() -> None:
     import time
 
@@ -669,6 +672,7 @@ def test_10000_nested_relative_blocks_with_inline_block_linear() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_random_positioned_pages_terminate_in_subprocess() -> None:
     script = """
 import base64

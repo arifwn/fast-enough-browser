@@ -285,6 +285,7 @@ def test_thousands_of_counters_on_one_element():
     assert time.perf_counter() - start < 5
 
 
+@pytest.mark.slow
 def test_deeply_nested_resets():
     depth = 10_000
     html = "<style>div{counter-reset:r;margin:0}</style>" + "<div>" * depth

@@ -738,6 +738,7 @@ def test_complete_pages_seven_patterns_raster() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_random_table_pages_terminate_in_subprocess() -> None:
     import subprocess
     import sys

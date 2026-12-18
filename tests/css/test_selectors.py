@@ -1447,6 +1447,7 @@ _HAS_RELATIVE_POOL = (
 )
 
 
+@pytest.mark.slow
 def test_has_matches_the_brute_force_reference():
     rng = random.Random(20261205)
     trials = 0

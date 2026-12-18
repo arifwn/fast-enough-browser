@@ -5,6 +5,8 @@ from __future__ import annotations
 import html
 import random
 
+import pytest
+
 from fastenough import dom, renderer
 from fastenough.renderer.fonts.metrics import text_cell_width
 
@@ -84,6 +86,7 @@ def _check_preserving_scan(input_text: str, out_lines: list[str]) -> None:
     assert idx == n_in, f"Dropped input chars from {idx}: {in_chars[idx:]!r}"
 
 
+@pytest.mark.slow
 def test_property_nothing_lost_or_duplicated_and_wrap_width() -> None:
     rng = random.Random(20261209)
     ws_choices = (None, None, None, "nowrap", "pre-wrap")
@@ -135,6 +138,7 @@ def test_property_nothing_lost_or_duplicated_and_wrap_width() -> None:
                 assert text_cell_width(line) <= cols
 
 
+@pytest.mark.slow
 def test_property_grow_mode_words_stay_whole_across_elements() -> None:
     rng = random.Random(987654)
 

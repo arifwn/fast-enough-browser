@@ -154,6 +154,7 @@ def test_a_very_long_number_is_not_an_error() -> None:
     assert parse_srcset("a " + "9" * 100_000 + "w") == [("a", float("inf"), None)]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "srcset",
     [
@@ -171,6 +172,7 @@ def test_a_5_mb_srcset_is_parsed_in_linear_time(srcset) -> None:
     assert time.perf_counter() - start < 10.0
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     ("sizes", "size"),
     [

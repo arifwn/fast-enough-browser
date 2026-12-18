@@ -268,6 +268,7 @@ def run_steps(page):
     ]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
 def test_cancel_at_every_report(make_events, every_report, error):
     expected = outcome(make_page(CANCEL_HTML))
@@ -448,6 +449,7 @@ def test_the_request_progress_is_not_part_of_the_request():
     assert "progress" not in repr(request)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("name", ["png", "jpeg", "gif"])
 def test_builtin_decoders_report_and_give_the_same_pixels(name, every_report):
     from pathlib import Path
@@ -557,6 +559,7 @@ def _paint_path_page(page, rasterizer):
     return bytes(target.rgba)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
 def test_draw_path_cancel_at_every_report(make_events, every_report, error):
     from fastenough.renderer import BuiltinPathRasterizer, DisplayList
@@ -695,6 +698,7 @@ def _border_page(events=None):
     return page
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
 def test_borders_cancel_at_every_report(make_events, every_report, error):
     from fastenough.renderer import BuiltinPathRasterizer
@@ -731,6 +735,7 @@ _EFFECTS_HTML = (
 )
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
 def test_effects_cancel_at_every_report(make_events, every_report, error):
     from fastenough.renderer.backends import _effects
@@ -788,6 +793,7 @@ _LAYERS_HTML = (
 )
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
 def test_layers_cancel_at_every_report(make_events, every_report, error):
     def build(events=None):

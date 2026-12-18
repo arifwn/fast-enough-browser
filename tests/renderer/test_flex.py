@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from fastenough import css, dom
 from fastenough.renderer.boxes import BlockBox, ReplacedBox, TextBox, build_box_tree
 from fastenough.renderer.images import Image
@@ -692,6 +694,7 @@ def test_golden_space_between_and_order():
     assert "3rd" in text
 
 
+@pytest.mark.slow
 def test_random_flex_pages_terminate_in_subprocess() -> None:
     script = """
 import random

@@ -299,6 +299,7 @@ def test_object_fit_contain_places_the_image_inside_the_box() -> None:
     )
 
 
+@pytest.mark.slow
 def test_image_cell_budget_bounds_a_huge_image() -> None:
     html = "<img src=a.png style='width:1e9px;height:1e9px'>"
     page = _image_page(html, _gradient_image(16, 16))

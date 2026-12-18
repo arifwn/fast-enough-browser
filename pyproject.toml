@@ -57,7 +57,7 @@ include = ["fastenough*"]
 fastenough = ["py.typed", "css/data/default_css/*.css", "renderer/fonts/data/*.bdf.gz"]
 
 [dependency-groups]
-test = ["pytest==9.2.0"]
+test = ["pytest==9.2.0", "pytest-xdist==3.9.0"]
 lint = ["ruff==0.17.6"]
 dev = [{include-group = "test"}, {include-group = "lint"}]
 
