@@ -1683,3 +1683,136 @@ def test_the_new_units_serialize_as_written():
     for text in ("1.5lvmax", "2rlh", "3dvi"):
         rule = css.parse_stylesheet(f"p {{ width: {text.upper()} }}").rules[0]
         assert f"width: {text};" in serialize.serialize_rule(rule)
+
+
+_CURRENTCOLOR_INITIAL_PROPS = (
+    "border-top-color",
+    "border-right-color",
+    "border-bottom-color",
+    "border-left-color",
+    "border-block-start-color",
+    "border-block-end-color",
+    "border-inline-start-color",
+    "border-inline-end-color",
+    "outline-color",
+    "text-decoration-color",
+)
+
+
+def test_fast_path_recomputes_currentcolor_initial_values():
+    doc = parse(
+        "<!doctype html>"
+        "<div style='color:red'>"
+        "<span id=s>x</span>"
+        "<p id=p style='margin:0'>y</p>"
+        "<span id=b style='color:blue'><i id=i>z</i></span>"
+        "</div>"
+        "<ul><li id=li style='color:purple'>item</li></ul>"
+    )
+    sheet = css.parse_stylesheet("p::before { content: 'hi' }")
+    resolver = css.StyleResolver(author=[*css.document_stylesheets(doc), sheet])
+    red = values.Color(255, 0, 0)
+    blue = values.Color(0, 0, 255)
+    purple = values.Color(128, 0, 128)
+
+    s_style = resolver.computed_style(doc.query_selector("#s"))
+    p_style = resolver.computed_style(doc.query_selector("#p"))
+    b_style = resolver.computed_style(doc.query_selector("#b"))
+    i_style = resolver.computed_style(doc.query_selector("#i"))
+    before_style = resolver.computed_style(doc.query_selector("#p"), "::before")
+    marker_style = resolver.computed_style(doc.query_selector("#li"), "::marker")
+
+    for prop in _CURRENTCOLOR_INITIAL_PROPS:
+        assert s_style[prop] == red
+        assert p_style[prop] == red
+        assert b_style[prop] == blue
+        assert i_style[prop] == blue
+        assert before_style[prop] == red
+        assert marker_style[prop] == purple
+
+
+def test_fast_path_preserves_explicit_border_color_over_inherited_color():
+    doc, resolver = resolve(
+        "<div style='color:red; writing-mode:vertical-rl'>"
+        "<span id=s style='border-top-color:green'>x</span>"
+        "</div>"
+    )
+    style = resolver.computed_style(doc.query_selector("#s"))
+    assert style["border-top-color"] == values.Color(0, 128, 0)
+    assert style["border-inline-start-color"] == values.Color(0, 128, 0)
+    assert style["border-right-color"] == values.Color(255, 0, 0)
+    assert style["outline-color"] == values.Color(255, 0, 0)
+    assert style["text-decoration-color"] == values.Color(255, 0, 0)
+
+
+def test_fast_path_matches_slow_path_on_random_documents():
+    import random
+
+    decls = (
+        "color: red",
+        "color: blue",
+        "color: currentcolor",
+        "font-size: 18px",
+        "font-size: 1.5em",
+        "writing-mode: vertical-rl",
+        "writing-mode: horizontal-tb",
+        "direction: rtl",
+        "direction: ltr",
+        "border-top-color: orange",
+        "border-left-color: currentcolor",
+        "border-block-start-color: pink",
+        "border: 1px solid yellow",
+        "outline: 2px dotted cyan",
+        "outline-style: auto",
+        "text-decoration-color: magenta",
+        "text-decoration: underline wavy teal",
+        "margin: 4px",
+        "display: flex",
+        "display: contents",
+    )
+    tags = ("div", "span", "p", "ul", "li", "b")
+    pseudos = (None, "::before", "::after", "::marker")
+
+    def build_node(rng, depth):
+        tag = rng.choice(tags)
+        attrs = []
+        if rng.random() < 0.5:
+            attrs.append(f"class='c{rng.randrange(5)}'")
+        if rng.random() < 0.5:
+            chosen = "; ".join(rng.choice(decls) for _ in range(rng.randint(1, 3)))
+            attrs.append(f"style='{chosen}'")
+        attr_text = (" " + " ".join(attrs)) if attrs else ""
+        if depth <= 0:
+            return f"<{tag}{attr_text}>x</{tag}>"
+        children = "".join(build_node(rng, depth - 1) for _ in range(rng.randint(1, 2)))
+        return f"<{tag}{attr_text}>{children}</{tag}>"
+
+    for seed in range(25):
+        rng = random.Random(seed)
+        body = build_node(rng, 3)
+        rules = [
+            f".c{k} {{ {'; '.join(rng.choice(decls) for _ in range(rng.randint(1, 2)))} }}"
+            for k in range(5)
+        ]
+        for pe in ("before", "after", "marker"):
+            extra = "; ".join(rng.choice(decls) for _ in range(rng.randint(0, 2)))
+            rules.append(
+                f"p::{pe}, li::{pe}, .c{rng.randrange(5)}::{pe} {{ content: '*'; {extra} }}"
+            )
+        sheet = css.parse_stylesheet("\n".join(rules))
+        doc = parse(f"<!doctype html><html><body>{body}</body></html>")
+        fast_resolver = css.StyleResolver(author=sheet)
+        slow_resolver = css.StyleResolver(author=sheet)
+        slow_resolver._fast_path = False
+        for el in doc.query_selector_all("*"):
+            for pe in pseudos:
+                fast_style = fast_resolver.computed_style(el, pe)
+                slow_style = slow_resolver.computed_style(el, pe)
+                for prop in css.properties.LONGHANDS:
+                    vf, vs = fast_style[prop], slow_style[prop]
+                    assert vf == vs, (
+                        f"seed={seed} tag={el.local_name} pe={pe} prop={prop}: {vf!r} != {vs!r}"
+                    )
+                    assert type(vf) is type(vs), (
+                        f"seed={seed} tag={el.local_name} pe={pe} prop={prop}: {type(vf)} != {type(vs)}"
+                    )

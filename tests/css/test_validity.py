@@ -97,6 +97,13 @@ def test_user_valid_and_user_invalid_default_false_and_obey_hook():
         "<button id=t type=button>B</button>",
         "<input id=t type=text disabled required>",
         "<input id=t type=text readonly required>",
+        "<input id=t type=number disabled>",
+        "<input id=t type=number min=1 max=10 value=5 disabled>",
+        "<input id=t type=number readonly>",
+        "<input id=t type=number min=1 max=10 value=5 readonly>",
+        "<input id=t type=range disabled>",
+        "<input id=t type=range readonly>",
+        "<input id=t type=hidden min=1 max=10 value=5>",
         # HTML §4.10.5.3.3: readonly bars input even when readonly does not apply.
         "<input id=t type=checkbox readonly required>",
         "<textarea id=t readonly required></textarea>",
@@ -187,9 +194,10 @@ def test_input_inside_first_legend_of_disabled_fieldset_is_not_barred():
             "<input id=t type=email multiple required value='   '>",
             (False, True, False, False),
         ),
-        # number
-        ("<input id=t type=number value='abc' required>", (False, True, False, False)),
-        ("<input id=t type=number value='1.' required>", (False, True, False, False)),
+        # number (Chrome 158 matches :in-range on number/temporal inputs when
+        # sanitized value is empty even without min/max, measured 2026-12)
+        ("<input id=t type=number value='abc' required>", (False, True, True, False)),
+        ("<input id=t type=number value='1.' required>", (False, True, True, False)),
         ("<input id=t type=number min=1 max=10 value=5>", (True, False, True, False)),
         ("<input id=t type=number min=1 max=10 value=0>", (False, True, False, True)),
         ("<input id=t type=number min=1 max=10 value=11>", (False, True, False, True)),
@@ -211,7 +219,7 @@ def test_input_inside_first_legend_of_disabled_fieldset_is_not_barred():
         # date / month / week / time / datetime-local
         (
             "<input id=t type=date value='2100-02-29' required>",
-            (False, True, False, False),
+            (False, True, True, False),
         ),
         (
             "<input id=t type=date min='2020-01-01' max='2020-01-10' value='2020-01-05'>",
@@ -231,7 +239,7 @@ def test_input_inside_first_legend_of_disabled_fieldset_is_not_barred():
         ),
         (
             "<input id=t type=week value='2021-W53' required>",
-            (False, True, False, False),
+            (False, True, True, False),
         ),
         (
             "<input id=t type=time min='21:00' max='06:00' value='23:00'>",
@@ -247,8 +255,50 @@ def test_input_inside_first_legend_of_disabled_fieldset_is_not_barred():
         ),
         (
             "<input id=t type=datetime-local value='2020-01-01t12:00' required>",
-            (False, True, False, False),
+            (False, True, True, False),
         ),
+        # Chrome 158 :in-range behavior on number/temporal without min/max:
+        # empty/invalid sanitized values are :in-range (even with bad min/max,
+        # bad/mismatched step, or required); valid non-empty values without a
+        # usable min/max are not :in-range; non-range controls match neither.
+        ("<input id=t type=number>", (True, False, True, False)),
+        ("<input id=t type=date>", (True, False, True, False)),
+        ("<input id=t type=month>", (True, False, True, False)),
+        ("<input id=t type=time value=''>", (True, False, True, False)),
+        ("<input id=t type=week>", (True, False, True, False)),
+        ("<input id=t type=datetime-local>", (True, False, True, False)),
+        ("<input id=t type=datetime-local value='bad'>", (True, False, True, False)),
+        (
+            "<input id=t type=date value='2024-1-01' step='60'>",
+            (True, False, True, False),
+        ),
+        ("<input id=t type=number value=' 7'>", (True, False, True, False)),
+        ("<input id=t type=number max='abc' step='1'>", (True, False, True, False)),
+        ("<input id=t required type=date>", (False, True, True, False)),
+        (
+            "<input id=t required type=week value='bad' step='0.5'>",
+            (False, True, True, False),
+        ),
+        (
+            "<input id=t type=number min='1' step='abc' value='5'>",
+            (True, False, True, False),
+        ),
+        ("<input id=t type=number value='5'>", (True, False, False, False)),
+        (
+            "<input id=t type=number min='abc' max='def' value='5'>",
+            (True, False, False, False),
+        ),
+        ("<input id=t type=number step='abc' value='5'>", (True, False, False, False)),
+        ("<input id=t type=number step='2' value='1'>", (True, False, False, False)),
+        (
+            "<select id=t><option value=1>1</option></select>",
+            (True, False, False, False),
+        ),
+        ("<textarea id=t></textarea>", (True, False, False, False)),
+        ("<input id=t type=text>", (True, False, False, False)),
+        ("<input id=t type=email>", (True, False, False, False)),
+        ("<input id=t type=url>", (True, False, False, False)),
+        ("<input id=t type=checkbox>", (True, False, False, False)),
     ],
 )
 def test_input_types_validity(html, expected):

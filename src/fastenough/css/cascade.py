@@ -486,6 +486,59 @@ _SPECIAL_COMPUTE_KEYS = frozenset(
 )
 
 
+def _find_color_initial_names() -> tuple[str, ...]:
+    """Return every non-inherited longhand whose initial value reads ``color``.
+
+    Derived from ``properties.LONGHANDS`` by computing every initial value under
+    two contexts with different ``color`` values and default ``outline-style``.
+    On the ``_compute_style`` fast path (non-root, ``parent is not None``, no
+    custom properties, no logical declarations, no ``_SPECIAL_COMPUTE_KEYS``):
+
+    - ``_FIRST`` (``writing-mode``, ``color-scheme``, ``color``,
+      ``font-size``, ``font-weight``, ``line-height``, ``direction``) and
+      ``_LAST`` (``float``, ``display``, border widths, ``outline-color``,
+      ``outline-width``), plus ``position``, ``border-*-style``,
+      ``outline-style``, ``-webkit-line-clamp``, ``-webkit-box-orient``, and
+      ``overflow-x``/``overflow-y`` are excluded, and logical properties are
+      excluded by ``logical_info is None``.
+    - Therefore ``outline-style`` and all ``border-*-style`` are ``"none"``
+      (so border/outline widths compute to ``0.0`` and ``outline-color``'s
+      ``"auto"`` initial value resolves to ``context.color``), ``color``
+      equals ``parent["color"]``, no non-inherited initial value has non-zero
+      font-relative/viewport units or ``light-dark()``, ``display``
+      blockification from ``parent._layout_display`` is applied in
+      ``_base_values``, and ``content`` for ``::before``/``::after`` is
+      adjusted in ``_compute_style``.
+    - Thus these ``_COLOR_INITIAL_NAMES`` (the four ``border-*-color``, four
+      ``border-{block,inline}-*-color``, ``outline-color``, and
+      ``text-decoration-color``) are the complete set of initial values that
+      still depend on the element's ``color`` on the fast path.
+    """
+    ctx_a = properties.ComputeContext(
+        computed={"color": values.Color(0.0, 0.0, 0.0, 1.0)},
+        parent=None,
+        root_font_size=16.0,
+        viewport=(0.0, 0.0),
+        is_root=False,
+    )
+    ctx_b = properties.ComputeContext(
+        computed={"color": values.Color(1.0, 2.0, 3.0, 1.0)},
+        parent=None,
+        root_font_size=16.0,
+        viewport=(0.0, 0.0),
+        is_root=False,
+    )
+    return tuple(
+        name
+        for name, prop in properties.LONGHANDS.items()
+        if not prop.inherited
+        and prop.compute(prop.initial, ctx_a) != prop.compute(prop.initial, ctx_b)
+    )
+
+
+_COLOR_INITIAL_NAMES = _find_color_initial_names()
+
+
 _ALL_LONGHANDS = properties.SHORTHANDS["all"].longhands
 _ALL_LONGHAND_SET = frozenset(_ALL_LONGHANDS)
 # logical property group -> its longhands, logical and physical.
@@ -1379,6 +1432,7 @@ class StyleResolver:
         self._style_intern_cache = {}
         self._initial_values = None
         self._base_cache = {}
+        self._fast_path = True
         self._computed_cache = {}
         # One memo for inner selector matching, shared for the resolver's
         # lifetime. Only inner selectors (behind :is()-like pseudo-classes
@@ -2730,6 +2784,9 @@ class StyleResolver:
             name: parent_values[name] if name in _INHERITED_SET else initial[name]
             for name in properties.LONGHANDS
         }
+        parent_color = parent_values["color"]
+        for name in _COLOR_INITIAL_NAMES:
+            base[name] = parent_color
         if parent._layout_display in properties._BLOCKIFYING_CONTAINERS:
             base["display"] = "block"
         self._base_cache[id(parent)] = (base, parent)
@@ -2767,6 +2824,7 @@ class StyleResolver:
             and not is_root
             and not has_custom
             and logical_info is None
+            and self._fast_path
             and not (cascaded.keys() & _SPECIAL_COMPUTE_KEYS)
         ):
             ordered = self._base_values(parent).copy()

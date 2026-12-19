@@ -41,3 +41,4 @@ The old sketch in `docs/modules/css.md` had one optional method per state (`is_h
 ## Update
 
 - **CSS step 11f (2026-12):** `:valid`, `:invalid`, `:in-range`, `:out-of-range`, `:user-valid` and `:user-invalid` moved out of item 9's unsupported list into derived states in `css/_states.py`. The `pseudo_class_state` hook is still checked first (`:user-valid` and `:user-invalid` default to `False` without a hook because there is no user interaction yet); without a hook answer, the HTML constraint validation and range rules derive from attributes, value sanitization and owner/fieldset chains (page-supplied `pattern` regexes are not executed and always count as satisfied).
+- **CSS step 11f-2 (2026-12):** Follow Chrome 158 for `:in-range` on `number` and temporal candidates with empty sanitized values (matching `:in-range` even without usable `min`/`max`).

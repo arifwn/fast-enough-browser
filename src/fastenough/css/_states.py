@@ -1112,7 +1112,11 @@ def _evaluate_control(element, cache) -> tuple[bool, bool, bool, bool]:
     has_range = minimum is not None or maximum is not None
     if val is None:
         missing = element.get_attribute("required") is not None
-        return (True, not missing, has_range, False)
+        # Chrome 158 (Blink) matches :in-range on number and temporal
+        # candidates whenever the sanitized value is empty, even without
+        # usable min/max or when :invalid due to required/step; valid
+        # non-empty values below still require a usable min or max.
+        return (True, not missing, True, False)
 
     reversed_range = (
         periodic and minimum is not None and maximum is not None and maximum < minimum
@@ -1251,7 +1255,7 @@ def is_invalid(element, cache) -> bool:
 
 
 def is_in_range(element, cache) -> bool:
-    """:in-range's default: range-limited candidate neither under- nor overflowing."""
+    """:in-range's default: candidate within range, or empty number/temporal (Chrome 158)."""
     if element.local_name != "input":
         return False
     if input_type(element) not in _RANGE_INPUT_TYPES:
