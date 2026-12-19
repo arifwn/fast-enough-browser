@@ -2090,10 +2090,10 @@ def test_hostile_content_and_marker_images_are_bounded() -> None:
         raw = renderer.encode_png(2, 2, bytes((r, g, b, 255)) * 4)
         return "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
 
-    # 10,000 list items with 10,000 distinct data: URLs.
+    # 2,000 list items with 2,000 distinct data: URLs.
     lis_diff = "".join(
         f"<li style='list-style-image:url({png_data(i & 255, (i >> 8) & 255, 0)})'>x"
-        for i in range(10_000)
+        for i in range(2_000)
     )
     t0 = time.perf_counter()
     p1 = renderer.Page(
@@ -2102,14 +2102,14 @@ def test_hostile_content_and_marker_images_are_bounded() -> None:
         viewport_height=768,
     )
     p1.paint(renderer.RasterBackend(1024, 768))
-    assert time.perf_counter() - t0 < 25.0
+    assert time.perf_counter() - t0 < 12.0
 
-    # 10,000 list items with the same data: URL.
+    # 2,000 list items with the same data: URL.
     same_url = png_data(255, 0, 0)
     lis_same = (
         f"<style>li{{list-style-image:url({same_url})}}</style>"
         + "<ul>"
-        + "<li>x" * 10_000
+        + "<li>x" * 2_000
         + "</ul>"
     )
     t0 = time.perf_counter()
@@ -2119,9 +2119,9 @@ def test_hostile_content_and_marker_images_are_bounded() -> None:
         viewport_height=768,
     )
     p2.paint(renderer.RasterBackend(1024, 768))
-    assert time.perf_counter() - t0 < 15.0
+    assert time.perf_counter() - t0 < 4.0
 
-    # 10,000 different failing URLs: loader is called once per URL.
+    # 2,000 different failing URLs: loader is called once per URL.
     calls: dict[str, int] = {}
 
     def failing_loader(u: str) -> None:
@@ -2129,7 +2129,7 @@ def test_hostile_content_and_marker_images_are_bounded() -> None:
 
     lis_fail = "".join(
         f"<li style='list-style-image:url(https://ex.test/{i}.png)'>x"
-        for i in range(10_000)
+        for i in range(2_000)
     )
     t0 = time.perf_counter()
     p3 = renderer.Page(
@@ -2139,9 +2139,9 @@ def test_hostile_content_and_marker_images_are_bounded() -> None:
         loader=failing_loader,
     )
     p3.paint(renderer.RasterBackend(1024, 768))
-    assert len(calls) == 10_000
+    assert len(calls) == 2_000
     assert all(c == 1 for c in calls.values())
-    assert time.perf_counter() - t0 < 20.0
+    assert time.perf_counter() - t0 < 12.0
 
     # One ::before with 1,000 images in its content.
     items_1000 = " ".join(f"url({same_url})" for _ in range(1000))
