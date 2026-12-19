@@ -783,6 +783,7 @@ class StyleSheet:
     __slots__ = (
         "alternate",
         "disabled",
+        "document_mode",
         "dropped_rules",
         "href",
         "load_error",
@@ -810,6 +811,7 @@ class StyleSheet:
         disabled: bool = False,
         media: media.MediaQueryList | None = None,
         load_error: BaseException | None = None,
+        document_mode: str = "no-quirks",
     ) -> None:
         self.origin = origin
         self.rules = rules
@@ -823,6 +825,7 @@ class StyleSheet:
         self.disabled = bool(disabled)
         self.media = media
         self.load_error = load_error
+        self.document_mode = document_mode
 
     def __repr__(self) -> str:
         return (
@@ -934,7 +937,7 @@ def _with_base(value, base):
     return value
 
 
-def _prepare_declarations(declarations, base=None, *, user_agent=False):
+def _prepare_declarations(declarations, base=None, *, user_agent=False, quirks=False):
     """Lowercase property names and expand declarations into longhands.
 
     With ``base`` (the sheet's base URL), every ``url()`` in a longhand
@@ -952,7 +955,11 @@ def _prepare_declarations(declarations, base=None, *, user_agent=False):
         declaration.name = normalize_property_name(declaration.name)
     longhands = []
     for position, declaration in enumerate(declarations):
-        parsed = parse(declaration.name, declaration.value)
+        parsed = (
+            parse(declaration.name, declaration.value, quirks=True)
+            if quirks
+            else parse(declaration.name, declaration.value)
+        )
         if parsed is None:
             continue
         parsed = properties.collapse_all(declaration.name, parsed)
@@ -1175,7 +1182,7 @@ def _comma_segments(items):
     return segments
 
 
-def _parse_keyframe_block(raw, keyframes_rule, index):
+def _parse_keyframe_block(raw, keyframes_rule, index, *, quirks=False):
     """One keyframe block, or ``None`` when its selector is invalid."""
     offsets = _parse_keyframe_selector(raw.prelude)
     if offsets is None:
@@ -1192,7 +1199,7 @@ def _parse_keyframe_block(raw, keyframes_rule, index):
             # keyframes are invalid and ignored.
             continue
         declarations.append(item)
-        parsed = properties.parse_declaration(item.name, item.value)
+        parsed = properties.parse_declaration(item.name, item.value, quirks=quirks)
         if parsed is None:
             continue
         for longhand_name, longhand_value in parsed.items():
@@ -1744,6 +1751,7 @@ def parse_stylesheet(
     protocol_encoding: str | None = None,
     environment_encoding: str | None = None,
     progress: Callable[[ProgressEvent], object] | None = None,
+    document_mode: str = "no-quirks",
 ) -> StyleSheet:
     """Parse ``text`` into a :class:`StyleSheet` for ``origin``.
 
@@ -1816,6 +1824,7 @@ def parse_stylesheet(
         protocol_encoding=protocol_encoding,
         environment_encoding=environment_encoding,
         reporter=_reporter(progress),
+        document_mode=document_mode,
     )
 
 
@@ -1846,6 +1855,7 @@ def _parse_stylesheet(
     disabled=False,
     sheet_media=None,
     reporter=None,
+    document_mode="no-quirks",
 ):
     """Internal entry point shared by ``parse_stylesheet`` and ``document_stylesheets``."""
     resource = href if owner_node is not None else base_url
@@ -1870,6 +1880,7 @@ def _parse_stylesheet(
             sheet_media=sheet_media,
             reporter=reporter,
             work=work,
+            document_mode=document_mode,
         )
 
 
@@ -1890,6 +1901,7 @@ def _parse_sheets(
     sheet_media,
     reporter,
     work,
+    document_mode,
 ):
     """Parse ``text`` and what it imports, as ``work`` when it is reported."""
     if isinstance(text, str):
@@ -1909,6 +1921,7 @@ def _parse_sheets(
             f"stylesheet source must be str or bytes, not {type(text).__name__}"
         )
 
+    quirks = document_mode == "quirks"
     if budget is None:
         budget = _LoadBudget()
     source_order = 0
@@ -1946,6 +1959,7 @@ def _parse_sheets(
                         alternate=alternate,
                         disabled=disabled,
                         media=sheet_media,
+                        document_mode=document_mode,
                     )
                 else:
                     state.owner_rule.stylesheet = StyleSheet(
@@ -1955,6 +1969,7 @@ def _parse_sheets(
                         url=state.url,
                         owner_rule=state.owner_rule,
                         href=state.href,
+                        document_mode=document_mode,
                     )
                     if state.work is not None:
                         state.work.end()
@@ -2009,6 +2024,7 @@ def _parse_sheets(
                     rule.declarations,
                     state.base_url,
                     user_agent=origin is Origin.USER_AGENT,
+                    quirks=quirks,
                 )
             if groups:
                 stack.append([groups, 0, rule.rules, rule, layer, state, rule])
@@ -2024,7 +2040,9 @@ def _parse_sheets(
             output.append(rule)
             for child_index, child in enumerate(parser.parse_rule_list(raw.content)):
                 if isinstance(child, parser.QualifiedRule):
-                    keyframe = _parse_keyframe_block(child, rule, child_index)
+                    keyframe = _parse_keyframe_block(
+                        child, rule, child_index, quirks=quirks
+                    )
                     if keyframe is not None:
                         rule.rules.append(keyframe)
                 source_order += 1
@@ -2054,6 +2072,7 @@ def _parse_sheets(
                     declarations,
                     state.base_url,
                     user_agent=origin is Origin.USER_AGENT,
+                    quirks=quirks,
                 ),
                 source_order,
                 parent,

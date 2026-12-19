@@ -401,6 +401,12 @@ _SIMPLE_PSEUDO_CLASSES = {
     "read-only": ("form", "read-only"),
     "placeholder-shown": ("form", "placeholder-shown"),
     "indeterminate": ("form", "indeterminate"),
+    "valid": ("form", "valid"),
+    "invalid": ("form", "invalid"),
+    "in-range": ("form", "in-range"),
+    "out-of-range": ("form", "out-of-range"),
+    "user-valid": ("form", "user-valid"),
+    "user-invalid": ("form", "user-invalid"),
     # There are no shadow trees, so no element is a shadow host.
     "host": ("never", "host", None),
     # Media elements never play here; the attribute-derived two are "media".
@@ -518,6 +524,8 @@ class _Compound:
     # Kept out of equality and hashing: two compounds that differ only in
     # spelling (":first-child" and ":nth-child(1)") are the same selector.
     filter_sources: tuple[str | None, ...] = field(default=(), compare=False)
+    # Whether the Quirks Mode :active / :hover quirk applies to this compound.
+    hover_active_quirk: bool = field(default=False, compare=False)
 
 
 class _Nesting:
@@ -829,6 +837,7 @@ class ComplexSelector:
         *,
         scope: SelectableElement | None = None,
         pseudo_element: str | None = None,
+        quirks: bool = False,
     ) -> bool:
         """Whether ``element`` matches; ``cache`` is shared across inner matches.
 
@@ -865,7 +874,13 @@ class ComplexSelector:
         elif self.pseudo_element != pseudo_element:
             return False
         if cache is None:
-            cache = {}
+            cache = {_QUIRKS_KEY: True} if quirks else {}
+        elif quirks:
+            _bind_quirks(cache)
+        elif _QUIRKS_KEY in cache:
+            raise ValueError(
+                "a selector memo cannot be reused with a different quirks mode"
+            )
         if self.scoped:
             _bind_scope(cache, scope)
         return _match_from(self, len(self.compounds) - 1, element, cache)
@@ -911,6 +926,7 @@ class Selector:
         *,
         scope: SelectableElement | None = None,
         pseudo_element: str | None = None,
+        quirks: bool = False,
     ) -> bool:
         """Return whether ``element`` matches any selector in the list.
 
@@ -929,7 +945,13 @@ class Selector:
         :meth:`ComplexSelector.matches` does.
         """
         if cache is None:
-            cache = {}
+            cache = {_QUIRKS_KEY: True} if quirks else {}
+        elif quirks:
+            _bind_quirks(cache)
+        elif _QUIRKS_KEY in cache:
+            raise ValueError(
+                "a selector memo cannot be reused with a different quirks mode"
+            )
         if self.scoped:
             _bind_scope(cache, scope)
         if pseudo_element is None:
@@ -945,7 +967,11 @@ class Selector:
         )
 
     def select(
-        self, root: SelectableRoot, *, scope: SelectableElement | None = None
+        self,
+        root: SelectableRoot,
+        *,
+        scope: SelectableElement | None = None,
+        quirks: bool = False,
     ) -> Iterator[SelectableElement]:
         """Yield matching descendants of ``root`` (not ``root`` itself) in document order.
 
@@ -957,7 +983,7 @@ class Selector:
         An item with a pseudo-element is never tested: ``querySelectorAll``
         finds elements, and a pseudo-element is not one.
         """
-        cache = {}
+        cache = {_QUIRKS_KEY: True} if quirks else {}
         if self.scoped:
             _bind_scope(cache, scope)
         stack = list(reversed(list(root.element_children())))
@@ -1440,8 +1466,34 @@ class _Parser:
             )
         ):
             self.error("expected a selector")
+        hover_active_quirk = (
+            self.depth == 0
+            and pseudo_element is None
+            and type_name in (None, "*")
+            and bool(filters)
+            and any(
+                not isinstance(item, _Nesting)
+                and item[0] == "state"
+                and item[1] in ("hover", "active")
+                for item in filters
+            )
+            and all(
+                not isinstance(item, _Nesting)
+                and (
+                    (item[0] == "state" and item[1] in ("hover", "active"))
+                    or (item[0] == "ns" and source is None)
+                )
+                for item, source in zip(filters, sources, strict=True)
+            )
+        )
         return (
-            _Compound(type_name, tuple(filters), type_name_case, tuple(sources)),
+            _Compound(
+                type_name,
+                tuple(filters),
+                type_name_case,
+                tuple(sources),
+                hover_active_quirk,
+            ),
             pseudo_element,
         )
 
@@ -2053,6 +2105,18 @@ def _pseudo_class_state(element, name):
 # strong reference to the root (or None), like every memo entry, so an absent
 # record is distinguishable from a recorded "no scope".
 _SCOPE_KEY = ("scope",)
+_QUIRKS_KEY = ("quirks",)
+
+
+def _bind_quirks(cache):
+    """Record quirks mode on a memo dict, rejecting a non-empty no-quirks dict."""
+    if _QUIRKS_KEY in cache:
+        return
+    if cache:
+        raise ValueError(
+            "a selector memo cannot be reused with a different quirks mode"
+        )
+    cache[_QUIRKS_KEY] = True
 
 
 def _bind_scope(cache, scope):
@@ -2102,6 +2166,16 @@ def _is_empty(element) -> bool:
 
 
 def _match_compound(compound: _Compound, element, cache) -> bool:
+    if (
+        compound.hover_active_quirk
+        and cache.get(_QUIRKS_KEY)
+        and not (
+            _is_html(element)
+            and element.local_name in _LINK_ELEMENTS
+            and element.get_attribute("href") is not None
+        )
+    ):
+        return False
     type_name = compound.type_name
     if type_name is not None and type_name != "*":
         type_name_case = compound.type_name_case
@@ -2279,9 +2353,21 @@ def _match_has_item(item, element, cache) -> bool:
 def _match_filter(item: tuple, element, cache) -> bool:
     match item:
         case ("id", value):
-            return element.get_attribute("id") == value
+            actual = element.get_attribute("id")
+            if cache.get(_QUIRKS_KEY):
+                return actual is not None and _ascii_lower(actual) == _ascii_lower(
+                    value
+                )
+            return actual == value
         case ("class", value):
-            return value in split_ascii_whitespace(element.get_attribute("class") or "")
+            actual = element.get_attribute("class")
+            if not actual:
+                return False
+            if cache.get(_QUIRKS_KEY):
+                return _ascii_lower(value) in split_ascii_whitespace(
+                    _ascii_lower(actual)
+                )
+            return value in split_ascii_whitespace(actual)
         case ("attr", name, name_case, operator, value, case_insensitive):
             # HTML attribute names are lowercase, foreign ones keep their case.
             actual = element.get_attribute(name if _is_html(element) else name_case)

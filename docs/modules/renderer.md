@@ -233,7 +233,7 @@ fastenough/renderer/
   _sources.py          srcset, sizes and picture: which image, at what natural size
   _svg.py              the natural size of an SVG image, from its root element
   _terminal_safe.py    removes control characters from page text that a terminal may show
-  forms.py             what a form control's attributes make it show
+  forms.py             what a form control's attributes make it show (shares step/microsyntax helpers with utils/microsyntax.py)
   widgets.py           generated images: check box, radio button, select arrow, range thumb, gauge colours
   layout/
     block.py           block formatting context, margin collapsing

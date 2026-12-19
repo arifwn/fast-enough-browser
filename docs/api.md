@@ -45,7 +45,7 @@ This document lists every public name in `fastenough` 0.4.0.
 
 | Name | Description | Stability |
 | --- | --- | --- |
-| `parse_stylesheet` | Parse CSS text or bytes into a `StyleSheet` with compiled selectors and `@import` resolution. | 0.x |
+| `parse_stylesheet` | Parse CSS text or bytes into a `StyleSheet` with compiled selectors, `@import` resolution, and optional `document_mode=`. | 0.x |
 | `default_stylesheet` | Return the cached WHATWG user-agent `StyleSheet`. | 0.x |
 | `document_stylesheets` | Collect `<style>` and `<link rel="stylesheet">` sheets from a document. | 0.x |
 | `StyleResolver` | Match rules, cascade declarations, and compute styles for elements. `document_mode="quirks"` adds the quirks-mode user-agent rules; `"limited-quirks"` and `"no-quirks"` (default) do not. | 0.x |
@@ -90,8 +90,8 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | `compile` | Compile a CSS selector list string into a `Selector`; `namespaces=` reads a sheet's `@namespace` declarations. | 0.x |
 | `Namespaces` | The default namespace and prefixes a selector is compiled with. | 0.x |
 | `compile_relative` | Compile a nested/relative selector list against a parent `Selector`. | 0.x |
-| `Selector` | Compiled selector list with `.matches()`, `.select()`, and `.specificity`. | 0.x |
-| `ComplexSelector` | Single parsed complex selector within a `Selector`. | 0.x |
+| `Selector` | Compiled selector list with `.matches(..., quirks=)`, `.select(..., quirks=)`, and `.specificity`. | 0.x |
+| `ComplexSelector` | Single parsed complex selector within a `Selector`, with `.matches(..., quirks=)`. | 0.x |
 | `SelectorError` | `ValueError` raised on invalid selector syntax. | 0.x |
 | `split_ascii_whitespace` | Split a string on HTML/CSS ASCII whitespace. | 0.x |
 
@@ -100,7 +100,7 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | Name | Description | Stability |
 | --- | --- | --- |
 | `URL`, `Angle`, `AttrValue`, `Calc`, `Color`, `ColorFunction`, `ColorHint`, `ColorMix`, `ColorStop`, `ConicGradient`, `CubicBezier`, `Flex`, `GenericFamily`, `GridLine`, `GridSubgrid`, `GridTrackList`, `ImageSet`, `ImageSetOption`, `Length`, `LightDark`, `LinearEasing`, `LinearGradient`, `Number`, `Percentage`, `Position`, `QuoteKeyword`, `RadialGradient`, `RelativeColor`, `Steps`, `Time`, `TrackFitContent`, `TrackMinMax`, `TrackRepeat`, `TransformFunction` | Immutable CSS value types produced by property parsing and the cascade. | 0.x |
-| `parse_angle`, `parse_angle_percentage`, `parse_color`, `parse_easing_function`, `parse_image`, `parse_length`, `parse_length_percentage`, `parse_number`, `parse_position`, `parse_time`, `parse_transform_function`, `parse_transform_list`, `parse_transform_origin` | Parse component values into typed CSS value objects (or `None`). | 0.x |
+| `parse_angle`, `parse_angle_percentage`, `parse_color`, `parse_easing_function`, `parse_image`, `parse_length`, `parse_length_percentage`, `parse_number`, `parse_position`, `parse_time`, `parse_transform_function`, `parse_transform_list`, `parse_transform_origin` | Parse component values into typed CSS value objects (or `None`); `parse_length`, `parse_length_percentage`, `parse_color` and `parse_position` take `quirks=False`. | 0.x |
 | `angle_to_degrees`, `time_to_seconds` | Convert `Angle` / `Time` values to canonical degrees / seconds. | 0.x |
 | `select_image_option` | Choose an `image-set()` option (also exported from `fastenough.css`). | 0.x |
 | `IMAGE_TYPES` | The classes `parse_image` returns, for `isinstance` tests. | 0.x |
@@ -111,7 +111,7 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | Name | Description | Stability |
 | --- | --- | --- |
 | `is_supported` | Return whether a CSS property name (or `--custom`) is supported. | 0.x |
-| `parse_declaration` | Parse a CSS property declaration into a `{longhand: value}` dict or `None`. | 0.x |
+| `parse_declaration` | Parse a CSS property declaration into a `{longhand: value}` dict or `None`, with optional `quirks=False`. | 0.x |
 | `declaration_status` | Validate a declaration and return its status (`"ok"`, `"invalid"`, `"unsupported"`, `"pending"`). | 0.x |
 | `Property` | Metadata and parser/computer definition for a CSS longhand property. | 0.x |
 | `Shorthand` | Metadata and expansion definition for a CSS shorthand property. | 0.x |
@@ -179,6 +179,10 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | `parse_integer`, `parse_non_negative_integer` | HTML's rules for parsing (non-negative) integers, or `None`. | 0.x |
 | `parse_dimension`, `parse_nonzero_dimension` | HTML's rules for parsing (nonzero) dimension values: `(number, is_percentage)` or `None`. | 0.x |
 | `parse_legacy_color` | HTML's rules for parsing a legacy color value: `(r, g, b)` or `None`, given a named-color table. | 0.x |
+| `parse_floating_point`, `is_valid_floating_point` | HTML's rules for parsing floating-point number values and validating floating-point number strings. | 0.x |
+| `parse_date`, `parse_month`, `parse_week`, `parse_time`, `parse_local_datetime` | HTML microsyntax parsers for date, month, week, time and local date-time strings (returning plain tuples or `None`). | 0.x |
+| `date_to_ms`, `month_to_number`, `week_to_ms`, `time_to_ms`, `local_datetime_to_ms` | Canonical numeric conversions (milliseconds / months from epoch) for parsed HTML temporal tuples. | 0.x |
+| `parse_step`, `snap_to_step`, `has_step_mismatch` | Decimal `step` parsing, range value snapping (`renderer/forms.py`) and step-mismatch checks (`css/_states.py`). | 0.x |
 
 ## `fastenough.utils.resource`
 

@@ -2485,3 +2485,168 @@ def test_blank_blocks_in_quirks_mode_are_bounded(page):
     start = time.perf_counter()
     renderer.Page(dom.parse(page)).layout()
     assert time.perf_counter() - start < 30
+
+
+def test_many_id_pseudo_element_rules_scale_linearly():
+    def measure(count: int) -> float:
+        sheet = css.parse_stylesheet(
+            "".join(f"#e{i}::before {{ content: 'x' }}" for i in range(count))
+        )
+        document = dom.parse("".join(f"<b id=e{i}></b>" for i in range(count)))
+        elements = document.query_selector_all("b")
+
+        def run():
+            resolver = css.StyleResolver(user_agent=(), author=sheet)
+            for element in elements:
+                resolver.computed_style(element, "::before")
+
+        return _best_time(run, runs=2)
+
+    small = measure(1_000)
+    large = measure(4_000)
+    assert large < 2.0, f"4,000 id ::before rules took {large:.2f}s"
+    assert large < max(small, 0.02) * 6, (
+        f"4x the rules took {large / small:.1f}x as long"
+    )
+
+
+def test_many_class_pseudo_element_rules_scale_linearly():
+    def measure(count: int) -> tuple[float, float]:
+        rules = css.parse_stylesheet(
+            "".join(f".c{i}::before {{ content: 'x' }}" for i in range(count))
+        )
+        empty = css.parse_stylesheet("")
+        matched = count * 2 // 3
+        total = count * 10 // 3
+        document = dom.parse(
+            "".join(
+                f'<div class="c{i % count}"></div>' if i < matched else "<div></div>"
+                for i in range(total)
+            )
+        )
+        elements = document.query_selector_all("div")
+
+        def run(sheet):
+            resolver = css.StyleResolver(user_agent=(), author=sheet)
+            for element in elements:
+                resolver.computed_style(element, "::before")
+
+        return _best_time(lambda: run(empty), runs=2), _best_time(
+            lambda: run(rules), runs=2
+        )
+
+    _, small_with = measure(375)
+    large_without, large_with = measure(1_500)
+    assert large_with < max(large_without, 0.02) * 5
+    assert large_with < max(small_with, 0.02) * 6
+
+
+def test_form_and_nested_fieldset_validity_scale_linearly():
+    def measure(controls: int, fieldsets: int) -> float:
+        opens = "<fieldset>" * fieldsets
+        closes = "</fieldset>" * fieldsets
+        inputs = "<input type=text required>" * controls
+        document = dom.parse(f"<!DOCTYPE html><form>{opens}{inputs}{closes}</form>")
+        sheet = css.parse_stylesheet("form:invalid, fieldset:invalid { color: red }")
+
+        def run():
+            resolver = css.StyleResolver(user_agent=(), author=sheet)
+            for el in document.query_selector_all("form, fieldset"):
+                resolver.computed_style(el)
+
+        return _best_time(run, runs=2)
+
+    small = measure(2_500, 250)
+    large = measure(10_000, 1_000)
+    assert large < 5.0, f"10,000 controls + 1,000 fieldsets took {large:.2f}s"
+    assert large < max(small, 0.02) * 6
+
+
+@pytest.mark.parametrize("checked", [False, True])
+def test_ten_thousand_radios_validity_scales_linearly(checked):
+    def measure(count: int) -> float:
+        head = "<input type=radio name=g required" + (" checked>" if checked else ">")
+        rest = "<input type=radio name=g>" * (count - 1)
+        document = dom.parse(f"<!DOCTYPE html><form>{head}{rest}</form>")
+        selector = selectors.compile(":invalid" if not checked else ":valid")
+
+        def run():
+            found = sum(1 for _ in selector.select(document))
+            assert found == (count + 1)
+
+        return _best_time(run, runs=2)
+
+    small = measure(2_500)
+    large = measure(10_000)
+    assert large < 5.0, f"10,000 radios took {large:.2f}s"
+    assert large < max(small, 0.02) * 6
+
+
+def test_extreme_step_and_max_validity_do_not_overflow_or_hang():
+    document = dom.parse(
+        "<!DOCTYPE html>"
+        '<input id=a type=number min=0 max="1e308" step="1e-300" value="1e308">'
+        '<input id=b type=number min=0 max="1e308" step="1e-300" value="1.5e-300">'
+    )
+    a = document.query_selector("#a")
+    b = document.query_selector("#b")
+    start = time.perf_counter()
+    assert a.matches(":valid") is True
+    assert b.matches(":invalid") is True
+    assert time.perf_counter() - start < 1.0
+
+
+def test_long_email_and_url_values_scale_linearly():
+    def measure(length: int) -> float:
+        local = "a" * length
+        url_path = "a" * length
+        document = dom.parse(
+            f"<!DOCTYPE html>"
+            f'<input id=e1 type=email value="{local}@example.com">'
+            f'<input id=e2 type=email value="{local}@bad..com">'
+            f'<input id=u1 type=url value="https://example.com/{url_path}">'
+            f'<input id=u2 type=url value="http://example.com:99999/{url_path}">'
+        )
+        els = document.query_selector_all("input")
+
+        def run():
+            cache = {}
+            valid = selectors.compile(":valid")
+            assert [valid.matches(el, cache) for el in els] == [
+                True,
+                False,
+                True,
+                False,
+            ]
+
+        return _best_time(run, runs=2)
+
+    small = measure(25_000)
+    large = measure(100_000)
+    assert large < 2.0, f"100,000-char email/url took {large:.2f}s"
+    assert large < max(small, 0.01) * 6
+
+
+def test_quirks_mixed_case_classes_scale_linearly():
+    def measure(count: int) -> float:
+        html = "".join(f'<div class="ClS{i % 500}"></div>' for i in range(count))
+        document = dom.parse(html)
+        sheet = css.parse_stylesheet(
+            "".join(f".cls{i} {{ color: rgb({i % 200}, 0, 0) }}" for i in range(500)),
+            document_mode="quirks",
+        )
+        divs = document.query_selector_all("div")
+
+        def run():
+            resolver = css.StyleResolver(
+                user_agent=(), author=sheet, document_mode="quirks"
+            )
+            for div in divs:
+                resolver.computed_style(div)
+
+        return _best_time(run, runs=2)
+
+    small = measure(2_500)
+    large = measure(10_000)
+    assert large < 5.0, f"10,000 quirks mixed-case classes took {large:.2f}s"
+    assert large < max(small, 0.02) * 6

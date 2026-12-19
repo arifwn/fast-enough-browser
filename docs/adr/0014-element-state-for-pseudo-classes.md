@@ -37,3 +37,7 @@ The old sketch in `docs/modules/css.md` had one optional method per state (`is_h
 - A host that wants live interaction states implements one method instead of 30, and decides per name what it knows. `dom` trees match no interaction pseudo-class until a later step adds a model.
 - Computed styles are frozen per resolver with respect to state as well as tree: a hover change needs a new resolver, not just a new match call. This is the same rule the cascade already has for DOM mutations, and it keeps the caches honest.
 - The selector engine's specificity, memo and index code treat the new pseudo-classes like any other simple filter, so nothing else in the cascade changes.
+
+## Update
+
+- **CSS step 11f (2026-12):** `:valid`, `:invalid`, `:in-range`, `:out-of-range`, `:user-valid` and `:user-invalid` moved out of item 9's unsupported list into derived states in `css/_states.py`. The `pseudo_class_state` hook is still checked first (`:user-valid` and `:user-invalid` default to `False` without a hook because there is no user interaction yet); without a hook answer, the HTML constraint validation and range rules derive from attributes, value sanitization and owner/fieldset chains (page-supplied `pattern` regexes are not executed and always count as satisfied).

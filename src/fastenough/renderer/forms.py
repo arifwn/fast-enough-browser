@@ -17,6 +17,8 @@ from fastenough.utils.microsyntax import (
     is_valid_floating_point,
     parse_floating_point,
     parse_non_negative_integer,
+    parse_step,
+    snap_to_step,
 )
 
 from .display_list import channel_byte
@@ -295,29 +297,15 @@ def _fraction(value: float, low: float, high: float) -> float:
 
 def _snap_to_step(value: float, element: Any, low: float, high: float) -> float:
     """The nearest number on the step grid within the range (ties go up)."""
-    raw = element.get_attribute("step")
-    if raw is not None and raw.isascii() and raw.lower() == "any":
+    step = parse_step(element.get_attribute("step"))
+    if step is None:
         return value
-    step = None if raw is None else parse_floating_point(raw)
-    if step is None or step <= 0.0:
-        step = 1.0
     base = _number(element, "min")
     if base is None:
         base = _number(element, "value")
     if base is None:
         base = 0.0
-    steps = (value - base) / step
-    if not math.isfinite(steps):
-        return value
-    # The tolerance makes ``0.35`` on steps of ``0.1`` a tie, as in decimal.
-    below = math.floor(steps)
-    nearest = below + 1 if steps - below >= 0.5 - 1e-9 else below
-    # If the nearest one is outside the range, the other neighbour may fit.
-    for count in (nearest, below, below + 1):
-        candidate = base + count * step
-        if candidate >= low and (high < low or candidate <= high):
-            return candidate
-    return value
+    return snap_to_step(value, step, base, low, high)
 
 
 def range_position(element: Any) -> float:

@@ -168,6 +168,8 @@ def document_stylesheets(
     doc_encoding = (
         get_encoding(raw_charset) if isinstance(raw_charset, str) else None
     ) or "UTF-8"
+    raw_mode = getattr(document, "mode", "no-quirks")
+    doc_mode = raw_mode if isinstance(raw_mode, str) else "no-quirks"
 
     budget = _LoadBudget()
     reporter = _reporter(progress)
@@ -205,6 +207,7 @@ def document_stylesheets(
                 alternate=False,
                 disabled=False,
                 sheet_media=media_list,
+                document_mode=doc_mode,
             )
             sheets.append(sheet)
             preferred_set = _add_sheet(sheets, sheet, preferred_set)
@@ -311,6 +314,7 @@ def document_stylesheets(
             alternate=alternate,
             disabled=False,
             sheet_media=media_list,
+            document_mode=doc_mode,
         )
         sheets.append(sheet)
         preferred_set = _add_sheet(sheets, sheet, preferred_set)

@@ -194,7 +194,7 @@ def _keyword_set(*names):
 def _length_percentage(allow_auto=False, allow_negative=True, keywords=()):
     allowed = frozenset(keywords)
 
-    def parse(items):
+    def parse(items, *, quirks=False):
         item = _single(items)
         if isinstance(item, tokenizer.IdentToken):
             name = _ascii_lower(item.value)
@@ -213,7 +213,9 @@ def _length_percentage(allow_auto=False, allow_negative=True, keywords=()):
             )
             if calc is not None:
                 return calc
-        value = values.parse_length_percentage([item] if item is not None else items)
+        value = values.parse_length_percentage(
+            [item] if item is not None else items, quirks=quirks
+        )
         if value is None:
             return None
         if not allow_negative and value.value < 0:
@@ -249,8 +251,8 @@ def _length(allow_negative=True, keywords=()):
     return parse
 
 
-def _parse_color_value(items):
-    return values.parse_color(items)
+def _parse_color_value(items, *, quirks=False):
+    return values.parse_color(items, quirks=quirks)
 
 
 _ABSOLUTE_SIZES = {
@@ -352,7 +354,7 @@ def _parse_font_family(items, allow_system_font_names=False):
     return tuple(families)
 
 
-def _parse_font_size(items):
+def _parse_font_size(items, *, quirks=False):
     item = _single(items)
     if item is None:
         return None
@@ -364,7 +366,7 @@ def _parse_font_size(items):
     calc = _calc.parse(item, _calc.LENGTH_PERCENTAGE, minimum=0.0)
     if calc is not None:
         return calc
-    value = values.parse_length_percentage([item])
+    value = values.parse_length_percentage([item], quirks=quirks)
     if value is None or value.value < 0:
         return None
     return value
@@ -405,7 +407,7 @@ def _parse_line_height(items):
     return value
 
 
-def _parse_vertical_align(items):
+def _parse_vertical_align(items, *, quirks=False):
     keywords = frozenset(
         {
             "baseline",
@@ -426,7 +428,9 @@ def _parse_vertical_align(items):
         calc = _calc.parse(item, _calc.LENGTH_PERCENTAGE)
         if calc is not None:
             return calc
-    return values.parse_length_percentage([item] if item is not None else items)
+    return values.parse_length_percentage(
+        [item] if item is not None else items, quirks=quirks
+    )
 
 
 def _parse_text_decoration_line(items):
@@ -465,7 +469,7 @@ def _parse_list_style_type(items):
     return None
 
 
-def _parse_border_spacing(items):
+def _parse_border_spacing(items, *, quirks=False):
     components = _significant(items)
     if not 1 <= len(components) <= 2:
         return None
@@ -475,7 +479,7 @@ def _parse_border_spacing(items):
         if calc is not None:
             lengths.append(calc)
             continue
-        value = values.parse_length([item])
+        value = values.parse_length([item], quirks=quirks)
         if value is None or value.value < 0:
             return None
         lengths.append(value)
@@ -726,7 +730,7 @@ def _parse_quotes(items):
 # Longhand parsers, tied to their value shapes.
 
 
-def _parse_border_width(items):
+def _parse_border_width(items, *, quirks=False):
     item = _single(items)
     if isinstance(item, tokenizer.IdentToken):
         name = _ascii_lower(item.value)
@@ -735,7 +739,7 @@ def _parse_border_width(items):
         calc = _calc.parse(item, _calc.LENGTH, minimum=0.0)
         if calc is not None:
             return calc
-    value = values.parse_length([item] if item is not None else items)
+    value = values.parse_length([item] if item is not None else items, quirks=quirks)
     if value is None or value.value < 0:
         return None
     return value
@@ -6264,13 +6268,17 @@ def _expand_four(items):
 
 
 def _box_shorthand(names, parse_one):
-    def parse(items):
+    def parse(items, *, quirks=False):
         components = _significant(items)
         if not 1 <= len(components) <= 4:
             return None
         parsed = []
         for component in components:
-            value = parse_one([component])
+            value = (
+                parse_one([component], quirks=quirks)
+                if quirks
+                else parse_one([component])
+            )
             if value is None:
                 return None
             parsed.append(value)
@@ -7027,10 +7035,10 @@ def _parse_background_image(items):
     return tuple(layers)
 
 
-def _parse_background_position(items):
+def _parse_background_position(items, *, quirks=False):
     layers = []
     for segment in _comma_layers(items):
-        position = values.parse_position(segment, background=True)
+        position = values.parse_position(segment, background=True, quirks=quirks)
         if position is None:
             return None
         layers.append(position)
@@ -7085,8 +7093,8 @@ def _split_positions(positions):
     }
 
 
-def _parse_background_position_shorthand(items):
-    positions = _parse_background_position(items)
+def _parse_background_position_shorthand(items, *, quirks=False):
+    positions = _parse_background_position(items, quirks=quirks)
     return None if positions is None else _split_positions(positions)
 
 
@@ -8582,7 +8590,58 @@ def _is_css_wide(items):
     return None
 
 
-def parse_declaration(name: str, value: str | Sequence[Any]) -> dict[str, Any] | None:
+# CSS Color 4 §B and CSS Values 4 §C: the properties that accept hashless hex
+# colors or unitless lengths when parsed in quirks mode.
+_QUIRKY_VALUE_PROPERTIES = frozenset(
+    {
+        # CSS Color 4 §B
+        "background-color",
+        "border-color",
+        "border-top-color",
+        "border-right-color",
+        "border-bottom-color",
+        "border-left-color",
+        "color",
+        # CSS Values 4 §C (clip is not supported)
+        "background-position",
+        "border-spacing",
+        "border-top-width",
+        "border-right-width",
+        "border-bottom-width",
+        "border-left-width",
+        "border-width",
+        "bottom",
+        "font-size",
+        "height",
+        "left",
+        "letter-spacing",
+        "margin-right",
+        "margin-left",
+        "margin-top",
+        "margin-bottom",
+        "margin",
+        "max-height",
+        "max-width",
+        "min-height",
+        "min-width",
+        "padding-top",
+        "padding-right",
+        "padding-bottom",
+        "padding-left",
+        "padding",
+        "right",
+        "text-indent",
+        "top",
+        "vertical-align",
+        "width",
+        "word-spacing",
+    }
+)
+
+
+def parse_declaration(
+    name: str, value: str | Sequence[Any], *, quirks: bool = False
+) -> dict[str, Any] | None:
     """Validate one declaration and return it expanded to longhands.
 
     ``name`` is a property or shorthand name; ``value`` is a list of
@@ -8643,13 +8702,18 @@ def parse_declaration(name: str, value: str | Sequence[Any]) -> dict[str, Any] |
             return {name: wide}
         return None
 
+    use_quirks = quirks and name in _QUIRKY_VALUE_PROPERTIES
     shorthand = SHORTHANDS.get(name)
     if shorthand is not None:
-        return shorthand.parse(items)
+        return (
+            shorthand.parse(items, quirks=True)
+            if use_quirks
+            else shorthand.parse(items)
+        )
 
     prop = LONGHANDS.get(name)
     if prop is not None:
-        parsed = prop.parse(items)
+        parsed = prop.parse(items, quirks=True) if use_quirks else prop.parse(items)
         if parsed is None:
             return None
         return {name: parsed}
@@ -8667,7 +8731,7 @@ _INTERNAL_TEXT_ALIGNS = frozenset({INTERNAL_TH_CENTER, INTERNAL_TABLE_ALIGN})
 
 
 def parse_user_agent_declaration(
-    name: str, value: str | Sequence[Any]
+    name: str, value: str | Sequence[Any], *, quirks: bool = False
 ) -> dict[str, Any] | None:
     """:func:`parse_declaration` plus the user-agent-only internal keywords.
 
@@ -8683,7 +8747,7 @@ def parse_user_agent_declaration(
             and _ascii_lower(item.value) in _INTERNAL_TEXT_ALIGNS
         ):
             return {"text-align": _ascii_lower(item.value)}
-    return parse_declaration(name, value)
+    return parse_declaration(name, value, quirks=quirks)
 
 
 def collapse_all(name: str, parsed: dict) -> dict:

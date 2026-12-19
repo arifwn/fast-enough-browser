@@ -156,6 +156,21 @@ def compute_all_pseudo(page, stylesheet, user_agent=()):
         resolver.computed_style(element, "::before")
 
 
+def icon_pseudo_benchmark(parse_fn):
+    """Build the 1,500-class / 5,000-element icon-font ``::before`` benchmark."""
+    rules = "\n".join(f".icon-{i}::before {{ content: 'x'; }}" for i in range(1500))
+    elements = "".join(
+        f'<div class="icon-{i % 1500}"></div>' if i < 1000 else "<div></div>"
+        for i in range(5000)
+    )
+    page = parse_fn(elements)
+    empty_sheet = css.parse_stylesheet("")
+    icon_sheet = css.parse_stylesheet(rules)
+    without_rules = best_time(lambda: compute_all_pseudo(page, empty_sheet))
+    with_rules = best_time(lambda: compute_all_pseudo(page, icon_sheet))
+    return without_rules, with_rules
+
+
 def cascade_memory(page, stylesheet, user_agent=()):
     """One cascade pass under tracemalloc.
 
@@ -317,12 +332,18 @@ def main(argv=None):
         print("user-agent stylesheet: included")
     if options.pseudo:
         pseudo = best_time(lambda: compute_all_pseudo(page, stylesheet, user_agent))
+        icon_without, icon_with = icon_pseudo_benchmark(parse)
     else:
         pseudo = None
     print(f"cascade all elements: {elapsed * 1000:.1f}ms")
     print(f"computed style for all elements: {computed * 1000:.1f}ms")
     if pseudo is not None:
         print(f"::before computed style for all elements: {pseudo * 1000:.1f}ms")
+        print(
+            "::before icon page (5,000 elements, no ::before / 1,500 class rules): "
+            f"{icon_without * 1000:.1f}ms / {icon_with * 1000:.1f}ms "
+            f"({icon_with / icon_without:.2f}x)"
+        )
     if options.stats:
         stats = cascade_stats(page, stylesheet, user_agent)
         print(f"candidates per element: {stats.candidate_count / element_count:.1f}")

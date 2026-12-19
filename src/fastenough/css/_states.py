@@ -29,6 +29,26 @@ input with a non-numeric ``value`` does not show its placeholder.
 
 from __future__ import annotations
 
+import ipaddress
+
+from fastenough.utils.microsyntax import (
+    date_to_ms,
+    has_step_mismatch,
+    is_valid_floating_point,
+    local_datetime_to_ms,
+    month_to_number,
+    parse_date,
+    parse_floating_point,
+    parse_local_datetime,
+    parse_month,
+    parse_non_negative_integer,
+    parse_step,
+    parse_time,
+    parse_week,
+    time_to_ms,
+    week_to_ms,
+)
+
 # The HTML namespace URI from Infra. Copied instead of imported from ``dom``:
 # css must never import dom (ADR 0003).
 HTML_NAMESPACE = "http://www.w3.org/1999/xhtml"
@@ -49,6 +69,8 @@ def is_html(element) -> bool:
 
 def _ascii_lower(text):
     """Lowercase ASCII code points only, leaving other characters alone."""
+    if text.isascii():
+        return text.lower()
     return "".join(char.lower() if char.isascii() else char for char in text)
 
 
@@ -639,19 +661,24 @@ def _collect_radios(root, cache):
 
     A group is the radio buttons with one non-empty name and one form owner:
     the form the ``form`` attribute names by id, or else the nearest ``form``
-    ancestor. A button without a name is a group of its own.
+    ancestor. A button without a name (or with an empty name) belongs to no
+    group for constraint validation, and forms a 1-element group for
+    ``:indeterminate``.
     """
     radios = []
     forms = {}
+    seen_ids = set()
     stack = [(root, None)]
     while stack:
         element, form = stack.pop()
         if is_html(element):
+            identifier = element.get_attribute("id")
+            if identifier and identifier not in seen_ids:
+                seen_ids.add(identifier)
+                if element.local_name == "form":
+                    forms[identifier] = element
             if element.local_name == "form":
                 form = element
-                identifier = element.get_attribute("id")
-                if identifier:
-                    forms.setdefault(identifier, element)
             elif element.local_name == "input" and input_type(element) == "radio":
                 radios.append((element, form))
         stack.extend(
@@ -659,19 +686,26 @@ def _collect_radios(root, cache):
         )
     keys = []
     checked = set()
+    required_groups = set()
     for radio, form in radios:
         reference = radio.get_attribute("form")
         if reference is not None:
             form = forms.get(reference)
         name = radio.get_attribute("name")
         key = (id(form), name) if name else (id(radio), None)
-        keys.append(key)
+        keys.append((key, bool(name)))
         hook = getattr(radio, "pseudo_class_state", None)
         answer = hook("checked") if hook is not None else None
         if is_checked(radio) if answer is None else answer:
             checked.add(key)
-    for (radio, _), key in zip(radios, keys, strict=True):
+        if name and radio.get_attribute("required") is not None:
+            required_groups.add(key)
+    for (radio, _), (key, has_name) in zip(radios, keys, strict=True):
         cache[("radio", id(radio))] = (key not in checked, radio)
+        cache[("radio-missing", id(radio))] = (
+            has_name and key in required_groups and key not in checked,
+            radio,
+        )
 
 
 def is_indeterminate(element, cache):
@@ -689,6 +723,551 @@ def is_indeterminate(element, cache):
     if key not in cache:
         _collect_radios(_root_of(element, cache), cache)
     return cache[key][0]
+
+
+# :valid, :invalid, :in-range, :out-of-range, :user-valid, :user-invalid
+
+_ASCII_WHITESPACE = " \t\n\f\r"
+# HTML email ABNF (local part and domain labels) as character sets for O(N) checks.
+_EMAIL_LOCAL_CHARS = (
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.!#$%&'*+/=?^_`{|}~-"
+)
+_EMAIL_DOMAIN_ALNUM = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+)
+_EMAIL_DOMAIN_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-."
+_URL_SCHEME_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-"
+_SPECIAL_AUTHORITY_SCHEMES = frozenset({"http", "https", "ws", "wss", "ftp"})
+_MAX_DATE_MS = 8_640_000_000_000_000
+_MAX_MONTH_NUMBER = month_to_number(275760, 9)
+_RANGE_INPUT_TYPES = frozenset(
+    {"number", "range", "date", "month", "week", "time", "datetime-local"}
+)
+_BARRED_INPUT_TYPES = frozenset({"hidden", "reset", "button", "image"})
+_CONTROL_TAG_NAMES = frozenset({"button", "input", "select", "textarea"})
+
+
+def _in_datalist(element, cache):
+    """Whether ``element`` has an HTML ``datalist`` ancestor (memoized)."""
+    key = ("in-datalist", id(element))
+    cached = cache.get(key)
+    if cached is not None:
+        return cached[0]
+    chain = [element]
+    value = False
+    node = element.parent_element
+    while node is not None:
+        if is_html(node) and node.local_name == "datalist":
+            value = True
+            break
+        node_cached = cache.get(("in-datalist", id(node)))
+        if node_cached is not None:
+            value = node_cached[0]
+            break
+        chain.append(node)
+        node = node.parent_element
+    for item in chain:
+        cache[("in-datalist", id(item))] = (value, item)
+    return value
+
+
+def _is_barred(element, cache):
+    """Whether an HTML element is barred from constraint validation."""
+    if not is_html(element):
+        return True
+    name = element.local_name
+    if name not in _CONTROL_TAG_NAMES:
+        return True
+    if is_actually_disabled(element, cache) or _in_datalist(element, cache):
+        return True
+    if name == "button":
+        kind = element.get_attribute("type")
+        return kind is not None and _ascii_lower(kind) in ("reset", "button")
+    if name == "input":
+        if input_type(element) in _BARRED_INPUT_TYPES:
+            return True
+        return element.get_attribute("readonly") is not None
+    if name == "textarea":
+        return element.get_attribute("readonly") is not None
+    return False
+
+
+def _strip_newlines(value: str) -> str:
+    return value.replace("\r", "").replace("\n", "")
+
+
+def _is_valid_email(addr: str) -> bool:
+    local, sep, domain = addr.partition("@")
+    if not sep or not local or not domain or "@" in domain:
+        return False
+    if local.strip(_EMAIL_LOCAL_CHARS) or domain.strip(_EMAIL_DOMAIN_CHARS):
+        return False
+    for label in domain.split("."):
+        if not 1 <= len(label) <= 63:
+            return False
+        if label[0] not in _EMAIL_DOMAIN_ALNUM or label[-1] not in _EMAIL_DOMAIN_ALNUM:
+            return False
+    return True
+
+
+def _is_valid_absolute_url(value: str) -> bool:
+    colon = value.find(":")
+    if colon <= 0:
+        return False
+    scheme = value[:colon]
+    first = scheme[0]
+    if not (first.isascii() and first.isalpha()):
+        return False
+    if scheme[1:].strip(_URL_SCHEME_CHARS):
+        return False
+    scheme_lower = _ascii_lower(scheme)
+    rest = value[colon + 1 :]
+    if scheme_lower in _SPECIAL_AUTHORITY_SCHEMES:
+        after = rest.lstrip("/")
+        if not after:
+            return False
+        end = len(after)
+        for sep in ("/", "?", "#"):
+            idx = after.find(sep)
+            if idx != -1 and idx < end:
+                end = idx
+        authority = after[:end]
+        if not authority:
+            return False
+        _, _, hostport = authority.rpartition("@")
+        if not hostport:
+            return False
+        if hostport[0] == "[":
+            close = hostport.find("]")
+            if close <= 1:
+                return False
+            try:
+                ipaddress.IPv6Address(hostport[1:close])
+            except ValueError:
+                return False
+            tail = hostport[close + 1 :]
+            if tail:
+                if tail[0] != ":":
+                    return False
+                port = tail[1:]
+                if port and not _is_valid_port(port):
+                    return False
+        else:
+            if "[" in hostport or "]" in hostport:
+                return False
+            host, has_colon, port = hostport.partition(":")
+            if not host:
+                return False
+            if has_colon and port and not _is_valid_port(port):
+                return False
+        return True
+    if rest.startswith("//"):
+        after = rest[2:]
+        end = len(after)
+        for sep in ("/", "?", "#"):
+            idx = after.find(sep)
+            if idx != -1 and idx < end:
+                end = idx
+        authority = after[:end]
+        _, _, hostport = authority.rpartition("@")
+        if hostport.startswith("["):
+            close = hostport.find("]")
+            if close <= 1:
+                return False
+            try:
+                ipaddress.IPv6Address(hostport[1:close])
+            except ValueError:
+                return False
+            tail = hostport[close + 1 :]
+            if tail:
+                if tail[0] != ":":
+                    return False
+                port = tail[1:]
+                if port and not _is_valid_port(port):
+                    return False
+        elif "[" in hostport or "]" in hostport:
+            return False
+        elif ":" in hostport:
+            _, _, port = hostport.partition(":")
+            if port and not _is_valid_port(port):
+                return False
+    return True
+
+
+def _is_valid_port(port: str) -> bool:
+    if not (port.isascii() and port.isdigit()):
+        return False
+    stripped = port.lstrip("0")
+    return len(stripped) <= 5 and int(stripped or "0") <= 65535
+
+
+def _parse_date_ms(raw: str) -> float | None:
+    parsed = parse_date(raw)
+    if parsed is None:
+        return None
+    ms = date_to_ms(*parsed)
+    return float(ms) if abs(ms) <= _MAX_DATE_MS else None
+
+
+def _parse_month_num(raw: str) -> float | None:
+    parsed = parse_month(raw)
+    if parsed is None:
+        return None
+    num = month_to_number(*parsed)
+    return float(num) if num <= _MAX_MONTH_NUMBER else None
+
+
+def _parse_week_ms(raw: str) -> float | None:
+    parsed = parse_week(raw)
+    if parsed is None:
+        return None
+    ms = week_to_ms(*parsed)
+    return float(ms) if abs(ms) <= _MAX_DATE_MS else None
+
+
+def _parse_time_ms(raw: str) -> float | None:
+    parsed = parse_time(raw)
+    if parsed is None:
+        return None
+    return time_to_ms(*parsed)
+
+
+def _parse_local_datetime_ms(raw: str) -> float | None:
+    parsed = parse_local_datetime(raw)
+    if parsed is None:
+        return None
+    ms = local_datetime_to_ms(*parsed)
+    return float(ms) if abs(ms) <= _MAX_DATE_MS else None
+
+
+def _parse_number_valid(raw: str) -> float | None:
+    if not is_valid_floating_point(raw):
+        return None
+    return parse_floating_point(raw)
+
+
+_TEMPORAL_SPEC = {
+    "date": (_parse_date_ms, 1.0, 86_400_000.0, 0.0, False),
+    "month": (_parse_month_num, 1.0, 1.0, 0.0, False),
+    "week": (_parse_week_ms, 1.0, 604_800_000.0, -259_200_000.0, False),
+    "time": (_parse_time_ms, 60.0, 1000.0, 0.0, True),
+    "datetime-local": (_parse_local_datetime_ms, 60.0, 1000.0, 0.0, False),
+}
+
+
+def _collapse_ascii_whitespace(text: str) -> str:
+    out = text
+    for ch in "\t\n\f\r":
+        out = out.replace(ch, " ")
+    return " ".join(part for part in out.split(" ") if part)
+
+
+def _option_value(option) -> str:
+    val = option.get_attribute("value")
+    if val is not None:
+        return val
+    text = getattr(option, "text_content", None) or ""
+    return _collapse_ascii_whitespace(text)
+
+
+def _select_missing(select) -> bool:
+    """Whether a ``required`` ``<select>`` suffers from being missing."""
+    if select.get_attribute("required") is None:
+        return False
+    multiple = select.get_attribute("multiple") is not None
+    raw_size = select.get_attribute("size")
+    size = 0 if raw_size is None else (parse_non_negative_integer(raw_size) or 0)
+    display_one = not multiple and size <= 1
+
+    options = []
+    for child in select.element_children():
+        if not is_html(child):
+            continue
+        if child.local_name == "option":
+            options.append((child, False, False))
+        elif child.local_name == "optgroup":
+            group_disabled = child.get_attribute("disabled") is not None
+            for sub in child.element_children():
+                if is_html(sub) and sub.local_name == "option":
+                    options.append((sub, True, group_disabled))
+
+    if not options:
+        return True
+
+    first_opt, first_in_group, _ = options[0]
+    placeholder = (
+        first_opt
+        if display_one and not first_in_group and _option_value(first_opt) == ""
+        else None
+    )
+
+    if multiple:
+        selected = [
+            opt for opt, _, _ in options if opt.get_attribute("selected") is not None
+        ]
+        if not selected:
+            return True
+        return len(selected) == 1 and selected[0] is placeholder
+
+    chosen = None
+    for opt, _, _ in reversed(options):
+        if opt.get_attribute("selected") is not None:
+            chosen = opt
+            break
+    if chosen is None and display_one:
+        for opt, _, group_disabled in options:
+            if not group_disabled and opt.get_attribute("disabled") is None:
+                chosen = opt
+                break
+    return chosen is None or chosen is placeholder
+
+
+def _evaluate_control(element, cache) -> tuple[bool, bool, bool, bool]:
+    """Compute ``(candidate, valid, has_range, out_of_range)`` for one control."""
+    if _is_barred(element, cache):
+        return (False, False, False, False)
+    tag = element.local_name
+    if tag == "button":
+        return (True, True, False, False)
+    if tag == "textarea":
+        text = getattr(element, "text_content", None) or ""
+        missing = element.get_attribute("required") is not None and text == ""
+        return (True, not missing, False, False)
+    if tag == "select":
+        return (True, not _select_missing(element), False, False)
+
+    kind = input_type(element)
+    if kind == "submit" or kind == "color":
+        return (True, True, False, False)
+    if kind == "file":
+        return (True, element.get_attribute("required") is None, False, False)
+    if kind == "checkbox":
+        if element.get_attribute("required") is None:
+            return (True, True, False, False)
+        hook = getattr(element, "pseudo_class_state", None)
+        checked = hook("checked") if hook is not None else None
+        if checked is None:
+            checked = element.get_attribute("checked") is not None
+        return (True, bool(checked), False, False)
+    if kind == "radio":
+        key = ("radio-missing", id(element))
+        if key not in cache:
+            _collect_radios(_root_of(element, cache), cache)
+        return (True, not cache[key][0], False, False)
+    if kind in ("text", "search", "tel", "password"):
+        if element.get_attribute("required") is None:
+            return (True, True, False, False)
+        val = _strip_newlines(element.get_attribute("value") or "")
+        return (True, val != "", False, False)
+    if kind == "url":
+        val = _strip_newlines(element.get_attribute("value") or "").strip(
+            _ASCII_WHITESPACE
+        )
+        if not val:
+            return (True, element.get_attribute("required") is None, False, False)
+        return (True, _is_valid_absolute_url(val), False, False)
+    if kind == "email":
+        raw = element.get_attribute("value") or ""
+        if element.get_attribute("multiple") is not None:
+            parts = [part.strip(_ASCII_WHITESPACE) for part in raw.split(",")]
+            val = ",".join(parts)
+            if not val:
+                return (True, element.get_attribute("required") is None, False, False)
+            return (True, all(_is_valid_email(part) for part in parts), False, False)
+        val = _strip_newlines(raw).strip(_ASCII_WHITESPACE)
+        if not val:
+            return (True, element.get_attribute("required") is None, False, False)
+        return (True, _is_valid_email(val), False, False)
+    if kind == "range":
+        # type=range always clamps and snaps to step, so it is always valid
+        # and always in-range when not barred.
+        return (True, True, True, False)
+
+    # number and the five temporal types
+    if kind == "number":
+        raw_val = element.get_attribute("value")
+        val = None if raw_val is None else _parse_number_valid(raw_val)
+        raw_min = element.get_attribute("min")
+        raw_max = element.get_attribute("max")
+        minimum = None if raw_min is None else parse_floating_point(raw_min)
+        maximum = None if raw_max is None else parse_floating_point(raw_max)
+        step = parse_step(element.get_attribute("step"), 1.0, 1.0)
+        base = minimum if minimum is not None else (val if val is not None else 0.0)
+        periodic = False
+    else:
+        parse_fn, default_step, scale, default_base, periodic = _TEMPORAL_SPEC[kind]
+        raw_val = element.get_attribute("value")
+        val = None if raw_val is None else parse_fn(raw_val)
+        raw_min = element.get_attribute("min")
+        raw_max = element.get_attribute("max")
+        minimum = None if raw_min is None else parse_fn(raw_min)
+        maximum = None if raw_max is None else parse_fn(raw_max)
+        step = parse_step(element.get_attribute("step"), default_step, scale)
+        base = (
+            minimum
+            if minimum is not None
+            else (val if val is not None else default_base)
+        )
+
+    has_range = minimum is not None or maximum is not None
+    if val is None:
+        missing = element.get_attribute("required") is not None
+        return (True, not missing, has_range, False)
+
+    reversed_range = (
+        periodic and minimum is not None and maximum is not None and maximum < minimum
+    )
+    if reversed_range:
+        out_of_range = maximum < val < minimum
+    else:
+        out_of_range = (minimum is not None and val < minimum) or (
+            maximum is not None and val > maximum
+        )
+    step_bad = has_step_mismatch(val, base, step)
+    return (True, not (out_of_range or step_bad), has_range, out_of_range)
+
+
+def _control_state(element, cache) -> tuple[bool, bool, bool, bool]:
+    key = ("validity", id(element))
+    cached = cache.get(key)
+    if cached is None:
+        state = _evaluate_control(element, cache)
+        cache[key] = (state, element)
+        return state
+    return cached[0]
+
+
+def _effective_control_validity(element, cache) -> tuple[bool, bool]:
+    """``(is_candidate, is_valid)`` honoring any ``pseudo_class_state`` hook."""
+    hook = getattr(element, "pseudo_class_state", None)
+    if hook is not None:
+        inv = hook("invalid")
+        val = hook("valid")
+        if inv is True:
+            return True, False
+        if val is True:
+            return True, True
+        if inv is False and val is False:
+            return False, False
+        if val is False:
+            return (False, False) if _is_barred(element, cache) else (True, False)
+        if inv is False:
+            return (False, False) if _is_barred(element, cache) else (True, True)
+    candidate, valid, _, _ = _control_state(element, cache)
+    return candidate, valid
+
+
+def _collect_form_validity(root, cache):
+    """Compute validity of every ``form`` and ``fieldset`` under ``root`` in O(N)."""
+    forms = {}
+    seen_ids = set()
+    all_forms = []
+    all_fieldsets = []
+    fieldset_parent_map = {}
+    controls = []
+
+    stack = [(root, None, None)]
+    while stack:
+        element, nearest_form, nearest_fieldset = stack.pop()
+        if is_html(element):
+            identifier = element.get_attribute("id")
+            if identifier and identifier not in seen_ids:
+                seen_ids.add(identifier)
+                if element.local_name == "form":
+                    forms[identifier] = element
+            tag = element.local_name
+            if tag == "form":
+                all_forms.append(element)
+                nearest_form = element
+            elif tag == "fieldset":
+                all_fieldsets.append(element)
+                fieldset_parent_map[id(element)] = nearest_fieldset
+                nearest_fieldset = element
+            elif tag in _CONTROL_TAG_NAMES:
+                controls.append((element, nearest_form, nearest_fieldset))
+        stack.extend(
+            (child, nearest_form, nearest_fieldset)
+            for child in reversed(list(element.element_children()))
+        )
+
+    form_invalid = {id(f): False for f in all_forms}
+    fieldset_invalid = {id(fs): False for fs in all_fieldsets}
+
+    for control, nearest_form, nearest_fieldset in controls:
+        candidate, valid = _effective_control_validity(control, cache)
+        if not candidate or valid:
+            continue
+        ref = control.get_attribute("form")
+        owner = forms.get(ref) if ref is not None else nearest_form
+        if owner is not None and id(owner) in form_invalid:
+            form_invalid[id(owner)] = True
+        fs = nearest_fieldset
+        while fs is not None and not fieldset_invalid[id(fs)]:
+            fieldset_invalid[id(fs)] = True
+            fs = fieldset_parent_map[id(fs)]
+
+    for f in all_forms:
+        cache[("form-invalid", id(f))] = (form_invalid[id(f)], f)
+    for fs in all_fieldsets:
+        cache[("fieldset-invalid", id(fs))] = (fieldset_invalid[id(fs)], fs)
+
+
+def is_valid(element, cache) -> bool:
+    """:valid's default: valid candidate, or form/fieldset with no invalid controls."""
+    tag = element.local_name
+    if tag == "form":
+        key = ("form-invalid", id(element))
+        if key not in cache:
+            _collect_form_validity(_root_of(element, cache), cache)
+        return not cache[key][0]
+    if tag == "fieldset":
+        key = ("fieldset-invalid", id(element))
+        if key not in cache:
+            _collect_form_validity(_root_of(element, cache), cache)
+        return not cache[key][0]
+    if tag in _CONTROL_TAG_NAMES:
+        candidate, valid, _, _ = _control_state(element, cache)
+        return candidate and valid
+    return False
+
+
+def is_invalid(element, cache) -> bool:
+    """:invalid's default: invalid candidate, or form/fieldset with an invalid control."""
+    tag = element.local_name
+    if tag == "form":
+        key = ("form-invalid", id(element))
+        if key not in cache:
+            _collect_form_validity(_root_of(element, cache), cache)
+        return cache[key][0]
+    if tag == "fieldset":
+        key = ("fieldset-invalid", id(element))
+        if key not in cache:
+            _collect_form_validity(_root_of(element, cache), cache)
+        return cache[key][0]
+    if tag in _CONTROL_TAG_NAMES:
+        candidate, valid, _, _ = _control_state(element, cache)
+        return candidate and not valid
+    return False
+
+
+def is_in_range(element, cache) -> bool:
+    """:in-range's default: range-limited candidate neither under- nor overflowing."""
+    if element.local_name != "input":
+        return False
+    if input_type(element) not in _RANGE_INPUT_TYPES:
+        return False
+    candidate, _, has_range, out_of_range = _control_state(element, cache)
+    return candidate and has_range and not out_of_range
+
+
+def is_out_of_range(element, cache) -> bool:
+    """:out-of-range's default: range-limited candidate under- or overflowing."""
+    if element.local_name != "input":
+        return False
+    if input_type(element) not in _RANGE_INPUT_TYPES:
+        return False
+    candidate, _, has_range, out_of_range = _control_state(element, cache)
+    return candidate and has_range and out_of_range
 
 
 # The dispatch used by the selector engine.
@@ -723,4 +1302,14 @@ def form_state(name, element, cache):
             return is_placeholder_shown(element)
         case "indeterminate":
             return is_indeterminate(element, cache)
+        case "valid":
+            return is_valid(element, cache)
+        case "invalid":
+            return is_invalid(element, cache)
+        case "in-range":
+            return is_in_range(element, cache)
+        case "out-of-range":
+            return is_out_of_range(element, cache)
+        case "user-valid" | "user-invalid":
+            return False
     raise AssertionError(f"unknown form pseudo-class {name!r}")

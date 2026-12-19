@@ -134,7 +134,7 @@ def test_origin_argument_is_stored():
 def test_dropped_invalid_selectors_are_counted():
     sheet = css.parse_stylesheet(
         "p::cue { color: red } p { color: blue } p:hover { color: green }"
-        " p:valid { color: black }"
+        " p:target-within { color: black }"
     )
 
     assert sheet.dropped_rules == 2

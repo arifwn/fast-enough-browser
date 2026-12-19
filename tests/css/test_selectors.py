@@ -237,7 +237,7 @@ def test_specificity(selector, specificity):
         ("[a='b]", "unterminated string"),
         ("[a=b x]", "unknown attribute selector flag"),
         ("p::cue", "unsupported pseudo-element"),
-        ("p:valid", "unsupported pseudo-class"),
+        ("p:target-within", "unsupported pseudo-class"),
         ("li:nth-child(2 n)", "invalid :nth argument"),
         ("li:nth-child(2n", r"expected '\)'"),
         (":not(p", "unexpected end"),
@@ -1645,12 +1645,6 @@ def test_open_can_be_answered_by_the_hook():
 @pytest.mark.parametrize(
     "selector",
     [
-        "p:valid",
-        "p:invalid",
-        "p:user-valid",
-        "p:user-invalid",
-        "p:in-range",
-        "p:out-of-range",
         "p:target-within",
         ":local-link",
         "p:-ms-whatever",

@@ -1066,9 +1066,15 @@ def parse_number(component_values: Sequence[Any]) -> float | Calc | None:
     return None
 
 
-def parse_length(component_values: Sequence[Any]) -> Length | Calc | None:
+def parse_length(
+    component_values: Sequence[Any], *, quirks: bool = False
+) -> Length | Calc | None:
     """Parse a ``<length>``; unitless zero is a length. Return ``Length``,
-    a :class:`Calc` math function, or ``None``."""
+    a :class:`Calc` math function, or ``None``.
+
+    With ``quirks=True``, any unitless number token parses as ``px`` (CSS
+    Values 4 §C); math functions stay strict.
+    """
     if component_values is None:
         return None
     values_ = _strip(list(component_values))
@@ -1084,13 +1090,13 @@ def parse_length(component_values: Sequence[Any]) -> Length | Calc | None:
         if unit in LENGTH_UNITS:
             return Length(float(token.value), unit)
         return None
-    if isinstance(token, _tokens.NumberToken) and token.value == 0:
-        return Length(0.0, "px")
+    if isinstance(token, _tokens.NumberToken) and (quirks or token.value == 0):
+        return Length(float(token.value), "px")
     return None
 
 
 def parse_length_percentage(
-    component_values: Sequence[Any],
+    component_values: Sequence[Any], *, quirks: bool = False
 ) -> Length | Percentage | Calc | None:
     """Parse a ``<length-percentage>``; return ``Length``, ``Percentage``,
     a :class:`Calc` math function, or ``None``."""
@@ -1103,7 +1109,7 @@ def parse_length_percentage(
         from . import _calc
 
         return _calc.parse(values_[0], _calc.LENGTH_PERCENTAGE)
-    return parse_length(values_)
+    return parse_length(values_, quirks=quirks)
 
 
 # Named colors from CSS Color 4 section 6.1. Values are generated from the
@@ -1507,11 +1513,36 @@ def _parse_hex(value):
     return Color(*channels)
 
 
+def _parse_quirky_hex(token):
+    """CSS Color 4 §B: parse a hashless hex color token, or return ``None``."""
+    if isinstance(token, _tokens.IdentToken):
+        text = token.value
+        if len(text) not in (3, 6):
+            return None
+        return _parse_hex(text)
+    if isinstance(token, _tokens.NumberToken):
+        if not token.is_integer or token.value < 0:
+            return None
+        text = str(int(token.value))
+    elif isinstance(token, _tokens.DimensionToken):
+        if not token.is_integer or token.value < 0:
+            return None
+        text = str(int(token.value)) + token.unit
+    else:
+        return None
+    if len(text) > 6:
+        return None
+    return _parse_hex(text.zfill(6))
+
+
 MAX_COLOR_FUNCTION_DEPTH = 32
 
 
 def parse_color(
-    component_values: Sequence[Any], _depth: int = 0
+    component_values: Sequence[Any],
+    _depth: int = 0,
+    *,
+    quirks: bool = False,
 ) -> Color | ColorFunction | ColorMix | LightDark | str | None:
     """Parse a ``<color>``; return ``Color``, ``ColorFunction``, ``ColorMix``,
     ``LightDark``, ``"currentcolor"`` or ``None``.
@@ -1520,7 +1551,8 @@ def parse_color(
     the element's computed ``color``; the cascade resolves it. Nested color
     functions (``color-mix()`` arguments) are capped at
     ``MAX_COLOR_FUNCTION_DEPTH`` levels so a hostile sheet cannot exhaust the
-    Python stack.
+    Python stack. With ``quirks=True`` and ``_depth == 0``, hashless hex
+    colors (CSS Color 4 §B) are accepted.
     """
     if component_values is None or _depth > MAX_COLOR_FUNCTION_DEPTH:
         return None
@@ -1535,9 +1567,19 @@ def parse_color(
         if name == "currentcolor":
             return "currentcolor"
         found = NAMED_COLORS.get(name) or SYSTEM_COLORS.get(name)
-        return found
+        if found is not None:
+            return found
+        if quirks and _depth == 0:
+            return _parse_quirky_hex(item)
+        return None
     if isinstance(item, _tokens.HashToken):
         return _parse_hex(item.value)
+    if (
+        quirks
+        and _depth == 0
+        and isinstance(item, (_tokens.NumberToken, _tokens.DimensionToken))
+    ):
+        return _parse_quirky_hex(item)
     if isinstance(item, _parser.Function):
         name = _ascii_lower(item.name)
         if name in _RELATIVE_FUNCTIONS:
@@ -3496,7 +3538,7 @@ def parse_transform_list(
     return tuple(functions)
 
 
-def _position_axis(item):
+def _position_axis(item, *, quirks=False):
     """Classify one ``<position>`` component.
 
     Returns ``("edge", keyword)``, ``("center",)`` or ``("lp", value)``, or
@@ -3509,7 +3551,7 @@ def _position_axis(item):
         if name == "center":
             return ("center",)
         return None
-    value = parse_length_percentage([item])
+    value = parse_length_percentage([item], quirks=quirks)
     if value is None:
         return None
     return ("lp", value)
@@ -3567,7 +3609,7 @@ def _position_pair(first, second):
     return None
 
 
-def _position_edge_form(items):
+def _position_edge_form(items, *, quirks=False):
     """The three- and four-value edge-offset form (Backgrounds 3 section 2.4).
 
     Two groups, one per axis, each ``center`` or an edge keyword with an
@@ -3576,7 +3618,7 @@ def _position_edge_form(items):
     groups = []
     index = 0
     while index < len(items):
-        axis = _position_axis(items[index])
+        axis = _position_axis(items[index], quirks=quirks)
         if axis is None:
             return None
         if axis[0] == "center":
@@ -3587,7 +3629,7 @@ def _position_edge_form(items):
             return None
         offset = None
         if index + 1 < len(items):
-            following = _position_axis(items[index + 1])
+            following = _position_axis(items[index + 1], quirks=quirks)
             if following is not None and following[0] == "lp":
                 offset = following[1]
                 index += 1
@@ -3625,7 +3667,7 @@ def _position_edge_form(items):
     return Position(axis_value(x_group), axis_value(y_group))
 
 
-def _parse_position_prefix(items, *, background=False):
+def _parse_position_prefix(items, *, background=False, quirks=False):
     """Parse the greediest valid ``<position>`` prefix of ``items``.
 
     Returns ``(Position, consumed)`` or ``(None, 0)``. Three or more
@@ -3639,17 +3681,17 @@ def _parse_position_prefix(items, *, background=False):
             continue
         part = items[:count]
         if count >= 3:
-            position = _position_edge_form(part)
+            position = _position_edge_form(part, quirks=quirks)
         elif count == 2:
-            first = _position_axis(part[0])
-            second = _position_axis(part[1])
+            first = _position_axis(part[0], quirks=quirks)
+            second = _position_axis(part[1], quirks=quirks)
             position = (
                 None
                 if first is None or second is None
                 else _position_pair(first, second)
             )
         else:
-            axis = _position_axis(part[0])
+            axis = _position_axis(part[0], quirks=quirks)
             position = None if axis is None else _position_single(axis)
         if position is not None:
             return position, count
@@ -3657,7 +3699,7 @@ def _parse_position_prefix(items, *, background=False):
 
 
 def parse_position(
-    component_values: Sequence[Any], *, background: bool = False
+    component_values: Sequence[Any], *, background: bool = False, quirks: bool = False
 ) -> Position | None:
     """Parse a complete ``<position>``, or ``<bg-position>`` (which adds the
     three-value form) with ``background=True``.
@@ -3671,7 +3713,9 @@ def parse_position(
     items = _significant(component_values)
     if not items:
         return None
-    position, consumed = _parse_position_prefix(items, background=background)
+    position, consumed = _parse_position_prefix(
+        items, background=background, quirks=quirks
+    )
     if position is None or consumed != len(items):
         return None
     return position

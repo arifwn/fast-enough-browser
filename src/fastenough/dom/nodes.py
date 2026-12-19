@@ -201,6 +201,14 @@ class ParentNode(Node):
             if isinstance(node, ParentNode):
                 stack.extend(reversed(node.child_nodes))
 
+    def _document_mode(self) -> str:
+        node: Node | None = self
+        while node is not None:
+            if isinstance(node, Document):
+                return node.mode
+            node = node.parent
+        return "no-quirks"
+
     def query_selector(self, selector: str) -> Element | None:
         """Return the first descendant element matching ``selector``, or ``None``.
 
@@ -211,9 +219,13 @@ class ParentNode(Node):
         ``fastenough.css.selectors.SelectorError`` for an invalid selector.
         """
         scope = self if isinstance(self, Element) else None
+        quirks = self._document_mode() == "quirks"
         return cast(
             Element | None,
-            next(selectors.compile(selector).select(self, scope=scope), None),
+            next(
+                selectors.compile(selector).select(self, scope=scope, quirks=quirks),
+                None,
+            ),
         )
 
     def query_selector_all(self, selector: str) -> list[Element]:
@@ -222,8 +234,10 @@ class ParentNode(Node):
         The scoping-root rules are those of ``query_selector``.
         """
         scope = self if isinstance(self, Element) else None
+        quirks = self._document_mode() == "quirks"
         return cast(
-            list[Element], list(selectors.compile(selector).select(self, scope=scope))
+            list[Element],
+            list(selectors.compile(selector).select(self, scope=scope, quirks=quirks)),
         )
 
     def _insert_node(self, node, reference):
@@ -562,7 +576,9 @@ class Element(ParentNode):
         The element is the scoping root: ``:scope`` and a top-level ``&``
         match it.
         """
-        return selectors.compile(selector).matches(self, scope=self)
+        return selectors.compile(selector).matches(
+            self, scope=self, quirks=(self._document_mode() == "quirks")
+        )
 
     @property
     def inner_html(self) -> str:

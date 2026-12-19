@@ -461,6 +461,29 @@ _FIRST_REGISTERED = (
 # The overflow values that make a box a scroll container (CSS Overflow 3
 # section 3.1); visible and clip are the non-scrollable ones.
 _SCROLLABLE_OVERFLOWS = frozenset(("hidden", "scroll", "auto"))
+_INHERITED_SET = frozenset(
+    name for name, prop in properties.LONGHANDS.items() if prop.inherited
+)
+_PHYSICAL_TO_LOGICAL = {
+    key: {phys: log for log, phys in mapping.items()}
+    for key, mapping in properties.LOGICAL_TO_PHYSICAL.items()
+}
+_SPECIAL_COMPUTE_KEYS = frozenset(
+    {
+        *_FIRST,
+        *_LAST,
+        "position",
+        "border-top-style",
+        "border-right-style",
+        "border-bottom-style",
+        "border-left-style",
+        "outline-style",
+        "-webkit-line-clamp",
+        "-webkit-box-orient",
+        "overflow-x",
+        "overflow-y",
+    }
+)
 
 
 _ALL_LONGHANDS = properties.SHORTHANDS["all"].longhands
@@ -672,20 +695,25 @@ def _is_highlight(name):
     return name in selectors._HIGHLIGHT_PSEUDO_ELEMENTS or name.startswith("highlight(")
 
 
-def _element_ancestor_keys(element):
+def _element_ancestor_keys(element, quirks=False):
     """The id, class and type keys one element adds to the filter multiset.
 
     Built from exactly the reads the matcher makes: ``get_attribute("id")``
-    compared with ``==``, ``split_ascii_whitespace(get_attribute("class")
-    or "")`` and ``local_name.lower()``. A key a selector requires must be
-    missing only when the element cannot match, nothing weaker.
+    compared with ``==`` (or ASCII-lowercased in quirks mode),
+    ``split_ascii_whitespace(get_attribute("class") or "")`` and
+    ``local_name.lower()``. A key a selector requires must be missing only
+    when the element cannot match, nothing weaker.
     """
     keys = [("type", element.local_name.lower())]
     element_id = element.get_attribute("id")
     if element_id is not None:
-        keys.append(("id", element_id))
+        keys.append(
+            ("id", selectors._ascii_lower(element_id) if quirks else element_id)
+        )
     class_value = element.get_attribute("class")
     if class_value:
+        if quirks:
+            class_value = selectors._ascii_lower(class_value)
         keys.extend(
             ("class", value) for value in selectors.split_ascii_whitespace(class_value)
         )
@@ -1117,10 +1145,16 @@ class _CustomDeclarations:
     declarations: tuple
 
 
-def _validate_declarations(declarations):
+def _validate_declarations(declarations, quirks=False):
     longhands = []
     for position, declaration in enumerate(declarations):
-        parsed = properties.parse_declaration(declaration.name, declaration.value)
+        parsed = (
+            properties.parse_declaration(
+                declaration.name, declaration.value, quirks=True
+            )
+            if quirks
+            else properties.parse_declaration(declaration.name, declaration.value)
+        )
         if parsed is None:
             continue
         parsed = properties.collapse_all(declaration.name, parsed)
@@ -1256,9 +1290,10 @@ class StyleResolver:
             user_agent = default_stylesheet()
         user_agent_sheets = _as_stylesheets(user_agent)
         self.document_mode = document_mode
+        self._quirks_mode = document_mode == "quirks"
         # Limited-quirks mode has none of the quirks rules. They extend the
         # default user-agent sheet, so without it there are none either.
-        self._quirks = document_mode == "quirks" and any(
+        self._quirks = self._quirks_mode and any(
             sheet is default_stylesheet() for sheet in user_agent_sheets
         )
         if self._quirks:
@@ -1284,10 +1319,13 @@ class StyleResolver:
         self._prefers_dark = media.prefers_color_scheme == "dark"
         self._index = {}
         # Rules whose selector ends in a pseudo-element, indexed by the
-        # pseudo-element's lowercase name. The element path never reads
-        # this index, so a pseudo-element rule cannot change an element's
-        # own style, and an element pass pays nothing for it.
+        # pseudo-element's lowercase name into per-name rule buckets and
+        # attribute probe tables matching ``_index`` and ``_attr_probe``.
+        # The element path never reads this index, so a pseudo-element rule
+        # cannot change an element's own style, and an element pass pays
+        # nothing for it.
         self._pseudo_index = {}
+        self._pseudo_attr_probe = {}
         # Attribute names with a bucket, each mapped to the case-preserved
         # spellings its selectors used, probed per element in _candidates.
         self._attr_probe = {}
@@ -1299,6 +1337,7 @@ class StyleResolver:
         self._ancestor_positions = {}
         self._ancestor_multiset = {}
         self._has_ancestor_keys = False
+        self._quirks_ancestor_keys = {}
         self._matched_cache = {}
         # The same pair for pseudo-element queries, keyed by (element,
         # name); the keys hold strong references to the elements.
@@ -1338,13 +1377,17 @@ class StyleResolver:
         # cache's hit rate. A style with an unhashable value is not
         # interned.
         self._style_intern_cache = {}
+        self._initial_values = None
+        self._base_cache = {}
         self._computed_cache = {}
         # One memo for inner selector matching, shared for the resolver's
         # lifetime. Only inner selectors (behind :is()-like pseudo-classes
         # or &) are memoized, so top-level rule matches never add entries.
         # A resolver is already invalid after a DOM mutation, so element
         # identities in the memo cannot go stale under it.
-        self._selector_cache = {}
+        self._selector_cache = (
+            {selectors._QUIRKS_KEY: True} if self._quirks_mode else {}
+        )
         # Custom property caches, per resolver so an edited stylesheet or a new
         # media context is never served stale results. Level one is keyed by
         # the element's custom declarations, level two also by the inherited
@@ -1613,28 +1656,43 @@ class StyleResolver:
             for selector in rule.selector.selectors:
                 if selector.ancestor_keys:
                     self._has_ancestor_keys = True
+                    if self._quirks_mode and any(
+                        k[0] in ("id", "class") for k in selector.ancestor_keys
+                    ):
+                        self._quirks_ancestor_keys[id(selector)] = tuple(
+                            (k, selectors._ascii_lower(v))
+                            if k in ("id", "class")
+                            else (k, v)
+                            for k, v in selector.ancestor_keys
+                        )
                 if selector.pseudo_element is not None:
-                    # Indexed per pseudo-element name and never in the
-                    # element buckets: an element's own candidates are
-                    # unchanged. The attribute probe table is not fed,
-                    # because only the element path reads it.
-                    self._pseudo_index.setdefault(selector.pseudo_element, []).append(
-                        (rule_sheet, origin, order, rule, selector, ranks, important)
-                    )
-                    continue
+                    pseudo_name = selector.pseudo_element
+                    index = self._pseudo_index.get(pseudo_name)
+                    if index is None:
+                        index = {}
+                        self._pseudo_index[pseudo_name] = index
+                    attr_probe = self._pseudo_attr_probe.get(pseudo_name)
+                    if attr_probe is None and selector.index_attr_case is not None:
+                        attr_probe = {}
+                        self._pseudo_attr_probe[pseudo_name] = attr_probe
+                else:
+                    index = self._index
+                    attr_probe = self._attr_probe
                 # An ("attr", name) key lowers the attribute name, because
                 # HTML lookups are case-insensitive; a foreign element is
                 # probed with the spelling each selector used instead.
                 case = selector.index_attr_case
                 if case is not None:
                     name = selector.index_keys[0][1]
-                    cases = self._attr_probe.get(name)
+                    cases = attr_probe.get(name)
                     if cases is None:
-                        self._attr_probe[name] = [case]
+                        attr_probe[name] = [case]
                     elif case not in cases:
                         cases.append(case)
                 for key in selector.index_keys:
-                    self._index.setdefault(key, []).append(
+                    if self._quirks_mode and key[0] in ("id", "class"):
+                        key = (key[0], selectors._ascii_lower(key[1]))
+                    index.setdefault(key, []).append(
                         (rule_sheet, origin, order, rule, selector, ranks, important)
                     )
             stack.extend((child, rule_sheet) for child in reversed(rule.rules))
@@ -1653,7 +1711,11 @@ class StyleResolver:
         return self._layer_order[origin]
 
     def _candidates(self, element):
-        """Yield indexed selectors that can possibly match ``element``.
+        """Yield indexed selectors that can possibly match ``element``."""
+        return self._candidates_in(element, self._index, self._attr_probe)
+
+    def _candidates_in(self, element, index, attr_probe):
+        """Yield indexed selectors from ``index`` that can possibly match ``element``.
 
         The element's keys mirror the matcher's reads exactly, so that a
         missing key means "cannot match": ``id`` and ``class`` through
@@ -1666,24 +1728,29 @@ class StyleResolver:
         pseudo-class is always false.
         """
         keys = [_UNIVERSAL]
+        quirks = self._quirks_mode
         element_id = element.get_attribute("id")
         if element_id is not None:
-            keys.append(("id", element_id))
+            keys.append(
+                ("id", selectors._ascii_lower(element_id) if quirks else element_id)
+            )
         class_value = element.get_attribute("class")
         if class_value:
+            if quirks:
+                class_value = selectors._ascii_lower(class_value)
             for value in selectors.split_ascii_whitespace(class_value):
                 keys.append(("class", value))
         # Type selectors are bucketed lowercased. Looking up the lowercased
         # local name finds both HTML names and foreign names written in any
         # case; the full match applies ADR 0011's case rules.
         keys.append(("type", element.local_name.lower()))
-        if self._attr_probe:
+        if attr_probe:
             if is_html(element):
-                for name in self._attr_probe:
+                for name in attr_probe:
                     if element.get_attribute(name) is not None:
                         keys.append(("attr", name))
             else:
-                for name, cases in self._attr_probe.items():
+                for name, cases in attr_probe.items():
                     for case in cases:
                         if element.get_attribute(case) is not None:
                             keys.append(("attr", name))
@@ -1691,7 +1758,7 @@ class StyleResolver:
         if getattr(element, "pseudo_class_state", None) is not None:
             keys.append(("state",))
         for key in keys:
-            yield from self._index.get(key, ())
+            yield from index.get(key, ())
 
     def _ancestor_counts(self, element):
         """The ancestor-key multiset for ``element``, kept on a path.
@@ -1718,17 +1785,18 @@ class StyleResolver:
             chain.append(node)
             node = node.parent_element
         keep = 0 if node is None else positions[id(node)] + 1
+        quirks = self._quirks_mode
         while len(path) > keep:
             popped = path.pop()
             del positions[id(popped)]
-            for key in _element_ancestor_keys(popped):
+            for key in _element_ancestor_keys(popped, quirks):
                 counts[key] -= 1
                 if not counts[key]:
                     del counts[key]
         for node in reversed(chain):
             path.append(node)
             positions[id(node)] = len(path) - 1
-            for key in _element_ancestor_keys(node):
+            for key in _element_ancestor_keys(node, quirks):
                 counts[key] = counts.get(key, 0) + 1
         return counts
 
@@ -1739,14 +1807,21 @@ class StyleResolver:
     def _pseudo_rule_matches(self, element, name):
         """The matching rules for one pseudo-element of ``element``.
 
-        The candidates are the entries indexed under ``name``; the ancestor
-        filter applies unchanged, because a pseudo-element selector's
-        ``ancestor_keys`` describe the originating element's ancestors, and
-        the compounds match through
+        The candidates come from ``name``'s own key-indexed buckets; the
+        ancestor filter applies unchanged, because a pseudo-element
+        selector's ``ancestor_keys`` describe the originating element's
+        ancestors, and the compounds match through
         :meth:`~fastenough.css.selectors.ComplexSelector.matches` with the
         pseudo-element keyword.
         """
-        return self._match_candidates(element, self._pseudo_index.get(name, ()), name)
+        index = self._pseudo_index.get(name)
+        if not index:
+            return ()
+        return self._match_candidates(
+            element,
+            self._candidates_in(element, index, self._pseudo_attr_probe.get(name)),
+            name,
+        )
 
     def _match_candidates(self, element, candidates, pseudo_element):
         """The cascade over indexed candidates, with the ancestor filter.
@@ -1758,9 +1833,15 @@ class StyleResolver:
         selector cannot match, whatever the other compounds say.
         """
         counts = self._ancestor_counts(element) if self._has_ancestor_keys else None
+        quirks = self._quirks_mode
+        quirks_ancestors = self._quirks_ancestor_keys
         matches = {}
         for sheet, origin, order, rule, selector, ranks, important in candidates:
-            keys = selector.ancestor_keys
+            keys = (
+                quirks_ancestors.get(id(selector), selector.ancestor_keys)
+                if quirks
+                else selector.ancestor_keys
+            )
             if keys:
                 present = True
                 for key in keys:
@@ -1770,10 +1851,13 @@ class StyleResolver:
                 if not present:
                     continue
             if pseudo_element is None:
-                if not selector.matches(element, self._selector_cache):
+                if not selector.matches(element, self._selector_cache, quirks=quirks):
                     continue
             elif not selector.matches(
-                element, self._selector_cache, pseudo_element=pseudo_element
+                element,
+                self._selector_cache,
+                pseudo_element=pseudo_element,
+                quirks=quirks,
             ):
                 continue
             specificity = selector.specificity
@@ -1907,7 +1991,7 @@ class StyleResolver:
             style = element.get_attribute("style")
             inline = self._inline_declarations(style)
             if inline:
-                validated = _validate_declarations(inline)
+                validated = _validate_declarations(inline, self._quirks_mode)
                 result.append(
                     MatchedRule(
                         None,
@@ -2423,7 +2507,9 @@ class StyleResolver:
         parsed = None
         if result is not None:
             items, _ = result
-            parsed = properties.parse_declaration(pending.property, items)
+            parsed = properties.parse_declaration(
+                pending.property, items, quirks=self._quirks_mode
+            )
             if isinstance(parsed, dict):
                 for value in parsed.values():
                     if isinstance(value, properties.PendingSubstitution):
@@ -2613,6 +2699,42 @@ class StyleResolver:
                 sizes[name] = size
         return values, sizes
 
+    def _base_values(self, parent):
+        """A fresh base dict of longhand computed values for a child of ``parent``.
+
+        Inherited properties come from ``parent._values`` and non-inherited
+        ones from the resolver's cached initial values (with ``display``
+        blockified when ``parent`` is a flex or grid container). Built once
+        per distinct ``parent`` style and copied per miss of ``_style_cache``.
+        """
+        cached = self._base_cache.get(id(parent))
+        if cached is not None:
+            return cached[0]
+        initial = self._initial_values
+        if initial is None:
+            init_ctx = properties.ComputeContext(
+                computed={},
+                parent=None,
+                root_font_size=16.0,
+                viewport=self.viewport,
+                is_root=False,
+                prefers_dark=self._prefers_dark,
+            )
+            initial = {
+                name: prop.compute(prop.initial, init_ctx)
+                for name, prop in properties.LONGHANDS.items()
+            }
+            self._initial_values = initial
+        parent_values = parent._values
+        base = {
+            name: parent_values[name] if name in _INHERITED_SET else initial[name]
+            for name in properties.LONGHANDS
+        }
+        if parent._layout_display in properties._BLOCKIFYING_CONTAINERS:
+            base["display"] = "block"
+        self._base_cache[id(parent)] = (base, parent)
+        return base
+
     def _compute_style(self, element, parent, is_root, pseudo_element=None):
         cascaded, matched, logical_info, hint_info = self._cascaded_entry(
             element, pseudo_element
@@ -2620,12 +2742,17 @@ class StyleResolver:
         registry = self._registry
         inherited_custom = parent is not None and parent._has_custom
         customs = None
+        has_custom = (
+            registry is not None
+            or inherited_custom
+            or any(name.startswith("--") for name in cascaded)
+        )
         if registry is not None:
             customs = _RegisteredCustoms(registry, cascaded, parent)
             custom, custom_sizes = customs.values, customs.sizes
             lookup = customs
             pending_cache = {}
-        elif inherited_custom or any(name.startswith("--") for name in cascaded):
+        elif has_custom:
             custom, custom_sizes = self._custom_properties(cascaded, parent)
             lookup = _CustomLookup(custom, custom_sizes)
             pending_cache = {}
@@ -2634,6 +2761,50 @@ class StyleResolver:
             custom_sizes = {}
             lookup = _EMPTY_LOOKUP
             pending_cache = {}
+
+        if (
+            parent is not None
+            and not is_root
+            and not has_custom
+            and logical_info is None
+            and not (cascaded.keys() & _SPECIAL_COMPUTE_KEYS)
+        ):
+            ordered = self._base_values(parent).copy()
+            context = properties.ComputeContext(
+                computed=ordered,
+                parent=parent,
+                root_font_size=parent._root_font_size,
+                viewport=self.viewport,
+                is_root=False,
+                element=element,
+                pseudo_element=pseudo_element,
+                prefers_dark=self._prefers_dark,
+                root_line_height=parent._root_line_height,
+            )
+            if pseudo_element in ("before", "after") and "content" not in cascaded:
+                ordered["content"] = "none"
+            p2l = _PHYSICAL_TO_LOGICAL[(ordered["writing-mode"], ordered["direction"])]
+            for name in cascaded:
+                ordered[name] = self._resolve(
+                    name, cascaded, context, lookup, pending_cache
+                )
+                logical_name = p2l.get(name)
+                if logical_name is not None:
+                    ordered[logical_name] = ordered[name]
+            style = ComputedStyle(ordered, False, custom_sizes)
+            style._root_font_size = parent._root_font_size
+            style._root_line_height = parent._root_line_height
+            style._line_clamp = 0
+            style._layout_display = ordered["display"]
+            style._element_dependent = _content_depends_on_element(cascaded)
+            if self._quirks and pseudo_element is None:
+                signature = self._matched_with_signature(element)[1]
+                if len(signature) > 4:
+                    style._quirky_margins = _quirky_margins(
+                        signature[4], cascaded, matched, ordered
+                    )
+            return style
+
         context = properties.ComputeContext(
             computed={},
             parent=parent,
@@ -2977,16 +3148,28 @@ class StyleResolver:
         rate. A style with an unhashable value is returned as is.
         """
         try:
-            key = (
-                tuple(
-                    (name, type(value), value) for name, value in style._values.items()
-                ),
-                style._root_font_size,
-                style._root_line_height,
-                style._layout_display,
-                style._quirky_margins,
-                style._line_clamp,
-            )
+            values_view = style._values.values()
+            if not style._has_custom:
+                key = (
+                    tuple(values_view),
+                    tuple(map(type, values_view)),
+                    style._root_font_size,
+                    style._root_line_height,
+                    style._layout_display,
+                    style._quirky_margins,
+                    style._line_clamp,
+                )
+            else:
+                key = (
+                    tuple(style._values.keys()),
+                    tuple(values_view),
+                    tuple(map(type, values_view)),
+                    style._root_font_size,
+                    style._root_line_height,
+                    style._layout_display,
+                    style._quirky_margins,
+                    style._line_clamp,
+                )
             interned = self._style_intern_cache.get(key)
         except TypeError:
             return style

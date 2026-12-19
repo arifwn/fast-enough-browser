@@ -114,7 +114,7 @@ def test_accepted_selectors_round_trip_and_are_supported(text):
         "::selection::before",
         "::-moz-selection",
         "::details-content",
-        ":valid",
+        ":target-within",
     ],
 )
 def test_invalid_selectors(text):
