@@ -470,7 +470,13 @@ def _complex_text(selector):
     """CSSOM's "serialize a selector": one complex selector."""
     parts = []
     last = len(selector.compounds) - 1
-    for index, compound in enumerate(selector.compounds):
+    start = 1 if selector.implicit_scope else 0
+    if start:
+        combinator = selector.combinators[0]
+        if combinator != " ":
+            parts.append(f"{combinator} ")
+    for index in range(start, last + 1):
+        compound = selector.compounds[index]
         # Only the last compound can carry the pseudo-element, and it is
         # written inside that compound's text, where the parser put it.
         parts.append(
@@ -3768,6 +3774,14 @@ def _block_header(rule):
     if isinstance(rule, stylesheet.SupportsRule):
         condition = "" if rule.condition is None else str(rule.condition)
         return ("@supports " if condition else "@supports") + condition + " {"
+    if isinstance(rule, stylesheet.ScopeRule):
+        parts = ["@scope"]
+        if rule.start is not None:
+            parts.append(f"({serialize_selector(rule.start)})")
+        if rule.end is not None:
+            parts.append(f"to ({serialize_selector(rule.end)})")
+        parts.append("{")
+        return " ".join(parts)
     if rule.name is None:
         return "@layer {"
     return "@layer " + _layer_path_text(rule.name) + " {"
@@ -3903,7 +3917,13 @@ def _start_rule(rule, prefix, lines, include_unsupported):
             lines.append("  " + decls)
         return [children, 0]
     if isinstance(
-        rule, (stylesheet.MediaRule, stylesheet.SupportsRule, stylesheet.LayerBlockRule)
+        rule,
+        (
+            stylesheet.MediaRule,
+            stylesheet.SupportsRule,
+            stylesheet.LayerBlockRule,
+            stylesheet.ScopeRule,
+        ),
     ):
         children = _visible_children(rule.rules, include_unsupported)
         header = prefix + _block_header(rule)

@@ -27,6 +27,7 @@ from fastenough.css.stylesheet import (
     NamespaceRule,
     NestedDeclarationsRule,
     Origin,
+    ScopeRule,
     StyleRule,
     SupportsRule,
 )
@@ -196,6 +197,14 @@ def _describe_rule(rule):
         return ("supports", str(rule.condition), _describe_rules(rule.rules))
     if isinstance(rule, LayerBlockRule):
         return ("layer", _layer(rule.layer), _describe_rules(rule.rules))
+    if isinstance(rule, ScopeRule):
+        return (
+            "scope",
+            None if rule.start is None else serialize.serialize_selector(rule.start),
+            None if rule.end is None else serialize.serialize_selector(rule.end),
+            _layer(rule.layer),
+            _describe_rules(rule.rules),
+        )
     if isinstance(rule, LayerStatementRule):
         return ("layer-statement", tuple(_layer(path) for path in rule.layers))
     if isinstance(rule, KeyframesRule):
@@ -299,8 +308,16 @@ HAND_WRITTEN_SHEETS = [
     @font-face { font-family: X; src: url(x.woff); }
     @keyframes slide { from { opacity: 0 } to { opacity: 1 } }
     @container (width > 1px) { .a { color: red; } }
-    @scope (.foo) { --x: 1; .b { color: blue; } }
     @bogus prelude { p { color: red; } }
+    """,
+    # @scope rules in all prelude shapes, nesting, and direct declarations.
+    """
+    @scope (.foo) { --x: 1; .b { color: blue; } > .c { color: green; } }
+    @scope to (.lim) { :scope .x { color: red; } & .y { color: tan; } }
+    @scope (.a) to (.b) { @layer inner { .c { color: purple; } } }
+    @scope { p { color: navy; } }
+    @scope (.empty) { }
+    .outer { @scope (.inner) { .leaf { color: teal; } } }
     """,
     # Empty rules of every kind, and important, custom and var() values.
     """
@@ -1045,3 +1062,63 @@ def test_keyframes_round_trip_through_a_sheet():
     (keyframes,) = layer.rules
     assert isinstance(keyframes, KeyframesRule)
     assert keyframes.name == "my name"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        # Chrome 158 CSSScopeRule.cssText prelude shapes (empty uses " { }" as
+        # MediaRule/SupportsRule/LayerBlockRule do in serialize.py).
+        (
+            "@scope (.foo) { p { color: red; } }",
+            "@scope (.foo) {\n  p { color: rgb(255, 0, 0); }\n}",
+        ),
+        (
+            "@scope to (.bar) { p { color: red; } }",
+            "@scope to (.bar) {\n  p { color: rgb(255, 0, 0); }\n}",
+        ),
+        (
+            "@scope (.foo) to (.bar) { p { color: red; } }",
+            "@scope (.foo) to (.bar) {\n  p { color: rgb(255, 0, 0); }\n}",
+        ),
+        ("@scope { p { color: red; } }", "@scope {\n  p { color: rgb(255, 0, 0); }\n}"),
+        ("@scope (.foo) { }", "@scope (.foo) { }"),
+        ("@scope { }", "@scope { }"),
+        (
+            "@scope (.foo) { > span { color: blue; } :scope a { color: green; } & b { color: yellow; } }",
+            "@scope (.foo) {\n  > span { color: rgb(0, 0, 255); }\n  :scope a { color: rgb(0, 128, 0); }\n  & b { color: rgb(255, 255, 0); }\n}",
+        ),
+        (
+            "@scope (.a) { color: red; .b { p { color: blue; } > span { color: green; } } }",
+            "@scope (.a) {\n  color: rgb(255, 0, 0);\n  .b {\n  & p { color: rgb(0, 0, 255); }\n  & > span { color: rgb(0, 128, 0); }\n}\n}",
+        ),
+        (
+            ".a { @scope (.b) { p { color: red; } } }",
+            ".a {\n  @scope (& .b) {\n  p { color: rgb(255, 0, 0); }\n}\n}",
+        ),
+    ],
+)
+def test_scope_serialization_forms(source, expected):
+    sheet = css.parse_stylesheet(source)
+    assert serialize.serialize_stylesheet(sheet) == expected
+    _round_trip(source)
+
+
+def test_scope_serialization_flags_include_unsupported_and_imports():
+    sheet = css.parse_stylesheet(
+        '@import "scope_sub.css";',
+        loader=lambda url: (
+            "@scope (.foo) { color: red; contain: layout; .b { bogus: 1; color: blue; } }"
+        ),
+    )
+    default_out = serialize.serialize_stylesheet(sheet, include_imports=True)
+    assert default_out == (
+        "@scope (.foo) {\n  color: rgb(255, 0, 0);\n  .b { color: rgb(0, 0, 255); }\n}"
+    )
+    unsupported_out = serialize.serialize_stylesheet(
+        sheet, include_imports=True, include_unsupported=True
+    )
+    assert unsupported_out == (
+        "@scope (.foo) {\n  color: rgb(255, 0, 0); contain: layout;\n"
+        "  .b { bogus: 1; color: rgb(0, 0, 255); }\n}"
+    )

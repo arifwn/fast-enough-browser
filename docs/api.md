@@ -58,6 +58,7 @@ This document lists every public name in `fastenough` 0.4.0.
 | `SupportsRule` | `@supports` conditional group rule. | 0.x |
 | `LayerBlockRule` | `@layer name { ... }` block rule. | 0.x |
 | `LayerStatementRule` | `@layer a, b;` ordering statement rule. | 0.x |
+| `ScopeRule` | `@scope (start) to (end) { ... }` scoping rule (step 11g). | 0.x |
 | `NamespaceRule` | An `@namespace` declaration: `prefix` (`None` for the default) and `uri`. | 0.x |
 | `AnonymousLayer` | Marker object identifying an unnamed `@layer`. | 0.x |
 | `KeyframeRule` | Individual keyframe stop inside `@keyframes`. | 0.x |
@@ -72,7 +73,7 @@ This document lists every public name in `fastenough` 0.4.0.
 | `serialize` | Re-export of `fastenough.css.serialize`. | 0.x |
 | `supports` | Re-export of `fastenough.css.supports`. | 0.x |
 
-Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule record returned by `StyleResolver.matched_rules`) and `fastenough.css.stylesheet.normalize_property_name` (ASCII-lowercases standard property names while preserving `--custom` case).
+Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule record returned by `StyleResolver.matched_rules`, carrying `proximity: int | None` for `@scope` proximity since step 11g) and `fastenough.css.stylesheet.normalize_property_name` (ASCII-lowercases standard property names while preserving `--custom` case).
 
 ## `fastenough.css.protocols`
 

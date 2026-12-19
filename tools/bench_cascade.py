@@ -39,6 +39,9 @@ By default the resolver has no user-agent sheet, matching the numbers in
   element's style first; the added rules also change the element-pass
   numbers, so compare element passes with and without this flag
   separately.
+* ``--scope`` wraps the synthetic stylesheet's rules in ~300 ``@scope``
+  blocks with component-like roots (``.card``, ``.card-N``, ``.block-N``,
+  ``.section``, ``#card-N``), half of them with a ``to (...)`` limit.
 """
 
 import argparse
@@ -124,6 +127,31 @@ def pseudo_element_rules():
         )
     for index in range(40):
         parts.append(f"{_TYPES[index % len(_TYPES)]}::after {{ content: 'a{index}'; }}")
+    return "\n".join(parts)
+
+
+def scoped_author_stylesheet():
+    """Wrap the synthetic rules in ~300 ``@scope`` blocks, half with ``to (...)``."""
+    rules = synthetic_author_stylesheet().splitlines()
+    roots = [
+        *(f".card-{index % 5}" for index in range(100)),
+        *(f".block-{index % 7}" for index in range(100)),
+        *(f"#card-{index}" for index in range(50)),
+        *(".section" for _ in range(50)),
+    ]
+    limits = (".data", ".list", ".card-header")
+    parts = []
+    per_scope = max(1, len(rules) // len(roots))
+    rule_index = 0
+    for block_index, root in enumerate(roots):
+        end = len(rules) if block_index == len(roots) - 1 else rule_index + per_scope
+        body = " ".join(rules[rule_index:end])
+        rule_index = end
+        if block_index % 2 == 0:
+            limit = limits[block_index % len(limits)]
+            parts.append(f"@scope ({root}) to ({limit}) {{ {body} }}")
+        else:
+            parts.append(f"@scope ({root}) {{ {body} }}")
     return "\n".join(parts)
 
 
@@ -308,13 +336,20 @@ def main(argv=None):
         help="append 100 pseudo-element rules and also time one ::before "
         "computed pass over all elements",
     )
+    arguments.add_argument(
+        "--scope",
+        action="store_true",
+        help="wrap the synthetic rules in ~300 @scope blocks (half with to (...))",
+    )
     options = arguments.parse_args(argv)
     from fastenough.dom import parse
 
     user_agent = css.default_stylesheet() if options.user_agent else ()
     html = _load_bench_parse().synthetic_page()
     page = parse(html)
-    author_text = synthetic_author_stylesheet()
+    author_text = (
+        scoped_author_stylesheet() if options.scope else synthetic_author_stylesheet()
+    )
     if options.descendant:
         author_text += "\n" + descendant_heavy_rules()
     if options.pseudo:
@@ -327,7 +362,14 @@ def main(argv=None):
 
     print(f"best of {RUNS} runs")
     print(f"page: {len(html):,} chars, {element_count:,} elements")
-    print(f"stylesheet: {len(stylesheet.rules):,} style rules")
+    if options.scope:
+        rule_count = sum(1 for _ in stylesheet.style_rules())
+        print(
+            f"stylesheet: {rule_count:,} style rules in"
+            f" {len(stylesheet.rules):,} @scope blocks"
+        )
+    else:
+        print(f"stylesheet: {len(stylesheet.rules):,} style rules")
     if options.user_agent:
         print("user-agent stylesheet: included")
     if options.pseudo:

@@ -136,6 +136,7 @@ behaves as ``unset``; it does not fall back to an earlier declaration.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -156,6 +157,7 @@ from .stylesheet import (
     MediaRule,
     Origin,
     PropertyRule,
+    ScopeRule,
     StyleRule,
     StyleSheet,
     SupportsRule,
@@ -181,6 +183,195 @@ _INLINE_IMPORTANT = 35
 # The bucket every element fetches; ``ComplexSelector.index_keys`` emits
 # this same key for a subject compound that can match any element.
 _UNIVERSAL = selectors.UNIVERSAL_INDEX_KEY
+_NEG_INF = -math.inf
+_MISSING = object()
+
+
+class _ScopeNode:
+    """Persistent skew-binary random-access node of active scoping roots.
+
+    Nodes are ordered nearest-to-element first (head has largest ``depth``).
+    Prepending is O(1) time and space, and indexing/depth lookup takes
+    O(log n) steps via ``jump`` pointers, keeping 10,000-deep chains fast.
+    """
+
+    __slots__ = (
+        "depth",
+        "has_outer_constraint",
+        "jump",
+        "length",
+        "prev",
+        "root",
+        "valid_outer",
+    )
+
+    def __init__(self, root, depth, prev, valid_outer=None):
+        self.root = root
+        self.depth = depth
+        self.prev = prev
+        self.valid_outer = valid_outer
+        self.has_outer_constraint = (valid_outer is not None) or (
+            prev is not None and prev.has_outer_constraint
+        )
+        if prev is None:
+            self.length = 1
+            self.jump = None
+        else:
+            self.length = prev.length + 1
+            j1 = prev.jump
+            if (
+                j1 is not None
+                and j1.jump is not None
+                and prev.length - j1.length == j1.length - j1.jump.length
+            ):
+                self.jump = j1.jump
+            else:
+                self.jump = prev
+
+
+def _scope_nth(node, idx):
+    """Return the ``idx``-th node from ``node`` (0 is ``node``) in O(log n)."""
+    while idx > 0:
+        jump = node.jump
+        if jump is not None:
+            step = node.length - jump.length
+            if step <= idx:
+                node = jump
+                idx -= step
+                continue
+        node = node.prev
+        idx -= 1
+    return node
+
+
+def _scope_has_root(node, root_depth):
+    """Whether ``node`` contains an active root at ``root_depth`` in O(log n)."""
+    while node is not None:
+        if node.depth == root_depth:
+            return True
+        if node.depth < root_depth:
+            return False
+        jump = node.jump
+        if jump is not None and jump.depth >= root_depth:
+            node = jump
+        else:
+            node = node.prev
+    return False
+
+
+def _scope_farthest(node):
+    """Return the farthest (shallowest) node in ``node`` in O(log n)."""
+    return _scope_nth(node, node.length - 1)
+
+
+def _is_bare_scope_compound(compound):
+    """Whether ``compound`` is solely ``:scope`` or an unparented ``&``."""
+    if compound.type_name is not None or len(compound.filters) != 1:
+        return False
+    item = compound.filters[0]
+    if isinstance(item, selectors._Nesting):
+        return item.parents is None
+    return item[0] == "scope"
+
+
+def _has_direct_scope(compound):
+    """Whether ``compound`` directly requires the element to be ``:scope``."""
+    for item in compound.filters:
+        if isinstance(item, selectors._Nesting):
+            if item.parents is None:
+                return True
+        elif item[0] == "scope":
+            return True
+    return False
+
+
+def _classify_scoped_selector(selector):
+    """Classify a scoped ``ComplexSelector`` for fast root search."""
+    if _has_direct_scope(selector.compounds[-1]):
+        return ("self",)
+    if len(selector.compounds) > 1 and _is_bare_scope_compound(selector.compounds[0]):
+        tail = selectors.ComplexSelector(
+            selector.compounds[1:],
+            selector.combinators[1:],
+            selector.pseudo_element,
+            selector.pseudo_argument,
+        )
+        if not tail.scoped:
+            comb = selector.combinators[0]
+            if comb == " ":
+                return ("descendant", tail)
+            if comb == ">":
+                if len(selector.compounds) == 2:
+                    return ("child_1",)
+                if selector.combinators[1] == ">":
+                    return ("child_2",)
+                if selector.combinators[1] == " ":
+                    if len(selector.compounds) == 3:
+                        subject_tail = selectors.ComplexSelector(
+                            (selector.compounds[2],),
+                            (),
+                            selector.pseudo_element,
+                            selector.pseudo_argument,
+                        )
+                        return ("child_desc_1", selector.compounds[1], subject_tail)
+                    return ("child_desc", selector.compounds[1])
+    return ("general",)
+
+
+def _quirks_keys(keys, quirks):
+    if not quirks or not keys:
+        return keys
+    return tuple(
+        (k, selectors._ascii_lower(v)) if k in ("id", "class") else (k, v)
+        for k, v in keys
+    )
+
+
+def _scope_start_filter(start, quirks):
+    """Build ``(required_ancestors, any_of_keys, impossible)`` for ``start``."""
+    sels = start.selectors
+    if len(sels) == 1:
+        sel = sels[0]
+        if not sel.index_keys:
+            return ((), (), True)
+        anc = _quirks_keys(sel.ancestor_keys, quirks)
+        if all(k[0] in ("id", "class", "type") for k in sel.index_keys):
+            return (anc, _quirks_keys(sel.index_keys, quirks), False)
+        return (anc, (), False)
+    any_keys = []
+    possible = False
+    for sel in sels:
+        if not sel.index_keys:
+            continue
+        possible = True
+        if all(k[0] in ("id", "class", "type") for k in sel.index_keys):
+            any_keys.extend(_quirks_keys(sel.index_keys, quirks))
+        else:
+            return ((), (), False)
+    if not possible:
+        return ((), (), True)
+    return ((), tuple(any_keys), False)
+
+
+def _element_matches_index_filter(element, sel, self_keys, quirks):
+    """Whether ``element`` passes ``sel.index_keys``."""
+    keys = sel.index_keys
+    if not keys:
+        return False
+    k0 = keys[0]
+    kind = k0[0]
+    if kind in ("id", "class", "type"):
+        if quirks and kind in ("id", "class"):
+            return any((k[0], selectors._ascii_lower(k[1])) in self_keys for k in keys)
+        return any(k in self_keys for k in keys)
+    if kind == "attr":
+        attr_name = k0[1] if is_html(element) else sel.index_attr_case
+        return element.get_attribute(attr_name) is not None
+    if kind == "state":
+        return getattr(element, "pseudo_class_state", None) is not None
+    return True
+
+
 _DEFAULT_USER_AGENT = object()
 
 _BORDER_WIDTHS = tuple(
@@ -781,7 +972,9 @@ class MatchedRule:
     :class:`~fastenough.css.stylesheet.StyleRule`, ``index`` its index in that
     sheet, ``source_order`` its document-order number in the whole sheet,
     ``specificity`` the specificity of the most specific complex
-    selector in its list that matched, and ``declarations`` the rule's raw
+    selector in its list that matched, ``proximity`` the number of hops from
+    the innermost scoping root to the subject (or ``None`` when unscoped or
+    inline), and ``declarations`` the rule's raw
     declarations in source order. ``longhands`` holds the validated, expanded
     longhand declarations the cascade uses. ``origin`` and ``sheet_order``
     are the cascade inputs carried along for diagnostics and sorting. The
@@ -792,7 +985,8 @@ class MatchedRule:
     The inline ``style`` attribute is a pseudo-entry: ``inline`` is true,
     ``stylesheet`` and ``rule`` are ``None``, ``index`` is 0, ``specificity``
     is ``(0, 0, 0)`` (it beats selectors by origin rank, not specificity),
-    ``layer`` is ``()``, and ``declarations`` are the parsed style attribute.
+    ``proximity`` is ``None``, ``layer`` is ``()``, and ``declarations`` are
+    the parsed style attribute.
     It is always the last entry of :meth:`StyleResolver.matched_rules`.
     """
 
@@ -807,6 +1001,7 @@ class MatchedRule:
     longhands: tuple = ()
     source_order: int = 0
     layer: tuple = ()
+    proximity: int | None = None
 
 
 class ComputedStyle(Mapping[str, Any]):
@@ -1461,9 +1656,22 @@ class StyleResolver:
         self._keyframe_candidates = []
         self._font_face_candidates = []
         self._property_candidates = []
+        # Scoped rule metadata and per-resolver caches (allocated only when used;
+        # ``self._has_scopes`` keeps pages without @scope on the fast path).
+        self._rule_scopes = {}
+        self._scope_owner_root = {}
+        self._scope_start_filters = {}
+        self._depth_cache = {}
+        self._self_keys_cache = {}
+        self._compound_match_cache = {}
+        self._scope_active_cache = {}
+        self._selector_shape_cache = {}
         for origin, sheets in self.stylesheets.items():
             for order, sheet in enumerate(sheets):
                 self._index_sheet(sheet, origin, order)
+        self._has_scopes = bool(self._rule_scopes)
+        if self._has_scopes:
+            self._selector_cache[selectors._MULTI_SCOPE_KEY] = True
         self._layer_order = {}
         self._layer_position = {}
         for origin in Origin:
@@ -1646,6 +1854,18 @@ class StyleResolver:
                     flattened.append(path)
         return tuple(flattened)
 
+    def _record_selector_ancestors(self, selector):
+        """Register ``selector.ancestor_keys`` for the resolver's ancestor filter."""
+        if not selector.ancestor_keys:
+            return
+        self._has_ancestor_keys = True
+        if self._quirks_mode and any(
+            k[0] in ("id", "class") for k in selector.ancestor_keys
+        ):
+            self._quirks_ancestor_keys[id(selector)] = _quirks_keys(
+                selector.ancestor_keys, True
+            )
+
     def _index_sheet(self, sheet, origin, order):
         """Index one root sheet, descending into matching conditionals.
 
@@ -1659,20 +1879,58 @@ class StyleResolver:
             return
         if sheet.media is not None and not sheet.media.matches(self.media):
             return
-        stack = [(rule, sheet) for rule in reversed(sheet.rules)]
+        owner_root = (
+            sheet.owner_node.parent_element if sheet.owner_node is not None else None
+        )
+        stack = [(rule, sheet, (), False) for rule in reversed(sheet.rules)]
         while stack:
-            rule, rule_sheet = stack.pop()
+            rule, rule_sheet, scopes, dead_scope = stack.pop()
             if isinstance(rule, MediaRule):
                 if rule.media.matches(self.media):
-                    stack.extend((child, rule_sheet) for child in reversed(rule.rules))
+                    stack.extend(
+                        (child, rule_sheet, scopes, dead_scope)
+                        for child in reversed(rule.rules)
+                    )
                 continue
             if isinstance(rule, SupportsRule):
                 if rule.matches:
-                    stack.extend((child, rule_sheet) for child in reversed(rule.rules))
+                    stack.extend(
+                        (child, rule_sheet, scopes, dead_scope)
+                        for child in reversed(rule.rules)
+                    )
                 continue
             if isinstance(rule, LayerBlockRule):
                 self._declare_layer(origin, rule.layer)
-                stack.extend((child, rule_sheet) for child in reversed(rule.rules))
+                stack.extend(
+                    (child, rule_sheet, scopes, dead_scope)
+                    for child in reversed(rule.rules)
+                )
+                continue
+            if isinstance(rule, ScopeRule):
+                child_dead = dead_scope
+                if not child_dead:
+                    if rule.start is None:
+                        self._scope_owner_root[id(rule)] = (owner_root, rule)
+                        if owner_root is None:
+                            child_dead = True
+                    else:
+                        start_filter = _scope_start_filter(
+                            rule.start, self._quirks_mode
+                        )
+                        self._scope_start_filters[id(rule)] = (start_filter, rule)
+                        if start_filter[2]:
+                            child_dead = True
+                        else:
+                            for selector in rule.start.selectors:
+                                self._record_selector_ancestors(selector)
+                    if not child_dead and rule.end is not None:
+                        for selector in rule.end.selectors:
+                            self._record_selector_ancestors(selector)
+                child_scopes = (*scopes, rule)
+                stack.extend(
+                    (child, rule_sheet, child_scopes, child_dead)
+                    for child in reversed(rule.rules)
+                )
                 continue
             if isinstance(rule, LayerStatementRule):
                 for layer in rule.layers:
@@ -1687,7 +1945,7 @@ class StyleResolver:
                     self._declare_layer(origin, rule.layer)
                 if rule.stylesheet is not None:
                     stack.extend(
-                        (child, rule.stylesheet)
+                        (child, rule.stylesheet, scopes, dead_scope)
                         for child in reversed(rule.stylesheet.rules)
                     )
                 continue
@@ -1703,22 +1961,31 @@ class StyleResolver:
                 continue
             if not isinstance(rule, StyleRule):
                 continue
+            if dead_scope:
+                stack.extend(
+                    (child, rule_sheet, scopes, dead_scope)
+                    for child in reversed(rule.rules)
+                )
+                continue
+            if scopes:
+                req_key = None
+                all_simple = len(scopes) == 1
+                last_sf = self._scope_start_filters.get(id(scopes[-1]))
+                if last_sf is not None:
+                    anc, any_keys, _imp = last_sf[0]
+                    if len(any_keys) == 1 and not anc:
+                        req_key = any_keys[0]
+                    else:
+                        all_simple = False
+                else:
+                    all_simple = False
+                self._rule_scopes[id(rule)] = (rule, scopes, req_key, all_simple)
             ranks = _ORIGIN_RANKS[origin]
             # The rule's importance is fixed at parse time, so the
             # per-element path never walks its declarations for it.
             important = any(item.important for item in rule.declarations)
             for selector in rule.selector.selectors:
-                if selector.ancestor_keys:
-                    self._has_ancestor_keys = True
-                    if self._quirks_mode and any(
-                        k[0] in ("id", "class") for k in selector.ancestor_keys
-                    ):
-                        self._quirks_ancestor_keys[id(selector)] = tuple(
-                            (k, selectors._ascii_lower(v))
-                            if k in ("id", "class")
-                            else (k, v)
-                            for k, v in selector.ancestor_keys
-                        )
+                self._record_selector_ancestors(selector)
                 if selector.pseudo_element is not None:
                     pseudo_name = selector.pseudo_element
                     index = self._pseudo_index.get(pseudo_name)
@@ -1749,7 +2016,10 @@ class StyleResolver:
                     index.setdefault(key, []).append(
                         (rule_sheet, origin, order, rule, selector, ranks, important)
                     )
-            stack.extend((child, rule_sheet) for child in reversed(rule.rules))
+            stack.extend(
+                (child, rule_sheet, scopes, dead_scope)
+                for child in reversed(rule.rules)
+            )
 
     def layer_order(
         self, origin: Origin = Origin.AUTHOR
@@ -1855,8 +2125,11 @@ class StyleResolver:
         return counts
 
     def _rule_matches(self, element):
-        """Return the matching rules as (sheet, origin, order, rule, spec)."""
-        return self._match_candidates(element, self._candidates(element), None)
+        """Return the matching rules for ``element``."""
+        candidates = self._candidates(element)
+        if self._has_scopes:
+            return self._match_candidates_scoped(element, candidates, None)
+        return self._match_candidates(element, candidates, None)
 
     def _pseudo_rule_matches(self, element, name):
         """The matching rules for one pseudo-element of ``element``.
@@ -1871,11 +2144,556 @@ class StyleResolver:
         index = self._pseudo_index.get(name)
         if not index:
             return ()
-        return self._match_candidates(
-            element,
-            self._candidates_in(element, index, self._pseudo_attr_probe.get(name)),
-            name,
+        candidates = self._candidates_in(
+            element, index, self._pseudo_attr_probe.get(name)
         )
+        if self._has_scopes:
+            return self._match_candidates_scoped(element, candidates, name)
+        return self._match_candidates(element, candidates, name)
+
+    def _element_depth(self, element):
+        """0-based depth of ``element`` from the tree root, cached iteratively."""
+        cache = self._depth_cache
+        entry = cache.get(id(element))
+        if entry is not None:
+            return entry[0]
+        chain = []
+        node = element
+        while node is not None and id(node) not in cache:
+            chain.append(node)
+            node = node.parent_element
+        depth = -1 if node is None else cache[id(node)][0]
+        for item in reversed(chain):
+            depth += 1
+            cache[id(item)] = (depth, item)
+        return depth
+
+    def _nearest_compound_match(self, compound, element):
+        """Nearest inclusive ancestor of ``element`` matching ``compound``."""
+        if element is None:
+            return None
+        cache = self._compound_match_cache
+        comp_id = id(compound)
+        entry = cache.get((comp_id, id(element)))
+        if entry is not None:
+            return entry[0]
+        chain = []
+        node = element
+        while node is not None and (comp_id, id(node)) not in cache:
+            chain.append(node)
+            node = node.parent_element
+        current = None if node is None else cache[(comp_id, id(node))][0]
+        selector_cache = self._selector_cache
+        for item in reversed(chain):
+            if selectors._match_compound(compound, item, selector_cache):
+                current = item
+            cache[(comp_id, id(item))] = (current, compound, item)
+        return current
+
+    def _selector_shape(self, selector):
+        entry = self._selector_shape_cache.get(id(selector))
+        if entry is not None:
+            return entry[0]
+        shape = _classify_scoped_selector(selector)
+        self._selector_shape_cache[id(selector)] = (shape, selector)
+        return shape
+
+    def _passes_start_filter(self, scope_rule, self_keys, counts):
+        """Quick inclusive-ancestor key check for ``scope_rule.start``."""
+        entry = self._scope_start_filters.get(id(scope_rule))
+        if entry is None:
+            return True
+        anc, any_keys, impossible = entry[0]
+        if impossible:
+            return False
+        for key in anc:
+            if key not in counts:
+                return False
+        if any_keys:
+            for key in any_keys:
+                if key in counts or key in self_keys:
+                    return True
+            return False
+        return True
+
+    def _candidate_end_selectors(self, element, end_selector, self_keys, counts):
+        """The complex selectors in ``end_selector`` whose quick keys pass."""
+        quirks = self._quirks_mode
+        quirks_ancestors = self._quirks_ancestor_keys
+        result = []
+        for sel in end_selector.selectors:
+            keys = (
+                quirks_ancestors.get(id(sel), sel.ancestor_keys)
+                if quirks
+                else sel.ancestor_keys
+            )
+            if keys:
+                present = True
+                for key in keys:
+                    if key not in counts:
+                        present = False
+                        break
+                if not present:
+                    continue
+            if _element_matches_index_filter(element, sel, self_keys, quirks):
+                result.append(sel)
+        return result
+
+    def _outer_constraint_ok(self, valid_outer, outer_node):
+        if valid_outer is None:
+            return True
+        kind, payload = valid_outer
+        if kind == "le":
+            return _scope_farthest(outer_node).depth <= payload
+        return any(_scope_has_root(outer_node, depth) for depth in payload)
+
+    def _filter_parent_scope_nodes(
+        self,
+        element,
+        scope_rule,
+        parent_node,
+        outer_node,
+        outer_has_end,
+        end_sels,
+    ):
+        """Keep only the roots in ``parent_node`` still active at ``element``."""
+        if parent_node is None:
+            return None
+        check_outer = outer_has_end and parent_node.has_outer_constraint
+        if not end_sels and not check_outer:
+            return parent_node
+        quirks = self._quirks_mode
+        selector_cache = self._selector_cache
+        # Fast path when a single-compound descendant limit (e.g. ``to (div)``)
+        # already matches ``element``: it cuts off every strict ancestor root.
+        active_end = []
+        for sel in end_sels:
+            shape = self._selector_shape(sel)
+            if shape[0] == "descendant":
+                tail = shape[1]
+                if not tail.matches(element, selector_cache, quirks=quirks):
+                    continue
+                if len(tail.compounds) == 1:
+                    return None
+            active_end.append(sel)
+        if not active_end and not check_outer:
+            return parent_node
+        # Walk from nearest to farthest; collect kept nodes until the tail is
+        # completely unchanged, sharing the unchanged suffix without copying.
+        kept_nodes = []
+        dropped = False
+        cur = parent_node
+        while cur is not None:
+            survives = True
+            if check_outer and not self._outer_constraint_ok(
+                cur.valid_outer, outer_node
+            ):
+                survives = False
+            if survives and active_end:
+                root = cur.root
+                for sel in active_end:
+                    if sel.matches(element, selector_cache, scope=root, quirks=quirks):
+                        survives = False
+                        break
+            if survives:
+                kept_nodes.append(cur)
+            else:
+                dropped = True
+            cur = cur.prev
+        if not dropped:
+            return parent_node
+        if not kept_nodes:
+            return None
+        tail = None
+        for cur in reversed(kept_nodes):
+            tail = _ScopeNode(cur.root, cur.depth, tail, cur.valid_outer)
+        return tail
+
+    def _check_new_scope_root(
+        self,
+        element,
+        scope_rule,
+        outer_node,
+        outer_has_end,
+        end_sels,
+        self_keys,
+        counts,
+    ):
+        """Return ``(is_root, valid_outer)`` for ``element`` under ``scope_rule``."""
+        quirks = self._quirks_mode
+        selector_cache = self._selector_cache
+        valid_outer = None
+        if scope_rule.start is None:
+            owner_entry = self._scope_owner_root.get(id(scope_rule))
+            if owner_entry is None or element is not owner_entry[0]:
+                return (False, None)
+            if outer_node is not None and outer_has_end:
+                valid_outer = ("in", (outer_node.depth,))
+        else:
+            if not self._passes_start_filter(scope_rule, self_keys, counts):
+                return (False, None)
+            if outer_node is None or not scope_rule.start.scoped:
+                if not scope_rule.start.matches(element, selector_cache, quirks=quirks):
+                    return (False, None)
+            elif not outer_has_end:
+                matched = False
+                for sel in scope_rule.start.selectors:
+                    if (
+                        self._match_scoped_selector(sel, element, outer_node, None)
+                        is not None
+                    ):
+                        matched = True
+                        break
+                if not matched:
+                    return (False, None)
+            else:
+                matched = False
+                best_le = None
+                exact_depths = set()
+                for sel in scope_rule.start.selectors:
+                    shape = self._selector_shape(sel)
+                    if shape[0] == "descendant":
+                        prox = self._match_scoped_selector(
+                            sel, element, outer_node, None
+                        )
+                        if prox is not None:
+                            matched = True
+                            max_depth = self._element_depth(element) - prox
+                            if best_le is None or max_depth > best_le:
+                                best_le = max_depth
+                    else:
+                        cur = outer_node
+                        while cur is not None:
+                            if sel.matches(
+                                element, selector_cache, scope=cur.root, quirks=quirks
+                            ):
+                                matched = True
+                                exact_depths.add(cur.depth)
+                            cur = cur.prev
+                if not matched:
+                    return (False, None)
+                if best_le is not None and not exact_depths:
+                    valid_outer = ("le", best_le)
+                elif best_le is not None:
+                    # Combine: keep all roots matching either condition via exact set
+                    cur = outer_node
+                    while cur is not None:
+                        if cur.depth <= best_le:
+                            exact_depths.add(cur.depth)
+                        cur = cur.prev
+                    valid_outer = ("in", tuple(sorted(exact_depths)))
+                else:
+                    valid_outer = ("in", tuple(sorted(exact_depths)))
+        # Check whether <scope-end> cuts the new root off at itself.
+        # Selectors whose shape starts with :scope followed by " " or ">"
+        # require a strict ancestor root and can never match scope=element.
+        for sel in end_sels:
+            if self._selector_shape(sel)[0] in (
+                "descendant",
+                "child_1",
+                "child_2",
+                "child_desc",
+            ):
+                continue
+            if sel.matches(element, selector_cache, scope=element, quirks=quirks):
+                return (False, None)
+        return (True, valid_outer)
+
+    def _element_self_keys(self, element):
+        """Cached ``frozenset`` of ``element``'s own id, class and type keys."""
+        cache = self._self_keys_cache
+        entry = cache.get(id(element))
+        if entry is not None:
+            return entry[0]
+        keys = frozenset(_element_ancestor_keys(element, self._quirks_mode))
+        cache[id(element)] = (keys, element)
+        return keys
+
+    def _scope_cache_key(self, scopes):
+        """Cache key for ``scopes``; top-level rules share by ``(start, end)``."""
+        if len(scopes) == 1:
+            rule = scopes[0]
+            if rule.start is not None:
+                return (id(rule.start), id(rule.end))
+        return scopes
+
+    def _active_scope_nodes(self, element, scopes, counts=None, self_keys=None):
+        """Return the ``_ScopeNode`` chain of active roots for ``element``."""
+        cache = self._scope_active_cache
+        skey = self._scope_cache_key(scopes)
+        entry = cache.get((id(element), skey))
+        if entry is not None:
+            return entry[0]
+        num_levels = len(scopes)
+        if num_levels == 1:
+            scope_rule = scopes[0]
+            parent = element.parent_element
+            if parent is None:
+                parent_scope_node = None
+            else:
+                pentry = cache.get((id(parent), skey))
+                parent_scope_node = _MISSING if pentry is None else pentry[0]
+            if parent_scope_node is not _MISSING:
+                if counts is None:
+                    counts = self._ancestor_counts(element)
+                if self_keys is None:
+                    self_keys = self._element_self_keys(element)
+                if scope_rule.end is not None and (
+                    parent_scope_node is not None
+                    or scope_rule.start is None
+                    or self._passes_start_filter(scope_rule, self_keys, counts)
+                ):
+                    end_sels = self._candidate_end_selectors(
+                        element, scope_rule.end, self_keys, counts
+                    )
+                else:
+                    end_sels = ()
+                kept_node = self._filter_parent_scope_nodes(
+                    element,
+                    scope_rule,
+                    parent_scope_node,
+                    None,
+                    False,
+                    end_sels,
+                )
+                is_root, valid_outer = self._check_new_scope_root(
+                    element,
+                    scope_rule,
+                    None,
+                    False,
+                    end_sels,
+                    self_keys,
+                    counts,
+                )
+                result_node = (
+                    _ScopeNode(
+                        element, self._element_depth(element), kept_node, valid_outer
+                    )
+                    if is_root
+                    else kept_node
+                )
+                cache[(id(element), skey)] = (result_node, element)
+                return result_node
+        outer_has_end = False
+        mutated_counts = False
+        for level in range(num_levels):
+            prefix = scopes[: level + 1]
+            pkey = self._scope_cache_key(prefix)
+            scope_rule = scopes[level]
+            if (id(element), pkey) in cache:
+                if scope_rule.end is not None:
+                    outer_has_end = True
+                continue
+            chain = []
+            node = element
+            while node is not None and (id(node), pkey) not in cache:
+                chain.append(node)
+                node = node.parent_element
+            parent_scope_node = None if node is None else cache[(id(node), pkey)][0]
+            prev_pkey = self._scope_cache_key(scopes[:level]) if level > 0 else None
+            mutated_counts = True
+            for item in reversed(chain):
+                if level > 0:
+                    outer_node = cache[(id(item), prev_pkey)][0]
+                    if outer_node is None:
+                        cache[(id(item), pkey)] = (None, item)
+                        parent_scope_node = None
+                        continue
+                else:
+                    outer_node = None
+                item_counts = self._ancestor_counts(item)
+                item_self_keys = (
+                    self_keys
+                    if (item is element and self_keys is not None)
+                    else self._element_self_keys(item)
+                )
+                if scope_rule.end is not None and (
+                    parent_scope_node is not None
+                    or scope_rule.start is None
+                    or self._passes_start_filter(
+                        scope_rule, item_self_keys, item_counts
+                    )
+                ):
+                    end_sels = self._candidate_end_selectors(
+                        item, scope_rule.end, item_self_keys, item_counts
+                    )
+                else:
+                    end_sels = ()
+                kept_node = self._filter_parent_scope_nodes(
+                    item,
+                    scope_rule,
+                    parent_scope_node,
+                    outer_node,
+                    outer_has_end,
+                    end_sels,
+                )
+                is_root, valid_outer = self._check_new_scope_root(
+                    item,
+                    scope_rule,
+                    outer_node,
+                    outer_has_end,
+                    end_sels,
+                    item_self_keys,
+                    item_counts,
+                )
+                if is_root:
+                    result_node = _ScopeNode(
+                        item, self._element_depth(item), kept_node, valid_outer
+                    )
+                else:
+                    result_node = kept_node
+                cache[(id(item), pkey)] = (result_node, item)
+                parent_scope_node = result_node
+            if scope_rule.end is not None:
+                outer_has_end = True
+        if mutated_counts:
+            self._ancestor_counts(element)
+        return cache[(id(element), skey)][0]
+
+    def _match_scoped_selector(self, selector, element, scope_node, pseudo_element):
+        """Return hops from nearest matching root in ``scope_node``, or ``None``."""
+        quirks = self._quirks_mode
+        selector_cache = self._selector_cache
+        elem_depth = self._element_depth(element)
+        shape = self._selector_shape(selector)
+        kind = shape[0]
+        if kind == "self":
+            if scope_node.root is element and selector.matches(
+                element,
+                selector_cache,
+                scope=element,
+                pseudo_element=pseudo_element,
+                quirks=quirks,
+            ):
+                return 0
+            return None
+        if kind == "descendant":
+            tail = shape[1]
+            if not tail.matches(
+                element,
+                selector_cache,
+                pseudo_element=pseudo_element,
+                quirks=quirks,
+            ):
+                return None
+            node = scope_node.prev if scope_node.root is element else scope_node
+            if node is None:
+                return None
+            if len(tail.compounds) == 1:
+                return elem_depth - node.depth
+            if selector.matches(
+                element,
+                selector_cache,
+                scope=node.root,
+                pseudo_element=pseudo_element,
+                quirks=quirks,
+            ):
+                return elem_depth - node.depth
+            if node.length == 1:
+                return None
+            farthest = _scope_nth(node, node.length - 1)
+            if not selector.matches(
+                element,
+                selector_cache,
+                scope=farthest.root,
+                pseudo_element=pseudo_element,
+                quirks=quirks,
+            ):
+                return None
+            lo = 1
+            hi = node.length - 1
+            while lo < hi:
+                mid = (lo + hi) // 2
+                mid_node = _scope_nth(node, mid)
+                if selector.matches(
+                    element,
+                    selector_cache,
+                    scope=mid_node.root,
+                    pseudo_element=pseudo_element,
+                    quirks=quirks,
+                ):
+                    hi = mid
+                else:
+                    lo = mid + 1
+            return elem_depth - _scope_nth(node, lo).depth
+        if kind == "child_1":
+            parent = element.parent_element
+            if parent is None:
+                return None
+            if _scope_has_root(scope_node, elem_depth - 1) and selector.matches(
+                element,
+                selector_cache,
+                scope=parent,
+                pseudo_element=pseudo_element,
+                quirks=quirks,
+            ):
+                return 1
+            return None
+        if kind == "child_2":
+            parent = element.parent_element
+            if parent is None:
+                return None
+            grand = parent.parent_element
+            if grand is None:
+                return None
+            if _scope_has_root(scope_node, elem_depth - 2) and selector.matches(
+                element,
+                selector_cache,
+                scope=grand,
+                pseudo_element=pseudo_element,
+                quirks=quirks,
+            ):
+                return 2
+            return None
+        if kind == "child_desc_1":
+            child_compound, subject_tail = shape[1], shape[2]
+            if not subject_tail.matches(
+                element,
+                selector_cache,
+                pseudo_element=pseudo_element,
+                quirks=quirks,
+            ):
+                return None
+            anc = self._nearest_compound_match(child_compound, element.parent_element)
+            while anc is not None:
+                root = anc.parent_element
+                if root is None:
+                    break
+                root_depth = self._element_depth(root)
+                if _scope_has_root(scope_node, root_depth):
+                    return elem_depth - root_depth
+                anc = self._nearest_compound_match(child_compound, root)
+            return None
+        if kind == "child_desc":
+            child_compound = shape[1]
+            anc = self._nearest_compound_match(child_compound, element.parent_element)
+            while anc is not None:
+                root = anc.parent_element
+                if root is None:
+                    break
+                root_depth = self._element_depth(root)
+                if _scope_has_root(scope_node, root_depth) and selector.matches(
+                    element,
+                    selector_cache,
+                    scope=root,
+                    pseudo_element=pseudo_element,
+                    quirks=quirks,
+                ):
+                    return elem_depth - root_depth
+                anc = self._nearest_compound_match(child_compound, root)
+            return None
+        cur = scope_node
+        while cur is not None:
+            if selector.matches(
+                element,
+                selector_cache,
+                scope=cur.root,
+                pseudo_element=pseudo_element,
+                quirks=quirks,
+            ):
+                return elem_depth - cur.depth
+            cur = cur.prev
+        return None
 
     def _match_candidates(self, element, candidates, pseudo_element):
         """The cascade over indexed candidates, with the ancestor filter.
@@ -1928,6 +2746,104 @@ class StyleResolver:
                 )
         return matches.values()
 
+    def _match_candidates_scoped(self, element, candidates, pseudo_element):
+        """The cascade over indexed candidates when ``@scope`` rules exist."""
+        counts = self._ancestor_counts(element)
+        quirks = self._quirks_mode
+        quirks_ancestors = self._quirks_ancestor_keys
+        rule_scopes = self._rule_scopes
+        self_keys = None
+        matches = {}
+        for sheet, origin, order, rule, selector, ranks, important in candidates:
+            keys = (
+                quirks_ancestors.get(id(selector), selector.ancestor_keys)
+                if quirks
+                else selector.ancestor_keys
+            )
+            if keys:
+                present = True
+                for key in keys:
+                    if key not in counts:
+                        present = False
+                        break
+                if not present:
+                    continue
+            scope_entry = rule_scopes.get(id(rule))
+            if scope_entry is None:
+                if pseudo_element is None:
+                    if not selector.matches(
+                        element, self._selector_cache, quirks=quirks
+                    ):
+                        continue
+                elif not selector.matches(
+                    element,
+                    self._selector_cache,
+                    pseudo_element=pseudo_element,
+                    quirks=quirks,
+                ):
+                    continue
+                specificity = selector.specificity
+                current = matches.get(id(rule))
+                if current is None or specificity > current[4]:
+                    matches[id(rule)] = (
+                        sheet,
+                        origin,
+                        order,
+                        rule,
+                        specificity,
+                        ranks,
+                        important,
+                        None,
+                    )
+                continue
+            scopes = scope_entry[1]
+            req_key = scope_entry[2]
+            specificity = selector.specificity
+            current = matches.get(id(rule))
+            if current is not None and specificity < current[4]:
+                continue
+            if self_keys is None:
+                self_keys = self._element_self_keys(element)
+            if req_key is not None:
+                if req_key not in counts and req_key not in self_keys:
+                    continue
+                if not scope_entry[3]:
+                    possible = True
+                    for scope_rule in scopes[:-1]:
+                        if not self._passes_start_filter(scope_rule, self_keys, counts):
+                            possible = False
+                            break
+                    if not possible:
+                        continue
+            else:
+                possible = True
+                for scope_rule in scopes:
+                    if not self._passes_start_filter(scope_rule, self_keys, counts):
+                        possible = False
+                        break
+                if not possible:
+                    continue
+            scope_node = self._active_scope_nodes(element, scopes, counts, self_keys)
+            if scope_node is None:
+                continue
+            proximity = self._match_scoped_selector(
+                selector, element, scope_node, pseudo_element
+            )
+            if proximity is None:
+                continue
+            if current is None or (specificity, -proximity) > (current[4], -current[7]):
+                matches[id(rule)] = (
+                    sheet,
+                    origin,
+                    order,
+                    rule,
+                    specificity,
+                    ranks,
+                    important,
+                    proximity,
+                )
+        return matches.values()
+
     def _inline_declarations(self, style):
         """The parsed ``style`` attribute text, already name-normalized."""
         if not style:
@@ -1962,7 +2878,94 @@ class StyleResolver:
             rule_matches = self._pseudo_rule_matches(element, pseudo_element)
         entries = []
         cache = self._matched_rule_cache
-        if self._any_layers:
+        if self._has_scopes:
+            if self._any_layers:
+                for (
+                    sheet,
+                    origin,
+                    order,
+                    rule,
+                    specificity,
+                    ranks,
+                    important,
+                    proximity,
+                ) in rule_matches:
+                    rank = ranks[1] if important else ranks[0]
+                    position = self._layer_position[origin][rule.layer]
+                    layer_key = -position if important else position
+                    key = (id(rule), specificity, origin, order, proximity)
+                    matched = cache.get(key)
+                    if matched is None:
+                        matched = MatchedRule(
+                            sheet,
+                            rule,
+                            rule.index,
+                            specificity,
+                            tuple(rule.declarations),
+                            origin,
+                            order,
+                            longhands=rule.longhands,
+                            source_order=rule.source_order,
+                            layer=rule.layer,
+                            proximity=proximity,
+                        )
+                        cache[key] = matched
+                    prox_key = _NEG_INF if proximity is None else -proximity
+                    entries.append(
+                        (
+                            rank,
+                            layer_key,
+                            specificity,
+                            prox_key,
+                            order,
+                            rule.source_order,
+                            matched,
+                        )
+                    )
+                entries.sort(key=lambda entry: entry[:6])
+                result = [entry[6] for entry in entries]
+            else:
+                for (
+                    sheet,
+                    origin,
+                    order,
+                    rule,
+                    specificity,
+                    ranks,
+                    important,
+                    proximity,
+                ) in rule_matches:
+                    rank = ranks[1] if important else ranks[0]
+                    key = (id(rule), specificity, origin, order, proximity)
+                    matched = cache.get(key)
+                    if matched is None:
+                        matched = MatchedRule(
+                            sheet,
+                            rule,
+                            rule.index,
+                            specificity,
+                            tuple(rule.declarations),
+                            origin,
+                            order,
+                            longhands=rule.longhands,
+                            source_order=rule.source_order,
+                            proximity=proximity,
+                        )
+                        cache[key] = matched
+                    prox_key = _NEG_INF if proximity is None else -proximity
+                    entries.append(
+                        (
+                            rank,
+                            specificity,
+                            prox_key,
+                            order,
+                            rule.source_order,
+                            matched,
+                        )
+                    )
+                entries.sort(key=lambda entry: entry[:5])
+                result = [entry[5] for entry in entries]
+        elif self._any_layers:
             for (
                 sheet,
                 origin,
@@ -2247,6 +3250,7 @@ class StyleResolver:
         """The layered cascade for one matched-rule list."""
         per_property = {}
         has_layers = self._has_layers
+        has_scopes = self._has_scopes
         for entry in matched:
             inline = entry.inline
             if inline:
@@ -2259,6 +3263,8 @@ class StyleResolver:
                 normal_rank = _NORMAL_RANK[origin]
                 important_rank = _IMPORTANT_RANK[origin]
             layered = False if inline else has_layers[origin]
+            if has_scopes:
+                prox_key = _NEG_INF if entry.proximity is None else -entry.proximity
             for declaration in entry.longhands:
                 if inline:
                     rank = (
@@ -2268,14 +3274,25 @@ class StyleResolver:
                 else:
                     rank = important_rank if declaration.important else normal_rank
                     layer_key = -position if declaration.important else position
-                key = (
-                    rank,
-                    layer_key,
-                    entry.specificity,
-                    entry.sheet_order,
-                    entry.source_order,
-                    declaration.index,
-                )
+                if has_scopes:
+                    key = (
+                        rank,
+                        layer_key,
+                        entry.specificity,
+                        prox_key,
+                        entry.sheet_order,
+                        entry.source_order,
+                        declaration.index,
+                    )
+                else:
+                    key = (
+                        rank,
+                        layer_key,
+                        entry.specificity,
+                        entry.sheet_order,
+                        entry.source_order,
+                        declaration.index,
+                    )
                 candidates = per_property.get(declaration.name)
                 if candidates is None:
                     candidates = [None, None, None, None]
@@ -2326,6 +3343,7 @@ class StyleResolver:
         """The layer-free cascade for one matched-rule list."""
         per_property = {}
         inline_properties = None
+        has_scopes = self._has_scopes
         for entry in matched:
             if entry.inline:
                 if inline_properties is None:
@@ -2349,15 +3367,27 @@ class StyleResolver:
             slot = _FLAT_SLOT[origin]
             normal_rank = _NORMAL_RANK[origin]
             important_rank = _IMPORTANT_RANK[origin]
+            if has_scopes:
+                prox_key = _NEG_INF if entry.proximity is None else -entry.proximity
             for declaration in entry.longhands:
                 rank = important_rank if declaration.important else normal_rank
-                key = (
-                    rank,
-                    entry.specificity,
-                    entry.sheet_order,
-                    entry.source_order,
-                    declaration.index,
-                )
+                if has_scopes:
+                    key = (
+                        rank,
+                        entry.specificity,
+                        prox_key,
+                        entry.sheet_order,
+                        entry.source_order,
+                        declaration.index,
+                    )
+                else:
+                    key = (
+                        rank,
+                        entry.specificity,
+                        entry.sheet_order,
+                        entry.source_order,
+                        declaration.index,
+                    )
                 candidates = per_property.get(declaration.name)
                 if candidates is None:
                     candidates = [None, None, None]

@@ -89,6 +89,7 @@ __all__ = [
     "NestedDeclarationsRule",
     "Origin",
     "PropertyRule",
+    "ScopeRule",
     "StyleRule",
     "StyleSheet",
     "SupportsRule",
@@ -218,21 +219,23 @@ class StyleRule:
 
 
 class NestedDeclarationsRule(StyleRule):
-    """Declarations that follow a nested rule inside a style rule.
+    """Declarations that follow a nested rule inside a style rule or ``@scope``.
 
     It is a :class:`StyleRule` so the cascade, ``style_rules()`` and
-    ``matched_rules`` need no special case. Its ``selector`` is the nearest
-    ancestor style rule's selector object (not ``&`` and not ``:is()``), so it
-    matches exactly the same elements with the same specificity per complex
-    selector. ``selector_text`` is that rule's text, ``raw`` is ``None``
-    because there is no source rule, and ``rules`` is empty.
+    ``matched_rules`` need no special case. Inside a style rule, its
+    ``selector`` is the nearest ancestor style rule's selector object (not
+    ``&`` and not ``:is()``), so it matches exactly the same elements with
+    the same specificity per complex selector. Directly inside ``@scope``,
+    ``style_rule`` is ``None`` and its ``selector`` matches ``:where(:scope)``
+    with zero specificity. ``raw`` is ``None`` because there is no source
+    rule, and ``rules`` is empty.
     """
 
     __slots__ = ()
 
     def __init__(
         self,
-        style_rule: StyleRule,
+        style_rule: StyleRule | None,
         declarations: Sequence[parser.Declaration],
         index: int,
         longhands: Sequence[
@@ -242,9 +245,15 @@ class NestedDeclarationsRule(StyleRule):
         parent_rule: Any,
         layer: tuple[str | AnonymousLayer, ...],
     ) -> None:
+        if style_rule is None:
+            selector = _scope_declarations_selector()
+            selector_text = ":where(:scope)"
+        else:
+            selector = style_rule.selector
+            selector_text = style_rule.selector_text
         super().__init__(
-            style_rule.selector,
-            style_rule.selector_text,
+            selector,
+            selector_text,
             declarations,
             index,
             None,
@@ -395,6 +404,56 @@ class LayerBlockRule:
 
     def __repr__(self) -> str:
         return f"LayerBlockRule({self.name!r}, {len(self.rules)} rules)"
+
+
+class ScopeRule:
+    """An ``@scope`` rule with its compiled start/end selectors and children.
+
+    ``start`` and ``end`` are the compiled
+    :class:`~fastenough.css.selectors.Selector` lists for ``<scope-start>``
+    and ``<scope-end>``, either of which may be ``None``. ``rules`` holds
+    the child rules in source order, ``layer`` the enclosing cascade layer
+    path, ``index`` the position in the containing rule list,
+    ``source_order`` the document-order number, ``parent_rule`` the
+    enclosing rule (or ``None``), and ``raw`` the parser
+    :class:`~fastenough.css.parser.AtRule`.
+    """
+
+    __slots__ = (
+        "end",
+        "index",
+        "layer",
+        "parent_rule",
+        "raw",
+        "rules",
+        "source_order",
+        "start",
+    )
+
+    def __init__(
+        self,
+        start: selectors.Selector | None,
+        end: selectors.Selector | None,
+        rules: list[Any],
+        index: int,
+        source_order: int,
+        parent_rule: Any,
+        layer: tuple[str | AnonymousLayer, ...],
+        raw: parser.AtRule,
+    ) -> None:
+        self.start = start
+        self.end = end
+        self.rules = rules
+        self.index = index
+        self.source_order = source_order
+        self.parent_rule = parent_rule
+        self.layer = layer
+        self.raw = raw
+
+    def __repr__(self) -> str:
+        start_text = None if self.start is None else self.start.text
+        end_text = None if self.end is None else self.end.text
+        return f"ScopeRule(start={start_text!r}, end={end_text!r}, {len(self.rules)} rules)"
 
 
 class NamespaceRule:
@@ -851,7 +910,7 @@ class StyleSheet:
             elif isinstance(rule, ImportRule):
                 if rule.stylesheet is not None:
                     stack.extend(reversed(rule.stylesheet.rules))
-            elif isinstance(rule, (MediaRule, SupportsRule, LayerBlockRule)):
+            elif isinstance(rule, (MediaRule, SupportsRule, LayerBlockRule, ScopeRule)):
                 stack.extend(reversed(rule.rules))
 
 
@@ -1026,6 +1085,87 @@ def _is_layer_at_rule(raw):
         and raw.name.isascii()
         and raw.name.lower() == "layer"
     )
+
+
+def _is_scope_at_rule(raw):
+    return (
+        isinstance(raw, parser.AtRule)
+        and raw.name.isascii()
+        and raw.name.lower() == "scope"
+    )
+
+
+@functools.cache
+def _scope_declarations_selector():
+    """The ``:where(:scope)`` selector used for declarations directly in ``@scope``."""
+    return selectors.compile(":where(:scope)")
+
+
+def _parse_scope_prelude(prelude, style_rule, in_scope, namespaces):
+    """Parse ``[ ( <scope-start> ) ]? [ to ( <scope-end> ) ]?``; None if invalid."""
+    items = [
+        item for item in prelude if not isinstance(item, tokenizer.WhitespaceToken)
+    ]
+    index = 0
+    start_text = None
+    end_text = None
+    if (
+        index < len(items)
+        and isinstance(items[index], parser.SimpleBlock)
+        and items[index].type == "()"
+    ):
+        if not items[index].closed:
+            return None
+        start_text = parser.source_text(items[index].content).strip()
+        if not start_text:
+            return None
+        index += 1
+    if index < len(items):
+        tok = items[index]
+        if not (
+            isinstance(tok, tokenizer.IdentToken)
+            and tok.value.isascii()
+            and tok.value.lower() == "to"
+        ):
+            return None
+        index += 1
+        if (
+            index >= len(items)
+            or not isinstance(items[index], parser.SimpleBlock)
+            or items[index].type != "()"
+            or not items[index].closed
+        ):
+            return None
+        end_text = parser.source_text(items[index].content).strip()
+        if not end_text:
+            return None
+        index += 1
+    if index != len(items):
+        return None
+    try:
+        if start_text is None:
+            start = None
+        elif style_rule is not None:
+            start = selectors.compile_relative(
+                start_text, style_rule.selector, namespaces=namespaces
+            )
+        elif in_scope:
+            start = selectors._compile_scope_relative(start_text, namespaces=namespaces)
+        else:
+            start = selectors.compile(start_text, namespaces=namespaces)
+        if start is not None and any(
+            s.pseudo_element is not None for s in start.selectors
+        ):
+            return None
+        if end_text is None:
+            end = None
+        else:
+            end = selectors._compile_scope_relative(end_text, namespaces=namespaces)
+            if any(s.pseudo_element is not None for s in end.selectors):
+                return None
+    except selectors.SelectorError:
+        return None
+    return (start, end)
 
 
 def _is_import_at_rule(raw):
@@ -1935,11 +2075,20 @@ def _parse_sheets(
     )
     root_state.work = work
     top_level = []
-    stack = [[_syntax_rules(text, work), 0, top_level, None, (), root_state, None]]
+    stack = [[_syntax_rules(text, work), 0, top_level, None, (), root_state, None, 0]]
     root_sheet = None
     while stack:
         frame = stack[-1]
-        raw_rules, position, output, parent, layer, state, style_rule = frame
+        (
+            raw_rules,
+            position,
+            output,
+            parent,
+            layer,
+            state,
+            style_rule,
+            scope_depth,
+        ) = frame
         if position >= len(raw_rules):
             stack.pop()
             if parent is None:
@@ -1985,9 +2134,14 @@ def _parse_sheets(
             selector_text = parser.source_text(raw.prelude).strip()
             try:
                 if style_rule is None:
-                    selector = selectors.compile(
-                        selector_text, namespaces=state.namespaces
-                    )
+                    if scope_depth > 0:
+                        selector = selectors._compile_scope_relative(
+                            selector_text, namespaces=state.namespaces
+                        )
+                    else:
+                        selector = selectors.compile(
+                            selector_text, namespaces=state.namespaces
+                        )
                 else:
                     selector = selectors.compile_relative(
                         selector_text,
@@ -2027,7 +2181,9 @@ def _parse_sheets(
                     quirks=quirks,
                 )
             if groups:
-                stack.append([groups, 0, rule.rules, rule, layer, state, rule])
+                stack.append(
+                    [groups, 0, rule.rules, rule, layer, state, rule, scope_depth]
+                )
         elif _is_keyframes_at_rule(raw) and style_rule is None:
             name = None if raw.content is None else _parse_keyframes_name(raw.prelude)
             state.imports_ended = True
@@ -2103,6 +2259,7 @@ def _parse_sheets(
                     layer,
                     state,
                     style_rule,
+                    scope_depth,
                 ]
             )
         elif _is_supports_rule(raw):
@@ -2133,6 +2290,45 @@ def _parse_sheets(
                     layer,
                     state,
                     style_rule,
+                    scope_depth,
+                ]
+            )
+        elif _is_scope_at_rule(raw):
+            if raw.content is None:
+                source_order += 1
+                state.dropped += 1
+                continue
+            style_depth = (
+                max((s.depth for s in style_rule.selector.selectors), default=0)
+                if style_rule is not None
+                else 0
+            )
+            if scope_depth + style_depth >= selectors.MAX_NESTING_DEPTH:
+                source_order += 1
+                state.dropped += 1
+                continue
+            parsed_scope = _parse_scope_prelude(
+                raw.prelude, style_rule, scope_depth > 0, state.namespaces
+            )
+            if parsed_scope is None:
+                source_order += 1
+                state.dropped += 1
+                continue
+            start, end = parsed_scope
+            rule = ScopeRule(start, end, [], position, source_order, parent, layer, raw)
+            source_order += 1
+            output.append(rule)
+            state.imports_ended = True
+            stack.append(
+                [
+                    _group_block_contents(_block_contents(raw.content, state.work)),
+                    0,
+                    rule.rules,
+                    rule,
+                    layer,
+                    state,
+                    None,
+                    scope_depth + 1,
                 ]
             )
         elif _is_layer_at_rule(raw) and raw.content is not None:
@@ -2166,6 +2362,7 @@ def _parse_sheets(
                     path,
                     state,
                     style_rule,
+                    scope_depth,
                 ]
             )
         elif _is_layer_at_rule(raw):
@@ -2280,6 +2477,7 @@ def _parse_sheets(
                     imported_layer,
                     child_state,
                     None,
+                    0,
                 ]
             )
         else:

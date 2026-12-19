@@ -2650,3 +2650,181 @@ def test_quirks_mixed_case_classes_scale_linearly():
     large = measure(10_000)
     assert large < 5.0, f"10,000 quirks mixed-case classes took {large:.2f}s"
     assert large < max(small, 0.02) * 6
+
+
+def _deep_div_chain(depth: int, *, x_at: int | None = None, y_from: int | None = None):
+    """Build a chain of ``depth`` nested ``div``s ending with a ``p.y``."""
+    root = _node("div")
+    cur = root
+    nodes = [root]
+    for i in range(1, depth):
+        attrs = {}
+        if x_at is not None and i == x_at:
+            attrs["class"] = "x"
+        elif y_from is not None and i >= y_from:
+            attrs["class"] = "y"
+        child = _node("div", attrs)
+        child.parent_element = cur
+        cur._children.append(child)
+        nodes.append(child)
+        cur = child
+    leaf = _node("p", {"class": "y"})
+    leaf.parent_element = cur
+    cur._children.append(leaf)
+    nodes.append(leaf)
+    return root, nodes, leaf
+
+
+@pytest.mark.parametrize("with_limit", [False, True])
+def test_deep_scope_chain_scales_linearly(with_limit):
+    css_text = (
+        "@scope (div) to (div) { p { color: red; } }"
+        if with_limit
+        else "@scope (div) { p { color: red; } }"
+    )
+    sheet = css.parse_stylesheet(css_text)
+
+    def measure(depth: int) -> float:
+        _root, nodes, leaf = _deep_div_chain(depth)
+
+        def run():
+            resolver = css.StyleResolver(user_agent=(), author=sheet)
+            for node in nodes:
+                resolver.computed_style(node)
+            matched = resolver.matched_rules(leaf)
+            assert len(matched) == 1
+            assert matched[0].proximity == 1
+
+        return _best_time(run, runs=2)
+
+    small = measure(2_500)
+    large = measure(10_000)
+    assert large < 5.0, f"10,000-deep @scope chain took {large:.2f}s"
+    assert large < max(small, 0.02) * 6
+
+
+@pytest.mark.slow
+def test_deep_scope_chain_rare_child_selector_scales_linearly():
+    sheet = css.parse_stylesheet("@scope (div) { :scope > .x .y { color: red; } }")
+
+    def measure(depth: int) -> float:
+        _root, nodes, leaf = _deep_div_chain(depth, x_at=1, y_from=2)
+
+        def run():
+            resolver = css.StyleResolver(user_agent=(), author=sheet)
+            for node in nodes:
+                resolver.computed_style(node)
+            matched = resolver.matched_rules(leaf)
+            assert len(matched) == 1
+            assert matched[0].proximity == depth
+
+        return _best_time(run, runs=2)
+
+    small = measure(2_500)
+    large = measure(10_000)
+    assert large < 5.0, f"10,000-deep :scope > .x .y chain took {large:.2f}s"
+    assert large < max(small, 0.02) * 6
+
+
+@pytest.mark.slow
+def test_ten_thousand_sibling_scope_roots_with_thousand_rules_scales_linearly():
+    sheet = css.parse_stylesheet(
+        "\n".join(
+            f"@scope (.c-{i}) {{ .item {{ color: rgb({i % 200}, 0, 0); }} }}"
+            for i in range(1_000)
+        )
+    )
+
+    def measure(count: int) -> float:
+        root = _node("div")
+        items = []
+        for i in range(count):
+            comp = _node("div", {"class": f"c-{i % 1_000}"})
+            comp.parent_element = root
+            root._children.append(comp)
+            item = _node("p", {"class": "item"})
+            item.parent_element = comp
+            comp._children.append(item)
+            items.append((comp, item))
+
+        def run():
+            resolver = css.StyleResolver(user_agent=(), author=sheet)
+            for comp, item in items:
+                resolver.computed_style(comp)
+                style = resolver.computed_style(item)
+                assert style["color"].alpha == 1.0
+
+        return _best_time(run, runs=2)
+
+    small = measure(2_500)
+    large = measure(10_000)
+    assert large < 8.0, f"10,000 sibling @scope components took {large:.2f}s"
+    assert large < max(small, 0.02) * 6
+
+
+@pytest.mark.slow
+def test_nested_scope_depth_limit_32_33_and_100k():
+    # 32 nested @scope rules succeed, 33 drop, and 100,000 do not recurse or hang.
+    s32 = css.parse_stylesheet("@scope (.a) { " * 32 + "p { color: red; }" + " }" * 32)
+    assert s32.dropped_rules == 0
+    assert len(list(s32.style_rules())) == 1
+
+    # Match and serialize 32 nested @scope rules without deep recursion.
+    root = _node("div", {"class": "a"})
+    cur = root
+    for _ in range(31):
+        child = _node("div", {"class": "a"})
+        child.parent_element = cur
+        cur._children.append(child)
+        cur = child
+    leaf = _node("p")
+    leaf.parent_element = cur
+    cur._children.append(leaf)
+    resolver = css.StyleResolver(user_agent=(), author=s32)
+    assert resolver.computed_style(leaf)["color"].r == 255.0
+    from fastenough.css import serialize
+
+    serialized = serialize.serialize_stylesheet(s32)
+    assert serialized.count("@scope (.a)") == 32
+
+    s33 = css.parse_stylesheet("@scope (.a) { " * 33 + "p { color: red; }" + " }" * 33)
+    assert s33.dropped_rules == 1
+    assert list(s33.style_rules()) == []
+
+    def measure(levels: int) -> float:
+        text = "@scope (.a) { " * levels + "p { color: red; }" + " }" * levels
+
+        def run():
+            parsed = css.parse_stylesheet(text)
+            assert parsed.dropped_rules == 1
+            assert list(parsed.style_rules()) == []
+
+        return _best_time(run, runs=2)
+
+    small = measure(25_000)
+    large = measure(100_000)
+    assert large < 5.0, f"100,000 nested @scope rules took {large:.2f}s"
+    assert large < max(small, 0.02) * 6
+
+
+@pytest.mark.parametrize("limit_selector", ["*", ":scope"])
+def test_scope_end_matching_every_element_scales_linearly(limit_selector):
+    sheet = css.parse_stylesheet(
+        f"@scope (div) to ({limit_selector}) {{ p {{ color: red; }} }}"
+    )
+
+    def measure(depth: int) -> float:
+        _root, nodes, leaf = _deep_div_chain(depth)
+
+        def run():
+            resolver = css.StyleResolver(user_agent=(), author=sheet)
+            for node in nodes:
+                resolver.computed_style(node)
+            assert resolver.matched_rules(leaf) == []
+
+        return _best_time(run, runs=2)
+
+    small = measure(2_500)
+    large = measure(10_000)
+    assert large < 5.0, f"10,000-deep @scope to ({limit_selector}) took {large:.2f}s"
+    assert large < max(small, 0.02) * 6

@@ -157,7 +157,7 @@ def test_nested_layer_declarations_get_the_extended_path():
     assert declarations.layer == ("base",)
 
 
-def test_container_and_scope_stay_raw_and_unindexed():
+def test_container_stays_raw_while_nested_scope_is_indexed():
     source = (
         ".a { @container (min-width: 10px) { color: red }"
         " @scope (&) { .b { color: blue } } }"
@@ -165,8 +165,8 @@ def test_container_and_scope_stay_raw_and_unindexed():
     sheet = css.parse_stylesheet(source)
     (rule,) = sheet.rules
 
-    assert [type(child).__name__ for child in rule.rules] == ["AtRule", "AtRule"]
-    assert list(sheet.style_rules()) == [rule]
+    assert [type(child).__name__ for child in rule.rules] == ["AtRule", "ScopeRule"]
+    assert list(sheet.style_rules()) == [rule, rule.rules[1].rules[0]]
 
 
 # Spec section 3.4, mixing nesting rules and declarations.

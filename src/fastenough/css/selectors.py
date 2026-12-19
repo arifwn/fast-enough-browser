@@ -92,15 +92,19 @@ easy to write.
 ``:scope`` matches the scoping root: the element passed as ``scope=`` to
 ``matches`` or ``select``, by identity, or with no root the element with no
 parent element, as ``:root`` does (Selectors 4: "the root of the tree the
-element is in"). The root is stored in the memo dict under the private
-``("scope",)`` key by the top-level call of a selector that can read it (one
-containing ``:scope`` or a nesting selector), not threaded through every
-match, so inner results that depend on it are memoized normally, but one
-dict must never serve two different roots: a call whose ``scope`` differs
-from the recorded one raises ``ValueError``. A selector that cannot read the
-root skips the record, because its result is the same under every root; the
-cascade's selectors are all like that, so its long-lived dict carries no
-record. ``dom`` passes the element
+element is in"). When a caller does not opt into multi-scope mode, the root is
+stored in the memo dict under the private ``("scope",)`` key by the top-level
+call of a selector that can read it (one containing ``:scope`` or a nesting
+selector), not threaded through every match, so inner results that depend on
+it are memoized normally, while one dict must never serve two different roots: a
+call whose ``scope`` differs from the recorded one raises ``ValueError``. A
+``StyleResolver`` needs many ``@scope`` roots in one pass, so its resolver memo
+carries ``_MULTI_SCOPE_KEY``; in that mode, scoped inner entries
+(``_match_inner``, ``:has()`` and ``:nth-* of S`` when scoped) include
+``id(scope)`` (keeping a strong reference to ``scope``) in their cache keys,
+and switching roots updates ``_SCOPE_KEY`` without ``ValueError``. Unscoped
+selectors skip both records, because their result is the same under every root.
+``dom`` passes the element
 itself for ``Element.query_selector``, ``query_selector_all`` and
 ``matches``, and no scope for a ``Document`` or ``DocumentFragment``, so
 ``div.query_selector(":scope > p")`` and ``div.query_selector("& > p")``
@@ -619,6 +623,7 @@ class ComplexSelector:
     index_keys: tuple[tuple[str, ...], ...] = ()
     index_attr_case: str | None = None
     ancestor_keys: tuple[tuple[str, str], ...] = ()
+    implicit_scope: bool = False
 
     def __post_init__(self):
         a = b = c = 0
@@ -1047,6 +1052,42 @@ def compile_relative(
     return Selector(text, selectors_)
 
 
+_compile_scope_relative_cached = functools.lru_cache(maxsize=4096)(
+    lambda text: _compile_scope_relative_uncached(text, None)
+)
+
+
+def _compile_scope_relative(
+    text: str, *, namespaces: Namespaces | None = None
+) -> Selector:
+    """Parse a ``<relative-selector-list>`` for an ``@scope`` block or limit.
+
+    Both ``&`` and ``:scope`` at any depth suppress the implicit descendant
+    ``&`` prepend, ``&`` means ``:where(:scope)`` (zero specificity), and
+    items that got an implicit ``&`` carry ``implicit_scope=True`` so
+    ``serialize_selector`` writes them without ``:scope`` or ``&``.
+    """
+    if namespaces is None:
+        return _compile_scope_relative_cached(text)
+    return _compile_scope_relative_uncached(text, namespaces)
+
+
+def _compile_scope_relative_uncached(
+    text: str, namespaces: Namespaces | None
+) -> Selector:
+    parser_ = _Parser(
+        text, parent=None, relative=True, scope_relative=True, namespaces=namespaces
+    )
+    selectors_ = tuple(parser_.parse())
+    for selector in selectors_:
+        if selector.depth > MAX_NESTING_DEPTH:
+            raise SelectorError(
+                f"logical pseudo-classes and nesting nest deeper than "
+                f"{MAX_NESTING_DEPTH} in {text!r}"
+            )
+    return Selector(text, selectors_)
+
+
 def split_ascii_whitespace(value: str) -> list[str]:
     """Split on ASCII whitespace, as HTML does for class lists."""
     return [token for token in _ASCII_WHITESPACE.split(value) if token]
@@ -1062,6 +1103,7 @@ class _Parser:
         *,
         parent=None,
         relative: bool = False,
+        scope_relative: bool = False,
         strict: bool = False,
         namespaces=None,
     ):
@@ -1075,6 +1117,7 @@ class _Parser:
         self.pos = 0
         self.depth = 0
         self.relative = relative
+        self.scope_relative = scope_relative
         self.strict = strict
         if parent is None:
             self.parent_selectors = None
@@ -1278,6 +1321,8 @@ class _Parser:
                 (compound, *inner.compounds),
                 (combinator, *inner.combinators),
                 inner.pseudo_element,
+                inner.pseudo_argument,
+                implicit_scope=self.scope_relative,
             )
         selector = self.parse_complex()
         if self.saw_nesting:
@@ -1287,6 +1332,8 @@ class _Parser:
             (compound, *selector.compounds),
             (" ", *selector.combinators),
             selector.pseudo_element,
+            selector.pseudo_argument,
+            implicit_scope=self.scope_relative,
         )
 
     def parse_has_list(self) -> list[tuple[str, ComplexSelector]]:
@@ -1701,6 +1748,8 @@ class _Parser:
             if name in _LEGACY_PSEUDO_ELEMENTS:
                 return ("::", name), written
             if name in _SIMPLE_PSEUDO_CLASSES:
+                if self.scope_relative and name == "scope":
+                    self.saw_nesting = True
                 return _SIMPLE_PSEUDO_CLASSES[name], written
             self.error(f"unsupported pseudo-class ':{name}'")
 
@@ -2105,6 +2154,7 @@ def _pseudo_class_state(element, name):
 # strong reference to the root (or None), like every memo entry, so an absent
 # record is distinguishable from a recorded "no scope".
 _SCOPE_KEY = ("scope",)
+_MULTI_SCOPE_KEY = ("multi-scope",)
 _QUIRKS_KEY = ("quirks",)
 
 
@@ -2128,9 +2178,17 @@ def _bind_scope(cache, scope):
     different roots: a call whose ``scope`` differs from the recorded one
     raises ``ValueError``. A selector that cannot read the root never touches
     the record, because its result is the same under every root; the
-    cascade's selectors are all like that, so its long-lived dict carries no
-    record and the hot path pays no check.
+    cascade's selectors without ``@scope`` are all like that, so its
+    long-lived dict carries no record and the hot path pays no check.
+
+    When ``_MULTI_SCOPE_KEY`` is set on the resolver's dict (only on pages
+    with ``@scope``), ``_bind_scope`` updates ``_SCOPE_KEY`` instead of
+    raising, and root-dependent memo entries include ``id(scope)`` in their
+    key so entries from different roots never collide.
     """
+    if _MULTI_SCOPE_KEY in cache:
+        cache[_SCOPE_KEY] = (scope,)
+        return
     record = cache.get(_SCOPE_KEY)
     if record is None:
         cache[_SCOPE_KEY] = (scope,)
@@ -2213,6 +2271,15 @@ def _match_inner(selector: ComplexSelector, element, cache) -> bool:
     """
     if not selector.memoize:
         return _match_from(selector, len(selector.compounds) - 1, element, cache)
+    if selector.scoped and _MULTI_SCOPE_KEY in cache:
+        scope = cache[_SCOPE_KEY][0]
+        key = (id(selector), id(element), id(scope))
+        entry = cache.get(key)
+        if entry is not None:
+            return entry[0]
+        result = _match_from(selector, len(selector.compounds) - 1, element, cache)
+        cache[key] = (result, selector, element, scope)
+        return result
     key = (id(selector), id(element))
     entry = cache.get(key)
     if entry is not None:
@@ -2284,7 +2351,14 @@ def _match_has_item(item, element, cache) -> bool:
     compounds = selector.compounds
     last = len(compounds) - 1
     item_id = id(item)
-    anchor_key = ("has", item_id, 0, id(element))
+    if selector.scoped and _MULTI_SCOPE_KEY in cache:
+        scope = cache[_SCOPE_KEY][0]
+        scope_id = id(scope)
+        anchor_key = ("has", item_id, 0, id(element), scope_id)
+    else:
+        scope = None
+        scope_id = None
+        anchor_key = ("has", item_id, 0, id(element))
     entry = cache.get(anchor_key)
     if entry is not None:
         return entry[0]
@@ -2292,7 +2366,11 @@ def _match_has_item(item, element, cache) -> bool:
     while stack:
         frame = stack.pop()
         index, anchor, terms = frame
-        key = ("has", item_id, index, id(anchor))
+        key = (
+            ("has", item_id, index, id(anchor))
+            if scope_id is None
+            else ("has", item_id, index, id(anchor), scope_id)
+        )
         if cache.get(key) is not None:
             continue  # a duplicate frame: another copy already computed it
         combinator = item[0] if index == 0 else selector.combinators[index - 1]
@@ -2312,22 +2390,31 @@ def _match_has_item(item, element, cache) -> bool:
                 # The term is P_i(T) or H_i(T), so H_i(T) is needed for every
                 # target, even one whose compound did not match.
                 for target, matched in terms:
-                    if ("has", item_id, index, id(target)) not in cache:
+                    tkey = (
+                        ("has", item_id, index, id(target))
+                        if scope_id is None
+                        else ("has", item_id, index, id(target), scope_id)
+                    )
+                    if tkey not in cache:
                         missing.append([index, target, None])
-                    if (
-                        matched
-                        and index < last
-                        and ("has", item_id, index + 1, id(target)) not in cache
-                    ):
-                        missing.append([index + 1, target, None])
+                    if matched and index < last:
+                        nkey = (
+                            ("has", item_id, index + 1, id(target))
+                            if scope_id is None
+                            else ("has", item_id, index + 1, id(target), scope_id)
+                        )
+                        if nkey not in cache:
+                            missing.append([index + 1, target, None])
             else:
                 for target, matched in terms:
-                    if (
-                        matched
-                        and index < last
-                        and ("has", item_id, index + 1, id(target)) not in cache
-                    ):
-                        missing.append([index + 1, target, None])
+                    if matched and index < last:
+                        nkey = (
+                            ("has", item_id, index + 1, id(target))
+                            if scope_id is None
+                            else ("has", item_id, index + 1, id(target), scope_id)
+                        )
+                        if nkey not in cache:
+                            missing.append([index + 1, target, None])
             if missing:
                 stack.append(frame)
                 stack.extend(missing)
@@ -2336,17 +2423,28 @@ def _match_has_item(item, element, cache) -> bool:
         value = False
         for target, matched in terms:
             if matched and (
-                index == last or cache[("has", item_id, index + 1, id(target))][0]
+                index == last
+                or cache[
+                    ("has", item_id, index + 1, id(target))
+                    if scope_id is None
+                    else ("has", item_id, index + 1, id(target), scope_id)
+                ][0]
             ):
                 value = True
                 break
             if (
                 combinator in (" ", "~")
-                and cache[("has", item_id, index, id(target))][0]
+                and cache[
+                    ("has", item_id, index, id(target))
+                    if scope_id is None
+                    else ("has", item_id, index, id(target), scope_id)
+                ][0]
             ):
                 value = True
                 break
-        cache[key] = (value, anchor, item)
+        cache[key] = (
+            (value, anchor, item) if scope_id is None else (value, anchor, item, scope)
+        )
     return cache[anchor_key][0]
 
 
@@ -2669,7 +2767,8 @@ def _nth_of_position(element, kind, a, b, selectors_, cache):
     """
     parent = element.parent_element
     if parent is not None:
-        table = cache.get(("nth-of", kind, id(selectors_), id(parent)))
+        key = _nth_of_key(kind, selectors_, parent, cache)
+        table = cache.get(key)
         if table is not None:
             return table[0].get(id(element))
     from_end = "last" in kind
@@ -2694,9 +2793,15 @@ def _nth_of_position(element, kind, a, b, selectors_, cache):
     return position
 
 
+def _nth_of_key(kind, selectors_, parent, cache):
+    if _MULTI_SCOPE_KEY in cache and any(s.scoped for s in selectors_):
+        return ("nth-of", kind, id(selectors_), id(parent), id(cache[_SCOPE_KEY][0]))
+    return ("nth-of", kind, id(selectors_), id(parent))
+
+
 def _nth_of_table_position(element, kind, selectors_, parent, cache):
     """The element's position from the parent's ``of S`` table in ``cache``."""
-    key = ("nth-of", kind, id(selectors_), id(parent))
+    key = _nth_of_key(kind, selectors_, parent, cache)
     table = cache.get(key)
     if table is None:
         table = _build_nth_of_table(parent, kind, selectors_, cache)
@@ -2720,6 +2825,8 @@ def _build_nth_of_table(parent, kind, selectors_, cache):
         if _match_of_list(selectors_, child, cache):
             position += 1
             positions[id(child)] = position
+    if _MULTI_SCOPE_KEY in cache and any(s.scoped for s in selectors_):
+        return (positions, parent, children, selectors_, cache[_SCOPE_KEY][0])
     return (positions, parent, children, selectors_)
 
 
