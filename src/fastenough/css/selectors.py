@@ -1167,12 +1167,17 @@ class _Parser:
                     parent for parent in parents if parent.pseudo_element is None
                 )
             )
+            nesting_scoped = (
+                True
+                if match_parents is None
+                else any(parent.scoped for parent in match_parents)
+            )
             self.nesting_filter = _Nesting(
                 parents,
                 match_parents,
                 self.parent_specificity,
                 self.parent_depth + 1,
-                self.parent_scoped,
+                nesting_scoped,
             )
         return self.nesting_filter
 
@@ -2904,6 +2909,22 @@ def _compound_depth(compound: _Compound) -> int:
     return depth
 
 
+def _filter_scoped(item) -> bool:
+    """Whether one filter item can depend on the scoping root."""
+    if isinstance(item, _Nesting):
+        return item.scoped
+    return (
+        item[0] == "scope"
+        or (
+            item[0] in _LOGICAL_FUNCTIONS
+            and any(selector.scoped for selector in item[1])
+        )
+        or (item[0] == "nth-of" and any(selector.scoped for selector in item[4]))
+        or (item[0] == "has" and any(selector.scoped for _, selector in item[1]))
+        or (item[0] == "webkit-any" and any(s.scoped for s in item[1]))
+    )
+
+
 def _compound_scoped(compound: _Compound) -> bool:
     """Whether one compound's result can depend on the scoping root.
 
@@ -2914,19 +2935,4 @@ def _compound_scoped(compound: _Compound) -> bool:
     the memo dict's scope record, which keeps the cascade's hot path free of
     the check.
     """
-    for item in compound.filters:
-        if isinstance(item, _Nesting):
-            if item.scoped:
-                return True
-        elif (
-            item[0] == "scope"
-            or (
-                item[0] in _LOGICAL_FUNCTIONS
-                and any(selector.scoped for selector in item[1])
-            )
-            or (item[0] == "nth-of" and any(selector.scoped for selector in item[4]))
-            or (item[0] == "has" and any(selector.scoped for _, selector in item[1]))
-            or (item[0] == "webkit-any" and any(s.scoped for s in item[1]))
-        ):
-            return True
-    return False
+    return any(_filter_scoped(item) for item in compound.filters)

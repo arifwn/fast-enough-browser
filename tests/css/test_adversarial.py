@@ -2652,13 +2652,20 @@ def test_quirks_mixed_case_classes_scale_linearly():
     assert large < max(small, 0.02) * 6
 
 
-def _deep_div_chain(depth: int, *, x_at: int | None = None, y_from: int | None = None):
+def _deep_div_chain(
+    depth: int,
+    *,
+    x_at: int | None = None,
+    y_from: int | None = None,
+    div_class: str | None = None,
+):
     """Build a chain of ``depth`` nested ``div``s ending with a ``p.y``."""
-    root = _node("div")
+    root_attrs = {"class": div_class} if div_class else {}
+    root = _node("div", root_attrs)
     cur = root
     nodes = [root]
     for i in range(1, depth):
-        attrs = {}
+        attrs = {"class": div_class} if div_class else {}
         if x_at is not None and i == x_at:
             attrs["class"] = "x"
         elif y_from is not None and i >= y_from:
@@ -2828,3 +2835,61 @@ def test_scope_end_matching_every_element_scales_linearly(limit_selector):
     large = measure(10_000)
     assert large < 5.0, f"10,000-deep @scope to ({limit_selector}) took {large:.2f}s"
     assert large < max(small, 0.02) * 6
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("scoped_rule", "unscoped_rule"),
+    [
+        (
+            "@scope (div) { :scope:has(> .q) .y { color: red; } }",
+            "div:has(> .q) .y { color: red; }",
+        ),
+        (
+            "@scope (div) { :scope:has(.q) .y { color: red; } }",
+            "div:has(.q) .y { color: red; }",
+        ),
+        (
+            "@scope (div) { :scope:is(.x, .z) .y { color: red; } }",
+            "div:is(.x, .z) .y { color: red; }",
+        ),
+        (
+            "@scope (div) { :scope:is(.q, .z) .y { color: red; } }",
+            "div:is(.q, .z) .y { color: red; }",
+        ),
+        (
+            "@scope (div) { :scope:not(.q) .y { color: red; } }",
+            "div:not(.q) .y { color: red; }",
+        ),
+        (
+            "@scope (div) { :scope:nth-child(1 of .x) .y { color: red; } }",
+            "div:nth-child(1 of .x) .y { color: red; }",
+        ),
+        (
+            "@scope (div) { .x:has(:scope) .y { color: red; } }",
+            "div:has(.x) .y { color: red; }",
+        ),
+    ],
+)
+def test_scoped_compound_filters_and_has_scale_linearly_with_depth(
+    scoped_rule, unscoped_rule
+):
+    scoped_sheet = css.parse_stylesheet(scoped_rule)
+    unscoped_sheet = css.parse_stylesheet(unscoped_rule)
+
+    def measure(sheet, depth: int) -> float:
+        _root, nodes, _leaf = _deep_div_chain(depth, div_class="x")
+
+        def run():
+            resolver = css.StyleResolver(user_agent=(), author=sheet)
+            for node in nodes:
+                resolver.computed_style(node)
+
+        return _best_time(run, runs=2)
+
+    small = measure(scoped_sheet, 2_500)
+    large = measure(scoped_sheet, 10_000)
+    unscoped_large = measure(unscoped_sheet, 10_000)
+    assert large < 3.0, f"10,000-deep {scoped_rule} took {large:.2f}s"
+    assert large < max(small, 0.02) * 6
+    assert large <= max(unscoped_large, 0.05) * 3.0

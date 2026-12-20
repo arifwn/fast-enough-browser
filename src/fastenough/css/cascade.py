@@ -285,36 +285,98 @@ def _has_direct_scope(compound):
     return False
 
 
+def _split_direct_scope_compound(compound):
+    """Split direct ``:scope``/unparented ``&`` from unscoped constraints.
+
+    Returns ``(True, guard_sel)`` when ``compound`` requires the element to be
+    ``:scope`` directly and none of its remaining filters depend on the
+    scoping root (``guard_sel`` is ``None`` for bare ``:scope``/``&``).
+    """
+    has_direct = False
+    guard_filters = []
+    for item in compound.filters:
+        if (isinstance(item, selectors._Nesting) and item.parents is None) or (
+            not isinstance(item, selectors._Nesting) and item[0] == "scope"
+        ):
+            has_direct = True
+        elif selectors._filter_scoped(item):
+            return (False, None)
+        else:
+            guard_filters.append(item)
+    if not has_direct:
+        return (False, None)
+    if (
+        compound.type_name in (None, "*")
+        and not guard_filters
+        and not compound.hover_active_quirk
+    ):
+        return (True, None)
+    guard_compound = selectors._Compound(
+        compound.type_name,
+        tuple(guard_filters),
+        compound.type_name_case,
+        hover_active_quirk=compound.hover_active_quirk,
+    )
+    return (True, selectors.ComplexSelector((guard_compound,), (), None, None))
+
+
 def _classify_scoped_selector(selector):
     """Classify a scoped ``ComplexSelector`` for fast root search."""
     if _has_direct_scope(selector.compounds[-1]):
         return ("self",)
-    if len(selector.compounds) > 1 and _is_bare_scope_compound(selector.compounds[0]):
-        tail = selectors.ComplexSelector(
-            selector.compounds[1:],
-            selector.combinators[1:],
-            selector.pseudo_element,
-            selector.pseudo_argument,
-        )
-        if not tail.scoped:
-            comb = selector.combinators[0]
-            if comb == " ":
-                return ("descendant", tail)
-            if comb == ">":
-                if len(selector.compounds) == 2:
-                    return ("child_1",)
-                if selector.combinators[1] == ">":
-                    return ("child_2",)
-                if selector.combinators[1] == " ":
-                    if len(selector.compounds) == 3:
-                        subject_tail = selectors.ComplexSelector(
-                            (selector.compounds[2],),
-                            (),
-                            selector.pseudo_element,
-                            selector.pseudo_argument,
+    if len(selector.compounds) > 1:
+        has_direct, guard_sel = _split_direct_scope_compound(selector.compounds[0])
+        if has_direct:
+            tail = selectors.ComplexSelector(
+                selector.compounds[1:],
+                selector.combinators[1:],
+                selector.pseudo_element,
+                selector.pseudo_argument,
+            )
+            if not tail.scoped:
+                comb = selector.combinators[0]
+                if comb == " ":
+                    bare_sel = (
+                        selector
+                        if guard_sel is None
+                        else selectors.ComplexSelector(
+                            (
+                                selectors._Compound(
+                                    None,
+                                    (
+                                        selectors._Nesting(
+                                            None, None, (0, 0, 0), 1, True
+                                        ),
+                                    ),
+                                ),
+                                *tail.compounds,
+                            ),
+                            (" ", *tail.combinators),
+                            tail.pseudo_element,
+                            tail.pseudo_argument,
                         )
-                        return ("child_desc_1", selector.compounds[1], subject_tail)
-                    return ("child_desc", selector.compounds[1])
+                    )
+                    return ("descendant", tail, guard_sel, bare_sel)
+                if comb == ">":
+                    if len(selector.compounds) == 2:
+                        return ("child_1",)
+                    if selector.combinators[1] == ">":
+                        return ("child_2",)
+                    if selector.combinators[1] == " ":
+                        if len(selector.compounds) == 3:
+                            subject_tail = selectors.ComplexSelector(
+                                (selector.compounds[2],),
+                                (),
+                                selector.pseudo_element,
+                                selector.pseudo_argument,
+                            )
+                            return (
+                                "child_desc_1",
+                                selector.compounds[1],
+                                subject_tail,
+                                guard_sel,
+                            )
+                        return ("child_desc", selector.compounds[1], guard_sel)
     return ("general",)
 
 
@@ -1666,6 +1728,8 @@ class StyleResolver:
         self._compound_match_cache = {}
         self._scope_active_cache = {}
         self._selector_shape_cache = {}
+        self._scope_guard_cache = {}
+        self._root_guard_cache = {}
         for origin, sheets in self.stylesheets.items():
             for order, sheet in enumerate(sheets):
                 self._index_sheet(sheet, origin, order)
@@ -2270,10 +2334,10 @@ class StyleResolver:
         for sel in end_sels:
             shape = self._selector_shape(sel)
             if shape[0] == "descendant":
-                tail = shape[1]
+                _, tail, guard_sel, _ = shape
                 if not tail.matches(element, selector_cache, quirks=quirks):
                     continue
-                if len(tail.compounds) == 1:
+                if guard_sel is None and len(tail.compounds) == 1:
                     return None
             active_end.append(sel)
         if not active_end and not check_outer:
@@ -2352,7 +2416,7 @@ class StyleResolver:
                 exact_depths = set()
                 for sel in scope_rule.start.selectors:
                     shape = self._selector_shape(sel)
-                    if shape[0] == "descendant":
+                    if shape[0] == "descendant" and shape[2] is None:
                         prox = self._match_scoped_selector(
                             sel, element, outer_node, None
                         )
@@ -2393,6 +2457,7 @@ class StyleResolver:
                 "child_1",
                 "child_2",
                 "child_desc",
+                "child_desc_1",
             ):
                 continue
             if sel.matches(element, selector_cache, scope=element, quirks=quirks):
@@ -2550,6 +2615,81 @@ class StyleResolver:
             self._ancestor_counts(element)
         return cache[(id(element), skey)][0]
 
+    def _matches_root_guard(self, guard_sel, root):
+        """Cached unscoped check of ``guard_sel`` against a candidate ``root``."""
+        cache = self._root_guard_cache
+        key = (id(guard_sel), id(root))
+        entry = cache.get(key)
+        if entry is not None:
+            return entry[0]
+        matched = guard_sel.matches(
+            root, self._selector_cache, quirks=self._quirks_mode
+        )
+        cache[key] = (matched, guard_sel, root)
+        return matched
+
+    def _nearest_guard_scope_node(self, guard_sel, node):
+        """Nearest ``_ScopeNode`` in ``node`` whose root matches ``guard_sel``."""
+        guard_key = id(guard_sel)
+        node_cache = self._scope_guard_cache
+        chain = []
+        cur = node
+        hit = None
+        while cur is not None:
+            cached = node_cache.get((guard_key, id(cur)))
+            if cached is not None:
+                hit = cached[0]
+                break
+            if self._matches_root_guard(guard_sel, cur.root):
+                hit = cur
+                node_cache[(guard_key, id(cur))] = (cur, guard_sel, cur)
+                break
+            chain.append(cur)
+            cur = cur.prev
+        for step in chain:
+            node_cache[(guard_key, id(step))] = (hit, guard_sel, step)
+        return hit
+
+    def _nearest_descendant_scope_node(
+        self, bare_sel, element, node, selector_cache, pseudo_element, quirks
+    ):
+        """Nearest ``_ScopeNode`` in ``node`` where monotonic ``bare_sel`` matches."""
+        if bare_sel.matches(
+            element,
+            selector_cache,
+            scope=node.root,
+            pseudo_element=pseudo_element,
+            quirks=quirks,
+        ):
+            return node
+        if node.length == 1:
+            return None
+        farthest = _scope_nth(node, node.length - 1)
+        if not bare_sel.matches(
+            element,
+            selector_cache,
+            scope=farthest.root,
+            pseudo_element=pseudo_element,
+            quirks=quirks,
+        ):
+            return None
+        lo = 1
+        hi = node.length - 1
+        while lo < hi:
+            mid = (lo + hi) // 2
+            mid_node = _scope_nth(node, mid)
+            if bare_sel.matches(
+                element,
+                selector_cache,
+                scope=mid_node.root,
+                pseudo_element=pseudo_element,
+                quirks=quirks,
+            ):
+                hi = mid
+            else:
+                lo = mid + 1
+        return _scope_nth(node, lo)
+
     def _match_scoped_selector(self, selector, element, scope_node, pseudo_element):
         """Return hops from nearest matching root in ``scope_node``, or ``None``."""
         quirks = self._quirks_mode
@@ -2568,7 +2708,7 @@ class StyleResolver:
                 return 0
             return None
         if kind == "descendant":
-            tail = shape[1]
+            _, tail, guard_sel, bare_sel = shape
             if not tail.matches(
                 element,
                 selector_cache,
@@ -2580,42 +2720,19 @@ class StyleResolver:
             if node is None:
                 return None
             if len(tail.compounds) == 1:
-                return elem_depth - node.depth
-            if selector.matches(
-                element,
-                selector_cache,
-                scope=node.root,
-                pseudo_element=pseudo_element,
-                quirks=quirks,
-            ):
-                return elem_depth - node.depth
-            if node.length == 1:
+                if guard_sel is None:
+                    return elem_depth - node.depth
+                hit = self._nearest_guard_scope_node(guard_sel, node)
+                return None if hit is None else elem_depth - hit.depth
+            tail_node = self._nearest_descendant_scope_node(
+                bare_sel, element, node, selector_cache, pseudo_element, quirks
+            )
+            if tail_node is None:
                 return None
-            farthest = _scope_nth(node, node.length - 1)
-            if not selector.matches(
-                element,
-                selector_cache,
-                scope=farthest.root,
-                pseudo_element=pseudo_element,
-                quirks=quirks,
-            ):
-                return None
-            lo = 1
-            hi = node.length - 1
-            while lo < hi:
-                mid = (lo + hi) // 2
-                mid_node = _scope_nth(node, mid)
-                if selector.matches(
-                    element,
-                    selector_cache,
-                    scope=mid_node.root,
-                    pseudo_element=pseudo_element,
-                    quirks=quirks,
-                ):
-                    hi = mid
-                else:
-                    lo = mid + 1
-            return elem_depth - _scope_nth(node, lo).depth
+            if guard_sel is None:
+                return elem_depth - tail_node.depth
+            hit = self._nearest_guard_scope_node(guard_sel, tail_node)
+            return None if hit is None else elem_depth - hit.depth
         if kind == "child_1":
             parent = element.parent_element
             if parent is None:
@@ -2646,7 +2763,7 @@ class StyleResolver:
                 return 2
             return None
         if kind == "child_desc_1":
-            child_compound, subject_tail = shape[1], shape[2]
+            _, child_compound, subject_tail, guard_sel = shape
             if not subject_tail.matches(
                 element,
                 selector_cache,
@@ -2654,30 +2771,42 @@ class StyleResolver:
                 quirks=quirks,
             ):
                 return None
+            min_root_depth = _scope_farthest(scope_node).depth
             anc = self._nearest_compound_match(child_compound, element.parent_element)
             while anc is not None:
                 root = anc.parent_element
                 if root is None:
                     break
                 root_depth = self._element_depth(root)
-                if _scope_has_root(scope_node, root_depth):
+                if root_depth < min_root_depth:
+                    break
+                if _scope_has_root(scope_node, root_depth) and (
+                    guard_sel is None or self._matches_root_guard(guard_sel, root)
+                ):
                     return elem_depth - root_depth
                 anc = self._nearest_compound_match(child_compound, root)
             return None
         if kind == "child_desc":
-            child_compound = shape[1]
+            _, child_compound, guard_sel = shape
+            min_root_depth = _scope_farthest(scope_node).depth
             anc = self._nearest_compound_match(child_compound, element.parent_element)
             while anc is not None:
                 root = anc.parent_element
                 if root is None:
                     break
                 root_depth = self._element_depth(root)
-                if _scope_has_root(scope_node, root_depth) and selector.matches(
-                    element,
-                    selector_cache,
-                    scope=root,
-                    pseudo_element=pseudo_element,
-                    quirks=quirks,
+                if root_depth < min_root_depth:
+                    break
+                if (
+                    _scope_has_root(scope_node, root_depth)
+                    and (guard_sel is None or self._matches_root_guard(guard_sel, root))
+                    and selector.matches(
+                        element,
+                        selector_cache,
+                        scope=root,
+                        pseudo_element=pseudo_element,
+                        quirks=quirks,
+                    )
                 ):
                     return elem_depth - root_depth
                 anc = self._nearest_compound_match(child_compound, root)

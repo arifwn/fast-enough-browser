@@ -545,3 +545,186 @@ def test_matched_rules_reports_scoped_rules_in_cascade_order():
         (1, False),  # @scope (.inner) (1 hop)
         (None, True),  # inline style last
     ]
+
+
+_CHROME_NESTED_DOM1 = (
+    "<section id=a><div id=b><div id=c class=comp><i id=d></i></div></div></section>"
+)
+
+
+@pytest.mark.parametrize(
+    ("html", "css_text", "expected"),
+    [
+        # Case 1 (Chrome 158): Chrome colors #c red (proximity 1 = root #b) even
+        # though #b is cut off by outer `to (> .comp)` while #a survives; Blink's
+        # StyleScopeFrame retains inner activations whenever the outer scope still
+        # has any surviving root (inconsistently with case 7 when `:scope` isn't
+        # evaluated on the parent element).
+        pytest.param(
+            _CHROME_NESTED_DOM1,
+            "@scope (section *) { > * { color: green } }\n"
+            "@scope (section, #b) to (> .comp) { @scope (&) { * { color: red } } }",
+            {"a": BLACK, "b": RED, "c": RED, "d": GREEN},
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="Chrome 158 retains inner @scope (&) root #b at #c even though outer #b is cut off by to (> .comp)",
+            ),
+            id="case1-chrome-retains-inner-root",
+        ),
+        pytest.param(
+            _CHROME_NESTED_DOM1,
+            "@scope (section, section *) to (> .comp) { @scope (&) { * { color: red } } }\n"
+            "@scope (section *) { > * { color: green } }",
+            {"a": BLACK, "b": RED, "c": GREEN, "d": GREEN},
+            id="case2-red-first",
+        ),
+        pytest.param(
+            _CHROME_NESTED_DOM1,
+            "@scope (section *) { > * { color: green } }\n"
+            "@scope (section, #b) to (> .comp) { * { color: red } }",
+            {"a": BLACK, "b": RED, "c": GREEN, "d": GREEN},
+            id="case3-unnested",
+        ),
+        pytest.param(
+            _CHROME_NESTED_DOM1,
+            "@scope (section *) { > * { color: green } }\n"
+            "@scope (#b, #c) to (> .comp) { @scope (&) { * { color: red } } }",
+            {"a": BLACK, "b": BLACK, "c": GREEN, "d": RED},
+            id="case4-inner-b-c",
+        ),
+        pytest.param(
+            _CHROME_NESTED_DOM1,
+            "@scope (div) to (> .comp) { @scope (&) { * { color: red } } }",
+            {"a": BLACK, "b": BLACK, "c": BLACK, "d": RED},
+            id="case5-div-outer",
+        ),
+        pytest.param(
+            "<div class=outer><div class=inner><p id=ok class=leaf></p>"
+            "<div class=stop><p id=stopped class=leaf></p></div></div></div>",
+            "@scope (.outer) to (.stop) { .leaf { color: blue }\n"
+            "@scope (.inner) { .leaf { color: red } } }",
+            {"ok": RED, "stopped": BLACK},
+            id="case6-outer-descendant-limit",
+        ),
+        pytest.param(
+            "<div class=o id=X><div class=o id=Y><div class=inner id=I>"
+            "<div class=stop id=S><p id=L class=leaf></p></div></div></div></div>",
+            "@scope (.o) to (:scope > * > .stop) {\n"
+            "  @scope (:scope > .inner) { .leaf { color: red } }\n"
+            "}",
+            {"L": BLACK},
+            id="case7-inner-root-cutoff",
+        ),
+    ],
+)
+def test_nested_scope_outer_limits_cases(html, css_text, expected):
+    doc, resolver = _resolve(css_text, html)
+    for elem_id, expected_color in expected.items():
+        el = doc.query_selector(f"#{elem_id}")
+        assert resolver.computed_style(el)["color"] == expected_color
+
+
+@pytest.mark.parametrize(
+    "css_text",
+    [
+        # Chrome 158 (measured): ignores `.q` and resolves `&` to outer `:scope`
+        # (`section`), making `section` (and inherited descendants) red. CSS
+        # Cascade 6 §3.5.5 + CSS Nesting say `&` binds to `.q`, so nothing matches.
+        "@scope (section) { .q { @scope (&) { :scope { color: red } } } }",
+        "@scope (section) { .q { @scope (& > div) { i { color: red } } } }",
+    ],
+)
+def test_scope_nested_in_style_rule_inside_scope_binds_amp_to_style_rule(css_text):
+    doc, resolver = _resolve(css_text, _CHROME_NESTED_DOM1)
+    for elem_id in ("a", "b", "c", "d"):
+        el = doc.query_selector(f"#{elem_id}")
+        assert resolver.computed_style(el)["color"] == BLACK
+
+
+def test_scoped_unscoped_arguments_share_memo_while_scoped_arguments_isolate():
+    # `:has(> .q)`, `:is(...)`, `:not(...)`, `of S` that never read :scope/&
+    # must store single-element memo entries without id(scope); arguments that
+    # do read `:scope` (`:has(:scope > .q)`) must stay keyed per root.
+    css_text = """
+    @scope (div) {
+      :scope:has(> .q) .y { color: red; }
+      :scope:is(.x .x) .y { background-color: blue; }
+      :scope:not(.missing .z) .y { margin-top: 4px; }
+      :scope:nth-child(1 of .x) .y { margin-bottom: 6px; }
+      .x:has(:scope > .q) .y { padding-left: 8px; }
+    }
+    """
+    html = (
+        '<div id="r1" class="x">'
+        '<div id="r2" class="x"><span class="q"></span></div>'
+        '<div id="r3" class="x"><p id="leaf" class="y"></p></div>'
+        "</div>"
+    )
+    doc, resolver = _resolve(css_text, html)
+    # Set up <span class=q> inside #r2 (sibling of #r3):
+    # Wait: for #leaf under #r1 -> #r3 -> #leaf: neither #r1 nor #r3 has direct child .q.
+    st = resolver.computed_style(doc.query_selector("#leaf"))
+    assert st["color"] == BLACK
+    assert st["padding-left"] == 0.0
+    assert st["background-color"] == BLUE
+    assert st["margin-top"] == 4.0
+    assert st["margin-bottom"] == 6.0
+
+    # Verify memo key shapes on resolver._selector_cache:
+    cache = resolver._selector_cache
+    has_unscoped = [
+        k for k in cache if isinstance(k, tuple) and k[0] == "has" and len(k) == 4
+    ]
+    has_scoped = [
+        k for k in cache if isinstance(k, tuple) and k[0] == "has" and len(k) == 5
+    ]
+    inner_unscoped = [
+        k
+        for k in cache
+        if isinstance(k, tuple) and len(k) == 2 and isinstance(k[0], int)
+    ]
+    inner_scoped = [
+        k
+        for k in cache
+        if isinstance(k, tuple) and len(k) == 3 and isinstance(k[0], int)
+    ]
+    nth_of_scoped = [
+        k for k in cache if isinstance(k, tuple) and k[0] == "nth-of" and len(k) == 5
+    ]
+    assert has_unscoped
+    assert not any(len(k) > 4 for k in has_unscoped)
+    assert has_scoped
+    assert inner_unscoped
+    assert not inner_scoped
+    assert not nth_of_scoped
+
+    # Now make #r1 also have > .q (so root-guarded nested @scope and :has(:scope > .q)
+    # distinguish roots):
+    html2 = (
+        '<div id="outer1" class="x"><span class="q"></span>'
+        '<div id="outer2" class="x"><div id="stop" class="stop">'
+        '<div id="in" class="inner"><p id="t" class="y"></p></div>'
+        "</div></div></div>"
+    )
+    css2 = """
+    @scope (.x) to (.stop) {
+      @scope (:scope:has(> .q) .inner) { .y { color: red; } }
+    }
+    """
+    doc2, res2 = _resolve(css2, html2)
+    # outer1 matches `:scope:has(> .q) .inner`, and `to (.stop)` cuts off outer1
+    # AND outer2 at `.stop`, so `#t` is black (verifying non-bare guard_sel does
+    # not mistakenly use a monotonic `("le", depth)` bound across cutoffs).
+    assert res2.computed_style(doc2.query_selector("#t"))["color"] == BLACK
+
+    # Verify root-specific guard selector hits accurately when outer root has > .q:
+    html3 = (
+        '<div class="x"><span class="q"></span>'
+        '<div class="x"><p id="hit" class="y"></p></div></div>'
+    )
+    css3 = "@scope (div) { :scope:has(> .q) .y { color: red; } }"
+    doc3, res3 = _resolve(css3, html3)
+    matched = res3.matched_rules(doc3.query_selector("#hit"))
+    assert len(matched) == 1
+    assert matched[0].proximity == 2
+    assert res3.computed_style(doc3.query_selector("#hit"))["color"] == RED
