@@ -25,6 +25,9 @@ ROOT = 4  # the root's font-size
 ROOT_LINE = 8  # the root's line-height
 WRITING = 16  # the element's writing mode
 SCHEME = 32  # the element's used color scheme
+CQ_W = 64  # cqw container width
+CQ_H = 128  # cqh container height
+CQ_IB = 256  # cqi/cqb/cqmin/cqmax container inline/block sizes
 
 _UNIT_FLAGS = {
     **dict.fromkeys(("em", "ex", "cap", "ch", "ic"), FONT),
@@ -35,6 +38,9 @@ _UNIT_FLAGS = {
         (prefix + unit for prefix in ("", "s", "l", "d") for unit in ("vi", "vb")),
         WRITING,
     ),
+    "cqw": CQ_W,
+    "cqh": CQ_H,
+    **dict.fromkeys(("cqi", "cqb", "cqmin", "cqmax"), CQ_IB | WRITING),
 }
 
 # The data type names of the syntax strings (§5.1).
@@ -495,6 +501,31 @@ class Registry:
         Elements share the result unless it depends on something of theirs
         that differs, which ``flags`` (see :func:`dependencies`) says.
         """
+        cq_key = None
+        if flags & (CQ_W | CQ_H | CQ_IB):
+            if flags & CQ_W:
+                context.cq_axes |= properties._CQ_W
+            if flags & CQ_H:
+                context.cq_axes |= properties._CQ_H
+            if flags & CQ_IB:
+                context.cq_axes |= properties._CQ_I | properties._CQ_B
+            lookup = context.container_unit_size
+            if lookup is None:
+                width, height = context.viewport
+                vertical = context.vertical
+                cq_key = (
+                    width if flags & CQ_W else None,
+                    height if flags & CQ_H else None,
+                    (height if vertical else width) if flags & CQ_IB else None,
+                    (width if vertical else height) if flags & CQ_IB else None,
+                )
+            else:
+                cq_key = (
+                    lookup("w", False) if flags & CQ_W else None,
+                    lookup("h", False) if flags & CQ_H else None,
+                    lookup("i", context.vertical) if flags & CQ_IB else None,
+                    lookup("b", context.vertical) if flags & CQ_IB else None,
+                )
         key = (
             *key,
             context.font_size if flags & FONT else None,
@@ -503,6 +534,7 @@ class Registry:
             context.root_line_height if flags & ROOT_LINE else None,
             context.vertical if flags & WRITING else None,
             context.dark if flags & SCHEME else None,
+            cq_key,
         )
         entry = self._values.get(key)
         if entry is None:

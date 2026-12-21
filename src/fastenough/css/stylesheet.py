@@ -62,6 +62,7 @@ from fastenough.utils.progress import ProgressEvent, _reporter
 from fastenough.utils.resource import Resource, mime_charset
 
 from . import (
+    _container,
     _registered,
     media,
     parser,
@@ -78,6 +79,7 @@ __all__ = [
     "MAX_IMPORTS",
     "MAX_LAYER_DEPTH",
     "AnonymousLayer",
+    "ContainerRule",
     "FontFaceRule",
     "ImportRule",
     "KeyframeRule",
@@ -454,6 +456,65 @@ class ScopeRule:
         start_text = None if self.start is None else self.start.text
         end_text = None if self.end is None else self.end.text
         return f"ScopeRule(start={start_text!r}, end={end_text!r}, {len(self.rules)} rules)"
+
+
+class ContainerRule:
+    """An ``@container`` rule with its parsed condition list and children.
+
+    ``conditions`` is the parsed ``ContainerConditionList``,
+    ``condition_text`` its CSSOM-normalized string, ``rules`` the child rules
+    in source order, ``index`` the position in the containing rule list,
+    ``source_order`` the document-order number, ``parent_rule`` the enclosing
+    rule (or ``None``), ``layer`` the enclosing cascade layer path, and
+    ``raw`` the parser :class:`~fastenough.css.parser.AtRule`.
+    """
+
+    __slots__ = (
+        "conditions",
+        "index",
+        "layer",
+        "parent_rule",
+        "raw",
+        "rules",
+        "source_order",
+    )
+
+    def __init__(
+        self,
+        conditions: _container.ContainerConditionList,
+        rules: list[Any],
+        index: int,
+        source_order: int,
+        parent_rule: Any,
+        layer: tuple[str | AnonymousLayer, ...],
+        raw: parser.AtRule,
+    ) -> None:
+        self.conditions = conditions
+        self.rules = rules
+        self.index = index
+        self.source_order = source_order
+        self.parent_rule = parent_rule
+        self.layer = layer
+        self.raw = raw
+
+    @property
+    def condition_text(self) -> str:
+        return str(self.conditions)
+
+    @property
+    def container_name(self) -> str:
+        if len(self.conditions) == 1:
+            return self.conditions[0].name or ""
+        return ""
+
+    @property
+    def container_query(self) -> str:
+        if len(self.conditions) == 1 and self.conditions[0].query is not None:
+            return str(self.conditions[0].query)
+        return ""
+
+    def __repr__(self) -> str:
+        return f"ContainerRule({self.condition_text!r}, {len(self.rules)} rules)"
 
 
 class NamespaceRule:
@@ -910,7 +971,10 @@ class StyleSheet:
             elif isinstance(rule, ImportRule):
                 if rule.stylesheet is not None:
                     stack.extend(reversed(rule.stylesheet.rules))
-            elif isinstance(rule, (MediaRule, SupportsRule, LayerBlockRule, ScopeRule)):
+            elif isinstance(
+                rule,
+                (MediaRule, SupportsRule, LayerBlockRule, ScopeRule, ContainerRule),
+            ):
                 stack.extend(reversed(rule.rules))
 
 
@@ -1092,6 +1156,14 @@ def _is_scope_at_rule(raw):
         isinstance(raw, parser.AtRule)
         and raw.name.isascii()
         and raw.name.lower() == "scope"
+    )
+
+
+def _is_container_at_rule(raw):
+    return (
+        isinstance(raw, parser.AtRule)
+        and raw.name.isascii()
+        and raw.name.lower() == "container"
     )
 
 
@@ -2329,6 +2401,34 @@ def _parse_sheets(
                     state,
                     None,
                     scope_depth + 1,
+                ]
+            )
+        elif _is_container_at_rule(raw):
+            if raw.content is None:
+                source_order += 1
+                state.dropped += 1
+                continue
+            conditions = _container.parse_container_prelude(raw.prelude)
+            if conditions is None:
+                source_order += 1
+                state.dropped += 1
+                continue
+            rule = ContainerRule(
+                conditions, [], position, source_order, parent, layer, raw
+            )
+            source_order += 1
+            output.append(rule)
+            state.imports_ended = True
+            stack.append(
+                [
+                    _block_items(raw, style_rule, state.work),
+                    0,
+                    rule.rules,
+                    rule,
+                    layer,
+                    state,
+                    style_rule,
+                    scope_depth,
                 ]
             )
         elif _is_layer_at_rule(raw) and raw.content is not None:

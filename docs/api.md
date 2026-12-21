@@ -48,7 +48,7 @@ This document lists every public name in `fastenough` 0.4.0.
 | `parse_stylesheet` | Parse CSS text or bytes into a `StyleSheet` with compiled selectors, `@import` resolution, and optional `document_mode=`. | 0.x |
 | `default_stylesheet` | Return the cached WHATWG user-agent `StyleSheet`. | 0.x |
 | `document_stylesheets` | Collect `<style>` and `<link rel="stylesheet">` sheets from a document. | 0.x |
-| `StyleResolver` | Match rules, cascade declarations, and compute styles for elements. `document_mode="quirks"` adds the quirks-mode user-agent rules; `"limited-quirks"` and `"no-quirks"` (default) do not. | 0.x |
+| `StyleResolver` | Match rules, cascade declarations, and compute styles for elements. `document_mode="quirks"` adds the quirks-mode user-agent rules; `"limited-quirks"` and `"no-quirks"` (default) do not. `container_sizes=` supplies content-box `(width, height)` per container element (ADR 0027). | 0.x |
 | `ComputedStyle` | Read-only mapping of computed CSS property values for an element. | 0.x |
 | `StyleSheet` | Parsed CSS stylesheet with rules, origin, media, and metadata. | 0.x |
 | `Origin` | Cascade origin enum (`USER_AGENT`, `USER`, `AUTHOR`). | 0.x |
@@ -59,6 +59,7 @@ This document lists every public name in `fastenough` 0.4.0.
 | `LayerBlockRule` | `@layer name { ... }` block rule. | 0.x |
 | `LayerStatementRule` | `@layer a, b;` ordering statement rule. | 0.x |
 | `ScopeRule` | `@scope (start) to (end) { ... }` scoping rule (step 11g). | 0.x |
+| `ContainerRule` | `@container ... { ... }` conditional group rule (step 11c-1). | 0.x |
 | `NamespaceRule` | An `@namespace` declaration: `prefix` (`None` for the default) and `uri`. | 0.x |
 | `AnonymousLayer` | Marker object identifying an unnamed `@layer`. | 0.x |
 | `KeyframeRule` | Individual keyframe stop inside `@keyframes`. | 0.x |

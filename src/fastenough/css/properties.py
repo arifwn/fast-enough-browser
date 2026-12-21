@@ -2441,6 +2441,11 @@ class ComputeContext:
     # The root element's used line height in pixels, the reference of
     # ``rlh``; the initial line height until the root has computed its own.
     root_line_height: float = 16.0 * LINE_HEIGHT_NORMAL
+    # Optional callback ``(axis, vertical) -> float`` returning the 100% size
+    # in CSS pixels for ``cqw``/``cqh``/``cqi``/``cqb``; ``None`` falls back to
+    # the small viewport. ``cq_axes`` records which axes were read.
+    container_unit_size: Any = None
+    cq_axes: int = 0
 
     @property
     def line_height(self) -> float:
@@ -2547,6 +2552,20 @@ def viewport_length(value, unit, width, height, vertical=False) -> float:
     return clamp_number(value * size / 100.0)
 
 
+_CQ_W = 1
+_CQ_H = 2
+_CQ_I = 4
+_CQ_B = 8
+_CQ_AXIS_INFO = {
+    "cqw": ("w", _CQ_W, False),
+    "cqh": ("h", _CQ_H, False),
+    "cqi": ("i", _CQ_I, True),
+    "cqb": ("b", _CQ_B, True),
+    "cqmin": ("min", _CQ_I | _CQ_B, True),
+    "cqmax": ("max", _CQ_I | _CQ_B, True),
+}
+
+
 def length_to_pixels(length: values.Length, context: ComputeContext) -> float:
     """Compute a specified length to pixels using ``context``.
 
@@ -2567,6 +2586,24 @@ def length_to_pixels(length: values.Length, context: ComputeContext) -> float:
         return clamp_number(length.value * context.line_height)
     if unit == "rlh":
         return clamp_number(length.value * context.root_line_height)
+    cq = _CQ_AXIS_INFO.get(unit)
+    if cq is not None:
+        axis, bit, uses_vertical = cq
+        context.cq_axes |= bit
+        lookup = context.container_unit_size
+        if lookup is not None:
+            vertical = context.vertical if uses_vertical else False
+            if axis == "min":
+                size = min(lookup("i", vertical), lookup("b", vertical))
+            elif axis == "max":
+                size = max(lookup("i", vertical), lookup("b", vertical))
+            else:
+                size = lookup(axis, vertical)
+            return clamp_number(length.value * size / 100.0)
+        width, height = context.viewport
+        return viewport_length(
+            length.value, "v" + unit[2:], width, height, context.vertical
+        )
     width, height = context.viewport
     return viewport_length(length.value, unit, width, height, context.vertical)
 
@@ -3506,6 +3543,87 @@ def _parse_touch_action(items):
 
 _TOUCH_HORIZONTAL = frozenset({"pan-x", "pan-left", "pan-right"})
 _TOUCH_VERTICAL = frozenset({"pan-y", "pan-up", "pan-down"})
+
+
+_CONTAINER_NAME_EXCLUDED = CSS_WIDE_KEYWORDS | {
+    "default",
+    "none",
+    "and",
+    "not",
+    "or",
+}
+
+
+def _parse_container_type(items):
+    """``normal | [ [ size | inline-size ] || scroll-state || anchored ]``."""
+    components = _significant(items)
+    if not components or not all(
+        isinstance(item, tokenizer.IdentToken) for item in components
+    ):
+        return None
+    words = [_ascii_lower(item.value) for item in components]
+    if words == ["normal"]:
+        return "normal"
+    if "normal" in words or len(words) != len(set(words)):
+        return None
+    axis = None
+    flags = set()
+    for word in words:
+        if word in ("size", "inline-size"):
+            if axis is not None:
+                return None
+            axis = word
+        elif word in ("scroll-state", "anchored"):
+            flags.add(word)
+        else:
+            return None
+    parts = []
+    if axis is not None:
+        parts.append(axis)
+    for flag in ("scroll-state", "anchored"):
+        if flag in flags:
+            parts.append(flag)
+    return " ".join(parts)
+
+
+def _parse_container_name(items):
+    """``none | <custom-ident>+`` (excluding ``none``, ``and``, ``not``, ``or``)."""
+    components = _significant(items)
+    if not components or not all(
+        isinstance(item, tokenizer.IdentToken) for item in components
+    ):
+        return None
+    if len(components) == 1 and _ascii_lower(components[0].value) == "none":
+        return "none"
+    names = []
+    for item in components:
+        word = item.value
+        if _ascii_lower(word) in _CONTAINER_NAME_EXCLUDED:
+            return None
+        names.append(word)
+    return tuple(names)
+
+
+def _parse_container_shorthand(items):
+    """``<'container-name'> [ / <'container-type'> ]?``."""
+    slash_positions = [
+        index
+        for index, item in enumerate(items)
+        if isinstance(item, tokenizer.DelimToken) and item.value == "/"
+    ]
+    if not slash_positions:
+        name = _parse_container_name(items)
+        if name is None:
+            return None
+        return {"container-name": name, "container-type": "normal"}
+    if len(slash_positions) != 1:
+        return None
+    pos = slash_positions[0]
+    name = _parse_container_name(items[:pos])
+    ctype = _parse_container_type(items[pos + 1 :])
+    if name is None or ctype is None:
+        return None
+    return {"container-name": name, "container-type": ctype}
 
 
 _WILL_CHANGE_KEYWORDS = frozenset({"scroll-position", "contents"})
@@ -5780,6 +5898,8 @@ def _build_longhands():
         )
     )
     add(_property("will-change", False, "auto", _parse_will_change))
+    add(_property("container-type", False, "normal", _parse_container_type))
+    add(_property("container-name", False, "none", _parse_container_name))
 
     # Roadmap step 9h: filters (Filter Effects 1 & 2).
     add(_property("filter", False, "none", _parse_filter, _compute_filter))
@@ -7896,6 +8016,11 @@ def _build_shorthands():
             "mask-mode",
         ),
         _parse_mask,
+    )
+    shorthands["container"] = Shorthand(
+        "container",
+        ("container-name", "container-type"),
+        _parse_container_shorthand,
     )
 
     # Roadmap step 9i: scroll and overscroll shorthands.

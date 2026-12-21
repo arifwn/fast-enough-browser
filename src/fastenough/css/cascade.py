@@ -137,11 +137,11 @@ behaves as ``unset``; it does not fall back to an earlier declaration.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from . import _registered, parser, properties, selectors, serialize, values
+from . import _container, _registered, parser, properties, selectors, serialize, values
 from ._hints import presentational_hints
 from ._quirks import quirks_stylesheet, quirky_margin_sides
 from ._states import is_html
@@ -149,6 +149,7 @@ from .media import MediaContext
 from .protocols import SelectableElement
 from .stylesheet import (
     AnonymousLayer,
+    ContainerRule,
     FontFaceRule,
     ImportRule,
     KeyframesRule,
@@ -185,6 +186,16 @@ _INLINE_IMPORTANT = 35
 _UNIVERSAL = selectors.UNIVERSAL_INDEX_KEY
 _NEG_INF = -math.inf
 _MISSING = object()
+
+
+class _ContainerChain:
+    """One node in a linked chain of enclosing ``@container`` condition lists."""
+
+    __slots__ = ("condition_list", "parent")
+
+    def __init__(self, condition_list, parent) -> None:
+        self.condition_list = condition_list
+        self.parent = parent
 
 
 class _ScopeNode:
@@ -1091,6 +1102,7 @@ class ComputedStyle(Mapping[str, Any]):
     """
 
     __slots__ = (
+        "_cq_axes",
         "_custom_sizes",
         "_element_dependent",
         "_has_custom",
@@ -1134,6 +1146,8 @@ class ComputedStyle(Mapping[str, Any]):
         # element only, never in the sharing caches, whose keys do not
         # name the attributes.
         self._element_dependent = False
+        # Bitmask of container-unit axes read while computing this style.
+        self._cq_axes = 0
 
     def __getitem__(self, name: str) -> Any:
         return self._values[name]
@@ -1595,6 +1609,8 @@ class StyleResolver:
         viewport: tuple[int | float, int | float] | None = None,
         media: MediaContext | None = None,
         document_mode: str = "no-quirks",
+        container_sizes: Callable[[SelectableElement], tuple[float, float] | None]
+        | None = None,
     ) -> None:
         if user_agent is _DEFAULT_USER_AGENT:
             user_agent = default_stylesheet()
@@ -1730,10 +1746,19 @@ class StyleResolver:
         self._selector_shape_cache = {}
         self._scope_guard_cache = {}
         self._root_guard_cache = {}
+        # Container query state: optional size provider, per-element size cache,
+        # rule container chains, and per-resolver container lookup/eval caches.
+        self._container_sizes = container_sizes
+        self._container_size_cache = {}
+        self._rule_containers = {}
+        self._container_ancestor_cache = {}
+        self._container_chain_cache = {}
+        self._container_cond_cache = {}
         for origin, sheets in self.stylesheets.items():
             for order, sheet in enumerate(sheets):
                 self._index_sheet(sheet, origin, order)
         self._has_scopes = bool(self._rule_scopes)
+        self._has_containers = bool(self._rule_containers)
         if self._has_scopes:
             self._selector_cache[selectors._MULTI_SCOPE_KEY] = True
         self._layer_order = {}
@@ -1946,27 +1971,34 @@ class StyleResolver:
         owner_root = (
             sheet.owner_node.parent_element if sheet.owner_node is not None else None
         )
-        stack = [(rule, sheet, (), False) for rule in reversed(sheet.rules)]
+        stack = [(rule, sheet, (), False, None) for rule in reversed(sheet.rules)]
         while stack:
-            rule, rule_sheet, scopes, dead_scope = stack.pop()
+            rule, rule_sheet, scopes, dead_scope, containers = stack.pop()
             if isinstance(rule, MediaRule):
                 if rule.media.matches(self.media):
                     stack.extend(
-                        (child, rule_sheet, scopes, dead_scope)
+                        (child, rule_sheet, scopes, dead_scope, containers)
                         for child in reversed(rule.rules)
                     )
                 continue
             if isinstance(rule, SupportsRule):
                 if rule.matches:
                     stack.extend(
-                        (child, rule_sheet, scopes, dead_scope)
+                        (child, rule_sheet, scopes, dead_scope, containers)
                         for child in reversed(rule.rules)
                     )
                 continue
             if isinstance(rule, LayerBlockRule):
                 self._declare_layer(origin, rule.layer)
                 stack.extend(
-                    (child, rule_sheet, scopes, dead_scope)
+                    (child, rule_sheet, scopes, dead_scope, containers)
+                    for child in reversed(rule.rules)
+                )
+                continue
+            if isinstance(rule, ContainerRule):
+                child_containers = _ContainerChain(rule.conditions, containers)
+                stack.extend(
+                    (child, rule_sheet, scopes, dead_scope, child_containers)
                     for child in reversed(rule.rules)
                 )
                 continue
@@ -1992,7 +2024,7 @@ class StyleResolver:
                             self._record_selector_ancestors(selector)
                 child_scopes = (*scopes, rule)
                 stack.extend(
-                    (child, rule_sheet, child_scopes, child_dead)
+                    (child, rule_sheet, child_scopes, child_dead, containers)
                     for child in reversed(rule.rules)
                 )
                 continue
@@ -2009,7 +2041,7 @@ class StyleResolver:
                     self._declare_layer(origin, rule.layer)
                 if rule.stylesheet is not None:
                     stack.extend(
-                        (child, rule.stylesheet, scopes, dead_scope)
+                        (child, rule.stylesheet, scopes, dead_scope, containers)
                         for child in reversed(rule.stylesheet.rules)
                     )
                 continue
@@ -2027,10 +2059,12 @@ class StyleResolver:
                 continue
             if dead_scope:
                 stack.extend(
-                    (child, rule_sheet, scopes, dead_scope)
+                    (child, rule_sheet, scopes, dead_scope, containers)
                     for child in reversed(rule.rules)
                 )
                 continue
+            if containers is not None:
+                self._rule_containers[id(rule)] = containers
             if scopes:
                 req_key = None
                 all_simple = len(scopes) == 1
@@ -2081,7 +2115,7 @@ class StyleResolver:
                         (rule_sheet, origin, order, rule, selector, ranks, important)
                     )
             stack.extend(
-                (child, rule_sheet, scopes, dead_scope)
+                (child, rule_sheet, scopes, dead_scope, containers)
                 for child in reversed(rule.rules)
             )
 
@@ -2861,6 +2895,12 @@ class StyleResolver:
                 quirks=quirks,
             ):
                 continue
+            if self._has_containers:
+                chain = self._rule_containers.get(id(rule))
+                if chain is not None and not self._matches_container_chain(
+                    element, chain, pseudo_element
+                ):
+                    continue
             specificity = selector.specificity
             current = matches.get(id(rule))
             if current is None or specificity > current[4]:
@@ -2911,6 +2951,12 @@ class StyleResolver:
                     quirks=quirks,
                 ):
                     continue
+                if self._has_containers:
+                    chain = self._rule_containers.get(id(rule))
+                    if chain is not None and not self._matches_container_chain(
+                        element, chain, pseudo_element
+                    ):
+                        continue
                 specificity = selector.specificity
                 current = matches.get(id(rule))
                 if current is None or specificity > current[4]:
@@ -2960,6 +3006,12 @@ class StyleResolver:
             )
             if proximity is None:
                 continue
+            if self._has_containers:
+                chain = self._rule_containers.get(id(rule))
+                if chain is not None and not self._matches_container_chain(
+                    element, chain, pseudo_element
+                ):
+                    continue
             if current is None or (specificity, -proximity) > (current[4], -current[7]):
                 matches[id(rule)] = (
                     sheet,
@@ -3997,6 +4049,9 @@ class StyleResolver:
                 pseudo_element=pseudo_element,
                 prefers_dark=self._prefers_dark,
                 root_line_height=parent._root_line_height,
+                container_unit_size=self._container_unit_lookup(
+                    element, pseudo_element
+                ),
             )
             if pseudo_element in ("before", "after") and "content" not in cascaded:
                 ordered["content"] = "none"
@@ -4014,6 +4069,7 @@ class StyleResolver:
             style._line_clamp = 0
             style._layout_display = ordered["display"]
             style._element_dependent = _content_depends_on_element(cascaded)
+            style._cq_axes = context.cq_axes
             if self._quirks and pseudo_element is None:
                 signature = self._matched_with_signature(element)[1]
                 if len(signature) > 4:
@@ -4039,6 +4095,7 @@ class StyleResolver:
             element=element,
             pseudo_element=pseudo_element,
             prefers_dark=self._prefers_dark,
+            container_unit_size=self._container_unit_lookup(element, pseudo_element),
         )
         if not is_root:
             context.root_line_height = parent._root_line_height
@@ -4146,6 +4203,7 @@ class StyleResolver:
             else disp
         )
         style._element_dependent = _content_depends_on_element(cascaded)
+        style._cq_axes = context.cq_axes
         if self._quirks and pseudo_element is None:
             signature = self._matched_with_signature(element)[1]
             if len(signature) > 4:
@@ -4197,6 +4255,7 @@ class StyleResolver:
         parent = self._computed_cache.get(current) if current is not None else None
 
         style_cache = self._style_cache
+        has_sizes = self._container_sizes is not None
         for node in reversed(chain):
             is_root = node.parent_element is None
             matched, signature = self._matched_with_signature(node)
@@ -4209,11 +4268,36 @@ class StyleResolver:
                     # (content: attr(...)), which the key does not name, so
                     # only the per-element cache may hold this style.
                     pass
+                elif has_sizes and style._cq_axes:
+                    style = self._intern_style(style)
+                    cq_axes = style._cq_axes
+                    cq_key = self._cq_unit_key(
+                        node,
+                        None,
+                        cq_axes,
+                        style["writing-mode"] != "horizontal-tb",
+                    )
+                    style_cache[key] = (None, {cq_key: style}, matched, parent, cq_axes)
                 else:
                     style = self._intern_style(style)
                     style_cache[key] = (style, matched, parent)
-            else:
+            elif entry[0] is not None:
                 style = entry[0]
+            else:
+                _, cq_map, _, _, cq_axes = entry
+                sample = next(iter(cq_map.values()))
+                cq_key = self._cq_unit_key(
+                    node,
+                    None,
+                    cq_axes,
+                    sample["writing-mode"] != "horizontal-tb",
+                )
+                style = cq_map.get(cq_key)
+                if style is None:
+                    style = self._compute_style(node, parent, is_root)
+                    if not style._element_dependent:
+                        style = self._intern_style(style)
+                        cq_map[cq_key] = style
             self._computed_cache[node] = style
             parent = style
         return self._computed_cache[element]
@@ -4240,11 +4324,42 @@ class StyleResolver:
             if style._element_dependent:
                 # Per-element cache only; see computed_style.
                 pass
+            elif self._container_sizes is not None and style._cq_axes:
+                style = self._intern_style(style)
+                cq_axes = style._cq_axes
+                cq_key = self._cq_unit_key(
+                    element,
+                    name,
+                    cq_axes,
+                    style["writing-mode"] != "horizontal-tb",
+                )
+                self._style_cache[style_key] = (
+                    None,
+                    {cq_key: style},
+                    matched,
+                    parent,
+                    cq_axes,
+                )
             else:
                 style = self._intern_style(style)
                 self._style_cache[style_key] = (style, matched, parent)
-        else:
+        elif entry[0] is not None:
             style = entry[0]
+        else:
+            _, cq_map, _, _, cq_axes = entry
+            sample = next(iter(cq_map.values()))
+            cq_key = self._cq_unit_key(
+                element,
+                name,
+                cq_axes,
+                sample["writing-mode"] != "horizontal-tb",
+            )
+            style = cq_map.get(cq_key)
+            if style is None:
+                style = self._compute_style(element, parent, False, name)
+                if not style._element_dependent:
+                    style = self._intern_style(style)
+                    cq_map[cq_key] = style
         self._pseudo_computed_cache[key] = style
         return style
 
@@ -4296,6 +4411,7 @@ class StyleResolver:
                 element=node,
                 pseudo_element=name,
                 prefers_dark=self._prefers_dark,
+                container_unit_size=self._container_unit_lookup(node, name),
             )
             context.root_line_height = origin._root_line_height
             if registry is not None:
@@ -4394,3 +4510,190 @@ class StyleResolver:
             self._style_intern_cache[key] = style
             return style
         return interned
+
+    def _get_container_size(self, element):
+        """Return cached content-box ``(width, height)`` or ``None``."""
+        if self._container_sizes is None:
+            return None
+        cached = self._container_size_cache.get(element)
+        if cached is None and element not in self._container_size_cache:
+            cached = self._container_sizes(element)
+            self._container_size_cache[element] = cached
+        return cached
+
+    def _is_eligible_container(self, node, name, req_mask):
+        """Whether ``node`` satisfies ``name`` and size containment ``req_mask``."""
+        style = self.computed_style(node)
+        if name is not None:
+            c_names = style["container-name"]
+            if c_names == "none" or name not in c_names:
+                return False
+        if req_mask == 0:
+            return True
+        if style["display"] in ("none", "contents"):
+            return False
+        ct = style["container-type"]
+        if ct == "normal":
+            return False
+        has_size = ct == "size" or ct.startswith("size ")
+        has_inline = has_size or ct == "inline-size" or ct.startswith("inline-size ")
+        if not has_inline:
+            return False
+        if self._get_container_size(node) is None:
+            return False
+        if has_size:
+            elem_mask = (
+                _container.REQ_W
+                | _container.REQ_H
+                | _container.REQ_I
+                | _container.REQ_B
+            )
+        else:
+            vertical = style["writing-mode"] != "horizontal-tb"
+            elem_mask = _container.REQ_I | (
+                _container.REQ_H if vertical else _container.REQ_W
+            )
+        return (elem_mask & req_mask) == req_mask
+
+    def _nearest_container(self, candidate, name, req_mask):
+        """Amortized O(1) lookup for the nearest eligible ancestor container."""
+        if candidate is None:
+            return None
+        if req_mask and self._container_sizes is None:
+            return None
+        if name is None and req_mask == 0:
+            return candidate
+        cache = self._container_ancestor_cache
+        key = (candidate, name, req_mask)
+        if key in cache:
+            return cache[key]
+        path = []
+        cur = candidate
+        found = None
+        while cur is not None:
+            ckey = (cur, name, req_mask)
+            if ckey in cache:
+                found = cache[ckey]
+                break
+            path.append(ckey)
+            if self._is_eligible_container(cur, name, req_mask):
+                found = cur
+                break
+            cur = cur.parent_element
+        for pkey in path:
+            cache[pkey] = found
+        return found
+
+    def _container_unit_lookup(self, element, pseudo_element):
+        """Callback returning the 100% size in CSS pixels for container units."""
+
+        def lookup(axis: str, vertical: bool) -> float:
+            if axis == "w":
+                req = _container.REQ_W
+                want_h = False
+            elif axis == "h":
+                req = _container.REQ_H
+                want_h = True
+            elif axis == "i":
+                req = _container.REQ_H if vertical else _container.REQ_W
+                want_h = vertical
+            else:
+                req = _container.REQ_W if vertical else _container.REQ_H
+                want_h = not vertical
+            if self._container_sizes is not None and element is not None:
+                candidate = (
+                    element if pseudo_element is not None else element.parent_element
+                )
+                container = self._nearest_container(candidate, None, req)
+                if container is not None:
+                    w, h = self._get_container_size(container)
+                    return h if want_h else w
+            vw, vh = self.viewport
+            return vh if want_h else vw
+
+        return lookup
+
+    def _cq_unit_key(self, element, pseudo_element, cq_axes, vertical):
+        """Cache key of resolved container-unit sizes for ``cq_axes``."""
+        lookup = self._container_unit_lookup(element, pseudo_element)
+        return (
+            lookup("w", False) if cq_axes & properties._CQ_W else None,
+            lookup("h", False) if cq_axes & properties._CQ_H else None,
+            lookup("i", vertical) if cq_axes & properties._CQ_I else None,
+            lookup("b", vertical) if cq_axes & properties._CQ_B else None,
+        )
+
+    def _eval_container_condition(self, element, cond, pseudo_element):
+        """Whether one ``ContainerCondition`` matches for ``element``."""
+        if cond.has_unknown:
+            return False
+        candidate = element if pseudo_element is not None else element.parent_element
+        container = self._nearest_container(candidate, cond.name, cond.req_mask)
+        if container is None:
+            return False
+        if cond.query is None:
+            return True
+        c_style = self.computed_style(container)
+        parent_el = container.parent_element
+        parent_style = None if parent_el is None else self.computed_style(parent_el)
+        compute_ctx = properties.ComputeContext(
+            computed=c_style,
+            parent=parent_style,
+            root_font_size=c_style._root_font_size,
+            viewport=self.viewport,
+            is_root=parent_el is None,
+            element=container,
+            pseudo_element=None,
+            prefers_dark=self._prefers_dark,
+            root_line_height=c_style._root_line_height,
+            container_unit_size=self._container_unit_lookup(container, None),
+        )
+        size_ctx = None
+        if cond.req_mask:
+            w, h = self._get_container_size(container)
+            size_ctx = _container._SizeEvalContext(
+                w, h, c_style["writing-mode"] != "horizontal-tb", compute_ctx
+            )
+        style_ctx = _container._StyleEvalContext(
+            container, c_style, parent_style, compute_ctx, self
+        )
+        return _container.evaluate_query_tree(cond.query, size_ctx, style_ctx) is True
+
+    def _eval_condition_list(self, element, cond_list, pseudo_element):
+        """Whether any condition in ``cond_list`` matches for ``element``."""
+        key = (id(cond_list), element, pseudo_element)
+        cached = self._container_cond_cache.get(key)
+        if cached is not None:
+            return cached
+        result = any(
+            self._eval_container_condition(element, cond, pseudo_element)
+            for cond in cond_list.conditions
+        )
+        self._container_cond_cache[key] = result
+        return result
+
+    def _matches_container_chain(self, element, chain, pseudo_element):
+        """Iteratively evaluate a linked ``_ContainerChain`` for ``element``."""
+        cache = self._container_chain_cache
+        key = (id(chain), element, pseudo_element)
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
+        pending = []
+        cur = chain
+        result = True
+        while cur is not None:
+            ckey = (id(cur), element, pseudo_element)
+            if ckey in cache:
+                result = cache[ckey]
+                break
+            pending.append(ckey)
+            if not self._eval_condition_list(
+                element, cur.condition_list, pseudo_element
+            ):
+                result = False
+                break
+            cur = cur.parent
+        for pkey in pending:
+            cache[pkey] = result
+        return result

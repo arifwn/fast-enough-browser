@@ -42,6 +42,9 @@ By default the resolver has no user-agent sheet, matching the numbers in
 * ``--scope`` wraps the synthetic stylesheet's rules in ~300 ``@scope``
   blocks with component-like roots (``.card``, ``.card-N``, ``.block-N``,
   ``.section``, ``#card-N``), half of them with a ``to (...)`` limit.
+* ``--container`` wraps the synthetic stylesheet's rules in ~300
+  ``@container`` blocks mixing named, size and ``style()`` conditions,
+  evaluated with a fixed ``container_sizes`` callable.
 """
 
 import argparse
@@ -155,6 +158,33 @@ def scoped_author_stylesheet():
     return "\n".join(parts)
 
 
+def container_author_stylesheet():
+    """Wrap the synthetic rules in ~300 ``@container`` blocks mixing conditions."""
+    rules = synthetic_author_stylesheet().splitlines()
+    conditions = (
+        "card (width > 200px)",
+        "panel style(--theme: light)",
+        "(inline-size >= 10em) and style(--mode: compact)",
+        "(width > 100px)",
+        "style(--mode: compact)",
+        "card (width > 200px), style(--theme: light)",
+    )
+    parts = [
+        "section { container: card / inline-size; --mode: compact; }",
+        ".card { container: panel / size; --theme: light; }",
+    ]
+    count = 300
+    per_block = max(1, len(rules) // count)
+    rule_index = 0
+    for block_index in range(count):
+        end = len(rules) if block_index == count - 1 else rule_index + per_block
+        body = " ".join(rules[rule_index:end])
+        rule_index = end
+        cond = conditions[block_index % len(conditions)]
+        parts.append(f"@container {cond} {{ {body} }}")
+    return "\n".join(parts)
+
+
 def elements_in(document):
     """Every element in the document, including the root, in document order."""
     root = document.document_element
@@ -165,14 +195,18 @@ def elements_in(document):
         stack.extend(reversed(list(element.element_children())))
 
 
-def resolve_all(page, stylesheet, user_agent=()):
-    resolver = css.StyleResolver(user_agent=user_agent, author=stylesheet)
+def resolve_all(page, stylesheet, user_agent=(), container_sizes=None):
+    resolver = css.StyleResolver(
+        user_agent=user_agent, author=stylesheet, container_sizes=container_sizes
+    )
     for element in elements_in(page):
         resolver.cascaded_values(element)
 
 
-def compute_all(page, stylesheet, user_agent=()):
-    resolver = css.StyleResolver(user_agent=user_agent, author=stylesheet)
+def compute_all(page, stylesheet, user_agent=(), container_sizes=None):
+    resolver = css.StyleResolver(
+        user_agent=user_agent, author=stylesheet, container_sizes=container_sizes
+    )
     for element in elements_in(page):
         resolver.computed_style(element)
 
@@ -341,15 +375,24 @@ def main(argv=None):
         action="store_true",
         help="wrap the synthetic rules in ~300 @scope blocks (half with to (...))",
     )
+    arguments.add_argument(
+        "--container",
+        action="store_true",
+        help="wrap the synthetic rules in ~300 @container blocks with a fixed size callable",
+    )
     options = arguments.parse_args(argv)
     from fastenough.dom import parse
 
     user_agent = css.default_stylesheet() if options.user_agent else ()
     html = _load_bench_parse().synthetic_page()
     page = parse(html)
-    author_text = (
-        scoped_author_stylesheet() if options.scope else synthetic_author_stylesheet()
-    )
+    if options.scope:
+        author_text = scoped_author_stylesheet()
+    elif options.container:
+        author_text = container_author_stylesheet()
+    else:
+        author_text = synthetic_author_stylesheet()
+    container_sizes = (lambda _el: (480.0, 320.0)) if options.container else None
     if options.descendant:
         author_text += "\n" + descendant_heavy_rules()
     if options.pseudo:
@@ -357,8 +400,12 @@ def main(argv=None):
     stylesheet = css.parse_stylesheet(author_text)
     element_count = sum(1 for _ in elements_in(page))
 
-    elapsed = best_time(lambda: resolve_all(page, stylesheet, user_agent))
-    computed = best_time(lambda: compute_all(page, stylesheet, user_agent))
+    elapsed = best_time(
+        lambda: resolve_all(page, stylesheet, user_agent, container_sizes)
+    )
+    computed = best_time(
+        lambda: compute_all(page, stylesheet, user_agent, container_sizes)
+    )
 
     print(f"best of {RUNS} runs")
     print(f"page: {len(html):,} chars, {element_count:,} elements")
@@ -367,6 +414,12 @@ def main(argv=None):
         print(
             f"stylesheet: {rule_count:,} style rules in"
             f" {len(stylesheet.rules):,} @scope blocks"
+        )
+    elif options.container:
+        rule_count = sum(1 for _ in stylesheet.style_rules())
+        print(
+            f"stylesheet: {rule_count:,} style rules in"
+            f" {len(stylesheet.rules) - 2:,} @container blocks"
         )
     else:
         print(f"stylesheet: {len(stylesheet.rules):,} style rules")

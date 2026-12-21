@@ -18,6 +18,7 @@ from fastenough.css import serialize
 from fastenough.css.media import MediaContext
 from fastenough.css.stylesheet import (
     AnonymousLayer,
+    ContainerRule,
     ImportRule,
     KeyframeRule,
     KeyframesRule,
@@ -138,7 +139,7 @@ RULE_CASES = [
     ),
     (
         "@container (width > 1px) { .a { color: red } }",
-        "@container (width > 1px) { .a { color: red } }",
+        "@container (width > 1px) {\n  .a { color: rgb(255, 0, 0); }\n}",
     ),
     ("@bogus x { }", "@bogus x { }"),
     ("@bogus;", "@bogus;"),
@@ -197,6 +198,13 @@ def _describe_rule(rule):
         return ("supports", str(rule.condition), _describe_rules(rule.rules))
     if isinstance(rule, LayerBlockRule):
         return ("layer", _layer(rule.layer), _describe_rules(rule.rules))
+    if isinstance(rule, ContainerRule):
+        return (
+            "container",
+            rule.condition_text,
+            _layer(rule.layer),
+            _describe_rules(rule.rules),
+        )
     if isinstance(rule, ScopeRule):
         return (
             "scope",

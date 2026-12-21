@@ -1019,8 +1019,12 @@ VIEWPORT_LENGTH_UNITS = frozenset(
     for size in ("", "s", "l", "d")
     for unit in ("vw", "vh", "vi", "vb", "vmin", "vmax")
 )
+CONTAINER_LENGTH_UNITS = frozenset({"cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"})
 LENGTH_UNITS = (
-    ABSOLUTE_LENGTH_UNITS | FONT_RELATIVE_LENGTH_UNITS | VIEWPORT_LENGTH_UNITS
+    ABSOLUTE_LENGTH_UNITS
+    | FONT_RELATIVE_LENGTH_UNITS
+    | VIEWPORT_LENGTH_UNITS
+    | CONTAINER_LENGTH_UNITS
 )
 ANGLE_UNITS = frozenset({"deg", "grad", "rad", "turn"})
 TIME_UNITS = frozenset({"s", "ms"})

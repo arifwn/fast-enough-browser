@@ -2893,3 +2893,166 @@ def test_scoped_compound_filters_and_has_scale_linearly_with_depth(
     assert large < 3.0, f"10,000-deep {scoped_rule} took {large:.2f}s"
     assert large < max(small, 0.02) * 6
     assert large <= max(unscoped_large, 0.05) * 3.0
+
+
+# -- Container queries (step 11c-1) ------------------------------------------
+
+
+@pytest.mark.slow
+def test_deep_chain_of_named_containers_scales_linearly():
+    sheet = css.parse_stylesheet(
+        "div { container-name: card; --x: 1; }\n"
+        "@container card style(--x: 1) { .y { color: red; } }"
+    )
+
+    def measure(depth: int) -> float:
+        _root, nodes, _leaf = _deep_div_chain(depth, div_class="y")
+
+        def run():
+            resolver = css.StyleResolver(user_agent=(), author=sheet)
+            for node in nodes:
+                style = resolver.computed_style(node)
+            assert style["color"].r == 255.0
+
+        return _best_time(run, runs=2)
+
+    small = measure(2_500)
+    large = measure(10_000)
+    assert large < 5.0, f"10,000-deep named containers took {large:.2f}s"
+    assert large < max(small, 0.02) * 6
+
+
+@pytest.mark.slow
+def test_deep_chain_root_only_named_container_scales_linearly():
+    sheet = css.parse_stylesheet(
+        "#root { container-name: card; --x: 1; }\n"
+        "@container card style(--x: 1) { .y { color: red; } }"
+    )
+
+    def measure(depth: int) -> float:
+        root, nodes, leaf = _deep_div_chain(depth, div_class="y")
+        root.attributes["id"] = "root"
+
+        def run():
+            resolver = css.StyleResolver(user_agent=(), author=sheet)
+            # Match leaf first (worst-case bottom-up walk) then remaining nodes.
+            assert resolver.computed_style(leaf)["color"].r == 255.0
+            for node in nodes[1:]:
+                assert resolver.computed_style(node)["color"].r == 255.0
+
+        return _best_time(run, runs=2)
+
+    small = measure(2_500)
+    large = measure(10_000)
+    assert large < 5.0, f"10,000-deep root-only named container took {large:.2f}s"
+    assert large < max(small, 0.02) * 6
+
+
+@pytest.mark.slow
+def test_two_thousand_container_rules_by_two_thousand_elements_scales_linearly():
+    def measure(count: int) -> float:
+        rules = "\n".join(
+            f"@container c{i} style(--x: {i}) {{ .item-{i} {{ color: rgb({i % 200}, 0, 0); }} }}"
+            for i in range(count)
+        )
+        sheet = css.parse_stylesheet(rules)
+        root = _node("div")
+        items = []
+        for i in range(count):
+            cont = _node("div", {"style": f"container-name: c{i}; --x: {i};"})
+            cont.parent_element = root
+            root._children.append(cont)
+            item = _node("p", {"class": f"item-{i}"})
+            item.parent_element = cont
+            cont._children.append(item)
+            items.append((cont, item))
+
+        def run():
+            resolver = css.StyleResolver(user_agent=(), author=sheet)
+            for _cont, item in items:
+                style = resolver.computed_style(item)
+                assert style["color"].alpha == 1.0
+
+        return _best_time(run, runs=2)
+
+    small = measure(500)
+    large = measure(2_000)
+    assert large < 5.0, f"2,000 @container rules x 2,000 elements took {large:.2f}s"
+    assert large < max(small, 0.02) * 6
+
+
+@pytest.mark.slow
+def test_nested_container_rules_32_33_and_100k_iterative():
+    # Unlike @scope, @container rules have no 32-level block nesting limit
+    # (matching @media and Chrome); conditions inside a single prelude still
+    # cap at MAX_CONDITION_DEPTH, while block nesting runs iteratively to 100k.
+    for depth in (32, 33):
+        source = (
+            "@container (width >= 0px) { " * depth + "p { color: red; }" + " }" * depth
+        )
+        sheet = css.parse_stylesheet(source)
+        assert sheet.dropped_rules == 0
+        assert len(list(sheet.style_rules())) == 1
+        root = _node("div", {"style": "container-type: inline-size;"})
+        leaf = _node("p")
+        leaf.parent_element = root
+        root._children.append(leaf)
+        resolver = css.StyleResolver(
+            user_agent=(), author=sheet, container_sizes=lambda el: (100.0, 50.0)
+        )
+        assert resolver.computed_style(leaf)["color"].r == 255.0
+        serialized = serialize.serialize_stylesheet(sheet)
+        assert serialized.count("@container (width >= 0px)") == depth
+
+    def measure(levels: int) -> float:
+        text = (
+            "@container (width >= 0px) { " * levels
+            + "p { color: red; }"
+            + " }" * levels
+        )
+        root = _node("div", {"style": "container-type: inline-size;"})
+        leaf = _node("p")
+        leaf.parent_element = root
+        root._children.append(leaf)
+
+        def run():
+            parsed = css.parse_stylesheet(text)
+            assert parsed.dropped_rules == 0
+            assert len(list(parsed.style_rules())) == 1
+            resolver = css.StyleResolver(
+                user_agent=(), author=parsed, container_sizes=lambda el: (100.0, 50.0)
+            )
+            assert resolver.computed_style(leaf)["color"].r == 255.0
+
+        return _best_time(run, runs=1)
+
+    small = measure(25_000)
+    large = measure(100_000)
+    assert large < 15.0, f"100,000 nested @container rules took {large:.2f}s"
+    assert large < max(small, 0.02) * 6
+
+
+def test_style_query_with_50kb_var_chain():
+    # ~50 KB value built from a var() chain inside style(--target: var(--v)).
+    chunk = " ".join(f"t{i}" for i in range(100))
+    decls = [f"--c0: {chunk}"]
+    for i in range(1, 5):
+        decls.append(f"--c{i}: var(--c{i - 1}) var(--c{i - 1})")
+    # ~50 KB of tokens (~16 * 100 tokens * ~4 chars ~ 6.4 KB; repeat 8x -> ~50 KB).
+    decls.append("--big: " + " ".join("var(--c4)" for _ in range(8)))
+    decls.append("--target: var(--big)")
+    sheet = css.parse_stylesheet(
+        f"#p {{ {'; '.join(decls)} }}\n"
+        "@container style(--target: var(--big)) { #c { color: red; } }"
+    )
+    root = _node("div", {"id": "p"})
+    child = _node("div", {"id": "c"})
+    child.parent_element = root
+    root._children.append(child)
+
+    def run():
+        resolver = css.StyleResolver(user_agent=(), author=sheet)
+        assert resolver.computed_style(child)["color"].r == 255.0
+
+    elapsed = _best_time(run, runs=2)
+    assert elapsed < 2.0, f"50 KB var() style() query took {elapsed:.2f}s"

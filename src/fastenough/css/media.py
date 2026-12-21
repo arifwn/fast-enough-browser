@@ -607,6 +607,8 @@ class _Feature:
     """A media feature inside parentheses, stripped of the parentheses."""
 
     __slots__ = ("boolean", "constraints", "invalid", "name", "text")
+    _features = _FEATURES
+    _operators = _OPERATORS
 
     def __init__(self, name, constraints=(), boolean=False, invalid=False, text=""):
         self.name = name
@@ -624,7 +626,7 @@ class _Feature:
     def evaluate(self, context):
         if self.invalid:
             return None
-        definition = _FEATURES.get(self.name)
+        definition = self._features.get(self.name)
         if definition is None:
             return None
         current = definition.current(context)
@@ -634,7 +636,7 @@ class _Feature:
             return None
         if (
             definition.kind == "discrete"
-            and self.name not in _OPERATORS
+            and self.name not in self._operators
             and any(operator != "=" for operator, _ in self.constraints)
         ):
             return None
@@ -855,7 +857,7 @@ def _dimension_text(token):
     return f"{token.representation}{_lower(_close_escape(unit))}"
 
 
-def _serialize_feature_items(items):
+def _serialize_feature_items(items, format_function=None):
     """Serialize raw feature contents with CSSOM's normalized spacing.
 
     Whitespace between two value tokens becomes one space; whitespace around
@@ -890,6 +892,14 @@ def _serialize_feature_items(items):
             parts.append(("value", _dimension_text(item)))
         elif hasattr(item, "source_text"):
             parts.append(("value", _token_text(item)))
+        elif format_function is not None and isinstance(item, parser.Function):
+            formatted = format_function(item)
+            parts.append(
+                (
+                    "value",
+                    formatted if formatted is not None else _normalized_source([item]),
+                )
+            )
         else:
             parts.append(("value", _normalized_source([item])))
         index += 1
@@ -953,7 +963,15 @@ def _flip(operator):
     return {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "=": "="}[operator]
 
 
-def _parse_feature(raw):
+def _parse_feature_from(
+    raw,
+    features,
+    discrete,
+    operators=(),
+    *,
+    feature_cls=_Feature,
+    format_function=None,
+):
     """Parse the inside of a ``( ... )`` block as a feature, or return ``None``."""
     items = _split_operators(raw)
     text = _serialize_feature_items(raw)
@@ -964,8 +982,8 @@ def _parse_feature(raw):
         name = _lower(items[0].value)
         if name.startswith(("min-", "max-")):
             # A prefixed feature in a boolean context is a syntax error.
-            return _Feature(name, invalid=True, text=text)
-        return _Feature(name, boolean=True, text=text)
+            return feature_cls(name, invalid=True, text=text)
+        return feature_cls(name, boolean=True, text=text)
 
     if (
         len(items) >= 3
@@ -977,21 +995,23 @@ def _parse_feature(raw):
         operator = "="
         if name.startswith(("min-", "max-")):
             base = name[4:]
-            if base in _DISCRETE_FEATURES:
-                return _Feature(name, invalid=True, text=text)
+            if base in discrete:
+                return feature_cls(name, invalid=True, text=text)
             operator = ">=" if name.startswith("min-") else "<="
-            if base not in _FEATURES or base.startswith("-webkit-"):
-                return _Feature(name, invalid=True, text=text)
+            if base not in features or base.startswith("-webkit-"):
+                return feature_cls(name, invalid=True, text=text)
             name = base
-        definition = _FEATURES.get(name)
+        definition = features.get(name)
         if definition is None:
             # An unknown feature name is syntactically valid and unknown.
-            return _Feature(name, invalid=True, text=text)
+            return feature_cls(name, invalid=True, text=text)
         parsed = definition.parse(value_items)
         if parsed is None:
-            return _Feature(name, invalid=True, text=text)
-        operator = _OPERATORS.get(name, operator)
-        return _Feature(name, ((operator, parsed),), text=text)
+            return feature_cls(name, invalid=True, text=text)
+        operator = operators.get(name, operator) if operators else operator
+        if format_function is not None:
+            text = _serialize_feature_items(raw, format_function)
+        return feature_cls(name, ((operator, parsed),), text=text)
 
     operator_positions = [
         index for index, item in enumerate(items) if isinstance(item, str)
@@ -1034,29 +1054,52 @@ def _parse_feature(raw):
         return None
 
     name = _lower(name_items[0].value)
-    if name.startswith(("min-", "max-")) or name not in _FEATURES:
-        return _Feature(name, invalid=True, text=text)
-    definition = _FEATURES[name]
+    if name.startswith(("min-", "max-")) or name not in features:
+        return feature_cls(name, invalid=True, text=text)
+    definition = features[name]
     if definition.kind == "discrete":
-        return _Feature(name, invalid=True, text=text)
+        return feature_cls(name, invalid=True, text=text)
     parsed_constraints = []
     for operator, value_items in constraints:
         parsed = definition.parse(value_items)
         if parsed is None:
-            return _Feature(name, invalid=True, text=text)
+            return feature_cls(name, invalid=True, text=text)
         parsed_constraints.append((operator, parsed))
-    return _Feature(name, parsed_constraints, text=text)
+    if format_function is not None:
+        text = _serialize_feature_items(raw, format_function)
+    return feature_cls(name, parsed_constraints, text=text)
 
 
-def _parse_in_parens(item, depth=0):
+def _parse_feature(raw):
+    """Parse the inside of a ``( ... )`` block as a feature, or return ``None``."""
+    return _parse_feature_from(raw, _FEATURES, _DISCRETE_FEATURES, _OPERATORS)
+
+
+def _parse_in_parens_with(
+    item,
+    depth,
+    parse_feature,
+    parse_function,
+    *,
+    allow_bare_feature_condition=False,
+):
     if depth > MAX_CONDITION_DEPTH:
         return _TOO_DEEP
     if isinstance(item, parser.SimpleBlock) and item.type == "()":
-        feature = _parse_feature(item.content)
+        feature = parse_feature(item.content)
         if feature is not None:
             return _Parens(feature)
-        condition = _parse_condition(
-            _significant(item.content), allow_or=True, depth=depth
+        condition = _parse_condition_with(
+            _significant(item.content),
+            True,
+            lambda inner, d: _parse_in_parens_with(
+                inner,
+                d,
+                parse_feature,
+                parse_function,
+                allow_bare_feature_condition=allow_bare_feature_condition,
+            ),
+            depth,
         )
         if condition is _TOO_DEEP:
             return _TOO_DEEP
@@ -1064,23 +1107,32 @@ def _parse_in_parens(item, depth=0):
             return _Parens(condition)
         return _GeneralEnclosed(_normalized_source([item]))
     if isinstance(item, parser.Function):
-        return _GeneralEnclosed(_normalized_source([item]))
+        return parse_function(item, depth)
     return None
 
 
-def _parse_condition(items, allow_or, depth=0):
+def _parse_in_parens(item, depth=0):
+    return _parse_in_parens_with(
+        item,
+        depth,
+        _parse_feature,
+        lambda fn, _d: _GeneralEnclosed(_normalized_source([fn])),
+    )
+
+
+def _parse_condition_with(items, allow_or, parse_in_parens, depth=0):
     if not items:
         return None
     if _is_ident(items[0], "not"):
         if len(items) != 2 or not _is_term(items[1]):
             return None
-        term = _parse_in_parens(items[1], depth + 1)
+        term = parse_in_parens(items[1], depth + 1)
         if term is _TOO_DEEP:
             return _TOO_DEEP
         return None if term is None else _Not(term)
     if not _is_term(items[0]):
         return None
-    terms = [_parse_in_parens(items[0], depth + 1)]
+    terms = [parse_in_parens(items[0], depth + 1)]
     if terms[0] is _TOO_DEEP:
         return _TOO_DEEP
     mode = None
@@ -1102,7 +1154,7 @@ def _parse_condition(items, allow_or, depth=0):
             return None
         if index + 1 >= len(items) or not _is_term(items[index + 1]):
             return None
-        term = _parse_in_parens(items[index + 1], depth + 1)
+        term = parse_in_parens(items[index + 1], depth + 1)
         if term is _TOO_DEEP:
             return _TOO_DEEP
         terms.append(term)
@@ -1112,6 +1164,10 @@ def _parse_condition(items, allow_or, depth=0):
     if mode == "or":
         return _Or(terms)
     return terms[0]
+
+
+def _parse_condition(items, allow_or, depth=0):
+    return _parse_condition_with(items, allow_or, _parse_in_parens, depth)
 
 
 def _valid_type(item):

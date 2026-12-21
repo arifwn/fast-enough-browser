@@ -1673,10 +1673,18 @@ def test_lh_on_a_pseudo_element_and_through_var():
 
 @pytest.mark.parametrize(
     "value",
-    ["1cqw", "1cqh", "1cqi", "1cqb", "1cqmin", "1cqmax", "1xvw", "1svx", "1rvw"],
+    ["1xvw", "1svx", "1rvw"],
 )
-def test_container_units_and_unknown_units_stay_invalid(value):
+def test_unknown_units_stay_invalid(value):
     assert not css.supports.supports("width", value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["1cqw", "1cqh", "1cqi", "1cqb", "1cqmin", "1cqmax"],
+)
+def test_container_units_are_supported(value):
+    assert css.supports.supports("width", value)
 
 
 def test_the_new_units_serialize_as_written():

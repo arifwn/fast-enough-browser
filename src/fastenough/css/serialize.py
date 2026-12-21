@@ -1689,6 +1689,8 @@ def serialize_specified(name: str, value: Any) -> str:
             return _will_change_text(value)
         if name == "color-scheme":
             return " ".join(serialize_identifier(item) for item in value)
+        if name == "container-name":
+            return " ".join(serialize_identifier(item) for item in value)
         if name == "font-family":
             return ", ".join(_family_text(family) for family in value)
         if name == "border-spacing":
@@ -1820,6 +1822,8 @@ def serialize_computed(name: str, value: Any) -> str:
         if name == "will-change":
             return _will_change_text(value)
         if name == "color-scheme":
+            return " ".join(serialize_identifier(item) for item in value)
+        if name == "container-name":
             return " ".join(serialize_identifier(item) for item in value)
         if name == "font-family":
             return ", ".join(_family_text(family) for family in value)
@@ -2912,6 +2916,12 @@ def _shorthand_text(name, mapping):
         return _grid_template_text(mapping)
     if name == "grid":
         return _grid_text(mapping)
+    if name == "container":
+        name_text = serialize_specified("container-name", mapping["container-name"])
+        type_value = mapping["container-type"]
+        if type_value == "normal":
+            return name_text
+        return f"{name_text} / {type_value}"
     raise AssertionError(f"unknown shorthand {name!r}")
 
 
@@ -3782,6 +3792,8 @@ def _block_header(rule):
             parts.append(f"to ({serialize_selector(rule.end)})")
         parts.append("{")
         return " ".join(parts)
+    if isinstance(rule, stylesheet.ContainerRule):
+        return f"@container {rule.condition_text} {{"
     if rule.name is None:
         return "@layer {"
     return "@layer " + _layer_path_text(rule.name) + " {"
@@ -3923,6 +3935,7 @@ def _start_rule(rule, prefix, lines, include_unsupported):
             stylesheet.SupportsRule,
             stylesheet.LayerBlockRule,
             stylesheet.ScopeRule,
+            stylesheet.ContainerRule,
         ),
     ):
         children = _visible_children(rule.rules, include_unsupported)
