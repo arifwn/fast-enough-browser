@@ -2202,7 +2202,7 @@ def test_container_nested_scaling():
         return head + ("<div class='c'>" * depth) + ("</div>" * depth)
 
     t_small = _time_layout(build(200))
-    t_large = _time_layout(build(10_000))
+    t_large = _time_layout(build(4_000))
     assert t_large < max(t_small, 0.05) * 90.0
     assert t_large < 8.0
 

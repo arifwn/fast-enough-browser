@@ -1347,6 +1347,7 @@ class _ContainerSubtree:
         "layout_seq",
         "outer_deps",
         "overflow_clip",
+        "owner_box_id",
         "rec_size",
         "resolver",
     )
@@ -1379,6 +1380,7 @@ class _ContainerSubtree:
         self.overflow_clip = box.overflow_clip
         self.child_deferred = child_deferred
         self.current_box: BlockBox | None = box
+        self.owner_box_id = id(box)
         self.layout_seq = 0
         self.layout_key: Any = None
 
@@ -1440,13 +1442,16 @@ class _Ctx:
     """Layout-wide state shared by every frame job."""
 
     __slots__ = (
+        "_frame_gen",
         "_retired",
         "active_entry",
         "block_buttons",
+        "box_gen",
         "cb_info",
         "container_frame_cache",
         "container_sizes",
         "deferred",
+        "element_outer_deps",
         "first_baselines",
         "flags_dirty",
         "flex_measure_cache",
@@ -1502,10 +1507,13 @@ class _Ctx:
         self.subtree_cache: dict[tuple[Any, ...], list[_ContainerSubtree]] = {}
         self.container_frame_cache: dict[tuple[Any, ...], tuple[Any, ...]] = {}
         self.resolver_sizes: dict[Any, tuple[float, float]] = {}
+        self.element_outer_deps: dict[Any, set[Any]] = {}
         self.flags_dirty = False
         self.style_reporter = style_reporter
         self.style_url = style_url
         self._retired: list[Box] = []
+        self._frame_gen = 0
+        self.box_gen: dict[int, int] = {}
         self.states: dict[int, _BlockState] = {}
         self.intrinsic_cache = IntrinsicCache(self.tick)
         # Text-mode buttons whose brackets wait for their final place.
@@ -1514,14 +1522,25 @@ class _Ctx:
         self.first_baselines: dict[int, float] = {}
         self.last_baselines: dict[int, float] = {}
         self.flex_measure_cache: dict[
-            tuple[int, float, float | None],
+            tuple[Any, ...],
             tuple[Any, float, float, float | None, float | None],
         ] = {}
         self.static_pos: dict[int, tuple[float, float]] = {}
         self.cb_info: dict[int, tuple[float, float | None]] = {}
         self.table_cell_cache: dict[
-            tuple[int, float, float | None], tuple[Any, float, float | None]
+            tuple[Any, ...], tuple[Any, float, float | None]
         ] = {}
+
+    def mark_frame_live(self, fr: _Frame) -> None:
+        """Record that ``fr`` is now the live layout of ``fr.root``."""
+        gen = self._frame_gen + 1
+        self._frame_gen = gen
+        fr.gen = gen
+        self.box_gen[id(fr.root)] = gen
+
+    def is_frame_live(self, fr: _Frame) -> bool:
+        """Return whether ``fr`` is still the live layout of ``fr.root``."""
+        return fr.gen != 0 and self.box_gen.get(id(fr.root)) == fr.gen
 
     def direction(self, box: Box) -> str:
         """The used direction of ``box`` as a containing block."""
@@ -1606,7 +1625,17 @@ class _Ctx:
         if candidates is not None:
             for entry in candidates:
                 if (
-                    entry.layout_seq == 0 or entry.layout_key == layout_key
+                    (entry.layout_seq == 0 and entry.owner_box_id == bid)
+                    or (
+                        entry.layout_key == layout_key
+                        and (
+                            entry.owner_box_id == bid
+                            or (
+                                isinstance(entry.layout_key, tuple)
+                                and entry.layout_key[0] == "root"
+                            )
+                        )
+                    )
                 ) and self._outer_deps_valid(entry.outer_deps):
                     prev_active = self.active_entry.get(bid)
                     old_flags = (
@@ -1678,18 +1707,22 @@ class _Ctx:
         ):
             self.flags_dirty = True
         sizes = self.container_sizes
+        elem_deps = self.element_outer_deps.get(d.element)
+        if dep_sink:
+            if elem_deps is None:
+                elem_deps = {anc for anc in dep_sink if anc is not d.element}
+                if elem_deps:
+                    self.element_outer_deps[d.element] = elem_deps
+            else:
+                elem_deps.update(anc for anc in dep_sink if anc is not d.element)
         outer_deps = (
             tuple(
                 sorted(
-                    (
-                        (anc, sizes[anc])
-                        for anc in dep_sink
-                        if anc is not d.element and anc in sizes
-                    ),
+                    ((anc, sizes[anc]) for anc in elem_deps if anc in sizes),
                     key=lambda item: id(item[0]),
                 )
             )
-            if dep_sink and sizes is not None
+            if elem_deps and sizes is not None
             else ()
         )
         entry = _ContainerSubtree(
@@ -1710,12 +1743,12 @@ class _Ctx:
         """Validate a cached ``_Frame`` and restore any parked container subtrees."""
         if not fr.has_containers:
             return True
-        stack: list[tuple[_Frame, bool]] = [(fr, False)]
+        stack: list[_Frame] = [fr]
         to_restore: list[tuple[BlockBox, _ContainerSubtree, bool]] = []
+        inv_or_covered: set[Any] = set()
         sizes = self.container_sizes
         while stack:
-            cur, anc_inv = stack.pop()
-            child_inv = anc_inv
+            cur = stack.pop()
             if cur.own_bindings:
                 for cbox, entry, seq in cur.own_bindings:
                     if entry.layout_seq != seq or not self._outer_deps_valid(
@@ -1733,16 +1766,23 @@ class _Ctx:
                         or cbox.children is not entry.children
                         or needs_size
                     ):
-                        do_inv = (
-                            not child_inv
-                            and self.resolver_sizes.get(entry.element) != entry.rec_size
-                        )
+                        if self.resolver_sizes.get(entry.element) != entry.rec_size:
+                            covered = False
+                            if inv_or_covered:
+                                p = getattr(entry.element, "parent", None)
+                                while p is not None:
+                                    if p in inv_or_covered:
+                                        covered = True
+                                        break
+                                    p = getattr(p, "parent", None)
+                            do_inv = not covered
+                            inv_or_covered.add(entry.element)
+                        else:
+                            do_inv = False
                         to_restore.append((cbox, entry, do_inv))
-                        if do_inv:
-                            child_inv = True
             for sf, _, _ in cur.subframes:
                 if sf.has_containers:
-                    stack.append((sf, child_inv))
+                    stack.append(sf)
         for cbox, entry, do_inv in to_restore:
             entry.apply_to(cbox, self, invalidate=do_inv)
             self.flags_dirty = True
@@ -1758,7 +1798,23 @@ class _Ctx:
         cached = self.container_frame_cache.get(frame_key)
         if cached is None:
             return None
-        seq, cached_fr, cached_st, f_bl, l_bl, ib_bl, cb = cached
+        (
+            seq,
+            cached_fr,
+            cached_st,
+            saved_bbox,
+            saved_grid_geom,
+            saved_padding,
+            saved_border,
+            saved_margin,
+            saved_lines,
+            saved_marker_bbox,
+            saved_overflow_clip,
+            f_bl,
+            l_bl,
+            ib_bl,
+            cb,
+        ) = cached
         old_root = cached_fr.root
         if entry.layout_seq != seq or not self.ensure_frame_valid(
             cached_fr, skip_root=None if old_root is box else old_root
@@ -1767,11 +1823,15 @@ class _Ctx:
             return None
         bid = id(box)
         self.states[bid] = _copy_block_state(cached_st, box)
-        box.border_box = old_root.border_box
-        box.grid_geometry = old_root.grid_geometry
-        box.padding = old_root.padding
-        box.border = old_root.border
-        box.margin = old_root.margin
+        box.border_box = saved_bbox
+        box.grid_geometry = saved_grid_geom
+        box.padding = saved_padding
+        box.border = saved_border
+        box.margin = saved_margin
+        box.lines = list(saved_lines)
+        box.overflow_clip = saved_overflow_clip
+        if box.marker is not None and saved_marker_bbox is not None:
+            box.marker.border_box = saved_marker_bbox
         if f_bl is not None:
             self.first_baselines[bid] = f_bl
         else:
@@ -1790,9 +1850,8 @@ class _Ctx:
             self.cb_info.pop(bid, None)
         _note_block_button(self, box)
         if old_root is box:
+            self.mark_frame_live(cached_fr)
             return cached_fr
-        if box.marker is not None and old_root.marker is not None:
-            box.marker.border_box = old_root.marker.border_box
         new_fr = _Frame(box)
         new_fr.members = [box if m is old_root else m for m in cached_fr.members]
         new_fr.subframes = list(cached_fr.subframes)
@@ -1803,6 +1862,7 @@ class _Ctx:
                 (box if b is old_root else b, e, s)
                 for b, e, s in cached_fr.own_bindings
             ]
+        self.mark_frame_live(new_fr)
         return new_fr
 
     def store_container_frame(
@@ -1818,6 +1878,14 @@ class _Ctx:
             seq,
             fr,
             _copy_block_state(self.states[bid], box),
+            box.border_box,
+            box.grid_geometry,
+            box.padding,
+            box.border,
+            box.margin,
+            list(box.lines) if box.lines else [],
+            None if box.marker is None else box.marker.border_box,
+            box.overflow_clip,
             self.first_baselines.get(bid),
             self.last_baselines.get(bid),
             self.ib_baselines.get(bid),
@@ -1860,6 +1928,7 @@ class _Frame:
 
     __slots__ = (
         "abs_static",
+        "gen",
         "has_containers",
         "members",
         "own_bindings",
@@ -1874,6 +1943,7 @@ class _Frame:
         self.abs_static: list[Box] = []
         self.own_bindings: list[tuple[BlockBox, _ContainerSubtree, int]] | None = None
         self.has_containers = False
+        self.gen = 0
 
 
 def _drive(job: Any) -> Any:
@@ -2625,20 +2695,22 @@ def _finish_frame(
     own_bindings: list[tuple[BlockBox, _ContainerSubtree, int]] | None,
     root_cache_info: tuple[tuple[Any, ...], _ContainerSubtree, int] | None,
 ) -> _Frame:
-    """Attach container bindings and store reusable container frames."""
-    if own_bindings:
-        fr.own_bindings = own_bindings
-        fr.has_containers = True
-    elif fr.subframes:
-        for sf, _, _ in fr.subframes:
-            if sf.has_containers:
-                fr.has_containers = True
-                break
-    if root_cache_info is not None:
-        frame_key, _entry, seq = root_cache_info
-        rbox = fr.root
-        assert isinstance(rbox, BlockBox)
-        ctx.store_container_frame(frame_key, seq, fr, rbox)
+    """Attach container bindings, mark ``fr`` live, and store cached frames."""
+    ctx.mark_frame_live(fr)
+    if own_bindings is not None:
+        if own_bindings:
+            fr.own_bindings = own_bindings
+            fr.has_containers = True
+        elif fr.subframes:
+            for sf, _, _ in fr.subframes:
+                if sf.has_containers:
+                    fr.has_containers = True
+                    break
+        if root_cache_info is not None:
+            frame_key, _entry, seq = root_cache_info
+            rbox = fr.root
+            assert isinstance(rbox, BlockBox)
+            ctx.store_container_frame(frame_key, seq, fr, rbox)
     return fr
 
 
@@ -2936,12 +3008,16 @@ def _frame(
             if box is root:
                 cw_key = (
                     None
-                    if abs_size is not None and style["position"] != "relative"
+                    if abs_size is not None
+                    and style["position"] != "relative"
+                    and box.table_role != "wrapper"
                     else containing_w
                 )
                 pdh_key = (
                     None
-                    if abs_size is not None and style["position"] != "relative"
+                    if abs_size is not None
+                    and style["position"] != "relative"
+                    and st.quirk_h is None
                     else parent_def_h
                 )
                 layout_key: Any = (
@@ -2952,6 +3028,8 @@ def _frame(
                     st.definite_h,
                     st.min_h,
                     st.max_h,
+                    st.quirk_h,
+                    st.quirk_fill,
                     st.pad_l,
                     st.pad_r,
                     st.pad_t,
@@ -3037,11 +3115,7 @@ def _frame(
             fr = yield layout_flex_container(
                 ctx, box, st, ox, oy, is_root, _Frame, _frame
             )
-            return (
-                _finish_frame(ctx, fr, own_bindings, root_cache_info)
-                if has_deferred
-                else fr
-            )
+            return _finish_frame(ctx, fr, own_bindings, root_cache_info)
 
         if box is root and isinstance(box, BlockBox) and box.is_grid:
             ox = st.mar_l if (is_root and abs_size is None) else 0.0
@@ -3050,11 +3124,7 @@ def _frame(
             fr = yield layout_grid_container(
                 ctx, box, st, ox, oy, is_root, _Frame, _frame
             )
-            return (
-                _finish_frame(ctx, fr, own_bindings, root_cache_info)
-                if has_deferred
-                else fr
-            )
+            return _finish_frame(ctx, fr, own_bindings, root_cache_info)
 
         if box is root and isinstance(box, BlockBox) and box.table_role == "wrapper":
             ox = st.mar_l if (is_root and abs_size is None) else 0.0
@@ -3063,21 +3133,13 @@ def _frame(
             fr = yield layout_table_wrapper(
                 ctx, box, st, ox, oy, is_root, _Frame, _frame, cw_in
             )
-            return (
-                _finish_frame(ctx, fr, own_bindings, root_cache_info)
-                if has_deferred
-                else fr
-            )
+            return _finish_frame(ctx, fr, own_bindings, root_cache_info)
 
         if box is root and box.has_float:
             ox = st.mar_l if (is_root and abs_size is None) else 0.0
             oy = st.mar_t if (is_root and abs_size is None) else 0.0
             fr = yield _engine(ctx, box, st, ox, oy)
-            return (
-                _finish_frame(ctx, fr, own_bindings, root_cache_info)
-                if has_deferred
-                else fr
-            )
+            return _finish_frame(ctx, fr, own_bindings, root_cache_info)
 
         child_blocks: list[Box] = [c for c in box.children if _is_block_level(c)]
         stack.append(("exit", box))
@@ -3184,11 +3246,7 @@ def _frame(
                 cst = states[id(cbox)]
                 rel_y = st.child_rel_y[idx] if idx < len(st.child_rel_y) else 0.0
                 pos_stack.append((cbox, content_x + cst.mar_l, content_y + rel_y))
-    return (
-        _finish_frame(ctx, result, own_bindings, root_cache_info)
-        if has_deferred
-        else result
-    )
+    return _finish_frame(ctx, result, own_bindings, root_cache_info)
 
 
 def _shift_abs_subtree(

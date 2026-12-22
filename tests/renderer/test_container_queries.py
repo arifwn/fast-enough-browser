@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import random
+
 import pytest
 
 from fastenough import css, dom
@@ -776,3 +778,222 @@ def test_empty_flex_grid_and_block_min_max_height(style: str, expected_h: float)
     html = f'<!doctype html><style>body{{margin:0}}</style><div id="t" style="{style}"></div>'
     _, by_id = _layout_ids(html, width=400, height=400)
     assert by_id["t"].border_box.height == pytest.approx(expected_h)
+
+
+# -- Step 11c-3b: stale container/flex frame caches inside column-wrap flex --
+
+
+def test_column_wrap_flex_descendant_container_and_block_repro():
+    # Smallest reproduction (Chrome 158 at 1000px viewport, body margin 8px).
+    html = """<!doctype html><style>
+    #f{display:flex;flex-direction:column;flex-wrap:wrap}
+    #a{width:200px;height:20px}
+    #i{padding:8px 2cqw}
+    #c{container-type:size;padding:6px 0;border:1px solid}
+    </style>
+    <div id="f"><div id="a"></div><div id="i"><div id="c"></div></div></div>"""
+    _, by_id = _layout_ids(html, width=1000, height=700)
+    assert (
+        by_id["f"].border_box.x,
+        by_id["f"].border_box.y,
+        by_id["f"].border_box.width,
+        by_id["f"].border_box.height,
+    ) == pytest.approx((8.0, 8.0, 984.0, 50.0))
+    assert (
+        by_id["a"].border_box.x,
+        by_id["a"].border_box.y,
+        by_id["a"].border_box.width,
+        by_id["a"].border_box.height,
+    ) == pytest.approx((8.0, 8.0, 200.0, 20.0))
+    assert (
+        by_id["i"].border_box.x,
+        by_id["i"].border_box.y,
+        by_id["i"].border_box.width,
+        by_id["i"].border_box.height,
+    ) == pytest.approx((8.0, 28.0, 984.0, 30.0))
+    assert (
+        by_id["c"].border_box.x,
+        by_id["c"].border_box.y,
+        by_id["c"].border_box.width,
+        by_id["c"].border_box.height,
+    ) == pytest.approx((28.0, 36.0, 944.0, 14.0))
+
+    # Shape 2: inline-size container with % width and cqh height inside a grid item
+    # of a column-wrap flex inside an outer inline-size container.
+    grid_html = """<!doctype html><style>
+    body{margin:0}
+    #outer{container-type:inline-size;width:400px}
+    #f{display:flex;flex-direction:column;flex-wrap:wrap}
+    #a{width:100px;height:20px}
+    #g{display:grid}
+    #c{container-type:inline-size;width:70%;height:11cqh}
+    </style>
+    <div id="outer"><div id="f"><div id="a"></div><div id="g"><div id="c"></div></div></div></div>"""
+    _, g_ids = _layout_ids(grid_html, width=1000, height=768)
+    assert g_ids["c"].border_box.width == pytest.approx(280.0)
+    assert g_ids["c"].border_box.height == pytest.approx(84.48)
+
+    # Shape 3: percentage-width block with cqb height two levels inside column-wrap flex.
+    block_html = """<!doctype html><style>
+    #outer{container-type:size;height:400px}
+    #f{display:flex;flex-direction:column;flex-wrap:wrap}
+    #a{width:420px;height:20px}
+    #s{width:420px;height:10px}
+    #b{width:48%;height:10cqb}
+    </style>
+    <div id="outer"><div id="f"><div id="a"></div><div id="i"><div id="s"></div><div id="w"><div id="b"></div></div></div></div></div>"""
+    _, b_ids = _layout_ids(block_html, width=1000, height=700)
+    assert b_ids["b"].border_box.width == pytest.approx(472.32)
+    assert b_ids["b"].border_box.height == pytest.approx(40.0)
+
+
+def test_column_wrap_flex_container_lines_and_outer_deps_preserved():
+    # Reusing a cached container frame must restore its line boxes too.
+    text_html = """<!doctype html><style>
+    body{margin:0}
+    #f{display:flex;flex-direction:column;flex-wrap:wrap}
+    #a{width:200px;height:20px}
+    #c{container-type:inline-size;border:1px solid}
+    </style>
+    <div id="f"><div id="a"></div><div id="c">hello world hello world</div></div>"""
+    _, t_ids = _layout_ids(text_html, width=400, height=600)
+    c_box = t_ids["c"]
+    assert isinstance(c_box, BlockBox)
+    assert c_box.border_box.width == pytest.approx(400.0)
+    assert len(c_box.lines) == 1
+
+    # Second build of an inner container hitting StyleResolver caches must still
+    # retain outer container dependencies when an outer container later changes size.
+    dep_html = """<!doctype html><style>
+    body{margin:8px}
+    .c1{display:grid;grid-template-columns:80px 1fr;container-type:size;height:11cqh;padding:2cqi 1cqh;margin:4px;border:1px solid}
+    .c9{display:flex;flex-direction:column;container-type:size;width:70%;padding:2cqi 1cqh;margin:0 3cqi;position:relative}
+    .c15{container-type:inline-size;width:200px;height:20px;margin:4px}
+    .c16{display:table;width:25cqi;height:60px;margin:2cqw 0;border:1px solid}
+    .c17{display:flex;flex-direction:row;container-type:size;width:70%;height:60px;padding:2cqi 1cqh;margin:4px}
+    </style>
+    <div class="c1"><div class="c9"><div id="t15" class="c15"><div class="c16"><div id="t17" class="c17"></div></div></div></div></div>"""
+    _, d_ids = _layout_ids(dep_html, width=1000, height=700)
+    assert d_ids["t17"].border_box.width == pytest.approx(35.772)
+
+
+class _NoHitDict(dict):
+    def get(self, *args, **kwargs):
+        return None
+
+    def __contains__(self, key):
+        return False
+
+    def __getitem__(self, key):
+        raise KeyError(key)
+
+    def __setitem__(self, key, value):
+        pass
+
+    def setdefault(self, key, default=None):
+        return default
+
+
+def _principal_boxes(root: BlockBox) -> list[tuple[str | None, object]]:
+    out: list[tuple[str | None, object]] = []
+    stack: list[object] = [root]
+    while stack:
+        box = stack.pop()
+        if isinstance(box, (BlockBox, ReplacedBox)):
+            el = getattr(box, "element", None)
+            cls = el.get_attribute("class") if hasattr(el, "get_attribute") else None
+            out.append((cls, box.border_box))
+        stack.extend(reversed(getattr(box, "children", ())))
+    return out
+
+
+def _generate_container_page(rng: random.Random) -> str:
+    rules = ["body{margin:8px}"]
+    cls_idx = 0
+
+    def next_cls() -> str:
+        nonlocal cls_idx
+        cls_idx += 1
+        return f"c{cls_idx}"
+
+    def make_node(depth: int) -> str:
+        c = next_cls()
+        decls: list[str] = []
+        mode = rng.choice(
+            ["block", "block", "flex-row", "flex-col", "flex-col-wrap", "grid"]
+        )
+        if mode == "flex-row":
+            decls.append("display:flex;flex-direction:row")
+            if rng.random() < 0.5:
+                decls.append("flex-wrap:wrap")
+        elif mode == "flex-col":
+            decls.append("display:flex;flex-direction:column")
+        elif mode == "flex-col-wrap":
+            decls.append("display:flex;flex-direction:column;flex-wrap:wrap")
+        elif mode == "grid":
+            decls.append("display:grid")
+            if rng.random() < 0.5:
+                decls.append(
+                    "grid-template-columns:"
+                    + rng.choice(["1fr 1fr", "auto 50%", "80px 1fr"])
+                )
+        ct = rng.choice(["none", "none", "inline-size", "size"])
+        if ct != "none":
+            decls.append(f"container-type:{ct}")
+        w = rng.choice(
+            ["auto", "auto", "200px", "80px", "70%", "48%", "30cqw", "25cqi"]
+        )
+        if w != "auto":
+            decls.append(f"width:{w}")
+        h = rng.choice(["auto", "auto", "20px", "60px", "11cqh", "15cqb"])
+        if h != "auto":
+            decls.append(f"height:{h}")
+        pad = rng.choice(["0", "6px 0", "8px 2cqw", "2cqi 1cqh"])
+        if pad != "0":
+            decls.append(f"padding:{pad}")
+        mar = rng.choice(["0", "4px", "2cqw 0", "0 3cqi"])
+        if mar != "0":
+            decls.append(f"margin:{mar}")
+        if rng.random() < 0.3:
+            decls.append("border:1px solid")
+        rules.append(f".{c}{{{';'.join(decls)}}}")
+        if rng.random() < 0.25:
+            rules.append(f"@container (width > 120px){{.{c}{{padding-left:10px}}}}")
+        if depth >= 4 or (depth >= 2 and rng.random() < 0.3):
+            text = "hi" if rng.random() < 0.3 else ""
+            return f'<div class="{c}">{text}</div>'
+        kids = "".join(make_node(depth + 1) for _ in range(rng.randint(1, 3)))
+        return f'<div class="{c}">{kids}</div>'
+
+    body = make_node(0)
+    return "<!doctype html><style>" + "".join(rules) + "</style>" + body
+
+
+@pytest.mark.slow
+def test_generated_container_pages_match_with_caches_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from fastenough.renderer.layout import block as block_mod
+
+    orig_init = block_mod._Ctx.__init__
+    rng = random.Random(42)
+
+    for idx in range(200):
+        html = _generate_container_page(rng)
+        doc = dom.parse(html)
+        cached_root = Page(doc, viewport_width=1000, viewport_height=700).layout()
+        cached_boxes = _principal_boxes(cached_root)
+
+        def _init_no_caches(self, *args, **kwargs):
+            orig_init(self, *args, **kwargs)
+            self.subtree_cache = _NoHitDict()
+            self.container_frame_cache = _NoHitDict()
+            self.flex_measure_cache = _NoHitDict()
+
+        with monkeypatch.context() as mp:
+            mp.setattr(block_mod._Ctx, "__init__", _init_no_caches)
+            uncached_root = Page(
+                dom.parse(html), viewport_width=1000, viewport_height=700
+            ).layout()
+        uncached_boxes = _principal_boxes(uncached_root)
+        assert cached_boxes == uncached_boxes, f"page {idx} mismatch"

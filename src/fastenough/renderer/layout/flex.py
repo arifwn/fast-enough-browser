@@ -366,11 +366,13 @@ def _measure_item(
             ch = rep_h
         return (None, content_w, max(0.0, _sanitize(ch)), None, None)
 
-    key = (id(item), content_w, definite_h)
+    key = (id(item), container_w, container_def_h, content_w, definite_h)
     cache = ctx.flex_measure_cache
     cached = cache.get(key)
     if cached is not None:
-        if ctx.deferred is None or ctx.ensure_frame_valid(cached[0]):
+        if ctx.is_frame_live(cached[0]) and (
+            ctx.deferred is None or ctx.ensure_frame_valid(cached[0])
+        ):
             return cached
         del cache[key]
 

@@ -1673,10 +1673,24 @@ def layout_table_wrapper(
             chrome_w = cell.pad_l + cell.pad_r + cell.bor_l + cell.bor_r
             cell.content_w = max(0.0, cell_border_w - chrome_w)
 
-            c_key = (id(cell.box), cell.content_w, None)
+            c_key = (
+                id(cell.box),
+                cell.content_w,
+                None,
+                cell.pad_t,
+                cell.pad_r,
+                cell.pad_b,
+                cell.pad_l,
+                cell.bor_t,
+                cell.bor_r,
+                cell.bor_b,
+                cell.bor_l,
+            )
             cached = cell_cache.get(c_key)
-            if cached is not None and (
-                ctx.deferred is None or ctx.ensure_frame_valid(cached[0])
+            if (
+                cached is not None
+                and ctx.is_frame_live(cached[0])
+                and (ctx.deferred is None or ctx.ensure_frame_valid(cached[0]))
             ):
                 cframe, ch_val, bl_val = cached
             else:
@@ -1841,11 +1855,29 @@ def layout_table_wrapper(
                 table_def_h is not None
                 or (spec_h != "auto" and not has_percentage(spec_h))
             ) and _has_pct_height_descendant(cell.box):
-                c_key2 = (id(cell.box), cell.content_w, final_ch)
+                c_key2 = (
+                    id(cell.box),
+                    cell.content_w,
+                    final_ch,
+                    cell.pad_t,
+                    cell.pad_r,
+                    cell.pad_b,
+                    cell.pad_l,
+                    cell.bor_t,
+                    cell.bor_r,
+                    cell.bor_b,
+                    cell.bor_l,
+                )
                 cached2 = cell_cache.get(c_key2)
-                if cached2 is not None:
+                if (
+                    cached2 is not None
+                    and ctx.is_frame_live(cached2[0])
+                    and (ctx.deferred is None or ctx.ensure_frame_valid(cached2[0]))
+                ):
                     cframe2, content_h, bl2 = cached2
                 else:
+                    if cached2 is not None:
+                        del cell_cache[c_key2]
                     cframe2 = yield frame_fn(
                         ctx,
                         cell.box,
