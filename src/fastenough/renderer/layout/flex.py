@@ -17,7 +17,7 @@ from ..boxes import (
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
 from ._lengths import has_percentage, resolve_non_pct_length
-from ._ratio import h_to_w, ratio_border_box, style_ratio
+from ._ratio import h_to_w, ratio_border_box, style_ratio, w_to_h
 from .intrinsic import (
     IntrinsicSizes,
     compute_intrinsic_sizes,
@@ -255,8 +255,10 @@ class _FlexItemState:
         "frame",
         "frozen",
         "grow",
+        "has_definite_basis",
         "hyp_cross",
         "hyp_main",
+        "iy_cont",
         "last_bl",
         "main_chrome",
         "main_pos",
@@ -310,6 +312,8 @@ class _FlexItemState:
         self.used_main = 0.0
         self.frozen = False
         self.flex_factor = 0.0
+        self.has_definite_basis = False
+        self.iy_cont = False
         self.min_cross = 0.0
         self.max_cross: float | None = None
         self.spec_cross: float | None = None
@@ -366,7 +370,9 @@ def _measure_item(
     cache = ctx.flex_measure_cache
     cached = cache.get(key)
     if cached is not None:
-        return cached
+        if ctx.deferred is None or ctx.ensure_frame_valid(cached[0]):
+            return cached
+        del cache[key]
 
     fr = yield frame_fn(
         ctx,
@@ -551,11 +557,8 @@ def layout_flex_container(
                 frame.abs_static.append(child)
 
     if not items:
-        st.content_h = max(
-            0.0, _sanitize(st.definite_h if st.definite_h is not None else 0.0)
-        )
-        if st.definite_h is None:
-            st.content_h = _clamp(0.0, st.min_h, st.max_h)
+        raw_h = 0.0 if st.definite_h is None else max(0.0, _sanitize(st.definite_h))
+        st.content_h = _clamp(raw_h, st.min_h, st.max_h)
         st.self_collapsing = False
         st.top_group = (st.mar_t, 0.0) if st.mar_t >= 0.0 else (0.0, -st.mar_t)
         st.bottom_group = (st.mar_b, 0.0) if st.mar_b >= 0.0 else (0.0, -st.mar_b)
@@ -781,6 +784,8 @@ def layout_flex_container(
             horizontal=is_row,
         )
         _ix_cont, iy_cont = container_size_axes(item)
+        ist.has_definite_basis = resolved_basis is not None
+        ist.iy_cont = iy_cont
         rep_main = 0.0
         if is_row and isinstance(item, ReplacedBox):
             ratio = effective_replaced_natural(item).ratio
@@ -860,7 +865,22 @@ def layout_flex_container(
                 "fit-content",
             ):
                 ist.measured_ch = None
-                ist.base_size = 0.0
+                ratio_main = None
+                if effective_basis == "auto" and istyle["aspect-ratio"] != "auto":
+                    ratio = style_ratio(istyle)
+                    if ratio is not None:
+                        ratio_main = w_to_h(
+                            ratio,
+                            tentative_col_w,
+                            ist.cross_chrome,
+                            ist.main_chrome,
+                            ratio_border_box(istyle),
+                        )
+                if ratio_main is not None:
+                    ist.base_size = measurer.snap_block(ratio_main)
+                    ist.has_definite_basis = True
+                else:
+                    ist.base_size = 0.0
             else:
                 fr, _, ch, f_bl, l_bl = yield from _measure_item(
                     ctx,
@@ -921,6 +941,8 @@ def layout_flex_container(
                                 content_sugg = ist.spec_cross * natural.ratio
                             elif natural.width is not None:
                                 content_sugg = natural.width
+                    elif isinstance(item, BlockBox) and item.is_grid and iy_cont:
+                        content_sugg = 0.0
                     else:
                         assert intr is not None
                         content_sugg = intr.min_content
@@ -1056,10 +1078,12 @@ def layout_flex_container(
                     ist.hyp_cross = _clamp(ch, ist.min_cross, ist.max_cross)
             else:
                 ist.used_h = ist.used_main
-                if (
-                    container_main_def is None
-                    and ist.measured_ch is not None
-                    and abs(ist.used_main - ist.measured_ch) <= 1e-9
+                if container_main_def is None and (
+                    (
+                        ist.measured_ch is not None
+                        and abs(ist.used_main - ist.measured_ch) <= 1e-9
+                    )
+                    or (ist.iy_cont and not ist.has_definite_basis)
                 ):
                     ist.used_def_h = None
                 else:

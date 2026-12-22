@@ -2260,3 +2260,66 @@ def test_container_grid_auto_rows_scaling():
     t_large = _time_layout(build(1_000))
     assert t_large < max(t_small, 0.03) * 20.0
     assert t_large < 6.0
+
+
+def _nested_column_wrap_html(depth: int, container_css: str) -> str:
+    head = (
+        "<style>"
+        ".f{display:flex;flex-direction:column;flex-wrap:wrap;height:400px}"
+        f"{container_css}"
+        ".k{width:50cqi;height:2px}"
+        "</style>"
+    )
+    return (
+        head
+        + ("<div class='f'><div class='c'><div class='k'></div>" * depth)
+        + ("</div></div>" * depth)
+    )
+
+
+@pytest.mark.slow
+def test_container_nested_column_wrap_flex_scaling() -> None:
+    small_doc = dom.parse(
+        _nested_column_wrap_html(16, ".c{container-type:inline-size}")
+    )
+    large_doc = dom.parse(
+        _nested_column_wrap_html(200, ".c{container-type:inline-size}")
+    )
+
+    def run(doc: dom.Document) -> None:
+        renderer.Page(doc, viewport_width=800, viewport_height=600).layout()
+
+    t_small, t_large = _best_times(run, small_doc, large_doc, runs=2)
+    assert t_small < 0.5
+    assert t_large < 5.0
+    assert t_large < max(t_small, 0.05) * 40.0
+
+
+@pytest.mark.parametrize(
+    ("container_css", "max_per_container"),
+    [
+        (".c{container-type:inline-size}", 4),
+        (".c{container-type:size;height:50%}", 2),
+    ],
+)
+def test_container_nested_column_wrap_builds_linear(
+    monkeypatch: pytest.MonkeyPatch, container_css: str, max_per_container: int
+) -> None:
+    from fastenough.renderer.layout import block as block_mod
+
+    orig_build = block_mod.build_container_subtree
+    counts: list[int] = []
+    for depth in (4, 8, 16):
+        doc = dom.parse(_nested_column_wrap_html(depth, container_css))
+        calls = 0
+
+        def counting_build(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return orig_build(*args, **kwargs)
+
+        monkeypatch.setattr(block_mod, "build_container_subtree", counting_build)
+        renderer.Page(doc, viewport_width=800, viewport_height=600).layout()
+        counts.append(calls)
+        assert calls <= max_per_container * depth
+    assert counts[2] <= counts[0] * 5

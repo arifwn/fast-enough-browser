@@ -1675,9 +1675,13 @@ def layout_table_wrapper(
 
             c_key = (id(cell.box), cell.content_w, None)
             cached = cell_cache.get(c_key)
-            if cached is not None:
+            if cached is not None and (
+                ctx.deferred is None or ctx.ensure_frame_valid(cached[0])
+            ):
                 cframe, ch_val, bl_val = cached
             else:
+                if cached is not None:
+                    del cell_cache[c_key]
                 cell.box.padding = Edges(cell.pad_t, cell.pad_r, cell.pad_b, cell.pad_l)
                 cell.box.border = Edges(cell.bor_t, cell.bor_r, cell.bor_b, cell.bor_l)
                 cframe = yield frame_fn(

@@ -1750,6 +1750,7 @@ class StyleResolver:
         # rule container chains, and per-resolver container lookup/eval caches.
         self._container_sizes = container_sizes
         self._container_size_cache = {}
+        self._container_dep_sink: set[Any] | None = None
         self._rule_containers = {}
         self._container_ancestor_cache = {}
         self._container_caps_cache = {}
@@ -4747,7 +4748,10 @@ class StyleResolver:
         subkey = (name, req_mask)
         per = cache.get(candidate)
         if per is not None and subkey in per:
-            return per[subkey]
+            hit = per[subkey]
+            if hit is not None and self._container_dep_sink is not None:
+                self._container_dep_sink.add(hit)
+            return hit
         cur = self._nearest_any_container(candidate)
         if cur is None:
             if per is None:
@@ -4779,6 +4783,8 @@ class StyleResolver:
                 cache[node] = {subkey: found}
             else:
                 nper[subkey] = found
+        if found is not None and self._container_dep_sink is not None:
+            self._container_dep_sink.add(found)
         return found
 
     def _container_unit_lookup(self, element, pseudo_element):

@@ -2076,10 +2076,10 @@ def layout_grid_container(
     )
 
     if not items:
-        st.content_h = (
-            container_def_h
-            if container_def_h is not None
-            else _clamp(0.0, st.min_h, st.max_h)
+        st.content_h = _clamp(
+            container_def_h if container_def_h is not None else 0.0,
+            st.min_h,
+            st.max_h,
         )
         if col_defs or row_defs:
             sized_cols = _size_tracks(

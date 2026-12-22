@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from fastenough import css, dom
 from fastenough.renderer import (
     CellMeasurer,
@@ -421,3 +423,356 @@ def test_paint_and_display_list_with_deferred_container():
     assert tuple(rgba[off : off + 4]) == (255, 0, 0, 255)
     off2 = (5 * 100 + 25) * 4
     assert tuple(rgba[off2 : off2 + 4]) == (238, 238, 238, 255)
+
+
+# -- Phase 1: column-wrap flex and inline-size containers (11c-3) ------------
+
+
+def test_column_wrap_flex_inline_size_container_geometry():
+    html = """<!doctype html><style>
+    #f{display:flex;flex-direction:column;flex-wrap:wrap;width:300px;margin-top:100px;margin-left:50px}
+    #c{container-type:inline-size;border:1px solid black}
+    #k{height:20px;border:1px solid black;margin:1px 2cqw}
+    #k2{height:10px}
+    </style>
+    <div id="f"><div id="c"><div id="k"></div><div id="k2"></div></div></div>"""
+    page = Page(dom.parse(html), viewport_width=1000, viewport_height=613)
+    root = page.layout()
+    by_id = _by_id(root)
+    assert (
+        by_id["f"].border_box.x,
+        by_id["f"].border_box.y,
+        by_id["f"].border_box.width,
+        by_id["f"].border_box.height,
+    ) == pytest.approx((58.0, 100.0, 300.0, 36.0))
+    assert (
+        by_id["c"].border_box.x,
+        by_id["c"].border_box.y,
+        by_id["c"].border_box.width,
+        by_id["c"].border_box.height,
+    ) == pytest.approx((58.0, 100.0, 300.0, 36.0))
+    assert (
+        by_id["k"].border_box.x,
+        by_id["k"].border_box.y,
+        by_id["k"].border_box.width,
+        by_id["k"].border_box.height,
+    ) == pytest.approx((64.96, 102.0, 286.08, 22.0))
+    assert (
+        by_id["k2"].border_box.x,
+        by_id["k2"].border_box.y,
+        by_id["k2"].border_box.width,
+        by_id["k2"].border_box.height,
+    ) == pytest.approx((59.0, 125.0, 298.0, 10.0))
+
+    # Raster backend paints #k inside #c at the stretched position (not at x=1).
+    raster_html = html.replace(
+        "#k{height:20px;border:1px solid black;margin:1px 2cqw}",
+        "#k{height:20px;border:1px solid black;margin:1px 2cqw;background:rgb(255,0,0)}",
+    )
+    buf = RasterBackend(400, 200)
+    Page(dom.parse(raster_html), viewport_width=1000, viewport_height=613).paint(buf)
+    rgba = buf.to_image().rgba
+    # (100, 110) is well inside #k's 286.08px stretched box, while (10, 10) is white.
+    inside = (110 * 400 + 100) * 4
+    assert tuple(rgba[inside : inside + 4]) == (255, 0, 0, 255)
+    outside = (10 * 400 + 10) * 4
+    assert tuple(rgba[outside : outside + 4]) == (255, 255, 255, 255)
+
+    # Text mode renders the stretched child inside the container.
+    text_html = """<!doctype html><style>
+    body{margin:0}
+    #f{display:flex;flex-direction:column;flex-wrap:wrap;width:320px}
+    #c{container-type:inline-size;border:8px solid black}
+    #k{height:16px;margin:0 10cqw}
+    </style><div id="f"><div id="c"><div id="k">hello</div></div></div>"""
+    text_page = Page(dom.parse(text_html), viewport_width=640, viewport_height=480)
+    grid = TextBackend(columns=80).render(text_page)
+    text_root = text_page.layout(width=640.0, measurer=CellMeasurer())
+    t_ids = _by_id(text_root)
+    assert t_ids["k"].border_box.width > 200.0
+    assert "hello" in grid.to_string()
+
+
+def test_column_wrap_flex_nested_and_stretch_and_outer_dep():
+    nested_html = """<!doctype html><style>
+    body{margin:0}
+    .f{display:flex;flex-direction:column;flex-wrap:wrap;width:400px;height:300px}
+    .c{container-type:inline-size}
+    .k{height:10px;width:50cqi}
+    </style>
+    <div class="f"><div id="c1" class="c"><div id="k1" class="k"></div>
+      <div class="f" style="width:auto;height:200px"><div id="c2" class="c"><div id="k2" class="k"></div></div></div>
+    </div></div>"""
+    _, by_id = _layout_ids(nested_html, width=800, height=600)
+    assert by_id["c1"].border_box.width == 400.0
+    assert by_id["k1"].border_box.width == 200.0
+    assert by_id["c2"].border_box.width == 400.0
+    assert by_id["k2"].border_box.width == 200.0
+
+    stretch_html = """<!doctype html><style>
+    body{margin:0}
+    #f{display:flex;flex-direction:column;flex-wrap:wrap;align-items:stretch;width:300px}
+    #c{container-type:inline-size;border:1px solid black}
+    #k{height:20px;margin:1px 2cqw}
+    </style><div id="f"><div id="c"><div id="k"></div></div></div>"""
+    _, s_ids = _layout_ids(stretch_html, width=800, height=600)
+    assert s_ids["c"].border_box.width == 300.0
+    assert s_ids["k"].border_box.x == pytest.approx(1.0 + 5.96)
+    assert s_ids["k"].border_box.width == pytest.approx(298.0 - 2 * 5.96)
+
+    # Outer named container size changes must invalidate inner subtree cache hits.
+    outer_dep_html = """<!doctype html><style>
+    body{margin:0}
+    #f{display:flex;flex-direction:column;flex-wrap:wrap;width:300px;height:400px}
+    #c1{container-type:inline-size;container-name:outer}
+    #c2{container-type:inline-size}
+    #k{height:10px;width:10px}
+    @container outer (width > 100px){#k{width:77px}}
+    </style><div id="f"><div id="c1"><div id="c2"><div id="k"></div></div></div></div>"""
+    _, o_ids = _layout_ids(outer_dep_html, width=800, height=600)
+    assert o_ids["k"].border_box.width == 77.0
+
+
+# -- Phase 2: auto-height size container block size (11c-3) ------------------
+
+
+@pytest.mark.parametrize(
+    ("body_html", "expected_c_h", "expected_k_w", "expected_k_h"),
+    [
+        (
+            (
+                '<div id="c" class="s" style="display:grid;grid-template-rows:40px 30px">'
+                '<div id="k" class="k"></div></div>'
+            ),
+            70.0,
+            10.0,
+            0.0,
+        ),
+        (
+            (
+                '<div id="c" class="s" style="display:grid;grid-template-rows:40px;min-height:100px">'
+                '<div id="k" class="k"></div></div>'
+            ),
+            100.0,
+            10.0,
+            0.0,
+        ),
+        (
+            (
+                '<div id="c" class="s" style="display:grid;grid-template-rows:40px;max-height:20px">'
+                '<div id="k" class="k"></div></div>'
+            ),
+            20.0,
+            10.0,
+            0.0,
+        ),
+        (
+            (
+                '<div id="c" class="s" style="display:grid;grid-template-rows:40px">'
+                '<div id="k" class="k q"></div></div>'
+            ),
+            40.0,
+            10.0,
+            0.0,
+        ),
+        (
+            (
+                '<div id="c" class="s" style="display:flex;min-height:80px">'
+                '<div id="k" class="k"></div></div>'
+            ),
+            80.0,
+            10.0,
+            0.0,
+        ),
+        (
+            (
+                '<div id="c" class="s" style="min-height:80px">'
+                '<div id="k" class="k"></div></div>'
+            ),
+            80.0,
+            10.0,
+            0.0,
+        ),
+        (
+            (
+                '<div><div id="c" class="s" style="height:50%;min-height:30px">'
+                '<div id="k" class="k"></div></div></div>'
+            ),
+            30.0,
+            10.0,
+            0.0,
+        ),
+        (
+            (
+                '<div id="c" class="s" style="height:50px;min-height:80px">'
+                '<div id="k" class="k"></div></div>'
+            ),
+            80.0,
+            10.0,
+            40.0,
+        ),
+        (
+            (
+                '<div id="c" class="s" style="height:200px;max-height:20px">'
+                '<div id="k" class="k"></div></div>'
+            ),
+            20.0,
+            10.0,
+            10.0,
+        ),
+        (
+            (
+                '<div id="c" class="s" style="display:grid;height:60px">'
+                '<div id="k" class="k"></div></div>'
+            ),
+            60.0,
+            10.0,
+            30.0,
+        ),
+        (
+            (
+                '<div id="c" class="s" style="aspect-ratio:2;width:200px">'
+                '<div id="k" class="k"></div></div>'
+            ),
+            100.0,
+            10.0,
+            50.0,
+        ),
+        (
+            (
+                '<div id="c" class="s" style="display:grid;aspect-ratio:2;width:200px">'
+                '<div id="k" class="k"></div></div>'
+            ),
+            100.0,
+            10.0,
+            50.0,
+        ),
+        (
+            (
+                '<div style="display:flex;height:120px">'
+                '<div id="c" class="s" style="display:grid">'
+                '<div id="k" class="k"></div></div></div>'
+            ),
+            120.0,
+            10.0,
+            60.0,
+        ),
+        (
+            (
+                '<div style="display:grid;grid-template-rows:90px">'
+                '<div id="c" class="s">'
+                '<div id="k" class="k"></div></div></div>'
+            ),
+            90.0,
+            10.0,
+            45.0,
+        ),
+        (
+            (
+                '<div id="c" class="s" style="position:absolute;top:300px;bottom:100px">'
+                '<div id="k" class="k"></div></div>'
+            ),
+            213.0,
+            10.0,
+            106.5,
+        ),
+        (
+            (
+                '<div style="display:flex;flex-direction:column;height:200px">'
+                '<div id="c" class="s" style="flex:1">'
+                '<div id="k" class="k"></div></div></div>'
+            ),
+            200.0,
+            10.0,
+            100.0,
+        ),
+        (
+            (
+                '<div style="display:flex;flex-direction:column;height:200px">'
+                '<div id="c" class="s" style="min-height:60px">'
+                '<div id="k" class="k"></div></div></div>'
+            ),
+            60.0,
+            10.0,
+            30.0,
+        ),
+    ],
+)
+def test_size_container_query_block_size_chrome_table(
+    body_html: str,
+    expected_c_h: float,
+    expected_k_w: float,
+    expected_k_h: float,
+):
+    html = f"""<!doctype html><style>
+    body{{margin:8px}}
+    .s{{container-type:size}}
+    .k{{height:50cqh;width:10px}}
+    @container (min-height: 30px) {{ .q {{ width: 77px; }} }}
+    </style>{body_html}"""
+    _, by_id = _layout_ids(html, width=1000, height=613)
+    assert by_id["c"].border_box.height == pytest.approx(expected_c_h)
+    assert by_id["k"].border_box.width == pytest.approx(expected_k_w)
+    assert by_id["k"].border_box.height == pytest.approx(expected_k_h)
+
+
+# -- Phase 3: size-contained grid automatic minimum size in flex (11c-3) -----
+
+
+def test_size_contained_grid_flex_min_width_and_intrinsic():
+    html = """<!doctype html><style>
+    body{margin:0}
+    .row{display:flex;width:60px}
+    .it{flex:1;width:178px}
+    </style>
+    <div class="row"><div id="g_size" class="it" style="display:grid;container-type:size;grid-template-columns:100px;height:10px"></div></div>
+    <div class="row"><div id="g_none" class="it" style="display:grid;grid-template-columns:100px;height:10px"></div></div>
+    <div class="row"><div id="g_inline_pad" class="it" style="display:grid;container-type:inline-size;grid-template-columns:100px;height:10px;padding:0 7px"></div></div>
+    <div class="row"><div id="g_inline_auto" class="it" style="display:grid;container-type:inline-size;grid-template-columns:100px auto"></div></div>
+    <div class="row"><div id="blk_inline" class="it" style="container-type:inline-size;height:10px"></div></div>
+    <div id="flt_size" style="float:left;display:grid;container-type:size;grid-template-columns:100px;height:10px"><div style="width:40px"></div></div>
+    <div style="clear:both"></div>
+    <div id="igrid_size" style="display:inline-grid;container-type:size;grid-template-columns:100px;height:10px"><div style="width:40px"></div></div>
+    <div id="ib_wrap" style="display:inline-block"><div style="display:grid;container-type:size;grid-template-columns:100px;height:10px"><div style="width:40px"></div></div></div>
+    """
+    _, by_id = _layout_ids(html, width=600, height=400)
+    assert by_id["g_size"].border_box.width == 60.0
+    assert by_id["g_none"].border_box.width == 100.0
+    assert by_id["g_inline_pad"].border_box.width == 114.0
+    assert by_id["g_inline_auto"].border_box.width == 100.0
+    assert by_id["blk_inline"].border_box.width == 60.0
+    assert by_id["flt_size"].border_box.width == 100.0
+    assert by_id["igrid_size"].border_box.width == 100.0
+    assert by_id["ib_wrap"].border_box.width == 100.0
+
+
+# -- Phase 4: empty flex and grid min-height / max-height (11c-3) ------------
+
+
+@pytest.mark.parametrize(
+    ("style", "expected_h"),
+    [
+        ("display:flex;height:10px;min-height:50px", 50.0),
+        ("display:flex;flex-direction:column;height:10px;min-height:50px", 50.0),
+        ("display:inline-flex;width:30px;height:10px;min-height:50px", 50.0),
+        ("display:grid;height:10px;min-height:50px", 50.0),
+        ("display:flex;height:100px;max-height:30px", 30.0),
+        ("display:grid;height:100px;max-height:30px", 30.0),
+        ("display:flex;height:100px;max-height:30px;min-height:40px", 40.0),
+        (
+            "display:flex;box-sizing:border-box;height:3.6px;min-height:37px;border:3px solid",
+            37.0,
+        ),
+        ("display:block;height:10px;min-height:50px", 50.0),
+        ("display:block;height:100px;max-height:30px", 30.0),
+        ("display:block;height:100px;max-height:30px;min-height:40px", 40.0),
+        (
+            "display:block;box-sizing:border-box;height:3.6px;min-height:37px;border:3px solid",
+            37.0,
+        ),
+    ],
+)
+def test_empty_flex_grid_and_block_min_max_height(style: str, expected_h: float):
+    html = f'<!doctype html><style>body{{margin:0}}</style><div id="t" style="{style}"></div>'
+    _, by_id = _layout_ids(html, width=400, height=400)
+    assert by_id["t"].border_box.height == pytest.approx(expected_h)
