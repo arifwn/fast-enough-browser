@@ -49,9 +49,8 @@
  *   unsupported, such as the pseudo-element ones, are kept as they are; the
  *   stylesheet loader drops them, as a browser would, and they start matching
  *   when the selector engine grows.
- * - @namespace is left out. The renderer has no SVG or MathML user-agent
- *   sheet and relies on these rules matching by name, for example to hide the
- *   style, title and script elements of inline SVG.
+ * - @namespace is left out. SVG rules below use SVG-only element names where
+ *   possible; shared names (style, title, script) are already hidden above.
  * - @media blocks are evaluated against the resolver's media context;
  *   (scripting) is false in this browser, so the noscript rule below does not
  *   apply yet.
@@ -74,6 +73,9 @@ noframes, param, rp, script, style, template, title {
 }
 embed[hidden] { display: inline; height: 0; width: 0; }
 input[type=hidden i] { display: none !important; }
+svg:not(:root) { overflow: hidden; }
+defs, clipPath, mask, marker, pattern, linearGradient, radialGradient, symbol,
+desc, metadata { display: none; }
 @media (scripting) {
   noscript { display: none !important; }
 }

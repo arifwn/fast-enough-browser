@@ -846,7 +846,7 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
             ):
                 dropped[declaration.name] += 1
 
-    assert total == 308
+    assert total == 310
     assert sum(dropped.values()) == 6
     # Step 9a made ten of the 23 previously dropped declarations valid:
     # cursor (line 170), outline (171), the three align-content values
@@ -864,7 +864,8 @@ def test_the_user_agent_sheet_drops_only_unsupported_declarations():
     # user-agent parser, so the dropped count stays 6. Renderer step 6c-2
     # added 38 form control declarations (227 -> 265), all valid. Step 6c-3
     # added 36 more (265 -> 301), all valid. Step 6c-4 gave
-    # progress and meter their vertical-align (307 -> 308).
+    # progress and meter their vertical-align (307 -> 308). SVG step 6e-1
+    # adds two valid declarations for the SVG overflow and hidden-element rules.
     assert sorted(dropped) == [
         "contain",
         "contain-intrinsic-size",

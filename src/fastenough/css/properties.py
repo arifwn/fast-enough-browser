@@ -864,6 +864,126 @@ def _parse_opacity(items):
     return None
 
 
+def _svg_keywords(*names):
+    return _keyword_set(*names)
+
+
+def _parse_svg_paint(items):
+    """SVG paint, retaining URL fallbacks as a small immutable tuple."""
+    parts = _significant(items)
+    if len(parts) == 1 and isinstance(parts[0], tokenizer.IdentToken):
+        word = _ascii_lower(parts[0].value)
+        if word in {"none", "context-fill", "context-stroke"}:
+            return word
+    if len(parts) == 1:
+        color = values.parse_color(parts)
+        if color is not None:
+            return color
+    parsed_url = values.parse_image(parts[:1]) if parts else None
+    if isinstance(parsed_url, values.URL):
+        url = parsed_url
+        if len(parts) == 1:
+            return (url, None)
+        if (
+            len(parts) == 2
+            and isinstance(parts[1], tokenizer.IdentToken)
+            and _ascii_lower(parts[1].value) == "none"
+        ):
+            return (url, "none")
+        color = values.parse_color(parts[1:])
+        return (url, color) if color is not None else None
+    return None
+
+
+def _compute_svg_paint(value, context):
+    if isinstance(value, tuple):
+        url, fallback = value
+        if fallback not in (None, "none"):
+            fallback = _compute_color(fallback, context)
+        return (url, fallback)
+    if isinstance(value, str):
+        return value
+    return _compute_color(value, context)
+
+
+def _parse_svg_number(items):
+    value = _single(items)
+    if isinstance(value, tokenizer.NumberToken) and value.value >= 1:
+        return value.value
+    return None
+
+
+def _parse_paint_order(items):
+    parts = _significant(items)
+    if len(parts) == 1 and isinstance(parts[0], tokenizer.IdentToken):
+        name = _ascii_lower(parts[0].value)
+        if name == "normal":
+            return "normal"
+    if not parts or len(parts) > 3:
+        return None
+    names = []
+    for part in parts:
+        if not isinstance(part, tokenizer.IdentToken):
+            return None
+        name = _ascii_lower(part.value)
+        if name not in ("fill", "stroke", "markers") or name in names:
+            return None
+        names.append(name)
+    return tuple(names)
+
+
+def _parse_marker(items):
+    value = _parse_svg_paint(items)
+    return (
+        None
+        if value is None
+        else {name: value for name in ("marker-start", "marker-mid", "marker-end")}
+    )
+
+
+def _parse_svg_dasharray(items):
+    parts = _significant(items)
+    if (
+        len(parts) == 1
+        and isinstance(parts[0], tokenizer.IdentToken)
+        and _ascii_lower(parts[0].value) == "none"
+    ):
+        return "none"
+    if not parts:
+        return None
+    result = []
+    for part in parts:
+        if isinstance(part, tokenizer.NumberToken):
+            if part.value < 0:
+                return None
+            result.append(part.value)
+        else:
+            value = values.parse_length_percentage([part])
+            if value is None or (isinstance(value, values.Length) and value.value < 0):
+                return None
+            result.append(value)
+    return tuple(result)
+
+
+def _parse_svg_d(items):
+    parts = _significant(items)
+    if (
+        len(parts) == 1
+        and isinstance(parts[0], tokenizer.IdentToken)
+        and _ascii_lower(parts[0].value) == "none"
+    ):
+        return "none"
+    if (
+        len(parts) == 1
+        and isinstance(parts[0], parser.Function)
+        and _ascii_lower(parts[0].name) == "path"
+    ):
+        args = _significant(parts[0].arguments)
+        if len(args) == 1 and isinstance(args[0], tokenizer.StringToken):
+            return ("path", args[0].value)
+    return None
+
+
 # The pointer-events keyword set of CSS UI 4: the SVG 2 variant of the
 # property (visiblePainted, fill, stroke and friends) is a different
 # grammar for a different element model, and stays unsupported.
@@ -5631,6 +5751,148 @@ def _build_longhands():
 
     # Roadmap step 9a: the common properties.
     add(_property("opacity", False, 1.0, _parse_opacity, _compute_opacity))
+    # SVG 2 presentation properties. These values are consumed by the later
+    # SVG renderer step; the CSS layer owns their syntax and inheritance.
+    add(
+        _property(
+            "fill", True, values.Color(0, 0, 0), _parse_svg_paint, _compute_svg_paint
+        )
+    )
+    add(_property("stroke", True, "none", _parse_svg_paint, _compute_svg_paint))
+    for name in ("fill-opacity", "stroke-opacity", "stop-opacity", "flood-opacity"):
+        add(
+            _property(
+                name,
+                name in ("fill-opacity", "stroke-opacity"),
+                1.0,
+                _parse_opacity,
+                _compute_opacity,
+            )
+        )
+    for name, initial, keywords, inherited in (
+        ("fill-rule", "nonzero", ("nonzero", "evenodd"), True),
+        ("clip-rule", "nonzero", ("nonzero", "evenodd"), True),
+        ("stroke-linecap", "butt", ("butt", "round", "square"), True),
+        (
+            "stroke-linejoin",
+            "miter",
+            ("miter", "miter-clip", "round", "bevel", "arcs"),
+            True,
+        ),
+        ("vector-effect", "none", ("none", "non-scaling-stroke"), True),
+        ("color-interpolation", "srgb", ("auto", "srgb", "linearrgb"), True),
+        (
+            "color-interpolation-filters",
+            "linearrgb",
+            ("auto", "srgb", "linearrgb"),
+            True,
+        ),
+        (
+            "shape-rendering",
+            "auto",
+            ("auto", "optimizespeed", "crispedges", "geometricprecision"),
+            True,
+        ),
+        (
+            "text-rendering",
+            "auto",
+            ("auto", "optimizespeed", "optimizelegibility", "geometricprecision"),
+            True,
+        ),
+        (
+            "dominant-baseline",
+            "auto",
+            (
+                "auto",
+                "use-script",
+                "no-change",
+                "reset-size",
+                "ideographic",
+                "alphabetic",
+                "hanging",
+                "mathematical",
+                "central",
+                "middle",
+                "text-before-edge",
+                "text-after-edge",
+            ),
+            True,
+        ),
+        (
+            "alignment-baseline",
+            "baseline",
+            (
+                "baseline",
+                "文字-top",
+                "文字-bottom",
+                "sub",
+                "super",
+                "top",
+                "text-top",
+                "middle",
+                "central",
+                "bottom",
+                "text-bottom",
+                "ideographic",
+                "alphabetic",
+                "hanging",
+                "mathematical",
+            ),
+            False,
+        ),
+        ("text-anchor", "start", ("start", "middle", "end"), True),
+    ):
+        add(_property(name, inherited, initial, _keyword_set(*keywords)))
+    add(
+        _property(
+            "stroke-width",
+            True,
+            values.Length(1, "px"),
+            _length_percentage(allow_negative=False),
+            _compute_length_percentage,
+        )
+    )
+    add(
+        _property(
+            "stroke-dashoffset",
+            True,
+            values.Length(0, "px"),
+            _length_percentage(),
+            _compute_length_percentage,
+        )
+    )
+    add(_property("stroke-miterlimit", True, 4.0, _parse_svg_number, _compute_number))
+    add(_property("stroke-dasharray", True, "none", _parse_svg_dasharray))
+    add(_property("paint-order", True, "normal", _parse_paint_order))
+    add(
+        _property(
+            "baseline-shift",
+            True,
+            "baseline",
+            _length_percentage(keywords=("baseline", "sub", "super")),
+            _compute_length_percentage,
+        )
+    )
+    for name in ("stop-color", "flood-color", "lighting-color"):
+        initial = (
+            values.Color(0, 0, 0)
+            if name != "lighting-color"
+            else values.Color(255, 255, 255)
+        )
+        add(_property(name, False, initial, _parse_color_value, _compute_own_color))
+    for name in ("cx", "cy", "r", "rx", "ry", "x", "y"):
+        add(
+            _property(
+                name,
+                False,
+                "auto" if name in ("rx", "ry") else values.Length(0, "px"),
+                _length_percentage(allow_auto=name in ("rx", "ry")),
+                _compute_length_percentage,
+            )
+        )
+    add(_property("d", False, "none", _parse_svg_d))
+    for name in ("marker-start", "marker-mid", "marker-end"):
+        add(_property(name, True, "none", _parse_svg_paint, _compute_svg_paint))
     add(_property("z-index", False, "auto", _parse_z_index, _compute_integer))
     add(_property("pointer-events", True, "auto", _keyword_set(*_POINTER_EVENTS)))
     add(_property("cursor", True, "auto", _parse_cursor, _compute_cursor))
@@ -8003,6 +8265,9 @@ def _build_shorthands():
             )
         shorthands[name] = Shorthand(name, tuple(names), _border_shorthand(sides))
 
+    shorthands["marker"] = Shorthand(
+        "marker", ("marker-start", "marker-mid", "marker-end"), _parse_marker
+    )
     shorthands["mask"] = Shorthand(
         "mask",
         (

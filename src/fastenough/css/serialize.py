@@ -1667,6 +1667,26 @@ def serialize_specified(name: str, value: Any) -> str:
     if isinstance(value, values.IMAGE_TYPES):
         return _image_text(value, computed=False)
     if isinstance(value, tuple):
+        if name == "paint-order":
+            return " ".join(value)
+        if name == "stroke-dasharray":
+            return " ".join(_single_value_text(item) for item in value)
+        if (
+            name in ("fill", "stroke", "marker-start", "marker-mid", "marker-end")
+            and len(value) == 2
+            and isinstance(value[0], values.URL)
+        ):
+            fallback = (
+                ""
+                if value[1] is None
+                else " "
+                + (
+                    value[1]
+                    if isinstance(value[1], str)
+                    else values.serialize_color(value[1])
+                )
+            )
+            return "url(" + serialize_string(value[0].value) + ")" + fallback
         if name in _TRANSITION_ANIMATION_LONGHANDS:
             return _transition_animation_list_text(name, value, computed=False)
         if name == "transform":
@@ -1801,6 +1821,10 @@ def serialize_computed(name: str, value: Any) -> str:
     if isinstance(value, values.IMAGE_TYPES):
         return _image_text(value, computed=True)
     if isinstance(value, tuple):
+        if name == "paint-order":
+            return " ".join(value)
+        if name == "stroke-dasharray":
+            return " ".join(serialize_computed("stroke-width", item) for item in value)
         if name in _TRANSITION_ANIMATION_LONGHANDS:
             return _transition_animation_list_text(name, value, computed=True)
         if name == "transform":

@@ -276,7 +276,12 @@ def presentational_hints(element) -> tuple[tuple[str, str], ...] | None:
     wins, like a later declaration in one rule.
     """
     name = element.local_name
-    if name not in HINT_ELEMENTS or element_namespace(element) != HTML_NAMESPACE:
+    namespace = element_namespace(element)
+    if namespace != HTML_NAMESPACE:
+        if namespace != "http://www.w3.org/2000/svg":
+            return None
+        return _svg_hints(element, name)
+    if name not in HINT_ELEMENTS:
         return None
     hints = []
     if name in ("td", "th"):
@@ -434,4 +439,195 @@ def presentational_hints(element) -> tuple[tuple[str, str], ...] | None:
         _add_dimension(hints, element, "height", ("height",))
         if name in ("img", "video") or image_button:
             _add_aspect_ratio(hints, element)
+    return tuple(hints) if hints else None
+
+
+_SVG_PRESENTATION = frozenset(
+    [
+        "alignment-baseline",
+        "baseline-shift",
+        "clip-path",
+        "clip-rule",
+        "color",
+        "color-interpolation",
+        "color-interpolation-filters",
+        "color-rendering",
+        "cursor",
+        "direction",
+        "display",
+        "dominant-baseline",
+        "fill",
+        "fill-opacity",
+        "fill-rule",
+        "filter",
+        "flood-color",
+        "flood-opacity",
+        "font-family",
+        "font-size",
+        "font-size-adjust",
+        "font-stretch",
+        "font-style",
+        "font-variant",
+        "font-weight",
+        "image-rendering",
+        "letter-spacing",
+        "lighting-color",
+        "marker-end",
+        "marker-mid",
+        "marker-start",
+        "mask",
+        "opacity",
+        "overflow",
+        "paint-order",
+        "pointer-events",
+        "shape-rendering",
+        "stop-color",
+        "stop-opacity",
+        "stroke",
+        "stroke-dasharray",
+        "stroke-dashoffset",
+        "stroke-linecap",
+        "stroke-linejoin",
+        "stroke-miterlimit",
+        "stroke-opacity",
+        "stroke-width",
+        "text-anchor",
+        "text-decoration",
+        "text-rendering",
+        "transform",
+        "transform-origin",
+        "unicode-bidi",
+        "vector-effect",
+        "visibility",
+        "word-spacing",
+        "writing-mode",
+    ]
+)
+_SVG_GEOMETRY = {
+    "circle": {"cx", "cy", "r"},
+    "ellipse": {"cx", "cy", "rx", "ry"},
+    "rect": {"x", "y", "width", "height", "rx", "ry"},
+    "image": {"x", "y", "width", "height"},
+    "svg": {"x", "y", "width", "height"},
+    "use": {"x", "y", "width", "height"},
+    "foreignObject": {"x", "y", "width", "height"},
+    "line": {"x1", "y1", "x2", "y2"},
+    "text": {"x", "y"},
+    "tspan": {"x", "y"},
+    "textPath": {"x", "y"},
+    "path": {"d"},
+}
+
+
+def _svg_hints(element, name):
+    from . import properties
+
+    hints = []
+    names = _SVG_PRESENTATION | _SVG_GEOMETRY.get(name, set())
+    if name in ("linearGradient", "radialGradient"):
+        names |= {
+            "x1",
+            "y1",
+            "x2",
+            "y2",
+            "cx",
+            "cy",
+            "r",
+            "fx",
+            "fy",
+            "fr",
+            "gradientTransform",
+            "gradientUnits",
+            "spreadMethod",
+        }
+    if name == "stop":
+        names |= {"offset"}
+    if name == "marker":
+        names |= {
+            "markerWidth",
+            "markerHeight",
+            "refX",
+            "refY",
+            "orient",
+            "markerUnits",
+        }
+    if name in ("pattern",):
+        names |= {
+            "x",
+            "y",
+            "width",
+            "height",
+            "patternTransform",
+            "patternUnits",
+            "patternContentUnits",
+        }
+    if name in (
+        "filter",
+        "feGaussianBlur",
+        "feOffset",
+        "feFlood",
+        "feColorMatrix",
+        "feBlend",
+        "feComposite",
+        "feMerge",
+        "feMorphology",
+    ):
+        names |= {
+            "x",
+            "y",
+            "width",
+            "height",
+            "result",
+            "in",
+            "in2",
+            "stdDeviation",
+            "dx",
+            "dy",
+            "values",
+            "type",
+            "operator",
+            "radius",
+            "mode",
+        }
+    for prop in names:
+        raw = element.get_attribute(prop)
+        if raw is None:
+            continue
+        if prop == "transform":
+            # SVG transform attributes accept unitless angles and comma/space
+            # separators. CSS transform functions use angle units.
+            import re
+
+            cooked = re.sub(
+                r"rotate\(\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))", r"rotate(\1deg", raw
+            )
+            raw = cooked
+        elif prop in {
+            "x",
+            "y",
+            "cx",
+            "cy",
+            "r",
+            "rx",
+            "ry",
+            "x1",
+            "y1",
+            "x2",
+            "y2",
+            "fx",
+            "fy",
+            "fr",
+            "width",
+            "height",
+            "stroke-width",
+            "stroke-dashoffset",
+        }:
+            import re
+
+            raw = re.sub(
+                r"(?<![\w.])([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?![\w.%])", r"\1px", raw
+            )
+        parsed = properties.parse_declaration(prop, raw)
+        if parsed is not None:
+            hints.append((prop, raw))
     return tuple(hints) if hints else None
