@@ -643,8 +643,10 @@ def test_scope_nested_in_style_rule_inside_scope_binds_amp_to_style_rule(css_tex
 
 def test_scoped_unscoped_arguments_share_memo_while_scoped_arguments_isolate():
     # `:has(> .q)`, `:is(...)`, `:not(...)`, `of S` that never read :scope/&
-    # must store single-element memo entries without id(scope); arguments that
-    # do read `:scope` (`:has(:scope > .q)`) must stay keyed per root.
+    # must store single-element memo entries without id(scope), and so must an
+    # argument whose only reader is its first compound (`:has(:scope > .q)`,
+    # answered from the root alone). Any other argument that reads `:scope`
+    # (`:has(:is(:scope) > .q)`) must stay keyed per root.
     css_text = """
     @scope (div) {
       :scope:has(> .q) .y { color: red; }
@@ -693,10 +695,17 @@ def test_scoped_unscoped_arguments_share_memo_while_scoped_arguments_isolate():
     ]
     assert has_unscoped
     assert not any(len(k) > 4 for k in has_unscoped)
-    assert has_scoped
+    assert not has_scoped
     assert inner_unscoped
     assert not inner_scoped
     assert not nth_of_scoped
+
+    doc, resolver = _resolve(
+        "@scope (div) { .x:has(:is(:scope) > .q) .y { color: red; } }", html
+    )
+    resolver.computed_style(doc.query_selector("#leaf"))
+    keys = [k for k in resolver._selector_cache if isinstance(k, tuple)]
+    assert any(k[0] == "has" and len(k) == 5 for k in keys)
 
     # Now make #r1 also have > .q (so root-guarded nested @scope and :has(:scope > .q)
     # distinguish roots):
@@ -728,3 +737,113 @@ def test_scoped_unscoped_arguments_share_memo_while_scoped_arguments_isolate():
     assert len(matched) == 1
     assert matched[0].proximity == 2
     assert res3.computed_style(doc3.query_selector("#hit"))["color"] == RED
+
+
+# -- :has(:scope ...) --------------------------------------------------------
+
+_ANCHORED_HTML = """<!DOCTYPE html><body>
+<div id=r1 class=a><p id=y1 class=y></p>
+  <div id=r2><p id=y2 class=y></p>
+    <div id=r3 class=a><p id=y3 class=y></p><p class=z></p>
+      <div id=r4><p id=y4 class=y></p>
+        <div id=r5><p id=y5 class=y></p></div>
+        <span class=z></span>
+      </div>
+      <span class=z></span>
+    </div>
+    <span></span><span class=z></span>
+  </div>
+</div>
+<div id=q1><div id=q2><p id=y6 class=y></p></div></div>
+</body>"""
+
+
+@pytest.mark.parametrize(
+    ("rule", "proximities"),
+    [
+        ("div:has(:scope > .z) .y", {"y2": 1, "y3": 1, "y4": 1, "y5": 2}),
+        ("div:has(:scope .z) .y", {"y2": 1, "y3": 1, "y4": 1, "y5": 2}),
+        ("div:has(:scope + .z) .y", {"y4": 1, "y5": 1}),
+        ("div:has(:scope ~ .z) .y", {"y3": 1, "y4": 1, "y5": 1}),
+        ("div:has(& > .z) .y", {"y2": 1, "y3": 1, "y4": 1, "y5": 2}),
+        (".a:has(:scope > .z) .y", {"y2": 1, "y3": 1, "y4": 1, "y5": 2}),
+        ("div:has(:scope.a > .z) .y", {"y3": 1, "y4": 2, "y5": 3}),
+        ("div:has(:scope > .no, :scope ~ .z) .y", {"y3": 1, "y4": 1, "y5": 1}),
+        ("div:has(:scope > .y):has(:scope + .z) .y", {"y4": 1, "y5": 1}),
+        ("body > div:has(:scope > .z) .y", {"y2": 1, "y3": 1, "y4": 1, "y5": 2}),
+        ("div:has(:scope > .z) > .y", {}),
+        ("div:has(:scope > .z) > div .y", {"y2": 1, "y3": 1, "y4": 1, "y5": 2}),
+        ("div:has(> :scope > .z) .y", {"y2": 1, "y3": 1, "y4": 1, "y5": 2}),
+        ("div:has(:scope > .z) .y::before", {"y2": 1, "y3": 1, "y4": 1, "y5": 2}),
+    ],
+)
+def test_has_reading_the_scoping_root_matches_and_proximity(rule, proximities):
+    doc = dom.parse(_ANCHORED_HTML)
+    sheet = css.parse_stylesheet(f"@scope (div) {{ {rule} {{ color: red }} }}")
+    resolver = css.StyleResolver(user_agent=(), author=sheet)
+    pseudo = "::before" if rule.endswith("::before") else None
+    found = {
+        element.id: matched[0].proximity
+        for element in doc.query_selector_all(".y")
+        if (matched := resolver.matched_rules(element, pseudo))
+    }
+    assert found == proximities
+
+
+def _elements(node):
+    for child in node.element_children():
+        yield child
+        yield from _elements(child)
+
+
+def _later_siblings(element):
+    element = element.next_element_sibling
+    while element is not None:
+        yield element
+        element = element.next_element_sibling
+
+
+@pytest.mark.parametrize("lead", ["", ">", "+", "~"])
+def test_anchored_has_relations_on_deep_and_wide_trees(lead):
+    """``:has(<lead> :scope > .z)`` against a naive reading of the relation.
+
+    The tree is deep enough for several jump pointer levels and wide enough
+    for the sibling position table.
+    """
+    doc = dom.parse("<!DOCTYPE html><body></body>")
+    body = doc.query_selector("body")
+    parent = body
+    for depth in range(70):
+        children = []
+        for index in range(45 if depth == 3 else 2):
+            child = doc.create_element("div")
+            if (depth + index) % 3 == 0:
+                z = doc.create_element("p")
+                z.set_attribute("class", "z")
+                child.append(z)
+            parent.append(child)
+            children.append(child)
+        parent = children[depth % 2]
+    elements = list(_elements(body))
+
+    def related(anchor, root):
+        if lead == ">":
+            return root.parent_element is anchor
+        if lead == "+":
+            return anchor.next_element_sibling is root
+        if lead == "~":
+            return root in _later_siblings(anchor)
+        node = root.parent_element
+        while node is not None and node is not anchor:
+            node = node.parent_element
+        return node is anchor
+
+    selector = css.selectors.compile(f":has({lead} :scope > .z)")
+    roots = [e for e in elements if e.query_selector(":scope > .z") is not None]
+    for root in [*roots[::7], elements[0], elements[-1]]:
+        has_z = root in roots
+        cache = {}
+        for anchor in elements:
+            assert selector.matches(anchor, cache, scope=root) == (
+                has_z and related(anchor, root)
+            )

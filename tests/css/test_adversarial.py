@@ -3085,3 +3085,65 @@ def test_style_query_5000_tokens_many_children_scales_linearly():
     large = measure(2_000)
     assert large < 0.5, f"5,000-token style() query x 2,000 children took {large:.2f}s"
     assert large < max(small, 0.02) * 6
+
+
+# -- :has(:scope ...) inside @scope ------------------------------------------
+
+
+def _has_scope_chain(depth: int, z_at: str, z_is_sibling: bool):
+    """Nested ``div``s, each with a ``p.y``, and ``.z`` children or siblings."""
+    doc = dom.parse("<!DOCTYPE html><body></body>")
+    parent = doc.query_selector("body")
+    subjects = []
+    for level in range(depth):
+        div = doc.create_element("div")
+        if level == 0:
+            div.set_attribute("class", "top")
+        parent.append(div)
+        subject = doc.create_element("p")
+        subject.set_attribute("class", "y")
+        div.append(subject)
+        subjects.append(subject)
+        if (
+            z_at == "all"
+            or (z_at == "top" and level < 3)
+            or (z_at == "middle" and level == depth // 2)
+        ):
+            z = doc.create_element("span")
+            z.set_attribute("class", "z")
+            # After the div, which is its previous sibling; else inside it.
+            (parent if z_is_sibling and level else div).append(z)
+        parent = div
+    return subjects
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "div:has(:scope > .z) .y",
+        "div:has(:scope .z) .y",
+        "div:has(:scope + .z) .y",
+        "div:has(:scope ~ .z) .y",
+        ".top:has(:scope > .z) .y",
+    ],
+)
+@pytest.mark.parametrize("z_at", ["all", "none", "top", "middle"])
+def test_scoped_has_reading_the_root_scales_linearly(rule, z_at):
+    sheet = css.parse_stylesheet(f"@scope (div) {{ {rule} {{ color: red }} }}")
+    sibling = "+" in rule or "~" in rule
+
+    def measure(depth: int) -> float:
+        subjects = _has_scope_chain(depth, z_at, sibling)
+
+        def run():
+            resolver = css.StyleResolver(user_agent=(), author=sheet)
+            matched = sum(bool(resolver.matched_rules(y)) for y in subjects)
+            assert bool(matched) == (z_at != "none")
+
+        return _best_time(run, runs=2)
+
+    small = measure(1_000)
+    large = measure(4_000)
+    assert large < 2.0, f"4,000-deep {rule} ({z_at}) took {large:.2f}s"
+    assert large < max(small, 0.02) * 7

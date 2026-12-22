@@ -100,3 +100,37 @@ def test_descendant_alignment_keywords_parse_and_serialize(keyword):
 )
 def test_descendant_alignment_ends_at_a_table(page, expected):
     assert _style("<!DOCTYPE html>" + page)["text-align"] == expected
+
+
+@pytest.mark.parametrize("doctype", ["<!DOCTYPE html>", ""])
+def test_id_and_class_case_in_both_modes(doctype):
+    """The resolver matches ``#ID``/``.Class`` exactly, or ignoring case in
+    quirks mode, for the subject, an ancestor and inside ``:not()``."""
+    document = dom.parse(
+        f"{doctype}<body><div id=Outer class=Box><p id=Item class='One Two'>x</p>"
+    )
+    rules = [
+        "#Item",
+        "#item",
+        ".Two",
+        ".two",
+        "#Outer p",
+        "#outer p",
+        ".Box > p",
+        ".box > p",
+        "p:not(.one)",
+    ]
+    sheet = css.parse_stylesheet(
+        "".join(f"{rule} {{ color: red }}" for rule in rules),
+        document_mode=document.mode,
+    )
+    resolver = css.StyleResolver(
+        user_agent=(), author=sheet, document_mode=document.mode
+    )
+    matched = resolver.matched_rules(document.query_selector("p"))
+    found = sorted(css.serialize.serialize_selector(m.rule.selector) for m in matched)
+    exact = ["#Item", ".Two", "#Outer p", ".Box > p"]
+    if doctype:
+        assert found == sorted([*exact, "p:not(.one)"])
+    else:
+        assert found == sorted([*exact, "#item", ".two", "#outer p", ".box > p"])

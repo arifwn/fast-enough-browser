@@ -388,7 +388,73 @@ def _classify_scoped_selector(selector):
                                 guard_sel,
                             )
                         return ("child_desc", selector.compounds[1], guard_sel)
-    return ("general",)
+    guard = _has_root_guard(selector)
+    if guard is None:
+        return ("general",)
+    first = selector.compounds[0]
+    if selector.combinators == (" ",) and any(
+        map(selectors._filter_scoped, first.filters)
+    ):
+        subject = selector.compounds[1]
+        if not selectors._compound_scoped(subject):
+            tail = selectors.ComplexSelector(
+                (subject,), (), selector.pseudo_element, selector.pseudo_argument
+            )
+            anchor = selectors._Compound(
+                first.type_name,
+                tuple(f for f in first.filters if not selectors._filter_scoped(f)),
+                first.type_name_case,
+                hover_active_quirk=first.hover_active_quirk,
+            )
+            return ("has_ancestor", guard, anchor, tail)
+    return ("has_scope", guard)
+
+
+class _HasRootGuard:
+    """What a selector's anchored ``:has()`` filters require of the root.
+
+    ``groups`` holds one tuple of relative items per filter; a root passes
+    when every filter has an item it satisfies. It stands in for a selector
+    in ``_nearest_guard_scope_node``.
+    """
+
+    __slots__ = ("groups",)
+
+    def __init__(self, groups):
+        self.groups = groups
+
+    def matches(self, root, cache, *, quirks=False):
+        # The resolver's memo already carries the quirks mode.
+        return all(
+            any(selectors._match_has_from_root(item, root, cache) for item in items)
+            for items in self.groups
+        )
+
+
+def _has_root_guard(selector):
+    """The root guard of a selector that reads the root only through ``:has()``.
+
+    Every filter that reads the root must be a ``:has()`` standing directly
+    in a compound, each item of it anchored (``selectors._scope_anchor``)
+    with the descendant combinator, as in ``div:has(:scope > .z) .y``. Then a
+    match under a root implies the root passes the guard, and a match under
+    a farther passing root implies one under any nearer passing root: the
+    same element that had the farther root inside has the nearer one inside.
+    So only the nearest passing root needs testing. Returns ``None`` for any
+    other selector.
+    """
+    groups = []
+    for compound in selector.compounds:
+        for item in compound.filters:
+            if not selectors._filter_scoped(item):
+                continue
+            if isinstance(item, selectors._Nesting) or item[0] != "has":
+                return None
+            for combinator, argument in item[1]:
+                if combinator != " " or selectors._scope_anchor(argument) is None:
+                    return None
+            groups.append(item[1])
+    return _HasRootGuard(tuple(groups)) if groups else None
 
 
 def _quirks_keys(keys, quirks):
@@ -2884,6 +2950,36 @@ class StyleResolver:
                     return elem_depth - root_depth
                 anc = self._nearest_compound_match(child_compound, root)
             return None
+        if kind == "has_scope":
+            hit = self._nearest_guard_scope_node(shape[1], scope_node)
+            if hit is not None and selector.matches(
+                element,
+                selector_cache,
+                scope=hit.root,
+                pseudo_element=pseudo_element,
+                quirks=quirks,
+            ):
+                return elem_depth - hit.depth
+            return None
+        if kind == "has_ancestor":
+            # ``C:has(...) .y``: under the nearest root passing the guard,
+            # C may be any element strictly above that root. Walking up from
+            # the subject instead would test every element below the root.
+            _, guard, anchor, tail = shape
+            if not tail.matches(
+                element,
+                selector_cache,
+                pseudo_element=pseudo_element,
+                quirks=quirks,
+            ):
+                return None
+            hit = self._nearest_guard_scope_node(guard, scope_node)
+            if (
+                hit is None
+                or self._nearest_compound_match(anchor, hit.root.parent_element) is None
+            ):
+                return None
+            return elem_depth - hit.depth
         cur = scope_node
         while cur is not None:
             if selector.matches(
@@ -2915,6 +3011,13 @@ class StyleResolver:
             chain_cache = self._container_chain_cache
             cand_el = element if pseudo_element is not None else element.parent_element
             cand_chains = None if cand_el is None else chain_cache.get(cand_el)
+        # What ComplexSelector.matches checks holds by construction here:
+        # each index holds one pseudo-element's selectors (or none's), and
+        # the memo carries the resolver's quirks mode from the start. So the
+        # matcher is called directly, without the per-candidate checks.
+        selector_cache = self._selector_cache
+        match_from = selectors._match_from
+        bind_scope = selectors._bind_scope
         matches = {}
         for sheet, origin, order, rule, selector, ranks, important in candidates:
             keys = (
@@ -2930,14 +3033,10 @@ class StyleResolver:
                         break
                 if not present:
                     continue
-            if pseudo_element is None:
-                if not selector.matches(element, self._selector_cache, quirks=quirks):
-                    continue
-            elif not selector.matches(
-                element,
-                self._selector_cache,
-                pseudo_element=pseudo_element,
-                quirks=quirks,
+            if selector.scoped:
+                bind_scope(selector_cache, None)
+            if not match_from(
+                selector, len(selector.compounds) - 1, element, selector_cache
             ):
                 continue
             if has_containers:
@@ -2998,16 +3097,14 @@ class StyleResolver:
                     continue
             scope_entry = rule_scopes.get(id(rule))
             if scope_entry is None:
-                if pseudo_element is None:
-                    if not selector.matches(
-                        element, self._selector_cache, quirks=quirks
-                    ):
-                        continue
-                elif not selector.matches(
+                # As in _match_candidates.
+                if selector.scoped:
+                    selectors._bind_scope(self._selector_cache, None)
+                if not selectors._match_from(
+                    selector,
+                    len(selector.compounds) - 1,
                     element,
                     self._selector_cache,
-                    pseudo_element=pseudo_element,
-                    quirks=quirks,
                 ):
                     continue
                 if has_containers:

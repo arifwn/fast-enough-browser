@@ -2313,6 +2313,130 @@ def _match_has(items, element, cache) -> bool:
     return any(_match_has_item(item, element, cache) for item in items)
 
 
+def _scope_anchor(selector: ComplexSelector) -> _Compound | None:
+    """The first compound without its ``:scope``, for an anchored argument.
+
+    A ``:has()`` argument is anchored when its first compound requires the
+    element to be the scoping root (``:scope``, or a ``&`` with no parent)
+    and nothing else in the argument reads the root: ``:scope > X``,
+    ``:scope X``, ``:scope + X``, ``:scope.a X ~ Y``. Returns that compound
+    with the ``:scope`` removed, or ``None`` for any other argument.
+    """
+    first = selector.compounds[0]
+    filters = []
+    sources = []
+    direct = False
+    for item, source in zip(
+        first.filters,
+        first.filter_sources or (None,) * len(first.filters),
+        strict=True,
+    ):
+        if (
+            item.match_parents is None and item.scoped
+            if isinstance(item, _Nesting)
+            else item[0] == "scope"
+        ):
+            direct = True
+        elif _filter_scoped(item):
+            return None
+        else:
+            filters.append(item)
+            sources.append(source)
+    if not direct or any(_compound_scoped(c) for c in selector.compounds[1:]):
+        return None
+    return _Compound(
+        first.type_name,
+        tuple(filters),
+        first.type_name_case,
+        tuple(sources),
+        first.hover_active_quirk,
+    )
+
+
+def _cached_scope_anchor(selector, cache):
+    key = ("has-anchor", id(selector))
+    entry = cache.get(key)
+    if entry is None:
+        entry = cache[key] = (_scope_anchor(selector), selector)
+    return entry[0]
+
+
+def _match_has_from_root(item, root, cache) -> bool:
+    """Everything an anchored ``:has()`` item asks of the scoping root.
+
+    ``root`` must match the first compound and have the rest of the argument
+    below or after it. None of that reads the scoping root, so it is computed
+    and memoized once per element however many roots and anchors ask.
+    """
+    selector = item[1]
+    anchor = _cached_scope_anchor(selector, cache)
+    return _match_compound(anchor, root, cache) and (
+        len(selector.compounds) == 1 or _fill_has(item, 1, root, cache, None, None)
+    )
+
+
+def _depth_link(element, cache):
+    """``(depth, parent link, jump link, element)``, memoized per element.
+
+    Skew-binary jump pointers: the ancestor at any depth is found in
+    O(log depth) steps, so asking whether one element is inside another does
+    not walk the whole chain between them.
+    """
+    chain = []
+    node = element
+    link = None
+    while node is not None:
+        link = cache.get(("has-depth", id(node)))
+        if link is not None:
+            break
+        chain.append(node)
+        node = node.parent_element
+    for node in reversed(chain):
+        if link is None:
+            link = (0, None, None, node)
+        else:
+            jump = link[2]
+            if (
+                jump is not None
+                and jump[2] is not None
+                and link[0] - jump[0] == jump[0] - jump[2][0]
+            ):
+                link = (link[0] + 1, link, jump[2], node)
+            else:
+                link = (link[0] + 1, link, link, node)
+        cache[("has-depth", id(node))] = link
+    return link
+
+
+def _is_related(element, combinator, other, cache) -> bool:
+    """Whether ``other`` is related to ``element`` by ``combinator``."""
+    if combinator == ">":
+        return other.parent_element is element
+    if combinator == "+":
+        return element.next_element_sibling is other
+    if combinator == " ":
+        depth = _depth_link(element, cache)[0]
+        link = _depth_link(other, cache)
+        if link[0] <= depth:
+            return False
+        while link[0] > depth:
+            jump = link[2]
+            link = jump if jump[0] >= depth else link[1]
+        return link[3] is element
+    parent = element.parent_element
+    if other.parent_element is not parent or other is element:
+        return False
+    if parent is None:
+        # The top level of a fragment: there is no position table.
+        sibling = element.next_element_sibling
+        while sibling is not None and sibling is not other:
+            sibling = sibling.next_element_sibling
+        return sibling is other
+    return _nth_position(other, "nth-child", 1, 0, cache) > _nth_position(
+        element, "nth-child", 1, 0, cache
+    )
+
+
 def _match_has_item(item, element, cache) -> bool:
     """Whether one :has() relative item holds anchored at ``element``.
 
@@ -2351,23 +2475,47 @@ def _match_has_item(item, element, cache) -> bool:
     Dependencies point only at children, next siblings or a higher index,
     so they cannot cycle. (The 5b/5c ``_states`` fills use the same
     pattern, in the other direction.)
+
+    An argument that reads the scoping root would need ``H_i`` per root, which
+    is quadratic when every element is one. When the only reader is a
+    ``:scope`` in the first compound (:func:`_scope_anchor`), the root is the
+    only element that compound can be, so ``H_0(E)`` is "the root is related
+    to E by ``c_0``, and ``P_0`` holds there without the ``:scope``": nothing
+    in ``P_0`` depends on the root, and no entry is keyed by it.
     """
+    selector = item[1]
+    if selector.scoped:
+        record = cache.get(_SCOPE_KEY)
+        if (
+            record is not None
+            and record[0] is not None
+            and _cached_scope_anchor(selector, cache) is not None
+        ):
+            root = record[0]
+            return _is_related(element, item[0], root, cache) and _match_has_from_root(
+                item, root, cache
+            )
+    if selector.scoped and _MULTI_SCOPE_KEY in cache:
+        scope = cache[_SCOPE_KEY][0]
+        return _fill_has(item, 0, element, cache, id(scope), scope)
+    return _fill_has(item, 0, element, cache, None, None)
+
+
+def _fill_has(item, start, element, cache, scope_id, scope) -> bool:
+    """``H_start(element)`` of :func:`_match_has_item`'s definitions."""
     selector = item[1]
     compounds = selector.compounds
     last = len(compounds) - 1
     item_id = id(item)
-    if selector.scoped and _MULTI_SCOPE_KEY in cache:
-        scope = cache[_SCOPE_KEY][0]
-        scope_id = id(scope)
-        anchor_key = ("has", item_id, 0, id(element), scope_id)
-    else:
-        scope = None
-        scope_id = None
-        anchor_key = ("has", item_id, 0, id(element))
+    anchor_key = (
+        ("has", item_id, start, id(element))
+        if scope_id is None
+        else ("has", item_id, start, id(element), scope_id)
+    )
     entry = cache.get(anchor_key)
     if entry is not None:
         return entry[0]
-    stack = [[0, element, None]]
+    stack = [[start, element, None]]
     while stack:
         frame = stack.pop()
         index, anchor, terms = frame
@@ -2456,21 +2604,25 @@ def _match_has_item(item, element, cache) -> bool:
 def _match_filter(item: tuple, element, cache) -> bool:
     match item:
         case ("id", value):
+            # An exact match is a quirks-mode match too, so the mode is
+            # read only after it fails: no-quirks matching pays nothing.
             actual = element.get_attribute("id")
-            if cache.get(_QUIRKS_KEY):
-                return actual is not None and _ascii_lower(actual) == _ascii_lower(
-                    value
-                )
-            return actual == value
+            if actual == value:
+                return True
+            return (
+                actual is not None
+                and _QUIRKS_KEY in cache
+                and _ascii_lower(actual) == _ascii_lower(value)
+            )
         case ("class", value):
             actual = element.get_attribute("class")
             if not actual:
                 return False
-            if cache.get(_QUIRKS_KEY):
-                return _ascii_lower(value) in split_ascii_whitespace(
-                    _ascii_lower(actual)
-                )
-            return value in split_ascii_whitespace(actual)
+            if value in split_ascii_whitespace(actual):
+                return True
+            return _QUIRKS_KEY in cache and _ascii_lower(
+                value
+            ) in split_ascii_whitespace(_ascii_lower(actual))
         case ("attr", name, name_case, operator, value, case_insensitive):
             # HTML attribute names are lowercase, foreign ones keep their case.
             actual = element.get_attribute(name if _is_html(element) else name_case)
