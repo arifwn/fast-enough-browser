@@ -78,6 +78,7 @@ from typing import Any
 from urllib.parse import urljoin
 
 from . import _calc, parser, properties, selectors, stylesheet, tokenizer, values
+from ._svg_path import SVGPath
 
 __all__ = [
     "serialize_computed",
@@ -715,6 +716,11 @@ _NUMBER_VALUED = frozenset(
     {
         "font-weight",
         "opacity",
+        "fill-opacity",
+        "stroke-opacity",
+        "stop-opacity",
+        "flood-opacity",
+        "stroke-miterlimit",
         "z-index",
         "order",
         "flex-grow",
@@ -814,6 +820,26 @@ def _transform_function_text(function, computed):
 
 def _transform_text(value, computed):
     return " ".join(_transform_function_text(function, computed) for function in value)
+
+
+def _svg_path_text(value):
+    data = " ".join(
+        " ".join((command, *(serialize_number(number) for number in arguments)))
+        for command, arguments in value.commands
+    )
+    return "path(" + serialize_string(data) + ")"
+
+
+def _paint_order_text(value):
+    default = ("fill", "stroke", "markers")
+    order = value + tuple(item for item in default if item not in value)
+    if order == default:
+        return "normal"
+    for count in (1, 2, 3):
+        prefix = order[:count]
+        if prefix + tuple(item for item in default if item not in prefix) == order:
+            return " ".join(prefix)
+    return " ".join(order)
 
 
 def _transform_origin_text(value, computed):
@@ -1647,6 +1673,8 @@ def serialize_specified(name: str, value: Any) -> str:
     the empty string when a shorthand produced it. Raises ``ValueError`` for
     a name this engine does not know or a value of the wrong shape.
     """
+    if isinstance(value, SVGPath) and name == "d":
+        return _svg_path_text(value)
     if name.startswith("--"):
         return _custom_text(value, computed=False)
     # "all" stays one declaration in a block, so it serializes like one.
@@ -1668,9 +1696,9 @@ def serialize_specified(name: str, value: Any) -> str:
         return _image_text(value, computed=False)
     if isinstance(value, tuple):
         if name == "paint-order":
-            return " ".join(value)
+            return _paint_order_text(value)
         if name == "stroke-dasharray":
-            return " ".join(_single_value_text(item) for item in value)
+            return ", ".join(_single_value_text(item) for item in value)
         if (
             name in ("fill", "stroke", "marker-start", "marker-mid", "marker-end")
             and len(value) == 2
@@ -1795,6 +1823,8 @@ def serialize_computed(name: str, value: Any) -> str:
     never sat next to each other in the source. This is the computed value,
     not the resolved value a browser's ``getComputedStyle`` would report.
     """
+    if isinstance(value, SVGPath) and name == "d":
+        return _svg_path_text(value)
     if name.startswith("--"):
         return _custom_text(value, computed=True)
     if name not in properties.LONGHANDS:
@@ -1822,9 +1852,18 @@ def serialize_computed(name: str, value: Any) -> str:
         return _image_text(value, computed=True)
     if isinstance(value, tuple):
         if name == "paint-order":
-            return " ".join(value)
+            return _paint_order_text(value)
         if name == "stroke-dasharray":
-            return " ".join(serialize_computed("stroke-width", item) for item in value)
+            return ", ".join(serialize_computed("stroke-width", item) for item in value)
+        if (
+            name in ("fill", "stroke", "marker-start", "marker-mid", "marker-end")
+            and len(value) == 2
+            and isinstance(value[0], values.URL)
+        ):
+            fallback = (
+                "" if value[1] is None else " " + serialize_computed(name, value[1])
+            )
+            return "url(" + serialize_string(value[0].value) + ")" + fallback
         if name in _TRANSITION_ANIMATION_LONGHANDS:
             return _transition_animation_list_text(name, value, computed=True)
         if name == "transform":

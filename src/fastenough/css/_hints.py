@@ -512,34 +512,17 @@ _SVG_GEOMETRY = {
     "use": {"x", "y", "width", "height"},
     "foreignObject": {"x", "y", "width", "height"},
     "line": {"x1", "y1", "x2", "y2"},
-    "text": {"x", "y"},
-    "tspan": {"x", "y"},
-    "textPath": {"x", "y"},
     "path": {"d"},
 }
 
 
 def _svg_hints(element, name):
     from . import properties
+    from ._svg_path import parse_path
+    from ._svg_transform import transform_css
 
     hints = []
     names = _SVG_PRESENTATION | _SVG_GEOMETRY.get(name, set())
-    if name in ("linearGradient", "radialGradient"):
-        names |= {
-            "x1",
-            "y1",
-            "x2",
-            "y2",
-            "cx",
-            "cy",
-            "r",
-            "fx",
-            "fy",
-            "fr",
-            "gradientTransform",
-            "gradientUnits",
-            "spreadMethod",
-        }
     if name == "stop":
         names |= {"offset"}
     if name == "marker":
@@ -590,18 +573,22 @@ def _svg_hints(element, name):
             "mode",
         }
     for prop in names:
+        if prop == "transform" and name in ("linearGradient", "radialGradient", "stop"):
+            continue
         raw = element.get_attribute(prop)
         if raw is None:
             continue
-        if prop == "transform":
-            # SVG transform attributes accept unitless angles and comma/space
-            # separators. CSS transform functions use angle units.
-            import re
+        if prop == "d":
+            from .serialize import serialize_specified
 
-            cooked = re.sub(
-                r"rotate\(\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))", r"rotate(\1deg", raw
-            )
-            raw = cooked
+            path = parse_path(raw, partial=True)
+            if path is None:
+                continue
+            raw = serialize_specified("d", path)
+        elif prop == "transform":
+            raw = transform_css(raw)
+            if raw is None:
+                continue
         elif prop in {
             "x",
             "y",
@@ -621,13 +608,22 @@ def _svg_hints(element, name):
             "height",
             "stroke-width",
             "stroke-dashoffset",
+            "font-size",
+            "letter-spacing",
+            "word-spacing",
+            "baseline-shift",
         }:
             import re
 
-            raw = re.sub(
-                r"(?<![\w.])([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?![\w.%])", r"\1px", raw
-            )
+            if re.fullmatch(r"\s*[+-]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?\s*", raw):
+                raw = raw.strip() + "px"
         parsed = properties.parse_declaration(prop, raw)
+        if (
+            (prop in ("width", "height") and name in ("rect", "image", "foreignObject"))
+            or (prop in ("rx", "ry") and name in ("rect", "ellipse"))
+        ) and (parsed is None or parsed.get(prop) == "auto"):
+            raw = "0px"
+            parsed = properties.parse_declaration(prop, raw)
         if parsed is not None:
             hints.append((prop, raw))
     return tuple(hints) if hints else None

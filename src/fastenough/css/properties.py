@@ -117,6 +117,7 @@ from typing import Any
 
 from . import _calc, parser, tokenizer, values
 from ._states import is_html
+from ._svg_path import parse_path
 
 __all__ = [
     "LOGICAL_GROUP",
@@ -901,7 +902,7 @@ def _compute_svg_paint(value, context):
         if fallback not in (None, "none"):
             fallback = _compute_color(fallback, context)
         return (url, fallback)
-    if isinstance(value, str):
+    if isinstance(value, str) and value != "currentcolor":
         return value
     return _compute_color(value, context)
 
@@ -929,11 +930,26 @@ def _parse_paint_order(items):
         if name not in ("fill", "stroke", "markers") or name in names:
             return None
         names.append(name)
-    return tuple(names)
+    default = ("fill", "stroke", "markers")
+    order = tuple(names) + tuple(name for name in default if name not in names)
+    if order == default:
+        return "normal"
+    for count in (1, 2, 3):
+        prefix = order[:count]
+        if prefix + tuple(name for name in default if name not in prefix) == order:
+            return prefix
+    return order
+
+
+def _parse_marker_value(items):
+    value = _parse_svg_paint(items)
+    if value == "none" or (isinstance(value, tuple) and value[1] is None):
+        return value
+    return None
 
 
 def _parse_marker(items):
-    value = _parse_svg_paint(items)
+    value = _parse_marker_value(items)
     return (
         None
         if value is None
@@ -952,17 +968,27 @@ def _parse_svg_dasharray(items):
     if not parts:
         return None
     result = []
+    comma = False
     for part in parts:
+        if isinstance(part, tokenizer.CommaToken):
+            if not result or comma:
+                return None
+            comma = True
+            continue
+        comma = False
         if isinstance(part, tokenizer.NumberToken):
             if part.value < 0:
                 return None
             result.append(part.value)
         else:
             value = values.parse_length_percentage([part])
-            if value is None or (isinstance(value, values.Length) and value.value < 0):
+            if value is None or (
+                isinstance(value, (values.Length, values.Percentage))
+                and value.value < 0
+            ):
                 return None
             result.append(value)
-    return tuple(result)
+    return None if comma else tuple(result)
 
 
 def _parse_svg_d(items):
@@ -980,8 +1006,20 @@ def _parse_svg_d(items):
     ):
         args = _significant(parts[0].arguments)
         if len(args) == 1 and isinstance(args[0], tokenizer.StringToken):
-            return ("path", args[0].value)
+            return parse_path(args[0].value)
     return None
+
+
+def _compute_svg_dasharray(value, context):
+    if value == "none":
+        return value
+    return tuple(_compute_length_percentage(item, context) for item in value)
+
+
+def _compute_svg_baseline_shift(value, context):
+    if value == "baseline":
+        return 0.0
+    return _compute_length_percentage(value, context)
 
 
 # The pointer-events keyword set of CSS UI 4: the SVG 2 variant of the
@@ -5779,7 +5817,7 @@ def _build_longhands():
             ("miter", "miter-clip", "round", "bevel", "arcs"),
             True,
         ),
-        ("vector-effect", "none", ("none", "non-scaling-stroke"), True),
+        ("vector-effect", "none", ("none", "non-scaling-stroke"), False),
         ("color-interpolation", "srgb", ("auto", "srgb", "linearrgb"), True),
         (
             "color-interpolation-filters",
@@ -5820,8 +5858,9 @@ def _build_longhands():
         ),
         (
             "alignment-baseline",
-            "baseline",
+            "auto",
             (
+                "auto",
                 "baseline",
                 "文字-top",
                 "文字-bottom",
@@ -5862,15 +5901,23 @@ def _build_longhands():
         )
     )
     add(_property("stroke-miterlimit", True, 4.0, _parse_svg_number, _compute_number))
-    add(_property("stroke-dasharray", True, "none", _parse_svg_dasharray))
+    add(
+        _property(
+            "stroke-dasharray",
+            True,
+            "none",
+            _parse_svg_dasharray,
+            _compute_svg_dasharray,
+        )
+    )
     add(_property("paint-order", True, "normal", _parse_paint_order))
     add(
         _property(
             "baseline-shift",
-            True,
-            "baseline",
+            False,
+            values.Length(0, "px"),
             _length_percentage(keywords=("baseline", "sub", "super")),
-            _compute_length_percentage,
+            _compute_svg_baseline_shift,
         )
     )
     for name in ("stop-color", "flood-color", "lighting-color"):
@@ -5879,20 +5926,23 @@ def _build_longhands():
             if name != "lighting-color"
             else values.Color(255, 255, 255)
         )
-        add(_property(name, False, initial, _parse_color_value, _compute_own_color))
+        add(_property(name, False, initial, _parse_color_value, _compute_color))
     for name in ("cx", "cy", "r", "rx", "ry", "x", "y"):
         add(
             _property(
                 name,
                 False,
                 "auto" if name in ("rx", "ry") else values.Length(0, "px"),
-                _length_percentage(allow_auto=name in ("rx", "ry")),
+                _length_percentage(
+                    allow_auto=name in ("rx", "ry"),
+                    allow_negative=name not in ("r", "rx", "ry"),
+                ),
                 _compute_length_percentage,
             )
         )
     add(_property("d", False, "none", _parse_svg_d))
     for name in ("marker-start", "marker-mid", "marker-end"):
-        add(_property(name, True, "none", _parse_svg_paint, _compute_svg_paint))
+        add(_property(name, True, "none", _parse_marker_value, _compute_svg_paint))
     add(_property("z-index", False, "auto", _parse_z_index, _compute_integer))
     add(_property("pointer-events", True, "auto", _keyword_set(*_POINTER_EVENTS)))
     add(_property("cursor", True, "auto", _parse_cursor, _compute_cursor))

@@ -1,9 +1,175 @@
+import time
+
 import pytest
 
 from fastenough import css
 from fastenough.css import properties
 from fastenough.css.cascade import StyleResolver
+from fastenough.css.serialize import serialize_computed, serialize_specified
 from fastenough.dom import parse
+
+
+@pytest.mark.parametrize(
+    "name", ["fill", "stroke", "stop-color", "flood-color", "lighting-color"]
+)
+def test_svg_currentcolor_uses_element_color(name):
+    document = parse(f'<svg><g style="color: green; {name}: currentColor"/></svg>')
+    style = StyleResolver().computed_style(document.query_selector("g"))
+    assert serialize_computed(name, style[name]) == "rgb(0, 128, 0)"
+
+
+@pytest.mark.parametrize(
+    "name", ["fill-opacity", "stroke-opacity", "stop-opacity", "flood-opacity"]
+)
+@pytest.mark.parametrize(("value", "expected"), [("150%", "1"), (".3", "0.3")])
+def test_svg_opacity_serializes_as_number(name, value, expected):
+    document = parse(f'<svg><g style="{name}: {value}"/></svg>')
+    style = StyleResolver().computed_style(document.query_selector("g"))
+    assert serialize_computed(name, style[name]) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "none",
+        "red",
+        "context-fill",
+        "url(#g)",
+        "url(#g) none",
+        "url(#g) red",
+        "url(#g) currentcolor",
+    ],
+)
+def test_svg_paint_serializes_specified_and_computed(value):
+    specified = properties.parse_declaration("fill", value)["fill"]
+    assert serialize_specified("fill", specified)
+    document = parse(f'<svg><g style="color: green; fill: {value}"/></svg>')
+    computed = StyleResolver().computed_style(document.query_selector("g"))["fill"]
+    text = serialize_computed("fill", computed)
+    assert text
+    if value == "url(#g) currentcolor":
+        assert text == 'url("#g") rgb(0, 128, 0)'
+
+
+def test_svg_dasharray_and_font_size_presentation_attributes():
+    document = parse(
+        '<svg><text font-size="20" stroke-dasharray="1,2,3">x</text></svg>'
+    )
+    style = StyleResolver().computed_style(document.query_selector("text"))
+    assert serialize_computed("font-size", style["font-size"]) == "20px"
+    assert (
+        serialize_computed("stroke-dasharray", style["stroke-dasharray"])
+        == "1px, 2px, 3px"
+    )
+    for value in (",1", "1,", "1,,2"):
+        assert properties.parse_declaration("stroke-dasharray", value) is None
+
+
+def test_svg_text_unitless_spacing_and_baseline():
+    document = parse(
+        '<svg><text font-size="20" letter-spacing="2" word-spacing="3" baseline-shift="4"/></svg>'
+    )
+    style = StyleResolver().computed_style(document.query_selector("text"))
+    assert [
+        serialize_computed(name, style[name])
+        for name in ("font-size", "letter-spacing", "word-spacing", "baseline-shift")
+    ] == ["20px", "2px", "3px", "4px"]
+    document = parse('<svg><text style="baseline-shift: baseline"/></svg>')
+    style = StyleResolver().computed_style(document.query_selector("text"))
+    assert serialize_computed("baseline-shift", style["baseline-shift"]) == "0px"
+
+
+def test_svg_path_attribute_truncates_and_css_rejects_errors():
+    document = parse('<svg><path d="M0 0 l10 10 h5 z L10"/></svg>')
+    style = StyleResolver().computed_style(document.query_selector("path"))
+    assert serialize_computed("d", style["d"]) == 'path("M 0 0 L 10 10 H 15 Z")'
+    assert properties.parse_declaration("d", 'path("M0 0 L10")') is None
+
+
+def test_svg_path_implicit_numbers_and_arc_flags():
+    path = properties.parse_declaration("d", 'path("M.5.5 1e2 2 a1 1 0 00 1 1z")')["d"]
+    assert (
+        serialize_specified("d", path)
+        == 'path("M 0.5 0.5 L 100 2 A 1 1 0 0 0 101 3 Z")'
+    )
+
+
+def test_svg_path_all_commands_and_invalid_css():
+    path = properties.parse_declaration(
+        "d", 'path("M1 2 h3 v4 c1 2 3 4 5 6 s1 2 3 4 q1 2 3 4 t5 6 a1 2 30 01 7 8 z")'
+    )["d"]
+    assert serialize_computed("d", path) == (
+        'path("M 1 2 H 4 V 6 C 5 8 7 10 9 12 S 10 14 12 16 '
+        'Q 13 18 15 20 T 20 26 A 1 2 30 0 1 27 34 Z")'
+    )
+    for data in ("L1 2", "M0 0 L,1 2", "M0 0 A1 1 0 2 0 3 4", "M0 0 X1 2"):
+        assert properties.parse_declaration("d", f'path("{data}")') is None
+
+
+@pytest.mark.parametrize(
+    "attribute",
+    [
+        "matrix(1 0 0 1 2 3)",
+        "translate(1, 2) scale(3 4)",
+        "skewX(30)skewY(-10)",
+        "rotate(4e1)",
+    ],
+)
+def test_svg_transform_attribute_forms(attribute):
+    document = parse(f'<svg><g transform="{attribute}"/></svg>')
+    assert (
+        StyleResolver().computed_style(document.query_selector("g"))["transform"]
+        != "none"
+    )
+
+
+def test_svg_transform_attribute():
+    document = parse('<svg><g transform="rotate(45 10 10)translate(1)scale(2)"/></svg>')
+    style = StyleResolver().computed_style(document.query_selector("g"))
+    assert serialize_computed("transform", style["transform"]) == (
+        "translate(10px, 10px) rotate(45deg) translate(-10px, -10px) "
+        "translate(1px) scale(2)"
+    )
+    document = parse('<svg><g transform="rotate(45 10)"/></svg>')
+    assert (
+        StyleResolver().computed_style(document.query_selector("g"))["transform"]
+        == "none"
+    )
+
+
+def test_svg_transform_attribute_is_ignored_on_stops_and_gradients():
+    document = parse(
+        '<svg><linearGradient transform="scale(2)"><stop transform="scale(2)"/></linearGradient></svg>'
+    )
+    resolver = StyleResolver()
+    for element in document.query_selector_all("linearGradient, stop"):
+        assert resolver.computed_style(element)["transform"] == "none"
+
+
+def test_svg_vector_effect_and_baseline_shift_do_not_inherit():
+    document = parse(
+        '<svg><g vector-effect="non-scaling-stroke" baseline-shift="2px"><rect/></g></svg>'
+    )
+    style = StyleResolver().computed_style(document.query_selector("rect"))
+    assert style["vector-effect"] == "none"
+    assert serialize_computed("baseline-shift", style["baseline-shift"]) == "0px"
+
+
+@pytest.mark.parametrize(
+    ("tag", "attribute"),
+    [
+        ("rect", "height"),
+        ("rect", "rx"),
+        ("ellipse", "ry"),
+        ("image", "width"),
+        ("foreignObject", "height"),
+    ],
+)
+@pytest.mark.parametrize("value", ["bad", "auto"])
+def test_svg_invalid_geometry_attribute_computes_to_zero(tag, attribute, value):
+    document = parse(f'<svg><{tag} {attribute}="{value}"/></svg>')
+    style = StyleResolver().computed_style(document.query_selector(tag))
+    assert serialize_computed(attribute, style[attribute]) == "0px"
 
 
 def test_svg_paint_properties_and_inheritance():
@@ -13,6 +179,9 @@ def test_svg_paint_properties_and_inheritance():
     assert properties.parse_declaration("fill", "url(#paint) red") is not None
     assert properties.parse_declaration("stroke-dasharray", "2 3 4") is not None
     assert properties.parse_declaration("stroke-dasharray", "-1 2") is None
+    assert properties.parse_declaration("stroke-dasharray", "-1%") is None
+    assert properties.parse_declaration("marker-start", "red") is None
+    assert properties.parse_declaration("r", "-1px") is None
     assert properties.parse_declaration("stroke-linejoin", "miter-clip") is not None
     assert properties.parse_declaration("stroke-linejoin", "arcs") is not None
     assert (
@@ -23,9 +192,8 @@ def test_svg_paint_properties_and_inheritance():
         "marker-mid": (properties.values.URL("#arrow"), None),
         "marker-end": (properties.values.URL("#arrow"), None),
     }
-    assert properties.parse_declaration("d", 'path("M 0 0 L 10 10")') == {
-        "d": ("path", "M 0 0 L 10 10")
-    }
+    path = properties.parse_declaration("d", 'path("M 0 0 L 10 10")')["d"]
+    assert serialize_specified("d", path) == 'path("M 0 0 L 10 10")'
 
 
 def test_svg_attributes_have_author_presentational_hint_rank():
@@ -64,18 +232,33 @@ def test_svg_properties_are_supported_by_supports_parser():
     )
 
 
-@pytest.mark.slow
-@pytest.mark.parametrize("size", [100_000, 200_000])
-def test_svg_path_attribute_parsing_scales_linearly(size):
-    value = 'path("' + "M0 0 " * size + '")'
-    result = properties.parse_declaration("d", value)
-    assert result["d"] == ("path", "M0 0 " * size)
+def _attribute_parse_time(tag, name, value):
+    document = parse(f'<svg><{tag} {name}="{value}"/></svg>')
+    element = document.query_selector(tag)
+    start = time.perf_counter()
+    style = StyleResolver().computed_style(element)
+    return time.perf_counter() - start, style
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("size", [50_000, 100_000])
-def test_svg_dasharray_parsing_scales_linearly(size):
-    result = properties.parse_declaration(
-        "stroke-dasharray", " ".join("1" for _ in range(size))
-    )
-    assert len(result["stroke-dasharray"]) == size
+def test_svg_path_attribute_parsing_scales_linearly():
+    small, _ = _attribute_parse_time("path", "d", "M0 0 " * 100_000)
+    large, style = _attribute_parse_time("path", "d", "M0 0 " * 200_000)
+    assert len(style["d"].commands) == 200_000
+    assert large < small * 5
+
+
+@pytest.mark.slow
+def test_svg_dasharray_attribute_parsing_scales_linearly():
+    small, _ = _attribute_parse_time("g", "stroke-dasharray", "1," * 49_999 + "1")
+    large, style = _attribute_parse_time("g", "stroke-dasharray", "1," * 99_999 + "1")
+    assert len(style["stroke-dasharray"]) == 100_000
+    assert large < small * 5
+
+
+@pytest.mark.slow
+def test_svg_transform_attribute_parsing_scales_linearly():
+    small, _ = _attribute_parse_time("g", "transform", "scale(2)" * 5_000)
+    large, style = _attribute_parse_time("g", "transform", "scale(2)" * 10_000)
+    assert len(style["transform"]) == 10_000
+    assert large < small * 5

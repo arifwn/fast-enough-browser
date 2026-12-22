@@ -74,6 +74,7 @@ noframes, param, rp, script, style, template, title {
 embed[hidden] { display: inline; height: 0; width: 0; }
 input[type=hidden i] { display: none !important; }
 svg:not(:root) { overflow: hidden; }
+svg text { display: block; }
 defs, clipPath, mask, marker, pattern, linearGradient, radialGradient, symbol,
 desc, metadata { display: none; }
 @media (scripting) {
