@@ -59,7 +59,7 @@ import math
 import re
 import unicodedata
 from bisect import bisect_left
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
@@ -89,6 +89,7 @@ from ..display_list import (
     PushTransform,
 )
 from ..fonts.bitmap import BitmapFont, BitmapGlyph, load_spleen_font, parse_font_key
+from ..fonts.truetype._font import VectorFont, lookup_font
 from ..geometry import Radii, Rect, fit_radii
 from ..images import Image
 from ..images.scale import _resample_region
@@ -104,6 +105,13 @@ from ..vector import (
 from ._borders import Painter, border_layers, normalize_side
 from ._effects import Effects
 from ._gradients import gradient_pixels
+from ._text_tt import (
+    GlyphMaskCache,
+    default_glyph_cache,
+    draw_truetype_text,
+    resolve_font_source,
+    tt_command_bounds,
+)
 from ._transform import EndTurn, Turn, lower, resample
 
 __all__ = ["RasterBackend"]
@@ -427,7 +435,9 @@ def _union(
     return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
 
 
-def _command_bounds(cmd: object) -> tuple[float, float, float, float] | None:
+def _command_bounds(
+    cmd: object, explicit_fonts: Mapping[str, VectorFont] | None = None
+) -> tuple[float, float, float, float] | None:
     """A page rectangle that holds everything ``cmd`` draws (``None``: unknown).
 
     Generous, never short: text is as wide as a line of wide characters.
@@ -437,8 +447,17 @@ def _command_bounds(cmd: object) -> tuple[float, float, float, float] | None:
         r = cmd.rect  # type: ignore[attr-defined]
         return (r.x - 1.0, r.y - 1.0, r.right + 1.0, r.bottom + 1.0)
     if kind is DrawText:
+        key: str = cmd.font.key  # type: ignore[attr-defined]
+        if not key.startswith("spleen-"):
+            tt_font = (
+                explicit_fonts.get(key) if explicit_fonts is not None else None
+            ) or lookup_font(key)
+            return _with_shadows(
+                tt_command_bounds(cmd, tt_font),  # type: ignore[arg-type]
+                cmd.shadows,  # type: ignore[attr-defined]
+            )
         # A font under the smallest bitmap one is drawn at that one's size.
-        bundled_h, scale = parse_font_key(cmd.font.key)  # type: ignore[attr-defined]
+        bundled_h, scale = parse_font_key(key)
         size = max(cmd.font.size, float(bundled_h * scale))  # type: ignore[attr-defined]
         advance = 1.2 * size + abs(cmd.letter_spacing or 0.0)  # type: ignore[attr-defined]
         width = len(cmd.text) * advance + size  # type: ignore[attr-defined]
@@ -485,7 +504,7 @@ def _command_bounds(cmd: object) -> tuple[float, float, float, float] | None:
         found: tuple[float, float, float, float] | None = None
         known = False
         for part in cmd.mask:  # type: ignore[attr-defined]
-            found = _union(found, _command_bounds(part), known)
+            found = _union(found, _command_bounds(part, explicit_fonts), known)
             known = True
         return found if known else (0.0, 0.0, 0.0, 0.0)
     return None
@@ -533,6 +552,8 @@ def _glyph_ink(
 def _text_ink(cmd: DrawText, ox: float, oy: float) -> list | None:
     """The device rectangles ``cmd`` draws in, or ``None`` when it may draw a
     pixel twice by itself."""
+    if not cmd.font.key.startswith("spleen-"):
+        return None
     spacing = cmd.letter_spacing or 0
     if spacing < 0:
         return None
@@ -651,6 +672,7 @@ def _plan_groups(
     ox: float = 0.0,
     oy: float = 0.0,
     work: _Work | None = None,
+    explicit_fonts: Mapping[str, VectorFont] | None = None,
 ) -> list[_Group]:
     """The :class:`_Group` of every ``PushGroup``, in the order they occur,
     with the bounds of every :class:`~._transform.Turn` filled in."""
@@ -714,7 +736,7 @@ def _plan_groups(
         if not scopes or kind is PushClip or kind is PopClip:
             continue
         scope = scopes[-1]
-        scope.add(_command_bounds(cmd))
+        scope.add(_command_bounds(cmd, explicit_fonts))
         group = scope.group
         if group is None:
             continue
@@ -779,7 +801,14 @@ _STRUCTURE = frozenset({PushClip, PopClip, PushGroup, PopGroup, Turn, EndTurn})
 class RasterBackend:
     """Software RGBA rasterizer consuming :class:`DisplayList`s."""
 
-    __slots__ = ("height", "path_rasterizer", "rgba", "width")
+    __slots__ = (
+        "_explicit_fonts",
+        "_glyph_cache",
+        "height",
+        "path_rasterizer",
+        "rgba",
+        "width",
+    )
 
     def __init__(
         self,
@@ -787,6 +816,10 @@ class RasterBackend:
         height: int,
         background: RGBA = (255, 255, 255, 255),
         path_rasterizer: PathRasterizer | None = None,
+        fonts: Mapping[str, VectorFont]
+        | Iterable[VectorFont]
+        | VectorFont
+        | None = None,
     ) -> None:
         if width < 0 or height < 0:
             raise ValueError(
@@ -805,6 +838,24 @@ class RasterBackend:
             if path_rasterizer is not None
             else _default_path_rasterizer()
         )
+        if fonts is None:
+            self._explicit_fonts: dict[str, VectorFont] | None = None
+        elif isinstance(fonts, Mapping):
+            self._explicit_fonts = dict(fonts)
+        elif hasattr(fonts, "key"):
+            self._explicit_fonts = {fonts.key: fonts}  # type: ignore[union-attr]
+        else:
+            self._explicit_fonts = {f.key: f for f in fonts}
+        self._glyph_cache: GlyphMaskCache = (
+            default_glyph_cache() if path_rasterizer is None else GlyphMaskCache()
+        )
+
+    def glyph_cache_info(self) -> tuple[int, int, int, int]:
+        """Return ``(entries, bytes, hits, misses)`` for the TrueType glyph cache."""
+        return self._glyph_cache.cache_info()
+
+    def _resolve_tt_font(self, key: str) -> VectorFont:
+        return resolve_font_source(key, self._explicit_fonts)
 
     def to_image(self) -> Image:
         """Return a snapshot of the raster buffer as an immutable :class:`Image`."""
@@ -889,8 +940,13 @@ class RasterBackend:
         oy: float,
         clip: tuple[int, int, int, int],
         fonts: dict[int, BitmapFont],
+        tick: Callable[[], object] | None = None,
     ) -> None:
         if cmd.color[3] <= 0 or not cmd.text:
+            return
+        if not cmd.font.key.startswith("spleen-"):
+            tt_font = self._resolve_tt_font(cmd.font.key)
+            draw_truetype_text(self, cmd, ox, oy, clip, tt_font, tick=tick)
             return
         bundled_h, scale = parse_font_key(cmd.font.key)
         font = fonts.get(bundled_h)
@@ -1946,7 +2002,11 @@ class RasterBackend:
             listed = list(display_list)
         turned = 0  # pixels resampled
         pictures: dict = {}  # see _draw_turned
-        plans = iter(_plan_groups(listed, ox, oy, work) if listed is not None else ())
+        plans = iter(
+            _plan_groups(listed, ox, oy, work, self._explicit_fonts)
+            if listed is not None
+            else ()
+        )
         if listed is not None:
             commands = listed
         if work is not None:
@@ -1996,7 +2056,7 @@ class RasterBackend:
                 elif isinstance(cmd, DrawText):
                     if cmd.shadows:
                         effects.text_shadows(cmd, ox, oy, clip, fonts)
-                    self._draw_text(cmd, ox, oy, clip, fonts)
+                    self._draw_text(cmd, ox, oy, clip, fonts, tick=tick)
                 elif isinstance(cmd, DrawImage):
                     if cmd.radii is None:
                         self._draw_image(cmd, ox, oy, clip, scale_cache, tick)

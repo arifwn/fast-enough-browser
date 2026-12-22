@@ -123,16 +123,27 @@ class _ActiveDecoration:
     baseline: float | None = None
 
 
-def _font_spec(style: Mapping[str, Any]) -> tuple[FontSpec, int]:
+def _font_spec(
+    style: Mapping[str, Any], measurer: TextMeasurer | None = None
+) -> tuple[FontSpec, float]:
+    if measurer is not None:
+        spec_fn = getattr(measurer, "font_spec", None)
+        if spec_fn is not None:
+            spec = spec_fn(style)
+            thick_fn = getattr(measurer, "decoration_thickness", None)
+            scale: float = (
+                thick_fn(style) if thick_fn is not None else max(1.0, spec.size / 16.0)
+            )
+            return spec, scale
     raw_size = style["font-size"]
     size = float(raw_size) if isinstance(raw_size, (int, float)) else 16.0
     raw_weight = style["font-weight"]
     weight = int(raw_weight) if isinstance(raw_weight, (int, float)) else 400
     fstyle = str(style["font-style"])
-    bundled_h, scale = select_font_size(size)
+    bundled_h, bmp_scale = select_font_size(size)
     return FontSpec(
-        size=size, weight=weight, style=fstyle, key=font_key(bundled_h, scale)
-    ), scale
+        size=size, weight=weight, style=fstyle, key=font_key(bundled_h, bmp_scale)
+    ), bmp_scale
 
 
 #: Lines and boxes walked for ``background-clip: text`` in one paint, at most;
@@ -965,7 +976,9 @@ def _decoration_length(value: Any, font_size: float) -> float | None:
     return None
 
 
-def _resolve_thickness(style: Mapping[str, Any], font_size: float, scale: int) -> float:
+def _resolve_thickness(
+    style: Mapping[str, Any], font_size: float, scale: float
+) -> float:
     length = _decoration_length(style.get("text-decoration-thickness"), font_size)
     return float(scale) if length is None else max(1.0, length)
 
@@ -990,7 +1003,7 @@ def _extend_decorations(
         return parent_decs
     dec_style = str(style["text-decoration-style"])
     fm = measurer.font_metrics(style)
-    spec, scale = _font_spec(style)
+    spec, scale = _font_spec(style, measurer)
     thickness = _resolve_thickness(style, spec.size, scale)
 
     added: list[_ActiveDecoration] = []
@@ -1147,7 +1160,7 @@ def _emit_outside_marker_commands(
     if mstyle["visibility"] != "visible":
         return
     m_fg = _text_color(mstyle)
-    m_spec, _ = _font_spec(mstyle)
+    m_spec, _ = _font_spec(mstyle, measurer)
     m_fm = measurer.font_metrics(mstyle)
     m_bg = color_to_rgba(mstyle["background-color"])
     if m_bg is not None and m.border_box.width > 0.0 and m.border_box.height > 0.0:
@@ -1296,7 +1309,7 @@ def _emit_alt_text(
         color = _CLEAR
     if not text or color is None:
         return
-    font, _ = _font_spec(box.style)
+    font, _ = _font_spec(box.style, measurer)
     baseline = area.y + measurer.font_metrics(box.style).ascent
     _push_clip(commands, area)
     commands.append(
@@ -2011,14 +2024,14 @@ def paint_box_tree(
     painted = 0
     every = _stride(64)
     commands: list[DisplayCommand] = []
-    font_spec_cache: dict[int, tuple[FontSpec, int]] = {}
+    font_spec_cache: dict[int, tuple[FontSpec, float]] = {}
     fg_cache: dict[int, tuple[RGBA | None, tuple[TextShadow, ...]]] = {}
 
     def _cached_font_spec(style: Mapping[str, Any]) -> FontSpec:
         sid = id(style)
         entry = font_spec_cache.get(sid)
         if entry is None:
-            entry = _font_spec(style)
+            entry = _font_spec(style, measurer)
             font_spec_cache[sid] = entry
         return entry[0]
 

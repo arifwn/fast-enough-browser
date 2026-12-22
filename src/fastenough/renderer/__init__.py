@@ -63,6 +63,13 @@ from .display_list import (
 )
 from .fonts.bitmap import BitmapFontMeasurer
 from .fonts.metrics import CellMeasurer, TextMeasurer, TextMetrics
+from .fonts.truetype import (
+    FontError,
+    TrueTypeFont,
+    TrueTypeMeasurer,
+    VectorFont,
+    parse_truetype,
+)
 from .geometry import Edges, NaturalSize, Point, Rect, Size
 from .images import (
     BUILTIN_DECODERS,
@@ -122,6 +129,7 @@ __all__ = [
     "Edges",
     "FillCanvas",
     "FillRect",
+    "FontError",
     "FontSpec",
     "GifDecoder",
     "Gradient",
@@ -167,7 +175,10 @@ __all__ = [
     "TextMetrics",
     "TextShadow",
     "Transform",
+    "TrueTypeFont",
+    "TrueTypeMeasurer",
     "UnsupportedImageError",
+    "VectorFont",
     "WebpDecoder",
     "decode_gif",
     "decode_image",
@@ -175,6 +186,7 @@ __all__ = [
     "decode_png",
     "decode_webp",
     "encode_png",
+    "parse_truetype",
     "scale_image",
     "write_png",
 ]

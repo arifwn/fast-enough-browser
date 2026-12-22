@@ -28,6 +28,7 @@ PUBLIC_MODULES = [
     "fastenough.renderer.paint",
     "fastenough.renderer.fonts.metrics",
     "fastenough.renderer.fonts.bitmap",
+    "fastenough.renderer.fonts.truetype",
     "fastenough.renderer.backends.text",
     "fastenough.renderer.backends.cellart",
     "fastenough.renderer.backends.raster",

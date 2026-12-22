@@ -31,6 +31,7 @@ from ..geometry import Point, Radii, fit_radii
 from ..vector import Mask, PathBuilder
 from ._borders import _add_rounded_rect
 from ._shadows import MAX_SIGMA, blur_coverage, box_coverage, radius_after_spread
+from ._text_tt import tt_run_width
 
 if TYPE_CHECKING:
     from .raster import RasterBackend
@@ -360,20 +361,39 @@ class Effects:
         clip: Clip,
         fonts: dict[int, BitmapFont],
     ) -> None:
-        bundled_h, scale = parse_font_key(cmd.font.key)
-        font = fonts.get(bundled_h)
-        if font is None:
-            font = fonts[bundled_h] = load_spleen_font(bundled_h)
+        if cmd.font.key.startswith("spleen-"):
+            bundled_h, scale = parse_font_key(cmd.font.key)
+            font = fonts.get(bundled_h)
+            if font is None:
+                font = fonts[bundled_h] = load_spleen_font(bundled_h)
+            pad = 8 * scale
+            top = -(font.ascent + 2) * scale - math.ceil(3.0 * sigma)
+            bottom = (font.descent + 2) * scale + math.ceil(3.0 * sigma)
+            run_w = _run_width(cmd, font, scale)
+        else:
+            tt_font = self.backend._resolve_tt_font(cmd.font.key)
+            size = max(0.0, cmd.font.size)
+            if size <= 0.0:
+                return
+            tscale = size / tt_font.units_per_em
+            pad = math.ceil(size * 0.5) + 4
+            top = (
+                -math.ceil(max(size, tt_font.ascender * tscale))
+                - 4
+                - math.ceil(3.0 * sigma)
+            )
+            bottom = (
+                math.ceil(max(size, -tt_font.descender * tscale))
+                + 4
+                + math.ceil(3.0 * sigma)
+            )
+            run_w = tt_run_width(cmd, tt_font)
         bx = _snap(cmd.origin.x - ox)
         by = _snap(cmd.origin.y - oy)
         reach = math.ceil(3.0 * sigma)
-        # The run's box from the pen, generous enough for italic and bold.
-        pad = 8 * scale
-        top = -(font.ascent + 2) * scale - reach
-        bottom = (font.descent + 2) * scale + reach
         if by + bottom <= clip[1] or by + top >= clip[3]:
             return
-        right = pad + math.ceil(_run_width(cmd, font, scale)) + reach
+        right = pad + math.ceil(run_w) + reach
         full = (-pad - reach, top, right, bottom)
         visible = _intersect(
             full, (clip[0] - bx, clip[1] - by, clip[2] - bx, clip[3] - by)
@@ -432,7 +452,11 @@ class Effects:
     ) -> list[bytes]:
         """Coverage rows of text and lines drawn opaque on an empty canvas."""
         scratch = type(self.backend)(
-            width, height, (0, 0, 0, 0), self.backend.path_rasterizer
+            width,
+            height,
+            (0, 0, 0, 0),
+            self.backend.path_rasterizer,
+            fonts=self.backend._explicit_fonts,
         )
         whole = (0, 0, width, height)
         for cmd in commands:
@@ -445,6 +469,7 @@ class Effects:
                     oy,
                     whole,
                     fonts,
+                    tick=self.tick,
                 )
             else:
                 thick = max(1, _snap(cmd.thickness))

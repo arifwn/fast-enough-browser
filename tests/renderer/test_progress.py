@@ -928,3 +928,102 @@ def test_container_queries_cancel_at_every_report(make_events, every_report, err
         assert outcome(page) == expected, n
     assert ("step", "style") in cancelled_at
     assert ("step", "layout") in cancelled_at
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_truetype_cancel_at_every_report(make_events, every_report, error):
+    import importlib.util
+
+    from fastenough.renderer import (
+        BuiltinPathRasterizer,
+        TrueTypeFont,
+        TrueTypeMeasurer,
+    )
+
+    spec = importlib.util.spec_from_file_location(
+        "_ttf_make_prog", Path(__file__).parent / "data" / "ttf" / "make.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    ttf_bytes = mod.make_sample_font()
+
+    html = (
+        "<body style='margin:0'>"
+        "<p style='margin:4px;font-size:20px;text-shadow:1px 1px 1px #888'>AVO g\u00c1</p>"
+        "</body>"
+    )
+
+    def render(events=None):
+        font = TrueTypeFont.from_bytes(ttf_bytes, progress=events)
+        page = Page(
+            dom.parse(html),
+            viewport_width=120,
+            viewport_height=50,
+            measurer=TrueTypeMeasurer(font),
+            progress=events,
+        )
+        page.layout()
+        page.display_list()
+        target = RasterBackend(
+            120, 50, path_rasterizer=BuiltinPathRasterizer(cache_bytes=0)
+        )
+        page.paint(target)
+        return bytes(target.rgba)
+
+    expected = render()
+    all_events = make_events()
+    assert render(all_events) == expected
+    events_list = all_events.finish()
+    total = len(events_list)
+    assert any(e.work == "parse-font" for e in events_list)
+    assert any(e.work == "paint" and e.phase == "step" for e in events_list)
+
+    cancelled_at = set()
+    for n in range(1, total + 1):
+        events = make_events(n, error)
+        font = None
+        page = None
+        try:
+            font = TrueTypeFont.from_bytes(ttf_bytes, progress=events)
+            page = Page(
+                dom.parse(html),
+                viewport_width=120,
+                viewport_height=50,
+                measurer=TrueTypeMeasurer(font),
+                progress=events,
+            )
+            page.layout()
+            page.display_list()
+            target = RasterBackend(
+                120, 50, path_rasterizer=BuiltinPathRasterizer(cache_bytes=0)
+            )
+            page.paint(target)
+        except error as caught:
+            assert caught is events.raised  # noqa: PT017
+            last = events.events[-1]
+            cancelled_at.add((last.phase, last.work))
+            events.cancel_at = None
+            if font is None:
+                font = TrueTypeFont.from_bytes(ttf_bytes, progress=events)
+            if page is None:
+                page = Page(
+                    dom.parse(html),
+                    viewport_width=120,
+                    viewport_height=50,
+                    measurer=TrueTypeMeasurer(font),
+                    progress=events,
+                )
+            page.layout()
+            page.display_list()
+            target = RasterBackend(
+                120, 50, path_rasterizer=BuiltinPathRasterizer(cache_bytes=0)
+            )
+            page.paint(target)
+        events.finish()
+        assert bytes(target.rgba) == expected, n
+
+    assert ("start", "parse-font") in cancelled_at
+    assert ("step", "paint") in cancelled_at

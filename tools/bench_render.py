@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import base64
 import cProfile
+import importlib.util
 import io
 import math
 import pstats
@@ -476,6 +477,75 @@ def _bench_effects() -> None:
         print(f"Effects:     {seconds * 1000:7.1f} ms {name} (1024x{height})")
 
 
+def _bench_truetype() -> None:
+    """Step 6g: open a TrueType font, lay out and draw a paragraph."""
+    from fastenough.renderer.backends._text_tt import default_glyph_cache
+
+    sys_font = Path("/usr/share/fonts/liberation/LiberationSans-Regular.ttf")
+    if sys_font.is_file():
+        font_bytes = sys_font.read_bytes()
+        label = "LiberationSans"
+    else:
+        make_path = Path(__file__).parent.parent / "tests/renderer/data/ttf/make.py"
+        spec = importlib.util.spec_from_file_location("_bench_ttf_make", make_path)
+        assert spec is not None
+        assert spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        font_bytes = mod.make_sample_font()
+        label = "TestSans"
+
+    open_t, font = _best_of(lambda: renderer.TrueTypeFont.from_bytes(font_bytes))
+    assert isinstance(font, renderer.TrueTypeFont)
+
+    para = (
+        "The quick brown fox jumps over the lazy dog. "
+        "Pack my box with five dozen liquor jugs. "
+        "Sphinx of black quartz, judge my vow! "
+    ) * 4
+    html = (
+        "<!doctype html><html><body style='margin:8px'>"
+        f"<p style='font-size:16px;line-height:1.4'>{para}</p>"
+        "</body></html>"
+    )
+    doc = dom.parse(html)
+
+    def run_cold() -> renderer.RasterBackend:
+        default_glyph_cache().clear()
+        measurer = renderer.TrueTypeMeasurer(font)
+        page = renderer.Page(
+            doc, viewport_width=600.0, viewport_height=400.0, measurer=measurer
+        )
+        buf = renderer.RasterBackend(
+            600, 400, path_rasterizer=renderer.BuiltinPathRasterizer(cache_bytes=0)
+        )
+        page.paint(buf)
+        return buf
+
+    cold_t, _ = _best_of(run_cold)
+
+    warm_measurer = renderer.TrueTypeMeasurer(font)
+    warm_page = renderer.Page(
+        doc, viewport_width=600.0, viewport_height=400.0, measurer=warm_measurer
+    )
+    warm_buf = renderer.RasterBackend(600, 400)
+    warm_page.paint(warm_buf)
+
+    def run_warm() -> renderer.RasterBackend:
+        warm_page._layouts.clear()
+        warm_page._display_lists.clear()
+        buf = renderer.RasterBackend(600, 400)
+        warm_page.paint(buf)
+        return buf
+
+    warm_t, _ = _best_of(run_warm)
+    print(
+        f"TrueType:    {open_t * 1000:7.2f} ms open ({label}), "
+        f"{cold_t * 1000:6.2f} ms cold / {warm_t * 1000:6.2f} ms warm "
+        f"({len(para)} chars, 600x400)"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Benchmark renderer pipeline.")
     parser.add_argument("--sections", type=int, default=800)
@@ -860,6 +930,7 @@ def main(argv: list[str] | None = None) -> int:
     _bench_effects()
     _bench_layers()
     _bench_content_images()
+    _bench_truetype()
 
     if args.profile or layout_t > cascade_t or text_t > cascade_t:
         print("\nProfiling layout + text render:")
