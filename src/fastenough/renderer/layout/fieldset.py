@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..boxes import BlockBox, restyle
+from ..boxes import BlockBox, container_size_axes, restyle
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges
 
@@ -142,4 +142,6 @@ def finalize_fieldset(
         info.legend_top - st.bor_t - st.pad_t,
         info.spill - st.pad_t,
     ]
+    if container_size_axes(box)[1]:
+        return info.spill
     return info.spill + max(0.0, _border_height(content_st) - st.pad_t - st.pad_b)

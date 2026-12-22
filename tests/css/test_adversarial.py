@@ -3056,3 +3056,32 @@ def test_style_query_with_50kb_var_chain():
 
     elapsed = _best_time(run, runs=2)
     assert elapsed < 2.0, f"50 KB var() style() query took {elapsed:.2f}s"
+
+
+def test_style_query_5000_tokens_many_children_scales_linearly():
+    tokens = " ".join(f"t{i}" for i in range(5_000))
+    sheet = css.parse_stylesheet(
+        f".p {{ --x: {tokens}; }}\n"
+        f"@container style(--x: {tokens}) {{ .y {{ color: red; }} }}"
+    )
+
+    def measure(child_count: int) -> float:
+        parent = _node("div", {"class": "p"})
+        children = []
+        for _ in range(child_count):
+            child = _node("div", {"class": "y"})
+            child.parent_element = parent
+            parent._children.append(child)
+            children.append(child)
+
+        def run():
+            resolver = css.StyleResolver(user_agent=(), author=sheet)
+            for child in children:
+                assert resolver.computed_style(child)["color"].r == 255.0
+
+        return _best_time(run, runs=2)
+
+    small = measure(500)
+    large = measure(2_000)
+    assert large < 0.5, f"5,000-token style() query x 2,000 children took {large:.2f}s"
+    assert large < max(small, 0.02) * 6

@@ -40,7 +40,7 @@ from typing import Any
 
 from fastenough.css import values
 
-from ..boxes import MarkerBox, ReplacedBox
+from ..boxes import MarkerBox, ReplacedBox, effective_replaced_natural
 from ..fonts.metrics import TextMeasurer
 from ..geometry import NaturalSize, Rect
 from ..images import Image
@@ -143,7 +143,7 @@ def compute_replaced_size(
     max-content contribution passes 0.
     """
     style = box.style
-    natural = box.natural
+    natural = effective_replaced_natural(box)
     ratio = natural.ratio
     if default_size is None:
         default_size = (0.0, 0.0) if box.gradient is not None else (300.0, 150.0)

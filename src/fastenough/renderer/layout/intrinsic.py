@@ -31,6 +31,8 @@ from ..boxes import (
     MarkerBox,
     ReplacedBox,
     TextBox,
+    container_size_axes,
+    effective_replaced_natural,
 )
 from ..fonts.metrics import TextMeasurer
 from ._lengths import (
@@ -144,7 +146,7 @@ def _replaced_intrinsic_sizes(
     box: ReplacedBox, measurer: TextMeasurer
 ) -> IntrinsicSizes:
     style = box.style
-    natural = box.natural
+    natural = effective_replaced_natural(box)
     ratio = natural.ratio
     iw = natural.width
     if iw is None:
@@ -563,6 +565,11 @@ def compute_intrinsic_sizes(
             if isinstance(cur, ReplacedBox):
                 cache[cid] = _replaced_intrinsic_sizes(cur, measurer)
                 continue
+            if container_size_axes(cur)[0] and not (
+                isinstance(cur, BlockBox) and cur.is_grid
+            ):
+                cache[cid] = IntrinsicSizes(0.0, 0.0)
+                continue
             if isinstance(cur, ControlBox):
                 from .control import natural_size
 
@@ -612,10 +619,11 @@ def compute_intrinsic_sizes(
                 continue
             if cur.is_flex or cur.is_grid:
                 stack.append(("exit", cur))
-                items = cur.grid_items if cur.is_grid else cur.flex_items
-                for item in reversed(items):
-                    if id(item) not in cache:
-                        stack.append(("enter", item))
+                if not (cur.is_grid and container_size_axes(cur)[0]):
+                    items = cur.grid_items if cur.is_grid else cur.flex_items
+                    for item in reversed(items):
+                        if id(item) not in cache:
+                            stack.append(("enter", item))
                 continue
             block_children = [c for c in cur.children if _is_block_level(c)]
             stack.append(("exit", cur))

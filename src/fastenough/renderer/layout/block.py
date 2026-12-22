@@ -16,18 +16,22 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from fastenough.css import values
-from fastenough.utils.progress import _Work
+from fastenough.utils.progress import _Reporter, _Work
 
 from .._transforms import has_transform
 from ..boxes import (
     BlockBox,
     Box,
     ControlBox,
+    FieldsetInfo,
     InlineBox,
     LineBox,
     LineEllipsis,
     ReplacedBox,
     TextBox,
+    build_container_subtree,
+    container_size_axes,
+    sync_tree_flags,
 )
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
@@ -113,6 +117,9 @@ def _establishes_bfc(box: BlockBox, is_root: bool, *, overflow_bfc: bool) -> boo
     if box.is_anonymous:
         return False
     if box.style["display"] in _BFC_DISPLAYS:
+        return True
+    x_cont, y_cont = container_size_axes(box)
+    if x_cont or y_cont:
         return True
     return overflow_bfc
 
@@ -1249,6 +1256,10 @@ def _finalize_block_container(
 
     if isinstance(box, ControlBox) and box.kind == "list":
         auto_h = natural_size(box, measurer)[1]
+    if container_size_axes(box)[1] and not (
+        isinstance(box, BlockBox) and box.fieldset is not None and box.fieldset.rendered
+    ):
+        auto_h = 0.0
     st.auto_h = auto_h
     raw_h = auto_h if st.definite_h is None else st.definite_h
     st.content_h = _clamp_height(st, raw_h)
@@ -1314,9 +1325,13 @@ class _Ctx:
     """Layout-wide state shared by every frame job."""
 
     __slots__ = (
+        "_retired",
         "block_buttons",
         "cb_info",
+        "container_sizes",
+        "deferred",
         "first_baselines",
+        "flags_dirty",
         "flex_measure_cache",
         "force_wrap",
         "ib_baselines",
@@ -1324,12 +1339,15 @@ class _Ctx:
         "last_baselines",
         "measurer",
         "overflow_prop",
+        "prepared_containers",
         "quirks",
         "record_pos",
         "root",
         "root_dir",
         "states",
         "static_pos",
+        "style_reporter",
+        "style_url",
         "table_cell_cache",
         "tick",
         "work",
@@ -1344,6 +1362,10 @@ class _Ctx:
         record_pos: bool = False,
         quirks: bool = False,
         work: _Work | None = None,
+        deferred: dict[int, Any] | None = None,
+        container_sizes: dict[Any, tuple[float, float]] | None = None,
+        style_reporter: _Reporter | None = None,
+        style_url: str | None = None,
     ) -> None:
         self.work = work
         self.tick = None if work is None else work.tick
@@ -1354,6 +1376,13 @@ class _Ctx:
         self.force_wrap = force_wrap
         self.overflow_prop = overflow_prop
         self.record_pos = record_pos
+        self.deferred = deferred
+        self.container_sizes = container_sizes
+        self.prepared_containers: dict[int, tuple[float, float]] = {}
+        self.flags_dirty = False
+        self.style_reporter = style_reporter
+        self.style_url = style_url
+        self._retired: list[Box] = []
         self.states: dict[int, _BlockState] = {}
         self.intrinsic_cache = IntrinsicCache(self.tick)
         # Text-mode buttons whose brackets wait for their final place.
@@ -1374,6 +1403,87 @@ class _Ctx:
     def direction(self, box: Box) -> str:
         """The used direction of ``box`` as a containing block."""
         return self.root_dir if box is self.root else box.style["direction"]
+
+    def prepare_container(self, box: BlockBox, st: _BlockState) -> None:
+        """Record ``box``'s size and build or rebuild its deferred subtree."""
+        if self.deferred is None:
+            return
+        d = self.deferred.get(id(box))
+        if d is None:
+            return
+        _, y_cont = container_size_axes(box)
+        rec_w = float(st.content_w)
+        if y_cont:
+            if st.definite_h is None and box.is_grid:
+                from .grid import compute_grid_contained_height
+
+                rec_h = float(compute_grid_contained_height(box, st, self.measurer))
+            else:
+                raw_h = 0.0 if st.definite_h is None else st.definite_h
+                rec_h = float(_clamp_height(st, raw_h))
+        else:
+            rec_h = 0.0
+        bid = id(box)
+        prev = self.prepared_containers.get(bid)
+        if prev == (rec_w, rec_h):
+            return
+        if prev is not None:
+            self._discard_container_subtree(box)
+            box.style = d.el_style
+            box.is_flex = d.is_flex
+            box.is_grid = d.is_grid
+            if d.is_fieldset:
+                box.fieldset = FieldsetInfo(rendered=False, cells=d.cells)
+            box.children = [d.inside_marker] if d.inside_marker is not None else []
+            box.has_float = False
+            box.has_paint_float = False
+            box.has_abs_pos = False
+            box.has_stacking = d.base_has_stacking
+            d.resolver.invalidate_container(d.element)
+        if self.container_sizes is not None:
+            self.container_sizes[d.element] = (rec_w, rec_h)
+        self.prepared_containers[bid] = (rec_w, rec_h)
+        old_flags = (box.has_paint_float, box.has_abs_pos, box.has_stacking)
+        if self.style_reporter is None:
+            build_container_subtree(d, deferred=self.deferred)
+        else:
+            with self.style_reporter.start("style", self.style_url) as style_work:
+                build_container_subtree(d, work=style_work, deferred=self.deferred)
+        if (
+            isinstance(box, BlockBox)
+            and box.fieldset is not None
+            and box.fieldset.rendered
+        ):
+            box.overflow_clip = 0
+        if (
+            prev is not None
+            or (box.has_paint_float, box.has_abs_pos, box.has_stacking) != old_flags
+        ):
+            self.flags_dirty = True
+
+    def _discard_container_subtree(self, container: BlockBox) -> None:
+        """Retire ``container``'s old descendants before rebuilding at a new size."""
+        assert self.deferred is not None
+        stack: list[Box] = list(container.children)
+        self._retired.extend(stack)
+        while stack:
+            node = stack.pop()
+            nid = id(node)
+            self.deferred.pop(nid, None)
+            self.prepared_containers.pop(nid, None)
+            self.states.pop(nid, None)
+            self.intrinsic_cache.pop(nid, None)
+            self.first_baselines.pop(nid, None)
+            self.last_baselines.pop(nid, None)
+            self.ib_baselines.pop(nid, None)
+            self.static_pos.pop(nid, None)
+            self.cb_info.pop(nid, None)
+            if isinstance(node, ControlBox):
+                self.block_buttons.pop(node, None)
+            children = getattr(node, "children", ())
+            if children:
+                self._retired.extend(children)
+                stack.extend(children)
 
 
 class _Frame:
@@ -1829,12 +1939,15 @@ def _engine(ctx: _Ctx, root: BlockBox, rst: _BlockState, ox0: float, oy0: float)
         if box.style["text-overflow"][-1] != "clip":
             _mark_text_overflow(box)
         if is_root:
-            auto = ih if is_ifc else y - ct
-            if fc.count and fc.max_bottom - ct > auto:
-                auto = fc.max_bottom - ct
-            clamped = _clamp_lines(ctx, box, st, states, True)
-            if clamped is not None:
-                auto = clamped
+            if container_size_axes(box)[1]:
+                auto = 0.0
+            else:
+                auto = ih if is_ifc else y - ct
+                if fc.count and fc.max_bottom - ct > auto:
+                    auto = fc.max_bottom - ct
+                clamped = _clamp_lines(ctx, box, st, states, True)
+                if clamped is not None:
+                    auto = clamped
             auto = _fill_viewport(st, auto, st.mar_t, st.mar_b)
             st.auto_h = auto
             st.content_h = _clamp_height(
@@ -2406,6 +2519,23 @@ def _frame(
 
         states[id(box)] = st
 
+        if ctx.deferred is not None and id(box) in ctx.deferred:
+            ctx.prepare_container(box, st)
+            if box is not root and (
+                box.has_float
+                or (isinstance(box, BlockBox) and (box.is_flex or box.is_grid))
+            ):
+                job_frames[id(box)] = yield _frame(
+                    ctx,
+                    box,
+                    containing_w,
+                    parent_def_h,
+                    parent_align,
+                    parent_dir,
+                    False,
+                )
+                continue
+
         if box is root and isinstance(box, BlockBox) and box.is_flex:
             ox = st.mar_l if (is_root and abs_size is None) else 0.0
             oy = st.mar_t if (is_root and abs_size is None) else 0.0
@@ -2609,17 +2739,25 @@ def layout_block_tree(
     force_wrap: bool = False,
     quirks: bool = False,
     work: _Work | None = None,
+    deferred: dict[int, Any] | None = None,
+    container_sizes: dict[Any, tuple[float, float]] | None = None,
+    style_reporter: _Reporter | None = None,
+    style_url: str | None = None,
 ) -> None:
     """Lay out the box tree rooted at ``root`` in place (strictly iterative).
 
     ``quirks`` is true for a document in quirks mode. ``work`` counts each
     block box once, however often it is laid out, and says "still working"
-    in between.
+    in between. ``deferred``, ``container_sizes``, ``style_reporter``, and
+    ``style_url`` support interleaved sizing and subtree building for query
+    containers (ADR 0027).
     """
     overflow_prop = _resolve_overflow_propagation(root)
     root.overflow_propagated = overflow_prop
+    has_deferred = bool(deferred)
     record_pos = (
-        root.has_stacking
+        has_deferred
+        or root.has_stacking
         or root.has_abs_pos
         or root.style["position"] != "static"
         or has_transform(root.style)
@@ -2632,6 +2770,10 @@ def layout_block_tree(
         record_pos=record_pos,
         quirks=quirks,
         work=work,
+        deferred=deferred if has_deferred else None,
+        container_sizes=container_sizes,
+        style_reporter=style_reporter,
+        style_url=style_url,
     )
     root_dir = ctx.root_dir
     # The containing block of the root is the initial containing block, so
@@ -2641,6 +2783,9 @@ def layout_block_tree(
         _frame(ctx, root, viewport_width, icb_height, "start", root_dir, True)
     )
     _absolutize(frame, ctx.static_pos if record_pos else None, ctx.tick)
+    if ctx.flags_dirty:
+        sync_tree_flags(root)
+        ctx.flags_dirty = False
     if record_pos:
         icb = Rect(0.0, 0.0, viewport_width, icb_height)
 
@@ -2671,5 +2816,8 @@ def layout_block_tree(
             lambda b, dx, dy: _shift_abs_subtree(b, dx, dy, ctx.static_pos),
             tick=ctx.tick,
         )
+        if ctx.flags_dirty:
+            sync_tree_flags(root)
+            ctx.flags_dirty = False
     for button in ctx.block_buttons:
         decorate_block_button(button, measurer)

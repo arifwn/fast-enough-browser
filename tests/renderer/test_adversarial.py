@@ -2181,3 +2181,82 @@ def test_hostile_content_and_marker_images_are_bounded() -> None:
     )
     p6.paint(renderer.RasterBackend(1024, 768))
     assert time.perf_counter() - t0 < 5.0
+
+
+def _time_layout(html: str, width: int = 1000) -> float:
+    doc = dom.parse(html)
+    t0 = time.perf_counter()
+    page = renderer.Page(doc, viewport_width=width, viewport_height=800)
+    page.layout()
+    return time.perf_counter() - t0
+
+
+@pytest.mark.slow
+def test_container_nested_scaling():
+    def build(depth: int) -> str:
+        head = (
+            "<style>body{margin:0}"
+            ".c{container-type:inline-size;width:90cqi;min-height:1px}"
+            "@container (width > 10px){.c{padding-left:1px}}</style>"
+        )
+        return head + ("<div class='c'>" * depth) + ("</div>" * depth)
+
+    t_small = _time_layout(build(200))
+    t_large = _time_layout(build(10_000))
+    assert t_large < max(t_small, 0.05) * 90.0
+    assert t_large < 8.0
+
+
+@pytest.mark.slow
+def test_container_sibling_scaling():
+    def build(count: int) -> str:
+        head = (
+            "<style>body{margin:0}"
+            ".c{container-type:inline-size;width:200px}"
+            ".k{width:50cqi;height:2px}"
+            "@container (width > 100px){.k{height:4px}}</style>"
+        )
+        return head + "<div class='c'><div class='k'></div></div>" * count
+
+    t_small = _time_layout(build(200))
+    t_large = _time_layout(build(10_000))
+    assert t_large < max(t_small, 0.05) * 90.0
+    assert t_large < 8.0
+
+
+@pytest.mark.slow
+def test_container_column_flex_relayout_scaling():
+    def build(count: int) -> str:
+        head = (
+            "<style>body{margin:0}"
+            ".col{display:flex;flex-direction:column;width:300px}"
+            ".item{container-type:inline-size}"
+            ".k{width:50cqi;height:2px}"
+            "@container (width >= 200px){.k{height:4px}}</style>"
+        )
+        items = "<div class='item'><div class='k'></div></div>" * count
+        return f"{head}<div class='col'>{items}</div>"
+
+    t_small = _time_layout(build(200))
+    t_large = _time_layout(build(2_000))
+    assert t_large < max(t_small, 0.03) * 20.0
+    assert t_large < 6.0
+
+
+@pytest.mark.slow
+def test_container_grid_auto_rows_scaling():
+    def build(count: int) -> str:
+        head = (
+            "<style>body{margin:0}"
+            ".g{display:grid;grid-template-columns:250px;grid-auto-rows:auto}"
+            ".item{container-type:inline-size}"
+            ".k{width:50cqi;height:2px}"
+            "@container (width >= 200px){.k{height:4px}}</style>"
+        )
+        items = "<div class='item'><div class='k'></div></div>" * count
+        return f"{head}<div class='g'>{items}</div>"
+
+    t_small = _time_layout(build(100))
+    t_large = _time_layout(build(1_000))
+    assert t_large < max(t_small, 0.03) * 20.0
+    assert t_large < 6.0

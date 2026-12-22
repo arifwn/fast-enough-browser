@@ -1101,6 +1101,7 @@ _FIELDSET_CONTENT_RESET: Mapping[str, Any] = {
     "border-bottom-width": 0.0,
     "border-left-width": 0.0,
     "box-sizing": "border-box",
+    "container-type": "normal",
     "width": "auto",
     "min-width": "auto",
     "max-width": "none",
@@ -1234,9 +1235,81 @@ def _adopt(parent: Box, child: Box) -> None:
         parent.has_stacking = True
 
 
+def container_type_info(style: Mapping[str, Any]) -> tuple[bool, bool]:
+    """Return ``(has_inline_or_size, has_size)`` parsed from ``container-type``."""
+    ct = style["container-type"]
+    if ct == "normal":
+        return False, False
+    has_size = ct == "size" or ct.startswith("size ")
+    has_inline = has_size or ct == "inline-size" or ct.startswith("inline-size ")
+    return has_inline, has_size
+
+
+_NON_CONTAINER_TABLE_ROLES = frozenset(
+    {
+        "wrapper",
+        "table",
+        "row",
+        "row-group",
+        "header-group",
+        "footer-group",
+        "column",
+        "column-group",
+        "cell",
+    }
+)
+
+
+def accepts_size_containment(box: Box) -> bool:
+    """Whether ``box`` applies size containment and qualifies as a size container."""
+    if isinstance(box, BlockBox):
+        return not (box.is_anonymous or box.table_role in _NON_CONTAINER_TABLE_ROLES)
+    return isinstance(box, (ReplacedBox, ControlBox))
+
+
+def container_size_axes(box: Box) -> tuple[bool, bool]:
+    """Return ``(x_contained, y_contained)`` size containment axes for ``box``."""
+    if not accepts_size_containment(box):
+        return False, False
+    has_inline, has_size = container_type_info(box.style)
+    if not has_inline:
+        return False, False
+    if has_size:
+        return True, True
+    if box.style["writing-mode"] != "horizontal-tb":
+        return False, True
+    return True, False
+
+
+def effective_replaced_natural(box: ReplacedBox) -> NaturalSize:
+    """Return ``box.natural`` adjusted for ``container-type`` size containment."""
+    x_cont, y_cont = container_size_axes(box)
+    natural = box.natural
+    if not x_cont and not y_cont:
+        return natural
+    ratio_natural = _with_style_ratio(
+        NaturalSize(
+            0.0 if x_cont else natural.width,
+            0.0 if y_cont else natural.height,
+            None,
+        ),
+        box.style,
+    )
+    if ratio_natural.ratio is not None:
+        return NaturalSize(
+            0.0 if x_cont else None,
+            0.0 if y_cont else None,
+            ratio_natural.ratio,
+        )
+    return ratio_natural
+
+
 def _always_bfc(box: Box) -> bool:
     """Whether ``box`` always establishes a BFC, so floats inside stay inside."""
     if box.is_flex_item or box.is_grid_item or isinstance(box, ControlBox):
+        return True
+    x_cont, y_cont = container_size_axes(box)
+    if x_cont or y_cont:
         return True
     if isinstance(box, BlockBox):
         if box.table_role in ("wrapper", "table", "cell", "caption"):
@@ -2415,75 +2488,198 @@ def _emit_element_alt(
         parent_box.children.append(alt_box_text)
 
 
-def build_box_tree(
-    document: Any,
-    resolver: css.StyleResolver,
-    *,
-    image_loader: Callable[[str], Image | NaturalSize | None] | None = None,
-    url_image_loader: Callable[[str, str | None], Image | NaturalSize | None]
-    | None = None,
-    image_types: frozenset[str] = BUILTIN_MIME_TYPES,
-    cells: bool = False,
-    ascii: bool = False,
-    work: _Work | None = None,
-) -> BlockBox:
-    """Build the layout box tree for ``document`` using ``resolver``.
+class _DeferredContainer:
+    """Captured state for building a size container's subtree once sized."""
 
-    ``image_loader`` is given the one URL an ``<img>`` chooses from ``src``,
-    ``srcset`` and ``<picture>``, for the viewport and resolution of
-    ``resolver.media``; it returns the image, or only the natural size of one
-    that cannot be drawn. ``image_types`` are the MIME types a ``<source>``
-    may name. ``cells`` builds form controls for a character grid and
-    ``ascii`` writes counters and markers in ASCII. ``work`` counts the
-    elements as their styles are computed.
-    """
-    doc_el = document.document_element
-    if doc_el is None:
-        return BlockBox(None, _FALLBACK_STYLE_DICT, is_anonymous=True)
-
-    root_style = resolver.computed_style(doc_el)
-    if root_style["display"] == "none":
-        return BlockBox(doc_el, root_style)
-
-    # Iterative pre-order / post-order stack.
-    # Frame kinds:
-    #   ("enter", node, parent_box, parent_style, block_align)
-    #   ("exit", element, box_or_none, parent_box, element_style, is_list_container)
-    dummy_parent = BlockBox(None, root_style, is_anonymous=True)
-    load_url_image: Callable[[str, str | None], Image | NaturalSize | None] | None
-    if url_image_loader is not None:
-        load_url_image = url_image_loader
-    elif image_loader is not None:
-
-        def _load_with_base(
-            src: str, base: str | None = None
-        ) -> Image | NaturalSize | None:
-            return image_loader(resolve_url(src, base) if base else src)
-
-        load_url_image = _load_with_base
-    else:
-        load_url_image = None
-    sources = (
-        None if image_loader is None else ImageSources(resolver.media, image_types)
+    __slots__ = (
+        "ascii",
+        "base_has_stacking",
+        "box",
+        "cells",
+        "counters_snap",
+        "el_style",
+        "element",
+        "image_loader",
+        "image_types",
+        "inside_marker",
+        "is_fieldset",
+        "is_flex",
+        "is_grid",
+        "parent_transparent",
+        "quote_depth",
+        "resolver",
+        "url_image_loader",
     )
-    quote_depth = [0]
-    counters = Counters(ascii=ascii)
+
+    def __init__(
+        self,
+        *,
+        element: Any,
+        box: BlockBox,
+        el_style: Mapping[str, Any],
+        resolver: css.StyleResolver,
+        counters_snap: Any,
+        quote_depth: int,
+        base_has_stacking: bool,
+        is_flex: bool,
+        is_grid: bool,
+        is_fieldset: bool,
+        inside_marker: MarkerBox | None,
+        parent_transparent: bool,
+        image_loader: Callable[[str], Image | NaturalSize | None] | None,
+        url_image_loader: Callable[[str, str | None], Image | NaturalSize | None]
+        | None,
+        image_types: frozenset[str],
+        cells: bool,
+        ascii: bool,
+    ) -> None:
+        self.element = element
+        self.box = box
+        self.el_style = el_style
+        self.resolver = resolver
+        self.counters_snap = counters_snap
+        self.quote_depth = quote_depth
+        self.base_has_stacking = base_has_stacking
+        self.is_flex = is_flex
+        self.is_grid = is_grid
+        self.is_fieldset = is_fieldset
+        self.inside_marker = inside_marker
+        self.parent_transparent = parent_transparent
+        self.image_loader = image_loader
+        self.url_image_loader = url_image_loader
+        self.image_types = image_types
+        self.cells = cells
+        self.ascii = ascii
+
+
+def _make_url_loader(
+    image_loader: Callable[[str], Image | NaturalSize | None] | None,
+    url_image_loader: Callable[[str, str | None], Image | NaturalSize | None] | None,
+) -> Callable[[str, str | None], Image | NaturalSize | None] | None:
+    if url_image_loader is not None:
+        return url_image_loader
+    if image_loader is None:
+        return None
+
+    def _load_with_base(
+        src: str, base: str | None = None
+    ) -> Image | NaturalSize | None:
+        return image_loader(resolve_url(src, base) if base else src)
+
+    return _load_with_base
+
+
+def _push_container_body(
+    stack: list[Any],
+    transparent: set[int],
+    *,
+    node: Any,
+    box: Box,
+    parent_box: Box | None,
+    el_style: Mapping[str, Any],
+    resolver: css.StyleResolver,
+    quote_depth: list[int],
+    counters: Counters,
+    is_flex: bool,
+    is_grid: bool,
+    is_fieldset: bool,
+    pops_frame: bool,
+    adopt: bool,
+    scope_qd: int | None,
+    image_types: frozenset[str],
+    load_url_image: Callable[[str, str | None], Image | NaturalSize | None] | None,
+    cells: bool,
+    work: _Work | None,
+) -> None:
+    """Resolve optional fieldset split, ``::before``, and push children onto ``stack``."""
+    children = list(node.child_nodes)
+    content_box = box
+    legend = None
+    if is_fieldset and isinstance(box, BlockBox):
+        legend = _rendered_legend(node, resolver)
+        if legend is not None:
+            content_display = "flex" if is_flex else "grid" if is_grid else "flow-root"
+            content_style = _fieldset_content_style(el_style, content_display)
+            if box.fieldset is not None:
+                box.fieldset.rendered = True
+            box.style = _OverrideStyle(
+                el_style,
+                {
+                    "display": "inline-block" if box.is_inline_block else "flow-root",
+                    "overflow-x": "visible",
+                    "overflow-y": "visible",
+                },
+            )
+            box.is_flex = box.is_grid = False
+            content_box = BlockBox(
+                node, content_style, is_flex=is_flex, is_grid=is_grid
+            )
+            content_box.has_stacking = False
+            children.remove(legend)
+
+    before_box = _pseudo_box(
+        node,
+        resolver,
+        "::before",
+        quote_depth,
+        counters,
+        parent_style=el_style,
+        parent_is_flex=is_flex,
+        parent_is_grid=is_grid,
+        image_types=image_types,
+        load_fn=load_url_image,
+        cells=cells,
+        work=work,
+    )
+    if before_box is not None:
+        if before_box.style["opacity"] == 0:
+            transparent.add(id(before_box))
+        _adopt(content_box, before_box)
+
+    stack.append(("exit", node, box, parent_box, el_style, pops_frame, adopt, scope_qd))
+    if content_box is not box:
+        stack.append(("exit", node, content_box, box, el_style, False, True, None))
+    # Flex and grid items are not moved themselves, but the blocks inside
+    # them are.
+    child_align = _BLOCK_ALIGNS.get(el_style["text-align"])
+    for child in reversed(children):
+        stack.append(("enter", child, content_box, el_style, child_align))
+    if content_box is not box:
+        stack.append(("enter", legend, box, el_style, None))
+
+
+def _run_build_loop(
+    stack: list[Any],
+    transparent: set[int],
+    *,
+    dummy_parent: BlockBox | None,
+    resolver: css.StyleResolver,
+    counters: Counters,
+    quote_depth: list[int],
+    image_loader: Callable[[str], Image | NaturalSize | None] | None,
+    url_image_loader: Callable[[str, str | None], Image | NaturalSize | None] | None,
+    load_url_image: Callable[[str, str | None], Image | NaturalSize | None] | None,
+    sources: ImageSources | None,
+    image_types: frozenset[str],
+    cells: bool,
+    ascii: bool,
+    work: _Work | None,
+    deferred: dict[int, _DeferredContainer] | None,
+) -> None:
+    """Shared iterative box builder used for full trees and deferred containers."""
     # The counter effects of a computed style (``None``: none), by ``id``.
     counter_cache: dict[int, Any] = {}
     # Per computed style: does it make a stacking context, has it a ``stretch``.
     stacking_style_cache: dict[int, tuple[bool, bool]] = {}
-    stack: list[Any] = [("enter", doc_el, dummy_parent, root_style, None)]
-    # DOM nodes inside an element with ``opacity: 0``, by ``id``. Boxes can be
-    # hoisted out of their parent's box, so the DOM decides what is inside.
-    transparent: set[int] = set()
 
     while stack:
         frame = stack.pop()
         kind = frame[0]
 
         if kind == "exit":
-            _, element, box, parent_box, el_style, pops_frame = frame
+            _, element, box, parent_box, el_style, pops_frame, adopt, scope_qd = frame
             target_parent = box if box is not None else parent_box
+            assert target_parent is not None
             after_box = (
                 None
                 if isinstance(box, BlockBox)
@@ -2512,6 +2708,9 @@ def build_box_tree(
                     transparent.add(id(after_box))
                 _adopt(target_parent, after_box)
 
+            if scope_qd is not None:
+                counters.exit_scope()
+                quote_depth[0] = scope_qd
             if pops_frame:
                 counters.pop_frame()
 
@@ -2543,12 +2742,15 @@ def build_box_tree(
                     )
                 else:
                     _finalize_block_children(box)
-                _adopt(parent_box, box)
+                if adopt:
+                    assert parent_box is not None
+                    _adopt(parent_box, box)
             elif isinstance(box, InlineBox):
                 if box.children:
                     box.children = _wrap_misparented_table_children(
                         box.children, box.style, is_inline=True
                     )
+                assert parent_box is not None
                 parent_box.children.extend(_split_inline_around_blocks(box))
                 if box.has_float:
                     parent_box.has_float = True
@@ -2637,7 +2839,7 @@ def build_box_tree(
                 if before_box.style["opacity"] == 0:
                     transparent.add(id(before_box))
                 _adopt(parent_box, before_box)
-            stack.append(("exit", node, None, parent_box, el_style, True))
+            stack.append(("exit", node, None, parent_box, el_style, True, True, None))
             child_align = _BLOCK_ALIGNS.get(el_style["text-align"])
             for child in reversed(children):
                 stack.append(("enter", child, parent_box, el_style, child_align))
@@ -2653,6 +2855,9 @@ def build_box_tree(
             ops = _with_list_reset(ops, node, local_name)
         if ops is not None:
             counters.apply(ops, node)
+
+        is_style_contained = container_type_info(el_style)[0]
+        saved_qd = quote_depth[0] if is_style_contained else None
 
         is_abs_pos = (
             el_style["position"] in ("absolute", "fixed")
@@ -2900,8 +3105,6 @@ def build_box_tree(
             and parent_box.fieldset.rendered
         )
         is_fieldset = local_name == "fieldset" and _is_html_element(node)
-        legend = None
-        content_style = None
         if is_legend:
             # Blockified, and never floated or positioned by definition.
             is_block, is_inline_block = True, False
@@ -2911,12 +3114,6 @@ def build_box_tree(
             is_inline_block = display.startswith("inline") or display == "ruby"
             is_block = not is_inline_block
             raw_table_role = None
-            legend = _rendered_legend(node, resolver)
-            if legend is not None:
-                content_display = (
-                    "flex" if is_flex else "grid" if is_grid else "flow-root"
-                )
-                content_style = _fieldset_content_style(el_style, content_display)
         if raw_table_role is not None and (
             raw_table_role == "table"
             or (not is_float and not is_abs_pos and not parent_is_fg)
@@ -2964,9 +3161,10 @@ def build_box_tree(
         box.is_abs_pos = is_abs_pos
         box.is_flex_item = parent_is_flex and not is_abs_pos
         box.is_grid_item = parent_is_grid and not is_abs_pos
-        box.has_stacking = style_stacking or (
+        base_stacking = style_stacking or (
             (box.is_flex_item or box.is_grid_item) and el_style["z-index"] != "auto"
         )
+        box.has_stacking = base_stacking
         if is_abs_pos:
             box.abs_static_inline = _pre_blockify_inline(resolver, node, parent_style)
         if is_legend:
@@ -2975,7 +3173,7 @@ def build_box_tree(
             block_align = None
         if is_fieldset:
             assert isinstance(box, BlockBox)
-            box.fieldset = FieldsetInfo(rendered=legend is not None, cells=cells)
+            box.fieldset = FieldsetInfo(rendered=False, cells=cells)
         if (
             isinstance(box, BlockBox)
             and not box.is_inline_block
@@ -2986,6 +3184,8 @@ def build_box_tree(
             and block_align is not None
         ):
             box.block_align = block_align
+
+        inside_marker: MarkerBox | None = None
 
         if display in ("list-item", "flow-root list-item") and isinstance(
             box, BlockBox
@@ -3106,64 +3306,136 @@ def build_box_tree(
                 if is_outside:
                     box.marker = marker_box
                 else:
+                    inside_marker = marker_box
                     box.children.append(marker_box)
 
         if control is not None and control != "button-element":
             _fill_control(box, resolver)
             _adopt(parent_box, box)
             counters.pop_frame()
+            if saved_qd is not None:
+                quote_depth[0] = saved_qd
             continue
 
-        children = list(node.child_nodes)
-        content_box = box
-        if content_style is not None:
-            # The legend stays in the fieldset box; everything else goes into
-            # the anonymous content box, which is what flex and grid apply to.
-            assert isinstance(box, BlockBox)
-            box.style = _OverrideStyle(
-                el_style,
-                {
-                    "display": "inline-block" if box.is_inline_block else "flow-root",
-                    "overflow-x": "visible",
-                    "overflow-y": "visible",
-                },
+        if (
+            deferred is not None
+            and isinstance(box, BlockBox)
+            and any(container_size_axes(box))
+        ):
+            counters.enter_scope()
+            snap = counters.snapshot()
+            counters.exit_scope()
+            counters.pop_frame()
+            subtree_qd = quote_depth[0]
+            assert saved_qd is not None
+            quote_depth[0] = saved_qd
+            deferred[id(box)] = _DeferredContainer(
+                element=node,
+                box=box,
+                el_style=el_style,
+                resolver=resolver,
+                counters_snap=snap,
+                quote_depth=subtree_qd,
+                base_has_stacking=base_stacking,
+                is_flex=is_flex,
+                is_grid=is_grid,
+                is_fieldset=is_fieldset,
+                inside_marker=inside_marker,
+                parent_transparent=id(node) in transparent,
+                image_loader=image_loader,
+                url_image_loader=url_image_loader,
+                image_types=image_types,
+                cells=cells,
+                ascii=ascii,
             )
-            box.is_flex = box.is_grid = False
-            content_box = BlockBox(
-                node, content_style, is_flex=is_flex, is_grid=is_grid
-            )
-            content_box.has_stacking = False
-            children.remove(legend)
+            _adopt(parent_box, box)
+            continue
 
-        before_box = _pseudo_box(
-            node,
-            resolver,
-            "::before",
-            quote_depth,
-            counters,
-            parent_style=el_style,
-            parent_is_flex=is_flex,
-            parent_is_grid=is_grid,
+        if is_style_contained:
+            counters.enter_scope()
+        _push_container_body(
+            stack,
+            transparent,
+            node=node,
+            box=box,
+            parent_box=parent_box,
+            el_style=el_style,
+            resolver=resolver,
+            quote_depth=quote_depth,
+            counters=counters,
+            is_flex=is_flex,
+            is_grid=is_grid,
+            is_fieldset=is_fieldset,
+            pops_frame=True,
+            adopt=True,
+            scope_qd=saved_qd,
             image_types=image_types,
-            load_fn=load_url_image,
+            load_url_image=load_url_image,
             cells=cells,
             work=work,
         )
-        if before_box is not None:
-            if before_box.style["opacity"] == 0:
-                transparent.add(id(before_box))
-            _adopt(content_box, before_box)
 
-        stack.append(("exit", node, box, parent_box, el_style, True))
-        if content_box is not box:
-            stack.append(("exit", node, content_box, box, el_style, False))
-        # Flex and grid items are not moved themselves, but the blocks inside
-        # them are.
-        child_align = _BLOCK_ALIGNS.get(el_style["text-align"])
-        for child in reversed(children):
-            stack.append(("enter", child, content_box, el_style, child_align))
-        if content_box is not box:
-            stack.append(("enter", legend, box, el_style, None))
+
+def build_box_tree(
+    document: Any,
+    resolver: css.StyleResolver,
+    *,
+    image_loader: Callable[[str], Image | NaturalSize | None] | None = None,
+    url_image_loader: Callable[[str, str | None], Image | NaturalSize | None]
+    | None = None,
+    image_types: frozenset[str] = BUILTIN_MIME_TYPES,
+    cells: bool = False,
+    ascii: bool = False,
+    work: _Work | None = None,
+    deferred: dict[int, _DeferredContainer] | None = None,
+) -> BlockBox:
+    """Build the layout box tree for ``document`` using ``resolver``.
+
+    ``image_loader`` is given the one URL an ``<img>`` chooses from ``src``,
+    ``srcset`` and ``<picture>``, for the viewport and resolution of
+    ``resolver.media``; it returns the image, or only the natural size of one
+    that cannot be drawn. ``image_types`` are the MIME types a ``<source>``
+    may name. ``cells`` builds form controls for a character grid and
+    ``ascii`` writes counters and markers in ASCII. ``work`` counts the
+    elements as their styles are computed. ``deferred``, when supplied, receives
+    eligible query containers so layout can populate ``resolver`` sizes before
+    building their subtrees.
+    """
+    doc_el = document.document_element
+    if doc_el is None:
+        return BlockBox(None, _FALLBACK_STYLE_DICT, is_anonymous=True)
+
+    root_style = resolver.computed_style(doc_el)
+    if root_style["display"] == "none":
+        return BlockBox(doc_el, root_style)
+
+    dummy_parent = BlockBox(None, root_style, is_anonymous=True)
+    load_url_image = _make_url_loader(image_loader, url_image_loader)
+    sources = (
+        None if image_loader is None else ImageSources(resolver.media, image_types)
+    )
+    quote_depth = [0]
+    counters = Counters(ascii=ascii)
+    stack: list[Any] = [("enter", doc_el, dummy_parent, root_style, None)]
+    transparent: set[int] = set()
+
+    _run_build_loop(
+        stack,
+        transparent,
+        dummy_parent=dummy_parent,
+        resolver=resolver,
+        counters=counters,
+        quote_depth=quote_depth,
+        image_loader=image_loader,
+        url_image_loader=url_image_loader,
+        load_url_image=load_url_image,
+        sources=sources,
+        image_types=image_types,
+        cells=cells,
+        ascii=ascii,
+        work=work,
+        deferred=deferred,
+    )
 
     if dummy_parent.children and isinstance(dummy_parent.children[0], BlockBox):
         root = dummy_parent.children[0]
@@ -3174,7 +3446,107 @@ def build_box_tree(
     return root
 
 
-def _hide_transparent(root: Box, transparent: set[int]) -> None:
+def build_container_subtree(
+    info: _DeferredContainer,
+    *,
+    work: _Work | None = None,
+    deferred: dict[int, _DeferredContainer] | None = None,
+) -> None:
+    """Build (or rebuild) the deferred subtree of a sized container ``info``."""
+    resolver = info.resolver
+    load_url_image = _make_url_loader(info.image_loader, info.url_image_loader)
+    sources = (
+        None
+        if info.image_loader is None
+        else ImageSources(resolver.media, info.image_types)
+    )
+    node = info.element
+    if (
+        sources is not None
+        and getattr(node, "local_name", None) == "picture"
+        and _is_html_element(node)
+    ):
+        sources.enter_picture(node)
+    counters = Counters.from_snapshot(info.counters_snap)
+    quote_depth = [info.quote_depth]
+    transparent: set[int] = set()
+    stack: list[Any] = []
+    _push_container_body(
+        stack,
+        transparent,
+        node=node,
+        box=info.box,
+        parent_box=None,
+        el_style=info.el_style,
+        resolver=resolver,
+        quote_depth=quote_depth,
+        counters=counters,
+        is_flex=info.is_flex,
+        is_grid=info.is_grid,
+        is_fieldset=info.is_fieldset,
+        pops_frame=False,
+        adopt=False,
+        scope_qd=None,
+        image_types=info.image_types,
+        load_url_image=load_url_image,
+        cells=info.cells,
+        work=work,
+    )
+    _run_build_loop(
+        stack,
+        transparent,
+        dummy_parent=None,
+        resolver=resolver,
+        counters=counters,
+        quote_depth=quote_depth,
+        image_loader=info.image_loader,
+        url_image_loader=info.url_image_loader,
+        load_url_image=load_url_image,
+        sources=sources,
+        image_types=info.image_types,
+        cells=info.cells,
+        ascii=info.ascii,
+        work=work,
+        deferred=deferred,
+    )
+    if transparent or info.parent_transparent:
+        _hide_transparent(info.box, transparent, root_hidden=info.parent_transparent)
+
+
+def sync_tree_flags(root: Box) -> None:
+    """Iteratively recompute ancestor paint/abspos/stacking flags after deferred builds."""
+    stack: list[tuple[str, Box]] = [("enter", root)]
+    while stack:
+        kind, box = stack.pop()
+        if kind == "enter":
+            children = getattr(box, "children", ())
+            if not children:
+                continue
+            stack.append(("exit", box))
+            for child in children:
+                if getattr(child, "children", None):
+                    stack.append(("enter", child))
+            continue
+
+        for child in box.children:
+            if child.is_float or (
+                child.has_paint_float
+                and not (child.is_flex_item or child.is_grid_item)
+                and not (isinstance(child, BlockBox) and child.is_inline_block)
+            ):
+                box.has_paint_float = True
+            if child.is_abs_pos or child.has_abs_pos:
+                box.has_abs_pos = True
+            if child.has_stacking or (
+                (child.is_flex_item or child.is_grid_item)
+                and child.style["z-index"] != "auto"
+            ):
+                box.has_stacking = True
+
+
+def _hide_transparent(
+    root: Box, transparent: set[int], *, root_hidden: bool = False
+) -> None:
     """Stop painting the boxes under ``opacity: 0``.
 
     Such a box is laid out as before and is painted like a ``visibility:
@@ -3182,7 +3554,7 @@ def _hide_transparent(root: Box, transparent: set[int]) -> None:
     ``id`` of DOM nodes and of pseudo-element boxes. Other opacities are still
     painted opaque (group opacity is a later step).
     """
-    stack: list[tuple[Any, bool]] = [(root, False)]
+    stack: list[tuple[Any, bool]] = [(root, root_hidden)]
     while stack:
         box, hidden = stack.pop()
         node = box.element

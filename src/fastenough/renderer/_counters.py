@@ -78,13 +78,56 @@ def counter_ops(style: Any, is_list_item: bool) -> tuple[Any, Any, Any] | None:
 class Counters:
     """The counters in scope at the point of the walk."""
 
-    __slots__ = ("ascii", "by_name", "frames")
+    __slots__ = ("ascii", "by_name", "frames", "scopes")
 
     def __init__(self, *, ascii: bool = False) -> None:
         self.ascii = ascii
         self.by_name: dict[str, list[Counter]] = {}
         # The names each open frame made, ``None`` while it made none.
         self.frames: list[list[str] | None] = [None]
+        # Stack of frame indices separating style-contained subtrees.
+        self.scopes: list[int] = []
+
+    def enter_scope(self) -> None:
+        """Open a CSS Contain 2 style-containment subtree scope."""
+        self.frames.append(None)
+        self.scopes.append(len(self.frames) - 1)
+
+    def exit_scope(self) -> None:
+        """Close the innermost style-containment subtree scope."""
+        self.scopes.pop()
+        self.pop_frame()
+
+    def snapshot(self) -> tuple[bool, dict[str, list[tuple[int, int, bool, bool]]]]:
+        """Capture read-only ancestor counters for a deferred container subtree."""
+        if not self.by_name:
+            return (self.ascii, {})
+        snap = {
+            name: [(c.value, c.step, c.nested, c.weak) for c in stack]
+            for name, stack in self.by_name.items()
+        }
+        return (self.ascii, snap)
+
+    @classmethod
+    def from_snapshot(
+        cls, snap: tuple[bool, dict[str, list[tuple[int, int, bool, bool]]]]
+    ) -> Counters:
+        """Reconstruct a scoped ``Counters`` state from ``snapshot()``."""
+        ascii_, items = snap
+        inst = cls(ascii=ascii_)
+        # Put all inherited ancestor counters at depth 0 behind a scope barrier
+        # at depth 1 so reading sees them, mutations nest inside frame 1, and
+        # no outer depth ever needs to be materialized.
+        inst.frames.append(None)
+        inst.scopes.append(1)
+        if items:
+            by_name = inst.by_name
+            for name, entries in items.items():
+                by_name[name] = [
+                    Counter(value, step, 0, nested, weak)
+                    for value, step, nested, weak in entries
+                ]
+        return inst
 
     def pop_frame(self) -> None:
         """Close the innermost frame: its counters go out of scope."""
@@ -98,7 +141,13 @@ class Counters:
                     del by_name[name]
 
     def _instantiate(
-        self, name: str, value: int, step: int, weak: bool = False
+        self,
+        name: str,
+        value: int,
+        step: int,
+        weak: bool = False,
+        *,
+        implicit: bool = False,
     ) -> Counter:
         """Make a counter on the element whose frame is the innermost one.
 
@@ -113,15 +162,18 @@ class Counters:
         frames = self.frames
         own = len(frames) - 1
         parent = own - 1
+        barrier = self.scopes[-1] if self.scopes else 0
         by_name = self.by_name
         stack = by_name.get(name)
         if stack is None:
-            counter = Counter(value, step, parent, False, weak)
+            depth = parent if parent >= barrier else own
+            counter = Counter(value, step, depth, False, weak)
             by_name[name] = [counter]
-            depth = parent
         else:
             top = stack[-1]
-            if top.weak:
+            if top.depth < barrier:
+                replace = False
+            elif top.weak:
                 # Chrome: a reset replaces a counter that only a lookup made.
                 replace = not weak
             elif top.nested:
@@ -132,9 +184,13 @@ class Counters:
                 counter = Counter(value, step, top.depth, top.nested, weak)
                 stack[-1] = counter
                 return counter
-            counter = Counter(value, step, own, True)
+            depth = (
+                parent
+                if (implicit and top.depth < barrier and parent >= barrier)
+                else own
+            )
+            counter = Counter(value, step, depth, True, weak)
             stack.append(counter)
-            depth = own
         names = frames[depth]
         if names is None:
             frames[depth] = [name]
@@ -145,8 +201,10 @@ class Counters:
     def _innermost(self, name: str, weak: bool = False) -> Counter:
         stack = self.by_name.get(name)
         if stack:
-            return stack[-1]
-        return self._instantiate(name, 0, 1, weak)
+            barrier = self.scopes[-1] if self.scopes else 0
+            if weak or stack[-1].depth >= barrier:
+                return stack[-1]
+        return self._instantiate(name, 0, 1, weak, implicit=True)
 
     def apply(self, ops: tuple[Any, Any, Any], node: Any) -> None:
         """Run an element's (or pseudo-element's) reset, increment and set.

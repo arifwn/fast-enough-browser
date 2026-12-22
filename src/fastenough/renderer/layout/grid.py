@@ -9,7 +9,13 @@ from operator import itemgetter
 from typing import Any
 
 from ...css import values
-from ..boxes import BlockBox, Box, ReplacedBox
+from ..boxes import (
+    BlockBox,
+    Box,
+    ReplacedBox,
+    container_size_axes,
+    effective_replaced_natural,
+)
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
 from ._lengths import has_percentage
@@ -1777,8 +1783,9 @@ def compute_grid_intrinsic_sizes(
         gap=0.0,
         measurer=measurer,
     )
+    x_cont = container_size_axes(box)[0]
     placed, _, _, min_c, max_c = _auto_place_items(
-        box.grid_items,
+        () if x_cont else box.grid_items,
         len(row_defs),
         len(col_defs),
         _build_line_name_index(row_names),
@@ -1836,6 +1843,42 @@ def compute_grid_intrinsic_sizes(
 # ---------------------------------------------------------------------------
 # Absolutely positioned grid children (§9)
 # ---------------------------------------------------------------------------
+
+
+def compute_grid_contained_height(
+    box: BlockBox, st: Any, measurer: TextMeasurer
+) -> float:
+    """Return content height of a ``size``-contained grid with ``height: auto``."""
+    style = box.style
+    row_gap = _resolve_gap(style["row-gap"], None, measurer, horizontal=False)
+    is_grid_measurer = measurer.snap_inline(0.1) != 0.1
+    if is_grid_measurer and row_gap > 0.0:
+        row_gap = max(measurer.snap_block(measurer.line_height(style)), row_gap)
+    areas, area_rows, _ = _parse_grid_areas(style["grid-template-areas"])
+    row_defs, _ = _expand_track_list(
+        style["grid-template-rows"],
+        area_rows,
+        areas,
+        is_row=True,
+        avail_for_repeat=None,
+        gap=row_gap,
+        measurer=measurer,
+    )
+    empty_rows = _size_tracks(
+        row_defs,
+        [],
+        None,
+        st.min_h,
+        st.max_h,
+        row_gap,
+        "indefinite",
+        style["align-content"],
+        measurer,
+        horizontal=False,
+    )
+    empty_active = sum(1 for t in empty_rows if not t.collapsed)
+    auto_h = sum(t.base_size for t in empty_rows) + row_gap * max(0, empty_active - 1)
+    return _clamp(auto_h, st.min_h, st.max_h)
 
 
 def resolve_abspos_grid_area(grid_box: BlockBox, abox: Box) -> Rect:
@@ -2427,13 +2470,19 @@ def layout_grid_container(
         horizontal=False,
     )
 
-    active_rows = sum(1 for t in sized_rows if not t.collapsed)
-    auto_h = sum(t.base_size for t in sized_rows) + row_gap * max(0, active_rows - 1)
-    used_container_h = (
-        container_def_h
-        if container_def_h is not None
-        else _clamp(auto_h, st.min_h, st.max_h)
-    )
+    y_cont = container_size_axes(box)[1]
+    if y_cont and container_def_h is None:
+        used_container_h = compute_grid_contained_height(box, st, measurer)
+    else:
+        active_rows = sum(1 for t in sized_rows if not t.collapsed)
+        auto_h = sum(t.base_size for t in sized_rows) + row_gap * max(
+            0, active_rows - 1
+        )
+        used_container_h = (
+            container_def_h
+            if container_def_h is not None
+            else _clamp(auto_h, st.min_h, st.max_h)
+        )
 
     row_starts, row_ends = _compute_track_positions(
         sized_rows,
@@ -2448,7 +2497,7 @@ def layout_grid_container(
         row_starts, row_ends = _snap_tracks_cumulative(
             row_starts, row_ends, sized_rows, measurer, horizontal=False
         )
-        if container_def_h is None and row_ends:
+        if container_def_h is None and row_ends and not y_cont:
             used_container_h = _clamp(max(row_ends), st.min_h, st.max_h)
 
     # 5. Final item vertical sizing, re-layout only when stretched height changes
@@ -2520,13 +2569,13 @@ def layout_grid_container(
             target_def_h = target_h
             if (
                 isinstance(gs.box, ReplacedBox)
-                and gs.box.natural.ratio is not None
+                and (eff_ratio := effective_replaced_natural(gs.box).ratio) is not None
                 and istyle["width"] == "auto"
                 and not gs.stretched_w
             ):
                 # The width follows from the stretched height. The tracks were
                 # sized before it was known and are not sized again.
-                gs.used_w = _clamp(target_h * gs.box.natural.ratio, gs.min_w, gs.max_w)
+                gs.used_w = _clamp(target_h * eff_ratio, gs.min_w, gs.max_w)
         else:
             target_h = _clamp(gs.used_h, min_h or 0.0, max_h)
             target_def_h = None

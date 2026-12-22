@@ -882,3 +882,49 @@ def test_content_images_cancel_at_every_report(make_events, every_report, error)
             page.paint(target)
         events.finish()
         assert bytes(target.rgba) == expected, n
+
+
+_CONTAINER_CANCEL_HTML = (
+    "<body style='margin:0'>"
+    "<style>"
+    ".c{container-type:inline-size;width:80px}"
+    "@container (width >= 60px){.k{width:50cqi;background:url(i.png)}}"
+    "</style>"
+    "<div style='display:flex;flex-direction:column;width:80px'>"
+    "<div class='c'><div class='k' style='height:10px'>a</div><img src='i.png'></div>"
+    "</div>"
+)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_container_queries_cancel_at_every_report(make_events, every_report, error):
+    expected = outcome(make_page(_CONTAINER_CANCEL_HTML))
+    all_events = make_events()
+    page = make_page(_CONTAINER_CANCEL_HTML, all_events)
+    for call in run_steps(page):
+        call()
+    events_list = all_events.finish()
+    total = len(events_list)
+    assert total > 6
+    cancelled_at = set()
+    for n in range(1, total + 1):
+        events = make_events(n, error)
+        try:
+            page = make_page(_CONTAINER_CANCEL_HTML, events)
+        except error as caught:
+            assert caught is events.raised  # noqa: PT017
+            events.cancel_at = None
+            page = make_page(_CONTAINER_CANCEL_HTML, events)
+        for call in run_steps(page):
+            try:
+                call()
+            except error as caught:
+                assert caught is events.raised  # noqa: PT017
+                last = events.events[-1]
+                cancelled_at.add((last.phase, last.work))
+                call()
+        events.finish()
+        assert outcome(page) == expected, n
+    assert ("step", "style") in cancelled_at
+    assert ("step", "layout") in cancelled_at

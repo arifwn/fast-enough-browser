@@ -7,7 +7,13 @@ from typing import Any
 
 from fastenough.css import values
 
-from ..boxes import BlockBox, Box, ReplacedBox
+from ..boxes import (
+    BlockBox,
+    Box,
+    ReplacedBox,
+    container_size_axes,
+    effective_replaced_natural,
+)
 from ..fonts.metrics import TextMeasurer
 from ..geometry import Edges, Rect
 from ._lengths import has_percentage, resolve_non_pct_length
@@ -774,9 +780,10 @@ def layout_flex_container(
             measurer,
             horizontal=is_row,
         )
+        _ix_cont, iy_cont = container_size_axes(item)
         rep_main = 0.0
         if is_row and isinstance(item, ReplacedBox):
-            ratio = item.natural.ratio
+            ratio = effective_replaced_natural(item).ratio
             if (
                 is_single_line
                 and container_def_h is not None
@@ -845,14 +852,30 @@ def layout_flex_container(
                     ist.base_size = intr.max_content
         else:
             # Column: measure content height at tentative width.
-            fr, _, ch, f_bl, l_bl = yield from _measure_item(
-                ctx, item, container_w, container_def_h, tentative_col_w, None, frame_fn
-            )
-            ist.frame = fr
-            ist.first_bl = f_bl
-            ist.last_bl = l_bl
-            ist.measured_ch = ch
-            ist.base_size = ch
+            if iy_cont and effective_basis in (
+                "auto",
+                "content",
+                "min-content",
+                "max-content",
+                "fit-content",
+            ):
+                ist.measured_ch = None
+                ist.base_size = 0.0
+            else:
+                fr, _, ch, f_bl, l_bl = yield from _measure_item(
+                    ctx,
+                    item,
+                    container_w,
+                    container_def_h,
+                    tentative_col_w,
+                    None,
+                    frame_fn,
+                )
+                ist.frame = fr
+                ist.first_bl = f_bl
+                ist.last_bl = l_bl
+                ist.measured_ch = ch
+                ist.base_size = ch
 
         # Minimum main size (§4.5 automatic minimum size when min-* is "auto").
         if raw_min_main != "auto":
@@ -881,6 +904,8 @@ def layout_flex_container(
                 )
                 or 0.0
             )
+        elif not is_row and iy_cont:
+            ist.min_main = 0.0
         else:
             overflow_main = istyle["overflow-x"] if is_row else istyle["overflow-y"]
             if overflow_main in _SCROLL_OVERFLOWS:
@@ -891,7 +916,7 @@ def layout_flex_container(
                         content_sugg = rep_main
                         if raw_main_spec != "auto":
                             # The content's own width, not the ``width`` set.
-                            natural = item.natural
+                            natural = effective_replaced_natural(item)
                             if natural.ratio and ist.spec_cross is not None:
                                 content_sugg = ist.spec_cross * natural.ratio
                             elif natural.width is not None:
@@ -1112,8 +1137,11 @@ def layout_flex_container(
         line_cross_sizes.append(line_cross)
         line_baselines.append(max_asc if has_bl else 0.0)
 
-    if is_single_line and container_cross_def is not None:
-        line_cross_sizes[0] = container_cross_def
+    if is_single_line:
+        if container_cross_def is not None:
+            line_cross_sizes[0] = container_cross_def
+        elif is_row and container_size_axes(box)[1]:
+            line_cross_sizes[0] = _clamp(0.0, st.min_h, st.max_h)
 
     align_content = style["align-content"]
     ac_kw, _ = _parse_alignment(align_content)
@@ -1182,7 +1210,9 @@ def layout_flex_container(
                     ist.last_bl = l_bl
 
     # 6. Final container height (§9.4 step 14-15).
-    if is_row:
+    if container_size_axes(box)[1]:
+        auto_h = 0.0
+    elif is_row:
         auto_h = sum(line_cross_sizes) + cross_gap * max(0, len(lines) - 1)
     else:
         auto_h = max(

@@ -184,11 +184,32 @@ class _StyleEvalContext:
     compute_ctx: properties.ComputeContext
     resolver: Any
 
+    def custom_text(self, element: Any, style: Any, name: str) -> str:
+        return self.resolver._container_custom_text(element, style, name)
+
+    def initial_text(self, name: str, tokens) -> str:
+        return self.resolver._container_custom_text(None, None, name, tokens)
+
 
 def _custom_tokens_text(tokens) -> str:
     from . import serialize
 
     return serialize.component_values_text(tokens, trim=True)
+
+
+def _has_var_or_env(tokens) -> bool:
+    """Whether ``tokens`` contains any ``var()`` or ``env()`` function."""
+    stack = [tokens]
+    while stack:
+        current = stack.pop()
+        for item in current:
+            if isinstance(item, parser.Function):
+                if media._lower(item.name) in ("var", "env"):
+                    return True
+                stack.append(item.arguments)
+            elif isinstance(item, parser.SimpleBlock):
+                stack.append(item.content)
+    return False
 
 
 def _lookup_custom(c_style, name: str):
@@ -222,21 +243,24 @@ class _StyleBoolean:
         if prop_rule is None or prop_rule.initial_value is None:
             return self.name in ctx.c_style
         initial = ctx.resolver._registry.initials[self.name]
-        current = ctx.c_style.get(self.name)
-        if current is None:
+        if self.name not in ctx.c_style:
             return False
-        return _custom_tokens_text(current) != _custom_tokens_text(initial)
+        return ctx.custom_text(
+            ctx.container, ctx.c_style, self.name
+        ) != ctx.initial_text(self.name, initial)
 
 
 class _StylePlain:
     """``style(--custom: value)``."""
 
-    __slots__ = ("name", "text", "value_tokens")
+    __slots__ = ("_has_var", "_static_text", "name", "text", "value_tokens")
 
     def __init__(self, name: str, value_tokens: tuple, text: str) -> None:
         self.name = name
         self.value_tokens = value_tokens
         self.text = text
+        self._has_var: bool | None = None
+        self._static_text: str | None = None
 
     def __str__(self) -> str:
         return self.text
@@ -269,57 +293,76 @@ class _StylePlain:
                     if prop_rule is None or prop_rule.initial_value is None:
                         return self.name not in c_style
                     target = ctx.resolver._registry.initials[self.name]
-                    current = c_style.get(self.name)
-                    if current is None:
+                    if self.name not in c_style:
                         return False
-                    return _custom_tokens_text(current) == _custom_tokens_text(target)
+                    return ctx.custom_text(
+                        ctx.container, c_style, self.name
+                    ) == ctx.initial_text(self.name, target)
                 # inherit
                 if ctx.parent_style is None:
                     if prop_rule is None or prop_rule.initial_value is None:
                         return self.name not in c_style
                     target = ctx.resolver._registry.initials[self.name]
-                    current = c_style.get(self.name)
-                    if current is None:
+                    if self.name not in c_style:
                         return False
-                    return _custom_tokens_text(current) == _custom_tokens_text(target)
+                    return ctx.custom_text(
+                        ctx.container, c_style, self.name
+                    ) == ctx.initial_text(self.name, target)
                 p_present = self.name in ctx.parent_style
                 c_present = self.name in c_style
                 if not p_present and not c_present:
                     return True
                 if p_present != c_present:
                     return False
-                return _custom_tokens_text(c_style[self.name]) == _custom_tokens_text(
-                    ctx.parent_style[self.name]
+                return ctx.custom_text(
+                    ctx.container, c_style, self.name
+                ) == ctx.custom_text(
+                    ctx.container.parent_element, ctx.parent_style, self.name
                 )
 
-        # Substitute var()/env() against the container.
-        if not properties._valid_var_syntax(self.value_tokens):
-            return False
-        substituted = properties.substitute_vars(
-            self.value_tokens, lambda k: _lookup_custom(c_style, k)
-        )
-        if substituted is None:
-            # Guaranteed-invalid query value: matches absent unregistered only.
-            if prop_rule is None or prop_rule.initial_value is None:
-                return self.name not in c_style
-            return False
-        resolved_tokens = tuple(properties._strip(list(substituted[0])))
+        if self._has_var is None:
+            self._has_var = _has_var_or_env(self.value_tokens)
 
-        if not is_typed:
-            if self.name not in c_style:
+        if not self._has_var:
+            if not is_typed:
+                if self.name not in c_style:
+                    return False
+                if self._static_text is None:
+                    self._static_text = _custom_tokens_text(self.value_tokens)
+                return self._static_text == ctx.custom_text(
+                    ctx.container, c_style, self.name
+                )
+            resolved_tokens = self.value_tokens
+        else:
+            # Substitute var()/env() against the container.
+            if not properties._valid_var_syntax(self.value_tokens):
                 return False
-            return _custom_tokens_text(resolved_tokens) == _custom_tokens_text(
-                c_style[self.name]
+            substituted = properties.substitute_vars(
+                self.value_tokens, lambda k: _lookup_custom(c_style, k)
             )
+            if substituted is None:
+                # Guaranteed-invalid query value: matches absent unregistered only.
+                if prop_rule is None or prop_rule.initial_value is None:
+                    return self.name not in c_style
+                return False
+            resolved_tokens = tuple(properties._strip(list(substituted[0])))
+
+            if not is_typed:
+                if self.name not in c_style:
+                    return False
+                return _custom_tokens_text(resolved_tokens) == ctx.custom_text(
+                    ctx.container, c_style, self.name
+                )
 
         matched = _registered.match(prop_rule._definition, resolved_tokens)
         if matched is None:
             return False
         computed_query = _registered.compute(matched, ctx.compute_ctx)
-        current = c_style.get(self.name)
-        if current is None:
+        if self.name not in c_style:
             return False
-        return _custom_tokens_text(computed_query) == _custom_tokens_text(current)
+        return _custom_tokens_text(computed_query) == ctx.custom_text(
+            ctx.container, c_style, self.name
+        )
 
 
 def _parse_style_range_scalar(
@@ -599,10 +642,13 @@ def _parse_container_query(items, depth: int = 0) -> Any:
     return media._parse_condition_with(items, True, _parse_container_in_parens, depth)
 
 
-def _analyze_query(query: Any) -> tuple[int, bool]:
-    """Iteratively compute ``(req_mask, has_unknown)`` for a parsed query."""
+def _analyze_query(query: Any) -> tuple[int, bool, bool, bool, frozenset[str]]:
+    """Iteratively compute ``(req_mask, has_unknown, has_range, uses_parent, custom_names)``."""
     req_mask = 0
     has_unknown = False
+    has_range = False
+    uses_parent = False
+    custom_names: set[str] = set()
     stack = [query]
     while stack:
         node = stack.pop()
@@ -617,6 +663,21 @@ def _analyze_query(query: Any) -> tuple[int, bool]:
                 req_mask |= REQ_I
             elif node.name in ("block-size", "aspect-ratio", "orientation"):
                 req_mask |= REQ_W | REQ_H | REQ_B
+        elif isinstance(node, _StyleBoolean):
+            custom_names.add(node.name)
+        elif isinstance(node, _StylePlain):
+            custom_names.add(node.name)
+            if (
+                len(node.value_tokens) == 1
+                and isinstance(node.value_tokens[0], tokenizer.IdentToken)
+                and media._lower(node.value_tokens[0].value) in ("inherit", "unset")
+            ):
+                uses_parent = True
+        elif isinstance(node, _StyleRange):
+            has_range = True
+            for op in node.operands:
+                if isinstance(op, str):
+                    custom_names.add(op)
         elif isinstance(
             node, (media._GeneralEnclosed, _ScrollStateTerm, _StyleUnsupported)
         ):
@@ -629,13 +690,22 @@ def _analyze_query(query: Any) -> tuple[int, bool]:
             stack.extend(node.terms)
         elif isinstance(node, _StyleWrapper):
             stack.append(node.query)
-    return req_mask, has_unknown
+    return req_mask, has_unknown, has_range, uses_parent, frozenset(custom_names)
 
 
 class ContainerCondition:
     """One ``<container-condition>``: optional name and optional query."""
 
-    __slots__ = ("has_unknown", "name", "query", "req_mask")
+    __slots__ = (
+        "_key",
+        "custom_names",
+        "has_range",
+        "has_unknown",
+        "name",
+        "query",
+        "req_mask",
+        "uses_parent",
+    )
 
     def __init__(
         self,
@@ -643,11 +713,18 @@ class ContainerCondition:
         query: Any,
         req_mask: int,
         has_unknown: bool,
+        has_range: bool = False,
+        uses_parent: bool = False,
+        custom_names: frozenset[str] = frozenset(),
     ) -> None:
         self.name = name
         self.query = query
         self.req_mask = req_mask
         self.has_unknown = has_unknown
+        self.has_range = has_range
+        self.uses_parent = uses_parent
+        self.custom_names = custom_names
+        self._key: Any = None
 
     def __str__(self) -> str:
         if self.name is not None and self.query is not None:
@@ -686,6 +763,62 @@ class ContainerConditionList:
         return f"ContainerConditionList({self!s})"
 
 
+def _condition_key(cond: ContainerCondition):
+    """Hashable structural key for canonicalizing identical conditions."""
+    if cond._key is not None:
+        return cond._key
+    if cond.query is None:
+        key = (cond.name, cond.req_mask, cond.has_unknown, None)
+        cond._key = key
+        return key
+    out: list[Any] = []
+    work: list[tuple[Any, bool]] = [(cond.query, False)]
+    while work:
+        node, ready = work.pop()
+        if isinstance(node, media._Parens):
+            if ready:
+                out.append(("()", out.pop()))
+            else:
+                work.append((node, True))
+                work.append((node.child, False))
+        elif isinstance(node, media._Not):
+            if ready:
+                out.append(("not", out.pop()))
+            else:
+                work.append((node, True))
+                work.append((node.term, False))
+        elif isinstance(node, (media._And, media._Or)):
+            tag = "and" if isinstance(node, media._And) else "or"
+            if ready:
+                n = len(node.terms)
+                children = tuple(out[-n:])
+                del out[-n:]
+                out.append((tag, children))
+            else:
+                work.append((node, True))
+                for term in reversed(node.terms):
+                    work.append((term, False))
+        elif isinstance(node, _StyleWrapper):
+            if ready:
+                out.append(("style", out.pop()))
+            else:
+                work.append((node, True))
+                work.append((node.query, False))
+        elif isinstance(node, _SizeFeature):
+            out.append(("size", node.text))
+        elif isinstance(node, _StyleBoolean):
+            out.append(("sbool", node.name))
+        elif isinstance(node, _StylePlain):
+            out.append(("splain", node.name, node.text))
+        elif isinstance(node, _StyleRange):
+            out.append(("srange", node.operators, node.text))
+        else:
+            out.append((type(node).__name__, str(node)))
+    key = (cond.name, cond.req_mask, cond.has_unknown, out[-1])
+    cond._key = key
+    return key
+
+
 def parse_container_prelude(prelude) -> ContainerConditionList | None:
     """Parse an ``@container`` prelude, returning ``None`` if invalid."""
     items = properties._strip(list(prelude))
@@ -722,8 +855,20 @@ def parse_container_prelude(prelude) -> ContainerConditionList | None:
         query = _parse_container_query(rest)
         if query is None or query is media._TOO_DEEP:
             return None
-        req_mask, has_unknown = _analyze_query(query)
-        conditions.append(ContainerCondition(name, query, req_mask, has_unknown))
+        req_mask, has_unknown, has_range, uses_parent, custom_names = _analyze_query(
+            query
+        )
+        conditions.append(
+            ContainerCondition(
+                name,
+                query,
+                req_mask,
+                has_unknown,
+                has_range,
+                uses_parent,
+                custom_names,
+            )
+        )
     return ContainerConditionList(conditions)
 
 

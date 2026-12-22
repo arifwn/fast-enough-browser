@@ -174,10 +174,12 @@ class Page:
     __slots__ = (
         "_author_sheets",
         "_caller_resolver",
+        "_container_sizes",
         "_display_lists",
         "_image_cache",
         "_image_decoders",
         "_image_errors",
+        "_layout_size_key",
         "_layouts",
         "_loader",
         "_reporter",
@@ -224,6 +226,8 @@ class Page:
         self._reporter = _reporter(progress)
         self.base_url: str | None = document_base_url(url, _find_base_href(document))
         self._resolvers: dict[float, css.StyleResolver] = {}
+        self._container_sizes: dict[float, dict[Any, tuple[float, float]]] = {}
+        self._layout_size_key: dict[float, Any] = {}
         self._layouts: dict[tuple[Any, float, bool, bool], BlockBox] = {}
         self._display_lists: dict[tuple[Any, float, bool], DisplayList] = {}
         self._image_cache: dict[str, Image | None] = {}
@@ -370,11 +374,14 @@ class Page:
         w = float(width)
         resolver = self._resolvers.get(w)
         if resolver is None:
+            sizes: dict[Any, tuple[float, float]] = {}
+            self._container_sizes[w] = sizes
             resolver = css.StyleResolver(
                 user_agent=css.default_stylesheet(),
                 author=self._author_sheets,
                 media=MediaContext(width=w, height=self.viewport_height),
                 document_mode=getattr(self.document, "mode", "no-quirks"),
+                container_sizes=sizes.get,
             )
             self._resolvers[w] = resolver
         return resolver
@@ -400,29 +407,58 @@ class Page:
             return cached
 
         reporter = self._reporter
-        with _work(reporter, "style", self.url) as work:
+        if self._caller_resolver is None:
+            prev_key = self._layout_size_key.get(w)
+            if (
+                prev_key is not None
+                and prev_key != cache_key
+                and self._container_sizes.get(w)
+            ):
+                self._resolvers.pop(w, None)
+                self._container_sizes.pop(w, None)
+            self._layout_size_key[w] = cache_key
             resolver = self.resolver_for_width(w)
-            root = build_box_tree(
-                self.document,
-                resolver,
-                image_loader=self._load_image if load_images else None,
-                url_image_loader=self._load_image if load_images else None,
-                image_types=self._image_types(),
-                cells=isinstance(m, CellMeasurer),
-                ascii=isinstance(m, CellMeasurer) and m.ascii,
-                work=work,
-            )
-        with _work(reporter, "layout", self.url) as work:
-            layout_block_tree(
-                root,
-                w,
-                m,
-                viewport_height=self.viewport_height,
-                force_wrap=force_wrap,
-                quirks=getattr(self.document, "mode", "no-quirks") == "quirks",
-                work=work,
-            )
-            self._layouts[cache_key] = root
+            sizes: dict[Any, tuple[float, float]] | None = self._container_sizes[w]
+            deferred: dict[int, Any] | None = {}
+        else:
+            resolver = self._caller_resolver
+            sizes = None
+            deferred = None
+
+        try:
+            with _work(reporter, "style", self.url) as work:
+                root = build_box_tree(
+                    self.document,
+                    resolver,
+                    image_loader=self._load_image if load_images else None,
+                    url_image_loader=self._load_image if load_images else None,
+                    image_types=self._image_types(),
+                    cells=isinstance(m, CellMeasurer),
+                    ascii=isinstance(m, CellMeasurer) and m.ascii,
+                    work=work,
+                    deferred=deferred,
+                )
+            with _work(reporter, "layout", self.url) as work:
+                layout_block_tree(
+                    root,
+                    w,
+                    m,
+                    viewport_height=self.viewport_height,
+                    force_wrap=force_wrap,
+                    quirks=getattr(self.document, "mode", "no-quirks") == "quirks",
+                    work=work,
+                    deferred=deferred,
+                    container_sizes=sizes,
+                    style_reporter=reporter if deferred else None,
+                    style_url=self.url,
+                )
+                self._layouts[cache_key] = root
+        except BaseException:
+            if self._caller_resolver is None:
+                self._resolvers.pop(w, None)
+                self._container_sizes.pop(w, None)
+                self._layout_size_key.pop(w, None)
+            raise
         return root
 
     def layout(

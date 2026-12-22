@@ -539,3 +539,66 @@ def test_sharing_trap_identical_containers_different_sizes():
     p1 = resolver.computed_style(_el(doc, "#p1"))
     p2 = resolver.computed_style(_el(doc, "#p2"))
     assert p1 is p2
+
+
+def test_invalidate_container_equals_fresh_resolver():
+    html = (
+        '<div id="outer">'
+        '<div id="c1"><div class="item" id="i1"></div>'
+        '<div id="nested"><span class="deep" id="d1"></span></div></div>'
+        '<div id="c2"><div class="item" id="i2"></div></div>'
+        "</div>"
+    )
+    css_text = """
+    @property --rlen { syntax: "<length>"; inherits: true; initial-value: 0px; }
+    #outer, #c1, #c2 { container-type: inline-size; }
+    #nested { container-type: size; }
+    #c1::before { content: ""; width: 10cqw; }
+    @container (width > 250px) {
+        #c1::before { color: rgb(255, 0, 0); }
+        .item { width: 50cqw; color: rgb(0, 128, 0); --rlen: 20cqi; }
+    }
+    @container (width <= 250px) {
+        #c1::before { color: rgb(0, 0, 255); }
+        .item { width: 25cqw; color: rgb(128, 0, 0); --rlen: 10cqi; }
+    }
+    @container (width > 100px) and (height > 50px) {
+        .deep { margin-left: 10cqh; }
+    }
+    """
+    doc = parse(html)
+    sheet = css.parse_stylesheet(css_text)
+    sizes = {
+        _el(doc, "#outer"): (800.0, 600.0),
+        _el(doc, "#c1"): (300.0, 100.0),
+        _el(doc, "#nested"): (150.0, 80.0),
+        _el(doc, "#c2"): (200.0, 100.0),
+    }
+    resolver = css.StyleResolver(
+        author=sheet, viewport=(1000, 800), container_sizes=sizes.get
+    )
+    # Prime caches at the initial sizes.
+    for eid in ("outer", "c1", "i1", "nested", "d1", "c2", "i2"):
+        resolver.computed_style(_el(doc, f"#{eid}"))
+    resolver.computed_style(_el(doc, "#c1"), "::before")
+
+    # Mutate c1 (and nested under it) and invalidate only c1.
+    sizes[_el(doc, "#c1")] = (200.0, 100.0)
+    sizes[_el(doc, "#nested")] = (150.0, 40.0)
+    resolver.invalidate_container(_el(doc, "#c1"))
+
+    fresh = css.StyleResolver(
+        author=sheet, viewport=(1000, 800), container_sizes=dict(sizes).get
+    )
+
+    def _dump(style):
+        return {k: serialize.serialize_computed(k, style[k]) for k in style}
+
+    for eid in ("outer", "c1", "i1", "nested", "d1", "c2", "i2"):
+        el = _el(doc, f"#{eid}")
+        assert _dump(resolver.computed_style(el)) == _dump(fresh.computed_style(el)), (
+            eid
+        )
+    assert _dump(resolver.computed_style(_el(doc, "#c1"), "::before")) == _dump(
+        fresh.computed_style(_el(doc, "#c1"), "::before")
+    )

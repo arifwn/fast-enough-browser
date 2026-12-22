@@ -1752,13 +1752,49 @@ class StyleResolver:
         self._container_size_cache = {}
         self._rule_containers = {}
         self._container_ancestor_cache = {}
+        self._container_caps_cache = {}
+        self._container_nearest_any_cache = {}
         self._container_chain_cache = {}
+        self._container_shared_chain_cache = {}
+        self._container_style_sig_cache = {}
+        self._container_sig_transparent_cache = {}
         self._container_cond_cache = {}
+        self._container_eval_cache = {}
+        self._container_style_eval_cache = {}
+        self._container_ctx_cache = {}
+        self._container_custom_text_cache = {}
+        self._canon_cond_cache = {}
+        self._canon_cond_list_cache = {}
+        self._canon_chain_cache = {}
         for origin, sheets in self.stylesheets.items():
             for order, sheet in enumerate(sheets):
                 self._index_sheet(sheet, origin, order)
         self._has_scopes = bool(self._rule_scopes)
         self._has_containers = bool(self._rule_containers)
+        self._container_uses_parent = (
+            any(cond.uses_parent for cond in self._canon_cond_cache.values())
+            if self._has_containers
+            else False
+        )
+        self._container_has_range = (
+            any(cond.has_range for cond in self._canon_cond_cache.values())
+            if self._has_containers
+            else False
+        )
+        self._container_queried_custom = (
+            tuple(
+                sorted(
+                    {
+                        name
+                        for cond in self._canon_cond_cache.values()
+                        if cond.name is None and cond.req_mask == 0
+                        for name in cond.custom_names
+                    }
+                )
+            )
+            if self._has_containers
+            else ()
+        )
         if self._has_scopes:
             self._selector_cache[selectors._MULTI_SCOPE_KEY] = True
         self._layer_order = {}
@@ -1996,7 +2032,9 @@ class StyleResolver:
                 )
                 continue
             if isinstance(rule, ContainerRule):
-                child_containers = _ContainerChain(rule.conditions, containers)
+                child_containers = self._canonical_container_chain(
+                    rule.conditions, containers
+                )
                 stack.extend(
                     (child, rule_sheet, scopes, dead_scope, child_containers)
                     for child in reversed(rule.rules)
@@ -2064,7 +2102,7 @@ class StyleResolver:
                 )
                 continue
             if containers is not None:
-                self._rule_containers[id(rule)] = containers
+                self._rule_containers[rule] = containers
             if scopes:
                 req_key = None
                 all_simple = len(scopes) == 1
@@ -2870,6 +2908,12 @@ class StyleResolver:
         counts = self._ancestor_counts(element) if self._has_ancestor_keys else None
         quirks = self._quirks_mode
         quirks_ancestors = self._quirks_ancestor_keys
+        has_containers = self._has_containers
+        if has_containers:
+            rule_containers = self._rule_containers
+            chain_cache = self._container_chain_cache
+            cand_el = element if pseudo_element is not None else element.parent_element
+            cand_chains = None if cand_el is None else chain_cache.get(cand_el)
         matches = {}
         for sheet, origin, order, rule, selector, ranks, important in candidates:
             keys = (
@@ -2895,16 +2939,24 @@ class StyleResolver:
                 quirks=quirks,
             ):
                 continue
-            if self._has_containers:
-                chain = self._rule_containers.get(id(rule))
-                if chain is not None and not self._matches_container_chain(
-                    element, chain, pseudo_element
-                ):
-                    continue
+            if has_containers:
+                chain = rule_containers.get(rule)
+                if chain is not None:
+                    if cand_el is None:
+                        continue
+                    if cand_chains is None:
+                        cand_chains = self._get_cand_chains(cand_el)
+                    ok = cand_chains.get(chain)
+                    if ok is None:
+                        ok = self._matches_container_chain_for(
+                            cand_el, chain, cand_chains
+                        )
+                    if not ok:
+                        continue
             specificity = selector.specificity
-            current = matches.get(id(rule))
+            current = matches.get(rule)
             if current is None or specificity > current[4]:
-                matches[id(rule)] = (
+                matches[rule] = (
                     sheet,
                     origin,
                     order,
@@ -2921,6 +2973,12 @@ class StyleResolver:
         quirks = self._quirks_mode
         quirks_ancestors = self._quirks_ancestor_keys
         rule_scopes = self._rule_scopes
+        has_containers = self._has_containers
+        if has_containers:
+            rule_containers = self._rule_containers
+            chain_cache = self._container_chain_cache
+            cand_el = element if pseudo_element is not None else element.parent_element
+            cand_chains = None if cand_el is None else chain_cache.get(cand_el)
         self_keys = None
         matches = {}
         for sheet, origin, order, rule, selector, ranks, important in candidates:
@@ -2951,16 +3009,24 @@ class StyleResolver:
                     quirks=quirks,
                 ):
                     continue
-                if self._has_containers:
-                    chain = self._rule_containers.get(id(rule))
-                    if chain is not None and not self._matches_container_chain(
-                        element, chain, pseudo_element
-                    ):
-                        continue
+                if has_containers:
+                    chain = rule_containers.get(rule)
+                    if chain is not None:
+                        if cand_el is None:
+                            continue
+                        if cand_chains is None:
+                            cand_chains = self._get_cand_chains(cand_el)
+                        ok = cand_chains.get(chain)
+                        if ok is None:
+                            ok = self._matches_container_chain_for(
+                                cand_el, chain, cand_chains
+                            )
+                        if not ok:
+                            continue
                 specificity = selector.specificity
-                current = matches.get(id(rule))
+                current = matches.get(rule)
                 if current is None or specificity > current[4]:
-                    matches[id(rule)] = (
+                    matches[rule] = (
                         sheet,
                         origin,
                         order,
@@ -2974,7 +3040,7 @@ class StyleResolver:
             scopes = scope_entry[1]
             req_key = scope_entry[2]
             specificity = selector.specificity
-            current = matches.get(id(rule))
+            current = matches.get(rule)
             if current is not None and specificity < current[4]:
                 continue
             if self_keys is None:
@@ -3006,14 +3072,22 @@ class StyleResolver:
             )
             if proximity is None:
                 continue
-            if self._has_containers:
-                chain = self._rule_containers.get(id(rule))
-                if chain is not None and not self._matches_container_chain(
-                    element, chain, pseudo_element
-                ):
-                    continue
+            if has_containers:
+                chain = rule_containers.get(rule)
+                if chain is not None:
+                    if cand_el is None:
+                        continue
+                    if cand_chains is None:
+                        cand_chains = self._get_cand_chains(cand_el)
+                    ok = cand_chains.get(chain)
+                    if ok is None:
+                        ok = self._matches_container_chain_for(
+                            cand_el, chain, cand_chains
+                        )
+                    if not ok:
+                        continue
             if current is None or (specificity, -proximity) > (current[4], -current[7]):
-                matches[id(rule)] = (
+                matches[rule] = (
                     sheet,
                     origin,
                     order,
@@ -3271,11 +3345,16 @@ class StyleResolver:
                 cached = self._compute_matched_rules(element)
                 self._matched_cache[element] = cached
             return cached
-        key = (element, pseudo_element)
-        cached = self._pseudo_matched_cache.get(key)
-        if cached is None:
-            cached = self._compute_matched_rules(element, pseudo_element)
-            self._pseudo_matched_cache[key] = cached
+        per = self._pseudo_matched_cache.get(element)
+        if per is not None:
+            cached = per.get(pseudo_element)
+            if cached is not None:
+                return cached
+        else:
+            per = {}
+            self._pseudo_matched_cache[element] = per
+        cached = self._compute_matched_rules(element, pseudo_element)
+        per[pseudo_element] = cached
         return cached
 
     def matched_rules(
@@ -4302,13 +4381,73 @@ class StyleResolver:
             parent = style
         return self._computed_cache[element]
 
+    def invalidate_container(self, container: SelectableElement) -> None:
+        """Forget cached styles and queries depending on ``container``'s size.
+
+        Called after ``container_sizes`` changes for ``container`` (for
+        example, when flex or grid layout re-measures an ``inline-size``
+        container at its final width). Clears ``container``'s own
+        container-size, evaluation, and pseudo-element caches and drops all
+        per-element caches in its descendant subtree iteratively while keeping
+        the rule index and shared caches intact.
+        """
+        self._container_size_cache.pop(container, None)
+        self._container_caps_cache.pop(container, None)
+        self._container_nearest_any_cache.pop(container, None)
+        self._container_ancestor_cache.pop(container, None)
+        self._container_chain_cache.pop(container, None)
+        self._container_shared_chain_cache.pop(container, None)
+        self._container_cond_cache.pop(container, None)
+        self._container_eval_cache.pop(container, None)
+        self._container_ctx_cache.pop(container, None)
+        self._pseudo_matched_cache.pop(container, None)
+        self._pseudo_computed_cache.pop(container, None)
+        self._highlight_current.pop(container, None)
+
+        matched_cache = self._matched_cache
+        computed_cache = self._computed_cache
+        pseudo_matched = self._pseudo_matched_cache
+        pseudo_computed = self._pseudo_computed_cache
+        highlight_current = self._highlight_current
+        size_cache = self._container_size_cache
+        caps_cache = self._container_caps_cache
+        nearest_any = self._container_nearest_any_cache
+        anc_cache = self._container_ancestor_cache
+        chain_cache = self._container_chain_cache
+        shared_chain = self._container_shared_chain_cache
+        cond_cache = self._container_cond_cache
+        eval_cache = self._container_eval_cache
+        ctx_cache = self._container_ctx_cache
+        custom_text = self._container_custom_text_cache
+
+        stack = list(container.element_children())
+        while stack:
+            node = stack.pop()
+            matched_cache.pop(node, None)
+            computed_cache.pop(node, None)
+            pseudo_matched.pop(node, None)
+            pseudo_computed.pop(node, None)
+            highlight_current.pop(node, None)
+            size_cache.pop(node, None)
+            caps_cache.pop(node, None)
+            nearest_any.pop(node, None)
+            anc_cache.pop(node, None)
+            chain_cache.pop(node, None)
+            shared_chain.pop(node, None)
+            cond_cache.pop(node, None)
+            eval_cache.pop(node, None)
+            ctx_cache.pop(node, None)
+            custom_text.pop(node, None)
+            stack.extend(node.element_children())
+
     def _pseudo_computed_style(self, element, pseudo_element):
         """The computed style of one pseudo-element of ``element``."""
         name = _normalize_pseudo_element(pseudo_element)
-        key = (element, name)
-        cached = self._pseudo_computed_cache.get(key)
-        if cached is not None:
-            return cached
+        per = self._pseudo_computed_cache.get(element)
+        if per is not None:
+            cached = per.get(name)
+            if cached is not None:
+                return cached
         if _is_highlight(name):
             return self._highlight_computed_style(element, name)
         # The originating element's computed style is the parent the
@@ -4360,7 +4499,11 @@ class StyleResolver:
                 if not style._element_dependent:
                     style = self._intern_style(style)
                     cq_map[cq_key] = style
-        self._pseudo_computed_cache[key] = style
+        per = self._pseudo_computed_cache.get(element)
+        if per is None:
+            self._pseudo_computed_cache[element] = {name: style}
+        else:
+            per[name] = style
         return style
 
     def _highlight_computed_style(self, element, name):
@@ -4380,16 +4523,17 @@ class StyleResolver:
         """
         chain = []
         current = element
-        while (
-            current is not None and (current, name) not in self._pseudo_computed_cache
-        ):
+        while current is not None:
+            per = self._pseudo_computed_cache.get(current)
+            if per is not None and name in per:
+                break
             chain.append(current)
             current = current.parent_element
         above = None
         above_current = frozenset()
         if current is not None:
-            above = self._pseudo_computed_cache[(current, name)]
-            above_current = self._highlight_current[(current, name)]
+            above = self._pseudo_computed_cache[current][name]
+            above_current = self._highlight_current[current][name]
         for node in reversed(chain):
             origin = self.computed_style(node)
             cascaded, *_ = self._cascaded_entry(node, name)
@@ -4444,8 +4588,8 @@ class StyleResolver:
             above._root_line_height = origin._root_line_height
             above._layout_display = origin._layout_display
             above_current = frozenset(follows)
-            self._pseudo_computed_cache[(node, name)] = above
-            self._highlight_current[(node, name)] = above_current
+            self._pseudo_computed_cache.setdefault(node, {})[name] = above
+            self._highlight_current.setdefault(node, {})[name] = above_current
         return above
 
     def _highlight_value(self, declaration, lookup, pending_cache):
@@ -4521,39 +4665,75 @@ class StyleResolver:
             self._container_size_cache[element] = cached
         return cached
 
+    def _container_caps(self, node):
+        """Return ``None`` or ``(container_names_or_none, size_mask)`` for ``node``."""
+        caps = self._container_caps_cache.get(node, _MISSING)
+        if caps is not _MISSING:
+            return caps
+        style = self._computed_cache.get(node)
+        if style is None:
+            style = self.computed_style(node)
+        c_names = style["container-name"]
+        if c_names == "none":
+            c_names = None
+        ct = style["container-type"]
+        elem_mask = 0
+        if ct != "normal" and style["display"] not in ("none", "contents"):
+            has_size = ct == "size" or ct.startswith("size ")
+            has_inline = (
+                has_size or ct == "inline-size" or ct.startswith("inline-size ")
+            )
+            if has_inline and self._get_container_size(node) is not None:
+                if has_size:
+                    elem_mask = (
+                        _container.REQ_W
+                        | _container.REQ_H
+                        | _container.REQ_I
+                        | _container.REQ_B
+                    )
+                else:
+                    vertical = style["writing-mode"] != "horizontal-tb"
+                    elem_mask = _container.REQ_I | (
+                        _container.REQ_H if vertical else _container.REQ_W
+                    )
+        caps = None if (c_names is None and elem_mask == 0) else (c_names, elem_mask)
+        self._container_caps_cache[node] = caps
+        return caps
+
     def _is_eligible_container(self, node, name, req_mask):
         """Whether ``node`` satisfies ``name`` and size containment ``req_mask``."""
-        style = self.computed_style(node)
-        if name is not None:
-            c_names = style["container-name"]
-            if c_names == "none" or name not in c_names:
-                return False
-        if req_mask == 0:
+        if name is None and req_mask == 0:
             return True
-        if style["display"] in ("none", "contents"):
+        caps = self._container_caps(node)
+        if caps is None:
             return False
-        ct = style["container-type"]
-        if ct == "normal":
+        c_names, elem_mask = caps
+        if name is not None and (c_names is None or name not in c_names):
             return False
-        has_size = ct == "size" or ct.startswith("size ")
-        has_inline = has_size or ct == "inline-size" or ct.startswith("inline-size ")
-        if not has_inline:
-            return False
-        if self._get_container_size(node) is None:
-            return False
-        if has_size:
-            elem_mask = (
-                _container.REQ_W
-                | _container.REQ_H
-                | _container.REQ_I
-                | _container.REQ_B
-            )
-        else:
-            vertical = style["writing-mode"] != "horizontal-tb"
-            elem_mask = _container.REQ_I | (
-                _container.REQ_H if vertical else _container.REQ_W
-            )
         return (elem_mask & req_mask) == req_mask
+
+    def _nearest_any_container(self, candidate):
+        """Amortized O(1) lookup for the nearest ancestor with any container caps."""
+        cache = self._container_nearest_any_cache
+        hit = cache.get(candidate, _MISSING)
+        if hit is not _MISSING:
+            return hit
+        path = []
+        cur = candidate
+        found = None
+        while cur is not None:
+            cached = cache.get(cur, _MISSING)
+            if cached is not _MISSING:
+                found = cached
+                break
+            path.append(cur)
+            if self._container_caps(cur) is not None:
+                found = cur
+                break
+            cur = cur.parent_element
+        for node in path:
+            cache[node] = found
+        return found
 
     def _nearest_container(self, candidate, name, req_mask):
         """Amortized O(1) lookup for the nearest eligible ancestor container."""
@@ -4564,24 +4744,41 @@ class StyleResolver:
         if name is None and req_mask == 0:
             return candidate
         cache = self._container_ancestor_cache
-        key = (candidate, name, req_mask)
-        if key in cache:
-            return cache[key]
-        path = []
-        cur = candidate
+        subkey = (name, req_mask)
+        per = cache.get(candidate)
+        if per is not None and subkey in per:
+            return per[subkey]
+        cur = self._nearest_any_container(candidate)
+        if cur is None:
+            if per is None:
+                cache[candidate] = {subkey: None}
+            else:
+                per[subkey] = None
+            return None
+        path = [candidate]
         found = None
         while cur is not None:
-            ckey = (cur, name, req_mask)
-            if ckey in cache:
-                found = cache[ckey]
+            cper = cache.get(cur)
+            if cper is not None and subkey in cper:
+                found = cper[subkey]
                 break
-            path.append(ckey)
-            if self._is_eligible_container(cur, name, req_mask):
-                found = cur
-                break
-            cur = cur.parent_element
-        for pkey in path:
-            cache[pkey] = found
+            path.append(cur)
+            caps = self._container_caps(cur)
+            if caps is not None:
+                c_names, elem_mask = caps
+                if (name is None or (c_names is not None and name in c_names)) and (
+                    elem_mask & req_mask
+                ) == req_mask:
+                    found = cur
+                    break
+            parent = cur.parent_element
+            cur = None if parent is None else self._nearest_any_container(parent)
+        for node in path:
+            nper = cache.get(node)
+            if nper is None:
+                cache[node] = {subkey: found}
+            else:
+                nper[subkey] = found
         return found
 
     def _container_unit_lookup(self, element, pseudo_element):
@@ -4623,77 +4820,277 @@ class StyleResolver:
             lookup("b", vertical) if cq_axes & properties._CQ_B else None,
         )
 
-    def _eval_container_condition(self, element, cond, pseudo_element):
-        """Whether one ``ContainerCondition`` matches for ``element``."""
-        if cond.has_unknown:
-            return False
-        candidate = element if pseudo_element is not None else element.parent_element
-        container = self._nearest_container(candidate, cond.name, cond.req_mask)
-        if container is None:
-            return False
-        if cond.query is None:
-            return True
-        c_style = self.computed_style(container)
-        parent_el = container.parent_element
-        parent_style = None if parent_el is None else self.computed_style(parent_el)
-        compute_ctx = properties.ComputeContext(
-            computed=c_style,
-            parent=parent_style,
-            root_font_size=c_style._root_font_size,
-            viewport=self.viewport,
-            is_root=parent_el is None,
-            element=container,
-            pseudo_element=None,
-            prefers_dark=self._prefers_dark,
-            root_line_height=c_style._root_line_height,
-            container_unit_size=self._container_unit_lookup(container, None),
-        )
-        size_ctx = None
-        if cond.req_mask:
+    def _canonical_container_chain(self, cond_list, parent):
+        """Deduplicate equivalent ``ContainerConditionList``/``_ContainerChain``s."""
+        canon_conds = []
+        for cond in cond_list.conditions:
+            ckey = _container._condition_key(cond)
+            canon = self._canon_cond_cache.get(ckey)
+            if canon is None:
+                canon = cond
+                self._canon_cond_cache[ckey] = canon
+            canon_conds.append(canon)
+        list_key = tuple(canon_conds)
+        canon_list = self._canon_cond_list_cache.get(list_key)
+        if canon_list is None:
+            canon_list = _container.ContainerConditionList(canon_conds)
+            self._canon_cond_list_cache[list_key] = canon_list
+        chain_key = (canon_list, parent)
+        chain = self._canon_chain_cache.get(chain_key)
+        if chain is None:
+            chain = _ContainerChain(canon_list, parent)
+            self._canon_chain_cache[chain_key] = chain
+        return chain
+
+    def _container_custom_text(self, element, style, name: str, tokens=None) -> str:
+        """Return cached serialized custom-property text for ``(element, name)``."""
+        per = self._container_custom_text_cache.get(element)
+        if per is not None:
+            cached = per.get(name)
+            if cached is not None:
+                return cached
+        else:
+            per = {}
+            self._container_custom_text_cache[element] = per
+        raw = style[name] if tokens is None else tokens
+        cached = _container._custom_tokens_text(raw)
+        per[name] = cached
+        return cached
+
+    def _container_eval_contexts(self, container, need_size: bool):
+        """Return ``(style_ctx, size_ctx)`` cached per ``container``."""
+        entry = self._container_ctx_cache.get(container)
+        if entry is None:
+            c_style = self.computed_style(container)
+            parent_el = container.parent_element
+            parent_style = None if parent_el is None else self.computed_style(parent_el)
+            compute_ctx = properties.ComputeContext(
+                computed=c_style,
+                parent=parent_style,
+                root_font_size=c_style._root_font_size,
+                viewport=self.viewport,
+                is_root=parent_el is None,
+                element=container,
+                pseudo_element=None,
+                prefers_dark=self._prefers_dark,
+                root_line_height=c_style._root_line_height,
+                container_unit_size=self._container_unit_lookup(container, None),
+            )
+            style_ctx = _container._StyleEvalContext(
+                container, c_style, parent_style, compute_ctx, self
+            )
+            size_ctx = None
+            if need_size:
+                w, h = self._get_container_size(container)
+                size_ctx = _container._SizeEvalContext(
+                    w, h, c_style["writing-mode"] != "horizontal-tb", compute_ctx
+                )
+            entry = [style_ctx, size_ctx]
+            self._container_ctx_cache[container] = entry
+            return style_ctx, size_ctx
+        style_ctx, size_ctx = entry
+        if need_size and size_ctx is None:
             w, h = self._get_container_size(container)
             size_ctx = _container._SizeEvalContext(
-                w, h, c_style["writing-mode"] != "horizontal-tb", compute_ctx
+                w,
+                h,
+                style_ctx.c_style["writing-mode"] != "horizontal-tb",
+                style_ctx.compute_ctx,
             )
-        style_ctx = _container._StyleEvalContext(
-            container, c_style, parent_style, compute_ctx, self
-        )
-        return _container.evaluate_query_tree(cond.query, size_ctx, style_ctx) is True
+            entry[1] = size_ctx
+        return style_ctx, size_ctx
 
-    def _eval_condition_list(self, element, cond_list, pseudo_element):
-        """Whether any condition in ``cond_list`` matches for ``element``."""
-        key = (id(cond_list), element, pseudo_element)
-        cached = self._container_cond_cache.get(key)
-        if cached is not None:
-            return cached
-        result = any(
-            self._eval_container_condition(element, cond, pseudo_element)
-            for cond in cond_list.conditions
+    def _eval_container_condition(self, candidate, cond):
+        """Whether one ``ContainerCondition`` matches for ``candidate``."""
+        if cond.has_unknown:
+            return False
+        if cond.name is None and cond.req_mask == 0:
+            container = candidate
+        else:
+            container = self._nearest_container(candidate, cond.name, cond.req_mask)
+            if container is None:
+                return False
+        if cond.query is None:
+            return True
+        per_eval = self._container_eval_cache.get(container)
+        if per_eval is not None:
+            cached = per_eval.get(cond)
+            if cached is not None:
+                return cached
+        else:
+            per_eval = {}
+            self._container_eval_cache[container] = per_eval
+        if cond.req_mask == 0 and self._registry is None and not cond.has_range:
+            c_style = self._computed_cache.get(container)
+            if c_style is None:
+                c_style = self.computed_style(container)
+            if cond.uses_parent:
+                parent_el = container.parent_element
+                parent_style = (
+                    None if parent_el is None else self.computed_style(parent_el)
+                )
+                s_key = (
+                    cond,
+                    id(c_style),
+                    0 if parent_style is None else id(parent_style),
+                )
+            else:
+                parent_style = None
+                s_key = (cond, id(c_style), 0)
+            s_cached = self._container_style_eval_cache.get(s_key)
+            if s_cached is not None:
+                result = s_cached[0]
+                per_eval[cond] = result
+                return result
+            style_ctx, _ = self._container_eval_contexts(container, False)
+            result = _container.evaluate_query_tree(cond.query, None, style_ctx) is True
+            self._container_style_eval_cache[s_key] = (result, c_style, parent_style)
+            per_eval[cond] = result
+            return result
+        style_ctx, size_ctx = self._container_eval_contexts(
+            container, bool(cond.req_mask)
         )
-        self._container_cond_cache[key] = result
+        result = _container.evaluate_query_tree(cond.query, size_ctx, style_ctx) is True
+        per_eval[cond] = result
         return result
 
-    def _matches_container_chain(self, element, chain, pseudo_element):
-        """Iteratively evaluate a linked ``_ContainerChain`` for ``element``."""
+    def _eval_condition_list(self, candidate, cond_list):
+        """Whether any condition in ``cond_list`` matches for ``candidate``."""
+        per = self._container_cond_cache.get(candidate)
+        if per is not None:
+            cached = per.get(cond_list)
+            if cached is not None:
+                return cached
+        else:
+            per = {}
+            self._container_cond_cache[candidate] = per
+        result = False
+        for cond in cond_list.conditions:
+            if self._eval_container_condition(candidate, cond):
+                result = True
+                break
+        per[cond_list] = result
+        return result
+
+    def _style_custom_sig(self, style):
+        """Compact hashable key of queried custom properties on ``style``."""
+        if style is None or not self._container_queried_custom:
+            return ()
+        sid = id(style)
+        sig = self._container_style_sig_cache.get(sid)
+        if sig is None:
+            sig = tuple(style.get(name) for name in self._container_queried_custom)
+            self._container_style_sig_cache[sid] = (sig, style)
+            return sig
+        return sig[0]
+
+    def _is_sig_container_transparent(self, cand_el) -> bool:
+        """Whether ``cand_el`` (already cascaded) cannot set container or custom props."""
+        matched_entry = self._matched_cache.get(cand_el)
+        if matched_entry is None:
+            return False
+        sig = matched_entry[1]
+        cached = self._container_sig_transparent_cache.get(sig)
+        if cached is not None:
+            return cached
+        cascaded_entry = self._cascaded_cache.get(sig)
+        if cascaded_entry is None:
+            return False
+        winners = cascaded_entry[0]
+        transparent = (
+            "container-type" not in winners
+            and "container-name" not in winners
+            and "all" not in winners
+            and not any(name.startswith("--") for name in winners)
+        )
+        self._container_sig_transparent_cache[sig] = transparent
+        return transparent
+
+    def _get_cand_chains(self, cand_el):
+        """Return the per-candidate chain outcome dict, shared when sound."""
         cache = self._container_chain_cache
-        key = (id(chain), element, pseudo_element)
-        cached = cache.get(key)
+        cand_chains = cache.get(cand_el)
+        if cand_chains is not None:
+            return cand_chains
+        if self._registry is not None or self._container_has_range:
+            cand_chains = {}
+            cache[cand_el] = cand_chains
+            return cand_chains
+        cur = cand_el
+        path = []
+        if not self._container_uses_parent:
+            while cur is not None:
+                hit = cache.get(cur)
+                if hit is not None:
+                    for node in path:
+                        cache[node] = hit
+                    return hit
+                if not self._is_sig_container_transparent(cur):
+                    break
+                path.append(cur)
+                cur = cur.parent_element
+        if cur is None:
+            anc = None
+            ssub = ((), ())
+        else:
+            anc = self._nearest_any_container(cur)
+            if not self._container_queried_custom:
+                ssub = ((), ())
+            else:
+                c_style = self._computed_cache.get(cur)
+                if c_style is None:
+                    c_style = self.computed_style(cur)
+                c_sig = self._style_custom_sig(c_style)
+                if self._container_uses_parent:
+                    parent_el = cur.parent_element
+                    p_style = (
+                        None if parent_el is None else self.computed_style(parent_el)
+                    )
+                    p_sig = self._style_custom_sig(p_style)
+                else:
+                    p_sig = ()
+                ssub = (c_sig, p_sig)
+        per_shared = self._container_shared_chain_cache.get(anc)
+        if per_shared is None:
+            cand_chains = {}
+            self._container_shared_chain_cache[anc] = {ssub: cand_chains}
+        else:
+            cand_chains = per_shared.get(ssub)
+            if cand_chains is None:
+                cand_chains = {}
+                per_shared[ssub] = cand_chains
+        if cur is not None:
+            cache[cur] = cand_chains
+        for node in path:
+            cache[node] = cand_chains
+        return cand_chains
+
+    def _matches_container_chain_for(self, candidate, chain, cand_chains=None):
+        """Iteratively evaluate a linked ``_ContainerChain`` for ``candidate``."""
+        if cand_chains is None:
+            cand_chains = self._get_cand_chains(candidate)
+        cached = cand_chains.get(chain)
         if cached is not None:
             return cached
         pending = []
         cur = chain
         result = True
         while cur is not None:
-            ckey = (id(cur), element, pseudo_element)
-            if ckey in cache:
-                result = cache[ckey]
+            if cur in cand_chains:
+                result = cand_chains[cur]
                 break
-            pending.append(ckey)
-            if not self._eval_condition_list(
-                element, cur.condition_list, pseudo_element
-            ):
+            pending.append(cur)
+            if not self._eval_condition_list(candidate, cur.condition_list):
                 result = False
                 break
             cur = cur.parent
-        for pkey in pending:
-            cache[pkey] = result
+        for item in pending:
+            cand_chains[item] = result
         return result
+
+    def _matches_container_chain(self, element, chain, pseudo_element):
+        """Iteratively evaluate a linked ``_ContainerChain`` for ``element``."""
+        candidate = element if pseudo_element is not None else element.parent_element
+        if candidate is None:
+            return False
+        return self._matches_container_chain_for(candidate, chain)
