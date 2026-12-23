@@ -227,3 +227,19 @@ def test_missing_glyph_skips_the_family_not_an_unmatched_style():
     fallback = Face("Second")
     matcher = FontMatcher([Source([preferred, wrong_weight, fallback])], generic={})
     assert matcher.match({"font-family": ("First", "Second")}, 65).face is fallback
+
+
+def test_last_resort_orders_families_and_matches_face_descriptors():
+    bold = Face("Zulu", weight=700)
+    normal = Face("Zulu")
+    alpha = Face("Alpha")
+    matcher = FontMatcher([Source([bold, normal, alpha])], generic={})
+    assert matcher.match({"font-family": ("Missing",)}, 65).face is alpha
+    matcher = FontMatcher(
+        [Source([bold, normal, alpha])], generic={}, fallback=("Zulu",)
+    )
+    assert matcher.match({"font-family": ("Missing",)}, 65).face is normal
+    assert (
+        matcher.match({"font-family": ("Missing",), "font-weight": 700}, 65).face
+        is bold
+    )

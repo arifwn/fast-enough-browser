@@ -19,6 +19,16 @@ from .truetype import FontError
 
 __all__ = ["DEFAULT_GENERIC_FAMILIES", "FontMatch", "FontMatcher"]
 
+# Chrome 158 on Linux, measured with canvas; see ADR 0030.
+DEFAULT_FALLBACK_FAMILIES = (
+    "DejaVu Sans",
+    "Noto Sans Devanagari",
+    "Noto Sans Bengali",
+    "Noto Sans Thai",
+    "Noto Sans Ethiopic",
+    "Noto Color Emoji",
+)
+
 # Chrome 158, Linux, en-US: measured against named fonts with canvas widths.
 DEFAULT_GENERIC_FAMILIES: dict[str, tuple[str, ...]] = {
     "serif": ("Liberation Serif",),
@@ -148,8 +158,12 @@ class FontMatcher:
         self,
         sources: Sequence[FontSource],
         generic: Mapping[str, Sequence[str]] | None = None,
+        fallback: Sequence[str] | None = None,
     ) -> None:
         self.sources = tuple(sources)
+        self.fallback = tuple(
+            DEFAULT_FALLBACK_FAMILIES if fallback is None else fallback
+        )
         self.generic = {
             key.casefold(): tuple(value)
             for key, value in (
@@ -158,6 +172,7 @@ class FontMatcher:
         }
         self.errors: list[tuple[object, str]] = []
         self._families: dict[str, list[FontFace]] | None = None
+        self._family_names: tuple[str, ...] = ()
         self._all: list[FontFace] = []
         self._failed: set[int] = set()
         self._cache: OrderedDict[tuple, FontMatch] = OrderedDict()
@@ -178,6 +193,7 @@ class FontMatcher:
                 all_faces.append(face)
         self._all = all_faces
         self._families = families
+        self._family_names = tuple(sorted(families))
 
     def _usable(self, face: FontFace, code_point: int | None) -> bool:
         if id(face) in self._failed:
@@ -240,13 +256,14 @@ class FontMatcher:
         ):
             selected = base.face
         names: list[str] = []
-        for family in (*families, GenericFamily("serif")):
+        for family in (*families, GenericFamily("serif"), *self.fallback):
             if isinstance(family, GenericFamily):
                 names.extend(self.generic.get(family.keyword.casefold(), ()))
             else:
                 names.append(str(family))
         seen: set[str] = set()
         preferred: list[FontFace] = []
+        names.extend(self._family_names)
         for name in names:
             if selected is not None:
                 break
@@ -270,11 +287,6 @@ class FontMatcher:
                 # A missing glyph goes to the next family; a broken face may
                 # be replaced by another face in the same family.
                 if id(face) not in self._failed:
-                    break
-        if selected is None:
-            for face in self._all:
-                if self._usable(face, code_point):
-                    selected = face
                     break
         if selected is None:
             for face in (*preferred, *self._all):
