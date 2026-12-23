@@ -41,6 +41,7 @@ from .svg import (
     svg_accessible_name,
     svg_viewbox_ratio,
 )
+from .svg._tree import build_id_map, resolve_clip_path_refs
 
 if TYPE_CHECKING:
     from .images import Image
@@ -579,6 +580,7 @@ class BlockBox(Box):
     """A block-level or atomic inline-level block container box."""
 
     __slots__ = (
+        "clip_paths",
         "fieldset",
         "flex_items",
         "grid_geometry",
@@ -633,6 +635,7 @@ class BlockBox(Box):
         self.overflow_propagated: BlockBox | None = None
         # Set on the box of a ``<fieldset>``, and on its rendered legend.
         self.fieldset: FieldsetInfo | None = None
+        self.clip_paths: Mapping[str, Any] | None = None
         self.is_legend = False
 
     @property
@@ -1190,6 +1193,7 @@ def _creates_stacking_context_style(style: Mapping[str, Any]) -> bool:
         or style["isolation"] == "isolate"
         or style["mix-blend-mode"] != "normal"
         or style["filter"] != "none"
+        or style["clip-path"] != "none"
     )
 
 
@@ -2848,6 +2852,31 @@ def _run_build_loop(
         if has_stretch:
             el_style = _stretch_style(el_style, parent_style)
 
+        if (
+            not cells
+            and svg_context is not None
+            and isinstance(el_style["clip-path"], values.URL)
+        ):
+            cp_url = el_style["clip-path"]
+            if cp_url.value.startswith("#") and len(cp_url.value) > 1:
+                cid = cp_url.value[1:]
+                if cid not in svg_context.clip_cache:
+
+                    def _ensure_doc_ids() -> dict[str, Any]:
+                        if svg_context.id_map is None:
+                            svg_context.id_map = build_id_map(svg_context.root)
+                        return svg_context.id_map
+
+                    resolve_clip_path_refs(
+                        cid,
+                        _ensure_doc_ids,
+                        resolver,
+                        svg_context.clip_cache,
+                        svg_context.use_budget,
+                        svg_context.path_cache,
+                        work=work,
+                    )
+
         local_name = node.local_name
         if local_name == "picture" and sources is not None and _is_html_element(node):
             sources.enter_picture(node)
@@ -3592,6 +3621,8 @@ def build_box_tree(
         root = dummy_parent.children[0]
     else:
         root = BlockBox(doc_el, root_style, children=dummy_parent.children)
+    if svg_context.clip_cache:
+        root.clip_paths = svg_context.clip_cache
     if transparent:
         _hide_transparent(root, transparent)
     return root

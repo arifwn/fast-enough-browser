@@ -329,6 +329,40 @@ class PathBuilder:
             self.cubic_to(c1[0], c1[1], c2[0], c2[1], end[0], end[1])
         return self
 
+    def rounded_rect(
+        self,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        radii: tuple[
+            tuple[float, float],
+            tuple[float, float],
+            tuple[float, float],
+            tuple[float, float],
+        ]
+        | None,
+    ) -> PathBuilder:
+        """Add a closed clockwise rounded-rectangle subpath with per-corner ``radii``."""
+        (tlh, tlv), (trh, trv), (brh, brv), (blh, blv) = radii or ((0.0, 0.0),) * 4
+        right, bottom = x + width, y + height
+        k = 1.0 - KAPPA
+        self.move_to(x + tlh, y).line_to(right - trh, y)
+        if trh:
+            self.cubic_to(right - trh * k, y, right, y + trv * k, right, y + trv)
+        self.line_to(right, bottom - brv)
+        if brh:
+            self.cubic_to(
+                right, bottom - brv * k, right - brh * k, bottom, right - brh, bottom
+            )
+        self.line_to(x + blh, bottom)
+        if blh:
+            self.cubic_to(x + blh * k, bottom, x, bottom - blv * k, x, bottom - blv)
+        self.line_to(x, y + tlv)
+        if tlh:
+            self.cubic_to(x, y + tlv * k, x + tlh * k, y, x + tlh, y)
+        return self.close()
+
     def build(self) -> Path:
         """The path so far. The builder stays usable."""
         return Path(bytes(self._verbs), self._coords)

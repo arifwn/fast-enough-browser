@@ -8,8 +8,11 @@ from typing import Any
 from fastenough import css
 from fastenough.css import values
 
-from .._transforms import has_transform
+from .._transforms import HIDDEN, has_transform, style_matrix
+from ..geometry import Rect
 from ..vector.path import Path
+from ..vector.transform import Transform
+from ._clips import MAX_CLIP_CHAIN, SvgClipPathDef
 from ._geometry import (
     SVG_NAMESPACE,
     XLINK_NAMESPACE,
@@ -280,6 +283,7 @@ class SvgScene:
 
     __slots__ = (
         "children",
+        "clip_paths",
         "has_viewbox",
         "paint_servers",
         "preserve_aspect_ratio",
@@ -301,6 +305,7 @@ class SvgScene:
         self.preserve_aspect_ratio = preserve_aspect_ratio
         self.children: list[SvgShape | SvgRasterImage | SvgGroup | SvgViewport] = []
         self.paint_servers: dict[str, SvgGradientDef | None] = {}
+        self.clip_paths: dict[str, SvgClipPathDef | None] = {}
 
 
 def _collapsed_text(text: str | None) -> str:
@@ -433,7 +438,14 @@ def _is_svg_element(node: Any) -> bool:
 class SvgContext:
     """Shared per-document state across inline ``<svg>`` roots."""
 
-    __slots__ = ("gradient_cache", "id_map", "path_cache", "root", "use_budget")
+    __slots__ = (
+        "clip_cache",
+        "gradient_cache",
+        "id_map",
+        "path_cache",
+        "root",
+        "use_budget",
+    )
 
     def __init__(self, root: Any = None) -> None:
         self.root = root
@@ -441,73 +453,30 @@ class SvgContext:
         self.use_budget = [MAX_USE_ELEMENTS]
         self.path_cache: dict[int, Path] = {}
         self.gradient_cache: dict[str, SvgGradientDef | None] = {}
+        self.clip_cache: dict[str, SvgClipPathDef | None] = {}
 
 
-def build_svg_tree(
-    svg_element: Any,
+def _populate_svg_container(
+    initial_children: list[Any],
+    root_container: Any,
     resolver: css.StyleResolver,
+    ensure_id_map: Callable[[], dict[str, Any]],
+    use_budget: list[int],
+    path_cache: dict[int, Path],
+    gradient_cache: dict[str, SvgGradientDef | None],
+    paint_servers: dict[str, SvgGradientDef | None] | None,
+    on_clip_ref: Callable[[Any], None] | None,
+    image_loader: Callable[[str], Any] | None,
+    work: Any,
     *,
-    svg_style: Mapping[str, Any] | None = None,
-    context: SvgContext | None = None,
-    id_map: dict[str, Any] | None = None,
-    use_budget: list[int] | None = None,
-    path_cache: dict[int, Path] | None = None,
-    image_loader: Callable[[str], Any] | None = None,
-    work: Any = None,
-) -> SvgScene:
-    """Build an :class:`SvgScene` iteratively for an inline ``<svg>`` element."""
-    root_style = (
-        svg_style if svg_style is not None else resolver.computed_style(svg_element)
-    )
-    has_vb, vb = parse_viewbox(svg_element.get_attribute("viewBox"))
-    par = parse_preserve_aspect_ratio(svg_element.get_attribute("preserveAspectRatio"))
-    scene = SvgScene(
-        root_style,
-        has_viewbox=has_vb,
-        viewbox=vb,
-        preserve_aspect_ratio=par,
-    )
-    if has_vb and vb is None:
-        return scene
-
-    if context is not None:
-        if use_budget is None:
-            use_budget = context.use_budget
-        if path_cache is None:
-            path_cache = context.path_cache
-        gradient_cache = context.gradient_cache
-    else:
-        gradient_cache = {}
-    if use_budget is None:
-        use_budget = [MAX_USE_ELEMENTS]
-    if path_cache is None:
-        path_cache = {}
-    doc_root = context.root if context is not None else None
-
-    def ensure_id_map() -> dict[str, Any]:
-        nonlocal id_map, doc_root
-        if id_map is not None:
-            return id_map
-        if context is not None and context.id_map is not None:
-            id_map = context.id_map
-            return id_map
-        if doc_root is None:
-            doc_root = _document_root(svg_element)
-        id_map = build_id_map(doc_root)
-        if context is not None:
-            context.id_map = id_map
-        return id_map
-
+    allow_direct_groups: bool,
+) -> None:
+    """Iteratively populate ``root_container`` with SVG nodes (shared by ``<svg>`` and ``<clipPath>``)."""
     active_use_targets: set[int] = set()
-    visited = 0
     tick = None if work is None else work.tick
-
-    # Stack frames:
-    # ("enter", dom_or_proxy_el, parent_container, use_target_id_to_pop_or_none)
-    # ("pop_use", target_id)
     stack: list[Any] = [
-        ("enter", child, scene, None)
-        for child in reversed(list(svg_element.element_children()))
+        ("enter", child, root_container, None, allow_direct_groups)
+        for child in reversed(initial_children)
     ]
 
     while stack:
@@ -516,27 +485,29 @@ def build_svg_tree(
             active_use_targets.discard(frame[1])
             continue
 
-        _, node, parent_container, pop_id = frame
+        _, node, parent_container, pop_id, allow_groups = frame
         if not _is_svg_element(node):
             continue
 
-        visited += 1
         if work is not None:
             work.advance()
 
         tag = node.local_name
-        # Skip non-rendered metadata / paint-server elements unless we just
-        # entered a ``symbol`` via ``<use>`` (marked by ``pop_id is not None``),
-        # or ``<image>`` when an ``image_loader`` is supplied.
         if tag in _NON_RENDERED_TAGS and not (
             (tag == "symbol" and pop_id is not None)
             or (tag == "image" and image_loader is not None)
         ):
             continue
 
+        if not allow_groups and tag not in _SHAPE_TAGS and tag != "use":
+            continue
+
         el_style = resolver.computed_style(node)
         if el_style["display"] == "none":
             continue
+
+        if on_clip_ref is not None:
+            on_clip_ref(el_style["clip-path"])
 
         if tag == "image":
             assert image_loader is not None
@@ -562,24 +533,25 @@ def build_svg_tree(
 
         if tag in _SHAPE_TAGS:
             if el_style["visibility"] == "visible":
-                for prop in ("fill", "stroke"):
-                    pval = el_style[prop]
-                    if isinstance(pval, tuple):
-                        url_obj = pval[0]
-                        if (
-                            isinstance(url_obj, values.URL)
-                            and url_obj.value.startswith("#")
-                            and len(url_obj.value) > 1
-                        ):
-                            gid = url_obj.value[1:]
-                            if gid not in scene.paint_servers:
-                                scene.paint_servers[gid] = resolve_gradient_def(
-                                    gid,
-                                    ensure_id_map(),
-                                    resolver,
-                                    gradient_cache,
-                                    tick,
-                                )
+                if paint_servers is not None:
+                    for prop in ("fill", "stroke"):
+                        pval = el_style[prop]
+                        if isinstance(pval, tuple):
+                            url_obj = pval[0]
+                            if (
+                                isinstance(url_obj, values.URL)
+                                and url_obj.value.startswith("#")
+                                and len(url_obj.value) > 1
+                            ):
+                                gid = url_obj.value[1:]
+                                if gid not in paint_servers:
+                                    paint_servers[gid] = resolve_gradient_def(
+                                        gid,
+                                        ensure_id_map(),
+                                        resolver,
+                                        gradient_cache,
+                                        tick,
+                                    )
                 extra = _shape_extra(tag, node, el_style, path_cache, tick)
                 parent_container.children.append(
                     SvgShape(
@@ -627,7 +599,6 @@ def build_svg_tree(
             parent_container.children.append(group)
             proxy = _UseElement(target, node)
             if is_vp_target:
-                # Special frame carrying the ``<use>``'s viewport override.
                 target_style = resolver.computed_style(proxy)
                 if target_style["display"] == "none":
                     continue
@@ -673,9 +644,9 @@ def build_svg_tree(
                 )
                 group.children.append(vp)
                 for child in reversed(list(proxy.element_children())):
-                    stack.append(("enter", child, vp, None))
+                    stack.append(("enter", child, vp, None, True))
             else:
-                stack.append(("enter", proxy, group, tid))
+                stack.append(("enter", proxy, group, tid, True))
             continue
 
         if tag == "svg":
@@ -702,16 +673,194 @@ def build_svg_tree(
             )
             parent_container.children.append(vp)
             for child in reversed(list(node.element_children())):
-                stack.append(("enter", child, vp, None))
+                stack.append(("enter", child, vp, None, True))
             continue
 
-        # ``<g>``, ``<a>``, or other SVG container elements.
         group = SvgGroup(
             el_style,
             has_explicit_to=_has_explicit_transform_origin(resolver, node, el_style),
         )
         parent_container.children.append(group)
         for child in reversed(list(node.element_children())):
-            stack.append(("enter", child, group, None))
+            stack.append(("enter", child, group, None, True))
 
+
+def resolve_clip_path_refs(
+    initial_id: str,
+    ensure_id_map: Callable[[], dict[str, Any]],
+    resolver: css.StyleResolver,
+    clip_cache: dict[str, SvgClipPathDef | None],
+    use_budget: list[int],
+    path_cache: dict[int, Path],
+    dest: dict[str, SvgClipPathDef | None] | None = None,
+    work: Any = None,
+) -> None:
+    """Iteratively resolve ``#initial_id`` (and chained ``clip-path``s) into ``clip_cache``."""
+    pending: list[str] = [initial_id]
+    steps = 0
+    while pending and steps < MAX_CLIP_CHAIN:
+        cid = pending.pop()
+        if cid in clip_cache:
+            if dest is not None and cid not in dest:
+                dest[cid] = clip_cache[cid]
+            continue
+        steps += 1
+        el = ensure_id_map().get(cid)
+        if (
+            el is None
+            or getattr(el, "namespace_uri", None) != SVG_NAMESPACE
+            or getattr(el, "local_name", None) != "clipPath"
+        ):
+            clip_cache[cid] = None
+            if dest is not None:
+                dest[cid] = None
+            continue
+        cstyle = resolver.computed_style(el)
+        if cstyle["display"] == "none":
+            clip_cache[cid] = None
+            if dest is not None:
+                dest[cid] = None
+            continue
+
+        raw_units = el.get_attribute("clipPathUnits")
+        units = (
+            "objectBoundingBox"
+            if raw_units == "objectBoundingBox"
+            else "userSpaceOnUse"
+        )
+        clip_t: Transform | None = None
+        if has_transform(cstyle):
+            clip_t = style_matrix(
+                cstyle,
+                Rect(0.0, 0.0, 1.0, 1.0),
+                origin_zero=not _has_explicit_transform_origin(resolver, el, cstyle),
+            )
+            if clip_t is HIDDEN:
+                clip_t = HIDDEN
+
+        holder = SvgGroup(cstyle, has_explicit_to=False)
+        _populate_svg_container(
+            list(el.element_children()),
+            holder,
+            resolver,
+            ensure_id_map,
+            use_budget,
+            path_cache,
+            {},
+            None,
+            None,
+            None,
+            work,
+            allow_direct_groups=False,
+        )
+        inner_clip = cstyle["clip-path"]
+        cdef = SvgClipPathDef(
+            units=units,
+            transform=clip_t,
+            children=tuple(holder.children),
+            inner_clip=inner_clip,
+            font_size=float(cstyle["font-size"]),
+        )
+        clip_cache[cid] = cdef
+        if dest is not None:
+            dest[cid] = cdef
+        if (
+            isinstance(inner_clip, values.URL)
+            and inner_clip.value.startswith("#")
+            and len(inner_clip.value) > 1
+        ):
+            pending.append(inner_clip.value[1:])
+
+
+def build_svg_tree(
+    svg_element: Any,
+    resolver: css.StyleResolver,
+    *,
+    svg_style: Mapping[str, Any] | None = None,
+    context: SvgContext | None = None,
+    id_map: dict[str, Any] | None = None,
+    use_budget: list[int] | None = None,
+    path_cache: dict[int, Path] | None = None,
+    image_loader: Callable[[str], Any] | None = None,
+    work: Any = None,
+) -> SvgScene:
+    """Build an :class:`SvgScene` iteratively for an inline ``<svg>`` element."""
+    root_style = (
+        svg_style if svg_style is not None else resolver.computed_style(svg_element)
+    )
+    has_vb, vb = parse_viewbox(svg_element.get_attribute("viewBox"))
+    par = parse_preserve_aspect_ratio(svg_element.get_attribute("preserveAspectRatio"))
+    scene = SvgScene(
+        root_style,
+        has_viewbox=has_vb,
+        viewbox=vb,
+        preserve_aspect_ratio=par,
+    )
+    if has_vb and vb is None:
+        return scene
+
+    if context is not None:
+        if use_budget is None:
+            use_budget = context.use_budget
+        if path_cache is None:
+            path_cache = context.path_cache
+        gradient_cache = context.gradient_cache
+        clip_cache = context.clip_cache
+    else:
+        gradient_cache = {}
+        clip_cache = {}
+    if use_budget is None:
+        use_budget = [MAX_USE_ELEMENTS]
+    if path_cache is None:
+        path_cache = {}
+    doc_root = context.root if context is not None else None
+
+    def ensure_id_map() -> dict[str, Any]:
+        nonlocal id_map, doc_root
+        if id_map is not None:
+            return id_map
+        if context is not None and context.id_map is not None:
+            id_map = context.id_map
+            return id_map
+        if doc_root is None:
+            doc_root = _document_root(svg_element)
+        id_map = build_id_map(doc_root)
+        if context is not None:
+            context.id_map = id_map
+        return id_map
+
+    def record_clip(clip_val: Any) -> None:
+        if (
+            isinstance(clip_val, values.URL)
+            and clip_val.value.startswith("#")
+            and len(clip_val.value) > 1
+        ):
+            cid = clip_val.value[1:]
+            if cid not in scene.clip_paths:
+                resolve_clip_path_refs(
+                    cid,
+                    ensure_id_map,
+                    resolver,
+                    clip_cache,
+                    use_budget,
+                    path_cache,
+                    scene.clip_paths,
+                    work,
+                )
+
+    record_clip(root_style["clip-path"])
+    _populate_svg_container(
+        list(svg_element.element_children()),
+        scene,
+        resolver,
+        ensure_id_map,
+        use_budget,
+        path_cache,
+        gradient_cache,
+        scene.paint_servers,
+        record_clip,
+        image_loader,
+        work,
+        allow_direct_groups=True,
+    )
     return scene

@@ -198,24 +198,7 @@ def _add_rounded_rect(
     radii: Radii | None,
 ) -> None:
     """Add a closed clockwise subpath that starts where the top left curve ends."""
-    (tlh, tlv), (trh, trv), (brh, brv), (blh, blv) = radii or ((0.0, 0.0),) * 4
-    right, bottom = x + w, y + h
-    k = 1.0 - KAPPA
-    builder.move_to(x + tlh, y).line_to(right - trh, y)
-    if trh:
-        builder.cubic_to(right - trh * k, y, right, y + trv * k, right, y + trv)
-    builder.line_to(right, bottom - brv)
-    if brh:
-        builder.cubic_to(
-            right, bottom - brv * k, right - brh * k, bottom, right - brh, bottom
-        )
-    builder.line_to(x + blh, bottom)
-    if blh:
-        builder.cubic_to(x + blh * k, bottom, x, bottom - blv * k, x, bottom - blv)
-    builder.line_to(x, y + tlv)
-    if tlh:
-        builder.cubic_to(x, y + tlv * k, x + tlh * k, y, x + tlh, y)
-    builder.close()
+    builder.rounded_rect(x, y, w, h, radii)
 
 
 class Painter:

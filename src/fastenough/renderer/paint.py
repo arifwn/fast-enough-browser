@@ -75,6 +75,7 @@ from .display_list import (
     FontSpec,
     PopClip,
     PopGroup,
+    PopPathClip,
     PopTransform,
     PushClip,
     PushGroup,
@@ -100,6 +101,9 @@ from .layout.position import ClipRect, clip_reference, overflow_clip_edge
 from .layout.replaced import compute_image_draw_rect
 from .layout.text import spacing_width, text_spacing
 from .svg import SvgImage, paint_svg
+from .svg._clips import emit_clip_path
+from .svg._geometry import normalized_diagonal
+from .vector.transform import Transform
 
 __all__ = ["paint_box_tree"]
 
@@ -2431,6 +2435,53 @@ def paint_box_tree(
 
         table_of = root_sc.table_of or {}
         clip_cache: dict[int, PushClip | None] = {}
+        html_clip_paths = root.clip_paths
+        root_font_size = float(root.style["font-size"])
+
+        def _html_ref_box(
+            box: Box, box_kw: str | None, owner_block: BlockBox | None
+        ) -> Rect:
+            if isinstance(box, InlineBox):
+                if owner_block is None:
+                    return Rect(0.0, 0.0, 0.0, 0.0)
+                idxs = _lines_for_inline(owner_block, box)
+                if not idxs:
+                    return Rect(0.0, 0.0, 0.0, 0.0)
+                x0 = y0 = math.inf
+                x1 = y1 = -math.inf
+                for li in idxs:
+                    ln = owner_block.lines[li]
+                    for ibf in ln.inline_boxes:
+                        if ibf.box is box:
+                            r = ibf.rect
+                            x0 = min(x0, r.x)
+                            y0 = min(y0, r.y)
+                            x1 = max(x1, r.right)
+                            y1 = max(y1, r.bottom)
+                    for frag in ln.fragments:
+                        if frag.ancestors and box in frag.ancestors:
+                            r = frag.rect
+                            x0 = min(x0, r.x)
+                            y0 = min(y0, r.y)
+                            x1 = max(x1, r.right)
+                            y1 = max(y1, r.bottom)
+                return (
+                    Rect(x0, y0, max(0.0, x1 - x0), max(0.0, y1 - y0))
+                    if math.isfinite(x0)
+                    else Rect(0.0, 0.0, 0.0, 0.0)
+                )
+            if box_kw == "margin-box":
+                bb = box.border_box
+                m = box.margin
+                return Rect(
+                    bb.x - m.left,
+                    bb.y - m.top,
+                    bb.width + m.left + m.right,
+                    bb.height + m.top + m.bottom,
+                )
+            if box_kw in ("padding-box", "content-box"):
+                return _box_area(box, box_kw)
+            return box.border_box
 
         def _rounded_of(owner: BlockBox) -> PushClip | None:
             key = id(owner)
@@ -2445,6 +2496,10 @@ def paint_box_tree(
 
             if kind == "pop_clip":
                 _pop_clip(commands)
+                continue
+
+            if kind == "pop_path_clip":
+                commands.append(PopPathClip())
                 continue
 
             if kind == "pop_group":
@@ -2497,6 +2552,36 @@ def paint_box_tree(
                     # Inside the group, whose opacity is that of the result.
                     commands.append(PushTransform(matrix))
                     sc_stack.append(("pop_transform",))
+                cp_val = sbox.style["clip-path"]
+                if cp_val != "none":
+                    box_kw = (
+                        cp_val.box
+                        if isinstance(cp_val, values.BasicShapeBox)
+                        else (cp_val if isinstance(cp_val, str) else None)
+                    )
+                    ref_r = _html_ref_box(sbox, box_kw, sc.owner_block)
+                    if isinstance(cp_val, values.URL):
+                        cp_ctm = Transform.translate(ref_r.x, ref_r.y)
+                        cp_box = Rect(0.0, 0.0, ref_r.width, ref_r.height)
+                    else:
+                        cp_ctm = Transform()
+                        cp_box = ref_r
+                    n_cp = emit_clip_path(
+                        commands,
+                        cp_val,
+                        html_clip_paths,
+                        cp_ctm,
+                        sbox.style,
+                        lambda b=cp_box: b,
+                        lambda b=cp_box: b,
+                        cp_box,
+                        cp_box.width,
+                        cp_box.height,
+                        normalized_diagonal(cp_box.width, cp_box.height),
+                        root_font_size,
+                    )
+                    for _ in range(n_cp):
+                        sc_stack.append(("pop_path_clip",))
                 if work is not None:
                     painted += 1
                     if not painted % every:

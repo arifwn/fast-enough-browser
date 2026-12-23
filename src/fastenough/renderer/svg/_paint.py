@@ -19,6 +19,7 @@ from ..display_list import (
     PathGradient,
     PopClip,
     PopGroup,
+    PopPathClip,
     PopTransform,
     PushClip,
     PushGroup,
@@ -28,16 +29,13 @@ from ..display_list import (
 )
 from ..geometry import NaturalSize, Radii, Rect
 from ..vector.path import Path
-from ..vector.stroke import Stroke
+from ..vector.stroke import Stroke, stroke_reach
 from ..vector.transform import Transform
+from ._clips import emit_clip_path
 from ._geometry import (
-    circle_path,
-    ellipse_path,
-    line_path,
+    build_shape_path,
     normalized_diagonal,
     path_bounds,
-    poly_path,
-    rect_path,
     resolve_length,
     viewbox_matrix,
 )
@@ -138,80 +136,30 @@ def _shape_path(
     root_fs: float,
 ) -> Path:
     """Build the local-space ``vector.Path`` for ``shape``."""
-    kind = shape.kind
-    if kind == "path":
-        return shape.extra
-    if kind in ("polyline", "polygon"):
-        return poly_path(shape.extra, closed=(kind == "polygon"))
-    style = shape.style
-    fs = float(style["font-size"])
-    if kind == "line":
-        x1_r, y1_r, x2_r, y2_r = shape.extra
-        x1 = (
-            0.0
-            if x1_r is None
-            else resolve_length(x1_r, user_vw, font_size=fs, root_font_size=root_fs)
-        )
-        y1 = (
-            0.0
-            if y1_r is None
-            else resolve_length(y1_r, user_vh, font_size=fs, root_font_size=root_fs)
-        )
-        x2 = (
-            0.0
-            if x2_r is None
-            else resolve_length(x2_r, user_vw, font_size=fs, root_font_size=root_fs)
-        )
-        y2 = (
-            0.0
-            if y2_r is None
-            else resolve_length(y2_r, user_vh, font_size=fs, root_font_size=root_fs)
-        )
-        return line_path(x1, y1, x2, y2)
-    if kind == "rect":
-        w_val = style["width"]
-        h_val = style["height"]
-        if w_val == "auto" or h_val == "auto":
-            return Path()
-        x = resolve_length(style["x"], user_vw, font_size=fs, root_font_size=root_fs)
-        y = resolve_length(style["y"], user_vh, font_size=fs, root_font_size=root_fs)
-        w = resolve_length(w_val, user_vw, font_size=fs, root_font_size=root_fs)
-        h = resolve_length(h_val, user_vh, font_size=fs, root_font_size=root_fs)
-        rx_val = style["rx"]
-        ry_val = style["ry"]
-        rx: float | str = (
-            "auto"
-            if rx_val == "auto"
-            else resolve_length(rx_val, user_vw, font_size=fs, root_font_size=root_fs)
-        )
-        ry: float | str = (
-            "auto"
-            if ry_val == "auto"
-            else resolve_length(ry_val, user_vh, font_size=fs, root_font_size=root_fs)
-        )
-        return rect_path(x, y, w, h, rx, ry)
-    if kind == "circle":
-        cx = resolve_length(style["cx"], user_vw, font_size=fs, root_font_size=root_fs)
-        cy = resolve_length(style["cy"], user_vh, font_size=fs, root_font_size=root_fs)
-        r = resolve_length(style["r"], diag, font_size=fs, root_font_size=root_fs)
-        return circle_path(cx, cy, r)
-    if kind == "ellipse":
-        cx = resolve_length(style["cx"], user_vw, font_size=fs, root_font_size=root_fs)
-        cy = resolve_length(style["cy"], user_vh, font_size=fs, root_font_size=root_fs)
-        rx_val = style["rx"]
-        ry_val = style["ry"]
-        rx = (
-            "auto"
-            if rx_val == "auto"
-            else resolve_length(rx_val, user_vw, font_size=fs, root_font_size=root_fs)
-        )
-        ry = (
-            "auto"
-            if ry_val == "auto"
-            else resolve_length(ry_val, user_vh, font_size=fs, root_font_size=root_fs)
-        )
-        return ellipse_path(cx, cy, rx, ry)
-    return Path()
+    return build_shape_path(
+        shape.kind, shape.style, shape.extra, user_vw, user_vh, diag, root_fs
+    )
+
+
+def _shape_stroke_bbox(
+    shape: SvgShape, path: Path, style: Mapping[str, Any], diag: float, root_fs: float
+) -> Rect:
+    """Return the stroke-expanded bounding box of ``path``."""
+    b = path_bounds(path)
+    if b is None:
+        return Rect(0.0, 0.0, 0.0, 0.0)
+    bx, by, bw, bh = b
+    if style["stroke"] != "none":
+        stroke = _stroke_from_style(style, diag, root_fs)
+        if stroke is not None:
+            reach = (
+                1.0
+                if shape.kind in ("rect", "circle", "ellipse")
+                else stroke_reach(stroke)
+            )
+            pad = min(1e12, stroke.width * 0.5 * reach)
+            return Rect(bx - pad, by - pad, bw + 2.0 * pad, bh + 2.0 * pad)
+    return Rect(bx, by, bw, bh)
 
 
 def _paint_order(style: Mapping[str, Any]) -> tuple[str, ...]:
@@ -248,13 +196,15 @@ def _node_transform(
 
 
 def _container_fill_bbox(
-    container: SvgGroup | SvgViewport,
+    container: SvgGroup | SvgViewport | SvgScene,
     user_vw: float,
     user_vh: float,
     diag: float,
     root_fs: float,
+    *,
+    include_stroke: bool = False,
 ) -> Rect:
-    """Iteratively compute the fill bounding box of a container for ``fill-box``."""
+    """Iteratively compute the fill (or stroke) bounding box of a container."""
     x0 = y0 = math.inf
     x1 = y1 = -math.inf
     stack: list[tuple[Any, Transform, float, float, float]] = [
@@ -278,6 +228,9 @@ def _container_fill_bbox(
             )
             if local_t is HIDDEN:
                 continue
+            if include_stroke:
+                sb = _shape_stroke_bbox(node, p, node.style, ud, root_fs)
+                bx, by, bw, bh = sb.x, sb.y, sb.width, sb.height
             t = ctm if local_t is None else ctm @ local_t
             for px in (bx, bx + bw):
                 for py in (by, by + bh):
@@ -369,7 +322,9 @@ def _emit_raster_image(
     cur_vb: Rect,
     uvw: float,
     uvh: float,
+    diag: float,
     root_fs: float,
+    clip_paths: Mapping[str, Any] | None,
 ) -> None:
     istyle = node.style
     opacity = float(istyle["opacity"])
@@ -421,6 +376,22 @@ def _emit_raster_image(
         commands.append(PushGroup(opacity))
         pushed_group = True
 
+    img_box = Rect(ix, iy, iw, ih)
+    n_clips = emit_clip_path(
+        commands,
+        istyle["clip-path"],
+        clip_paths,
+        node_ctm,
+        istyle,
+        lambda: img_box,
+        lambda: img_box,
+        cur_vb,
+        uvw,
+        uvh,
+        diag,
+        root_fs,
+    )
+
     if _is_axis_aligned_positive(node_ctm) and _is_axis_aligned_positive(img_ctm):
         clip_r = Rect(
             node_ctm.a * ix + node_ctm.e,
@@ -460,6 +431,8 @@ def _emit_raster_image(
             commands.append(PopClip())
         commands.append(PopTransform())
 
+    for _ in range(n_clips):
+        commands.append(PopPathClip())
     if pushed_group:
         commands.append(PopGroup())
 
@@ -553,8 +526,28 @@ def paint_svg(
     # Frame kinds:
     # ("node", node, ctm, pushed_ctm, vb_rect, user_vw, user_vh, diag)
     # ("pop_clip",)
+    # ("pop_path_clip",)
     # ("pop_transform",)
     paint_servers = scene.paint_servers
+    clip_paths = scene.clip_paths
+    root_clips = 0
+    if standalone and outer_style["clip-path"] != "none":
+        root_clips = emit_clip_path(
+            commands,
+            outer_style["clip-path"],
+            clip_paths,
+            vb_ctm,
+            outer_style,
+            lambda: _container_fill_bbox(scene, user_vw, user_vh, diag, root_fs),
+            lambda: _container_fill_bbox(
+                scene, user_vw, user_vh, diag, root_fs, include_stroke=True
+            ),
+            vb_rect,
+            user_vw,
+            user_vh,
+            diag,
+            root_fs,
+        )
     stack: list[Any] = [
         ("node", child, vb_ctm, None, vb_rect, user_vw, user_vh, diag)
         for child in reversed(scene.children)
@@ -567,6 +560,9 @@ def paint_svg(
         if kind == "pop_clip":
             commands.append(PopClip())
             continue
+        if kind == "pop_path_clip":
+            commands.append(PopPathClip())
+            continue
         if kind == "pop_transform":
             commands.append(PopTransform())
             continue
@@ -577,7 +573,9 @@ def paint_svg(
             work.tick()
 
         if isinstance(node, SvgRasterImage):
-            _emit_raster_image(commands, node, ctm, cur_vb, uvw, uvh, root_fs)
+            _emit_raster_image(
+                commands, node, ctm, cur_vb, uvw, uvh, ud, root_fs, clip_paths
+            )
             continue
 
         if isinstance(node, SvgShape):
@@ -660,6 +658,29 @@ def paint_svg(
                 stroke_spec_full = None
             if fill_spec_full is None and stroke_spec_full is None:
                 continue
+
+            def _shape_fill_box(b_cached=bbox, p_cur=path) -> Rect:
+                if b_cached is not None:
+                    return Rect(*b_cached)
+                b = path_bounds(p_cur)
+                return Rect(*b) if b is not None else Rect(0.0, 0.0, 0.0, 0.0)
+
+            n_clips = emit_clip_path(
+                commands,
+                sstyle["clip-path"],
+                clip_paths,
+                shape_ctm,
+                sstyle,
+                _shape_fill_box,
+                lambda n_cur=node, p_cur=path, st_cur=sstyle, d_cur=ud: (
+                    _shape_stroke_bbox(n_cur, p_cur, st_cur, d_cur, root_fs)
+                ),
+                cur_vb,
+                uvw,
+                uvh,
+                ud,
+                root_fs,
+            )
 
             both = fill_spec_full is not None and stroke_spec_full is not None
             use_group = both and 0.0 < shape_opacity < 1.0
@@ -766,6 +787,8 @@ def paint_svg(
                         )
             if use_group:
                 commands.append(PopGroup())
+            for _ in range(n_clips):
+                commands.append(PopPathClip())
             continue
 
         if isinstance(node, SvgGroup):
@@ -782,6 +805,8 @@ def paint_svg(
                 next_ctm = ctm if local_t is None else ctm @ local_t
             else:
                 next_ctm = ctm
+            if not next_ctm.is_finite or next_ctm.inverse() is None:
+                continue
             fs = float(gstyle["font-size"])
             ox = resolve_length(
                 node.offset_x, uvw, font_size=fs, root_font_size=root_fs
@@ -791,8 +816,28 @@ def paint_svg(
             )
             if ox or oy:
                 next_ctm = next_ctm @ Transform.translate(ox, oy)
-            if not next_ctm.is_finite or next_ctm.inverse() is None:
-                continue
+                if not next_ctm.is_finite or next_ctm.inverse() is None:
+                    continue
+            n_clips = emit_clip_path(
+                commands,
+                gstyle["clip-path"],
+                clip_paths,
+                next_ctm,
+                gstyle,
+                lambda n=node, w=uvw, h=uvh, d=ud: _container_fill_bbox(
+                    n, w, h, d, root_fs
+                ),
+                lambda n=node, w=uvw, h=uvh, d=ud: _container_fill_bbox(
+                    n, w, h, d, root_fs, include_stroke=True
+                ),
+                cur_vb,
+                uvw,
+                uvh,
+                ud,
+                root_fs,
+            )
+            for _ in range(n_clips):
+                stack.append(("pop_path_clip",))
             for child in reversed(node.children):
                 stack.append(
                     ("node", child, next_ctm, pushed_ctm, cur_vb, uvw, uvh, ud)
@@ -848,6 +893,24 @@ def paint_svg(
                     child_pushed = vp_ctm if pushed_ctm is None else pushed_ctm @ vp_ctm
                     child_ctm = Transform()
 
+            vp_box = Rect(nvx, nvy, nvw, nvh)
+            n_clips = emit_clip_path(
+                commands,
+                vstyle["clip-path"],
+                clip_paths,
+                child_ctm,
+                vstyle,
+                lambda b=vp_box: b,
+                lambda b=vp_box: b,
+                vp_box,
+                nvw,
+                nvh,
+                normalized_diagonal(nvw, nvh),
+                root_fs,
+            )
+            for _ in range(n_clips):
+                stack.append(("pop_path_clip",))
+
             nvb = node.viewbox
             vb_m = viewbox_matrix(nvx, nvy, nvw, nvh, nvb, node.preserve_aspect_ratio)
             child_ctm = child_ctm @ vb_m
@@ -872,6 +935,8 @@ def paint_svg(
                     )
                 )
 
+    for _ in range(root_clips):
+        commands.append(PopPathClip())
     if pushed_root_group:
         commands.append(PopGroup())
     if pushed_outer_clip:

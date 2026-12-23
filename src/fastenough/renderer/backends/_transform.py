@@ -43,9 +43,11 @@ from ..display_list import (
     FillRect,
     PopClip,
     PopGroup,
+    PopPathClip,
     PopTransform,
     PushClip,
     PushGroup,
+    PushPathClip,
     PushTransform,
 )
 from ..geometry import Edges, Point, Rect, Size
@@ -165,6 +167,11 @@ class _Map:
         if kind is DrawPath:
             matrix = Transform(self.sx, 0.0, 0.0, self.sy, self.e, self.f)
             return replace(cmd, transform=matrix @ cmd.transform)
+        if kind is PushPathClip:
+            matrix = Transform(self.sx, 0.0, 0.0, self.sy, self.e, self.f)
+            return PushPathClip(
+                tuple((p, matrix @ t, rule) for p, t, rule in cmd.paths)
+            )
         if kind is DrawShadow:
             return replace(
                 cmd,
@@ -372,7 +379,7 @@ def lower(commands, work: _Work | None = None) -> list:
             if layers[-1].scopes and layers[-1].scopes[-1] == "group":
                 layers[-1].scopes.pop()
             out.append(cmd)
-        elif kind is PushClip:
+        elif kind is PushClip or kind is PushPathClip:
             if not full_ok:
                 singular_clips += 1
                 continue
@@ -402,7 +409,7 @@ def lower(commands, work: _Work | None = None) -> list:
                 turn_inner = None
                 turn_map = None
                 _update_want()
-        elif kind is PopClip:
+        elif kind is PopClip or kind is PopPathClip:
             if not full_ok and singular_clips:
                 singular_clips -= 1
                 continue

@@ -72,9 +72,11 @@ __all__ = [
     "PathGradient",
     "PopClip",
     "PopGroup",
+    "PopPathClip",
     "PopTransform",
     "PushClip",
     "PushGroup",
+    "PushPathClip",
     "PushTransform",
     "TextShadow",
     "channel_byte",
@@ -420,6 +422,24 @@ class PopClip:
 
 
 @dataclass(frozen=True, slots=True)
+class PushPathClip:
+    """Push an arbitrary vector clipping path onto the clip stack (step 6i-1).
+
+    ``paths`` is a tuple of ``(path, transform, fill_rule)`` tuples whose union
+    forms the clip region. An empty tuple clips everything inside to nothing.
+    Everything drawn until the matching :class:`PopPathClip` is masked by the
+    anti-aliased coverage of the union.
+    """
+
+    paths: tuple[tuple[Path, Transform, str], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PopPathClip:
+    """Pop the innermost :class:`PushPathClip`."""
+
+
+@dataclass(frozen=True, slots=True)
 class PushGroup:
     """Start a transparency group (CSS Color 4 §3.2, ``opacity``).
 
@@ -476,6 +496,8 @@ DisplayCommand: TypeAlias = (
     | DrawPath
     | PushClip
     | PopClip
+    | PushPathClip
+    | PopPathClip
     | PushGroup
     | PopGroup
     | PushTransform
@@ -571,6 +593,10 @@ def _dump_command(cmd: DisplayCommand) -> str:
         return f"PushClip {_fmt_rect(cmd.rect)}{_fmt_radii(cmd.radii)}"
     if isinstance(cmd, PopClip):
         return "PopClip"
+    if isinstance(cmd, PushPathClip):
+        return f"PushPathClip ({len(cmd.paths)} paths)"
+    if isinstance(cmd, PopPathClip):
+        return "PopPathClip"
     if isinstance(cmd, PushGroup):
         return f"PushGroup opacity={_fmt_num(cmd.opacity)}"
     if isinstance(cmd, PopGroup):

@@ -36,6 +36,7 @@ def creates_stacking_context(box: Box, *, is_root: bool = False) -> bool:
         or style["isolation"] == "isolate"
         or style["mix-blend-mode"] != "normal"
         or style["filter"] != "none"
+        or style["clip-path"] != "none"
     )
 
 

@@ -84,8 +84,10 @@ from ..display_list import (
     FillRect,
     PopClip,
     PopGroup,
+    PopPathClip,
     PushClip,
     PushGroup,
+    PushPathClip,
     PushTransform,
 )
 from ..fonts.bitmap import BitmapFont, BitmapGlyph, load_spleen_font, parse_font_key
@@ -129,6 +131,47 @@ _ZERO_WIDTH_CATEGORIES = frozenset({"Mn", "Me", "Cf"})
 _WIDE_EAST_ASIAN = frozenset({"W", "F"})
 _GlyphSpans = tuple[tuple[tuple[int, int], ...], ...]
 _GLYPH_SPAN_CACHE: dict[tuple[int, int, int, bool], _GlyphSpans] = {}
+
+
+def _union_masks(masks: list[Mask], inner: tuple[int, int, int, int]) -> Mask | None:
+    """Combine multiple coverage masks into their union inside ``inner``."""
+    ix0, iy0, ix1, iy1 = inner
+    w = ix1 - ix0
+    h = iy1 - iy0
+    if w <= 0 or h <= 0:
+        return None
+    buf = bytearray(w * h)
+    for m in masks:
+        for ry, row in enumerate(m.rows):
+            if not row:
+                continue
+            y = m.y + ry
+            if y < iy0 or y >= iy1:
+                continue
+            row_off = (y - iy0) * w
+            for rx, n, cov in row:
+                x0 = max(ix0, m.x + rx)
+                x1 = min(ix1, m.x + rx + n)
+                if x1 <= x0:
+                    continue
+                if type(cov) is int:
+                    if cov == 255:
+                        buf[row_off + (x0 - ix0) : row_off + (x1 - ix0)] = b"\xff" * (
+                            x1 - x0
+                        )
+                    elif cov > 0:
+                        for px in range(x0 - ix0, x1 - ix0):
+                            dp = row_off + px
+                            buf[dp] = max(buf[dp], cov)
+                else:
+                    s_off = x0 - (m.x + rx)
+                    for i in range(x1 - x0):
+                        c = cov[s_off + i]
+                        dp = row_off + (x0 - ix0) + i
+                        buf[dp] = max(buf[dp], c)
+    if not any(buf):
+        return None
+    return Mask.from_bytes(ix0, iy0, w, h, buf)
 
 
 def _snap(v: float) -> int:
@@ -926,7 +969,13 @@ def _plan_groups(
                     outer.group.simple = False
                     outer.group.children += 1
             continue
-        if not scopes or kind is PushClip or kind is PopClip:
+        if (
+            not scopes
+            or kind is PushClip
+            or kind is PopClip
+            or kind is PushPathClip
+            or kind is PopPathClip
+        ):
             continue
         scope = scopes[-1]
         scope.add(_command_bounds(cmd, explicit_fonts))
@@ -988,7 +1037,11 @@ def _turn_region(
 
 
 _SIMPLE = frozenset({FillRect, DrawShadow, DrawText, DrawLine})
-_STRUCTURE = frozenset({PushClip, PopClip, PushGroup, PopGroup, Turn, EndTurn})
+_STRUCTURE = frozenset(
+    {PushClip, PopClip, PushPathClip, PopPathClip, PushGroup, PopGroup, Turn, EndTurn}
+)
+#: Saved background bytes across open ``PushPathClip``s, at most.
+_MAX_CLIP_SAVE_BYTES = LAYER_BUDGET * 4
 
 
 class RasterBackend:
@@ -2156,6 +2209,137 @@ class RasterBackend:
             elif rgba[start : start + len(old)] != old:
                 _mix_back(rgba, start, cov, old)
 
+    def _path_clip_begin(
+        self,
+        cmd: PushPathClip,
+        ox: float,
+        oy: float,
+        clip: tuple[int, int, int, int],
+        work: _Work | None,
+        live_clip_bytes: int,
+    ) -> tuple[
+        tuple[int, int, int, int],
+        list[tuple[int, int | bytes, bytes]] | None,
+        int,
+    ]:
+        """Start clipping to ``cmd.paths``: ``(inner_clip, saved, saved_bytes)``."""
+        cx0, cy0, cx1, cy1 = clip
+        if cx1 <= cx0 or cy1 <= cy0 or not cmd.paths:
+            return (cx0, cy0, cx0, cy0), None, 0
+
+        bx0 = by0 = math.inf
+        bx1 = by1 = -math.inf
+        shift = Transform(1.0, 0.0, 0.0, 1.0, -ox, -oy)
+        transformed: list[tuple[Path, Transform, str]] = []
+        for path, p_t, rule in cmd.paths:
+            if not path or not path.is_finite or not p_t.is_finite:
+                continue
+            full_t = shift @ p_t
+            if not full_t.is_finite:
+                continue
+            co = path.coords
+            xs = co[0::2]
+            ys = co[1::2]
+            px0, px1 = min(xs), max(xs)
+            py0, py1 = min(ys), max(ys)
+            for qx in (px0, px1):
+                for qy in (py0, py1):
+                    tx, ty = full_t.apply(qx, qy)
+                    if math.isfinite(tx) and math.isfinite(ty):
+                        bx0 = min(bx0, tx)
+                        by0 = min(by0, ty)
+                        bx1 = max(bx1, tx)
+                        by1 = max(by1, ty)
+            transformed.append((path, full_t, rule))
+        if not transformed or not math.isfinite(bx0):
+            return (cx0, cy0, cx0, cy0), None, 0
+
+        ix0 = max(cx0, math.floor(bx0) - 1)
+        iy0 = max(cy0, math.floor(by0) - 1)
+        ix1 = min(cx1, math.ceil(bx1) + 1)
+        iy1 = min(cy1, math.ceil(by1) + 1)
+        if ix1 <= ix0 or iy1 <= iy0:
+            return (cx0, cy0, cx0, cy0), None, 0
+        inner = (ix0, iy0, ix1, iy1)
+
+        rasterizer = self.path_rasterizer
+        kwargs = {}
+        if work is not None:
+            work.step()
+            if getattr(rasterizer, "reports_progress", False):
+                kwargs["tick"] = work.tick
+        masks: list[Mask] = []
+        for path, full_t, rule in transformed:
+            m = rasterizer.fill(path, full_t, rule, inner, **kwargs)
+            m = check_mask(m, inner)
+            if m is not None:
+                masks.append(m)
+        if not masks:
+            return (cx0, cy0, cx0, cy0), None, 0
+        if len(masks) == 1:
+            mask = masks[0]
+        else:
+            mask = _union_masks(masks, inner)
+            if mask is None:
+                return (cx0, cy0, cx0, cy0), None, 0
+
+        mx0 = max(ix0, mask.x)
+        my0 = max(iy0, mask.y)
+        mx1 = min(ix1, mask.x + mask.width)
+        my1 = min(iy1, mask.y + mask.height)
+        if mx1 <= mx0 or my1 <= my0:
+            return (cx0, cy0, cx0, cy0), None, 0
+        tight = (mx0, my0, mx1, my1)
+
+        stride = self.width * 4
+        segments: list[tuple[int, int | bytes, int]] = []
+        save_bytes = 0
+        for y in range(my0, my1):
+            if work is not None and not y & 31:
+                work.tick()
+            row = mask.rows[y - mask.y] if mask.y <= y < mask.y + mask.height else None
+            at = mx0
+            for rx, n, cov in row or ():
+                x = mask.x + rx
+                if x >= mx1:
+                    break
+                x_end = x + n
+                if x_end <= mx0:
+                    continue
+                if x < mx0:
+                    if type(cov) is bytes:
+                        cov = cov[mx0 - x :]
+                    n = x_end - mx0
+                    x = mx0
+                if x + n > mx1:
+                    if type(cov) is bytes:
+                        cov = cov[: mx1 - x]
+                    n = mx1 - x
+                if x > at:
+                    sz = (x - at) * 4
+                    segments.append((y * stride + at * 4, 0, sz))
+                    save_bytes += sz
+                if cov != 255:
+                    part = cov if type(cov) is bytes else bytes((cov,)) * n
+                    sz = n * 4
+                    segments.append((y * stride + x * 4, part, sz))
+                    save_bytes += sz
+                at = x + n
+            if mx1 > at:
+                sz = (mx1 - at) * 4
+                segments.append((y * stride + at * 4, 0, sz))
+                save_bytes += sz
+
+        if not segments:
+            return tight, None, 0
+        if live_clip_bytes + save_bytes > _MAX_CLIP_SAVE_BYTES:
+            return tight, None, 0
+        rgba = self.rgba
+        saved = [
+            (start, cov, bytes(rgba[start : start + sz])) for start, cov, sz in segments
+        ]
+        return tight, saved, save_bytes
+
     @contextmanager
     def _rounded_clip(
         self,
@@ -2399,6 +2583,7 @@ class RasterBackend:
         frames: list[tuple] = []
         fade = 255  # alpha of the groups drawn without a layer, out of 255
         live = 0  # pixels of the layers open
+        live_clip_bytes = 0  # saved background bytes across open path clips
         fonts: dict[int, BitmapFont] = {}
         corner_cache: dict = {}  # see _rounded_begin
         scale_cache: dict[tuple[int, int, int, tuple[int, int, int, int]], bytes] = {}
@@ -2504,6 +2689,16 @@ class RasterBackend:
                         )
                         clip_stack.append(new_clip)
                         rounded.append(saved)
+                elif isinstance(cmd, PushPathClip):
+                    new_clip, saved, save_bytes = self._path_clip_begin(
+                        cmd, ox, oy, clip, work, live_clip_bytes
+                    )
+                    clip_stack.append(new_clip)
+                    if saved is None:
+                        rounded.append(None)
+                    else:
+                        live_clip_bytes += save_bytes
+                        rounded.append((saved, save_bytes))
                 elif isinstance(cmd, PushGroup):
                     plan = next(plans)
                     alpha = math.floor(plan.opacity * 255.0 + 0.5)
@@ -2583,12 +2778,17 @@ class RasterBackend:
                             self._composite_layer(
                                 layer, lw, lh, region[0], region[1], total, work
                             )
-                elif isinstance(cmd, PopClip):
+                elif isinstance(cmd, (PopClip, PopPathClip)):
                     if len(clip_stack) > 1:
                         clip_stack.pop()
-                        saved = rounded.pop()
-                        if saved is not None:
-                            self._rounded_end(saved)
+                        entry = rounded.pop()
+                        if entry is not None:
+                            if type(entry) is tuple:
+                                saved, save_bytes = entry
+                                live_clip_bytes -= save_bytes
+                                self._rounded_end(saved)
+                            else:
+                                self._rounded_end(entry)
                 elif type(cmd) is Turn:
                     inverse = cmd.matrix.inverse()
                     region = None
@@ -2676,6 +2876,10 @@ class RasterBackend:
             # Clips left open (an unbalanced list, or a cancelled draw) are
             # closed, so that no corner stays drawn square.
             while rounded:
-                saved = rounded.pop()
-                if saved is not None:
-                    self._rounded_end(saved)
+                entry = rounded.pop()
+                if entry is not None:
+                    if type(entry) is tuple:
+                        saved, _ = entry
+                        self._rounded_end(saved)
+                    else:
+                        self._rounded_end(entry)

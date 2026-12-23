@@ -1284,3 +1284,40 @@ def test_svg_gradients_cancel_at_every_report(make_events, every_report, error):
                 call()
         events.finish()
         assert outcome(page) == expected, n
+
+
+_SVG_CLIP_CANCEL_HTML = (
+    "<body style='margin:0'>"
+    "<svg width='60' height='40' viewBox='0 0 60 40'>"
+    "<defs>"
+    "<clipPath id='cp0' clip-path='url(#cp1)'><circle cx='20' cy='20' r='16'/></clipPath>"
+    "<clipPath id='cp1'><rect x='10' y='5' width='30' height='30'/></clipPath>"
+    "</defs>"
+    "<rect width='60' height='40' fill='red' clip-path='url(#cp0)'/>"
+    "<rect x='30' y='10' width='20' height='20' fill='blue' clip-path='inset(2px round 4px)'/>"
+    "</svg>"
+    "</body>"
+)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_svg_clip_path_cancel_at_every_report(make_events, every_report, error):
+    expected = outcome(make_page(_SVG_CLIP_CANCEL_HTML))
+    all_events = make_events()
+    page = make_page(_SVG_CLIP_CANCEL_HTML, all_events)
+    for call in run_steps(page):
+        call()
+    events_list = all_events.finish()
+    total = len(events_list)
+    for n in range(1, total + 1):
+        events = make_events(n, error)
+        page = make_page(_SVG_CLIP_CANCEL_HTML, events)
+        for call in run_steps(page):
+            try:
+                call()
+            except error as caught:
+                assert caught is events.raised  # noqa: PT017
+                call()
+        events.finish()
+        assert outcome(page) == expected, n

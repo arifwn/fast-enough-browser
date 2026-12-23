@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from fastenough.css import properties, values
@@ -526,3 +526,87 @@ def parse_stop_offset(raw: str | None) -> float:
     if is_pct:
         val *= 0.01
     return 0.0 if val <= 0.0 else (min(1.0, val))
+
+
+def build_shape_path(
+    kind: str,
+    style: Mapping[str, Any],
+    extra: Any,
+    user_vw: float,
+    user_vh: float,
+    diag: float,
+    root_fs: float,
+) -> Path:
+    """Build the local-space :class:`Path` for an SVG shape element."""
+    if kind == "path":
+        return extra
+    if kind in ("polyline", "polygon"):
+        return poly_path(extra, closed=(kind == "polygon"))
+    fs = float(style["font-size"])
+    if kind == "line":
+        x1_r, y1_r, x2_r, y2_r = extra
+        x1 = (
+            0.0
+            if x1_r is None
+            else resolve_length(x1_r, user_vw, font_size=fs, root_font_size=root_fs)
+        )
+        y1 = (
+            0.0
+            if y1_r is None
+            else resolve_length(y1_r, user_vh, font_size=fs, root_font_size=root_fs)
+        )
+        x2 = (
+            0.0
+            if x2_r is None
+            else resolve_length(x2_r, user_vw, font_size=fs, root_font_size=root_fs)
+        )
+        y2 = (
+            0.0
+            if y2_r is None
+            else resolve_length(y2_r, user_vh, font_size=fs, root_font_size=root_fs)
+        )
+        return line_path(x1, y1, x2, y2)
+    if kind == "rect":
+        w_val = style["width"]
+        h_val = style["height"]
+        if w_val == "auto" or h_val == "auto":
+            return Path()
+        x = resolve_length(style["x"], user_vw, font_size=fs, root_font_size=root_fs)
+        y = resolve_length(style["y"], user_vh, font_size=fs, root_font_size=root_fs)
+        w = resolve_length(w_val, user_vw, font_size=fs, root_font_size=root_fs)
+        h = resolve_length(h_val, user_vh, font_size=fs, root_font_size=root_fs)
+        rx_val = style["rx"]
+        ry_val = style["ry"]
+        rx: float | str = (
+            "auto"
+            if rx_val == "auto"
+            else resolve_length(rx_val, user_vw, font_size=fs, root_font_size=root_fs)
+        )
+        ry: float | str = (
+            "auto"
+            if ry_val == "auto"
+            else resolve_length(ry_val, user_vh, font_size=fs, root_font_size=root_fs)
+        )
+        return rect_path(x, y, w, h, rx, ry)
+    if kind == "circle":
+        cx = resolve_length(style["cx"], user_vw, font_size=fs, root_font_size=root_fs)
+        cy = resolve_length(style["cy"], user_vh, font_size=fs, root_font_size=root_fs)
+        r = resolve_length(style["r"], diag, font_size=fs, root_font_size=root_fs)
+        return circle_path(cx, cy, r)
+    if kind == "ellipse":
+        cx = resolve_length(style["cx"], user_vw, font_size=fs, root_font_size=root_fs)
+        cy = resolve_length(style["cy"], user_vh, font_size=fs, root_font_size=root_fs)
+        rx_val = style["rx"]
+        ry_val = style["ry"]
+        rx = (
+            "auto"
+            if rx_val == "auto"
+            else resolve_length(rx_val, user_vw, font_size=fs, root_font_size=root_fs)
+        )
+        ry = (
+            "auto"
+            if ry_val == "auto"
+            else resolve_length(ry_val, user_vh, font_size=fs, root_font_size=root_fs)
+        )
+        return ellipse_path(cx, cy, rx, ry)
+    return Path()
