@@ -52,6 +52,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0027](0027-container-queries.md) | Container queries across CSS and the renderer | Accepted |
 | [0031](0031-events-and-mutation-observers.md) | Events and mutation observers in `dom` | Accepted |
 | [0033](0033-incremental-parsing-and-script-hooks.md) | Incremental parsing, script hooks and `document.write` in `dom` | Accepted |
+| [0034](0034-svg-gradients-clip-paths-and-opacity.md) | SVG gradients, clip paths, group opacity and fractional tiles | Accepted |
 | [0035](0035-fetching-with-net.md) | Fetching with `net`: model, schemes and limits | Accepted |
 
 ## Template

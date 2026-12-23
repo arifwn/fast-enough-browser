@@ -1321,3 +1321,40 @@ def test_svg_clip_path_cancel_at_every_report(make_events, every_report, error):
                 call()
         events.finish()
         assert outcome(page) == expected, n
+
+
+_SVG_GROUP_OPACITY_CANCEL_HTML = (
+    "<body style='margin:0'>"
+    "<svg width='60' height='40' viewBox='0 0 60 40'>"
+    "<g opacity='0.5'>"
+    "<rect x='5' y='5' width='30' height='30' fill='red'/>"
+    "<svg x='20' y='5' width='30' height='30' opacity='0.6'>"
+    "<rect width='30' height='30' fill='blue'/>"
+    "</svg>"
+    "</g>"
+    "</svg>"
+    "</body>"
+)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_svg_group_opacity_cancel_at_every_report(make_events, every_report, error):
+    expected = outcome(make_page(_SVG_GROUP_OPACITY_CANCEL_HTML))
+    all_events = make_events()
+    page = make_page(_SVG_GROUP_OPACITY_CANCEL_HTML, all_events)
+    for call in run_steps(page):
+        call()
+    events_list = all_events.finish()
+    total = len(events_list)
+    for n in range(1, total + 1):
+        events = make_events(n, error)
+        page = make_page(_SVG_GROUP_OPACITY_CANCEL_HTML, events)
+        for call in run_steps(page):
+            try:
+                call()
+            except error as caught:
+                assert caught is events.raised  # noqa: PT017
+                call()
+        events.finish()
+        assert outcome(page) == expected, n

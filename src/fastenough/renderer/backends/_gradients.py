@@ -667,24 +667,88 @@ def _accum_grad_pixel(
         out[dp + 3] = min(255, int(a_a + 0.5))
 
 
+def _srgb_linear_channel(v: float) -> float:
+    if v <= 0.0:
+        return 0.0
+    if v >= 1.0:
+        return 1.0
+    if v <= 0.0031308:
+        return 12.92 * v
+    return 1.055 * (v ** (1.0 / 2.4)) - 0.055
+
+
+def _svg_sampler(pg: PathGradient) -> Callable[[float], bytes]:
+    """The colour, as straight RGBA bytes, at an offset on an SVG gradient.
+
+    SVG interpolates stop colour channels unpremultiplied in ``pg.space``
+    (``srgb`` or ``srgb-linear``) and interpolates stop alpha linearly.
+    """
+    stops = pg.stops
+    offsets = [stop.offset for stop in stops]
+    is_linear = pg.space == "srgb-linear"
+    opacity = pg.opacity
+
+    def pack(channels: tuple[float | None, ...], alpha: float) -> bytes:
+        r = float(channels[0] or 0.0)
+        g = float(channels[1] or 0.0)
+        b = float(channels[2] or 0.0)
+        if is_linear:
+            r = _srgb_linear_channel(r)
+            g = _srgb_linear_channel(g)
+            b = _srgb_linear_channel(b)
+        return bytes(
+            (
+                channel_byte(r * 255.0),
+                channel_byte(g * 255.0),
+                channel_byte(b * 255.0),
+                channel_byte(alpha * opacity * 255.0),
+            )
+        )
+
+    def stop_rgba(i: int) -> bytes:
+        s = stops[i]
+        return pack(s.channels, 1.0 if s.alpha is None else float(s.alpha))
+
+    def sample(t: float) -> bytes:
+        i = bisect_right(offsets, t) - 1
+        if i < 0:
+            return stop_rgba(0)
+        if i >= len(stops) - 1:
+            return stop_rgba(len(stops) - 1)
+        a, b = stops[i], stops[i + 1]
+        span = b.offset - a.offset
+        if span <= 0.0:
+            return stop_rgba(i + 1)
+        p = (t - a.offset) / span
+        ac, bc = a.channels, b.channels
+        r = float(ac[0] or 0.0) + p * (float(bc[0] or 0.0) - float(ac[0] or 0.0))
+        g = float(ac[1] or 0.0) + p * (float(bc[1] or 0.0) - float(ac[1] or 0.0))
+        bl = float(ac[2] or 0.0) + p * (float(bc[2] or 0.0) - float(ac[2] or 0.0))
+        aa = 1.0 if a.alpha is None else float(a.alpha)
+        ba = 1.0 if b.alpha is None else float(b.alpha)
+        return pack((r, g, bl), aa + p * (ba - aa))
+
+    return sample
+
+
 def path_gradient_solid(pg: PathGradient) -> tuple[int, int, int, int] | None:
     """Return an RGBA tuple if ``pg`` collapses to a single solid colour, else ``None``."""
     stops = pg.stops
     if not stops or pg.opacity <= 0.0:
         return (0, 0, 0, 0)
     if len(stops) == 1:
-        c = _sampler(pg)(0.0)
+        c = _svg_sampler(pg)(0.0)
         return (c[0], c[1], c[2], c[3])
     if pg.kind == "linear":
         x1, y1, x2, y2 = pg.geometry
         dx, dy = x2 - x1, y2 - y1
         if not 0.0 < (dx * dx + dy * dy) < math.inf:
-            c = _sampler(pg)(stops[-1].offset)
+            c = _svg_sampler(pg)(stops[-1].offset)
             return (c[0], c[1], c[2], c[3])
     elif pg.kind == "radial":
         _, _, r, _, _, fr = pg.geometry
         if r <= 0.0 and fr <= 0.0:
-            c = _sampler(pg)(stops[-1].offset)
+            c = _svg_sampler(pg)(stops[-1].offset)
             return (c[0], c[1], c[2], c[3])
     return None
 
@@ -700,7 +764,7 @@ def _path_gradient_ramp(
         cached = ramp_cache.get(key)
         if cached is not None:
             return cached
-    sample = _sampler(pg)
+    sample = _svg_sampler(pg)
     size = min(_RAMP, max(1024, len(pg.stops) * 2))
     inv_size = 1.0 / size
     c_lo = sample(0.0)

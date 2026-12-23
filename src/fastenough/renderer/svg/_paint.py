@@ -195,6 +195,22 @@ def _node_transform(
     return style_matrix(style, ref_box, origin_zero=not has_explicit_to)
 
 
+def _transform_rect(rect: Rect, m: Transform) -> Rect:
+    x0 = y0 = math.inf
+    x1 = y1 = -math.inf
+    for px in (rect.x, rect.right):
+        for py in (rect.y, rect.bottom):
+            tx, ty = m.apply(px, py)
+            if math.isfinite(tx) and math.isfinite(ty):
+                x0 = min(x0, tx)
+                y0 = min(y0, ty)
+                x1 = max(x1, tx)
+                y1 = max(y1, ty)
+    if not math.isfinite(x0):
+        return Rect(0.0, 0.0, 0.0, 0.0)
+    return Rect(x0, y0, max(0.0, x1 - x0), max(0.0, y1 - y0))
+
+
 def _container_fill_bbox(
     container: SvgGroup | SvgViewport | SvgScene,
     user_vw: float,
@@ -527,6 +543,7 @@ def paint_svg(
     # ("node", node, ctm, pushed_ctm, vb_rect, user_vw, user_vh, diag)
     # ("pop_clip",)
     # ("pop_path_clip",)
+    # ("pop_group",)
     # ("pop_transform",)
     paint_servers = scene.paint_servers
     clip_paths = scene.clip_paths
@@ -562,6 +579,9 @@ def paint_svg(
             continue
         if kind == "pop_path_clip":
             commands.append(PopPathClip())
+            continue
+        if kind == "pop_group":
+            commands.append(PopGroup())
             continue
         if kind == "pop_transform":
             commands.append(PopTransform())
@@ -793,6 +813,9 @@ def paint_svg(
 
         if isinstance(node, SvgGroup):
             gstyle = node.style
+            g_opacity = float(gstyle["opacity"])
+            if g_opacity <= 0.0:
+                continue
             if has_transform(gstyle):
                 ref = (
                     _container_fill_bbox(node, uvw, uvh, ud, root_fs)
@@ -818,6 +841,9 @@ def paint_svg(
                 next_ctm = next_ctm @ Transform.translate(ox, oy)
                 if not next_ctm.is_finite or next_ctm.inverse() is None:
                     continue
+            if g_opacity < 1.0:
+                commands.append(PushGroup(g_opacity))
+                stack.append(("pop_group",))
             n_clips = emit_clip_path(
                 commands,
                 gstyle["clip-path"],
@@ -847,6 +873,9 @@ def paint_svg(
         if isinstance(node, SvgViewport):
             vstyle = node.style
             if vstyle["display"] == "none":
+                continue
+            vp_opacity = float(vstyle["opacity"])
+            if vp_opacity <= 0.0:
                 continue
             fs = float(vstyle["font-size"])
             nvx = resolve_length(node.x, uvw, font_size=fs, root_font_size=root_fs)
@@ -893,15 +922,44 @@ def paint_svg(
                     child_pushed = vp_ctm if pushed_ctm is None else pushed_ctm @ vp_ctm
                     child_ctm = Transform()
 
+            if vp_opacity < 1.0:
+                commands.append(PushGroup(vp_opacity))
+                stack.append(("pop_group",))
+
+            nvb = node.viewbox
+            vb_m = viewbox_matrix(nvx, nvy, nvw, nvh, nvb, node.preserve_aspect_ratio)
+            if nvb is not None:
+                next_vb = Rect(nvb[0], nvb[1], nvb[2], nvb[3])
+                next_uvw, next_uvh = nvb[2], nvb[3]
+            else:
+                next_vb = Rect(0.0, 0.0, nvw, nvh)
+                next_uvw, next_uvh = nvw, nvh
+            next_ud = normalized_diagonal(next_uvw, next_uvh)
+
             vp_box = Rect(nvx, nvy, nvw, nvh)
+
+            def _vp_bbox(
+                *,
+                include_stroke: bool = False,
+                _n: SvgViewport = node,
+                _m: Transform = vb_m,
+                _w: float = next_uvw,
+                _h: float = next_uvh,
+                _d: float = next_ud,
+            ) -> Rect:
+                inner = _container_fill_bbox(
+                    _n, _w, _h, _d, root_fs, include_stroke=include_stroke
+                )
+                return _transform_rect(inner, _m)
+
             n_clips = emit_clip_path(
                 commands,
                 vstyle["clip-path"],
                 clip_paths,
                 child_ctm,
                 vstyle,
-                lambda b=vp_box: b,
-                lambda b=vp_box: b,
+                lambda: _vp_bbox(include_stroke=False),
+                lambda: _vp_bbox(include_stroke=True),
                 vp_box,
                 nvw,
                 nvh,
@@ -911,16 +969,7 @@ def paint_svg(
             for _ in range(n_clips):
                 stack.append(("pop_path_clip",))
 
-            nvb = node.viewbox
-            vb_m = viewbox_matrix(nvx, nvy, nvw, nvh, nvb, node.preserve_aspect_ratio)
             child_ctm = child_ctm @ vb_m
-            if nvb is not None:
-                next_vb = Rect(nvb[0], nvb[1], nvb[2], nvb[3])
-                next_uvw, next_uvh = nvb[2], nvb[3]
-            else:
-                next_vb = Rect(0.0, 0.0, nvw, nvh)
-                next_uvw, next_uvh = nvw, nvh
-            next_ud = normalized_diagonal(next_uvw, next_uvh)
             for child in reversed(node.children):
                 stack.append(
                     (
