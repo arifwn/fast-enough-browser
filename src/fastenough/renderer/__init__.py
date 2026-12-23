@@ -62,6 +62,7 @@ from .display_list import (
     TextShadow,
 )
 from .fonts.bitmap import BitmapFontMeasurer
+from .fonts.matched import MatchingMeasurer
 from .fonts.matching import DEFAULT_GENERIC_FAMILIES, FontMatch, FontMatcher
 from .fonts.metrics import CellMeasurer, TextMeasurer, TextMetrics
 from .fonts.source import FontFace, FontSource, SystemFontSource
@@ -155,6 +156,7 @@ __all__ = [
     "LineBreakBox",
     "MarkerBox",
     "Mask",
+    "MatchingMeasurer",
     "NaturalSize",
     "Page",
     "Path",

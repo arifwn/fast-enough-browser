@@ -3034,6 +3034,8 @@ def _compute_font_size(value, context):
     parent_size = context.parent["font-size"] if context.parent is not None else 16.0
     if isinstance(value, str):
         if value in _ABSOLUTE_SIZES:
+            if value == "medium" and _is_default_monospace(context.computed):
+                return 13.0
             return _ABSOLUTE_SIZES[value]
         if value == "larger":
             return clamp_number(parent_size * 1.2)
@@ -3060,6 +3062,15 @@ def _compute_font_size(value, context):
     if isinstance(value, values.Length):
         return resolve(value)
     return clamp_number(float(value))
+
+
+def _is_default_monospace(computed):
+    family = computed.get("font-family", ())
+    return (
+        len(family) == 1
+        and isinstance(family[0], values.GenericFamily)
+        and family[0].keyword == "monospace"
+    )
 
 
 def _compute_font_weight(value, context):

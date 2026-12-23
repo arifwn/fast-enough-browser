@@ -218,6 +218,19 @@ class FontMatcher:
         """Return a choice for one Unicode scalar or raise if no face opens."""
         if not isinstance(code_point, int) or not 0 <= code_point <= 0x10FFFF:
             raise ValueError("code point out of range")
+        return self._match(style, code_point, base=base)
+
+    def first(self, style: Mapping[str, object]) -> FontMatch:
+        """Return the first usable face in the family list for line metrics."""
+        return self._match(style, None)
+
+    def _match(
+        self,
+        style: Mapping[str, object],
+        code_point: int | None,
+        *,
+        base: FontMatch | None = None,
+    ) -> FontMatch:
         families = tuple(style.get("font-family", (GenericFamily("serif"),)))  # type: ignore[arg-type]
         width = _number(style.get("font-width", 100))
         weight = _number(style.get("font-weight", 400))
@@ -251,6 +264,7 @@ class FontMatcher:
         selected: FontFace | None = None
         if (
             base is not None
+            and code_point is not None
             and unicodedata.category(chr(code_point)).startswith("M")
             and self._usable(base.face, code_point)
         ):

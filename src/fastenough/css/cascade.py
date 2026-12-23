@@ -760,6 +760,7 @@ _FIRST = (
     "writing-mode",
     "color-scheme",
     "color",
+    "font-family",
     "font-size",
     "font-weight",
     "line-height",
@@ -782,6 +783,7 @@ _COMPUTE_ORDER = _FIRST + _REST
 _FIRST_REGISTERED = (
     "writing-mode",
     "color-scheme",
+    "font-family",
     "font-size",
     "line-height",
     "color",
@@ -1171,6 +1173,7 @@ class ComputedStyle(Mapping[str, Any]):
         "_cq_axes",
         "_custom_sizes",
         "_element_dependent",
+        "_font_medium",
         "_has_custom",
         "_layout_display",
         "_line_clamp",
@@ -1189,6 +1192,7 @@ class ComputedStyle(Mapping[str, Any]):
         self._values = values
         self._has_custom = has_custom
         self._custom_sizes = {} if custom_sizes is None else custom_sizes
+        self._font_medium = True
         # Set to the real value by ``StyleResolver._compute_style``: the
         # root element's computed ``font-size``, which every non-root style
         # copies from its parent style and which is the reference for
@@ -4275,6 +4279,7 @@ class StyleResolver:
                     ordered[logical_name] = ordered[name]
             self._adjust_display(ordered, element, parent, pseudo_element)
             style = ComputedStyle(ordered, False, custom_sizes)
+            style._font_medium = parent._font_medium
             style._root_font_size = parent._root_font_size
             style._root_line_height = parent._root_line_height
             style._line_clamp = 0
@@ -4311,6 +4316,16 @@ class StyleResolver:
         if not is_root:
             context.root_line_height = parent._root_line_height
         computed = {}
+        size_declaration = cascaded.get("font-size")
+        size_value = None if size_declaration is None else size_declaration.value
+        inherited_size = size_value is None or (
+            isinstance(size_value, str) and size_value in ("inherit", "unset")
+        )
+        medium_size = (
+            (parent._font_medium if parent is not None else True)
+            if inherited_size
+            else isinstance(size_value, str) and size_value in ("medium", "initial")
+        )
         for name in _FIRST if customs is None else _FIRST_REGISTERED:
             if customs is not None and customs.prepare(name, cascaded, context):
                 computed[name] = self._defaulted(name, context)
@@ -4319,6 +4334,10 @@ class StyleResolver:
                     name, cascaded, context, lookup, pending_cache
                 )
             context.computed = computed
+            if name == "font-size" and inherited_size and medium_size:
+                computed[name] = (
+                    13.0 if properties._is_default_monospace(computed) else 16.0
+                )
             if is_root:
                 if name == "font-size":
                     context.root_font_size = computed[name]
@@ -4403,6 +4422,7 @@ class StyleResolver:
             style = ComputedStyle(ordered, bool(custom), custom_sizes)
         else:
             style = _registered_style(registry, ordered, custom, custom_sizes)
+        style._font_medium = medium_size
         style._root_font_size = (
             ordered["font-size"] if is_root else parent._root_font_size
         )

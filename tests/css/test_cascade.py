@@ -14,6 +14,24 @@ from fastenough.dom import parse
 SVG_NAMESPACE = "http://www.w3.org/2000/svg"
 
 
+def test_monospace_medium_and_explicit_size_inheritance():
+    doc = parse("""<div id="default"><span id="mono" style="font-family:monospace">
+        <b id="back" style="font-family:serif">x</b></span></div>
+        <div style="font-size:20px"><span id="fixed" style="font-family:monospace">x</span></div>
+        <span id="medium" style="font-family:monospace;font-size:medium">x</span>
+        <span id="list" style="font-family:monospace,serif">x</span>""")
+    styles = css.StyleResolver()
+    size = lambda ident: styles.computed_style(doc.query_selector("#" + ident))[
+        "font-size"
+    ]
+    assert size("default") == 16
+    assert size("mono") == 13
+    assert size("back") == 16
+    assert size("fixed") == 20
+    assert size("medium") == 13
+    assert size("list") == 16
+
+
 class FakeElement:
     """Smallest object implementing the element protocol, plus attributes."""
 
