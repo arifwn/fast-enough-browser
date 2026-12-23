@@ -713,11 +713,19 @@ class Tokenizer:
             self._base,
             self._skip_lf,
         ) = saved
+        if inserted_lf:
+            # A CR that ended the written text takes a following LF with it,
+            # even one that has not arrived yet.
+            if pos < len(text):
+                pos += text[pos] == "\n"
+            elif self._more:
+                entry = self._more[0]
+                entry[1] += entry[0].startswith("\n", entry[1])
+            else:
+                self._skip_lf = True
         if not left:
             self._input = text
             self._pos = pos
-            if inserted_lf and text.startswith("\n", pos):
-                self._pos += 1
         else:
             # Do not copy the rest of the document: it goes behind what is left.
             if pos < len(text):

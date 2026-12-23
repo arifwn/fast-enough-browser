@@ -480,6 +480,12 @@ class ParentNode(Node):
             )
 
 
+_NO_DOCUMENT_OPEN = (
+    "document.write() without an insertion point would call document.open(), "
+    "which is not supported"
+)
+
+
 class Document(ParentNode):
     """The root of a parsed HTML document."""
 
@@ -511,6 +517,26 @@ class Document(ParentNode):
     def ready_state(self) -> str:
         """``"loading"``, ``"interactive"`` or ``"complete"``."""
         return self._ready_state
+
+    def write(self, *text: str) -> None:
+        """Insert ``text`` into the input of the parser, as ``document.write``.
+
+        It works while a script runs from a :class:`~fastenough.dom.Parser`,
+        where the text is parsed before the rest of the input. From a script
+        that was loaded after the parser passed it (``defer``, ``async``) it
+        does nothing. Anywhere else the standard would open a new document
+        over this one (``document.open``), which is not supported.
+        """
+        self._write("".join(text))
+
+    def writeln(self, *text: str) -> None:
+        """:meth:`write` followed by a newline."""
+        self._write("".join(text) + "\n")
+
+    def _write(self, text: str) -> None:
+        if self._parser is None:
+            raise NotSupportedError(_NO_DOCUMENT_OPEN)
+        self._parser._write(text)
 
     def create_element(self, name: str) -> Element:
         """Create a detached HTML element with a lowercase name."""

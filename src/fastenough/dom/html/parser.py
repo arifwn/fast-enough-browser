@@ -19,16 +19,20 @@ from fastenough.utils.progress import ProgressEvent, _reporter
 from fastenough.utils.url import document_base_url
 
 from .._agent import report_exception
-from ..errors import InvalidStateError
+from ..errors import InvalidStateError, NotSupportedError
 from ..events import fire_event
 from ..mutation import run_checkpoint
-from ..nodes import Document
+from ..nodes import _NO_DOCUMENT_OPEN, Document
 from .encoding import PRESCAN_LIMIT, sniff_encoding
 from .scripting import Script, ScriptHost, prepare
 from .tokenizer import Tokenizer
 from .treebuilder import _ChangeEncoding, _TreeBuilder
 
 _BOM_LENGTHS = {"UTF-8": 3, "UTF-16BE": 2, "UTF-16LE": 2}
+
+# How deep calls of document.write may nest before they are ignored, as in
+# Chrome: a script that writes a script that writes, and so on, stops here.
+_MAX_WRITE_DEPTH = 21
 
 
 class Parser:
@@ -46,6 +50,12 @@ class Parser:
     itself, which only changes how ``<noscript>`` parses; it cannot be off
     with a host. ``url`` is the document's URL, against which script ``src``
     values are resolved.
+
+    A script writes into the input with ``document.write``. When the input has
+    been parsed, the document becomes ``interactive`` (``readystatechange``),
+    the ``defer`` scripts run and ``DOMContentLoaded`` is fired. Without a
+    host it is then ``complete``; with one, the host calls
+    :meth:`finish_loading` once everything has loaded, and fires ``load``.
 
     ``progress`` is told how far the parsing is, as ``parse-document`` work
     counted in characters (:mod:`fastenough.utils.progress`). A callback that
@@ -105,6 +115,8 @@ class Parser:
         self._nesting = 0
         self._executing = 0
         self._ignore_destructive = 0
+        self._write_depth = 0
+        self._too_deep = False
 
     @property
     def document(self) -> Document:
@@ -163,6 +175,58 @@ class Parser:
             else:
                 self._incoming.append(self._decoder.decode(b"", True))
         self._pump()
+
+    def finish_loading(self) -> None:
+        """Make the document ``complete``, firing ``readystatechange``.
+
+        A host calls this once all that delays the ``load`` event has loaded,
+        and then fires ``load`` itself. It raises ``InvalidStateError`` before
+        ``DOMContentLoaded`` and while an async script has not run. Without a
+        host the parser does it itself. Calling it again does nothing.
+        """
+        self._check_usable()
+        document = self._builder.document
+        if document.ready_state == "complete":
+            return
+        if not self._parsed or self._async or self._async_ready or self._running:
+            raise InvalidStateError("the document is still loading")
+        self._complete()
+
+    def _complete(self) -> None:
+        document = self._builder.document
+        document._parser = None
+        self._set_ready_state("complete")
+
+    def _set_ready_state(self, state: str) -> None:
+        document = self._builder.document
+        document._ready_state = state
+        fire_event(document, "readystatechange")
+
+    # document.write
+
+    def _write(self, text: str) -> None:
+        """The document write steps."""
+        if self._aborted:
+            return
+        if not self._insertion:
+            if self._ignore_destructive:
+                return
+            raise NotSupportedError(_NO_DOCUMENT_OPEN)
+        self._write_depth += 1
+        try:
+            # Once too deep, every write is ignored until the outermost ends.
+            self._too_deep = self._write_depth > _MAX_WRITE_DEPTH or (
+                self._write_depth > 1 and self._too_deep
+            )
+            if self._too_deep:
+                return
+            self._tokenizer._append(text)
+            # A script that has to wait holds the rest back.
+            if self._pending is None:
+                self._builder.run_available(self._tokenizer, self._work)
+                self._builder._commit_text()
+        finally:
+            self._write_depth -= 1
 
     # Input
 
@@ -239,6 +303,7 @@ class Parser:
             builder.document = document
         builder.document._scripting = self._scripting
         builder.document._ready_state = "loading"
+        builder.document._parser = self
         return builder
 
     def _pump(self) -> None:
@@ -276,6 +341,9 @@ class Parser:
             self._execute(self._deferred.popleft())
         elif not self._parsed:
             self._parsed = True
+            fire_event(self._builder.document, "DOMContentLoaded", bubbles=True)
+            if self._host is None:
+                self._complete()
         else:
             return False
         return True
@@ -303,7 +371,7 @@ class Parser:
         builder.finish()
         self._end_work()
         self._eof = True
-        builder.document._ready_state = "interactive"
+        self._set_ready_state("interactive")
         return True
 
     # Scripts
@@ -400,6 +468,7 @@ class Parser:
 
     def _abort(self, error: BaseException) -> None:
         self._aborted = True
+        self._builder.document._parser = None
         self._builder._commit_text()
         work, self._work = self._work, None
         if work is not None:
@@ -433,6 +502,7 @@ class Parser:
                 builder.run(tokenizer, work)
         self._closed = self._eof = self._parsed = True
         builder.document._ready_state = "complete"
+        builder.document._parser = None
 
     def _parse_whole_bytes(self, data) -> None:
         reporter = self._reporter
@@ -465,6 +535,7 @@ class Parser:
         builder.document.character_set = encoding
         self._closed = self._eof = self._parsed = True
         builder.document._ready_state = "complete"
+        builder.document._parser = None
 
 
 class _NoWork:
