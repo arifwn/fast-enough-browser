@@ -4,7 +4,10 @@ Generates valid in-memory TrueType fonts and collections for tests and
 benchmarks without checking binary font files into the repository.
 """
 
-from __future__ import annotations
+# No ``from __future__ import annotations`` here: the tests load this file
+# with ``spec_from_file_location`` without adding it to ``sys.modules``, and
+# on Python 3.11 to 3.14 ``dataclass`` looks string annotations up in
+# ``sys.modules[cls.__module__]``, which fails at collection.
 
 import struct
 from collections.abc import Sequence

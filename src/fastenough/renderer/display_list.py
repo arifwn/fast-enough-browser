@@ -117,7 +117,7 @@ def color_to_rgba(color_val: Any) -> RGBA | None:
 def _fmt_num(v: float) -> str:
     if v == 0.0:
         return "0"
-    if v.is_integer():
+    if float(v).is_integer():  # int.is_integer needs Python 3.12
         return str(int(v))
     return f"{v:.4f}".rstrip("0").rstrip(".")
 
