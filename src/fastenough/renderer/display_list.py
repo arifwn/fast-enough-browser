@@ -494,6 +494,8 @@ def _dump_command(cmd: DisplayCommand) -> str:
             f"DrawText ({_fmt_num(cmd.origin.x)}, {_fmt_num(cmd.origin.y)}) "
             f"{cmd.text!r} font=({cmd.font.key}, {_fmt_num(cmd.font.size)}, "
             f"w={cmd.font.weight}, {cmd.font.style}) {_fmt_color(cmd.color)}"
+            f"{' synthetic-oblique=' + _fmt_num(cmd.font.synthetic_oblique) if cmd.font.synthetic_oblique else ''}"
+            f"{' synthetic-bold' if cmd.font.synthetic_bold else ''}"
             f"{_fmt_shadows(cmd.shadows)}"
         )
     if isinstance(cmd, DrawLine):

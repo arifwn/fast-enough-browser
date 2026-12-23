@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from fastenough import css
@@ -21,7 +22,7 @@ from .fonts.bitmap import BitmapFontMeasurer
 from .fonts.matched import MatchingMeasurer
 from .fonts.matching import FontMatcher
 from .fonts.metrics import CellMeasurer, TextMeasurer
-from .fonts.source import FontSource
+from .fonts.source import FontSource, SystemFontSource
 from .geometry import Size
 from .images import (
     Image,
@@ -44,6 +45,41 @@ _HTML_NAMESPACE = "http://www.w3.org/1999/xhtml"
 # A ``data:`` URL can be megabytes long.
 _LOGGED_URL_LENGTH = 200
 _LOG = logging.getLogger("fastenough.renderer")
+
+
+@contextmanager
+def _font_progress(measurer, reporter):
+    """Nest system font work in this page's current progress work."""
+    if reporter is None or not isinstance(measurer, MatchingMeasurer):
+        yield
+        return
+    saved = []
+    seen = set()
+    for source in measurer.matcher.sources:
+        if not isinstance(source, SystemFontSource) or id(source) in seen:
+            continue
+        seen.add(id(source))
+        original = source.progress
+
+        def report(event, original=original):
+            try:
+                if original is not None and original is not reporter._callback:
+                    original(event)
+                parent = event.parent
+                if parent is None and reporter._open:
+                    parent = reporter._open[-1].id
+                reporter._send(replace(event, parent=parent))
+            except BaseException as exc:
+                reporter._abort(exc)
+                raise
+
+        saved.append((source, original))
+        source.progress = report
+    try:
+        yield
+    finally:
+        for source, original in reversed(saved):
+            source.progress = original
 
 
 def _find_base_href(document: Any) -> str | None:
@@ -165,6 +201,7 @@ class Page:
         "_image_errors",
         "_layout_size_key",
         "_layouts",
+        "_legacy_bitmap_font_sizes",
         "_loader",
         "_reporter",
         "_resolvers",
@@ -197,6 +234,9 @@ class Page:
         self.url = url
         if fonts is not None and measurer is not None:
             raise ValueError("fonts and measurer cannot both be supplied")
+        self._legacy_bitmap_font_sizes = fonts is None and not isinstance(
+            measurer, MatchingMeasurer
+        )
         if fonts is not None:
             matcher = fonts if isinstance(fonts, FontMatcher) else FontMatcher([fonts])
             measurer = MatchingMeasurer(matcher)
@@ -214,9 +254,9 @@ class Page:
         )
         self._reporter = _reporter(progress)
         self.base_url: str | None = document_base_url(url, _find_base_href(document))
-        self._resolvers: dict[float, css.StyleResolver] = {}
-        self._container_sizes: dict[float, dict[Any, tuple[float, float]]] = {}
-        self._layout_size_key: dict[float, Any] = {}
+        self._resolvers: dict[object, css.StyleResolver] = {}
+        self._container_sizes: dict[object, dict[Any, tuple[float, float]]] = {}
+        self._layout_size_key: dict[object, Any] = {}
         self._layouts: dict[tuple[Any, float, bool, bool], BlockBox] = {}
         self._display_lists: dict[tuple[Any, float, bool], DisplayList] = {}
         self._image_cache: dict[str, Image | SvgImage | None] = {}
@@ -354,13 +394,21 @@ class Page:
 
     def resolver_for_width(self, width: float) -> css.StyleResolver:
         """Return the ``css.StyleResolver`` for ``width``."""
+        return self._resolver_for_layout(width, self._legacy_bitmap_font_sizes)
+
+    def _resolver_for_layout(
+        self, width: float, legacy_sizes: bool
+    ) -> css.StyleResolver:
         if self._caller_resolver is not None:
             return self._caller_resolver
         w = float(width)
-        resolver = self._resolvers.get(w)
+        key: object = (
+            w if legacy_sizes == self._legacy_bitmap_font_sizes else (w, legacy_sizes)
+        )
+        resolver = self._resolvers.get(key)
         if resolver is None:
             sizes: dict[Any, tuple[float, float]] = {}
-            self._container_sizes[w] = sizes
+            self._container_sizes[key] = sizes
             resolver = css.StyleResolver(
                 user_agent=css.default_stylesheet(),
                 author=self._author_sheets,
@@ -368,7 +416,8 @@ class Page:
                 document_mode=getattr(self.document, "mode", "no-quirks"),
                 container_sizes=sizes.get,
             )
-            self._resolvers[w] = resolver
+            resolver._legacy_bitmap_font_sizes = legacy_sizes
+            self._resolvers[key] = resolver
         return resolver
 
     def _layout_internal(
@@ -393,17 +442,25 @@ class Page:
 
         reporter = self._reporter
         if self._caller_resolver is None:
-            prev_key = self._layout_size_key.get(w)
+            legacy_sizes = self._legacy_bitmap_font_sizes or isinstance(m, CellMeasurer)
+            resolver_key: object = (
+                w
+                if legacy_sizes == self._legacy_bitmap_font_sizes
+                else (w, legacy_sizes)
+            )
+            prev_key = self._layout_size_key.get(resolver_key)
             if (
                 prev_key is not None
                 and prev_key != cache_key
-                and self._container_sizes.get(w)
+                and self._container_sizes.get(resolver_key)
             ):
-                self._resolvers.pop(w, None)
-                self._container_sizes.pop(w, None)
-            self._layout_size_key[w] = cache_key
-            resolver = self.resolver_for_width(w)
-            sizes: dict[Any, tuple[float, float]] | None = self._container_sizes[w]
+                self._resolvers.pop(resolver_key, None)
+                self._container_sizes.pop(resolver_key, None)
+            self._layout_size_key[resolver_key] = cache_key
+            resolver = self._resolver_for_layout(w, legacy_sizes)
+            sizes: dict[Any, tuple[float, float]] | None = self._container_sizes[
+                resolver_key
+            ]
             deferred: dict[int, Any] | None = {}
         else:
             resolver = self._caller_resolver
@@ -423,7 +480,10 @@ class Page:
                     work=work,
                     deferred=deferred,
                 )
-            with _work(reporter, "layout", self.url) as work:
+            with (
+                _work(reporter, "layout", self.url) as work,
+                _font_progress(m, reporter),
+            ):
                 layout_block_tree(
                     root,
                     w,
@@ -440,9 +500,9 @@ class Page:
                 self._layouts[cache_key] = root
         except BaseException:
             if self._caller_resolver is None:
-                self._resolvers.pop(w, None)
-                self._container_sizes.pop(w, None)
-                self._layout_size_key.pop(w, None)
+                self._resolvers.pop(resolver_key, None)
+                self._container_sizes.pop(resolver_key, None)
+                self._layout_size_key.pop(resolver_key, None)
             raise
         return root
 
@@ -704,7 +764,10 @@ class Page:
         if cached is not None:
             return cached
         root = self.layout(width=w, measurer=m, force_wrap=force_wrap)
-        with _work(self._reporter, "paint", self.url) as work:
+        with (
+            _work(self._reporter, "paint", self.url) as work,
+            _font_progress(m, self._reporter),
+        ):
             size = self.content_size(width=w, measurer=m, force_wrap=force_wrap)
             dl = paint_box_tree(
                 root,

@@ -18,12 +18,13 @@ from fastenough.renderer import (
     Page,
     Point,
     RasterBackend,
+    TextBackend,
     TrueTypeFont,
     TrueTypeMeasurer,
 )
 
 
-def test_matching_runs_and_first_face_metrics():
+def test_matching_runs_and_first_face_metrics(monkeypatch):
     spec = importlib.util.spec_from_file_location(
         "_matched_make", Path(__file__).parent / "data" / "ttf" / "make.py"
     )
@@ -76,6 +77,21 @@ def test_matching_runs_and_first_face_metrics():
     assert measurer.font_metrics(style) != TrueTypeMeasurer(other_font).font_metrics(
         style
     )
+
+    count = 0
+    original_measure = TrueTypeMeasurer.measure_width
+
+    def counted(self, text, run_style):
+        nonlocal count
+        count += 1
+        return original_measure(self, text, run_style)
+
+    monkeypatch.setattr(TrueTypeMeasurer, "measure_width", counted)
+    long_text = "A" * 200
+    assert measurer.measure_width(long_text, style) == measurer.measure_width(
+        long_text, style
+    )
+    assert count == 1
 
     page = Page(
         dom.parse('<p style="font: 20px First, Second">ABA</p>'),
@@ -130,3 +146,67 @@ def test_matching_runs_and_first_face_metrics():
     assert target._explicit_fonts is None
     with pytest.raises(ValueError, match="fonts and measurer"):
         Page(doc, measurer=measurer, fonts=Source())
+
+    mono_doc = dom.parse('<p style="font-family:monospace">A</p>')
+    element = mono_doc.query_selector("p")
+    assert (
+        Page(mono_doc).resolver_for_width(200).computed_style(element)["font-size"]
+        == 16
+    )
+    assert (
+        Page(mono_doc, fonts=Source())
+        .resolver_for_width(200)
+        .computed_style(element)["font-size"]
+        == 13
+    )
+
+    text_doc = dom.parse(
+        '<div style="font-family:monospace;width:10em">'
+        "one two three four five six seven eight nine ten eleven</div>"
+    )
+    text_backend = TextBackend(columns=40)
+    expected_text = text_backend.render(Page(text_doc)).to_string()
+    matched_page = Page(text_doc, fonts=Source())
+    assert text_backend.render(matched_page).to_string() == expected_text
+    element = text_doc.query_selector("div")
+    assert (
+        matched_page.resolver_for_width(320).computed_style(element)["font-size"] == 13
+    )
+    assert text_backend.render(matched_page).to_string() == expected_text
+
+
+@pytest.mark.slow
+def test_alternating_scripts_and_long_family_list(tmp_path):
+    from fastenough.renderer import SystemFontSource
+
+    spec = importlib.util.spec_from_file_location(
+        "_hostile_make", Path(__file__).parent / "data" / "ttf" / "make.py"
+    )
+    assert spec
+    assert spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    (tmp_path / "font.ttf").write_bytes(module.make_sample_font())
+    source = SystemFontSource([tmp_path])
+    face = source.faces()[0]
+    style = {"font-family": (*[f"missing{i}" for i in range(49)], face.family)}
+    measurer = MatchingMeasurer(FontMatcher([source], generic={}, fallback=()))
+    half = measurer.measure_width("AЖ" * 25_000, style)
+    full = measurer.measure_width("AЖ" * 50_000, style)
+    assert full == pytest.approx(half * 2)
+    assert len(measurer.matcher._cache) <= 4096
+
+
+def test_synthetic_bold_expands_on_each_side_and_respects_clip():
+    from fastenough.renderer.backends._text_tt import _embolden
+    from fastenough.renderer.vector import Mask
+
+    point = Mask.from_bytes(1, 1, 1, 1, bytes([255]))
+    expanded = _embolden(point, 1.0, (0, 0, 3, 3))
+    assert expanded is not None
+    assert (expanded.x, expanded.y, expanded.width, expanded.height) == (0, 0, 3, 3)
+    assert expanded.to_bytes() == bytes([255]) * 9
+    clipped = _embolden(point, 1.0, (1, 1, 3, 3))
+    assert clipped is not None
+    assert (clipped.x, clipped.y, clipped.width, clipped.height) == (1, 1, 2, 2)
+    assert clipped.to_bytes() == bytes([255]) * 4

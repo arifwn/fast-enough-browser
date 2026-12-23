@@ -52,6 +52,12 @@ def test_missing_color_components_are_drawn_as_zero(text, rgba) -> None:
     assert color_to_rgba(values.resolve_color(color, None)) == rgba
 
 
+def test_dump_includes_synthetic_font_operations() -> None:
+    spec = renderer.FontSpec(16, 700, "italic", "custom", 14, True)
+    command = DrawText(renderer.Point(0, 16), "A", spec, (0, 0, 0, 255))
+    assert "synthetic-oblique=14 synthetic-bold" in DisplayList([command]).dump()
+
+
 def _dump(html: str, width: float = 200.0) -> str:
     doc = dom.parse(html)
     page = renderer.Page(doc, viewport_width=width)

@@ -1686,6 +1686,7 @@ class StyleResolver:
             user_agent = default_stylesheet()
         user_agent_sheets = _as_stylesheets(user_agent)
         self.document_mode = document_mode
+        self._legacy_bitmap_font_sizes = False
         self._quirks_mode = document_mode == "quirks"
         # Limited-quirks mode has none of the quirks rules. They extend the
         # default user-agent sheet, so without it there are none either.
@@ -4312,6 +4313,7 @@ class StyleResolver:
             pseudo_element=pseudo_element,
             prefers_dark=self._prefers_dark,
             container_unit_size=self._container_unit_lookup(element, pseudo_element),
+            legacy_bitmap_font_sizes=self._legacy_bitmap_font_sizes,
         )
         if not is_root:
             context.root_line_height = parent._root_line_height
@@ -4327,6 +4329,15 @@ class StyleResolver:
             else isinstance(size_value, str) and size_value in ("medium", "initial")
         )
         for name in _FIRST if customs is None else _FIRST_REGISTERED:
+            if (
+                name == "font-family"
+                and customs is not None
+                and isinstance(size_value, properties.PendingSubstitution)
+                and size_value.property == "font"
+            ):
+                # The shorthand must resolve its registered variables in
+                # the font-size context before font-family parses it.
+                customs.prepare("font-size", cascaded, context)
             if customs is not None and customs.prepare(name, cascaded, context):
                 computed[name] = self._defaulted(name, context)
             else:
@@ -4334,7 +4345,12 @@ class StyleResolver:
                     name, cascaded, context, lookup, pending_cache
                 )
             context.computed = computed
-            if name == "font-size" and inherited_size and medium_size:
+            if (
+                name == "font-size"
+                and inherited_size
+                and medium_size
+                and not self._legacy_bitmap_font_sizes
+            ):
                 computed[name] = (
                     13.0 if properties._is_default_monospace(computed) else 16.0
                 )
@@ -4794,6 +4810,7 @@ class StyleResolver:
                     style._layout_display,
                     style._quirky_margins,
                     style._line_clamp,
+                    style._font_medium,
                 )
             else:
                 key = (
@@ -4805,6 +4822,7 @@ class StyleResolver:
                     style._layout_display,
                     style._quirky_margins,
                     style._line_clamp,
+                    style._font_medium,
                 )
             interned = self._style_intern_cache.get(key)
         except TypeError:

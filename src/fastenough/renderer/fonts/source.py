@@ -199,13 +199,20 @@ class _SystemFace:
 
     def open(self) -> VectorFont:
         if self._font is None:
+            self._source._progress_failure = None
             try:
                 with self.path.open("rb") as file:
                     data = file.read(_LIMIT + 1)
                 if len(data) > _LIMIT:
                     raise FontError("font exceeds size limit")
-                self._font = parse_truetype(data, index=self.index)
+                self._font = parse_truetype(
+                    data,
+                    index=self.index,
+                    progress=self._source._report if self._source.progress else None,
+                )
             except (OSError, FontError) as exc:
+                if exc is self._source._progress_failure:
+                    raise
                 self._source.errors.append((str(self.path), str(exc)))
                 raise FontError(str(exc)) from exc
         return self._font
@@ -259,13 +266,23 @@ class SystemFontSource:
                 )
         self.directories = tuple(Path(path) for path in directories)
         self.progress = progress
+        self._progress_failure: BaseException | None = None
         self.errors: list[tuple[str, str]] = []
         self._faces: tuple[FontFace, ...] | None = None
+
+    def _report(self, event: ProgressEvent) -> None:
+        assert self.progress is not None
+        try:
+            self.progress(event)
+        except BaseException as exc:
+            self._progress_failure = exc
+            raise
 
     def faces(self) -> tuple[FontFace, ...]:
         if self._faces is not None:
             return self._faces
-        reporter = _reporter(self.progress)
+        self._progress_failure = None
+        reporter = _reporter(self._report if self.progress else None)
         work = None if reporter is None else reporter.start("index-fonts")
         faces: list[FontFace] = []
         errors: list[tuple[str, str]] = []

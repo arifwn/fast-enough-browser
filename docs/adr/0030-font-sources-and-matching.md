@@ -15,7 +15,7 @@
 
 3. **Generics and matching (6h-1).** `FontMatcher(sources, generic=None).match(style, code_point, *, base=None)` accepts computed font properties and returns `FontMatch(face, synthetic_oblique, synthetic_bold, oblique_angle)`. Its replaceable generic table maps CSS generic keywords to ordered family names. Linux defaults, measured with Chrome 158 and multiple Latin, non-Latin and mathematical strings, are: `serif`, `cursive`, `fantasy`, `ui-serif`, `ui-sans-serif`, `ui-monospace`, `ui-rounded`, `math` and `fangsong` → Liberation Serif; `sans-serif` → Liberation Sans; `monospace` → Noto Sans Mono; `system-ui` → Noto Sans; `emoji` → Noto Color Emoji. These are host and locale dependent; matching widths alone can leave aliases indistinguishable. `fc-match` on this host instead returns Noto Serif for serif, Noto Sans for sans-serif and fantasy, Z003 for cursive, DejaVu Math TeX Gyre for math, and Noto Fangsong KSS Rotated for fangsong. Noto Color Emoji lacks supported TrueType outlines, so it is skipped when opened. A caller can replace the entire generic map.
 
-   Matching narrows by width, style and weight in that order, with OpenType width classes mapped to percentages and ranges retained. Names use Unicode case folding without normalization. For each requested family the closest face is checked for coverage; a missing glyph goes to the next family, then the generic serif default, the configurable `fallback` list, and finally remaining families in case-folded name order. Each family uses the same face selection. If no face has the character, `.notdef` comes from the first usable requested face, else the first usable source face. Source and face failures are recorded in `FontMatcher.errors` and failed faces are skipped. A 4096-entry per-matcher LRU bounds `(style, code point, base face)` choices. A combining mark uses the supplied base face when covered. In a Chrome 158 canvas test, `Ж` plus combining acute with `Noto Sans Coptic, Liberation Sans` painted identically to Liberation Sans alone: the first family covered the mark but not the base, and the mark stayed with the fallback base. Source order breaks otherwise equal matches within a family.
+   Matching narrows by width, style and weight in that order, with OpenType width classes mapped to percentages and ranges retained. Names use Unicode case folding without normalization. For each requested family the closest face is checked for coverage; a missing glyph goes to the next family, then the generic serif default, the configurable `fallback` list, and finally remaining families in case-folded name order. Each family uses the same face selection. If no face has the character, `.notdef` comes from the first usable requested face, else the first usable source face. Source and face failures are recorded in `FontMatcher.errors` and failed faces are skipped. A 4096-entry per-matcher LRU bounds `(style, code point, base face)` choices. A combining mark stays on its base's face, even when that face lacks the mark. In a Chrome 158 canvas test, `Ж` plus combining acute with `Noto Sans Coptic, Liberation Sans` painted identically to Liberation Sans alone: the first family covered the mark but not the base, and the mark stayed with the fallback base. Source order breaks otherwise equal matches within a family.
 
    The default fallback order is DejaVu Sans, Noto Sans Devanagari, Noto Sans Bengali, Noto Sans Thai, Noto Sans Ethiopic, and Noto Color Emoji. Chrome 158 on this host measured Arabic, Armenian, Georgian and symbols like DejaVu Sans; Devanagari, Bengali, Thai and Ethiopic matched their respective Noto Sans families. Hebrew, Greek, Cyrillic, arrows, box drawing and math matched Liberation Sans. Bengali UI and some arrow and math families have indistinguishable widths in these samples. Emoji matched Noto Color Emoji, which cannot currently be opened. These results compare 100px canvas `measureText` widths for sample strings with named installed families, restricted to faces covering the sample. `fc-match` on the first character instead selected DejaVu Sans for Arabic, Hebrew, Armenian, Georgian, symbols, arrows, box drawing, math and emoji; Noto Sans for Greek and Cyrillic; and the same Noto Sans script families for Devanagari, Bengali, Thai and Ethiopic. Width equality cannot prove which face Chrome used, and the choice depends on the installed fonts and locale.
 
@@ -25,6 +25,8 @@
 
 4. **Measuring and painting (6h-2).** `MatchingMeasurer` selects faces for a computed style, splits text where fallback changes the face, and measures each run with its face's advances and kern pairs. It uses the first available face for the line metrics, even if it does not cover the text. On Chrome 158, a 100px line of Devanagari with Noto Sans Coptic first and Noto Sans Devanagari second is 148px high, the same as Coptic alone; Devanagari alone is 131px high. Chrome computes a lone generic `monospace` family's `medium` size as 13px; a named family, a family list, or `ui-monospace` retains 16px. A change of family adjusts an inherited `medium` size, but not an inherited explicit pixel size. Painting emits each run with its face's `FontSpec.key`; `RasterBackend(fonts=measurer)` keeps a live mapping of faces opened by the measurer, including custom faces. Synthetic oblique shears outlines by the selected angle, and synthetic bold expands their coverage by 1/64 of the font size in each direction, without changing advances. In a 200px Liberation Sans canvas screenshot, against Chrome 158, mean per-pixel grayscale error over the 350×347 image was 0.233 for oblique and 1.336 for bold (maximum errors 98 and 255 respectively). These differences include rasterization and hinting. Noto Color Emoji has no supported `glyf` outlines and is skipped on opening; unmatched characters use `.notdef`.
 
+   A `Page` using its own resolver and the pre-existing bitmap or caller-supplied nonmatching measurer keeps the former 16px monospace default, preserving existing page output. Standalone CSS resolvers and opted-in matching pages use the measured 13px rule. Cell-mode layout uses a separate resolver with the prior default, so `em` widths and text wrapping remain unchanged by opting in. A caller-supplied resolver retains its own behavior. The private resolver setting is passed through `ComputeContext.legacy_bitmap_font_sizes` during font-size computation; relative-size changes across a family switch are not yet tracked.
+
 5. **Web fonts (6h-3).** `@font-face` faces form a source ranked ahead of system faces. Loading uses the page loader, descriptor ranges and `unicode-range`; bounded loading and parsing are required. CSS skips failed faces, but every failure is recorded in a page-visible collection analogous to `Page.image_errors`, never silently replaced.
 
 ## Inventory comparison
@@ -33,4 +35,42 @@ On this Linux host, `fc-list --format '%{file}\t%{index}\t%{family}\t%{style}\t%
 
 ## Consequences
 
-The source is replaceable and indexing does not activate real fonts in `Page`. System fonts make results host-dependent when opted in. Matching, generics, synthesis, CSS integration, variable variations, CFF, shaping and web-font loading remain future work until their respective steps are complete.
+The source is replaceable and system fonts make results host-dependent when opted in. Variable variations, CFF, shaping and web-font loading remain future work.
+
+## Chrome comparison for 6h-2
+
+On the measurement host, 300 `inline-block` spans (30 strings in each family at 16px, with three weights per family and weights 100–900 across the corpus, plus normal and italic styles) were compared to Chrome 158 `getBoundingClientRect()` at device scale 1. The strings cover Latin, digits, punctuation, Cyrillic, Greek, Arabic, Devanagari, combining marks, emoji and symbols. The table gives all cases within 0.5px and, separately, those within 0.5px after excluding the six Arabic/Devanagari strings and the emoji string per family. The latter column still includes GPOS and other differences; it is not a claim that all remaining strings agree.
+
+| Family | All within 0.5px | Excluding shaping and emoji |
+| --- | ---: | ---: |
+| serif | 24/30 | 23/23 |
+| sans-serif | 22/30 | 22/23 |
+| monospace | 23/30 | 23/23 |
+| system-ui | 19/30 | 18/23 |
+| Liberation Sans | 22/30 | 21/23 |
+| Liberation Serif | 22/30 | 22/23 |
+| DejaVu Sans | 24/30 | 23/23 |
+| Noto Sans | 15/30 | 14/23 |
+| Noto Serif | 16/30 | 16/23 |
+| Noto Sans Mono | 24/30 | 23/23 |
+
+For a GPOS example, Noto Sans Medium `AVATAR To Wa` measures 106.734px in Chrome and 111.680px here. Chrome with `font-kerning: none` measures 111.688px; this installed font has GPOS and no `kern` table. Arabic `العربية` at 16px serif measures 43.734px in Chrome versus 69.313px here without joining. Devanagari `नमस्ते` at sans-serif 800 italic measures 33.797px versus 44.320px without Indic shaping. Colour emoji often differ because Chrome uses its bitmap emoji font while this engine skips it. Other differences include font selection, unsupported shaping/kerning and subpixel rounding.
+
+Ten 800×600 screenshots of four-paragraph pages were compared against `tools/render.py --fonts system` at device scale 1, with Chrome scrollbars hidden. Mean and maximum absolute RGB channel differences are on a 0–255 scale over the full image. Break differences count the symmetric difference between sets of word indices starting a new line, summed across the paragraphs; a moved break can contribute two. Chrome positions were measured with a range on the first character of each word.
+
+| Family | Mean | Maximum | Different break boundaries |
+| --- | ---: | ---: | ---: |
+| serif | 2.263 | 231 | 0 |
+| sans-serif | 6.188 | 232 | 1 |
+| monospace | 3.983 | 232 | 3 |
+| system-ui | 6.828 | 242 | 1 |
+| Liberation Sans | 8.569 | 242 | 3 |
+| Liberation Serif | 2.708 | 243 | 0 |
+| DejaVu Sans | 2.016 | 231 | 0 |
+| Noto Sans | 6.452 | 231 | 0 |
+| Noto Serif | 5.045 | 231 | 0 |
+| Noto Sans Mono | 4.855 | 231 | 0 |
+
+With one 50-family list (only the last installed) and one paragraph alternating Latin and Arabic characters, warm-source layout took 0.577s for 50,000 characters and 1.280s for 100,000, a 2.22× ratio. The progress tests cancel at every report during indexing and font parsing, for both `ProgressCancelled` and ordinary callback errors.
+
+The `--sections 20` render benchmark was run in alternating master and step worktrees three times, each using its own interpreter. Master bitmap layout took 42.63/16.79/17.03ms, display-list paint 17.11/7.77/7.59ms and viewport raster 28.16/9.83/9.18ms. The step took 17.15/16.89/36.55ms, 8.34/7.97/17.29ms and 11.76/9.52/23.22ms respectively. Its warm-source system-font layout, paint and viewport raster line took 89.95/80.67/107.72ms. Times are host-specific and subject to concurrent load; they are not pixel-equivalence tests.

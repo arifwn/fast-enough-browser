@@ -32,6 +32,14 @@ def test_monospace_medium_and_explicit_size_inheritance():
     assert size("list") == 16
 
 
+def test_style_sharing_keeps_keyword_size_origin():
+    doc = parse("""<div style="font-size:medium"><i id="keyword" style="font-family:monospace">x</i></div>
+        <div style="font-size:16px"><i id="pixels" style="font-family:monospace">x</i></div>""")
+    styles = css.StyleResolver()
+    assert styles.computed_style(doc.query_selector("#keyword"))["font-size"] == 13
+    assert styles.computed_style(doc.query_selector("#pixels"))["font-size"] == 16
+
+
 class FakeElement:
     """Smallest object implementing the element protocol, plus attributes."""
 

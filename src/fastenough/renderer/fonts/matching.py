@@ -151,7 +151,8 @@ class FontMatcher:
 
     Sources are considered in order. Errors are appended to ``errors`` and
     failed faces are skipped. ``base`` keeps a combining mark with its base
-    face when it covers the mark. The per-instance cache holds 4096 choices.
+    face, including when the mark is missing. The per-instance cache holds
+    4096 choices.
     """
 
     def __init__(
@@ -185,7 +186,9 @@ class FontMatcher:
         for source in self.sources:
             try:
                 faces = source.faces()
-            except Exception as exc:  # noqa: BLE001 - replacement errors must be visible
+            except Exception as exc:
+                if exc is getattr(source, "_progress_failure", None):
+                    raise
                 self.errors.append((source, str(exc)))
                 continue
             for face in faces:
@@ -203,7 +206,12 @@ class FontMatcher:
                 return False
             face.open()
             return True
-        except Exception as exc:  # noqa: BLE001 - replacement errors must be visible
+        except Exception as exc:
+            if any(
+                exc is getattr(source, "_progress_failure", None)
+                for source in self.sources
+            ):
+                raise
             self._failed.add(id(face))
             self.errors.append((face, str(exc)))
             return False
@@ -266,7 +274,7 @@ class FontMatcher:
             base is not None
             and code_point is not None
             and unicodedata.category(chr(code_point)).startswith("M")
-            and self._usable(base.face, code_point)
+            and self._usable(base.face, None)
         ):
             selected = base.face
         names: list[str] = []

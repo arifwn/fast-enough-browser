@@ -941,6 +941,60 @@ def test_container_queries_cancel_at_every_report(make_events, every_report, err
 
 
 @pytest.mark.slow
+@pytest.mark.slow
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_matched_fonts_cancel_at_every_report(
+    tmp_path, make_events, every_report, error
+):
+    import importlib.util
+
+    from fastenough.renderer import FontMatcher, SystemFontSource
+
+    spec = importlib.util.spec_from_file_location(
+        "_matched_make_progress", Path(__file__).parent / "data" / "ttf" / "make.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    (tmp_path / "font.ttf").write_bytes(mod.make_sample_font())
+
+    def make(events):
+        source = SystemFontSource([tmp_path])
+        return Page(
+            dom.parse("<p>AVO</p>"),
+            viewport_width=120,
+            fonts=FontMatcher([source, source]),
+            progress=events,
+        )
+
+    baseline = make(None)
+    expected = raster(baseline)
+    events = make_events()
+    observed = make(events)
+    assert raster(observed) == expected
+    assert observed.measurer.matcher.sources[0].progress is None
+    reports = events.finish()
+    assert any(event.work == "index-fonts" for event in reports)
+    assert any(event.work == "parse-font" for event in reports)
+    for n in range(1, len(reports) + 1):
+        events = make_events(n, error)
+        page = None
+        try:
+            page = make(events)
+            raster(page)
+        except error as caught:
+            assert caught is events.raised  # noqa: PT017
+            events.cancel_at = None
+            if page is None:
+                page = make(events)
+            assert raster(page) == expected
+            assert page.measurer.matcher.sources[0].progress is None
+            events.finish()
+        else:
+            pytest.fail(f"report {n} did not cancel")
+
+
 @pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
 def test_truetype_cancel_at_every_report(make_events, every_report, error):
     import importlib.util

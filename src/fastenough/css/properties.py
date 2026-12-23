@@ -2613,6 +2613,7 @@ class ComputeContext:
     # the small viewport. ``cq_axes`` records which axes were read.
     container_unit_size: Any = None
     cq_axes: int = 0
+    legacy_bitmap_font_sizes: bool = False
 
     @property
     def line_height(self) -> float:
@@ -3034,7 +3035,11 @@ def _compute_font_size(value, context):
     parent_size = context.parent["font-size"] if context.parent is not None else 16.0
     if isinstance(value, str):
         if value in _ABSOLUTE_SIZES:
-            if value == "medium" and _is_default_monospace(context.computed):
+            if (
+                value == "medium"
+                and not context.legacy_bitmap_font_sizes
+                and _is_default_monospace(context.computed)
+            ):
                 return 13.0
             return _ABSOLUTE_SIZES[value]
         if value == "larger":

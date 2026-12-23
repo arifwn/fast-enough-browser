@@ -149,6 +149,7 @@ def test_fallback_and_marks():
     assert matcher.match(style, 66).face is second
     assert matcher.match(style, 67).face is third
     assert matcher.match(style, 0x301, base=a).face is first
+    assert matcher.match(style, 0x302, base=a).face is first
     assert matcher.match(style, 0x10FFFF).face is first
     assert matcher.match({"font-family": (GenericFamily("serif"),)}, 66).face is second
 

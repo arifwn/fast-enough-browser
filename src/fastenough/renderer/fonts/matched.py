@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unicodedata
+from collections import OrderedDict
 from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from typing import Any
@@ -11,6 +12,7 @@ from ..display_list import FontSpec
 from .matching import FontMatch, FontMatcher
 from .metrics import TextMetrics
 from .truetype import TrueTypeMeasurer, VectorFont
+from .truetype._measurer import _font_size_from_style
 
 __all__ = ["MatchingMeasurer"]
 
@@ -22,6 +24,8 @@ class MatchingMeasurer:
         self.matcher = matcher
         self._measurers: dict[int, TrueTypeMeasurer] = {}
         self.font_mapping: dict[str, VectorFont] = {}
+        self._long_widths: OrderedDict[tuple[int, float, str], float] = OrderedDict()
+        self._long_width_chars = 0
 
     def _measurer(self, match: FontMatch) -> TrueTypeMeasurer:
         key = id(match.face)
@@ -57,7 +61,7 @@ class MatchingMeasurer:
 
     def measure_width(self, text: str, style: Mapping[str, Any]) -> float:
         return sum(
-            self._measurer(match).measure_width(run, style)
+            self.measure_run_width(run, style, match)
             for run, match in self.runs(text, style)
         )
 
@@ -69,7 +73,20 @@ class MatchingMeasurer:
         self, text: str, style: Mapping[str, Any], match: FontMatch
     ) -> float:
         """Measure text already assigned to one face."""
-        return self._measurer(match).measure_width(text, style)
+        if len(text) <= 128 or len(text) > 1_000_000:
+            return self._measurer(match).measure_width(text, style)
+        key = (id(match.face), _font_size_from_style(style), text)
+        cached = self._long_widths.get(key)
+        if cached is not None:
+            self._long_widths.move_to_end(key)
+            return cached
+        result = self._measurer(match).measure_width(text, style)
+        self._long_widths[key] = result
+        self._long_width_chars += len(text)
+        while self._long_width_chars > 1_000_000 or len(self._long_widths) > 4096:
+            evicted, _ = self._long_widths.popitem(last=False)
+            self._long_width_chars -= len(evicted[2])
+        return result
 
     def run_font_spec(self, style: Mapping[str, Any], match: FontMatch) -> FontSpec:
         """Return the paint specification for one selected face."""

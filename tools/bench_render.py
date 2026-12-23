@@ -1075,6 +1075,19 @@ def main(argv: list[str] | None = None) -> int:
     _bench_svg()
     _bench_svg_images()
 
+    matcher = renderer.FontMatcher([renderer.SystemFontSource()])
+
+    def run_system_fonts():
+        system_page = renderer.Page(
+            doc, viewport_width=1024.0, resolver=bmp_resolver, fonts=matcher
+        )
+        system_page.paint(renderer.RasterBackend(1024, 768))
+
+    system_t, _ = _best_of(run_system_fonts)
+    print(
+        f"System fonts: {system_t * 1000:7.2f} ms (layout, paint and viewport raster; warm source)"
+    )
+
     if args.profile or layout_t > cascade_t or text_t > cascade_t:
         print("\nProfiling layout + text render:")
         prof = cProfile.Profile()
