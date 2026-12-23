@@ -1214,3 +1214,37 @@ def test_svg_image_cancel_at_every_report(make_events, every_report, error):
                 call()
         events.finish()
         assert outcome(page) == expected, n
+
+
+_FRAC_TILE_CANCEL_HTML = (
+    "<body style='margin:0'>"
+    "<div style='width:60px;height:40px;background:url(bg.png) 0.5px 0.5px/13.3px 13.3px repeat'></div>"
+    "<div style='width:60px;height:40px;background:url(rich.svg) 0 0/13.3px 13.3px repeat'></div>"
+    "<div style='width:60px;height:40px;background:linear-gradient(45deg,red,blue) 0 0/13.3px 13.3px repeat'></div>"
+    "</body>"
+)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_fractional_tiled_backgrounds_cancel_at_every_report(
+    make_events, every_report, error
+):
+    expected = outcome(make_page(_FRAC_TILE_CANCEL_HTML, loader=_rich_svg_loader))
+    all_events = make_events()
+    page = make_page(_FRAC_TILE_CANCEL_HTML, all_events, loader=_rich_svg_loader)
+    for call in run_steps(page):
+        call()
+    events_list = all_events.finish()
+    total = len(events_list)
+    for n in range(1, total + 1):
+        events = make_events(n, error)
+        page = make_page(_FRAC_TILE_CANCEL_HTML, events, loader=_rich_svg_loader)
+        for call in run_steps(page):
+            try:
+                call()
+            except error as caught:
+                assert caught is events.raised  # noqa: PT017
+                call()
+        events.finish()
+        assert outcome(page) == expected, n

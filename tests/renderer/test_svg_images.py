@@ -142,7 +142,8 @@ def test_svg_background_cover_contain_fixed_fractional_and_repeat() -> None:
     assert _px(rgba_con, 100, 50, 10) == (255, 255, 0, 255)
     assert _px(rgba_con, 100, 50, 50) == (0, 0x88, 0, 255)
 
-    # Fractional background-size rasterizes at snapped tile size (33x26), not natural size.
+    # Fractional background-size rasterizes at ceil tile size (34x26) and repeats at
+    # fractional offsets without cumulative whole-pixel drift across repeats.
     page, rgba_frac = _render(
         f"<div style=\"width:200px;height:150px;background:url('{tile}') 0 0 / 33.4px 25.6px repeat\"></div>",
         200,
@@ -151,9 +152,9 @@ def test_svg_background_cover_contain_fixed_fractional_and_repeat() -> None:
     (tiled,) = [c for c in page.display_list() if isinstance(c, DrawTiledImage)]
     assert isinstance(tiled.image, SvgImage)
     assert tiled.tile_size == renderer.Size(33.4, 25.6)
-    assert (33, 26) in tiled.image._cache
+    assert (34, 26) in tiled.image._cache
     assert _px(rgba_frac, 200, 16, 13) == (0x22, 0x66, 0xAA, 255)
-    assert _px(rgba_frac, 200, 16 + 33, 13 + 26) == (0x22, 0x66, 0xAA, 255)
+    assert _px(rgba_frac, 200, 184, 141) == (0x22, 0x66, 0xAA, 255)
 
 
 def test_list_style_image_content_url_and_responsive_picture() -> None:

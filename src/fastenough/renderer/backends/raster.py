@@ -107,7 +107,7 @@ from ..vector import (
 from ..vector.stroke import stroke_reach
 from ._borders import Painter, border_layers, normalize_side
 from ._effects import Effects
-from ._gradients import gradient_pixels
+from ._gradients import gradient_pixels, gradient_tiled_pixels
 from ._text_tt import (
     GlyphMaskCache,
     default_glyph_cache,
@@ -128,6 +128,150 @@ _GLYPH_SPAN_CACHE: dict[tuple[int, int, int, bool], _GlyphSpans] = {}
 
 def _snap(v: float) -> int:
     return math.floor(v + 0.5)
+
+
+def _is_whole_coord(v: float, snapped: int) -> bool:
+    return abs(v - snapped) <= 1e-6
+
+
+def _axis_tile_bilinear_taps(
+    p: int, f0: float, ft: float, fs: float, rep: bool, bw: int
+) -> tuple[tuple[int, float], ...]:
+    """Return ``((src_idx, weight), ...)`` for fractional tile sampling along one axis.
+
+    Measured against Chrome 158:
+    - A non-repeating axis without spacing snaps ``origin`` and ``tile_size``
+      to whole pixels and clamps to ``[0, bw - 1]``.
+    - A repeating axis without spacing wraps across the tile boundary
+      (Skia ``kRepeat``) at pixel centres ``p + 0.5``; tiles narrower than
+      1 px average 4 sub-pixel samples.
+    - An axis with positive spacing (``background-repeat: space``) uses
+      transparent outside ``[0, bw)`` (Skia ``kDecal``, encoded as index ``-1``).
+    """
+    if not rep and fs == 0.0:
+        t0 = _snap(f0)
+        tw = _snap(ft)
+        if tw <= 0 or p < t0 or p >= t0 + tw:
+            return ()
+        s = ((p - t0 + 0.5) / tw) * bw - 0.5
+        if s <= 0.0:
+            return ((0, 1.0),)
+        if s >= bw - 1:
+            return ((bw - 1, 1.0),)
+        i0 = int(s)
+        fx = s - i0
+        return ((i0, 1.0),) if fx == 0.0 else ((i0, 1.0 - fx), (i0 + 1, fx))
+    if rep and fs == 0.0:
+        d0 = p - f0
+        if ft >= 1.0:
+            u = (d0 + 0.5) % ft
+            s = (u / ft) * bw - 0.5
+            i0 = math.floor(s)
+            fx = s - i0
+            i0 %= bw
+            i1 = (i0 + 1) % bw
+            if fx == 0.0 or i0 == i1:
+                return ((i0, 1.0),)
+            return ((i0, 1.0 - fx), (i1, fx))
+        out: list[tuple[int, float]] = []
+        for k in range(4):
+            u = (d0 + (k + 0.5) * 0.25) % ft
+            s = (u / ft) * bw - 0.5
+            i0 = math.floor(s)
+            fx = s - i0
+            i0 %= bw
+            i1 = (i0 + 1) % bw
+            out.append((i0, 0.25 * (1.0 - fx)))
+            out.append((i1, 0.25 * fx))
+        return tuple(out)
+    step = ft + fs
+    c = p - f0 + 0.5
+    pad = ft / bw
+    k0 = math.floor((c - ft - pad) / step) if rep else 0
+    k1 = math.floor((c + pad) / step) if rep else 0
+    out_decal: list[tuple[int, float]] = []
+    for k in range(k0, k1 + 1):
+        u = c - k * step
+        s = (u / ft) * bw - 0.5
+        if s <= -1.0 or s >= bw:
+            continue
+        i0 = math.floor(s)
+        fx = s - i0
+        w0 = 1.0 - fx
+        w1 = fx
+        if w0 > 0.0:
+            out_decal.append((i0 if 0 <= i0 < bw else -1, w0))
+        if w1 > 0.0:
+            out_decal.append((i0 + 1 if 0 <= i0 + 1 < bw else -1, w1))
+    return tuple(out_decal)
+
+
+def _sample_fractional_tiled(
+    src_rgba: bytes,
+    bw: int,
+    bh: int,
+    fx0: float,
+    fy0: float,
+    ftw: float,
+    fth: float,
+    fsx: float,
+    fsy: float,
+    repeat_x: bool,
+    repeat_y: bool,
+    vx0: int,
+    vy0: int,
+    vx1: int,
+    vy1: int,
+    tick: Callable[[], object] | None = None,
+) -> bytes:
+    """Bilinearly sample ``src_rgba`` at fractional tile geometry over ``[vx0, vx1) x [vy0, vy1)``."""
+    w = vx1 - vx0
+    h = vy1 - vy0
+    if w <= 0 or h <= 0:
+        return b""
+    out = bytearray(w * h * 4)
+    xtaps = [
+        _axis_tile_bilinear_taps(px, fx0, ftw, fsx, repeat_x, bw)
+        for px in range(vx0, vx1)
+    ]
+    ytaps = [
+        _axis_tile_bilinear_taps(py, fy0, fth, fsy, repeat_y, bh)
+        for py in range(vy0, vy1)
+    ]
+    src_stride = bw * 4
+    row_stride = w * 4
+    for ry, yt in enumerate(ytaps):
+        if tick is not None and not ry & 15:
+            tick()
+        if not yt:
+            continue
+        row_off = ry * row_stride
+        for rx, xt in enumerate(xtaps):
+            if not xt:
+                continue
+            r_acc = g_acc = b_acc = a_acc = 0.0
+            for sy, wy in yt:
+                if sy < 0:
+                    continue
+                rbase = sy * src_stride
+                for sx, wx in xt:
+                    if sx < 0:
+                        continue
+                    p = rbase + sx * 4
+                    sa = src_rgba[p + 3]
+                    if sa:
+                        wa = sa * wx * wy
+                        r_acc += src_rgba[p] * wa
+                        g_acc += src_rgba[p + 1] * wa
+                        b_acc += src_rgba[p + 2] * wa
+                        a_acc += wa
+            if a_acc > 0.0:
+                dp = row_off + rx * 4
+                out[dp] = min(255, int(r_acc / a_acc + 0.5))
+                out[dp + 1] = min(255, int(g_acc / a_acc + 0.5))
+                out[dp + 2] = min(255, int(b_acc / a_acc + 0.5))
+                out[dp + 3] = min(255, int(a_acc + 0.5))
+    return bytes(out)
 
 
 def _glyph_spans(
@@ -1247,14 +1391,128 @@ class RasterBackend:
         if vx1 <= vx0 or vy1 <= vy0:
             return
 
-        if cmd.tile_size.width <= 0.0 or cmd.tile_size.height <= 0.0:
+        ftw = cmd.tile_size.width
+        fth = cmd.tile_size.height
+        if ftw <= 0.0 or fth <= 0.0:
             return
-        tw = max(1, _snap(cmd.tile_size.width))
-        th = max(1, _snap(cmd.tile_size.height))
+        fx0 = cmd.origin.x - ox
+        fy0 = cmd.origin.y - oy
+        fsx = max(0.0, cmd.spacing.width)
+        fsy = max(0.0, cmd.spacing.height)
+
+        tw = max(1, _snap(ftw))
+        th = max(1, _snap(fth))
+        tx0 = _snap(fx0)
+        ty0 = _snap(fy0)
+        sx = max(0, _snap(fsx))
+        sy = max(0, _snap(fsy))
+        is_whole = (
+            _is_whole_coord(fx0, tx0)
+            and _is_whole_coord(fy0, ty0)
+            and _is_whole_coord(ftw, tw)
+            and _is_whole_coord(fth, th)
+            and _is_whole_coord(fsx, sx)
+            and _is_whole_coord(fsy, sy)
+        )
+        max_cache_pixels = max(65_536, self.width * self.height * 2)
+
+        if not is_whole:
+            if not cmd.repeat_x:
+                vx0 = max(vx0, math.floor(fx0))
+                vx1 = min(vx1, math.ceil(fx0 + ftw))
+            if not cmd.repeat_y:
+                vy0 = max(vy0, math.floor(fy0))
+                vy1 = min(vy1, math.ceil(fy0 + fth))
+            if vx1 <= vx0 or vy1 <= vy0:
+                return
+            if type(cmd) is DrawGradient:
+                buf = gradient_tiled_pixels(
+                    cmd.gradient,
+                    fx0,
+                    fy0,
+                    ftw,
+                    fth,
+                    fsx,
+                    fsy,
+                    cmd.repeat_x,
+                    cmd.repeat_y,
+                    vx0,
+                    vy0,
+                    vx1,
+                    vy1,
+                    tick,
+                )
+            elif isinstance(cmd.image, SvgImage):
+                bw = max(1, math.ceil(ftw))
+                bh = max(1, math.ceil(fth))
+                if bw * bh <= max_cache_pixels:
+                    src = cmd.image.rasterize(
+                        bw, bh, path_rasterizer=self.path_rasterizer, tick=tick
+                    )
+                    buf = _sample_fractional_tiled(
+                        src,
+                        bw,
+                        bh,
+                        fx0,
+                        fy0,
+                        ftw,
+                        fth,
+                        fsx,
+                        fsy,
+                        cmd.repeat_x,
+                        cmd.repeat_y,
+                        vx0,
+                        vy0,
+                        vx1,
+                        vy1,
+                        tick,
+                    )
+                else:
+                    buf = b""
+            else:
+                img = cmd.image
+                if img.width <= 0 or img.height <= 0:
+                    return
+                buf = _sample_fractional_tiled(
+                    img.rgba,
+                    img.width,
+                    img.height,
+                    fx0,
+                    fy0,
+                    ftw,
+                    fth,
+                    fsx,
+                    fsy,
+                    cmd.repeat_x,
+                    cmd.repeat_y,
+                    vx0,
+                    vy0,
+                    vx1,
+                    vy1,
+                    tick,
+                )
+            if buf:
+                vw = vx1 - vx0
+                opaque_alpha = b"\xff" * vw
+                dst = self.rgba
+                dst_stride = self.width * 4
+                dst_x0 = vx0 * 4
+                row_bytes = vw * 4
+                for ry in range(vy1 - vy0):
+                    s_off = ry * row_bytes
+                    _blit_row(
+                        dst,
+                        (vy0 + ry) * dst_stride + dst_x0,
+                        buf[s_off : s_off + row_bytes],
+                        vw,
+                        opaque_alpha,
+                    )
+                return
+
         if type(cmd) is DrawGradient:
             gradient = cmd.gradient
-            scale_x = tw / cmd.tile_size.width
-            scale_y = th / cmd.tile_size.height
+            scale_x = tw / ftw
+            scale_y = th / fth
             if not (scale_x > 0.0 and scale_y > 0.0):
                 return
             key = (gradient, tw, th, (scale_x, scale_y))
@@ -1289,11 +1547,6 @@ class RasterBackend:
                     )
                 )
 
-        tx0 = _snap(cmd.origin.x - ox)
-        ty0 = _snap(cmd.origin.y - oy)
-        sx = max(0, _snap(cmd.spacing.width))
-        sy = max(0, _snap(cmd.spacing.height))
-
         if not cmd.repeat_x:
             vx0 = max(vx0, tx0)
             vx1 = min(vx1, tx0 + tw)
@@ -1309,7 +1562,6 @@ class RasterBackend:
         dst = self.rgba
         dst_stride = self.width * 4
         dst_x0 = vx0 * 4
-        max_cache_pixels = max(65_536, self.width * self.height * 2)
 
         # A gradient that shows only in part is computed for that part.
         if tw * th <= max_cache_pixels and (

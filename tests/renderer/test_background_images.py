@@ -330,3 +330,29 @@ def test_background_image_set_picks_an_option_and_scales_2x() -> None:
     assert loaded == ["a.png"]
     assert _pixel(buf, 2, 2) == (255, 0, 0, 255)
     assert _pixel(buf, 6, 2) != (255, 0, 0, 255)
+
+
+def test_fractional_tile_sizes_do_not_drift_across_repeats() -> None:
+    # 10x10 PNG: left 5px black, right 5px white. At 33.3px over 10 repeats,
+    # tile 9 spans [299.7, 333.0), so its midpoint is at x=316.35 (white > 316.35).
+    row = bytes([0, 0, 0, 255] * 5 + [255, 255, 255, 255] * 5)
+    png = encode_png(10, 10, row * 10)
+    html = """
+    <style>body { margin: 0; }</style>
+    <div style="width:360px;height:10px;background:url('https://ex/half.png') 0 0 / 33.3px 10px repeat-x;"></div>
+    <div style="width:360px;height:10px;background:linear-gradient(to right,#000 50%,#fff 50%) 0 0 / 33.3px 10px repeat-x;"></div>
+    <div style="width:100px;height:10px;background:linear-gradient(to right,#000 50%,#fff 50%) 0 0 / 40px 10px round no-repeat;"></div>
+    """
+    page = renderer.Page(dom.parse(html), viewport_width=360, loader=lambda _u: png)
+    buf = renderer.RasterBackend(360, 30)
+    page.paint(buf)
+
+    # Tile 9 of 33.3px starts at 299.7 and switches at 316.35 (snapped 33px would be 297..313.5).
+    assert _pixel(buf, 314, 5) == (0, 0, 0, 255)
+    assert _pixel(buf, 318, 5) == (255, 255, 255, 255)
+    assert _pixel(buf, 314, 15) == (0, 0, 0, 255)
+    assert _pixel(buf, 318, 15) == (255, 255, 255, 255)
+
+    # round 40px in 100px -> 3 tiles of 33.333px (tile 2 ends at 100, mid at 83.333).
+    assert _pixel(buf, 82, 25) == (0, 0, 0, 255)
+    assert _pixel(buf, 85, 25) == (255, 255, 255, 255)
