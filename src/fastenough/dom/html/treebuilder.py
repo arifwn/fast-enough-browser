@@ -25,12 +25,10 @@ handling so far.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
-from contextlib import nullcontext
 from itertools import islice
 
-from fastenough.utils.encoding import decode_with_bom, get_encoding
-from fastenough.utils.progress import ProgressEvent, _reporter, _stride
+from fastenough.utils.encoding import get_encoding
+from fastenough.utils.progress import _stride
 
 from ..elements import (
     PLAINTEXT_ELEMENTS,
@@ -56,7 +54,7 @@ from ..nodes import (
     Text,
     _create_element,
 )
-from .encoding import extract_charset_from_meta, sniff_encoding
+from .encoding import extract_charset_from_meta
 from .tokenizer import (
     Character,
     Doctype,
@@ -446,86 +444,6 @@ class _FormattingEntry:
         return _FormattingEntry(element, self.name, self.attributes)
 
 
-def parse(
-    html: str, *, progress: Callable[[ProgressEvent], object] | None = None
-) -> Document:
-    """Parse an HTML string into a ``Document``.
-
-    Every call uses a new builder, so this is safe to call from several threads.
-
-    ``progress`` is told how far it is (:mod:`fastenough.utils.progress`), as
-    ``parse-document`` work counted in characters. The parser does not know the
-    URL of the page, so the events have no ``resource``.
-    """
-    builder = _TreeBuilder()
-    reporter = _reporter(progress)
-    if reporter is None:
-        builder.run(Tokenizer(html))
-    else:
-        with reporter.start("parse-document", total=len(html)) as work:
-            builder.run(Tokenizer(html), work)
-    return builder.document
-
-
-def parse_bytes(
-    data: bytes | bytearray | memoryview,
-    *,
-    transport_encoding: str | None = None,
-    default_encoding: str = "windows-1252",
-    progress: Callable[[ProgressEvent], object] | None = None,
-) -> Document:
-    """Sniff the encoding of ``data`` and parse it into a ``Document``.
-
-    Follows HTML Standard §13.2.3: BOM sniffing (certain),
-    ``transport_encoding`` (certain), prescan of the first 1024 bytes
-    (tentative), and ``default_encoding`` (tentative). If a ``<meta>``
-    declaration encountered while confidence is tentative declares a
-    different encoding, the input is decoded and parsed once more with that
-    encoding as certain. Optional frameset-parent and autodetection steps
-    are not implemented.
-
-    ``progress`` is as for :func:`parse`, and the decoding of the bytes belongs
-    to the work. A second parse for another encoding is a second piece of work.
-    """
-    if not isinstance(data, (bytes, bytearray, memoryview)):
-        raise TypeError(
-            f"expected bytes, bytearray, or memoryview, not {type(data).__name__}"
-        )
-    reporter = _reporter(progress)
-    change = None
-    with _parse_work(reporter) as work:
-        encoding, confidence = sniff_encoding(
-            data,
-            transport_encoding=transport_encoding,
-            default_encoding=default_encoding,
-        )
-        text = decode_with_bom(data, encoding)
-        if work is not None:
-            work.step(0, len(text))
-        tentative = encoding if confidence == "tentative" else None
-        builder = _TreeBuilder(tentative_encoding=tentative)
-        try:
-            builder.run(Tokenizer(text), work)
-        except _ChangeEncoding as error:
-            # Not a failure: this piece of work ends here.
-            change = error
-    if change is not None:
-        encoding = change.encoding
-        with _parse_work(reporter) as work:
-            text = decode_with_bom(data, encoding)
-            if work is not None:
-                work.step(0, len(text))
-            builder = _TreeBuilder()
-            builder.run(Tokenizer(text), work)
-    builder.document.character_set = encoding
-    return builder.document
-
-
-def _parse_work(reporter):
-    """The ``parse-document`` work of ``reporter``, or nothing without one."""
-    return nullcontext() if reporter is None else reporter.start("parse-document")
-
-
 def parse_fragment(html: str, context: str | Element = "body") -> DocumentFragment:
     """Parse ``html`` as a fragment in ``context`` and return a ``DocumentFragment``.
 
@@ -703,6 +621,36 @@ class _ChangeEncoding(Exception):
 class _TreeBuilder:
     """One run of the tree construction stage. Create a new one per parse."""
 
+    __slots__ = (
+        "_drop_next_lf",
+        "_foreign_count",
+        "_formatting_counts",
+        "_open_element_set",
+        "_open_p_count",
+        "_open_template_count",
+        "_open_text",
+        "_open_text_parent",
+        "_open_text_pieces",
+        "_open_text_reference",
+        "_pending_table_text",
+        "_tentative_encoding",
+        "_top_foreign",
+        "active_formatting",
+        "document",
+        "form_element_pointer",
+        "foster_parenting",
+        "fragment_context_element",
+        "frameset_ok",
+        "head_element_pointer",
+        "insertion_mode",
+        "original_insertion_mode",
+        "paused",
+        "stack",
+        "stopped",
+        "template_insertion_modes",
+        "tokenizer",
+    )
+
     def __init__(self, fragment_context=None, *, tentative_encoding=None):
         self.document = Document()
         self._tentative_encoding = tentative_encoding
@@ -731,6 +679,8 @@ class _TreeBuilder:
         self.fragment_context_element = fragment_context
         self.tokenizer = None
         self.stopped = False
+        # Set to stop ``run_available`` after the current token.
+        self.paused = False
         # Whether the adjusted current node is a foreign element. It drives the
         # tree construction dispatcher and the tokenizer's CDATA flag, and is
         # updated by the stack helpers below. ``_foreign_count`` counts the
@@ -828,6 +778,33 @@ class _TreeBuilder:
             for token in tokenizer:
                 self._dispatch(token)
                 tokenizer.allow_cdata = self._top_foreign
+        self._dispatch(_EOF)
+        self._commit_text()
+
+    def run_available(self, tokenizer, work=None):
+        """Process the tokens of the input there is, for a chunked parse.
+
+        It stops where the tokenizer runs out of input or ``paused`` is set.
+        """
+        self.tokenizer = tokenizer
+        count = _stride(256) if work is not None else 0
+        left = count
+        tokenizer.allow_cdata = self._top_foreign
+        for token in tokenizer:
+            self._dispatch(token)
+            tokenizer.allow_cdata = self._top_foreign
+            if count:
+                left -= 1
+                if not left:
+                    left = count
+                    work.step(tokenizer._base + tokenizer._pos)
+            if self.paused:
+                break
+        if work is not None:
+            work.step(tokenizer._base + tokenizer._pos)
+
+    def finish(self):
+        """Process the end of the file."""
         self._dispatch(_EOF)
         self._commit_text()
 
@@ -1174,7 +1151,13 @@ class _TreeBuilder:
         self._open_text_reference = None
         data = "".join(pieces)
         if data:
-            text._data += data
+            # Holding the only reference lets CPython extend the string in
+            # place, so that a chunked parse, which commits after every
+            # chunk, stays linear in the length of one long Text node.
+            current = text._data
+            text._data = ""
+            current += data
+            text._data = current
 
     def _flush_text(self):
         """Commit the text run unless its Text node is still being extended.

@@ -8,6 +8,10 @@ the best of five runs.
 
     .venv/bin/python tools/bench_parse.py
     .venv/bin/python tools/bench_parse.py --tokenizer
+    .venv/bin/python tools/bench_parse.py --chunks
+
+``--chunks`` also feeds each input to ``dom.Parser`` in chunks of 1 byte, 1 KB
+and 64 KB.
 """
 
 import argparse
@@ -138,6 +142,11 @@ def main():
         action="store_true",
         help="also time the tokenizer on its own",
     )
+    parser.add_argument(
+        "--chunks",
+        action="store_true",
+        help="also time dom.Parser over chunks of 1, 1024 and 65536 bytes",
+    )
     args = parser.parse_args()
 
     from fastenough import dom
@@ -152,6 +161,21 @@ def main():
     for name, text in inputs.items():
         seconds = best_of(lambda text=text: dom.parse(text))
         report(f"dom.parse: {name}", text, seconds)
+
+    if args.chunks:
+        for size in (1, 1024, 65536):
+            for name, text in inputs.items():
+                data = text.encode("utf-8")
+                chunks = [data[i : i + size] for i in range(0, len(data), size)]
+
+                def run(chunks=chunks):
+                    parser = dom.Parser(transport_encoding="utf-8")
+                    for chunk in chunks:
+                        parser.feed_bytes(chunk)
+                    parser.close()
+
+                seconds = best_of(run, runs=1 if size == 1 else RUNS)
+                report(f"{size} B chunks: {name}", text, seconds)
 
     if args.tokenizer:
         for name, text in inputs.items():

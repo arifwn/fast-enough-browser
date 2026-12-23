@@ -354,6 +354,10 @@ _FAST_ATTRIBUTE_PATTERN = re.compile(
     rf"{_FAST_SINGLE_QUOTED_VALUE}|{_FAST_UNQUOTED_VALUE}))?"
 )
 
+# How much of the following input a refill takes, so that neither many small
+# chunks nor one large one costs more than the characters in it.
+_REFILL_SIZE = 1 << 16
+
 # Numeric character references in the C1 range are remapped, see "Numeric
 # character reference end state".
 _C1_REPLACEMENTS = {
@@ -476,12 +480,61 @@ class Tokenizer:
     may be changed before asking for the next token.
     """
 
+    __slots__ = (
+        "_base",
+        "_char_ref_buffer",
+        "_char_ref_code",
+        "_current",
+        "_doctype_name",
+        "_doctype_public_id",
+        "_doctype_system_id",
+        "_done",
+        "_final",
+        "_input",
+        "_more",
+        "_out",
+        "_pos",
+        "_reconsume",
+        "_skip_lf",
+        "_starved",
+        "_state",
+        "_stream_error_positions",
+        "_stream_errors",
+        "_text",
+        "allow_cdata",
+        "attr",
+        "attr_checked",
+        "comment_data",
+        "doctype",
+        "has_cdata_marker",
+        "last_start_tag",
+        "on_error",
+        "return_state",
+        "tag_attrs",
+        "tag_is_end",
+        "tag_name",
+        "tag_seen",
+        "tag_self_closing",
+        "temp_buffer",
+    )
+
     def __init__(self, text, on_error=None):
         if not isinstance(text, str):
             raise TypeError("text must be a string")
         self._input, self._stream_errors = _preprocess(text)
         self._stream_error_positions = sorted(self._stream_errors)
         self._pos = 0
+        # Input over several chunks (see "Input in chunks" below). Unless
+        # ``_final``, the end of the input is not the end of the file: the
+        # tokenizer stops there and can be given more. ``_more`` holds what
+        # follows ``_input``, as ``[text, start]`` pairs, ``_base`` counts the
+        # characters dropped from the front of ``_input`` and ``_starved`` is
+        # set while the iteration stopped for lack of input.
+        self._final = True
+        self._more = deque()
+        self._base = 0
+        self._starved = False
+        self._skip_lf = False
         self._current = _EOF
         self._reconsume = False
         self._out = deque()
@@ -537,6 +590,162 @@ class Tokenizer:
             )
         self._state = value.value
 
+    # Input in chunks, for dom.Parser. A tokenizer made by ``_open`` suspends
+    # where its input ends: iteration stops, all state stays, and the next
+    # iteration goes on once ``_append`` has added input.
+
+    @classmethod
+    def _open(cls, on_error=None):
+        """A tokenizer with no input yet, whose input is not known to end."""
+        tokenizer = cls("", on_error)
+        tokenizer._final = False
+        # A CDATA start marker may still arrive.
+        tokenizer.has_cdata_marker = True
+        return tokenizer
+
+    def _append(self, text):
+        """Add ``text`` after all the input there is."""
+        if not text:
+            return
+        if self._skip_lf and text[0] == "\n":
+            text = text[1:]
+        self._skip_lf = text.endswith("\r")
+        if "\r" in text:
+            text = text.replace("\r\n", "\n").replace("\r", "\n")
+        if text:
+            self._more.append([text, 0])
+            self._resume()
+
+    def _finish(self):
+        """The input ends where it ends now."""
+        self._final = True
+        self._resume()
+
+    def _resume(self):
+        if self._starved:
+            self._starved = False
+            self._done = False
+
+    def _starve(self):
+        self._starved = True
+        self._done = True
+
+    def _refill(self):
+        """Move some of the following input into ``_input``; False if none."""
+        more = self._more
+        if not more:
+            return False
+        pieces = []
+        length = 0
+        while more and length < _REFILL_SIZE:
+            entry = more[0]
+            text, start = entry
+            end = start + _REFILL_SIZE - length
+            if end >= len(text):
+                pieces.append(text[start:] if start else text)
+                length += len(text) - start
+                more.popleft()
+            else:
+                pieces.append(text[start:end])
+                length = _REFILL_SIZE
+                entry[1] = end
+        kept = self._input[self._pos :]
+        if self.on_error is not None:
+            self._move_stream_errors(kept, pieces)
+        self._base += self._pos
+        self._input = kept + "".join(pieces)
+        self._pos = 0
+        return True
+
+    def _move_stream_errors(self, kept, pieces):
+        """Keep the input stream errors at their positions across a refill."""
+        errors = {
+            index - self._pos: code
+            for index, code in self._stream_errors.items()
+            if index >= self._pos
+        }
+        offset = len(kept)
+        for piece in pieces:
+            for index, code in _preprocess(piece)[1].items():
+                errors[offset + index] = code
+            offset += len(piece)
+        self._stream_errors = errors
+        self._stream_error_positions = sorted(errors)
+
+    def _exhausted(self):
+        """Whether every character there is has been read."""
+        return self._pos >= len(self._input) and not self._more
+
+    def _push_insertion_point(self):
+        """Set the insertion point before the next input character.
+
+        Until :meth:`_pop_insertion_point`, the input is only what is appended
+        from now on. Returns what to give that method.
+        """
+        saved = (
+            self._input,
+            self._pos,
+            self._more,
+            self._final,
+            self._base,
+            self._skip_lf,
+        )
+        self._input = ""
+        self._pos = 0
+        self._more = deque()
+        self._final = False
+        self._base = 0
+        self._skip_lf = False
+        self._resume()
+        return saved
+
+    def _pop_insertion_point(self, saved):
+        """Put the input from before the insertion point back after what is left."""
+        left = self._input[self._pos :] + "".join(
+            text[start:] for text, start in self._more
+        )
+        inserted_lf = self._skip_lf
+        (
+            text,
+            pos,
+            self._more,
+            self._final,
+            self._base,
+            self._skip_lf,
+        ) = saved
+        if not left:
+            self._input = text
+            self._pos = pos
+            if inserted_lf and text.startswith("\n", pos):
+                self._pos += 1
+        else:
+            # Do not copy the rest of the document: it goes behind what is left.
+            if pos < len(text):
+                self._more.appendleft([text, pos])
+            self._input = left
+            self._pos = 0
+        self._resume()
+
+    def _need_more(self, length, is_prefix):
+        """Whether to wait before looking ``length`` characters ahead.
+
+        The current character is the last one read. It waits only while what
+        there is still is a proper prefix that ``is_prefix`` accepts, and then
+        the current character is read again.
+        """
+        start = self._pos - 1
+        if len(self._input) - start >= length:
+            return False
+        if self._final and not self._more:
+            return False
+        if not is_prefix(self._input[start:]):
+            return False
+        self._pos = start
+        self._reconsume = False
+        if not self._refill():
+            self._starve()
+        return True
+
     # Iteration
 
     def __iter__(self):
@@ -571,6 +780,12 @@ class Tokenizer:
                 return
 
         if self._pos >= len(self._input):
+            if self._more:
+                self._refill()
+                return
+            if not self._final:
+                self._starve()
+                return
             self._current = _EOF
             handlers[state_value](self, _EOF)
             return
@@ -1376,6 +1591,10 @@ class Tokenizer:
     # 13.2.5.42 Markup declaration open state
 
     def _markup_declaration_open_state(self, char):
+        if (not self._final or self._more) and self._need_more(
+            7, _is_declaration_prefix
+        ):
+            return
         text = self._input
         start = self._pos - 1
         if text.startswith("--", start):
@@ -1610,6 +1829,10 @@ class Tokenizer:
             self._emit_doctype()
             self._emit_eof()
         else:
+            if (not self._final or self._more) and self._need_more(
+                6, _is_keyword_prefix
+            ):
+                return
             keyword = char + self._input[self._pos : self._pos + 5]
             if keyword.lower() == "public":
                 self._pos += 5
@@ -1946,6 +2169,10 @@ class Tokenizer:
     def _named_character_reference_state(self, char):
         # Only the next MAX_NAMED_REFERENCE_LENGTH characters can take part in
         # the longest match, so do not copy the rest of the input here.
+        if (not self._final or self._more) and self._need_more(
+            MAX_NAMED_REFERENCE_LENGTH, _is_reference_prefix
+        ):
+            return
         remaining = (
             char + self._input[self._pos : self._pos + MAX_NAMED_REFERENCE_LENGTH - 1]
         )
@@ -2272,6 +2499,35 @@ _RUN_APPENDERS_BY_VALUE = [None] * (len(State) + 1)
 for _state, _appender in _RUN_APPENDERS.items():
     _RUN_APPENDERS_BY_VALUE[_state.value] = _appender
 del _state, _appender
+
+
+def _is_declaration_prefix(text):
+    return (
+        "--".startswith(text)
+        or "doctype".startswith(text.lower())
+        or "[CDATA[".startswith(text)
+    ) and len(text) < 7
+
+
+def _is_keyword_prefix(text):
+    lower = text.lower()
+    return "public".startswith(lower) or "system".startswith(lower)
+
+
+_reference_prefixes = None
+
+
+def _is_reference_prefix(text):
+    """Whether ``text`` is a proper prefix of a named character reference."""
+    global _reference_prefixes
+    prefixes = _reference_prefixes
+    if prefixes is None:
+        prefixes = _reference_prefixes = frozenset(
+            name[:length]
+            for name in NAMED_CHARACTER_REFERENCES
+            for length in range(1, len(name))
+        )
+    return text in prefixes
 
 
 def _preprocess(text):

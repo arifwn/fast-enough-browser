@@ -24,7 +24,8 @@ from .events import (
     MouseEvent,
     fire_event,
 )
-from .html.treebuilder import parse, parse_bytes, parse_fragment
+from .html.parser import Parser, parse, parse_bytes
+from .html.treebuilder import parse_fragment
 from .mutation import (
     MutationObserver,
     MutationRecord,
@@ -84,6 +85,7 @@ __all__ = [
     "Node",
     "NotSupportedError",
     "ParentNode",
+    "Parser",
     "SelectorError",
     "TemplateElement",
     "Text",

@@ -496,6 +496,67 @@ def decode(data: bytes | bytearray | memoryview, encoding: str) -> str:
     )
 
 
+class _SingleByteDecoder:
+    """The incremental decoder of an encoding that needs no state."""
+
+    def __init__(self, table: str) -> None:
+        self._table = table
+
+    def decode(self, data: bytes, final: bool = False) -> str:
+        return codecs.charmap_decode(data, "strict", self._table)[0]
+
+
+class _ReplacementDecoder:
+    """``replacement`` decodes any input to one U+FFFD."""
+
+    def __init__(self) -> None:
+        self._done = False
+
+    def decode(self, data: bytes, final: bool = False) -> str:
+        if self._done or not len(data):
+            return ""
+        self._done = True
+        return "\ufffd"
+
+
+class _BufferedDecoder:
+    """Decodes everything at the end, for a codec that cannot resume.
+
+    CPython's ISO-2022-JP incremental decoder raises on some input ("pending
+    buffer overflow").
+    """
+
+    def __init__(self, encoding: str) -> None:
+        self._encoding = encoding
+        self._data = bytearray()
+
+    def decode(self, data: bytes, final: bool = False) -> str:
+        self._data += data
+        return decode(self._data, self._encoding) if final else ""
+
+
+def incremental_decoder(encoding: str):
+    """A decoder of ``encoding`` for input that comes in chunks.
+
+    Its ``decode(data, final=False)`` returns the text of ``data``, and the
+    chunks of a whole input decode to what :func:`decode` returns for it, the
+    last one given ``final=True``. ``encoding`` is as for :func:`decode`, and a
+    BOM is not stripped.
+    """
+    canonical = encoding if encoding in _ENCODING_LABELS else get_encoding(encoding)
+    if canonical is None:
+        raise ValueError(f"unknown encoding: {encoding!r}")
+    if canonical == "replacement":
+        return _ReplacementDecoder()
+    table = _SINGLE_BYTE_TABLES.get(canonical)
+    if table is not None:
+        return _SingleByteDecoder(table)
+    if canonical == "ISO-2022-JP":
+        return _BufferedDecoder(canonical)
+    errors = _ERROR_HANDLERS.get(canonical, "replace")
+    return codecs.getincrementaldecoder(_PYTHON_CODECS[canonical])(errors)
+
+
 def decode_with_bom(
     data: bytes | bytearray | memoryview, fallback_encoding: str = "UTF-8"
 ) -> str:
