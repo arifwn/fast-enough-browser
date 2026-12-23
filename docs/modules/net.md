@@ -47,28 +47,44 @@ loader = session.loader(response.url)  # for renderer.Page and css
 
 `NetworkError` is the base of every failure. `renderer` and `css` never import `net`: they take the loader.
 
-## Internal structure (planned)
+## Internal structure
 
 ```
 fastenough/net/
   __init__.py
-  request.py, response.py
-  session.py         redirects, cookies, cache, scheme dispatch
-  schemes/           http.py, file.py, data.py, about.py
-  cookies.py
-  cache.py
+  errors.py, headers.py, request.py, response.py
+  context.py         limits and progress of one fetch, given to handlers
+  session.py         scheme dispatch, redirects, the loader and its policy
+  _url.py            cleaning up URLs
+  schemes/           http.py, _decode.py, file.py, data.py, about.py
 ```
+
+`cookies.py` and `cache.py` come with step 2.
 
 ## Current state
 
-Does not exist.
+Step 1 exists ([ADR 0035](../adr/0035-fetching-with-net.md)): `http:`, `https:`, `file:`, `data:` and `about:blank`, redirects, `gzip` and `deflate`, limits and time limits, progress and cancellation, and the loader for `renderer.Page`. `tools/render.py` takes a web URL. `tools/bench_net.py` times a 10 MB body from a local server (about 1,500 MB/s plain, 750 MB/s chunked and 230 MB/s gzipped on the development machine).
 
 ## Roadmap
 
-1. `file:`, `data:` and `http(s):` fetching with redirects and decoding, enough for the headless renderer to load real pages.
+1. `file:`, `data:` and `http(s):` fetching with redirects and decoding, enough for the headless renderer to load real pages. **Done.**
 2. Cookies and in-memory cache.
 3. Concurrent subresource loading.
 4. Disk cache and security policies.
+
+### Step 1 gaps
+
+- No cookies, cache or keep-alive. Every subresource costs a TCP and TLS handshake, one after another.
+- No proxies, HTTP authentication (a URL with a user name is refused), `Referer`, `br` or `zstd`.
+- No CORS, mixed content or private network checks.
+- Host names are encoded with IDNA 2003, and URL cleaning is not the whole URL Standard parser (IPv4 in other notations, for one, is left to the resolver).
+- At most 100 response header fields (`http.client`).
+- A name lookup is not bounded in time, and a connection attempt or the sending of a large request body is only cancelled by its timeout.
+- An exception of a callback given to `Session.loader` itself, other than `ProgressCancelled`, is recorded by the engine as a failed load.
+- A redirected style sheet resolves its relative URLs against the URL that was asked, because `Resource` has no final URL.
+- The loader refuses an image with a status outside 200 to 299, where a browser shows its body.
+- `file:` on Windows is not tested.
+- `tools/render.py` parses a document of any type as HTML, and loads local files' subresources from disk only.
 
 ## Open questions
 

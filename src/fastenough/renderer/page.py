@@ -322,6 +322,9 @@ class Page:
                     raw, mime_type = _image_payload(self._loader(resolved), resolved)
                     failure = None
                 except Exception as error:  # noqa: BLE001 - a broken image is data
+                    # ``net`` reports from inside the loader.
+                    if reporter is not None:
+                        reporter.check(error)
                     failure = error
                 if failure is not None:
                     self._finish_image(resolved, None, failure, work)

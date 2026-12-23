@@ -1791,6 +1791,8 @@ def _fetch(resolved, loader, budget, reporter):
         try:
             loaded = _unwrap_resource(loader(resolved))
         except Exception as error:  # noqa: BLE001 - a load failure is data
+            # ``net`` reports from inside the loader.
+            reporter.check(error)
             loaded = error
         if isinstance(loaded, BaseException):
             problem = loaded

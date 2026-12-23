@@ -46,9 +46,10 @@ One `NetworkError`, with `FetchTimeoutError`, `TooManyRedirectsError`, `TooLarge
 - Redirects follow the Fetch Standard: at most 20; 301 and 302 turn a `POST` into a `GET`, 303 everything but `GET` and `HEAD`; the body and its headers go with it; `Authorization` and `Cookie` are dropped when the origin changes; `Location` is resolved against the current URL; a fragment is carried over; only `http:` and `https:` may be redirected to.
 - Ports that the Fetch Standard blocks are refused.
 - Requests send `User-Agent`, `Accept`, `Accept-Language` and `Accept-Encoding: gzip, deflate`. The default `User-Agent` is `fastenough/<version>`: a product token with no system details. See "User-Agent" below.
-- Bodies may be chunked, have a `Content-Length` or end when the server closes. `gzip`, `x-gzip` and `deflate` (zlib or raw) are decoded as they arrive; `br`, `zstd` and `compress` are errors, and other values are ignored. A body cut short is an error.
+- Bodies may be chunked, have a `Content-Length` or end when the server closes. `gzip`, `x-gzip` and `deflate` (zlib or raw) are decoded as they arrive; `br`, `zstd` and `compress` are errors, and other values are ignored. A body cut short is an error. A `gzip` body may have up to 1,000 members, and bytes after the last one are ignored.
 - `max_body` (64 MiB by default) bounds the body as sent and as decoded, so a compression bomb stops at the limit. A larger `Content-Length` is refused before anything is read.
 - Headers are bounded by the limits of `http.client` (64 KiB a line, 100 fields).
+- Each address a name resolves to is tried in turn, and the failure of the first one is reported.
 - Three time limits: connecting (30 s), waiting for the next bytes (60 s) and the whole fetch with its redirects (300 s). The socket is waited on in slices of a tenth of a second, so a server that sends a byte a second meets the overall limit and a silent one can still be cancelled.
 
 ### Progress
@@ -73,11 +74,20 @@ A fetch is one `fetch` work item naming the URL. It advances by the bytes of eac
 
 ## User-Agent
 
-(To be measured in phase 4.)
+Measured on 2026-12-24, one fetch each, the default `fastenough/0.5.0` against a Chrome 158 on Linux string:
+
+| Page | Default | Chrome |
+| --- | --- | --- |
+| Google Search (`/search?q=web+browser`) | 200, 94,860 bytes, a page that asks for JavaScript, no results | 200, 96,071 bytes, the same |
+| Wikipedia main page | 200, 263,400 bytes, 681 links | identical |
+| YouTube | 200, 911,775 bytes, a script application | 200, 917,635 bytes, the same |
+
+Claiming to be Chrome changes nothing on these, and it would promise what the engine cannot do. The honest product token stays the default. Google Search needs scripts either way.
 
 ## Consequences
 
 - The command line renderer can load live pages, and library users get a small fetching client with limits that hold against hostile servers.
-- Looking up a host name cannot be bounded or cancelled with the standard library.
+- Looking up a host name cannot be bounded or cancelled with the standard library, and neither can a single connection attempt be cancelled before its timeout.
+- With `http.client`'s limit of 100 header fields, a response that a browser accepts can be refused.
 - A page with many subresources loads one at a time, with a TCP and TLS handshake each, until step 3.
 - `Resource` carries no final URL, so relative URLs in a redirected style sheet resolve against the URL that was asked.

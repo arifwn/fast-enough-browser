@@ -300,6 +300,22 @@ sys.stdout.buffer.write(terminal.encode_kitty(buf.to_image(), columns=80, rows=3
 
 From the command line: `python tools/render.py page.html --text --images braille --ansi 256`, or `--terminal kitty` (`iterm2`, `sixel`), or `--terminal kitty --pixel` for one picture of the page.
 
+### Render a live page
+
+`fastenough.net` fetches the document and its stylesheets and images. A web page cannot read your local files through them.
+
+```py
+from fastenough import dom, net, renderer
+
+session = net.Session()
+response = session.fetch("https://example.com/")
+document = dom.parse_bytes(response.body, transport_encoding=response.charset)
+page = renderer.Page(document, url=response.url, loader=session.loader(response.url))
+print(renderer.TextBackend(columns=72).render(page).to_string())
+```
+
+Or from a checkout: `python tools/render.py https://example.com/ --png page.png --progress`.
+
 ## What is not there yet
 
 - Image formats other than PNG, JPEG, GIF, WebP and SVG; animation
@@ -308,7 +324,7 @@ From the command line: `python tools/render.py page.html --text --images braille
 - Grid `subgrid`, vertical writing modes, fragmentation (paged output)
 - Interactive form controls (typing, focus, clicking, opening a list or a picker)
 - JavaScript engine (`js`). The parser already has the hooks one needs: `dom.Parser(host=...)` stops at scripts, and `Document.write` works from them. DOM events and `MutationObserver` are there too.
-- Networking (`net`)
+- Cookies, an HTTP cache and concurrent loading (`net` fetches one resource at a time)
 - A sandbox. The engine runs inside your process, so treat pages you do not trust with care. Text output is safe to print to a terminal since 0.4.0
 
 The `feb` command and platform UI shells (`terminal`, `gnome`, `macos`, `windows`, `android`) are placeholders that print `"not implemented yet"`.

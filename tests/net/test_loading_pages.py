@@ -6,7 +6,10 @@ import sys
 import zlib
 from pathlib import Path
 
+import pytest
+
 from fastenough import dom, net, renderer
+from fastenough.utils.progress import ProgressCancelled
 
 TOOL = Path(__file__).parents[2] / "tools" / "render.py"
 
@@ -108,3 +111,38 @@ def test_render_tool_errors(server, tmp_path):
     assert "HTTP status 500" in shown.stderr
     assert "parsed as HTML" in shown.stderr
     assert "oops" in shown.stdout
+
+
+@pytest.mark.parametrize("error", [ProgressCancelled, RuntimeError])
+def test_cancel_at_every_report_of_a_page(
+    server, tmp_path, make_events, every_report, error
+):
+    _site(server, tmp_path)
+    session = net.Session()
+    response = session.fetch(server.url + "/")
+    document = dom.parse_bytes(response.body, transport_encoding=response.charset)
+
+    def render(progress):
+        page = renderer.Page(
+            document,
+            url=response.url,
+            loader=session.loader(response.url),
+            progress=progress,
+        )
+        return renderer.TextBackend().render(page).to_string()
+
+    expected = render(None)
+    number = 1
+    while True:
+        events = make_events(cancel_at=number, error=error)
+        try:
+            assert render(events) == expected
+        except error as raised:
+            assert raised is events.raised  # noqa: PT017
+            number += 1
+        else:
+            # A swallowed exception would end up here too.
+            assert events.raised is None
+            break
+        assert number < 2000
+    assert number > 20

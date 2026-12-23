@@ -210,6 +210,28 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | `date_to_ms`, `month_to_number`, `week_to_ms`, `time_to_ms`, `local_datetime_to_ms` | Canonical numeric conversions (milliseconds / months from epoch) for parsed HTML temporal tuples. | 0.x |
 | `parse_step`, `snap_to_step`, `has_step_mismatch` | Decimal `step` parsing, range value snapping (`renderer/forms.py`) and step-mismatch checks (`css/_states.py`). | 0.x |
 
+## `fastenough.net`
+
+Fetching documents and subresources ([ADR 0035](adr/0035-fetching-with-net.md)). The API is synchronous.
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `Session` | `Session(user_agent=..., accept_language=..., ssl_context=None, timeouts=None, max_body=...)`: `fetch(request_or_url, progress=None)`, `loader(document_url, progress=None)`, `register_scheme(scheme, handler)`. | 0.x |
+| `Request` | `Request(url, method="GET", headers=..., body=None, redirect="follow", timeouts=None, max_body=None)`. Frozen. | 0.x |
+| `Response` | `url`, `status`, `status_text`, `headers`, `body`, `url_list`, `ok`, `redirected`, `content_type`, `charset`. Frozen. | 0.x |
+| `Headers` | A read-only, case-insensitive mapping that keeps order and repeats: `get_all(name)`, `multi_items()`. | 0.x |
+| `Timeouts` | `Timeouts(connect=30, idle=60, total=300)`, in seconds. | 0.x |
+| `SchemeHandler`, `FetchContext` | A handler is `handler(request, context) -> Response`; the context has `timeouts`, `max_body`, `remaining()`, `check_size()`, `expect()`, `received()`, `tick()`. | 0.x |
+| `NetworkError` | The base of `FetchTimeoutError`, `TooManyRedirectsError`, `TooLargeError`, `TLSError`, `RefusedError`, `DecodeError` and `HTTPStatusError`. `url` is the URL that failed. | 0.x |
+| `DEFAULT_USER_AGENT`, `DEFAULT_ACCEPT`, `DEFAULT_MAX_BODY`, `MAX_REDIRECTS` | The defaults and limits. | 0.x |
+
+## `fastenough.utils.data_url`
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `parse_data_url` | The Fetch Standard's `data:` URL processor; raises `ValueError`. | 0.x |
+| `DataURL` | Its result: `mime_type`, `body`, `declared`. | 0.x |
+
 ## `fastenough.utils.resource`
 
 | Name | Description | Stability |
@@ -235,7 +257,7 @@ What the engine is doing while a call runs, and a way to stop it ([ADR 0020](adr
 | `ProgressCancelled` | Raised by a callback to stop the call that is running. A `BaseException`. | 0.x |
 | `ProgressLog` | A callback that keeps finished work: `ProgressLog(forward=None)`, `entries`, `slowest(count=10)`. Each entry has `work`, `resource`, `id`, `parent`, `elapsed`, `own`, `error`. | 0.x |
 
-The keyword `progress=None` is taken by `dom.parse`, `dom.parse_bytes`, `dom.Parser`, `css.document_stylesheets`, `css.parse_stylesheet` and `renderer.Page`, which pass it a `ProgressEvent`. `renderer.decode_image`, `decode_png`, `decode_jpeg`, `decode_gif` and `decode_webp` take a different function, `progress(done, total)`, and `DecodeRequest.progress` hands it to a decoder.
+The keyword `progress=None` is taken by `dom.parse`, `dom.parse_bytes`, `dom.Parser`, `css.document_stylesheets`, `css.parse_stylesheet`, `renderer.Page`, `net.Session.fetch` and `net.Session.loader`, which pass it a `ProgressEvent`. `renderer.decode_image`, `decode_png`, `decode_jpeg`, `decode_gif` and `decode_webp` take a different function, `progress(done, total)`, and `DecodeRequest.progress` hands it to a decoder.
 
 ## `fastenough.renderer`
 

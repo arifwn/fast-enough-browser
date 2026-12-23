@@ -385,3 +385,20 @@ def test_cancel_at_every_report(server, session, make_events, every_report, erro
         number += 1
         assert number < 1000
     assert number > 3
+
+
+def test_the_failure_of_the_first_address_is_reported(monkeypatch, session):
+    import socket
+
+    class Fails(socket.socket):
+        def connect(self, address):
+            raise TimeoutError if address[1] == 1001 else OSError("unreachable")
+
+    addresses = [
+        (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", port))
+        for port in (1001, 1002)
+    ]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: addresses)
+    monkeypatch.setattr(socket, "socket", Fails)
+    with pytest.raises(net.FetchTimeoutError):
+        session.fetch("http://two.example/")

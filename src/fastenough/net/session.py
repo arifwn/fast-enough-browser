@@ -129,7 +129,10 @@ class Session:
 
         When the caller reports a ``fetch`` around the call, as ``Page`` and
         ``css`` do with their own ``progress``, the bytes are added to it.
-        ``progress`` here is for calls without one.
+        ``progress`` here is for calls without one. Then only
+        ``ProgressCancelled`` stops the engine: it cannot tell any other
+        exception of this callback from a failed load, so give it the
+        callback instead where possible.
         """
         document_scheme = None if document_url is None else scheme_of(document_url)
 

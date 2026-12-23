@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`fastenough.net`:** fetches `http:`, `https:`, `file:`, `data:` and `about:blank`, with redirects, `gzip` and `deflate`, size and time limits, progress and cancellation, and a loader for `renderer.Page` that keeps web pages away from local files.
+- `tools/render.py` renders web URLs.
+- `utils.data_url`, the Fetch Standard's `data:` URL processor.
+
+### Changed
+
+- `data:` URLs follow the Fetch Standard: `data:base64,...` is no longer read as base64.
+
 ## [0.5.0] - 2026-12-24
 
 ### Added

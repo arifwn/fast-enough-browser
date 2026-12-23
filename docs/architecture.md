@@ -33,7 +33,7 @@ All modules live under the single `fastenough` package (see [ADR 0004](adr/0004-
 | `fastenough.utils` | Small shared helpers (e.g. URL handling, encoding detection) used by two or more modules. | stdlib |
 | `fastenough.css` | CSS tokenizer and parser, selector engine, cascade, computed values, user-agent stylesheet. | stdlib, `utils` |
 | `fastenough.dom` | HTML parser, DOM node tree, DOM operations, events model, serialization. | stdlib, `utils`, `css.selectors` |
-| `fastenough.net` | Fetching: `http(s):`, `file:`, `data:` schemes, redirects, cookies, cache. | stdlib, `utils` |
+| `fastenough.net` | Fetching: `http(s):`, `file:`, `data:` schemes, redirects; cookies and cache later. See [ADR 0035](adr/0035-fetching-with-net.md). | stdlib, `utils` |
 | `fastenough.js` | Engine-agnostic API (`js.api`) and the pure Python JavaScript engine. Optional native engine backends. | stdlib, `utils`. Native backends: their engine binding, behind an extra. |
 | `fastenough.webapi` | Bindings that expose `dom`, `net`, timers, `console`, etc. to any engine through `js.api`. | `dom`, `css`, `net`, `js.api`, `utils` |
 | `fastenough.renderer` | Style resolution, layout, painting to a display list, output backends. | stdlib, `utils`, `dom`, `css` |

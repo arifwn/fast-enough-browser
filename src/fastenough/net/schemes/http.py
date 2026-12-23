@@ -30,7 +30,7 @@ from ..errors import (
 from ..headers import Headers
 from ..request import Request
 from ..response import Response
-from ._decode import decoders_for
+from ._decode import Decoder, decoders_for
 
 __all__ = ["REDIRECT_STATUSES", "HTTPScheme"]
 
@@ -125,7 +125,8 @@ def _connect(
             raise
         except OSError as error:
             sock.close()
-            failure = error
+            # The first address is the preferred one, so its failure says most.
+            failure = failure or error
         except BaseException:
             sock.close()
             raise
@@ -208,6 +209,15 @@ def _until_closed(fp: io.BufferedReader) -> Iterator[bytes]:
         yield data
 
 
+def _decode(data: bytes, decoders: list[Decoder]) -> Iterator[bytes]:
+    """``data`` through every coding, a piece at a time."""
+    if not decoders:
+        yield data
+        return
+    for piece in decoders[0].feed(data):
+        yield from _decode(piece, decoders[1:])
+
+
 def _read_body(fp: io.BufferedReader, headers: Headers, context: FetchContext) -> bytes:
     decoders = decoders_for(headers.get_all("content-encoding"), context)
     if _chunked(headers):
@@ -226,10 +236,7 @@ def _read_body(fp: io.BufferedReader, headers: Headers, context: FetchContext) -
         context.check_size(wire)
         context.remaining()
         context.received(len(piece))
-        decoded = [piece]
-        for decoder in decoders:
-            decoded = [out for data in decoded for out in decoder.feed(data)]
-        for data in decoded:
+        for data in _decode(piece, decoders):
             size += len(data)
             context.check_size(size)
             body.append(data)

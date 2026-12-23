@@ -12,6 +12,9 @@ __all__ = ["Decoder", "decoders_for"]
 
 _PIECE = 1 << 16
 _MAX_CODINGS = 5
+# Each member costs a copy of what follows it, so a server sending millions of
+# empty ones would keep the client busy.
+_MAX_MEMBERS = 1000
 # Codings a browser knows and this client does not.
 _UNSUPPORTED = frozenset({"br", "compress", "x-compress", "zstd"})
 
@@ -71,6 +74,8 @@ class Decoder:
                 data = inflate.unused_data
                 self._inflate = None
                 self._members += 1
+                if self._members > _MAX_MEMBERS:
+                    raise DecodeError(f"over {_MAX_MEMBERS} gzip members")
                 self._done = not self._gzip
 
     def finish(self) -> None:
