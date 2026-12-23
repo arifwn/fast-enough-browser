@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-24
+
 ### Added
 
 - **Counters:** `counter()`, `counters()`, `counter-reset`, `counter-increment` and `counter-set` work in `content` and `::marker`, with the predefined counter styles of CSS Counter Styles 3 (roman, alphabetic, Greek, Armenian, Georgian, Hebrew, the Indic and other digit sets, the Japanese kana, the CJK ones and the bullets). List markers use the same formatter, so `list-style-type` now covers all of them, and `list-style-type: "<string>"` shows its string.
@@ -15,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Sizing keywords on flex and grid items:** `min-content`, `max-content` and `fit-content` in `width`, `min-width` and `max-width` now take effect.
 - **Inline text CSS:** `vertical-align` on inline content, `letter-spacing` and `word-spacing`, `white-space-collapse`, `text-wrap` (with `balance`), `text-overflow: ellipsis` and `-webkit-line-clamp`. `DrawText.letter_spacing`.
 - **WebP images:** a pure Python decoder for lossy, lossless and transparent WebP, and the first frame of an animated one. `decode_webp`, `WebpDecoder`. Pages show WebP images and choose `<source type="image/webp">`.
+- **Painting:** all border styles, `border-radius` and outlines; linear, radial and conic gradients; `box-shadow`, `text-shadow` and `background-clip: text`; rounded `overflow` clips; `opacity` on whole stacking contexts; 2D transforms. Images and gradients in `content` and `list-style-image`. They are drawn by an anti-aliased path filler (`renderer.vector`, replaceable through `RasterBackend(path_rasterizer=...)`).
+- **SVG:** inline `<svg>` is drawn (shapes, paths, `viewBox`, `preserveAspectRatio`, `<g>`, `<use>`, `<symbol>`, fill, stroke and dashes), and SVG files are images everywhere other images are (`<img>`, backgrounds, `content`, `list-style-image`, `srcset`), isolated as in browsers: no scripts and no external loads. The SVG presentation attributes and properties (`fill`, `stroke`, `cx`, `d: path()` and the others) are in the cascade, with unitless lengths where Chrome accepts them.
+- **Fonts:** TrueType and WOFF 1.0 parsing (`VectorFont`), a measurer for one font (`TrueTypeMeasurer`), an index of the installed fonts (`SystemFontSource`, behind the replaceable `FontSource` protocol), CSS Fonts 4 matching with per-character fallback (`FontMatcher`), and `MatchingMeasurer`, which lays text out and draws it anti-aliased with the matched faces, synthetic bold and oblique included. Opt in with `Page(fonts=...)` or `tools/render.py --fonts system`.
+- **Container queries** (`@container`, size and style queries, container units) and size containment, in the cascade and in layout.
+- **`@scope`**, with scope proximity in the cascade.
+- **Quirks mode** in values (hashless colours, unitless lengths) and selectors, and the form validity pseudo-classes (`:valid`, `:invalid`, `:in-range` and the others) as Chrome computes them.
+- **DOM events:** `add_event_listener`, `dispatch_event`, `Event`, `CustomEvent`, `MouseEvent`, `AbortController` and `AbortSignal`, following the DOM Standard's dispatch, and `MutationObserver`.
+- **Incremental parsing and script hooks:** `dom.Parser` takes HTML in chunks, as text or bytes, with the same result as `dom.parse`. With a `ScriptHost` it prepares scripts, stops at blocking ones, runs deferred ones before `DOMContentLoaded`, and supports `Document.write`, `Document.ready_state` and `readystatechange`, so a JavaScript engine can be plugged in.
 
 ### Changed
 
@@ -23,6 +33,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ComputedStyle` has no `white-space` key any more: read `white-space-collapse` and `text-wrap-mode`. `white-space` still parses, as their shorthand.
 - `text-overflow: fade` and `fade()` are rejected, since nothing draws them.
 - A `Surface` that draws its own text should honour `DrawText.letter_spacing`.
+- Pages look different than in 0.4.0: borders, gradients, shadows, rounded corners, transforms, inline SVG and SVG images are now drawn.
+- `StyleResolver` computes `font-size: medium` to 13px for a lone `monospace` family, as browsers do. `Page` keeps 16px while it uses the bitmap font.
+- `dom.parse` and `dom.parse_bytes` are built on `dom.Parser`; their results are unchanged.
+
+### Fixed
+
+- Removing many children from the end of an element was quadratic; it is linear now.
+- Matching cost in no-quirks documents went back to what it was before quirks mode, and `:has(:scope ...)` inside `@scope` is linear.
 
 ## [0.4.0] - 2026-12-14
 

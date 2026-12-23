@@ -170,9 +170,11 @@ except ProgressCancelled:
 
 ### Render a web page to PNG
 
-The layout engine covers block and inline layout, floats, positioning (`relative`, `absolute`, `fixed`, `sticky`) with `z-index` stacking, flexbox, tables and CSS grid, HTML presentational attributes such as `bgcolor`, `width` and `<center>`, and form controls (text inputs, buttons, check boxes, radio buttons, `<select>`, `<textarea>`, file, range and color inputs, `<progress>` and `<meter>`), drawn in the state their attributes describe, and a `<legend>` on the border of its `<fieldset>`.
+The layout engine covers block and inline layout, floats, positioning (`relative`, `absolute`, `fixed`, `sticky`) with `z-index` stacking, flexbox, tables and CSS grid, HTML presentational attributes such as `bgcolor`, `width` and `<center>`, and form controls (text inputs, buttons, check boxes, radio buttons, `<select>`, `<textarea>`, file, range and color inputs, `<progress>` and `<meter>`), drawn in the state their attributes describe, and a `<legend>` on the border of its `<fieldset>`. Painting covers backgrounds and gradients, all border styles with rounded corners, outlines, box and text shadows, `opacity`, 2D transforms and inline `<svg>`.
 
-`Page` takes a `loader`, a function that returns the bytes of a URL (or `None` when it cannot). The page uses it for `<link rel="stylesheet">` sheets and `<img>` images (PNG, JPEG, GIF and WebP, the first frame of an animation; `srcset` and `<picture>` choose which one); `data:` URLs are decoded without it. `fastenough` never touches the network on its own, so the loader decides where files come from: a dictionary, a directory, a cache, or HTTP.
+Text uses the bundled Spleen bitmap font by default, so the output is the same on every machine. `renderer.Page(..., fonts=renderer.SystemFontSource())` (or `tools/render.py --fonts system`) uses the installed TrueType and WOFF fonts instead: it matches them as CSS Fonts 4 describes, falls back per character, and draws anti-aliased text.
+
+`Page` takes a `loader`, a function that returns the bytes of a URL (or `None` when it cannot). The page uses it for `<link rel="stylesheet">` sheets and `<img>` images (PNG, JPEG, GIF, WebP and SVG, the first frame of an animation; `srcset` and `<picture>` choose which one); `data:` URLs are decoded without it. `fastenough` never touches the network on its own, so the loader decides where files come from: a dictionary, a directory, a cache, or HTTP.
 
 ```python
 import pathlib
@@ -300,12 +302,12 @@ From the command line: `python tools/render.py page.html --text --images braille
 
 ## What is not there yet
 
-- Image formats other than PNG, JPEG, GIF and WebP (SVG images only take their space), animation; gradients only as CSS backgrounds
-- TrueType fonts and anti-aliased text (text uses the bundled Spleen bitmap font)
-- Painting of `opacity`, `transform`, `filter` and `clip-path` (they create stacking contexts but are not drawn yet)
-- Grid `subgrid`, vertical writing modes, bidirectional text, fragmentation (paged output)
+- Image formats other than PNG, JPEG, GIF, WebP and SVG; animation
+- Text shaping (Arabic joining, Indic reordering), bidirectional text, CFF-based fonts (which includes most CJK fonts), WOFF2, colour emoji and `@font-face` web fonts
+- Painting of `filter`, `clip-path` and `mask`, 3D transforms, and SVG gradients, clipping and `<text>`
+- Grid `subgrid`, vertical writing modes, fragmentation (paged output)
 - Interactive form controls (typing, focus, clicking, opening a list or a picker)
-- JavaScript engine (`js`)
+- JavaScript engine (`js`). The parser already has the hooks one needs: `dom.Parser(host=...)` stops at scripts, and `Document.write` works from them. DOM events and `MutationObserver` are there too.
 - Networking (`net`)
 - A sandbox. The engine runs inside your process, so treat pages you do not trust with care. Text output is safe to print to a terminal since 0.4.0
 
