@@ -33,6 +33,7 @@ from ._tables import (
     validate_hmtx,
     validate_loca,
 )
+from ._woff import decode_woff
 
 _HMTX_METRIC = struct.Struct(">Hh")
 _I16 = struct.Struct(">h")
@@ -229,6 +230,10 @@ class TrueTypeFont:
         reporter = _reporter(progress)
         work = None if reporter is None else reporter.start("parse-font", None)
         try:
+            if raw.startswith(b"wOFF"):
+                raw = decode_woff(raw, work=work)
+            elif raw.startswith(b"wOF2"):
+                raise FontError("WOFF2 fonts are not supported")
             tables = read_sfnt_tables(raw, index=index, work=work)
             head = parse_head(tables["head"])
             num_glyphs = parse_maxp(tables["maxp"])
