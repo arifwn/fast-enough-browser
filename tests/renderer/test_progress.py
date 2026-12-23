@@ -19,6 +19,7 @@ from fastenough.renderer import (
     decode_image,
     encode_png,
 )
+from fastenough.renderer.svg import SvgImage
 from fastenough.utils.progress import ProgressCancelled
 
 RED = encode_png(2, 2, bytes([200, 0, 0, 255]) * 4)
@@ -126,6 +127,8 @@ def dump_commands(display_list):
             [
                 (value.width, value.height, value.rgba)
                 if isinstance(value, Image)
+                else ("svg", value.natural, value.rasterize(20, 20))
+                if isinstance(value, SvgImage)
                 else value
                 for value in (
                     getattr(command, f.name) for f in dataclasses.fields(command)
@@ -933,6 +936,7 @@ def test_container_queries_cancel_at_every_report(make_events, every_report, err
         events.finish()
         assert outcome(page) == expected, n
     assert ("step", "style") in cancelled_at
+    assert ("step", "paint") in cancelled_at
     assert ("step", "layout") in cancelled_at
 
 
@@ -1103,3 +1107,56 @@ def test_svg_cancel_at_every_report(make_events, every_report, error):
         assert outcome(page) == expected, n
     assert ("step", "style") in cancelled_at
     assert ("step", "paint") in cancelled_at
+
+
+_RICH_SVG_FILE = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">'
+    b"<style>rect { fill: red; stroke: blue; stroke-width: 2; }</style>"
+    b"<defs><rect id='r' width='10' height='10'/></defs>"
+    b"<use href='#r' x='2' y='2'/>"
+    b"<circle cx='12' cy='12' r='6' fill='green'/>"
+    b"</svg>"
+)
+_SVG_IMAGE_CANCEL_HTML = (
+    "<body style='margin:0'>"
+    "<img src='rich.svg' style='display:block;width:24px;height:24px'>"
+    "<div style='width:30px;height:20px;background:url(rich.svg) 0 0/10px 10px repeat'></div>"
+    "</body>"
+)
+
+
+def _rich_svg_loader(url: str):
+    if url.endswith("rich.svg"):
+        return _RICH_SVG_FILE
+    return load(url)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_svg_image_cancel_at_every_report(make_events, every_report, error):
+    expected = outcome(make_page(_SVG_IMAGE_CANCEL_HTML, loader=_rich_svg_loader))
+    all_events = make_events()
+    page = make_page(_SVG_IMAGE_CANCEL_HTML, all_events, loader=_rich_svg_loader)
+    for call in run_steps(page):
+        call()
+    events_list = all_events.finish()
+    works = {(e.phase, e.work) for e in events_list}
+    assert {
+        ("start", "parse-svg"),
+        ("start", "parse-stylesheet"),
+        ("start", "svg-tree"),
+        ("step", "paint"),
+    } <= works
+
+    total = len(events_list)
+    for n in range(1, total + 1):
+        events = make_events(n, error)
+        page = make_page(_SVG_IMAGE_CANCEL_HTML, events, loader=_rich_svg_loader)
+        for call in run_steps(page):
+            try:
+                call()
+            except error as caught:
+                assert caught is events.raised  # noqa: PT017
+                call()
+        events.finish()
+        assert outcome(page) == expected, n

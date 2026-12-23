@@ -21,7 +21,7 @@ from ..display_list import DisplayCommand, DisplayList
 from ..geometry import NaturalSize, Rect
 from ..images import ImageDecodeError, ImageLoadError, decode_image
 from ..vector.rasterizer import BuiltinPathRasterizer, PathRasterizer
-from ._geometry import SVG_NAMESPACE, XLINK_NAMESPACE
+from ._geometry import SVG_NAMESPACE, XLINK_NAMESPACE, parse_preserve_aspect_ratio
 from ._paint import paint_svg
 from ._tree import SvgContext, SvgScene, build_svg_tree
 
@@ -147,19 +147,28 @@ def parse_svg_xml(
 
     total = len(data)
     offset = 0
-    try:
-        while offset < total:
-            end = min(total, offset + _PARSE_CHUNK)
+    while offset < total:
+        end = min(total, offset + _PARSE_CHUNK)
+        try:
             parser.Parse(data[offset:end], end == total)
-            offset = end
+        except ImageDecodeError:
+            raise
+        except (expat.ExpatError, ValueError, LookupError) as error:
             if work is not None:
-                work.step(offset, total)
-        if total == 0:
+                work._reporter.check(error)
+            raise ImageDecodeError(f"invalid SVG XML: {error}") from error
+        offset = end
+        if work is not None:
+            work.step(offset, total)
+    if total == 0:
+        try:
             parser.Parse(b"", True)
-    except ImageDecodeError:
-        raise
-    except (expat.ExpatError, ValueError, LookupError) as error:
-        raise ImageDecodeError(f"invalid SVG XML: {error}") from error
+        except ImageDecodeError:
+            raise
+        except (expat.ExpatError, ValueError, LookupError) as error:
+            if work is not None:
+                work._reporter.check(error)
+            raise ImageDecodeError(f"invalid SVG XML: {error}") from error
 
     root = doc.document_element
     if root is None or root.namespace_uri != SVG_NAMESPACE or root.local_name != "svg":
@@ -174,7 +183,10 @@ def _natural_size_from_root(root: Element) -> NaturalSize:
     if width and height:
         ratio: float | None = width / height
     else:
-        ratio = _view_box_ratio(root.get_attribute("viewBox"))
+        par = parse_preserve_aspect_ratio(root.get_attribute("preserveAspectRatio"))
+        ratio = (
+            None if par[0] == "none" else _view_box_ratio(root.get_attribute("viewBox"))
+        )
         if ratio is not None and width is not None:
             height = None
     if ratio is not None and not 0 < ratio < math.inf:
@@ -461,6 +473,17 @@ def parse_svg_document(
         if progress is not None
         else (None if _reporter_inst is None else _reporter_inst._callback)
     )
+    if _reporter_inst is not None and sheet_progress is not None:
+        raw_cb = sheet_progress
+
+        def _guarded_cb(ev: ProgressEvent) -> object:
+            try:
+                return raw_cb(ev)
+            except BaseException as exc:
+                _reporter_inst._abort(exc)
+                raise
+
+        sheet_progress = _guarded_cb
     with _reporter_work(reporter, "parse-svg") as work:
         doc = parse_svg_xml(data, work=work)
 

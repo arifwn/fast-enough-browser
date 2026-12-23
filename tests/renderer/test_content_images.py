@@ -161,8 +161,7 @@ def test_all_six_gradient_functions_in_content(grad: str) -> None:
 
 
 def test_before_svg_size_only_and_image_set() -> None:
-    # SVG without dimensions defaults to 300x150 (Chrome) and paints nothing yet;
-    # a border on ::before around it still shows its 300x150 layout size.
+    # SVG in ::before renders at 30x20 inside its 2px blue border.
     svg_html = (
         f"<style>div{{display:inline-block;border:2px solid blue}}"
         f"div::before{{content:url({SVG_30X20})}}</style><div></div>"
@@ -170,8 +169,8 @@ def test_before_svg_size_only_and_image_set() -> None:
     pixel = paint(svg_html)
     # 30x20 SVG + 4px Spleen 16px descent below baseline + 4px border = 34x28.
     assert extent(pixel, color=BLUE) == (0, 0, 34, 28)
-    assert pixel(10, 10) == WHITE
-    assert "image/svg+xml" in str(pixel.page.image_errors[SVG_30X20])
+    assert pixel(10, 10) == GREEN
+    assert pixel.page.image_errors == {}
 
     # image-set() picks 2x at resolution=2.
     set_html = (

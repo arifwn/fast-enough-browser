@@ -9,8 +9,8 @@ import pytest
 
 from fastenough import dom, renderer
 from fastenough.renderer._svg import svg_natural_size
-from fastenough.renderer.display_list import DrawImage, DrawText, PopClip, PushClip
-from fastenough.renderer.geometry import NaturalSize, Rect
+from fastenough.renderer.display_list import DrawImage, DrawText, PushClip
+from fastenough.renderer.geometry import NaturalSize
 
 NS = 'xmlns="http://www.w3.org/2000/svg"'
 PNG = renderer.encode_png(200, 100, bytes((200, 0, 0, 255)) * 20_000)
@@ -240,33 +240,39 @@ def test_svg_in_other_layouts(body, attributes, size) -> None:
     assert _size(body, _svg(attributes)) == size
 
 
-def test_an_svg_is_listed_and_logged_as_unsupported(caplog) -> None:
-    page = _page("<img src=v.svg>", _svg('width="8" height="4"'))
+def test_valid_svg_draws_and_broken_svg_is_logged(caplog) -> None:
+    valid = _page("<img src=v.svg>", _svg('width="8" height="4"'))
+    valid.display_list()
+    assert valid.image_errors == {}
+    assert any(isinstance(c, DrawImage) for c in valid.display_list())
+
+    broken = _page(
+        "<img src=bad.svg>", b'<svg xmlns="http://www.w3.org/2000/svg"><rect'
+    )
     with caplog.at_level(logging.WARNING, "fastenough.renderer"):
-        page.display_list()
-        page.layout(width=100)
-    (error,) = page.image_errors.values()
-    assert isinstance(error, renderer.UnsupportedImageError)
+        broken.display_list()
+        broken.layout(width=100)
+    (error,) = broken.image_errors.values()
+    assert isinstance(error, renderer.ImageDecodeError)
     assert len(caplog.records) == 1
 
 
-def test_the_box_is_painted_with_its_alt_text() -> None:
+def test_a_broken_image_is_painted_with_its_alt_text() -> None:
     page = _page(
-        "<img src=v.svg alt=' the\n logo ' style='display:block;background:red;"
-        "border:1px solid'>",
-        _svg('width="80" height="40"'),
+        "<img src=bad.svg alt=' the\n logo ' style='background:red;border:1px solid'>",
+        b'<svg xmlns="http://www.w3.org/2000/svg"><broken',
     )
     commands = list(page.display_list())
     assert not any(isinstance(c, DrawImage) for c in commands)
     (text,) = [c for c in commands if isinstance(c, DrawText)]
-    assert text.text == "the logo"
-    at = commands.index(text)
-    assert commands[at - 1] == PushClip(Rect(1, 1, 80, 40))
-    assert commands[at + 1] == PopClip()
+    assert text.text == "[ the logo ]"
 
 
-def test_the_box_without_alt_is_empty() -> None:
-    page = _page("<img src=v.svg alt=''>", _svg('width="80" height="40"'))
+def test_a_broken_image_without_alt_is_empty() -> None:
+    page = _page(
+        "<img src=bad.svg alt='' style='width:80px;height:40px'>",
+        b'<svg xmlns="http://www.w3.org/2000/svg"><broken',
+    )
     assert not any(
         isinstance(c, (DrawImage, DrawText, PushClip)) for c in page.display_list()
     )

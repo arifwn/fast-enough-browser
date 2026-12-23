@@ -16,6 +16,7 @@ from fastenough.css.parser import parse_component_value_list
 from fastenough.css.tokenizer import NumberToken
 
 from .geometry import NaturalSize
+from .svg._geometry import parse_preserve_aspect_ratio
 
 __all__ = ["svg_natural_size"]
 
@@ -124,7 +125,8 @@ def svg_natural_size(data: bytes) -> NaturalSize | None:
     if width and height:
         ratio: float | None = width / height
     else:
-        ratio = _view_box_ratio(attributes.get("viewBox"))
+        par = parse_preserve_aspect_ratio(attributes.get("preserveAspectRatio"))
+        ratio = None if par[0] == "none" else _view_box_ratio(attributes.get("viewBox"))
         # One of two given sizes is 0: as in Chrome, the ratio of the
         # ``viewBox`` then gives the height.
         if ratio is not None and width is not None:

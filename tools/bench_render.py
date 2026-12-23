@@ -613,6 +613,80 @@ def _bench_svg() -> None:
     )
 
 
+def _bench_svg_images() -> None:
+    """Step 6f: 200 <img> icons from 4 SVG files plus an SVG tiled background."""
+    files = {
+        "https://ex/a.svg": (
+            b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#24292f">'
+            b'<path d="M12 2L15 8L22 9L17 14L18 21L12 18L6 21L7 14L2 9L9 8Z"/></svg>'
+        ),
+        "https://ex/b.svg": (
+            b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+            b"<style>circle,path{fill:none;stroke:#2563eb;stroke-width:2;stroke-linecap:round}</style>"
+            b'<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/></svg>'
+        ),
+        "https://ex/c.svg": (
+            b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+            b'<rect x="3" y="4" width="18" height="16" rx="3" fill="#f59e0b"/>'
+            b'<circle cx="12" cy="12" r="4" fill="#fff"/></svg>'
+        ),
+        "https://ex/d.svg": (
+            b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+            b'<polygon points="12,3 21,20 3,20" fill="#16a34a"/></svg>'
+        ),
+    }
+    names = ["a.svg", "b.svg", "c.svg", "d.svg"]
+    imgs = "".join(
+        f'<img src="{names[i % 4]}" width="24" height="24">' for i in range(200)
+    )
+    html = (
+        "<!doctype html><html><body style='margin:8px'>"
+        "<div style='width:512px;height:512px;"
+        "background:url(c.svg) 0 0/32px 32px repeat'>"
+        f"{imgs}</div></body></html>"
+    )
+    doc = dom.parse(html)
+    measurer = BitmapFontMeasurer()
+
+    def run_cold() -> renderer.RasterBackend:
+        page = renderer.Page(
+            doc,
+            viewport_width=528.0,
+            viewport_height=528.0,
+            url="https://ex/",
+            measurer=measurer,
+            loader=files.get,
+        )
+        buf = renderer.RasterBackend(528, 528)
+        page.paint(buf)
+        return buf
+
+    cold_t, _ = _best_of(run_cold)
+
+    warm_page = renderer.Page(
+        doc,
+        viewport_width=528.0,
+        viewport_height=528.0,
+        url="https://ex/",
+        measurer=measurer,
+        loader=files.get,
+    )
+    warm_page.paint(renderer.RasterBackend(528, 528))
+
+    def run_warm() -> renderer.RasterBackend:
+        warm_page._layouts.clear()
+        warm_page._display_lists.clear()
+        buf = renderer.RasterBackend(528, 528)
+        warm_page.paint(buf)
+        return buf
+
+    warm_t, _ = _best_of(run_warm)
+    print(
+        f"SVG images:  {cold_t * 1000:7.2f} ms cold / {warm_t * 1000:6.2f} ms warm "
+        "(200 <img> + tiled bg from 4 SVGs, 528x528)"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Benchmark renderer pipeline.")
     parser.add_argument("--sections", type=int, default=800)
@@ -999,6 +1073,7 @@ def main(argv: list[str] | None = None) -> int:
     _bench_content_images()
     _bench_truetype()
     _bench_svg()
+    _bench_svg_images()
 
     if args.profile or layout_t > cascade_t or text_t > cascade_t:
         print("\nProfiling layout + text render:")

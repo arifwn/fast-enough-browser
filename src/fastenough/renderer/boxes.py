@@ -36,6 +36,7 @@ from .layout.text import COLLAPSIBLE
 from .svg import (
     SVG_NAMESPACE,
     SvgContext,
+    SvgImage,
     build_svg_tree,
     svg_accessible_name,
     svg_viewbox_ratio,
@@ -726,6 +727,7 @@ class ReplacedBox(Box):
         "is_content_item",
         "natural",
         "svg",
+        "svg_image",
     )
 
     def __init__(
@@ -740,11 +742,14 @@ class ReplacedBox(Box):
         gradient: Any = None,
         is_content_item: bool = False,
         svg: Any = None,
+        svg_image: SvgImage | None = None,
     ) -> None:
         super().__init__(element, style)
         if natural is None:
             if gradient is not None:
                 natural = NaturalSize(None, None, None)
+            elif svg_image is not None:
+                natural = svg_image.natural
             elif image is None:
                 raise ValueError("a box without an image needs a natural size")
             else:
@@ -756,6 +761,7 @@ class ReplacedBox(Box):
         self.is_block = is_block
         self.is_content_item = is_content_item
         self.svg = svg
+        self.svg_image = svg_image
 
 
 class ControlBox(BlockBox):
@@ -1499,7 +1505,7 @@ def _resolve_css_image(
     item: Any,
     resolver: css.StyleResolver,
     image_types: frozenset[str],
-    load_fn: Callable[[str, str | None], Image | NaturalSize | None] | None,
+    load_fn: Callable[[str, str | None], Image | SvgImage | NaturalSize | None] | None,
 ) -> tuple[str, Any, NaturalSize | None] | None:
     """Resolve a CSS ``<image>`` value into ``(kind, payload, natural)`` or ``None``."""
     density = 1.0
@@ -1518,6 +1524,8 @@ def _resolve_css_image(
         found = load_fn(item.value, item.base)
         if found is None:
             return None
+        if isinstance(found, SvgImage):
+            return ("svg_image", found, apply_density(found.natural, density))
         if isinstance(found, NaturalSize):
             return ("svg", None, apply_density(found, density))
         return ("image", found, corrected_size(found.width, found.height, density))
@@ -1593,7 +1601,7 @@ def _build_content_sequence(
     counters: Counters,
     resolver: css.StyleResolver,
     image_types: frozenset[str],
-    load_fn: Callable[[str, str | None], Image | NaturalSize | None] | None,
+    load_fn: Callable[[str, str | None], Image | SvgImage | NaturalSize | None] | None,
     *,
     cells: bool = False,
     is_content_item: bool = True,
@@ -1665,7 +1673,7 @@ def _build_content_sequence(
                 had_failed = True
                 continue
             kind, payload, natural = resolved
-            if cells and kind in ("svg", "gradient") and alt_text:
+            if cells and kind in ("svg", "svg_image", "gradient") and alt_text:
                 had_failed = True
                 continue
             _flush()
@@ -1679,6 +1687,16 @@ def _build_content_sequence(
                     gradient=payload,
                     natural=NaturalSize(None, None, None),
                     is_content_item=is_content_item,
+                )
+            elif kind == "svg_image":
+                rep = ReplacedBox(
+                    element,
+                    child_style,
+                    None,
+                    natural=natural,
+                    alt=alt_text,
+                    is_content_item=is_content_item,
+                    svg_image=payload,
                 )
             elif kind == "svg":
                 rep = ReplacedBox(
@@ -2419,6 +2437,7 @@ def _emit_element_replaced(
     alt_text: str,
     *,
     svg: Any = None,
+    svg_image: SvgImage | None = None,
 ) -> None:
     """Create a replaced box for an element (<img>, <svg> or single-image content) and adopt it."""
     if el_style["aspect-ratio"] != "auto":
@@ -2432,6 +2451,7 @@ def _emit_element_replaced(
         gradient=gradient,
         is_block=(display in _BLOCK_DISPLAYS) or is_float or is_abs_pos or parent_is_fg,
         svg=svg,
+        svg_image=svg_image,
     )
     replaced.is_float = is_float
     replaced.is_abs_pos = is_abs_pos
@@ -2997,10 +3017,15 @@ def _run_build_loop(
                 if missing_ratio is not None:
                     found = NaturalSize(None, None, missing_ratio)
             # In text mode an image's name says more than an empty area.
-            if isinstance(found, NaturalSize) and cells and alt:
+            if isinstance(found, (NaturalSize, SvgImage)) and cells and alt:
                 found = None
             if found is not None:
-                if isinstance(found, NaturalSize):
+                svg_img: SvgImage | None = None
+                if isinstance(found, SvgImage):
+                    image = None
+                    svg_img = found
+                    natural = apply_density(found.natural, density)
+                elif isinstance(found, NaturalSize):
                     image = None
                     natural = apply_density(found, density)
                 else:
@@ -3023,7 +3048,8 @@ def _run_build_loop(
                     image,
                     None,
                     natural,
-                    "" if image is not None else alt or "",
+                    "" if (image is not None or svg_img is not None) else alt or "",
+                    svg_image=svg_img,
                 )
             elif alt:
                 _emit_element_alt(
@@ -3064,7 +3090,7 @@ def _run_build_loop(
             )
             if resolved_el is not None:
                 rkind, rpayload, rnatural = resolved_el
-                if cells and rkind in ("svg", "gradient") and alt_text:
+                if cells and rkind in ("svg", "svg_image", "gradient") and alt_text:
                     resolved_el = None
                 else:
                     if rkind == "gradient":
@@ -3086,6 +3112,28 @@ def _run_build_loop(
                             rpayload,
                             NaturalSize(None, None, None),
                             "",
+                        )
+                    elif rkind == "svg_image":
+                        assert rnatural is not None
+                        _emit_element_replaced(
+                            parent_box,
+                            node,
+                            el_style,
+                            parent_style,
+                            resolver,
+                            display,
+                            is_float,
+                            is_abs_pos,
+                            parent_is_flex,
+                            parent_is_grid,
+                            parent_is_fg,
+                            style_stacking,
+                            block_align,
+                            None,
+                            None,
+                            rnatural,
+                            alt_text,
+                            svg_image=rpayload,
                         )
                     elif rkind == "svg":
                         assert rnatural is not None
@@ -3363,6 +3411,15 @@ def _run_build_loop(
                             None,
                             gradient=lpayload,
                             natural=NaturalSize(None, None, None),
+                        )
+                    elif lkind == "svg_image":
+                        assert lnatural is not None
+                        lrep = ReplacedBox(
+                            node,
+                            m_child_style,
+                            None,
+                            natural=lnatural,
+                            svg_image=lpayload,
                         )
                     elif lkind == "svg":
                         assert lnatural is not None

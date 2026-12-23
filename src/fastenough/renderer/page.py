@@ -14,13 +14,12 @@ from fastenough.utils.resource import Resource, mime_essence
 from fastenough.utils.url import document_base_url, resolve_url
 
 from ._data_url import parse_data_url
-from ._svg import svg_natural_size
 from ._terminal_safe import safe_text
 from .boxes import BlockBox, Box, InlineBox, ReplacedBox, build_box_tree
 from .display_list import DisplayList
 from .fonts.bitmap import BitmapFontMeasurer
 from .fonts.metrics import CellMeasurer, TextMeasurer
-from .geometry import NaturalSize, Size
+from .geometry import Size
 from .images import (
     Image,
     ImageDecoder,
@@ -31,6 +30,7 @@ from .images import (
 from .images.decoder import BUILTIN_MIME_TYPES
 from .layout.block import layout_block_tree
 from .paint import paint_box_tree
+from .svg import SvgImage, is_svg_bytes, parse_svg_document
 
 if TYPE_CHECKING:
     from .backends.raster import RasterBackend
@@ -105,6 +105,17 @@ def _drop_tracebacks(error: BaseException) -> None:
         pending.append(current.__context__)
 
 
+def _looks_like_xml_svg(data: bytes) -> bool:
+    """Cheap check for broken XML/SVG payloads without a matching MIME type."""
+    head = data[:256]
+    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return True
+    stripped = head.removeprefix(b"\xef\xbb\xbf").lstrip()
+    return stripped.startswith(
+        (b"<svg", b"<?xml", b"<!DOCTYPE svg", b"<!doctype svg", b"<!--")
+    )
+
+
 def _raster_draw() -> Callable[..., None]:
     from .backends.raster import RasterBackend
 
@@ -150,7 +161,6 @@ class Page:
         "_loader",
         "_reporter",
         "_resolvers",
-        "_svg_sizes",
         "base_url",
         "document",
         "measurer",
@@ -196,11 +206,9 @@ class Page:
         self._layout_size_key: dict[float, Any] = {}
         self._layouts: dict[tuple[Any, float, bool, bool], BlockBox] = {}
         self._display_lists: dict[tuple[Any, float, bool], DisplayList] = {}
-        self._image_cache: dict[str, Image | None] = {}
+        self._image_cache: dict[str, Image | SvgImage | None] = {}
         self._image_decoders = tuple(image_decoders)
         self._image_errors: dict[str, Exception] = {}
-        # The natural sizes of SVG images that no decoder draws.
-        self._svg_sizes: dict[str, NaturalSize] = {}
 
     @property
     def image_errors(self) -> dict[str, Exception]:
@@ -215,7 +223,7 @@ class Page:
 
     def _image_types(self) -> frozenset[str]:
         """The MIME types of the images that can be decoded."""
-        return BUILTIN_MIME_TYPES.union(
+        return BUILTIN_MIME_TYPES.union(("image/svg+xml",)).union(
             mime.lower()
             for decoder in self._image_decoders
             for mime in decoder.mime_types
@@ -233,7 +241,9 @@ class Page:
                 self._report_image_error(cleaned, error)
             return None
 
-    def _load_image_url(self, src: str, base: str | None = None) -> Image | None:
+    def _load_image_url(
+        self, src: str, base: str | None = None
+    ) -> Image | SvgImage | None:
         resolved = self._resolve_image_url(src, base)
         if resolved is None:
             return None
@@ -242,7 +252,7 @@ class Page:
 
         return self._fetch_image(resolved)
 
-    def _fetch_image(self, resolved: str) -> Image | None:
+    def _fetch_image(self, resolved: str) -> Image | SvgImage | None:
         """Load, decode and cache one image."""
         data_url = resolved[:5].lower() == "data:"
         if not data_url and self._loader is None:
@@ -265,45 +275,47 @@ class Page:
                     return None
 
         with _work(reporter, "decode-image", resolved) as work:
-            image: Image | None = None
-            size: NaturalSize | None = None
+            image: Image | SvgImage | None = None
             failure = None
             try:
                 if raw is None:
                     raw, mime_type = _parse_data_url(resolved)
                 # SVG is recognized by content, as decoders recognize theirs,
                 # so that a wrong type cannot hand it to another decoder.
-                size = svg_natural_size(raw)
-                if size is not None:
+                svg_content = is_svg_bytes(raw)
+                if svg_content:
                     mime_type = "image/svg+xml"
-                image = decode_image(
-                    raw,
-                    decoders=self._image_decoders,
-                    mime_type=mime_type,
-                    max_frames=1,
-                    progress=None if work is None else work.step,
-                ).image
+                try:
+                    image = decode_image(
+                        raw,
+                        decoders=self._image_decoders,
+                        mime_type=mime_type,
+                        max_frames=1,
+                        progress=None if work is None else work.step,
+                    ).image
+                except UnsupportedImageError:
+                    if not (
+                        svg_content
+                        or mime_type == "image/svg+xml"
+                        or _looks_like_xml_svg(raw)
+                    ):
+                        raise
+                    image = parse_svg_document(raw, _reporter_inst=reporter)
             except Exception as error:  # noqa: BLE001 - a broken image is data
                 if reporter is not None:
                     reporter.check(error)
                 failure = error
-            # A decoder that takes the file and fails leaves it broken.
-            if not isinstance(failure, UnsupportedImageError):
-                size = None
-            self._finish_image(resolved, image, failure, work, size)
+            self._finish_image(resolved, image, failure, work)
             return image
 
     def _finish_image(
         self,
         url: str,
-        image: Image | None,
+        image: Image | SvgImage | None,
         failure: Exception | None,
         work: _Work | None,
-        size: NaturalSize | None = None,
     ) -> None:
         """Keep the outcome of an image, then end the work that produced it."""
-        if size is not None:
-            self._svg_sizes[url] = size
         if failure is not None:
             self._report_image_error(url, failure)
         self._image_cache[url] = image
@@ -323,15 +335,9 @@ class Page:
         _LOG.debug("traceback of the failed image", exc_info=error)
         _drop_tracebacks(error)
 
-    def _load_image(
-        self, src: str, base: str | None = None
-    ) -> Image | NaturalSize | None:
-        """The image of an ``<img>`` or CSS ``url()``, or the size of an SVG."""
-        image = self._load_image_url(src, base)
-        if image is not None or not self._svg_sizes:
-            return image
-        resolved = self._resolve_image_url(src, base)
-        return None if resolved is None else self._svg_sizes.get(resolved)
+    def _load_image(self, src: str, base: str | None = None) -> Image | SvgImage | None:
+        """The image of an ``<img>`` or CSS ``url()``."""
+        return self._load_image_url(src, base)
 
     def resolver_for_width(self, width: float) -> css.StyleResolver:
         """Return the ``css.StyleResolver`` for ``width``."""

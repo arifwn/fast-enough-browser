@@ -99,7 +99,7 @@ from .images.decoder import BUILTIN_MIME_TYPES
 from .layout.position import ClipRect, clip_reference, overflow_clip_edge
 from .layout.replaced import compute_image_draw_rect
 from .layout.text import spacing_width, text_spacing
-from .svg import paint_svg
+from .svg import SvgImage, paint_svg
 
 __all__ = ["paint_box_tree"]
 
@@ -639,12 +639,19 @@ def _emit_background_layers(
             item, density = option.image, option.dppx
         gradient = item if isinstance(item, GRADIENT_TYPES) else None
         img = None
+        svg_img = None
         if gradient is None:
             if not isinstance(item, values.URL):
                 continue
-            img = image_loader.load(item.value, item.base)
-            if img is None or img.width <= 0 or img.height <= 0:
+            loaded = image_loader.load(item.value, item.base)
+            if loaded is None:
                 continue
+            if isinstance(loaded, SvgImage):
+                svg_img = loaded
+            else:
+                img = loaded
+                if img.width <= 0 or img.height <= 0:
+                    continue
 
         origin_kw = origins[i % len(origins)]
         clip_kw = clips[i % len(clips)]
@@ -681,50 +688,117 @@ def _emit_background_layers(
             )
 
         aw, ah = pos_area.width, pos_area.height
-        if img is not None:
-            iw, ih = img.width / density, img.height / density
-        elif aw > 0.0 and ah > 0.0:
-            # A gradient has no natural size: it takes the area's.
-            iw, ih = aw, ah
-        else:
-            continue
         size_spec = sizes[i % len(sizes)]
         sx_is_auto = False
         sy_is_auto = False
 
-        if size_spec == "cover":
-            if aw <= 0.0 or ah <= 0.0:
-                continue
-            s = max(aw / iw, ah / ih)
-            tile_w, tile_h = iw * s, ih * s
-        elif size_spec == "contain":
-            if aw <= 0.0 or ah <= 0.0:
-                continue
-            s = min(aw / iw, ah / ih)
-            tile_w, tile_h = iw * s, ih * s
-        else:
-            sx, sy = size_spec
-            sx_is_auto = sx == "auto"
-            sy_is_auto = sy == "auto"
-            rw = None if sx_is_auto else max(0.0, _resolve_bg_length(sx, aw))
-            rh = None if sy_is_auto else max(0.0, _resolve_bg_length(sy, ah))
-            if gradient is not None:
-                # No ratio: each ``auto`` is the area's own side.
-                rw = aw if rw is None else rw
-                rh = ah if rh is None else rh
-                sx_is_auto = sy_is_auto = False
-            if rw is None and rh is None:
-                tile_w, tile_h = iw, ih
-            elif rw is not None and rh is None:
-                tile_w = rw
-                tile_h = rw * (ih / iw)
-            elif rw is None and rh is not None:
-                tile_h = rh
-                tile_w = rh * (iw / ih)
+        if img is not None:
+            iw, ih = img.width / density, img.height / density
+            if size_spec == "cover":
+                if aw <= 0.0 or ah <= 0.0:
+                    continue
+                s = max(aw / iw, ah / ih)
+                tile_w, tile_h = iw * s, ih * s
+            elif size_spec == "contain":
+                if aw <= 0.0 or ah <= 0.0:
+                    continue
+                s = min(aw / iw, ah / ih)
+                tile_w, tile_h = iw * s, ih * s
             else:
-                assert rw is not None
-                assert rh is not None
+                sx, sy = size_spec
+                sx_is_auto = sx == "auto"
+                sy_is_auto = sy == "auto"
+                rw = None if sx_is_auto else max(0.0, _resolve_bg_length(sx, aw))
+                rh = None if sy_is_auto else max(0.0, _resolve_bg_length(sy, ah))
+                if rw is None and rh is None:
+                    tile_w, tile_h = iw, ih
+                elif rw is not None and rh is None:
+                    tile_w = rw
+                    tile_h = rw * (ih / iw)
+                elif rw is None and rh is not None:
+                    tile_h = rh
+                    tile_w = rh * (iw / ih)
+                else:
+                    assert rw is not None
+                    assert rh is not None
+                    tile_w, tile_h = rw, rh
+        elif svg_img is not None:
+            snat = svg_img.natural
+            nw = None if snat.width is None else snat.width / density
+            nh = None if snat.height is None else snat.height / density
+            sratio = snat.ratio
+            if nw == 0.0 or nh == 0.0:
+                continue
+            if size_spec == "cover":
+                if aw <= 0.0 or ah <= 0.0:
+                    continue
+                if sratio is not None:
+                    tile_w, tile_h = (
+                        (aw, aw / sratio) if aw / ah >= sratio else (ah * sratio, ah)
+                    )
+                else:
+                    tile_w, tile_h = aw, ah
+            elif size_spec == "contain":
+                if aw <= 0.0 or ah <= 0.0:
+                    continue
+                if sratio is not None:
+                    tile_w, tile_h = (
+                        (aw, aw / sratio) if aw / ah <= sratio else (ah * sratio, ah)
+                    )
+                else:
+                    tile_w, tile_h = aw, ah
+            else:
+                sx, sy = size_spec
+                sx_is_auto = sx == "auto"
+                sy_is_auto = sy == "auto"
+                rw = None if sx_is_auto else max(0.0, _resolve_bg_length(sx, aw))
+                rh = None if sy_is_auto else max(0.0, _resolve_bg_length(sy, ah))
+                if rw is not None and rh is not None:
+                    tile_w, tile_h = rw, rh
+                elif rw is not None:
+                    tile_w = rw
+                    if sratio is not None:
+                        tile_h = rw / sratio
+                    elif nh is not None:
+                        tile_h = nh
+                    else:
+                        tile_h = ah
+                elif rh is not None:
+                    tile_h = rh
+                    if sratio is not None:
+                        tile_w = rh * sratio
+                    elif nw is not None:
+                        tile_w = nw
+                    else:
+                        tile_w = aw
+                elif nw is not None and nh is not None:
+                    tile_w, tile_h = nw, nh
+                elif nw is not None:
+                    tile_w = nw
+                    tile_h = (nw / sratio) if sratio is not None else ah
+                elif nh is not None:
+                    tile_h = nh
+                    tile_w = (nh * sratio) if sratio is not None else aw
+                elif sratio is not None:
+                    if aw <= 0.0 or ah <= 0.0:
+                        continue
+                    tile_w, tile_h = (
+                        (aw, aw / sratio) if aw / ah <= sratio else (ah * sratio, ah)
+                    )
+                else:
+                    tile_w, tile_h = aw, ah
+        elif aw > 0.0 and ah > 0.0:
+            # A gradient has no natural size: it takes the area's.
+            iw, ih = aw, ah
+            if size_spec in ("cover", "contain"):
+                tile_w, tile_h = iw, ih
+            else:
+                sx, sy = size_spec
+                rw = aw if sx == "auto" else max(0.0, _resolve_bg_length(sx, aw))
+                rh = ah if sy == "auto" else max(0.0, _resolve_bg_length(sy, ah))
                 tile_w, tile_h = rw, rh
+        else:
+            continue
 
         rep_x, rep_y = repeats[i % len(repeats)]
         if rep_x == "round" and aw > 0.0 and tile_w > 0.0:
@@ -783,10 +857,11 @@ def _emit_background_layers(
 
         start = len(commands)
         if gradient is None:
-            assert img is not None
+            tile_img = svg_img if svg_img is not None else img
+            assert tile_img is not None
             commands.append(
                 DrawTiledImage(
-                    image=img,
+                    image=tile_img,
                     clip_rect=paint_area,
                     origin=Point(ox, oy),
                     tile_size=Size(tile_w, tile_h),
@@ -1214,6 +1289,8 @@ def _emit_outside_marker_commands(
                                 repeat_y=False,
                             )
                         )
+                    elif item.svg_image is not None:
+                        commands.append(DrawImage(dest, item.svg_image))
                     elif item.image is not None:
                         commands.append(DrawImage(dest, item.image))
                     elif item.alt:
@@ -1274,7 +1351,7 @@ def _emit_replaced_box(
             work=work,
         )
         return
-    if box.image is None and box.gradient is None:
+    if box.image is None and box.svg_image is None and box.gradient is None:
         _emit_alt_text(commands, box, cbox, measurer)
         return
     dest_rect, needs_clip = compute_image_draw_rect(cbox, box.natural, rstyle)
@@ -1298,16 +1375,17 @@ def _emit_replaced_box(
             )
         )
         return
-    assert box.image is not None
+    img_payload = box.svg_image if box.svg_image is not None else box.image
+    assert img_payload is not None
     if content_radii is not None:
         # The rounded content box clips what overflows it too.
         commands.append(
-            DrawImage(dest_rect, box.image, clip_rect=cbox, radii=content_radii)
+            DrawImage(dest_rect, img_payload, clip_rect=cbox, radii=content_radii)
         )
         return
     if needs_clip:
         _push_clip(commands, cbox)
-    commands.append(DrawImage(dest_rect, box.image))
+    commands.append(DrawImage(dest_rect, img_payload))
     if needs_clip:
         _pop_clip(commands)
 

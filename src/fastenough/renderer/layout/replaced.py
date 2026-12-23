@@ -336,8 +336,24 @@ def compute_image_draw_rect(
     if fit == "fill":
         return content_rect, False
 
-    iw = float(image.width or 0.0)
-    ih = float(image.height or 0.0)
+    raw_w = getattr(image, "width", None)
+    raw_h = getattr(image, "height", None)
+    ratio = getattr(image, "ratio", None)
+    if raw_w is not None and raw_h is not None:
+        iw, ih = float(raw_w), float(raw_h)
+    elif raw_w is not None and ratio is not None:
+        iw = float(raw_w)
+        ih = iw / ratio if ratio > 0.0 else 0.0
+    elif raw_h is not None and ratio is not None:
+        ih = float(raw_h)
+        iw = ih * ratio
+    elif ratio is not None:
+        if cw / ch <= ratio:
+            iw, ih = cw, cw / ratio
+        else:
+            iw, ih = ch * ratio, ch
+    else:
+        return content_rect, False
     if iw <= 0.0 or ih <= 0.0:
         return content_rect, False
     if fit == "contain":
