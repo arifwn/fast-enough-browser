@@ -18,7 +18,10 @@ from ._terminal_safe import safe_text
 from .boxes import BlockBox, Box, InlineBox, ReplacedBox, build_box_tree
 from .display_list import DisplayList
 from .fonts.bitmap import BitmapFontMeasurer
+from .fonts.matched import MatchingMeasurer
+from .fonts.matching import FontMatcher
 from .fonts.metrics import CellMeasurer, TextMeasurer
+from .fonts.source import FontSource
 from .geometry import Size
 from .images import (
     Image,
@@ -130,6 +133,10 @@ class Page:
     ``fastenough.css.media.MediaContext(width=width, height=viewport_height)``.
     If a caller supplies ``resolver``, that resolver is used as is for every width.
 
+    ``fonts`` opts into matched fonts with a :class:`FontMatcher` or
+    :class:`FontSource`. It cannot be combined with ``measurer``; without
+    either, the bundled bitmap font remains the default.
+
     ``image_decoders`` are preferred over the built-in ones for the formats
     they handle (:func:`~fastenough.renderer.images.decode_image`). An image
     that fails to load or decode renders as its ``alt`` text and is listed in
@@ -180,6 +187,7 @@ class Page:
         loader: Callable[[str], bytes | str | tuple[bytes, str] | Resource | None]
         | None = None,
         *,
+        fonts: FontMatcher | FontSource | None = None,
         image_decoders: Sequence[ImageDecoder] = (),
         progress: Callable[[ProgressEvent], object] | None = None,
     ) -> None:
@@ -187,6 +195,11 @@ class Page:
         self.viewport_width = float(viewport_width)
         self.viewport_height = float(viewport_height)
         self.url = url
+        if fonts is not None and measurer is not None:
+            raise ValueError("fonts and measurer cannot both be supplied")
+        if fonts is not None:
+            matcher = fonts if isinstance(fonts, FontMatcher) else FontMatcher([fonts])
+            measurer = MatchingMeasurer(matcher)
         self.measurer: TextMeasurer = (
             measurer if measurer is not None else BitmapFontMeasurer()
         )
@@ -714,12 +727,21 @@ class Page:
         """Lay out at ``target.width`` and draw onto ``target`` at ``(scroll_x, scroll_y)``."""
         dl = self.display_list(width=float(target.width))
         offset = (scroll_x, scroll_y)
-        with _work(self._reporter, "paint", self.url) as work:
-            # Only our own ``draw`` can report steps.
-            if (
-                work is not None
-                and getattr(type(target), "draw", None) is _raster_draw()
-            ):
-                target._draw(dl, offset, work)
-            else:
-                target.draw(dl, offset=offset)
+        own_backend = getattr(type(target), "draw", None) is _raster_draw()
+        previous_fonts = None
+        if own_backend and isinstance(self.measurer, MatchingMeasurer):
+            previous_fonts = target._explicit_fonts
+            target._explicit_fonts = {
+                **self.measurer.font_mapping,
+                **(previous_fonts or {}),
+            }
+        try:
+            with _work(self._reporter, "paint", self.url) as work:
+                # Only our own ``draw`` can report steps.
+                if work is not None and own_backend:
+                    target._draw(dl, offset, work)
+                else:
+                    target.draw(dl, offset=offset)
+        finally:
+            if own_backend and isinstance(self.measurer, MatchingMeasurer):
+                target._explicit_fonts = previous_fonts

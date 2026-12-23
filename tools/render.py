@@ -189,6 +189,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--height", type=int, default=768, help="Viewport height in px")
     parser.add_argument("--png", metavar="OUT", help="Output PNG file path")
     parser.add_argument(
+        "--fonts",
+        choices=("system",),
+        help="Use installed system fonts for raster output",
+    )
+    parser.add_argument(
         "--full-page",
         action="store_true",
         help="Size PNG height to full laid-out content (capped at 16384 px)",
@@ -311,6 +316,9 @@ def _render(args: argparse.Namespace, display: _ProgressDisplay | None) -> None:
         viewport_height=float(args.height),
         url=page_url,
         loader=_local_file_loader,
+        fonts=renderer.SystemFontSource(progress=log)
+        if args.fonts == "system"
+        else None,
         progress=log,
     )
 

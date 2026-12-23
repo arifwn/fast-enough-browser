@@ -5,6 +5,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 from fastenough import dom
 from fastenough.renderer import (
     DisplayList,
@@ -117,3 +119,14 @@ def test_matching_runs_and_first_face_metrics():
         cmd.font.key for clip in clips for cmd in clip.mask if isinstance(cmd, DrawText)
     }
     assert keys == {font.key, other_font.key}
+
+    doc = dom.parse('<p style="font: 20px First, Second">ABA</p>')
+    source_page = Page(doc, viewport_width=200, fonts=Source())
+    matcher_page = Page(doc, viewport_width=200, fonts=measurer.matcher)
+    assert isinstance(source_page.measurer, MatchingMeasurer)
+    assert isinstance(matcher_page.measurer, MatchingMeasurer)
+    target = RasterBackend(200, 80)
+    source_page.paint(target)
+    assert target._explicit_fonts is None
+    with pytest.raises(ValueError, match="fonts and measurer"):
+        Page(doc, measurer=measurer, fonts=Source())
