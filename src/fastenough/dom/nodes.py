@@ -14,6 +14,14 @@ from typing import Any, Self, cast
 from fastenough.css import selectors
 
 from .attributes import ClassList
+from .errors import IndexSizeError, NotSupportedError
+from .events import CustomEvent, Event, EventTarget, MouseEvent
+from .mutation import (
+    _OBSERVING,
+    add_transient_observers,
+    queue_record,
+    run_checkpoint,
+)
 from .namespaces import HTML_NAMESPACE
 
 _WHITESPACE = " \t\n\r\f"
@@ -23,16 +31,32 @@ class HierarchyRequestError(ValueError):
     """Raised when a tree operation would produce an invalid tree."""
 
 
-class Node:
+class Node(EventTarget):
     """Base class of every node in the tree."""
 
-    __slots__ = ("_index", "parent")
+    # _registrations is the registered observer list; like the event state of
+    # EventTarget it stays unset until needed, so it costs the parser nothing.
+    __slots__ = ("_index", "_registrations", "parent")
 
     def __init__(self) -> None:
         self.parent: ParentNode | None = None
         # A hint for _sibling: this node's position in its parent's child_nodes,
         # or stale. 0 is correct for a first child and merely stale otherwise.
         self._index: int = 0
+
+    def _get_the_parent(self, event: Event) -> Node | None:
+        return self.parent
+
+    def _is_default_passive_target(self) -> bool:
+        parent = self.parent
+        if isinstance(self, Document) or isinstance(parent, Document):
+            return True
+        return (
+            isinstance(self, Element)
+            and self.local_name == "body"
+            and parent is not None
+            and isinstance(parent.parent, Document)
+        )
 
     @property
     def parent_element(self) -> Element | None:
@@ -65,11 +89,21 @@ class Node:
     def text_content(self) -> str | None:
         return None
 
+    @text_content.setter
+    def text_content(self, value: str | None) -> None:
+        pass  # A DocumentType has no text content to set.
+
     def remove(self) -> None:
         """Detach this node from its parent. Does nothing if it has none."""
-        if self.parent is not None:
-            self.parent.child_nodes.remove(self)
-            self.parent = None
+        parent = self.parent
+        if parent is not None:
+            if _OBSERVING:
+                parent._remove_observed(self)
+            else:
+                # The hint and the last child are tried before a scan.
+                siblings = parent.child_nodes
+                del siblings[_index_of(siblings, self)]
+                self.parent = None
 
     def replace_with(self, *nodes: Node) -> None:
         """Replace this node with ``nodes``, in order.
@@ -84,8 +118,22 @@ class Node:
         while reference is not None and any(reference is node for node in nodes):
             reference = reference.next_sibling
         parent._validate_insertion_set(nodes, reference=reference, removed=self)
-        self.remove()
-        parent._insert_nodes(nodes, reference)
+        if not _OBSERVING:
+            self.remove()
+            for node in nodes:
+                parent._insert(node, reference)
+            return
+        # "Converting nodes into a node" moves several of them into a fragment.
+        if len(nodes) == 1:
+            node = nodes[0]
+        else:
+            node = DocumentFragment()
+            for child in nodes:
+                node._insert(child, None)
+        if self.parent is parent:
+            parent._replace(node, self)
+        else:
+            parent._insert(node, reference)
 
     def clone(self, deep: bool = False) -> Self:
         """Return a copy of this node, detached from any parent.
@@ -140,10 +188,19 @@ class ParentNode(Node):
 
     @property
     def text_content(self) -> str:
-        """Concatenated data of every descendant Text node."""
+        """Concatenated data of every descendant Text node.
+
+        Setting it replaces the children with one Text node, or with nothing
+        for an empty string or ``None``. It does nothing on a Document.
+        """
         return "".join(
             node.data for node in self.descendants() if isinstance(node, Text)
         )
+
+    @text_content.setter
+    def text_content(self, value: str | None) -> None:
+        data = "" if value is None else str(value)
+        self._replace_all(Text(data) if data else None)
 
     @property
     def child_text_content(self) -> str:
@@ -169,9 +226,12 @@ class ParentNode(Node):
         if reference is not None and reference not in self.child_nodes:
             raise HierarchyRequestError("reference node is not a child of this node")
         if reference is node:
-            return node
+            if not _OBSERVING:
+                return node
+            # Removed and reinserted, which observers see.
+            reference = node.next_sibling
         self._validate_insertion(node, reference=reference)
-        self._insert_nodes((node,), reference)
+        self._insert(node, reference)
         return node
 
     def replace_child(self, new: Node, old: Node) -> Node:
@@ -182,14 +242,10 @@ class ParentNode(Node):
         """
         if old not in self.child_nodes:
             raise HierarchyRequestError("node to replace is not a child of this node")
-        if new is old:
+        if new is old and not _OBSERVING:
             return old
         self._validate_insertion(new, reference=old, removed=old)
-        reference = old.next_sibling
-        if reference is new:
-            reference = new.next_sibling
-        old.remove()
-        self._insert_nodes((new,), reference)
+        self._replace(new, old)
         return old
 
     def descendants(self) -> Iterator[Node]:
@@ -240,24 +296,108 @@ class ParentNode(Node):
             list(selectors.compile(selector).select(self, scope=scope, quirks=quirks)),
         )
 
-    def _insert_node(self, node, reference):
-        """Insert a single node without validating it."""
-        node.remove()
-        if reference is None:
-            self.child_nodes.append(node)
-        else:
-            self.child_nodes.insert(self.child_nodes.index(reference), node)
-        node.parent = self
-        return node
-
-    def _insert_nodes(self, nodes, reference):
-        """Insert nodes without validating them, expanding DocumentFragments."""
-        for node in nodes:
-            if isinstance(node, DocumentFragment):
-                for child in list(node.child_nodes):
-                    self._insert_node(child, reference)
+    def _insert(self, node, reference, suppress=False):
+        """The DOM's "insert", without validation; returns the inserted nodes."""
+        observed = bool(_OBSERVING)
+        if not observed and not isinstance(node, DocumentFragment):
+            # The parser-sized case: one node and nobody watching.
+            if node.parent is not None:
+                node.remove()
+            if reference is None:
+                self.child_nodes.append(node)
             else:
-                self._insert_node(node, reference)
+                self.child_nodes.insert(_index_of(self.child_nodes, reference), node)
+            node.parent = self
+            return (node,)
+        if isinstance(node, DocumentFragment):
+            nodes = list(node.child_nodes)
+            if not nodes:
+                return nodes
+            node.child_nodes.clear()
+            for child in nodes:
+                child.parent = None
+            if observed:
+                add_transient_observers(nodes, node)
+                queue_record("childList", node, removed=tuple(nodes))
+        else:
+            nodes = [node]
+            node.remove()
+        siblings = self.child_nodes
+        if reference is None:
+            previous = siblings[-1] if observed and siblings else None
+            siblings.extend(nodes)
+        else:
+            index = _index_of(siblings, reference)
+            previous = siblings[index - 1] if index else None
+            siblings[index:index] = nodes
+        for child in nodes:
+            child.parent = self
+        if observed and not suppress:
+            queue_record(
+                "childList",
+                self,
+                added=tuple(nodes),
+                previous=previous,
+                next=reference,
+            )
+        return nodes
+
+    def _remove_observed(self, node, suppress=False):
+        """The DOM's "remove", queueing for observers."""
+        siblings = self.child_nodes
+        index = _index_of(siblings, node)
+        previous = siblings[index - 1] if index else None
+        del siblings[index]
+        following = siblings[index] if index < len(siblings) else None
+        node.parent = None
+        add_transient_observers((node,), self)
+        if not suppress:
+            queue_record(
+                "childList", self, removed=(node,), previous=previous, next=following
+            )
+
+    def _replace(self, new, old):
+        """The DOM's "replace" of the child ``old``, after validation."""
+        reference = old.next_sibling
+        if reference is new:
+            reference = new.next_sibling
+        if not _OBSERVING:
+            old.remove()
+            self._insert(new, reference)
+            return
+        previous = old.previous_sibling
+        if previous is new:
+            # As Chrome: the spec text would name the inserted node as its own
+            # previous sibling.
+            previous = new.previous_sibling
+        new.remove()  # Adoption: a record on the old parent.
+        removed = ()
+        if old.parent is not None:  # None only when new is old.
+            removed = (old,)
+            self._remove_observed(old, suppress=True)
+        added = self._insert(new, reference, suppress=True)
+        queue_record(
+            "childList",
+            self,
+            added=tuple(added),
+            removed=removed,
+            previous=previous,
+            next=reference,
+        )
+
+    def _replace_all(self, node):
+        """The DOM's "replace all": one record, linear in the children."""
+        removed = tuple(self.child_nodes)
+        self.child_nodes.clear()
+        for child in removed:
+            child.parent = None
+        added = ()
+        if _OBSERVING and removed:
+            add_transient_observers(removed, self)
+        if node is not None:
+            added = tuple(self._insert(node, None, suppress=True))
+        if _OBSERVING and (added or removed):
+            queue_record("childList", self, added=added, removed=removed)
 
     def _validate_insertion(self, node, reference=None, removed=None):
         """Validate inserting one node before ``reference``, as if ``removed`` were gone."""
@@ -396,6 +536,33 @@ class Document(ParentNode):
         return DocumentFragment()
 
     @property
+    def text_content(self) -> str:
+        """Concatenated data of every descendant Text node; setting does nothing."""
+        return super().text_content
+
+    @text_content.setter
+    def text_content(self, value: str | None) -> None:
+        pass
+
+    def create_event(self, interface: str) -> Event:
+        """Create an uninitialized event (legacy); ``init_event`` sets it up."""
+        cls = _EVENT_INTERFACES.get(interface.lower())
+        if cls is None:
+            raise NotSupportedError(f"unsupported event interface {interface!r}")
+        event = cls("")
+        event._initialized = False
+        return event
+
+    def notify_mutation_observers(self) -> None:
+        """Run a microtask checkpoint: deliver this thread's pending records.
+
+        Delivery is per thread, not per document, as in the DOM. Callbacks
+        that cause new records are called again before this returns. Calling
+        it from inside a callback does nothing.
+        """
+        run_checkpoint()
+
+    @property
     def outer_html(self) -> str:
         """The HTML serialization of the document and its children."""
         from .serialize import serialize_children
@@ -497,11 +664,22 @@ class Element(ParentNode):
     def set_attribute(self, name: str, value: str) -> None:
         if self.namespace_uri == HTML_NAMESPACE:
             name = name.lower()
+        if _OBSERVING:
+            self._set_observed_attribute(name, str(value))
+            return
         self._attributes[name] = str(value)
         if self._attribute_namespaces is not None:
             # The non-namespaced setter replaces the attribute, whatever
             # namespace it used to have.
             self._attribute_namespaces.pop(name, None)
+
+    def _set_observed_attribute(self, name, value):
+        old = self._attributes.get(name)
+        local, namespace = self._record_name(name)
+        self._attributes[name] = value
+        if self._attribute_namespaces is not None:
+            self._attribute_namespaces.pop(name, None)
+        queue_record("attributes", self, name=local, namespace=namespace, old_value=old)
 
     def has_attribute(self, name: str) -> bool:
         if self.namespace_uri == HTML_NAMESPACE:
@@ -511,9 +689,26 @@ class Element(ParentNode):
     def remove_attribute(self, name: str) -> None:
         if self.namespace_uri == HTML_NAMESPACE:
             name = name.lower()
+        old = None
+        if _OBSERVING and name in self._attributes:
+            old = self._attributes[name]
+            local, namespace = self._record_name(name)
         self._attributes.pop(name, None)
         if self._attribute_namespaces is not None:
             self._attribute_namespaces.pop(name, None)
+        if old is not None:
+            queue_record(
+                "attributes",
+                self,
+                name=local,
+                namespace=namespace,
+                old_value=old,
+            )
+
+    def _record_name(self, name):
+        """The local name and namespace a mutation record gives ``name``."""
+        namespace = self.attribute_namespace_uri(name)
+        return (name.rpartition(":")[2] if namespace else name), namespace
 
     def set_attribute_ns(
         self, namespace_uri: str | None, qualified_name: str, value: str
@@ -524,13 +719,34 @@ class Element(ParentNode):
         follows the DOM's ``setAttributeNS``. A falsy namespace removes any
         namespace recorded for the name.
         """
-        self._attributes[qualified_name] = str(value)
+        value = str(value)
+        # Read once: another thread may start observing during this call.
+        observed = bool(_OBSERVING)
+        if observed:
+            old = None
+            if (self.attribute_namespace_uri(qualified_name) or None) == (
+                namespace_uri or None
+            ):
+                old = self._attributes.get(qualified_name)
+        self._attributes[qualified_name] = value
         if namespace_uri:
             if self._attribute_namespaces is None:
                 self._attribute_namespaces = {}
             self._attribute_namespaces[qualified_name] = namespace_uri
         elif self._attribute_namespaces is not None:
             self._attribute_namespaces.pop(qualified_name, None)
+        if observed:
+            queue_record(
+                "attributes",
+                self,
+                name=(
+                    qualified_name.rpartition(":")[2]
+                    if namespace_uri
+                    else qualified_name
+                ),
+                namespace=namespace_uri or None,
+                old_value=old,
+            )
 
     def get_attribute_ns(
         self, namespace_uri: str | None, local_name: str
@@ -542,6 +758,28 @@ class Element(ParentNode):
             if uri == namespace_uri and qualified_name.rpartition(":")[2] == local_name:
                 return self._attributes.get(qualified_name)
         return None
+
+    def remove_attribute_ns(self, namespace_uri: str | None, local_name: str) -> None:
+        """Remove the attribute with this namespace and local name, if any."""
+        for name in self._attributes:
+            namespace = self.attribute_namespace_uri(name)
+            if (namespace or None) != (namespace_uri or None):
+                continue
+            if (name.rpartition(":")[2] if namespace else name) == local_name:
+                break
+        else:
+            return
+        old = self._attributes.pop(name)
+        if self._attribute_namespaces is not None:
+            self._attribute_namespaces.pop(name, None)
+        if _OBSERVING:
+            queue_record(
+                "attributes",
+                self,
+                name=local_name,
+                namespace=namespace_uri or None,
+                old_value=old,
+            )
 
     def attribute_namespace_uri(self, qualified_name: str) -> str | None:
         """The namespace URI recorded for ``qualified_name``, or ``None``.
@@ -599,10 +837,7 @@ class Element(ParentNode):
 
         fragment = parse_fragment(html, context=self)
         target = self.content if isinstance(self, TemplateElement) else self
-        for child in list(target.child_nodes):
-            child.remove()
-        for child in list(fragment.child_nodes):
-            target.append(child)
+        target._replace_all(fragment)
 
     @property
     def outer_html(self) -> str:
@@ -657,6 +892,18 @@ class TemplateElement(Element):
         clone = TemplateElement(self.local_name, self._attributes)
         clone._copy_attribute_namespaces(self)
         return clone
+
+
+def _index_of(siblings, node):
+    """The position of ``node``, trying its hint and the ends first."""
+    index = node._index
+    if index < len(siblings) and siblings[index] is node:
+        return index
+    if siblings and siblings[-1] is node:
+        return len(siblings) - 1
+    index = siblings.index(node)
+    node._index = index
+    return index
 
 
 def _create_element(local_name, attributes=None, namespace_uri=HTML_NAMESPACE):
@@ -717,28 +964,107 @@ class DocumentType(Node):
 
 
 class CharacterData(Node):
-    """Base class of nodes holding text."""
+    """Base class of nodes holding text.
 
-    __slots__ = ("data",)
+    Offsets and counts are in Python code points, not the UTF-16 code units a
+    script would use.
+    """
+
+    __slots__ = ("_data",)
 
     def __init__(self, data: str) -> None:
         super().__init__()
-        self.data: str = data
+        self._data: str = data
 
     def __repr__(self) -> str:
-        return f"<{type(self).__name__} {self.data!r}>"
+        return f"<{type(self).__name__} {self._data!r}>"
+
+    @property
+    def data(self) -> str:
+        return self._data
+
+    @data.setter
+    def data(self, value: str | None) -> None:
+        self.replace_data(0, len(self._data), "" if value is None else value)
+
+    @property
+    def length(self) -> int:
+        return len(self._data)
 
     @property
     def text_content(self) -> str:
-        return self.data
+        return self._data
+
+    @text_content.setter
+    def text_content(self, value: str | None) -> None:
+        self.data = value
+
+    def substring_data(self, offset: int, count: int) -> str:
+        """``count`` characters from ``offset``; a negative count means all."""
+        self._check_offset(offset)
+        if count < 0:
+            return self._data[offset:]
+        return self._data[offset : offset + count]
+
+    def append_data(self, data: str) -> None:
+        self.replace_data(len(self._data), 0, data)
+
+    def insert_data(self, offset: int, data: str) -> None:
+        self.replace_data(offset, 0, data)
+
+    def delete_data(self, offset: int, count: int) -> None:
+        self.replace_data(offset, count, "")
+
+    def replace_data(self, offset: int, count: int, data: str) -> None:
+        """Replace ``count`` characters from ``offset`` with ``data``.
+
+        Raises ``IndexSizeError`` for an offset outside the data. A count that
+        is negative or past the end means the rest of the data.
+        """
+        self._check_offset(offset)
+        old = self._data
+        if count < 0 or offset + count > len(old):
+            count = len(old) - offset
+        new = old[:offset] + str(data) + old[offset + count :]
+        self._data = new
+        if _OBSERVING:
+            queue_record("characterData", self, old_value=old)
+
+    def _check_offset(self, offset):
+        if not 0 <= offset <= len(self._data):
+            raise IndexSizeError(f"offset {offset} is outside the data")
 
     def _shallow_clone(self):
-        return type(self)(self.data)
+        return type(self)(self._data)
 
 
 class Text(CharacterData):
     __slots__ = ()
 
+    def split_text(self, offset: int) -> Text:
+        """Split at ``offset``, returning the new node holding the rest.
+
+        It is inserted after this node if this node has a parent.
+        """
+        self._check_offset(offset)
+        rest = Text(self._data[offset:])
+        parent = self.parent
+        if parent is not None:
+            parent._insert(rest, self.next_sibling)
+        self.replace_data(offset, len(self._data) - offset, "")
+        return rest
+
 
 class Comment(CharacterData):
     __slots__ = ()
+
+
+_EVENT_INTERFACES: dict[str, type[Event]] = {
+    "customevent": CustomEvent,
+    "event": Event,
+    "events": Event,
+    "htmlevents": Event,
+    "mouseevent": MouseEvent,
+    "mouseevents": MouseEvent,
+    "svgevents": Event,
+}

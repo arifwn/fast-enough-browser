@@ -50,6 +50,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0025](0025-clips-with-radii-and-opacity-groups-in-the-display-list.md) | Clips with radii and opacity groups stay semantic in the display list | Accepted |
 | [0026](0026-transforms-as-matrices-in-the-display-list.md) | Transforms are matrices in the display list | Accepted |
 | [0027](0027-container-queries.md) | Container queries across CSS and the renderer | Accepted |
+| [0031](0031-events-and-mutation-observers.md) | Events and mutation observers in `dom` | Accepted |
 
 ## Template
 

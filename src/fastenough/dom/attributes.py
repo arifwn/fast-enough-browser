@@ -74,6 +74,8 @@ class ClassList:
         _check_token(token)
         current = self._tokens()
         present = token in current
+        if force is not None and bool(force) is present:
+            return present
         if force is None:
             if present:
                 current.remove(token)
@@ -82,14 +84,11 @@ class ClassList:
             self._write(current)
             return not present
         if force:
-            if not present:
-                current.append(token)
-            self._write(current)
-            return True
-        if present:
+            current.append(token)
+        else:
             current.remove(token)
         self._write(current)
-        return False
+        return bool(force)
 
     def replace(self, token: str, new_token: str) -> bool:
         """Replace ``token`` with ``new_token``.
@@ -109,7 +108,9 @@ class ClassList:
         return _unique(split_ascii_whitespace(self._owner.get_attribute("class") or ""))
 
     def _write(self, tokens):
-        if tokens != self._tokens():
+        # The DOM's "update steps": set even when unchanged, but never create
+        # an empty class attribute.
+        if tokens or self._owner.has_attribute("class"):
             self._owner.set_attribute("class", " ".join(tokens))
 
 

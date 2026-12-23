@@ -32,6 +32,25 @@ This document lists every public name in `fastenough` 0.4.0.
 | `Text` | Text node. | 0.x |
 | `Comment` | HTML comment node. | 0.x |
 | `ClassList` | Live set-like view of an element's `class` attribute. | 0.x |
+| `ActivationBehavior` | Protocol of an element's activation behavior (`activate`, optional `pre_activate` and `cancel`). | 0.x |
+| `AbortController` | Aborts the operations watching its `signal`. | 0.x |
+| `AbortSignal` | Event target that tells when to abort; `abort()`, `any()`, `throw_if_aborted()`. | 0.x |
+| `Event` | A DOM event, with propagation and cancelation. | 0.x |
+| `CustomEvent` | `Event` carrying `detail`. | 0.x |
+| `MouseEvent` | `Event` whose `click` runs activation behavior. | 0.x |
+| `EventTarget` | `add_event_listener`, `remove_event_listener`, `dispatch_event`; the base of `Node`. | 0.x |
+| `EventListener` | Protocol of a listener object with `handle_event`. | 0.x |
+| `fire_event` | Dispatch a new trusted event, as a host does for input. | 0.x |
+| `MutationObserver` | `observe`, `disconnect`, `take_records`. | 0.x |
+| `MutationRecord` | One change to the tree, an attribute or character data. | 0.x |
+| `DOMException` | Base of the DOM exception classes. | 0.x |
+| `InvalidStateError` | Dispatching a dispatching or uninitialized event. | 0.x |
+| `NotSupportedError` | An unsupported operation, such as an unknown `create_event` interface. | 0.x |
+| `IndexSizeError` | A character data offset out of range. | 0.x |
+| `AbortError` | Default abort reason. | 0.x |
+| `set_exception_reporter` | Replace how listener and observer exceptions are reported (per thread). | 0.x |
+| `set_mutation_microtask_hook` | Let a host queue observer delivery (per thread). | 0.x |
+| `set_activation_behavior_provider` | Supply activation behaviors by target (per thread). | 0.x |
 | `HierarchyRequestError` | `ValueError` raised on invalid DOM tree mutations. | 0.x |
 | `SelectorError` | `ValueError` raised on invalid CSS selector syntax. | 0.x |
 | `HTML_NAMESPACE` | HTML namespace URI (`"http://www.w3.org/1999/xhtml"`). | 0.x |

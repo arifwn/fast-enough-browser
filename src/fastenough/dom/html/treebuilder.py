@@ -1174,7 +1174,7 @@ class _TreeBuilder:
         self._open_text_reference = None
         data = "".join(pieces)
         if data:
-            text.data += data
+            text._data += data
 
     def _flush_text(self):
         """Commit the text run unless its Text node is still being extended.

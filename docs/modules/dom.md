@@ -87,6 +87,21 @@ def on_click(event): ...
 
 el.add_event_listener("click", on_click)
 el.dispatch_event(dom.Event("click", bubbles=True))
+
+controller = dom.AbortController()
+el.add_event_listener("input", on_click, once=True, signal=controller.signal)
+controller.abort()
+
+
+def on_records(records, observer):
+    for record in records:
+        print(record.type, record.target)
+
+
+observer = dom.MutationObserver(on_records)
+observer.observe(document, subtree=True, child_list=True, attributes=True)
+el.set_attribute("data-x", "2")
+document.notify_mutation_observers()  # or a host's microtask hook
 ```
 
 Parser hooks for a page driver (illustrative):
@@ -115,8 +130,11 @@ fastenough/dom/
   namespaces.py      namespace URI constants (HTML, SVG, MathML, xlink, xml, xmlns)
   attributes.py      attribute storage, ClassList
   elements.py        element categories shared by parser, serializer and fragment parsing
-  events.py          Event, EventTarget, dispatch
-  mutation.py        mutation records and observer registry
+  events.py          Event, EventTarget, dispatch, activation hook
+  abort.py           AbortController, AbortSignal
+  errors.py          the DOMException classes
+  mutation.py        MutationObserver, records, "queue a mutation record"
+  _agent.py          per-thread state: pending observers, hooks, exception reporter
   serialize.py       HTML serialization
   html/
     tokenizer.py     WHATWG tokenizer state machine
@@ -167,6 +185,10 @@ Pure Python, standard library only.
 - `elements.py` holds the element categories shared by the parser, serializer and fragment parsing (`VOID_ELEMENTS`, `RAW_TEXT_ELEMENTS`, and the tokenizer-mode sets `RCDATA_ELEMENTS`, `RAWTEXT_ELEMENTS`, `SCRIPT_DATA_ELEMENTS`, `PLAINTEXT_ELEMENTS`).
 - `attributes.py`: `ClassList`, a live set-like view of an element's `class` attribute, with `add`, `remove`, `toggle` and `replace`. Reads and writes always go through the attribute.
 - The public API uses PEP 8 snake_case, and `DOMLoader` was removed in favor of `parse()`.
+- Events (roadmap step 7, [ADR 0031](../adr/0031-events-and-mutation-observers.md)): `events.py` has `EventTarget` (every `Node` is one, and it can be used alone), `Event`, `CustomEvent`, `MouseEvent` and `fire_event`, with the dispatch algorithm of §2.9 (iterative, so tree depth is no limit), `capture`/`once`/`passive`/`signal`, the default passive value for touch and wheel events on the document, root and body, `composed_path()`, the legacy `return_value`, `cancel_bubble`, `init_event` and `Document.create_event`, and an activation behavior hook. Listener exceptions are reported, not raised. `abort.py` has `AbortController` and `AbortSignal` (`abort`, `any`, `throw_if_aborted`).
+- Mutation observers (step 7): `MutationObserver` with `observe` (the `MutationObserverInit` members as keywords, with its `TypeError` cases), `disconnect` and `take_records`, `MutationRecord`, and transient registered observers. Records are queued by `append`, `insert_before`, `replace_child`, `replace_with`, `remove`, `DocumentFragment` insertion, `set_attribute`, `set_attribute_ns`, `remove_attribute`, `remove_attribute_ns`, `ClassList` writes, the `inner_html` and `text_content` setters, and `CharacterData` (`data`, `append_data`, `insert_data`, `delete_data`, `replace_data`) and `Text.split_text`. The parser queues nothing. A mutation costs one test while no observer exists; parsing is unchanged. `inner_html` and `text_content` use "replace all": one record, linear in the children. Delivery: `document.notify_mutation_observers()`, or a host hook (`set_mutation_microtask_hook`).
+- `ClassList` follows the DOM's update steps: a change writes the attribute even when the value stays the same.
+- Gaps: no live ranges, `normalize()`, `replace_children`, `insert_adjacent_*`, `outerHTML` setter or `Attr` nodes; no `Window`, shadow trees or node document; no `AbortSignal.timeout()` or event handler attributes; no element implements activation behavior (`a`, checkbox and radio are `ui`'s to plug in); character data offsets count code points, not UTF-16 units; `split_text` queues its child list record before its character data record, as the standard says (Chrome 158 does the reverse).
 
 ## Roadmap
 
@@ -186,7 +208,7 @@ Pure Python, standard library only.
    - 6e. ~~**Foreign content (SVG/MathML).** Needs element namespaces first, which is a design change (ADR).~~ Done (`dom/namespaces.py`, `Element.namespace_uri` and the `*_ns` attribute methods in step 6e-1, then the tree construction dispatcher, the foreign content rules, attribute and tag name adjustment, integration points, CDATA and foreign fragment contexts in step 6e-2; 281 more conformance cases pass and the foreign content group is empty).
      - 6e-1. ~~**Element and attribute namespaces** in the node model, the CSS selector engine and the serializer, recorded in an ADR.~~ Done ([ADR 0011](../adr/0011-element-namespaces.md): `dom/namespaces.py`, `Element.namespace_uri`, `Document.create_element_ns`, the `*_ns` attribute methods, the optional `namespace_uri` in the CSS element protocol with case-sensitive matching for foreign elements, namespace-aware serialization and conformance dump. The parser still created only HTML elements until 6e-2).
      - 6e-2. ~~**Tree builder foreign content rules:** the `svg` and `math` start tags and the "in foreign content" mode, attribute and tag name adjustment, CDATA sections, and foreign fragment contexts.~~ Done (`treebuilder.py` has the dispatcher, the foreign content rules, the adjustment tables, namespace-aware stack checks and integration points; the conformance dump accepts foreign fragment contexts; 281 more conformance cases pass, including the foreign fragment group).
-7. **Events and mutation observers.**
+7. ~~**Events and mutation observers.**~~ Done (DOM §2, §3 and §4.3, [ADR 0031](../adr/0031-events-and-mutation-observers.md); see "Current state").
 8. **Incremental parsing and script hooks** for the page driver, including `document.write`.
 
 ## Testing

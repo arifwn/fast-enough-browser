@@ -2,8 +2,34 @@
 
 from fastenough.css.selectors import SelectorError
 
+from ._agent import (
+    set_activation_behavior_provider,
+    set_exception_reporter,
+)
+from .abort import AbortController, AbortSignal
 from .attributes import ClassList
+from .errors import (
+    AbortError,
+    DOMException,
+    IndexSizeError,
+    InvalidStateError,
+    NotSupportedError,
+)
+from .events import (
+    ActivationBehavior,
+    CustomEvent,
+    Event,
+    EventListener,
+    EventTarget,
+    MouseEvent,
+    fire_event,
+)
 from .html.treebuilder import parse, parse_bytes, parse_fragment
+from .mutation import (
+    MutationObserver,
+    MutationRecord,
+    set_mutation_microtask_hook,
+)
 from .namespaces import (
     HTML_NAMESPACE,
     MATHML_NAMESPACE,
@@ -33,20 +59,39 @@ __all__ = [
     "XLINK_NAMESPACE",
     "XMLNS_NAMESPACE",
     "XML_NAMESPACE",
+    "AbortController",
+    "AbortError",
+    "AbortSignal",
+    "ActivationBehavior",
     "CharacterData",
     "ClassList",
     "Comment",
+    "CustomEvent",
+    "DOMException",
     "Document",
     "DocumentFragment",
     "DocumentType",
     "Element",
+    "Event",
+    "EventListener",
+    "EventTarget",
     "HierarchyRequestError",
+    "IndexSizeError",
+    "InvalidStateError",
+    "MouseEvent",
+    "MutationObserver",
+    "MutationRecord",
     "Node",
+    "NotSupportedError",
     "ParentNode",
     "SelectorError",
     "TemplateElement",
     "Text",
+    "fire_event",
     "parse",
     "parse_bytes",
     "parse_fragment",
+    "set_activation_behavior_provider",
+    "set_exception_reporter",
+    "set_mutation_microtask_hook",
 ]
