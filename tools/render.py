@@ -1,12 +1,18 @@
-"""Developer CLI to render an HTML file or stdin to PNG or text.
+"""Developer CLI to render an HTML file, a web page or stdin to PNG or text.
 
 .venv/bin/python tools/render.py page.html --png out.png
+.venv/bin/python tools/render.py https://example.com/ --png out.png --progress
 echo "<p>Hello</p>" | .venv/bin/python tools/render.py - --text
 .venv/bin/python tools/render.py page.html --text --progress > page.txt
 
 ``--progress`` shows on standard error what the engine is doing, one rewritten
 line on a terminal and a line per start elsewhere, and lists the slowest work
 at the end.
+
+A file or stdin loads only local files. An ``http:`` or ``https:`` URL is
+loaded with :mod:`fastenough.net`, which keeps the page from reading local
+files; its encoding comes from the ``Content-Type`` and its base URL is the
+one it was redirected to.
 """
 
 from __future__ import annotations
@@ -23,10 +29,11 @@ from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
-from fastenough import dom, renderer
+from fastenough import dom, net, renderer
 from fastenough.renderer import terminal
 from fastenough.renderer.fonts.metrics import text_cell_width
 from fastenough.utils.progress import ProgressEvent, ProgressLog
+from fastenough.utils.resource import mime_essence
 
 _MAX_FULL_PAGE_HEIGHT = 16_384
 _SHOWN_URL_LENGTH = 70
@@ -59,6 +66,14 @@ def _name(work: str, resource: str | None) -> str:
     return _clean(work) if resource is None else f"{work} {_short_url(resource)}"
 
 
+def _size(count: int) -> str:
+    return f"{count} bytes" if count < 10_000 else f"{count / 1024:.0f} KiB"
+
+
+def _is_web_url(source: str) -> bool:
+    return source.lower().startswith(("http://", "https://"))
+
+
 def _error_text(error: BaseException) -> str:
     message = str(error)[:_SHOWN_ERROR_LENGTH]
     return _clean(f"{type(error).__name__}: {message}")
@@ -74,17 +89,29 @@ class _ProgressDisplay(logging.Handler):
         # The running work by id, the innermost one last.
         self.running: dict[int, tuple[ProgressEvent, str]] = {}
         self.drawn = False
+        # The bytes of each running fetch, by id.
+        self.received: dict[int, int] = {}
 
     def progress(self, event: ProgressEvent) -> None:
+        if event.work == "fetch" and event.done:
+            self.received[event.id] = event.done
+        count = self.received.pop(event.id, None) if event.phase == "end" else None
         if not self.live:
             if event.phase == "start":
                 self._write(f"{_name(event.work, event.resource)}\n")
+            elif count is not None:
+                name = _short_url(event.resource or "")
+                self._write(f"received {_size(count)} of {name}\n")
             return
         if event.phase == "end":
             self.running.pop(event.id, None)
         else:
             amount = ""
-            if event.done is not None:
+            if event.work == "fetch" and event.done:
+                amount = f" {_size(event.done)}"
+                if event.total:
+                    amount += f" ({100 * event.done // event.total}%)"
+            elif event.done is not None:
                 if event.total:
                     amount = f" {100 * event.done // event.total}%"
                 elif event.done:
@@ -183,7 +210,9 @@ def _local_file_loader(url: str) -> bytes | None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Render HTML to PNG or text.")
     parser.add_argument(
-        "source", metavar="FILE_OR_DASH", help="HTML file or '-' for stdin"
+        "source",
+        metavar="FILE_URL_OR_DASH",
+        help="HTML file, http(s) URL or '-' for stdin",
     )
     parser.add_argument("--width", type=int, default=1024, help="Viewport width in px")
     parser.add_argument("--height", type=int, default=768, help="Viewport height in px")
@@ -275,6 +304,11 @@ def main(argv: list[str] | None = None) -> int:
             display.close_line()
         print("interrupted", file=sys.stderr)
         return 130
+    except net.NetworkError as error:
+        if display is not None:
+            display.close_line()
+        print(f"error: {_error_text(error)}", file=sys.stderr)
+        return 1
     finally:
         if display is not None:
             logger.removeHandler(display)
@@ -290,9 +324,31 @@ def _render(args: argparse.Namespace, display: _ProgressDisplay | None) -> None:
         if display is not None:
             display.say(message)
 
+    def warn(message: str) -> None:
+        if display is None:
+            print(_clean(message), file=sys.stderr)
+        else:
+            display.say(message)
+
     log = None if display is None else ProgressLog(display.progress)
-    say(f"reading {'standard input' if args.source == '-' else args.source}")
-    if args.source == "-":
+    web = _is_web_url(args.source)
+    if not web:
+        say(f"reading {'standard input' if args.source == '-' else args.source}")
+    encoding = args.encoding
+    loader = _local_file_loader
+    if web:
+        session = net.Session()
+        response = session.fetch(args.source, progress=log)
+        if not response.ok:
+            warn(f"warning: HTTP status {response.status} {response.status_text}")
+        kind = mime_essence(response.content_type)
+        if kind not in (None, "text/html", "application/xhtml+xml"):
+            warn(f"warning: the document is {kind}; it is parsed as HTML")
+        raw = response.body
+        encoding = encoding or response.charset
+        page_url = response.url
+        loader = session.loader(page_url)
+    elif args.source == "-":
         raw = sys.stdin.buffer.read()
         page_url = None
     else:
@@ -307,15 +363,13 @@ def _render(args: argparse.Namespace, display: _ProgressDisplay | None) -> None:
             # The parser does not know where the page came from.
             log(dataclasses.replace(event, resource=page_url))
 
-    doc = dom.parse_bytes(
-        raw, transport_encoding=args.encoding, progress=parse_progress
-    )
+    doc = dom.parse_bytes(raw, transport_encoding=encoding, progress=parse_progress)
     page = renderer.Page(
         doc,
         viewport_width=float(args.width),
         viewport_height=float(args.height),
         url=page_url,
-        loader=_local_file_loader,
+        loader=loader,
         fonts=renderer.SystemFontSource(progress=log)
         if args.fonts == "system"
         else None,
@@ -361,10 +415,7 @@ def _render(args: argparse.Namespace, display: _ProgressDisplay | None) -> None:
                     f"warning: full-page height {wanted_h}px exceeds "
                     f"{_MAX_FULL_PAGE_HEIGHT}px cap; truncating"
                 )
-                if display is None:
-                    print(warning, file=sys.stderr)
-                else:
-                    display.say(warning)
+                warn(warning)
                 buf_h = _MAX_FULL_PAGE_HEIGHT
             else:
                 buf_h = wanted_h
