@@ -3585,7 +3585,7 @@ class StyleResolver:
         if declarations is None:
             declarations = {}
             for index, (hint_name, text) in enumerate(hints):
-                parsed = properties.parse_declaration(hint_name, text)
+                parsed = properties.parse_presentational_hint(hint_name, text)
                 if parsed is None:
                     continue
                 for longhand, value in parsed.items():

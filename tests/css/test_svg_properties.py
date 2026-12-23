@@ -359,3 +359,117 @@ def test_svg_text_display_adjustments(tag, display):
     document = parse(f'<svg><{tag} style="display:{display}"></{tag}></svg>')
     style = StyleResolver().computed_style(document.query_selector(tag))
     assert style["display"] == ("none" if display in ("contents", "none") else "block")
+
+
+@pytest.mark.parametrize(
+    ("prop", "val", "expected"),
+    [
+        ("cx", "3", "3px"),
+        ("cy", "-4", "-4px"),
+        ("r", "5", "5px"),
+        ("rx", "6", "6px"),
+        ("ry", "7", "7px"),
+        ("x", "8", "8px"),
+        ("y", "-9", "-9px"),
+        ("stroke-width", "2", "2px"),
+        ("stroke-dashoffset", "-3", "-3px"),
+        ("stroke-dasharray", "4 5", "4px, 5px"),
+        ("baseline-shift", "-6", "-6px"),
+        ("stroke-width", "calc(2 + 3)", "5px"),
+    ],
+)
+def test_svg_unitless_lengths_in_stylesheet_inline_and_supports(prop, val, expected):
+    assert properties.parse_declaration(prop, val) is not None
+    assert css.supports.supports(prop, val)
+
+    ss_doc = parse(
+        f"<style>rect {{ {prop}: {val}; }} @supports ({prop}: {val}) {{ #s {{ opacity: 0.5; }} }}</style>"
+        "<svg><rect id='r'/><rect id='s'/></svg>"
+    )
+    resolver = StyleResolver(
+        author=css.parse_stylesheet(ss_doc.query_selector("style").text_content)
+    )
+    assert (
+        serialize_computed(
+            prop, resolver.computed_style(ss_doc.query_selector("#r"))[prop]
+        )
+        == expected
+    )
+    assert resolver.computed_style(ss_doc.query_selector("#s"))["opacity"] == 0.5
+
+    in_doc = parse(f"<svg><rect id='r' style='{prop}: {val};'/></svg>")
+    in_style = StyleResolver().computed_style(in_doc.query_selector("#r"))
+    assert serialize_computed(prop, in_style[prop]) == expected
+
+
+@pytest.mark.parametrize(
+    ("prop", "val"),
+    [
+        ("r", "-5"),
+        ("rx", "-5"),
+        ("ry", "-5"),
+        ("stroke-width", "-2"),
+        ("stroke-dasharray", "-4 5"),
+        ("width", "10"),
+        ("height", "11"),
+        ("font-size", "12"),
+        ("letter-spacing", "2"),
+        ("word-spacing", "3"),
+    ],
+)
+def test_svg_and_shared_properties_reject_invalid_unitless_numbers(prop, val):
+    assert properties.parse_declaration(prop, val) is None
+    assert not css.supports.supports(prop, val)
+    doc = parse(
+        f"<style>#d, #r {{ {prop}: {val}; }} @supports ({prop}: {val}) {{ #s {{ opacity: 0.5; }} }}</style>"
+        "<div id='d'></div><svg><rect id='r'/><rect id='s'/></svg>"
+    )
+    resolver = StyleResolver(
+        author=css.parse_stylesheet(doc.query_selector("style").text_content)
+    )
+    assert resolver.computed_style(doc.query_selector("#s"))["opacity"] == 1.0
+    if prop in ("width", "height"):
+        assert resolver.computed_style(doc.query_selector("#d"))[prop] == "auto"
+
+
+def test_html_width_height_still_reject_unitless_outside_quirks():
+    doc = parse("<!DOCTYPE html><div id='a' style='width: 100; height: 50'></div>")
+    assert doc.mode == "no-quirks"
+    style = StyleResolver(document_mode=doc.mode).computed_style(
+        doc.query_selector("#a")
+    )
+    assert style["width"] == "auto"
+    assert style["height"] == "auto"
+
+    quirks_doc = parse("<div id='a' style='width: 100; height: 50'></div>")
+    assert quirks_doc.mode == "quirks"
+    qstyle = StyleResolver(document_mode=quirks_doc.mode).computed_style(
+        quirks_doc.query_selector("#a")
+    )
+    assert qstyle["width"] == 100.0
+    assert qstyle["height"] == 50.0
+
+
+def test_svg_negative_rx_ry_presentational_hints_and_css():
+    doc = parse(
+        "<svg>"
+        "<rect id='a' rx='-5' ry='30'/>"
+        "<rect id='b' rx='-5' ry='-10'/>"
+        "<rect id='c' rx='-10%' ry='20%'/>"
+        "<ellipse id='d' rx='-5' ry='30'/>"
+        "<rect id='e' style='rx: -5; ry: 30'/>"
+        "<rect id='f' style='rx: -5px; ry: 30px'/>"
+        "</svg>"
+    )
+    resolver = StyleResolver()
+    for node_id, exp_rx, exp_ry in (
+        ("a", "-5px", "30px"),
+        ("b", "-5px", "-10px"),
+        ("c", "-10%", "20%"),
+        ("d", "-5px", "30px"),
+        ("e", "auto", "30px"),
+        ("f", "auto", "30px"),
+    ):
+        st = resolver.computed_style(doc.query_selector("#" + node_id))
+        assert serialize_computed("rx", st["rx"]) == exp_rx
+        assert serialize_computed("ry", st["ry"]) == exp_ry

@@ -248,6 +248,27 @@ def normalized_diagonal(vw: float, vh: float) -> float:
     return math.hypot(vw, vh) / _SQRT2
 
 
+def _resolve_radii(rx: float | str, ry: float | str) -> tuple[float, float] | None:
+    """Resolve SVG 2 ``rx``/``ry`` ``auto`` and negative-value fallback rules."""
+    rx_auto = rx == "auto"
+    ry_auto = ry == "auto"
+    rx_f = 0.0 if rx_auto else float(rx)
+    ry_f = 0.0 if ry_auto else float(ry)
+    if not (math.isfinite(rx_f) and math.isfinite(ry_f)):
+        return None
+    if not rx_auto and rx_f < 0.0:
+        rx_auto = True
+    if not ry_auto and ry_f < 0.0:
+        ry_auto = True
+    if rx_auto and ry_auto:
+        return (0.0, 0.0)
+    if rx_auto:
+        return (max(0.0, ry_f), max(0.0, ry_f))
+    if ry_auto:
+        return (max(0.0, rx_f), max(0.0, rx_f))
+    return (rx_f, ry_f)
+
+
 def rect_path(
     x: float,
     y: float,
@@ -266,22 +287,10 @@ def rect_path(
         return Path()
     if width <= 0.0 or height <= 0.0:
         return Path()
-    if rx == "auto" and ry == "auto":
-        rx_f = ry_f = 0.0
-    elif rx == "auto":
-        ry_f = float(ry)
-        rx_f = ry_f
-    elif ry == "auto":
-        rx_f = float(rx)
-        ry_f = rx_f
-    else:
-        rx_f = float(rx)
-        ry_f = float(ry)
-    if not (math.isfinite(rx_f) and math.isfinite(ry_f)):
+    radii = _resolve_radii(rx, ry)
+    if radii is None:
         return Path()
-    rx_f = max(0.0, rx_f)
-    ry_f = max(0.0, ry_f)
-    return Path.rect(x, y, width, height, rx_f, ry_f)
+    return Path.rect(x, y, width, height, radii[0], radii[1])
 
 
 def circle_path(cx: float, cy: float, r: float) -> Path:
@@ -295,20 +304,10 @@ def ellipse_path(cx: float, cy: float, rx: float | str, ry: float | str) -> Path
     """Build a ``Path`` for an SVG ``<ellipse>``."""
     if not (math.isfinite(cx) and math.isfinite(cy)):
         return Path()
-    if rx == "auto" and ry == "auto":
+    radii = _resolve_radii(rx, ry)
+    if radii is None or radii[0] <= 0.0 or radii[1] <= 0.0:
         return Path()
-    if rx == "auto":
-        ry_f = float(ry)
-        rx_f = ry_f
-    elif ry == "auto":
-        rx_f = float(rx)
-        ry_f = rx_f
-    else:
-        rx_f = float(rx)
-        ry_f = float(ry)
-    if not (math.isfinite(rx_f) and math.isfinite(ry_f)) or rx_f <= 0.0 or ry_f <= 0.0:
-        return Path()
-    return Path.ellipse(cx, cy, rx_f, ry_f)
+    return Path.ellipse(cx, cy, radii[0], radii[1])
 
 
 def line_path(x1: float, y1: float, x2: float, y2: float) -> Path:

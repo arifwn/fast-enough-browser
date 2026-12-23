@@ -579,3 +579,53 @@ def test_svg_golden_display_list_use_symbol() -> None:
         "PopClip\n"
         "PopClip"
     )
+
+
+def test_unitless_svg_css_properties_render() -> None:
+    html = (
+        "<body style='margin:0'>"
+        "<style>"
+        "svg { stroke-width: 4; }"
+        "circle { cx: 15; cy: 15; r: 10; fill: none; stroke: red; }"
+        "</style>"
+        "<svg width='30' height='30'><circle/></svg></body>"
+    )
+    rgba = _render_rgba(html, 30, 30)
+    # Center is unfilled (white), stroke at (15, 5) is red.
+    assert _pixel(rgba, 30, 15, 15) == (255, 255, 255, 255)
+    assert _pixel(rgba, 30, 15, 5) == (255, 0, 0, 255)
+
+
+def test_negative_auto_invalid_rx_ry_drawing() -> None:
+    html = (
+        "<body style='margin:0'>"
+        "<svg width='300' height='100'>"
+        "<rect x='5'   y='5' width='40' height='40' rx='-5'   ry='20' fill='red'/>"
+        "<rect x='55'  y='5' width='40' height='40' rx='20'   ry='-5' fill='red'/>"
+        "<rect x='105' y='5' width='40' height='40' rx='-5'   ry='-5' fill='red'/>"
+        "<rect x='155' y='5' width='40' height='40' rx='bad'  ry='20' fill='red'/>"
+        "<rect x='205' y='5' width='40' height='40' rx='auto' ry='20' fill='red'/>"
+        "<rect x='255' y='5' width='40' height='40' rx='-20%' ry='50%' fill='red'/>"
+        "<ellipse cx='25'  cy='75' rx='-5'   ry='20' fill='blue'/>"
+        "<ellipse cx='75'  cy='75' rx='20'   ry='-5' fill='blue'/>"
+        "<ellipse cx='125' cy='75' rx='-5'   ry='-5' fill='blue'/>"
+        "<ellipse cx='175' cy='75' rx='bad'  ry='20' fill='blue'/>"
+        "<ellipse cx='225' cy='75' rx='auto' ry='20' fill='blue'/>"
+        "<ellipse cx='275' cy='75' rx='-20%' ry='20' fill='blue'/>"
+        "</svg></body>"
+    )
+    rgba = _render_rgba(html, 300, 100)
+    # Rects: negative or percentage-negative one side -> rounded (corner white);
+    # both negative, invalid, or 'auto' attr -> square (corner red).
+    for k, rounded in enumerate((True, True, False, False, False, True)):
+        xs = 5 + 50 * k
+        corner = _pixel(rgba, 300, xs + 1, 6)
+        assert corner == ((255, 255, 255, 255) if rounded else (255, 0, 0, 255))
+        assert _pixel(rgba, 300, xs + 20, 25) == (255, 0, 0, 255)
+    # Ellipses: one negative side -> treated as auto -> draws circle;
+    # both negative, invalid, or 'auto' attr -> not drawn.
+    for k, drawn in enumerate((True, True, False, False, False, True)):
+        cx = 25 + 50 * k
+        expected = (0, 0, 255, 255) if drawn else (255, 255, 255, 255)
+        assert _pixel(rgba, 300, cx, 75) == expected
+        assert _pixel(rgba, 300, cx + 18, 75) == expected

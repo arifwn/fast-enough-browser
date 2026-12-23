@@ -192,7 +192,9 @@ def _keyword_set(*names):
     return parse
 
 
-def _length_percentage(allow_auto=False, allow_negative=True, keywords=()):
+def _length_percentage(
+    allow_auto=False, allow_negative=True, keywords=(), *, allow_unitless=False
+):
     allowed = frozenset(keywords)
 
     def parse(items, *, quirks=False):
@@ -209,13 +211,15 @@ def _length_percentage(allow_auto=False, allow_negative=True, keywords=()):
             # being checked here: it is clamped when the value resolves.
             calc = _calc.parse(
                 item,
-                _calc.LENGTH_PERCENTAGE,
+                _calc.NUMBER_OR_LENGTH_PERCENTAGE
+                if allow_unitless
+                else _calc.LENGTH_PERCENTAGE,
                 minimum=None if allow_negative else 0.0,
             )
             if calc is not None:
                 return calc
         value = values.parse_length_percentage(
-            [item] if item is not None else items, quirks=quirks
+            [item] if item is not None else items, quirks=quirks or allow_unitless
         )
         if value is None:
             return None
@@ -980,6 +984,11 @@ def _parse_svg_dasharray(items):
             if part.value < 0:
                 return None
             result.append(part.value)
+        elif isinstance(part, parser.Function):
+            calc = _calc.parse(part, _calc.NUMBER_OR_LENGTH_PERCENTAGE, minimum=0.0)
+            if calc is None:
+                return None
+            result.append(calc)
         else:
             value = values.parse_length_percentage([part])
             if value is None or (
@@ -5887,7 +5896,7 @@ def _build_longhands():
             "stroke-width",
             True,
             values.Length(1, "px"),
-            _length_percentage(allow_negative=False),
+            _length_percentage(allow_negative=False, allow_unitless=True),
             _compute_length_percentage,
         )
     )
@@ -5896,7 +5905,7 @@ def _build_longhands():
             "stroke-dashoffset",
             True,
             values.Length(0, "px"),
-            _length_percentage(),
+            _length_percentage(allow_unitless=True),
             _compute_length_percentage,
         )
     )
@@ -5916,7 +5925,9 @@ def _build_longhands():
             "baseline-shift",
             False,
             values.Length(0, "px"),
-            _length_percentage(keywords=("baseline", "sub", "super")),
+            _length_percentage(
+                keywords=("baseline", "sub", "super"), allow_unitless=True
+            ),
             _compute_svg_baseline_shift,
         )
     )
@@ -5940,6 +5951,7 @@ def _build_longhands():
                 _length_percentage(
                     allow_auto=name in ("rx", "ry"),
                     allow_negative=name not in ("r", "rx", "ry"),
+                    allow_unitless=True,
                 ),
                 _compute_length_percentage,
             )
@@ -9172,6 +9184,29 @@ def parse_declaration(
 INTERNAL_TH_CENTER = "-internal-th-center"
 INTERNAL_TABLE_ALIGN = "-internal-table-align"
 _INTERNAL_TEXT_ALIGNS = frozenset({INTERNAL_TH_CENTER, INTERNAL_TABLE_ALIGN})
+
+
+_NEGATIVE_SVG_HINT_LENGTH = _length_percentage(
+    allow_auto=False, allow_negative=True, allow_unitless=True
+)
+
+
+def parse_presentational_hint(
+    name: str, value: str | Sequence[Any]
+) -> dict[str, Any] | None:
+    """Parse one presentational hint declaration.
+
+    Matches :func:`parse_declaration`, except SVG ``rx``/``ry`` presentation
+    attributes preserve negative ``<length-percentage>`` values in computed
+    style (Chrome treats them as ``auto`` at draw time while still exposing
+    the negative computed value).
+    """
+    parsed = parse_declaration(name, value)
+    if parsed is None and _canonical_name(name) in ("rx", "ry"):
+        hint_val = _NEGATIVE_SVG_HINT_LENGTH(_component_list(value))
+        if hint_val is not None:
+            return {_canonical_name(name): hint_val}
+    return parsed
 
 
 def parse_user_agent_declaration(

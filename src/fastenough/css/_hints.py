@@ -617,7 +617,11 @@ def _svg_hints(element, name):
 
             if re.fullmatch(r"\s*[+-]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?\s*", raw):
                 raw = raw.strip() + "px"
-        parsed = properties.parse_declaration(prop, raw)
+        parsed = (
+            properties.parse_presentational_hint(prop, raw)
+            if prop in ("rx", "ry") and name in ("rect", "ellipse")
+            else properties.parse_declaration(prop, raw)
+        )
         if (
             (prop in ("width", "height") and name in ("rect", "image", "foreignObject"))
             or (prop in ("rx", "ry") and name in ("rect", "ellipse"))
