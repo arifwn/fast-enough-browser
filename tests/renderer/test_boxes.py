@@ -179,7 +179,7 @@ def test_fallback_display_types(display: str) -> None:
     assert el.is_inline_block is display.startswith("inline")
 
 
-def test_inline_svg_is_an_empty_replaced_box_with_default_and_attribute_sizes():
+def test_inline_svg_is_a_replaced_box_with_default_and_attribute_sizes():
     doc = dom.parse(
         '<!doctype html><p><svg id="a"><title>secret</title><text>invisible</text></svg><svg id="b" width="40" height="20"></svg></p>'
     )
@@ -196,5 +196,5 @@ def test_inline_svg_is_an_empty_replaced_box_with_default_and_attribute_sizes():
     assert (found["a"].border_box.width, found["a"].border_box.height) == (300, 150)
     assert (found["b"].border_box.width, found["b"].border_box.height) == (40, 20)
     output = renderer.TextBackend(columns=80).render(page).to_string()
-    assert "secret" not in output
+    assert "[secret]" in output
     assert "invisible" not in output

@@ -35,7 +35,7 @@ from fastenough.css import values
 from .geometry import Rect
 from .vector.transform import Transform
 
-__all__ = ["HIDDEN", "box_matrix", "has_transform"]
+__all__ = ["HIDDEN", "box_matrix", "has_transform", "style_matrix"]
 
 #: What :func:`box_matrix` gives for a box that must not be painted.
 HIDDEN = Transform(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
@@ -187,23 +187,38 @@ def box_matrix(box: Any) -> Transform | None:
     ref = (
         box.content_box if style["transform-box"] in _CONTENT_BOXES else box.border_box
     )
+    return style_matrix(style, ref)
+
+
+def style_matrix(
+    style: Mapping[str, Any],
+    ref: Rect,
+    *,
+    origin_zero: bool = False,
+) -> Transform | None:
+    """Resolve ``style``'s transform properties against reference box ``ref``."""
     steps = _steps(style, ref)
     if not steps:
         return None
-    position, z = style["transform-origin"]
-    ox = ref.x + _length(position.x, ref.width)
-    oy = ref.y + _length(position.y, ref.height)
-    z = _length(z, 0.0)
+    if origin_zero:
+        ox = oy = z = 0.0
+    else:
+        position, z_val = style["transform-origin"]
+        ox = ref.x + _length(position.x, ref.width)
+        oy = ref.y + _length(position.y, ref.height)
+        z = _length(z_val, 0.0)
     if all(type(step) is Transform for step in steps):
-        total = Transform.translate(ox, oy)
+        total = Transform.translate(ox, oy) if (ox or oy) else Transform()
         for step in steps:
             total = total @ step
-        total = total @ Transform.translate(-ox, -oy)
+        if ox or oy:
+            total = total @ Transform.translate(-ox, -oy)
     else:
-        m = _translation(ox, oy, z)
+        m = _translation(ox, oy, z) if (ox or oy or z) else _identity()
         for step in steps:
             m = _multiply(m, _affine(step) if type(step) is Transform else step)
-        m = _multiply(m, _translation(-ox, -oy, -z))
+        if ox or oy or z:
+            m = _multiply(m, _translation(-ox, -oy, -z))
         if style["backface-visibility"] == "hidden" and _turned_away(m):
             return HIDDEN
         total = Transform(m[0][0], m[1][0], m[0][1], m[1][1], m[0][3], m[1][3])

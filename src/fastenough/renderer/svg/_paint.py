@@ -1,0 +1,620 @@
+"""Paint an :class:`SvgScene` into a :class:`DisplayList` command list."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from typing import Any
+
+from .._transforms import HIDDEN, has_transform, style_matrix
+from ..display_list import (
+    RGBA,
+    DisplayCommand,
+    DrawPath,
+    PopClip,
+    PopGroup,
+    PopTransform,
+    PushClip,
+    PushGroup,
+    PushTransform,
+    channel_byte,
+    color_to_rgba,
+)
+from ..geometry import Radii, Rect
+from ..vector.path import Path
+from ..vector.stroke import Stroke
+from ..vector.transform import Transform
+from ._geometry import (
+    circle_path,
+    ellipse_path,
+    line_path,
+    normalized_diagonal,
+    path_bounds,
+    poly_path,
+    rect_path,
+    resolve_length,
+    viewbox_matrix,
+)
+from ._tree import SvgGroup, SvgScene, SvgShape, SvgViewport
+
+_UNCLIPPED_BOUND = 1e9
+_HUGE_COORD = 1e15
+
+
+def _resolve_paint(paint_val: Any, element_color: Any, opacity: float) -> RGBA | None:
+    """Resolve an SVG ``fill`` or ``stroke`` paint + opacity to ``RGBA`` or ``None``."""
+    if opacity <= 0.0:
+        return None
+    if isinstance(paint_val, tuple):
+        _, paint_val = paint_val
+    if paint_val is None or paint_val in ("none", "context-fill", "context-stroke"):
+        return None
+    if paint_val == "currentcolor":
+        paint_val = element_color
+    rgba = color_to_rgba(paint_val)
+    if rgba is None:
+        return None
+    if opacity >= 1.0:
+        return rgba
+    alpha = channel_byte(rgba[3] * opacity)
+    if alpha == 0:
+        return None
+    return (rgba[0], rgba[1], rgba[2], alpha)
+
+
+def _stroke_from_style(
+    style: Mapping[str, Any], diag: float, root_fs: float
+) -> Stroke | None:
+    """Build a :class:`Stroke` from computed SVG stroke properties, or ``None``."""
+    fs = float(style["font-size"])
+    width = resolve_length(
+        style["stroke-width"], diag, font_size=fs, root_font_size=root_fs
+    )
+    if not math.isfinite(width) or width <= 0.0:
+        return None
+    join = style["stroke-linejoin"]
+    if join in ("miter-clip", "arcs"):
+        join = "miter"
+    cap = style["stroke-linecap"]
+    miter_limit = float(style["stroke-miterlimit"])
+    raw_dash = style["stroke-dasharray"]
+    dashes: tuple[float, ...] = ()
+    if raw_dash != "none" and raw_dash:
+        dashes = tuple(
+            resolve_length(item, diag, font_size=fs, root_font_size=root_fs)
+            for item in raw_dash
+        )
+    offset = resolve_length(
+        style["stroke-dashoffset"], diag, font_size=fs, root_font_size=root_fs
+    )
+    return Stroke(
+        width=width,
+        join=join,
+        cap=cap,
+        miter_limit=miter_limit,
+        dashes=dashes,
+        dash_offset=offset,
+    )
+
+
+def _shape_path(
+    shape: SvgShape,
+    user_vw: float,
+    user_vh: float,
+    diag: float,
+    root_fs: float,
+) -> Path:
+    """Build the local-space ``vector.Path`` for ``shape``."""
+    kind = shape.kind
+    if kind == "path":
+        return shape.extra
+    if kind in ("polyline", "polygon"):
+        return poly_path(shape.extra, closed=(kind == "polygon"))
+    style = shape.style
+    fs = float(style["font-size"])
+    if kind == "line":
+        x1_r, y1_r, x2_r, y2_r = shape.extra
+        x1 = (
+            0.0
+            if x1_r is None
+            else resolve_length(x1_r, user_vw, font_size=fs, root_font_size=root_fs)
+        )
+        y1 = (
+            0.0
+            if y1_r is None
+            else resolve_length(y1_r, user_vh, font_size=fs, root_font_size=root_fs)
+        )
+        x2 = (
+            0.0
+            if x2_r is None
+            else resolve_length(x2_r, user_vw, font_size=fs, root_font_size=root_fs)
+        )
+        y2 = (
+            0.0
+            if y2_r is None
+            else resolve_length(y2_r, user_vh, font_size=fs, root_font_size=root_fs)
+        )
+        return line_path(x1, y1, x2, y2)
+    if kind == "rect":
+        w_val = style["width"]
+        h_val = style["height"]
+        if w_val == "auto" or h_val == "auto":
+            return Path()
+        x = resolve_length(style["x"], user_vw, font_size=fs, root_font_size=root_fs)
+        y = resolve_length(style["y"], user_vh, font_size=fs, root_font_size=root_fs)
+        w = resolve_length(w_val, user_vw, font_size=fs, root_font_size=root_fs)
+        h = resolve_length(h_val, user_vh, font_size=fs, root_font_size=root_fs)
+        rx_val = style["rx"]
+        ry_val = style["ry"]
+        rx: float | str = (
+            "auto"
+            if rx_val == "auto"
+            else resolve_length(rx_val, user_vw, font_size=fs, root_font_size=root_fs)
+        )
+        ry: float | str = (
+            "auto"
+            if ry_val == "auto"
+            else resolve_length(ry_val, user_vh, font_size=fs, root_font_size=root_fs)
+        )
+        return rect_path(x, y, w, h, rx, ry)
+    if kind == "circle":
+        cx = resolve_length(style["cx"], user_vw, font_size=fs, root_font_size=root_fs)
+        cy = resolve_length(style["cy"], user_vh, font_size=fs, root_font_size=root_fs)
+        r = resolve_length(style["r"], diag, font_size=fs, root_font_size=root_fs)
+        return circle_path(cx, cy, r)
+    if kind == "ellipse":
+        cx = resolve_length(style["cx"], user_vw, font_size=fs, root_font_size=root_fs)
+        cy = resolve_length(style["cy"], user_vh, font_size=fs, root_font_size=root_fs)
+        rx_val = style["rx"]
+        ry_val = style["ry"]
+        rx = (
+            "auto"
+            if rx_val == "auto"
+            else resolve_length(rx_val, user_vw, font_size=fs, root_font_size=root_fs)
+        )
+        ry = (
+            "auto"
+            if ry_val == "auto"
+            else resolve_length(ry_val, user_vh, font_size=fs, root_font_size=root_fs)
+        )
+        return ellipse_path(cx, cy, rx, ry)
+    return Path()
+
+
+def _paint_order(style: Mapping[str, Any]) -> tuple[str, ...]:
+    po = style["paint-order"]
+    if po == "normal":
+        return ("fill", "stroke")
+    order = tuple(k for k in po if k in ("fill", "stroke"))
+    for k in ("fill", "stroke"):
+        if k not in order:
+            order = (*order, k)
+    return order
+
+
+def _clip_rect(rect: Rect, clip_x: bool, clip_y: bool) -> Rect | None:
+    if not clip_x and not clip_y:
+        return None
+    if clip_x and clip_y:
+        return rect
+    x0 = rect.x if clip_x else -_UNCLIPPED_BOUND
+    y0 = rect.y if clip_y else -_UNCLIPPED_BOUND
+    x1 = rect.right if clip_x else _UNCLIPPED_BOUND
+    y1 = rect.bottom if clip_y else _UNCLIPPED_BOUND
+    return Rect(x0, y0, x1 - x0, y1 - y0)
+
+
+def _node_transform(
+    style: Mapping[str, Any],
+    has_explicit_to: bool,
+    ref_box: Rect,
+) -> Transform | None:
+    if not has_transform(style):
+        return None
+    return style_matrix(style, ref_box, origin_zero=not has_explicit_to)
+
+
+def _container_fill_bbox(
+    container: SvgGroup | SvgViewport,
+    user_vw: float,
+    user_vh: float,
+    diag: float,
+    root_fs: float,
+) -> Rect:
+    """Iteratively compute the fill bounding box of a container for ``fill-box``."""
+    x0 = y0 = math.inf
+    x1 = y1 = -math.inf
+    stack: list[tuple[Any, Transform, float, float, float]] = [
+        (child, Transform(), user_vw, user_vh, diag)
+        for child in reversed(container.children)
+    ]
+    while stack:
+        node, ctm, uvw, uvh, ud = stack.pop()
+        if isinstance(node, SvgShape):
+            p = _shape_path(node, uvw, uvh, ud, root_fs)
+            b = path_bounds(p)
+            if b is None:
+                continue
+            bx, by, bw, bh = b
+            local_t = _node_transform(
+                node.style,
+                node.has_explicit_to,
+                Rect(bx, by, bw, bh)
+                if node.style["transform-box"] != "view-box"
+                else Rect(0.0, 0.0, uvw, uvh),
+            )
+            if local_t is HIDDEN:
+                continue
+            t = ctm if local_t is None else ctm @ local_t
+            for px in (bx, bx + bw):
+                for py in (by, by + bh):
+                    tx, ty = t.apply(px, py)
+                    if math.isfinite(tx) and math.isfinite(ty):
+                        x0 = min(x0, tx)
+                        y0 = min(y0, ty)
+                        x1 = max(x1, tx)
+                        y1 = max(y1, ty)
+        elif isinstance(node, SvgGroup):
+            fs = float(node.style["font-size"])
+            ox = resolve_length(
+                node.offset_x, uvw, font_size=fs, root_font_size=root_fs
+            )
+            oy = resolve_length(
+                node.offset_y, uvh, font_size=fs, root_font_size=root_fs
+            )
+            local_t = _node_transform(
+                node.style, node.has_explicit_to, Rect(0.0, 0.0, uvw, uvh)
+            )
+            if local_t is HIDDEN:
+                continue
+            t = ctm if local_t is None else ctm @ local_t
+            if ox or oy:
+                t = t @ Transform.translate(ox, oy)
+            for child in reversed(node.children):
+                stack.append((child, t, uvw, uvh, ud))
+        elif isinstance(node, SvgViewport):
+            fs = float(node.style["font-size"])
+            vx = resolve_length(node.x, uvw, font_size=fs, root_font_size=root_fs)
+            vy = resolve_length(node.y, uvh, font_size=fs, root_font_size=root_fs)
+            vw = resolve_length(node.width, uvw, font_size=fs, root_font_size=root_fs)
+            vh = resolve_length(node.height, uvh, font_size=fs, root_font_size=root_fs)
+            if vw <= 0.0 or vh <= 0.0:
+                continue
+            vb = node.viewbox
+            vb_m = viewbox_matrix(vx, vy, vw, vh, vb, node.preserve_aspect_ratio)
+            t = ctm @ vb_m
+            n_uvw, n_uvh = (vb[2], vb[3]) if vb is not None else (vw, vh)
+            n_ud = normalized_diagonal(n_uvw, n_uvh)
+            for child in reversed(node.children):
+                stack.append((child, t, n_uvw, n_uvh, n_ud))
+    if not math.isfinite(x0):
+        return Rect(0.0, 0.0, 0.0, 0.0)
+    return Rect(x0, y0, max(0.0, x1 - x0), max(0.0, y1 - y0))
+
+
+def _is_axis_aligned_positive(t: Transform) -> bool:
+    return (
+        t.b == 0.0
+        and t.c == 0.0
+        and t.a > 0.0
+        and t.d > 0.0
+        and all(map(math.isfinite, (t.a, t.d, t.e, t.f)))
+        and abs(t.e) < _HUGE_COORD
+        and abs(t.f) < _HUGE_COORD
+    )
+
+
+def paint_svg(
+    commands: list[DisplayCommand],
+    scene: SvgScene,
+    content_box: Rect,
+    *,
+    style: Mapping[str, Any] | None = None,
+    content_radii: Radii | None = None,
+    work: Any = None,
+) -> None:
+    """Emit display-list commands for ``scene`` inside ``content_box``."""
+    vw = content_box.width
+    vh = content_box.height
+    if vw <= 0.0 or vh <= 0.0:
+        return
+    if scene.has_viewbox and scene.viewbox is None:
+        return
+
+    outer_style = style if style is not None else scene.style
+    if outer_style["opacity"] <= 0.0:
+        return
+    clip_x = outer_style["overflow-x"] != "visible"
+    clip_y = outer_style["overflow-y"] != "visible"
+    outer_clip = _clip_rect(content_box, clip_x, clip_y)
+    pushed_outer_clip = False
+    if outer_clip is not None:
+        if content_radii is not None:
+            commands.append(PushClip(content_box, radii=content_radii))
+        else:
+            commands.append(PushClip(outer_clip))
+        pushed_outer_clip = True
+
+    vx = content_box.x
+    vy = content_box.y
+    root_fs = float(outer_style.get("_root_font_size", outer_style["font-size"]))
+    vb = scene.viewbox
+    vb_ctm = viewbox_matrix(vx, vy, vw, vh, vb, scene.preserve_aspect_ratio)
+    if vb is not None:
+        vb_rect = Rect(vb[0], vb[1], vb[2], vb[3])
+        user_vw, user_vh = vb[2], vb[3]
+    else:
+        vb_rect = Rect(0.0, 0.0, vw, vh)
+        user_vw, user_vh = vw, vh
+    diag = normalized_diagonal(user_vw, user_vh)
+    host_offset = Transform.translate(vx, vy)
+    host_offset_inv = Transform.translate(-vx, -vy)
+
+    # Frame kinds:
+    # ("node", node, ctm, pushed_ctm, vb_rect, user_vw, user_vh, diag)
+    # ("pop_clip",)
+    # ("pop_transform",)
+    stack: list[Any] = [
+        ("node", child, vb_ctm, None, vb_rect, user_vw, user_vh, diag)
+        for child in reversed(scene.children)
+    ]
+    emitted = 0
+
+    while stack:
+        frame = stack.pop()
+        kind = frame[0]
+        if kind == "pop_clip":
+            commands.append(PopClip())
+            continue
+        if kind == "pop_transform":
+            commands.append(PopTransform())
+            continue
+
+        _, node, ctm, pushed_ctm, cur_vb, uvw, uvh, ud = frame
+        emitted += 1
+        if work is not None:
+            work.tick()
+
+        if isinstance(node, SvgShape):
+            path = _shape_path(node, uvw, uvh, ud, root_fs)
+            if not path or not path.is_finite:
+                continue
+            sstyle = node.style
+            shape_opacity = float(sstyle["opacity"])
+            if shape_opacity <= 0.0:
+                continue
+            if has_transform(sstyle):
+                if sstyle["transform-box"] != "view-box":
+                    bbox = path_bounds(path)
+                    ref = Rect(*bbox) if bbox is not None else Rect(0.0, 0.0, 0.0, 0.0)
+                else:
+                    ref = cur_vb
+                local_t = _node_transform(sstyle, node.has_explicit_to, ref)
+                if local_t is HIDDEN:
+                    continue
+                shape_ctm = ctm if local_t is None else ctm @ local_t
+            else:
+                shape_ctm = ctm
+
+            if not shape_ctm.is_finite or shape_ctm.inverse() is None:
+                continue
+            if any(
+                abs(v) >= _HUGE_COORD
+                for v in (
+                    shape_ctm.a,
+                    shape_ctm.b,
+                    shape_ctm.c,
+                    shape_ctm.d,
+                    shape_ctm.e,
+                    shape_ctm.f,
+                )
+            ):
+                continue
+
+            el_color = sstyle["color"]
+            fill_rgba_full = (
+                None
+                if node.kind == "line"
+                else _resolve_paint(
+                    sstyle["fill"], el_color, float(sstyle["fill-opacity"])
+                )
+            )
+            stroke_rgba_full = _resolve_paint(
+                sstyle["stroke"], el_color, float(sstyle["stroke-opacity"])
+            )
+            stroke_obj = (
+                None
+                if stroke_rgba_full is None
+                else _stroke_from_style(sstyle, ud, root_fs)
+            )
+            if stroke_obj is None:
+                stroke_rgba_full = None
+            if fill_rgba_full is None and stroke_rgba_full is None:
+                continue
+
+            both = fill_rgba_full is not None and stroke_rgba_full is not None
+            use_group = both and 0.0 < shape_opacity < 1.0
+            if use_group:
+                fill_rgba = fill_rgba_full
+                stroke_rgba = stroke_rgba_full
+                commands.append(PushGroup(shape_opacity))
+            else:
+                fill_rgba = (
+                    None
+                    if fill_rgba_full is None
+                    else _resolve_paint(
+                        sstyle["fill"],
+                        el_color,
+                        float(sstyle["fill-opacity"]) * shape_opacity,
+                    )
+                )
+                stroke_rgba = (
+                    None
+                    if stroke_rgba_full is None
+                    else _resolve_paint(
+                        sstyle["stroke"],
+                        el_color,
+                        float(sstyle["stroke-opacity"]) * shape_opacity,
+                    )
+                )
+
+            fill_rule = sstyle["fill-rule"]
+            non_scaling = sstyle["vector-effect"] == "non-scaling-stroke"
+            for stage in _paint_order(sstyle):
+                if stage == "fill" and fill_rgba is not None:
+                    commands.append(
+                        DrawPath(
+                            path=path,
+                            transform=shape_ctm,
+                            color=fill_rgba,
+                            fill_rule=fill_rule,
+                        )
+                    )
+                elif (
+                    stage == "stroke"
+                    and stroke_rgba is not None
+                    and stroke_obj is not None
+                ):
+                    if non_scaling:
+                        if pushed_ctm is None:
+                            to_host = host_offset_inv @ shape_ctm
+                            ns_path = path.transformed(to_host)
+                            ns_ctm = host_offset
+                        else:
+                            full_ctm = pushed_ctm @ shape_ctm
+                            to_host = host_offset_inv @ full_ctm
+                            ns_path = path.transformed(to_host)
+                            pushed_inv = pushed_ctm.inverse()
+                            ns_ctm = (
+                                host_offset
+                                if pushed_inv is None
+                                else pushed_inv @ host_offset
+                            )
+                        if ns_path.is_finite:
+                            commands.append(
+                                DrawPath(
+                                    path=ns_path,
+                                    transform=ns_ctm,
+                                    color=stroke_rgba,
+                                    stroke=stroke_obj,
+                                )
+                            )
+                    else:
+                        commands.append(
+                            DrawPath(
+                                path=path,
+                                transform=shape_ctm,
+                                color=stroke_rgba,
+                                stroke=stroke_obj,
+                            )
+                        )
+            if use_group:
+                commands.append(PopGroup())
+            continue
+
+        if isinstance(node, SvgGroup):
+            gstyle = node.style
+            if has_transform(gstyle):
+                ref = (
+                    _container_fill_bbox(node, uvw, uvh, ud, root_fs)
+                    if gstyle["transform-box"] != "view-box"
+                    else cur_vb
+                )
+                local_t = _node_transform(gstyle, node.has_explicit_to, ref)
+                if local_t is HIDDEN:
+                    continue
+                next_ctm = ctm if local_t is None else ctm @ local_t
+            else:
+                next_ctm = ctm
+            fs = float(gstyle["font-size"])
+            ox = resolve_length(
+                node.offset_x, uvw, font_size=fs, root_font_size=root_fs
+            )
+            oy = resolve_length(
+                node.offset_y, uvh, font_size=fs, root_font_size=root_fs
+            )
+            if ox or oy:
+                next_ctm = next_ctm @ Transform.translate(ox, oy)
+            if not next_ctm.is_finite or next_ctm.inverse() is None:
+                continue
+            for child in reversed(node.children):
+                stack.append(
+                    ("node", child, next_ctm, pushed_ctm, cur_vb, uvw, uvh, ud)
+                )
+            continue
+
+        if isinstance(node, SvgViewport):
+            vstyle = node.style
+            if vstyle["display"] == "none":
+                continue
+            fs = float(vstyle["font-size"])
+            nvx = resolve_length(node.x, uvw, font_size=fs, root_font_size=root_fs)
+            nvy = resolve_length(node.y, uvh, font_size=fs, root_font_size=root_fs)
+            nvw = resolve_length(node.width, uvw, font_size=fs, root_font_size=root_fs)
+            nvh = resolve_length(node.height, uvh, font_size=fs, root_font_size=root_fs)
+            if nvw <= 0.0 or nvh <= 0.0:
+                continue
+            if node.has_viewbox and node.viewbox is None:
+                continue
+            if has_transform(vstyle):
+                ref = (
+                    _container_fill_bbox(node, uvw, uvh, ud, root_fs)
+                    if vstyle["transform-box"] != "view-box"
+                    else cur_vb
+                )
+                local_t = _node_transform(vstyle, node.has_explicit_to, ref)
+                if local_t is HIDDEN:
+                    continue
+                vp_ctm = ctm if local_t is None else ctm @ local_t
+            else:
+                vp_ctm = ctm
+            if not vp_ctm.is_finite or vp_ctm.inverse() is None:
+                continue
+
+            local_clip = _clip_rect(Rect(nvx, nvy, nvw, nvh), node.clip_x, node.clip_y)
+            child_ctm = vp_ctm
+            child_pushed = pushed_ctm
+            if local_clip is not None:
+                if pushed_ctm is None and _is_axis_aligned_positive(vp_ctm):
+                    mapped_clip = Rect(
+                        vp_ctm.a * local_clip.x + vp_ctm.e,
+                        vp_ctm.d * local_clip.y + vp_ctm.f,
+                        vp_ctm.a * local_clip.width,
+                        vp_ctm.d * local_clip.height,
+                    )
+                    commands.append(PushClip(mapped_clip))
+                    stack.append(("pop_clip",))
+                else:
+                    commands.append(PushTransform(vp_ctm))
+                    stack.append(("pop_transform",))
+                    commands.append(PushClip(local_clip))
+                    stack.append(("pop_clip",))
+                    child_pushed = vp_ctm if pushed_ctm is None else pushed_ctm @ vp_ctm
+                    child_ctm = Transform()
+
+            nvb = node.viewbox
+            vb_m = viewbox_matrix(nvx, nvy, nvw, nvh, nvb, node.preserve_aspect_ratio)
+            child_ctm = child_ctm @ vb_m
+            if nvb is not None:
+                next_vb = Rect(nvb[0], nvb[1], nvb[2], nvb[3])
+                next_uvw, next_uvh = nvb[2], nvb[3]
+            else:
+                next_vb = Rect(0.0, 0.0, nvw, nvh)
+                next_uvw, next_uvh = nvw, nvh
+            next_ud = normalized_diagonal(next_uvw, next_uvh)
+            for child in reversed(node.children):
+                stack.append(
+                    (
+                        "node",
+                        child,
+                        child_ctm,
+                        child_pushed,
+                        next_vb,
+                        next_uvw,
+                        next_uvh,
+                        next_ud,
+                    )
+                )
+
+    if pushed_outer_clip:
+        commands.append(PopClip())

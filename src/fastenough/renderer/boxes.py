@@ -33,6 +33,13 @@ from .geometry import Edges, NaturalSize, Rect
 from .images.decoder import BUILTIN_MIME_TYPES
 from .layout._ratio import style_ratio, style_ratio_is_auto
 from .layout.text import COLLAPSIBLE
+from .svg import (
+    SVG_NAMESPACE,
+    SvgContext,
+    build_svg_tree,
+    svg_accessible_name,
+    svg_viewbox_ratio,
+)
 
 if TYPE_CHECKING:
     from .images import Image
@@ -711,7 +718,15 @@ class ReplacedBox(Box):
     anonymous replaced item inside ``::before`` or ``::after`` ``content``.
     """
 
-    __slots__ = ("alt", "gradient", "image", "is_block", "is_content_item", "natural")
+    __slots__ = (
+        "alt",
+        "gradient",
+        "image",
+        "is_block",
+        "is_content_item",
+        "natural",
+        "svg",
+    )
 
     def __init__(
         self,
@@ -724,6 +739,7 @@ class ReplacedBox(Box):
         alt: str = "",
         gradient: Any = None,
         is_content_item: bool = False,
+        svg: Any = None,
     ) -> None:
         super().__init__(element, style)
         if natural is None:
@@ -739,6 +755,7 @@ class ReplacedBox(Box):
         self.alt = alt
         self.is_block = is_block
         self.is_content_item = is_content_item
+        self.svg = svg
 
 
 class ControlBox(BlockBox):
@@ -2400,8 +2417,10 @@ def _emit_element_replaced(
     gradient: Any,
     natural: NaturalSize,
     alt_text: str,
+    *,
+    svg: Any = None,
 ) -> None:
-    """Create a replaced box for an element (<img> or single-image content) and adopt it."""
+    """Create a replaced box for an element (<img>, <svg> or single-image content) and adopt it."""
     if el_style["aspect-ratio"] != "auto":
         natural = _with_style_ratio(natural, el_style)
     replaced = ReplacedBox(
@@ -2412,6 +2431,7 @@ def _emit_element_replaced(
         alt=alt_text,
         gradient=gradient,
         is_block=(display in _BLOCK_DISPLAYS) or is_float or is_abs_pos or parent_is_fg,
+        svg=svg,
     )
     replaced.is_float = is_float
     replaced.is_abs_pos = is_abs_pos
@@ -2508,6 +2528,7 @@ class _DeferredContainer:
         "parent_transparent",
         "quote_depth",
         "resolver",
+        "svg_context",
         "url_image_loader",
     )
 
@@ -2532,6 +2553,7 @@ class _DeferredContainer:
         image_types: frozenset[str],
         cells: bool,
         ascii: bool,
+        svg_context: SvgContext | None = None,
     ) -> None:
         self.element = element
         self.box = box
@@ -2550,6 +2572,7 @@ class _DeferredContainer:
         self.image_types = image_types
         self.cells = cells
         self.ascii = ascii
+        self.svg_context = svg_context
 
 
 def _make_url_loader(
@@ -2665,6 +2688,7 @@ def _run_build_loop(
     ascii: bool,
     work: _Work | None,
     deferred: dict[int, _DeferredContainer] | None,
+    svg_context: SvgContext | None = None,
 ) -> None:
     """Shared iterative box builder used for full trees and deferred containers."""
     # The counter effects of a computed style (``None``: none), by ``id``.
@@ -2878,8 +2902,41 @@ def _run_build_loop(
         )
         if (
             local_name == "svg"
-            and getattr(node, "namespace_uri", None) == "http://www.w3.org/2000/svg"
+            and getattr(node, "namespace_uri", None) == SVG_NAMESPACE
         ):
+            if cells:
+                name = svg_accessible_name(node)
+                if name:
+                    _emit_element_alt(
+                        parent_box,
+                        node,
+                        el_style,
+                        parent_style,
+                        resolver,
+                        display,
+                        is_float,
+                        is_abs_pos,
+                        parent_is_flex,
+                        parent_is_grid,
+                        parent_is_fg,
+                        style_stacking,
+                        name,
+                        include_block=True,
+                    )
+                    counters.pop_frame()
+                    continue
+            ratio = svg_viewbox_ratio(node.get_attribute("viewBox"))
+            scene = (
+                None
+                if cells
+                else build_svg_tree(
+                    node,
+                    resolver,
+                    svg_style=el_style,
+                    context=svg_context,
+                    work=work,
+                )
+            )
             _emit_element_replaced(
                 parent_box,
                 node,
@@ -2896,8 +2953,9 @@ def _run_build_loop(
                 block_align,
                 None,
                 None,
-                NaturalSize(None, None, None),
+                NaturalSize(None, None, ratio),
                 "",
+                svg=scene,
             )
             counters.pop_frame()
             continue
@@ -3380,6 +3438,7 @@ def _run_build_loop(
                 image_types=image_types,
                 cells=cells,
                 ascii=ascii,
+                svg_context=svg_context,
             )
             _adopt(parent_box, box)
             continue
@@ -3451,6 +3510,7 @@ def build_box_tree(
     counters = Counters(ascii=ascii)
     stack: list[Any] = [("enter", doc_el, dummy_parent, root_style, None)]
     transparent: set[int] = set()
+    svg_context = SvgContext(doc_el)
 
     _run_build_loop(
         stack,
@@ -3468,6 +3528,7 @@ def build_box_tree(
         ascii=ascii,
         work=work,
         deferred=deferred,
+        svg_context=svg_context,
     )
 
     if dummy_parent.children and isinstance(dummy_parent.children[0], BlockBox):
@@ -3541,6 +3602,7 @@ def build_container_subtree(
         ascii=info.ascii,
         work=work,
         deferred=deferred,
+        svg_context=info.svg_context,
     )
     if transparent or info.parent_transparent:
         _hide_transparent(info.box, transparent, root_hidden=info.parent_transparent)

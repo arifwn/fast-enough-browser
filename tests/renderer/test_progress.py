@@ -54,6 +54,12 @@ CANCEL_HTML = (
     # A ratio box and a stretched box.
     "<div style='width:20px;aspect-ratio:2'>r</div>"
     "<div style='display:inline-block;width:stretch;margin:0 3px'>s</div>"
+    # Step 6e-2: inline SVG with <defs>, <symbol>, <use>, <g>, <path>.
+    "<svg width='20' height='20' viewBox='0 0 10 10'>"
+    "<defs><symbol id='csym' viewBox='0 0 10 10'>"
+    "<rect width='10' height='10' fill='red'/></symbol></defs>"
+    "<use href='#csym'/>"
+    "<g><path d='M0 0 L10 10' stroke='blue'/></g></svg>"
 )
 _WEBP_DATA = Path(__file__).parent / "data" / "webp"
 # Lossy with alpha, and lossless with transforms: each reports from its loops.
@@ -1026,4 +1032,74 @@ def test_truetype_cancel_at_every_report(make_events, every_report, error):
         assert bytes(target.rgba) == expected, n
 
     assert ("start", "parse-font") in cancelled_at
+    assert ("step", "paint") in cancelled_at
+
+
+_SVG_CANCEL_HTML = (
+    "<body style='margin:0'>"
+    "<svg width='80' height='60' viewBox='0 0 40 30'>"
+    "<defs><symbol id='s' viewBox='0 0 10 10'>"
+    "<rect width='10' height='10' fill='red'/></symbol></defs>"
+    "<use href='#s' x='2' y='2' width='12' height='12'/>"
+    "<g transform='rotate(15)'><circle cx='25' cy='15' r='8' fill='blue' "
+    "stroke='green' stroke-width='2'/></g>"
+    "<path d='M0 25 Q20 10 40 25' fill='none' stroke='black'/>"
+    "</svg>"
+    "</body>"
+)
+
+
+def test_svg_progress_reports_and_cancels(make_events, every_report):
+    expected = outcome(make_page(_SVG_CANCEL_HTML))
+    all_events = make_events()
+    page = make_page(_SVG_CANCEL_HTML, all_events)
+    for call in run_steps(page):
+        call()
+    events_list = all_events.finish()
+    works = {(e.phase, e.work) for e in events_list}
+    assert {("step", "style"), ("step", "paint")} <= works
+    assert outcome(make_page(_SVG_CANCEL_HTML)) == expected
+
+    # Cancel mid-build of a large path and resume cleanly.
+    big_path = "M0 0 " + "L1 1 " * 2500
+    big_html = f"<svg width='20' height='20'><path d='{big_path}'/></svg>"
+    cancel_events = make_events(5, ProgressCancelled)
+    big_page = make_page(big_html, cancel_events)
+    with pytest.raises(ProgressCancelled):
+        big_page.layout()
+    cancel_events.cancel_at = None
+    assert big_page.display_list()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_svg_cancel_at_every_report(make_events, every_report, error):
+    expected = outcome(make_page(_SVG_CANCEL_HTML))
+    all_events = make_events()
+    page = make_page(_SVG_CANCEL_HTML, all_events)
+    for call in run_steps(page):
+        call()
+    events_list = all_events.finish()
+    total = len(events_list)
+    assert total > 10
+    cancelled_at = set()
+    for n in range(1, total + 1):
+        events = make_events(n, error)
+        try:
+            page = make_page(_SVG_CANCEL_HTML, events)
+        except error as caught:
+            assert caught is events.raised  # noqa: PT017
+            events.cancel_at = None
+            page = make_page(_SVG_CANCEL_HTML, events)
+        for call in run_steps(page):
+            try:
+                call()
+            except error as caught:
+                assert caught is events.raised  # noqa: PT017
+                last = events.events[-1]
+                cancelled_at.add((last.phase, last.work))
+                call()
+        events.finish()
+        assert outcome(page) == expected, n
+    assert ("step", "style") in cancelled_at
     assert ("step", "paint") in cancelled_at

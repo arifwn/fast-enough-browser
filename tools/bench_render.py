@@ -546,6 +546,73 @@ def _bench_truetype() -> None:
     )
 
 
+def _bench_svg() -> None:
+    """Step 6e-2: a page with 200 inline SVG icons."""
+    icon_a = (
+        '<svg width="24" height="24" viewBox="0 0 24 24" fill="#24292f">'
+        '<path d="M12 2L15 8L22 9L17 14L18 21L12 18L6 21L7 14L2 9L9 8Z"/>'
+        "</svg>"
+    )
+    icon_b = (
+        '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" '
+        'stroke="#2563eb" stroke-width="2" stroke-linecap="round">'
+        '<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>'
+        "</svg>"
+    )
+    icon_c = (
+        '<svg width="24" height="24" viewBox="0 0 24 24">'
+        '<rect x="3" y="4" width="18" height="16" rx="3" fill="#f59e0b"/>'
+        '<circle cx="12" cy="12" r="4" fill="#fff"/>'
+        "</svg>"
+    )
+    icon_d = (
+        '<svg width="24" height="24" viewBox="0 0 24 24">'
+        '<use href="#bench-sym" width="24" height="24" fill="#16a34a"/>'
+        "</svg>"
+    )
+    icons = [icon_a, icon_b, icon_c, icon_d]
+    body = "".join(icons[i % 4] for i in range(200))
+    html = (
+        "<!doctype html><html><body style='margin:8px'>"
+        '<svg style="display:none"><defs><symbol id="bench-sym" viewBox="0 0 24 24">'
+        '<polygon points="12,3 21,20 3,20"/></symbol></defs></svg>'
+        f"<div>{body}</div></body></html>"
+    )
+    doc = dom.parse(html)
+    measurer = BitmapFontMeasurer()
+
+    def run_cold() -> renderer.RasterBackend:
+        page = renderer.Page(
+            doc, viewport_width=512.0, viewport_height=512.0, measurer=measurer
+        )
+        buf = renderer.RasterBackend(
+            512, 512, path_rasterizer=renderer.BuiltinPathRasterizer(cache_bytes=0)
+        )
+        page.paint(buf)
+        return buf
+
+    cold_t, _ = _best_of(run_cold)
+
+    warm_ras = renderer.BuiltinPathRasterizer()
+    warm_page = renderer.Page(
+        doc, viewport_width=512.0, viewport_height=512.0, measurer=measurer
+    )
+    warm_page.paint(renderer.RasterBackend(512, 512, path_rasterizer=warm_ras))
+
+    def run_warm() -> renderer.RasterBackend:
+        warm_page._layouts.clear()
+        warm_page._display_lists.clear()
+        buf = renderer.RasterBackend(512, 512, path_rasterizer=warm_ras)
+        warm_page.paint(buf)
+        return buf
+
+    warm_t, _ = _best_of(run_warm)
+    print(
+        f"Inline SVG:  {cold_t * 1000:7.2f} ms cold / {warm_t * 1000:6.2f} ms warm "
+        "(200 inline icons, 512x512)"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Benchmark renderer pipeline.")
     parser.add_argument("--sections", type=int, default=800)
@@ -931,6 +998,7 @@ def main(argv: list[str] | None = None) -> int:
     _bench_layers()
     _bench_content_images()
     _bench_truetype()
+    _bench_svg()
 
     if args.profile or layout_t > cascade_t or text_t > cascade_t:
         print("\nProfiling layout + text render:")

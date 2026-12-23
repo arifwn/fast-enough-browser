@@ -102,6 +102,7 @@ from ..vector import (
     Transform,
     check_mask,
 )
+from ..vector.stroke import stroke_reach
 from ._borders import Painter, border_layers, normalize_side
 from ._effects import Effects
 from ._gradients import gradient_pixels
@@ -507,6 +508,39 @@ def _command_bounds(
             found = _union(found, _command_bounds(part, explicit_fonts), known)
             known = True
         return found if known else (0.0, 0.0, 0.0, 0.0)
+    if kind is DrawPath:
+        path = cmd.path  # type: ignore[attr-defined]
+        t = cmd.transform  # type: ignore[attr-defined]
+        if not path or not path.is_finite or not t.is_finite:
+            return (0.0, 0.0, 0.0, 0.0)
+        stroke = cmd.stroke  # type: ignore[attr-defined]
+        if stroke is not None and not stroke.is_visible:
+            return (0.0, 0.0, 0.0, 0.0)
+        co = path.coords
+        xs = co[0::2]
+        ys = co[1::2]
+        x0, x1 = min(xs), max(xs)
+        y0, y1 = min(ys), max(ys)
+        if stroke is not None:
+            pad = min(1e12, stroke.width * 0.5 * stroke_reach(stroke))
+            x0 -= pad
+            y0 -= pad
+            x1 += pad
+            y1 += pad
+        txs, tys = zip(
+            *(t.apply(px, py) for px in (x0, x1) for py in (y0, y1)),
+            strict=True,
+        )
+        bx0, bx1 = min(txs) - 1.0, max(txs) + 1.0
+        by0, by1 = min(tys) - 1.0, max(tys) + 1.0
+        if not (
+            math.isfinite(bx0)
+            and math.isfinite(by0)
+            and math.isfinite(bx1)
+            and math.isfinite(by1)
+        ):
+            return None
+        return (bx0, by0, bx1, by1)
     return None
 
 

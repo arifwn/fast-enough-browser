@@ -1,0 +1,416 @@
+"""SVG geometry helpers: viewBox, preserveAspectRatio, lengths, points, and shape paths."""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Callable, Sequence
+from typing import Any
+
+from fastenough.css import properties, values
+from fastenough.css._svg_path import SVGPath
+
+from ..vector.path import Path, PathBuilder
+from ..vector.transform import Transform
+
+SVG_NAMESPACE = "http://www.w3.org/2000/svg"
+XLINK_NAMESPACE = "http://www.w3.org/1999/xlink"
+
+_SPACE = " \t\r\n\f"
+_NUMBER_RE = re.compile(r"[+-]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?")
+_PLAIN_NUMBER_RE = re.compile(
+    r"[ \t\r\n\f]*[+-]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?[ \t\r\n\f]*"
+)
+
+_ALIGN_FACTORS: dict[str, tuple[float, float]] = {
+    "xMinYMin": (0.0, 0.0),
+    "xMidYMin": (0.5, 0.0),
+    "xMaxYMin": (1.0, 0.0),
+    "xMinYMid": (0.0, 0.5),
+    "xMidYMid": (0.5, 0.5),
+    "xMaxYMid": (1.0, 0.5),
+    "xMinYMax": (0.0, 1.0),
+    "xMidYMax": (0.5, 1.0),
+    "xMaxYMax": (1.0, 1.0),
+}
+_DEFAULT_PAR = ("xMidYMid", "meet")
+_SQRT2 = math.sqrt(2.0)
+_ABS_UNIT_PX: dict[str, float] = {
+    "px": 1.0,
+    "cm": 96.0 / 2.54,
+    "mm": 96.0 / 25.4,
+    "q": 96.0 / 101.6,
+    "in": 96.0,
+    "pc": 16.0,
+    "pt": 96.0 / 72.0,
+}
+
+
+def parse_number_list(
+    raw: str | None, *, allow_trailing_comma: bool = False
+) -> tuple[list[float], bool]:
+    """Parse SVG comma/whitespace-separated numbers.
+
+    Returns ``(numbers, syntax_error)``. A trailing comma is accepted only when
+    ``allow_trailing_comma`` is true.
+    """
+    if not raw:
+        return [], False
+    pos = 0
+    n = len(raw)
+    numbers: list[float] = []
+    while pos < n and raw[pos] in _SPACE:
+        pos += 1
+    if pos == n:
+        return [], False
+    while pos < n:
+        match = _NUMBER_RE.match(raw, pos)
+        if match is None:
+            return [], True
+        val = float(match.group())
+        if not math.isfinite(val):
+            return [], True
+        numbers.append(val)
+        pos = match.end()
+        had_space = False
+        while pos < n and raw[pos] in _SPACE:
+            had_space = True
+            pos += 1
+        if pos == n:
+            break
+        if raw[pos] == ",":
+            pos += 1
+            while pos < n and raw[pos] in _SPACE:
+                pos += 1
+            if pos == n:
+                return (numbers, False) if allow_trailing_comma else ([], True)
+        elif not had_space and raw[pos] not in "+-.":
+            # Two numbers without a separator (e.g. ``10px`` vs ``10-20``).
+            return [], True
+    return numbers, False
+
+
+def parse_viewbox(
+    raw: str | None,
+) -> tuple[bool, tuple[float, float, float, float] | None]:
+    """Parse an SVG ``viewBox`` attribute.
+
+    Returns ``(is_valid, rect)``:
+    - ``(False, None)`` when absent, syntactically invalid, or negative width/height
+      (Chrome ignores the ``viewBox`` attribute).
+    - ``(True, None)`` when syntactically valid with zero width or height
+      (Chrome disables rendering of the viewport).
+    - ``(True, (min_x, min_y, width, height))`` when positive and finite.
+    """
+    if raw is None:
+        return False, None
+    nums, err = parse_number_list(raw)
+    if err or len(nums) != 4:
+        return False, None
+    min_x, min_y, width, height = nums
+    if width < 0.0 or height < 0.0:
+        return False, None
+    if width == 0.0 or height == 0.0:
+        return True, None
+    return True, (min_x, min_y, width, height)
+
+
+def svg_viewbox_ratio(raw: str | None) -> float | None:
+    """Return the positive finite ``width / height`` of a ``viewBox``, else ``None``."""
+    valid, vb = parse_viewbox(raw)
+    if not valid or vb is None:
+        return None
+    ratio = vb[2] / vb[3]
+    return ratio if 0.0 < ratio < math.inf else None
+
+
+def parse_preserve_aspect_ratio(raw: str | None) -> tuple[str, str]:
+    """Parse ``preserveAspectRatio`` (case-sensitive) into ``(align, meet_or_slice)``."""
+    if not raw:
+        return _DEFAULT_PAR
+    parts = [part for part in re.split(r"[ \t\r\n\f]+", raw.strip(_SPACE)) if part]
+    if not parts:
+        return _DEFAULT_PAR
+    idx = 0
+    if parts[0] == "defer":
+        idx = 1
+    if idx >= len(parts):
+        return _DEFAULT_PAR
+    align = parts[idx]
+    if align != "none" and align not in _ALIGN_FACTORS:
+        return _DEFAULT_PAR
+    idx += 1
+    if idx == len(parts):
+        return (align, "meet")
+    if idx == len(parts) - 1 and parts[idx] in ("meet", "slice"):
+        return (align, parts[idx])
+    return _DEFAULT_PAR
+
+
+def viewbox_matrix(
+    vx: float,
+    vy: float,
+    vw: float,
+    vh: float,
+    viewbox: tuple[float, float, float, float] | None,
+    par: tuple[str, str] = _DEFAULT_PAR,
+) -> Transform:
+    """Return the ``Transform`` mapping ``viewBox`` into ``(vx, vy, vw, vh)``."""
+    if viewbox is None:
+        return Transform.translate(vx, vy)
+    vb_x, vb_y, vb_w, vb_h = viewbox
+    if vb_w <= 0.0 or vb_h <= 0.0 or vw <= 0.0 or vh <= 0.0:
+        return Transform.translate(vx, vy)
+    sx = vw / vb_w
+    sy = vh / vb_h
+    align, meet_or_slice = par
+    if align == "none":
+        return Transform(sx, 0.0, 0.0, sy, vx - vb_x * sx, vy - vb_y * sy)
+    scale = min(sx, sy) if meet_or_slice == "meet" else max(sx, sy)
+    ax, ay = _ALIGN_FACTORS[align]
+    tx = vx + (vw - vb_w * scale) * ax - vb_x * scale
+    ty = vy + (vh - vb_h * scale) * ay - vb_y * scale
+    return Transform(scale, 0.0, 0.0, scale, tx, ty)
+
+
+def parse_points(raw: str | None) -> tuple[tuple[float, float], ...]:
+    """Parse ``points`` for ``<polyline>``/``<polygon>`` using the SVG number grammar.
+
+    Matches Chrome 158: syntax errors return ``()``, while a trailing comma or
+    odd trailing coordinate keeps the complete coordinate pairs before it.
+    """
+    if not raw:
+        return ()
+    nums, err = parse_number_list(raw, allow_trailing_comma=True)
+    if err or len(nums) < 2:
+        return ()
+    even = len(nums) - (len(nums) % 2)
+    return tuple((nums[i], nums[i + 1]) for i in range(0, even, 2))
+
+
+def parse_svg_length_attr(raw: str | None) -> Any:
+    """Parse an SVG length-or-percentage attribute (e.g. ``x1``, ``width``)."""
+    if raw is None:
+        return None
+    if _PLAIN_NUMBER_RE.fullmatch(raw):
+        val = float(raw.strip(_SPACE))
+        return val if math.isfinite(val) else None
+    parsed = properties.parse_declaration("x", raw)
+    if parsed is None:
+        return None
+    return parsed.get("x")
+
+
+def resolve_length(
+    val: Any,
+    basis: float,
+    *,
+    font_size: float = 16.0,
+    root_font_size: float = 16.0,
+) -> float:
+    """Resolve a computed or parsed SVG length-percentage against ``basis``."""
+    if isinstance(val, (int, float)):
+        return float(val)
+    if isinstance(val, values.Percentage):
+        return val.value * basis / 100.0
+    if isinstance(val, values.Calc):
+        return float(val.resolve(basis))
+    if isinstance(val, values.Length):
+        unit = val.unit
+        num = val.value
+        if unit == "px":
+            return float(num)
+        if unit == "em":
+            return float(num * font_size)
+        if unit == "rem":
+            return float(num * root_font_size)
+        if unit in ("ex", "cap"):
+            return float(num * font_size * 0.5)
+        if unit == "ch":
+            return float(num * font_size * 0.5)
+        if unit == "ic":
+            return float(num * font_size)
+        if unit == "rex":
+            return float(num * root_font_size * 0.5)
+        if unit == "rch":
+            return float(num * root_font_size * 0.5)
+        if unit == "ric":
+            return float(num * root_font_size)
+        factor = _ABS_UNIT_PX.get(unit.lower())
+        if factor is not None:
+            return float(num * factor)
+        return float(num)
+    return 0.0
+
+
+def normalized_diagonal(vw: float, vh: float) -> float:
+    """SVG normalized viewport diagonal ``hypot(vw, vh) / sqrt(2)``."""
+    return math.hypot(vw, vh) / _SQRT2
+
+
+def rect_path(
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+    rx: float | str,
+    ry: float | str,
+) -> Path:
+    """Build a ``Path`` for an SVG ``<rect>`` with SVG 2 ``rx``/``ry`` auto rules."""
+    if not (
+        math.isfinite(x)
+        and math.isfinite(y)
+        and math.isfinite(width)
+        and math.isfinite(height)
+    ):
+        return Path()
+    if width <= 0.0 or height <= 0.0:
+        return Path()
+    if rx == "auto" and ry == "auto":
+        rx_f = ry_f = 0.0
+    elif rx == "auto":
+        ry_f = float(ry)
+        rx_f = ry_f
+    elif ry == "auto":
+        rx_f = float(rx)
+        ry_f = rx_f
+    else:
+        rx_f = float(rx)
+        ry_f = float(ry)
+    if not (math.isfinite(rx_f) and math.isfinite(ry_f)):
+        return Path()
+    rx_f = max(0.0, rx_f)
+    ry_f = max(0.0, ry_f)
+    return Path.rect(x, y, width, height, rx_f, ry_f)
+
+
+def circle_path(cx: float, cy: float, r: float) -> Path:
+    """Build a ``Path`` for an SVG ``<circle>``."""
+    if not (math.isfinite(cx) and math.isfinite(cy) and math.isfinite(r)) or r <= 0.0:
+        return Path()
+    return Path.ellipse(cx, cy, r, r)
+
+
+def ellipse_path(cx: float, cy: float, rx: float | str, ry: float | str) -> Path:
+    """Build a ``Path`` for an SVG ``<ellipse>``."""
+    if not (math.isfinite(cx) and math.isfinite(cy)):
+        return Path()
+    if rx == "auto" and ry == "auto":
+        return Path()
+    if rx == "auto":
+        ry_f = float(ry)
+        rx_f = ry_f
+    elif ry == "auto":
+        rx_f = float(rx)
+        ry_f = rx_f
+    else:
+        rx_f = float(rx)
+        ry_f = float(ry)
+    if not (math.isfinite(rx_f) and math.isfinite(ry_f)) or rx_f <= 0.0 or ry_f <= 0.0:
+        return Path()
+    return Path.ellipse(cx, cy, rx_f, ry_f)
+
+
+def line_path(x1: float, y1: float, x2: float, y2: float) -> Path:
+    """Build a ``Path`` for an SVG ``<line>``."""
+    if not (
+        math.isfinite(x1)
+        and math.isfinite(y1)
+        and math.isfinite(x2)
+        and math.isfinite(y2)
+    ):
+        return Path()
+    return PathBuilder().move_to(x1, y1).line_to(x2, y2).build()
+
+
+def poly_path(points: Sequence[tuple[float, float]], *, closed: bool) -> Path:
+    """Build a ``Path`` for an SVG ``<polyline>`` or ``<polygon>``."""
+    if not points:
+        return Path()
+    return Path.polygon(points, closed=closed)
+
+
+def svg_path_to_vector_path(
+    svg_path: SVGPath, tick: Callable[[], object] | None = None
+) -> Path:
+    """Convert a parsed ``css._svg_path.SVGPath`` to a ``renderer.vector.Path``."""
+    commands = svg_path.commands
+    if not commands:
+        return Path()
+    builder = PathBuilder()
+    cx = cy = sx = sy = 0.0
+    prev_cmd = ""
+    prev_ctrl: tuple[float, float] = (0.0, 0.0)
+    for idx, (cmd, args) in enumerate(commands):
+        if tick is not None and not idx & 1023:
+            tick()
+        if cmd == "M":
+            cx, cy = args
+            sx, sy = cx, cy
+            builder.move_to(cx, cy)
+            prev_ctrl = (cx, cy)
+        elif cmd == "L":
+            cx, cy = args
+            builder.line_to(cx, cy)
+            prev_ctrl = (cx, cy)
+        elif cmd == "H":
+            cx = args[0]
+            builder.line_to(cx, cy)
+            prev_ctrl = (cx, cy)
+        elif cmd == "V":
+            cy = args[0]
+            builder.line_to(cx, cy)
+            prev_ctrl = (cx, cy)
+        elif cmd == "C":
+            x1, y1, x2, y2, x, y = args
+            builder.cubic_to(x1, y1, x2, y2, x, y)
+            prev_ctrl = (x2, y2)
+            cx, cy = x, y
+        elif cmd == "S":
+            if prev_cmd in ("C", "S"):
+                x1 = 2.0 * cx - prev_ctrl[0]
+                y1 = 2.0 * cy - prev_ctrl[1]
+            else:
+                x1, y1 = cx, cy
+            x2, y2, x, y = args
+            builder.cubic_to(x1, y1, x2, y2, x, y)
+            prev_ctrl = (x2, y2)
+            cx, cy = x, y
+        elif cmd == "Q":
+            x1, y1, x, y = args
+            builder.quad_to(x1, y1, x, y)
+            prev_ctrl = (x1, y1)
+            cx, cy = x, y
+        elif cmd == "T":
+            if prev_cmd in ("Q", "T"):
+                x1 = 2.0 * cx - prev_ctrl[0]
+                y1 = 2.0 * cy - prev_ctrl[1]
+            else:
+                x1, y1 = cx, cy
+            x, y = args
+            builder.quad_to(x1, y1, x, y)
+            prev_ctrl = (x1, y1)
+            cx, cy = x, y
+        elif cmd == "A":
+            rx, ry, rot, large, sweep, x, y = args
+            builder.arc_to(rx, ry, rot, bool(large), bool(sweep), x, y)
+            cx, cy = x, y
+            prev_ctrl = (cx, cy)
+        elif cmd == "Z":
+            builder.close()
+            cx, cy = sx, sy
+            prev_ctrl = (cx, cy)
+        prev_cmd = cmd
+    return builder.build()
+
+
+def path_bounds(path: Path) -> tuple[float, float, float, float] | None:
+    """Return ``(min_x, min_y, width, height)`` of ``path.coords``, else ``None``."""
+    co = path.coords
+    if not co or not path.is_finite:
+        return None
+    xs = co[0::2]
+    ys = co[1::2]
+    x0, x1 = min(xs), max(xs)
+    y0, y1 = min(ys), max(ys)
+    return (x0, y0, x1 - x0, y1 - y0)

@@ -1,0 +1,45 @@
+"""Inline SVG render tree and display-list painter (step 6e-2, ADR 0029)."""
+
+from __future__ import annotations
+
+from ._geometry import (
+    SVG_NAMESPACE,
+    XLINK_NAMESPACE,
+    parse_points,
+    parse_preserve_aspect_ratio,
+    parse_viewbox,
+    svg_viewbox_ratio,
+    viewbox_matrix,
+)
+from ._paint import paint_svg
+from ._tree import (
+    MAX_USE_ELEMENTS,
+    SvgContext,
+    SvgGroup,
+    SvgScene,
+    SvgShape,
+    SvgViewport,
+    build_id_map,
+    build_svg_tree,
+    svg_accessible_name,
+)
+
+__all__ = [
+    "MAX_USE_ELEMENTS",
+    "SVG_NAMESPACE",
+    "XLINK_NAMESPACE",
+    "SvgContext",
+    "SvgGroup",
+    "SvgScene",
+    "SvgShape",
+    "SvgViewport",
+    "build_id_map",
+    "build_svg_tree",
+    "paint_svg",
+    "parse_points",
+    "parse_preserve_aspect_ratio",
+    "parse_viewbox",
+    "svg_accessible_name",
+    "svg_viewbox_ratio",
+    "viewbox_matrix",
+]

@@ -1335,7 +1335,9 @@ def _break_lines(
                     default_size=(content_width, containing_height or 0.0),
                 )
             else:
-                rep_w, rep_h = compute_replaced_size(box, content_width, None, measurer)
+                rep_w, rep_h = compute_replaced_size(
+                    box, content_width, containing_height, measurer
+                )
             pad_l = max(
                 0.0,
                 measurer.snap_inline(

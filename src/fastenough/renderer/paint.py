@@ -99,6 +99,7 @@ from .images.decoder import BUILTIN_MIME_TYPES
 from .layout.position import ClipRect, clip_reference, overflow_clip_edge
 from .layout.replaced import compute_image_draw_rect
 from .layout.text import spacing_width, text_spacing
+from .svg import paint_svg
 
 __all__ = ["paint_box_tree"]
 
@@ -1238,24 +1239,40 @@ def _emit_replaced_box(
     measurer: TextMeasurer,
     image_loader: _ImageSource | None = None,
     outlines: _Outlines | None = None,
+    work: _Work | None = None,
 ) -> None:
     rstyle = box.style
-    if rstyle["visibility"] != "visible":
+    is_visible = rstyle["visibility"] == "visible"
+    if not is_visible and box.svg is None:
+        return
+    if box.svg is not None and rstyle["opacity"] <= 0.0:
         return
     radii = _box_radii(rstyle, box.border_box)
-    if outlines is not None and rstyle["outline-style"] != "none":
-        outlines.add(rstyle, box.border_box, radii)
-    _emit_box_shadows(commands, rstyle, box.border_box, radii, inset=False)
-    bg = color_to_rgba(rstyle["background-color"])
-    if bg is not None:
-        _fill_box_color(commands, box, rstyle, bg, radii)
-    _emit_background_layers(commands, box, rstyle, image_loader, radii=radii)
-    _emit_inset_shadows(
-        commands, rstyle, box.border_box, box.border, box.padding, radii
-    )
-    _emit_box_border(commands, box.border_box, box.border, rstyle, radii)
+    if is_visible:
+        if outlines is not None and rstyle["outline-style"] != "none":
+            outlines.add(rstyle, box.border_box, radii)
+        _emit_box_shadows(commands, rstyle, box.border_box, radii, inset=False)
+        bg = color_to_rgba(rstyle["background-color"])
+        if bg is not None:
+            _fill_box_color(commands, box, rstyle, bg, radii)
+        _emit_background_layers(commands, box, rstyle, image_loader, radii=radii)
+        _emit_inset_shadows(
+            commands, rstyle, box.border_box, box.border, box.padding, radii
+        )
+        _emit_box_border(commands, box.border_box, box.border, rstyle, radii)
     cbox = box.content_box
     if cbox.width <= 0.0 or cbox.height <= 0.0:
+        return
+    if box.svg is not None:
+        content_radii = _area_radii(radii, box.border, box.padding, "content-box")
+        paint_svg(
+            commands,
+            box.svg,
+            cbox,
+            style=rstyle,
+            content_radii=content_radii,
+            work=work,
+        )
         return
     if box.image is None and box.gradient is None:
         _emit_alt_text(commands, box, cbox, measurer)
@@ -1339,6 +1356,7 @@ def _paint_line_resume(
     outlines: _Outlines | None = None,
     mask: bool = False,
     text_mask: Callable[[LineBox, InlineBox], tuple] | None = None,
+    work: _Work | None = None,
 ) -> tuple[int, set[int] | None, dict[int, InlineBoxFragment] | None] | None:
     """Paint ``line`` from ``start_idx``; return resume state if an inline-block is hit.
 
@@ -1564,7 +1582,9 @@ def _paint_line_resume(
         if isinstance(frag.box, ReplacedBox):
             _flush_run()
             if not (skip_stacking and is_stacking_participant(frag.box)):
-                _emit_replaced_box(commands, frag.box, measurer, image_loader, outlines)
+                _emit_replaced_box(
+                    commands, frag.box, measurer, image_loader, outlines, work=work
+                )
             continue
         if isinstance(frag.box, BlockBox) and frag.box.is_inline_block:
             _flush_run()
@@ -2230,6 +2250,7 @@ def paint_box_tree(
                 only_inline=only_inline,
                 outlines=outlines,
                 text_mask=_inline_glyphs,
+                work=work,
             )
             if paused is not None:
                 ib_idx, next_painted, next_ibf_by_id = paused
@@ -2364,7 +2385,9 @@ def paint_box_tree(
                     if not painted % every:
                         work.step(painted)
                 if isinstance(sbox, ReplacedBox):
-                    _emit_replaced_box(commands, sbox, measurer, images, outlines)
+                    _emit_replaced_box(
+                        commands, sbox, measurer, images, outlines, work=work
+                    )
                     continue
                 if sc.is_real_sc:
                     for c in reversed(sc.pos_children):
@@ -2413,7 +2436,9 @@ def paint_box_tree(
             if kind == "subtree":
                 _, sub_root, sub_skip, sub_decs = frame
                 if isinstance(sub_root, ReplacedBox):
-                    _emit_replaced_box(commands, sub_root, measurer, images, outlines)
+                    _emit_replaced_box(
+                        commands, sub_root, measurer, images, outlines, work=work
+                    )
                     continue
                 sc_stack.append(("inline_enter", sub_root, sub_decs))
                 if sub_root.has_paint_float:
@@ -2448,7 +2473,9 @@ def paint_box_tree(
             if kind == "block_enter":
                 _, box, cur_skip = frame
                 if isinstance(box, ReplacedBox):
-                    _emit_replaced_box(commands, box, measurer, images, outlines)
+                    _emit_replaced_box(
+                        commands, box, measurer, images, outlines, work=work
+                    )
                     continue
                 assert isinstance(box, BlockBox)
                 if box.table_role == "table" and box.table_data is not None:
@@ -2650,7 +2677,9 @@ def paint_box_tree(
         if kind == "subtree":
             _, sub_root, sub_skip, sub_decs = frame
             if isinstance(sub_root, ReplacedBox):
-                _emit_replaced_box(commands, sub_root, measurer, images, outlines)
+                _emit_replaced_box(
+                    commands, sub_root, measurer, images, outlines, work=work
+                )
                 continue
             work_stack.append(("inline_enter", sub_root, sub_decs))
             if sub_root.has_paint_float:
@@ -2679,7 +2708,7 @@ def paint_box_tree(
         if kind == "block_enter":
             _, box, cur_skip = frame
             if isinstance(box, ReplacedBox):
-                _emit_replaced_box(commands, box, measurer, images, outlines)
+                _emit_replaced_box(commands, box, measurer, images, outlines, work=work)
                 continue
             assert isinstance(box, BlockBox)
             if box.table_role == "table" and box.table_data is not None:
