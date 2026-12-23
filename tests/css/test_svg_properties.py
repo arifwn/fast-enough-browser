@@ -15,7 +15,9 @@ from fastenough.dom import parse
 def test_svg_currentcolor_uses_element_color(name):
     document = parse(f'<svg><g style="color: green; {name}: currentColor"/></svg>')
     style = StyleResolver().computed_style(document.query_selector("g"))
-    assert serialize_computed(name, style[name]) == "rgb(0, 128, 0)"
+    assert (
+        serialize_computed(name, style[name], color=style["color"]) == "rgb(0, 128, 0)"
+    )
 
 
 @pytest.mark.parametrize(
@@ -44,8 +46,8 @@ def test_svg_paint_serializes_specified_and_computed(value):
     specified = properties.parse_declaration("fill", value)["fill"]
     assert serialize_specified("fill", specified)
     document = parse(f'<svg><g style="color: green; fill: {value}"/></svg>')
-    computed = StyleResolver().computed_style(document.query_selector("g"))["fill"]
-    text = serialize_computed("fill", computed)
+    style = StyleResolver().computed_style(document.query_selector("g"))
+    text = serialize_computed("fill", style["fill"], color=style["color"])
     assert text
     if value == "url(#g) currentcolor":
         assert text == 'url("#g") rgb(0, 128, 0)'
@@ -262,3 +264,98 @@ def test_svg_transform_attribute_parsing_scales_linearly():
     large, style = _attribute_parse_time("g", "transform", "scale(2)" * 10_000)
     assert len(style["transform"]) == 10_000
     assert large < small * 5
+
+
+@pytest.mark.parametrize(
+    "name", ["fill", "stroke", "stop-color", "flood-color", "lighting-color"]
+)
+def test_currentcolor_inheritance_uses_descendant_color_and_shares(name):
+    document = parse(
+        f'<svg><g style="{name}:currentcolor;color:red"><rect id="a" style="{name}:inherit;color:blue"/><rect id="b" style="{name}:inherit;color:blue"/><rect id="c" style="{name}:inherit;color:orange"/></g></svg>'
+    )
+    resolver = StyleResolver()
+    a, b, c = (
+        resolver.computed_style(document.query_selector("#" + key)) for key in "abc"
+    )
+    assert a is b
+    assert serialize_computed(name, a[name], color=a["color"]) == "rgb(0, 0, 255)"
+    assert serialize_computed(name, c[name], color=c["color"]) == "rgb(255, 165, 0)"
+
+
+def test_inherited_url_currentcolor_fallback():
+    document = parse(
+        '<svg><g fill="url(#p) currentColor"><rect style="color:blue"/></g></svg>'
+    )
+    style = StyleResolver().computed_style(document.query_selector("rect"))
+    assert (
+        serialize_computed("fill", style["fill"], color=style["color"])
+        == 'url("#p") rgb(0, 0, 255)'
+    )
+
+
+def test_svg_display_fixups_and_style_sharing():
+    document = parse(
+        '<svg><g><rect id="a" style="writing-mode:vertical-rl"/><rect id="b" style="writing-mode:vertical-rl"/><text id="t" style="display:inline">x</text><rect id="r" style="display:inline"/></g></svg>'
+    )
+    resolver = StyleResolver()
+    a, b, text, rect = (
+        resolver.computed_style(document.query_selector("#" + key))
+        for key in ("a", "b", "t", "r")
+    )
+    assert a is b
+    assert a["display"] == "inline-block"
+    assert text["display"] == "block"
+    assert rect["display"] == "inline"
+
+
+def test_orthogonal_display_for_html_svg_and_pseudo_elements():
+    document = parse("""<div style="writing-mode:vertical-rl"><span id="a" style="writing-mode:vertical-lr"></span></div>
+    <div><span id="b" style="writing-mode:vertical-rl"></span><svg>
+    <text id="c" style="display:inline-flex"></text><foreignObject id="d" style="display:inline"></foreignObject>
+    <g id="e" style="writing-mode:vertical-rl"></g><g style="writing-mode:vertical-rl"><g id="f" style="writing-mode:vertical-lr"></g></g>
+    </svg></div><span id="p"></span>""")
+    sheet = css.parse_stylesheet(
+        '#p::before { content: "x"; writing-mode: vertical-rl }'
+    )
+    resolver = StyleResolver(author=sheet)
+    for name, expected in zip(
+        "abcdef",
+        (
+            "inline-block",
+            "inline-block",
+            "block",
+            "block",
+            "inline-block",
+            "inline-block",
+        ),
+        strict=False,
+    ):
+        assert (
+            resolver.computed_style(document.query_selector("#" + name))["display"]
+            == expected
+        )
+    assert (
+        resolver.computed_style(document.query_selector("#p"), "::before")["display"]
+        == "inline"
+    )
+
+
+@pytest.mark.parametrize("tag", ["text", "foreignObject"])
+@pytest.mark.parametrize(
+    "display",
+    [
+        "inline",
+        "inline-block",
+        "inline-flex",
+        "inline-grid",
+        "inline-table",
+        "inline list-item",
+        "ruby",
+        "contents",
+        "none",
+    ],
+)
+def test_svg_text_display_adjustments(tag, display):
+    document = parse(f'<svg><{tag} style="display:{display}"></{tag}></svg>')
+    style = StyleResolver().computed_style(document.query_selector(tag))
+    assert style["display"] == ("none" if display in ("contents", "none") else "block")

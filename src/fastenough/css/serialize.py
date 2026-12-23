@@ -1814,7 +1814,9 @@ def serialize_specified(name: str, value: Any) -> str:
     return _single_value_text(value)
 
 
-def serialize_computed(name: str, value: Any) -> str:
+def serialize_computed(
+    name: str, value: Any, *, color: values.Color | None = None
+) -> str:
     """The serialization of one computed value, as ``ComputedStyle`` holds it.
 
     Computed lengths are ``Npx``, a ``line-height`` number is a bare number
@@ -1823,6 +1825,12 @@ def serialize_computed(name: str, value: Any) -> str:
     never sat next to each other in the source. This is the computed value,
     not the resolved value a browser's ``getComputedStyle`` would report.
     """
+    if (
+        name in ("fill", "stroke", "stop-color", "flood-color", "lighting-color")
+        and value == "currentcolor"
+        and color is not None
+    ):
+        value = color
     if isinstance(value, SVGPath) and name == "d":
         return _svg_path_text(value)
     if name.startswith("--"):
@@ -1861,7 +1869,9 @@ def serialize_computed(name: str, value: Any) -> str:
             and isinstance(value[0], values.URL)
         ):
             fallback = (
-                "" if value[1] is None else " " + serialize_computed(name, value[1])
+                ""
+                if value[1] is None
+                else " " + serialize_computed(name, value[1], color=color)
             )
             return "url(" + serialize_string(value[0].value) + ")" + fallback
         if name in _TRANSITION_ANIMATION_LONGHANDS:

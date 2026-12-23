@@ -66,7 +66,11 @@ def _replaced(page: renderer.Page, **kwargs) -> list[renderer.ReplacedBox]:
 def _shown(markup: str, **kwargs) -> tuple[list[str], tuple[float, float]]:
     """The URLs fetched and the size of the one image of ``markup``."""
     loader = _Loader()
-    (box,) = _replaced(_page(markup, loader, **kwargs))
+    (box,) = [
+        box
+        for box in _replaced(_page(markup, loader, **kwargs))
+        if box.image is not None
+    ]
     size = (box.natural.width, box.natural.height)
     assert size == (box.content_box.width, box.content_box.height)
     return [url.removeprefix("https://x/") for url in loader.calls], size

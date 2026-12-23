@@ -451,7 +451,10 @@ def test_every_user_agent_selector_round_trips():
     elements = [document.body, *document.body.query_selector_all("*")]
     for rule in css.default_stylesheet().style_rules():
         text = serialize.serialize_selector(rule.selector)
-        reparsed = selectors.compile(text)
+        namespaces = selectors.Namespaces(
+            "http://www.w3.org/1999/xhtml", (("svg", "http://www.w3.org/2000/svg"),)
+        )
+        reparsed = selectors.compile(text, namespaces=namespaces)
 
         assert serialize.serialize_selector(reparsed) == text
         assert [item.specificity for item in reparsed.selectors] == [

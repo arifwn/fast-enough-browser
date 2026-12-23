@@ -900,11 +900,11 @@ def _compute_svg_paint(value, context):
     if isinstance(value, tuple):
         url, fallback = value
         if fallback not in (None, "none"):
-            fallback = _compute_color(fallback, context)
+            fallback = _compute_text_fill_color(fallback, context)
         return (url, fallback)
     if isinstance(value, str) and value != "currentcolor":
         return value
-    return _compute_color(value, context)
+    return _compute_text_fill_color(value, context)
 
 
 def _parse_svg_number(items):
@@ -5926,7 +5926,11 @@ def _build_longhands():
             if name != "lighting-color"
             else values.Color(255, 255, 255)
         )
-        add(_property(name, False, initial, _parse_color_value, _compute_color))
+        add(
+            _property(
+                name, False, initial, _parse_color_value, _compute_text_fill_color
+            )
+        )
     for name in ("cx", "cy", "r", "rx", "ry", "x", "y"):
         add(
             _property(

@@ -49,8 +49,7 @@
  *   unsupported, such as the pseudo-element ones, are kept as they are; the
  *   stylesheet loader drops them, as a browser would, and they start matching
  *   when the selector engine grows.
- * - @namespace is left out. SVG rules below use SVG-only element names where
- *   possible; shared names (style, title, script) are already hidden above.
+ * - HTML selectors use the HTML namespace; SVG rules are explicitly prefixed.
  * - @media blocks are evaluated against the resolver's media context;
  *   (scripting) is false in this browser, so the noscript rule below does not
  *   apply yet.
@@ -59,6 +58,9 @@
  *   attribute hints are not supported yet, but every browser's UA sheet has
  *   body { margin: 8px; }, so it is expressed here.
  */
+
+@namespace "http://www.w3.org/1999/xhtml";
+@namespace svg "http://www.w3.org/2000/svg";
 
 /* 15.3.1 Hidden elements */
 area, base, basefont, datalist, head, link, meta, noembed,
@@ -73,10 +75,8 @@ noframes, param, rp, script, style, template, title {
 }
 embed[hidden] { display: inline; height: 0; width: 0; }
 input[type=hidden i] { display: none !important; }
-svg:not(:root) { overflow: hidden; }
-svg text { display: block; }
-defs, clipPath, mask, marker, pattern, linearGradient, radialGradient, symbol,
-desc, metadata { display: none; }
+svg|svg:not(:root), svg|foreignObject { overflow: hidden; }
+svg|text, svg|foreignObject { display: block; }
 @media (scripting) {
   noscript { display: none !important; }
 }
@@ -200,7 +200,11 @@ li { display: list-item; text-align: match-parent; }
 dir, dl, menu, ol, ul {
   margin-block: 1em;
 }
-:is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul) {
+:is(dir, dl, menu, ol, ul) dir,
+:is(dir, dl, menu, ol, ul) dl,
+:is(dir, dl, menu, ol, ul) menu,
+:is(dir, dl, menu, ol, ul) ol,
+:is(dir, dl, menu, ol, ul) ul {
   margin-block: 0;
 }
 dd { margin-inline-start: 40px; }
@@ -210,10 +214,14 @@ ol { list-style-type: decimal; }
 dir, menu, ul {
   list-style-type: disc;
 }
-:is(dir, menu, ol, ul) :is(dir, menu, ul) {
+:is(dir, menu, ol, ul) dir,
+:is(dir, menu, ol, ul) menu,
+:is(dir, menu, ol, ul) ul {
   list-style-type: circle;
 }
-:is(dir, menu, ol, ul) :is(dir, menu, ol, ul) :is(dir, menu, ul) {
+:is(dir, menu, ol, ul) :is(dir, menu, ol, ul) dir,
+:is(dir, menu, ol, ul) :is(dir, menu, ol, ul) menu,
+:is(dir, menu, ol, ul) :is(dir, menu, ol, ul) ul {
   list-style-type: square;
 }
 

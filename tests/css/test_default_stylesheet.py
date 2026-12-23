@@ -28,8 +28,8 @@ def test_compiled_and_dropped_rule_counts_are_pinned():
     # ::file-selector-button) since it knows pseudo-elements (step 8a).
     # @media (scripting) is a MediaRule, and style_rules() sees the one rule
     # inside it.
-    assert len([rule for rule in sheet.rules if isinstance(rule, StyleRule)]) == 189
-    assert len(list(sheet.style_rules())) == 190
+    assert len([rule for rule in sheet.rules if isinstance(rule, StyleRule)]) == 188
+    assert len(list(sheet.style_rules())) == 189
     assert sheet.dropped_rules == 0
 
 
@@ -142,3 +142,25 @@ def test_a_modal_dialogs_size_computes_to_a_calc():
     assert style["max-width"].resolve(200) == 162.0
     assert style["max-width"].resolve(1000) == 962.0
     assert style["position"] == "fixed"
+
+
+def test_svg_namespace_defaults_do_not_apply_html_rules():
+    from fastenough.dom import parse
+
+    document = parse(
+        '<!doctype html><title>html</title><svg><title>svg</title><style></style><script></script><defs></defs><foreignObject></foreignObject><text></text><a href="#"></a></svg>'
+    )
+    resolver = css.StyleResolver()
+    svg = document.query_selector("svg")
+    for element in svg.children:
+        style = resolver.computed_style(element)
+        assert style["display"] == (
+            "block" if element.local_name in ("text", "foreignObject") else "inline"
+        )
+    link = resolver.computed_style(svg.query_selector("a"))
+    assert link["color"] == values.Color(0, 0, 0)
+    assert link["text-decoration-line"] == frozenset()
+    assert (
+        resolver.computed_style(document.query_selector("head title"))["display"]
+        == "none"
+    )

@@ -4180,6 +4180,39 @@ class StyleResolver:
         self._base_cache[id(parent)] = (base, parent)
         return base
 
+    @staticmethod
+    def _adjust_display(values, element, parent, pseudo_element):
+        display = values["display"]
+        if pseudo_element is not None:
+            return
+        if getattr(
+            element, "namespace_uri", None
+        ) == "http://www.w3.org/2000/svg" and element.local_name in (
+            "text",
+            "foreignObject",
+        ):
+            if display == "contents":
+                values["display"] = "none"
+                return
+            if display in (
+                "inline",
+                "inline-block",
+                "inline-flex",
+                "inline-grid",
+                "inline-table",
+                "inline list-item",
+                "inline flow-root list-item",
+                "ruby",
+            ):
+                values["display"] = "block"
+                return
+        if (
+            display == "inline"
+            and parent is not None
+            and values["writing-mode"] != parent["writing-mode"]
+        ):
+            values["display"] = "inline-block"
+
     def _compute_style(self, element, parent, is_root, pseudo_element=None):
         cascaded, matched, logical_info, hint_info = self._cascaded_entry(
             element, pseudo_element
@@ -4240,6 +4273,7 @@ class StyleResolver:
                 logical_name = p2l.get(name)
                 if logical_name is not None:
                     ordered[logical_name] = ordered[name]
+            self._adjust_display(ordered, element, parent, pseudo_element)
             style = ComputedStyle(ordered, False, custom_sizes)
             style._root_font_size = parent._root_font_size
             style._root_line_height = parent._root_line_height
@@ -4364,6 +4398,7 @@ class StyleResolver:
 
         ordered = {name: computed[name] for name in properties.LONGHANDS}
         ordered.update(custom)
+        self._adjust_display(ordered, element, parent, pseudo_element)
         if registry is None:
             style = ComputedStyle(ordered, bool(custom), custom_sizes)
         else:
@@ -4403,7 +4438,8 @@ class StyleResolver:
         matched-rule list and ``style`` text), the parent's
         :class:`ComputedStyle` and whether the element is a root, so
         elements with the same three inputs share one style object (see
-        :class:`ComputedStyle`).
+        :class:`ComputedStyle`). SVG text and foreignObject carry a distinct cache key for their
+        element-specific display adjustments.
 
         With ``pseudo_element`` (written ``"::before"`` or ``":before"``,
         as CSSOM's ``getComputedStyle`` takes it, ASCII case-insensitive;
@@ -4437,6 +4473,11 @@ class StyleResolver:
             is_root = node.parent_element is None
             matched, signature = self._matched_with_signature(node)
             key = (signature, None if parent is None else id(parent), is_root)
+            if (
+                node.local_name in ("text", "foreignObject")
+                and getattr(node, "namespace_uri", None) == "http://www.w3.org/2000/svg"
+            ):
+                key = (*key, "svg-display")
             entry = style_cache.get(key)
             if entry is None:
                 style = self._compute_style(node, parent, is_root)

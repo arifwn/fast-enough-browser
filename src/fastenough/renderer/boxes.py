@@ -2816,6 +2816,13 @@ def _run_build_loop(
         parent_is_grid = isinstance(parent_box, BlockBox) and parent_box.is_grid
         parent_is_fg = parent_is_flex or parent_is_grid
 
+        if (
+            display == "contents"
+            and local_name == "svg"
+            and getattr(node, "namespace_uri", None) == "http://www.w3.org/2000/svg"
+        ):
+            continue
+
         if display == "contents":
             children = list(node.child_nodes)
             # No box, so no counter effect, but the children's counters need a
@@ -2869,6 +2876,32 @@ def _run_build_loop(
             and el_style["float"] != "none"
             and parent_box is not dummy_parent
         )
+        if (
+            local_name == "svg"
+            and getattr(node, "namespace_uri", None) == "http://www.w3.org/2000/svg"
+        ):
+            _emit_element_replaced(
+                parent_box,
+                node,
+                el_style,
+                parent_style,
+                resolver,
+                display,
+                is_float,
+                is_abs_pos,
+                parent_is_flex,
+                parent_is_grid,
+                parent_is_fg,
+                style_stacking,
+                block_align,
+                None,
+                None,
+                NaturalSize(None, None, None),
+                "",
+            )
+            counters.pop_frame()
+            continue
+
         if local_name == "br":
             if parent_is_fg and not is_abs_pos:
                 br_box = BlockBox(

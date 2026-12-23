@@ -530,6 +530,15 @@ class _Compound:
     filter_sources: tuple[str | None, ...] = field(default=(), compare=False)
     # Whether the Quirks Mode :active / :hover quirk applies to this compound.
     hover_active_quirk: bool = field(default=False, compare=False)
+    namespace: str | None = field(default=None, init=False, compare=False)
+    match_filters: tuple = field(default=(), init=False, compare=False)
+
+    def __post_init__(self):
+        filters = self.filters
+        if filters and not isinstance(filters[0], _Nesting) and filters[0][0] == "ns":
+            object.__setattr__(self, "namespace", filters[0][1])
+            filters = filters[1:]
+        object.__setattr__(self, "match_filters", filters)
 
 
 class _Nesting:
@@ -2254,7 +2263,14 @@ def _match_compound(compound: _Compound, element, cache) -> bool:
                 return False
         elif element.local_name != type_name_case:
             return False
-    for item in compound.filters:
+    namespace = compound.namespace
+    if (
+        namespace is not None
+        and (getattr(element, "namespace_uri", "http://www.w3.org/1999/xhtml") or "")
+        != namespace
+    ):
+        return False
+    for item in compound.match_filters:
         if isinstance(item, _Nesting):
             if not _match_nesting(item, element, cache):
                 return False
