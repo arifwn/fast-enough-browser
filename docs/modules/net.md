@@ -26,27 +26,26 @@ Out of scope:
 
 Python standard library and `fastenough.utils`. Must not import any other module.
 
-## Public API sketch
+## Public API
 
-Illustrative, not final.
+Decided in [ADR 0035](../adr/0035-fetching-with-net.md). The API is synchronous.
 
-```python
+```py
 from fastenough import net
 
-session = net.Session(cookies=net.CookieJar(), cache=net.MemoryCache())
-response = session.fetch("https://example.com/")
-response.status, response.url, response.headers["content-type"]
-response.body  # bytes
-response.encoding  # charset from headers, if any (dom does the final sniffing)
+session = net.Session(user_agent="...", accept_language="en", timeouts=net.Timeouts())
+response = session.fetch("https://example.com/", progress=None)
+response.status, response.url, response.url_list, response.headers["content-type"]
+response.body  # bytes, decoded
+response.charset  # from the header only; dom.parse_bytes does the sniffing
 
-session.register_scheme("about", my_about_handler)
+session.fetch(net.Request("https://example.com/", method="POST", body=b"..."))
+session.register_scheme("about", my_about_handler)  # handler(request, context)
+
+loader = session.loader(response.url)  # for renderer.Page and css
 ```
 
-How other modules receive resources without depending on `net`: they accept a loader callable, and the page driver passes one backed by a `Session`.
-
-```python
-Loader = Callable[[str], bytes]  # minimal form used by renderer/css for subresources
-```
+`NetworkError` is the base of every failure. `renderer` and `css` never import `net`: they take the loader.
 
 ## Internal structure (planned)
 
@@ -73,6 +72,5 @@ Does not exist.
 
 ## Open questions
 
-- **Sync or async.** A synchronous API is simplest and works in every environment. Pages need many parallel requests, though. Options: a thread pool behind a sync API, or an `asyncio` API (with `asyncio` streams instead of `http.client`). This choice should match the page driver's event loop design.
 - HTTP/2 is not available in the standard library. HTTP/1.1 only, at least at first.
 - Certificate handling on platforms where the system trust store is not visible to `ssl` (some Android and Windows setups).
