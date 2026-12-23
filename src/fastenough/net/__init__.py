@@ -20,10 +20,19 @@ from .errors import (
 from .headers import Headers
 from .request import DEFAULT_MAX_BODY, Request, Timeouts
 from .response import Response
-from .session import SchemeHandler, Session
+from .session import (
+    DEFAULT_ACCEPT,
+    DEFAULT_USER_AGENT,
+    MAX_REDIRECTS,
+    SchemeHandler,
+    Session,
+)
 
 __all__ = [
+    "DEFAULT_ACCEPT",
     "DEFAULT_MAX_BODY",
+    "DEFAULT_USER_AGENT",
+    "MAX_REDIRECTS",
     "DecodeError",
     "FetchContext",
     "FetchTimeoutError",

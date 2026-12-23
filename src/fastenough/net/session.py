@@ -3,22 +3,50 @@
 from __future__ import annotations
 
 import re
+import ssl
 from collections.abc import Callable
 from dataclasses import replace
 
+from fastenough import __version__
 from fastenough.utils.progress import ProgressEvent, _current_fetch, _reporter, _Work
 from fastenough.utils.resource import Resource
+from fastenough.utils.url import resolve_url
 
-from ._url import normalize_url, scheme_of
+from ._url import normalize_url, parse_http_url, scheme_of
 from .context import FetchContext
-from .errors import HTTPStatusError, NetworkError, RefusedError
+from .errors import (
+    HTTPStatusError,
+    NetworkError,
+    RefusedError,
+    TooManyRedirectsError,
+)
 from .request import DEFAULT_MAX_BODY, Request, Timeouts
 from .response import Response
 from .schemes.about import fetch_about, is_about_blank
 from .schemes.data import fetch_data
 from .schemes.file import fetch_file
+from .schemes.http import REDIRECT_STATUSES, HTTPScheme
 
-__all__ = ["SchemeHandler", "Session"]
+__all__ = [
+    "DEFAULT_ACCEPT",
+    "DEFAULT_USER_AGENT",
+    "MAX_REDIRECTS",
+    "SchemeHandler",
+    "Session",
+]
+
+DEFAULT_USER_AGENT = f"fastenough/{__version__}"
+#: What a navigation accepts. A loader asks for ``*/*``.
+DEFAULT_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+MAX_REDIRECTS = 20
+
+_HTTP_SCHEMES = frozenset({"http", "https"})
+# Fields that describe a body, dropped with it.
+_BODY_HEADERS = frozenset(
+    {"content-encoding", "content-language", "content-location", "content-type"}
+)
+# Fields that must not follow a redirect to another origin.
+_CREDENTIAL_HEADERS = frozenset({"authorization", "cookie", "proxy-authorization"})
 
 #: A scheme handler: it answers one request, with no redirects.
 SchemeHandler = Callable[[Request, FetchContext], Response]
@@ -39,15 +67,21 @@ class Session:
     def __init__(
         self,
         *,
+        user_agent: str = DEFAULT_USER_AGENT,
+        accept_language: str = "en-US,en;q=0.9",
+        ssl_context: ssl.SSLContext | None = None,
         timeouts: Timeouts | None = None,
         max_body: int = DEFAULT_MAX_BODY,
     ) -> None:
         self.timeouts = timeouts or Timeouts()
         self.max_body = max_body
+        web = HTTPScheme(user_agent, DEFAULT_ACCEPT, accept_language, ssl_context)
         self._schemes: dict[str, SchemeHandler] = {
             "about": fetch_about,
             "data": fetch_data,
             "file": fetch_file,
+            "http": web,
+            "https": web,
         }
 
     def register_scheme(self, scheme: str, handler: SchemeHandler) -> None:
@@ -137,19 +171,30 @@ class Session:
             work,
         )
         url = request.url
+        urls: list[str] = []
         try:
             url = normalize_url(url)
             if check is not None:
                 check(url)
-            scheme = scheme_of(url)
-            handler = self._schemes.get(scheme)
-            if handler is None:
-                raise NetworkError(f"no handler for {scheme}: URLs")
-            response = handler(replace(request, url=url), context)
-            context.check_size(len(response.body))
+            request = replace(request, url=url)
+            while True:
+                urls.append(url)
+                scheme = scheme_of(url)
+                handler = self._schemes.get(scheme)
+                if handler is None:
+                    raise NetworkError(f"no handler for {scheme}: URLs")
+                response = handler(request, context)
+                context.check_size(len(response.body))
+                following = None
+                if scheme in _HTTP_SCHEMES:
+                    following = _redirect(request, response, len(urls) - 1)
+                if following is None:
+                    break
+                request = following
+                url = request.url
             if work is not None and response.body:
                 work.flush()
-            return response
+            return replace(response, url=url, url_list=tuple(urls))
         except NetworkError as error:
             context.check_callback(error)
             if error.url is None:
@@ -159,3 +204,56 @@ class Session:
             # A replaced handler may fail in any way, and net must say so.
             context.check_callback(error)
             raise NetworkError(f"{type(error).__name__}: {error}", url) from error
+
+
+def _redirect(request: Request, response: Response, redirects: int) -> Request | None:
+    """The request that follows a redirect response, or ``None`` if it is not one.
+
+    ``redirects`` counts the ones already followed. This is "HTTP-redirect
+    fetch" of the Fetch Standard.
+    """
+    status = response.status
+    if status not in REDIRECT_STATUSES or request.redirect == "manual":
+        return None
+    locations = set(response.headers.get_all("location"))
+    if not locations:
+        return None
+    if request.redirect == "error":
+        raise NetworkError(f"a redirect (status {status}) where none is allowed")
+    if len(locations) > 1:
+        raise NetworkError("conflicting Location headers")
+    if redirects >= MAX_REDIRECTS:
+        raise TooManyRedirectsError(f"over {MAX_REDIRECTS} redirects")
+    location = locations.pop()
+    try:
+        # Header bytes are read as Latin-1, and servers send UTF-8 too.
+        location = location.encode("latin-1").decode("utf-8")
+    except UnicodeError:
+        pass
+    before, separator, after = location.partition("?")
+    try:
+        target = resolve_url(request.url, before.replace("\\", "/") + separator + after)
+    except ValueError as error:
+        raise NetworkError(f"invalid Location: {error}") from error
+    if scheme_of(target) not in _HTTP_SCHEMES:
+        raise RefusedError(f"a redirect to {scheme_of(target)}: is refused")
+    target = normalize_url(target)
+    if "#" not in target and "#" in request.url:
+        target += "#" + request.url.partition("#")[2]
+
+    method, body = request.method, request.body
+    dropped: frozenset[str] = frozenset()
+    if (status in (301, 302) and method == "POST") or (
+        status == 303 and method not in ("GET", "HEAD")
+    ):
+        method, body = "GET", None
+        dropped = _BODY_HEADERS
+    old, new = parse_http_url(request.url), parse_http_url(target)
+    if old.origin != new.origin:
+        dropped |= _CREDENTIAL_HEADERS
+    headers = [
+        (name, value)
+        for name, value in request.headers.multi_items()
+        if name.lower() not in dropped
+    ]
+    return replace(request, url=target, method=method, body=body, headers=headers)
