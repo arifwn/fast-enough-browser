@@ -290,3 +290,26 @@ def test_cancelling_at_every_report_leaves_the_parser_stopped(
         with pytest.raises(error):
             run(events)
         assert len(events.events) == n
+
+
+def test_an_error_in_fetch_fails_the_script():
+    reported, events = [], []
+
+    class Host:
+        def fetch(self, script):
+            raise OSError("offline")
+
+        def execute(self, script):
+            raise AssertionError("not run")
+
+    previous = dom.set_exception_reporter(lambda error, context: reported.append(error))
+    try:
+        parser = dom.Parser(host=Host())
+        parser.document.add_event_listener("error", events.append, capture=True)
+        parser.feed("<script src=a></script><p>")
+        parser.close()
+    finally:
+        dom.set_exception_reporter(previous)
+    assert [str(error) for error in reported] == ["offline"]
+    assert len(events) == 1
+    assert parser.document.query_selector("p") is not None

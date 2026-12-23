@@ -40,12 +40,15 @@ Multi-byte codec mapping and known differences from the Encoding Standard:
 from __future__ import annotations
 
 import codecs
+from typing import Protocol
 
 __all__ = [
+    "IncrementalDecoder",
     "bom_sniff",
     "decode",
     "decode_with_bom",
     "get_encoding",
+    "incremental_decoder",
     "utf8_decode",
     "utf8_decode_without_bom",
 ]
@@ -496,6 +499,13 @@ def decode(data: bytes | bytearray | memoryview, encoding: str) -> str:
     )
 
 
+class IncrementalDecoder(Protocol):
+    """What :func:`incremental_decoder` returns."""
+
+    def decode(self, data: bytes, final: bool = False) -> str:
+        """The text of the next ``data``; ``final`` with the last."""
+
+
 class _SingleByteDecoder:
     """The incremental decoder of an encoding that needs no state."""
 
@@ -535,7 +545,7 @@ class _BufferedDecoder:
         return decode(self._data, self._encoding) if final else ""
 
 
-def incremental_decoder(encoding: str):
+def incremental_decoder(encoding: str) -> IncrementalDecoder:
     """A decoder of ``encoding`` for input that comes in chunks.
 
     Its ``decode(data, final=False)`` returns the text of ``data``, and the

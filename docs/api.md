@@ -21,7 +21,10 @@ This document lists every public name in `fastenough` 0.4.0.
 | `parse` | Parse an HTML `str` into a `Document`. | 0.x |
 | `parse_bytes` | Sniff encoding, decode raw HTML bytes, and parse into a `Document`. | 0.x |
 | `parse_fragment` | Parse an HTML fragment string in a context element into a `DocumentFragment`. | 0.x |
-| `Document` | Root document node with factory methods, encoding, and `outer_html`. | 0.x |
+| `Parser` | Parse input given in chunks (`feed`, `feed_bytes`, `close`, `finish_loading`), running scripts through a `ScriptHost`. | 0.x |
+| `ScriptHost` | Protocol of what loads and runs the scripts of a `Parser` (`fetch`, `execute`). | 0.x |
+| `Script` | A prepared script: its type, mode, `url`, `result`, `ready()` and `fail()`. | 0.x |
+| `Document` | Root document node with factory methods, encoding, `ready_state`, `write`/`writeln` (during a `Parser`'s script) and `outer_html`. | 0.x |
 | `DocumentFragment` | Lightweight container node returned by `parse_fragment` and `TemplateElement.content`. | 0.x |
 | `DocumentType` | `<!DOCTYPE>` node with `name`, `public_id`, and `system_id`. | 0.x |
 | `Element` | DOM element with attributes, `class_list`, selectors, and HTML serialization. | 0.x |
@@ -44,8 +47,8 @@ This document lists every public name in `fastenough` 0.4.0.
 | `MutationObserver` | `observe`, `disconnect`, `take_records`. | 0.x |
 | `MutationRecord` | One change to the tree, an attribute or character data. | 0.x |
 | `DOMException` | Base of the DOM exception classes. | 0.x |
-| `InvalidStateError` | Dispatching a dispatching or uninitialized event. | 0.x |
-| `NotSupportedError` | An unsupported operation, such as an unknown `create_event` interface. | 0.x |
+| `InvalidStateError` | Dispatching a dispatching or uninitialized event, or using a `Parser` or `Script` in the wrong state. | 0.x |
+| `NotSupportedError` | An unsupported operation, such as an unknown `create_event` interface or a `document.write` that would need `document.open`. | 0.x |
 | `IndexSizeError` | A character data offset out of range. | 0.x |
 | `AbortError` | Default abort reason. | 0.x |
 | `set_exception_reporter` | Replace how listener and observer exceptions are reported (per thread). | 0.x |
@@ -190,6 +193,8 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | `bom_sniff` | Sniff a UTF-8, UTF-16BE, or UTF-16LE BOM from bytes, or `None`. | 0.x |
 | `decode` | Decode bytes with a WHATWG encoding name or label using replacement mode. | 0.x |
 | `decode_with_bom` | Decode bytes, honoring any BOM before falling back to a given encoding. | 0.x |
+| `IncrementalDecoder` | Protocol of what `incremental_decoder` returns: `decode(data, final=False)`. | 0.x |
+| `incremental_decoder` | A decoder for input that comes in chunks, matching `decode`. | 0.x |
 | `utf8_decode` | Decode UTF-8 bytes, stripping a leading UTF-8 BOM if present. | 0.x |
 | `utf8_decode_without_bom` | Decode UTF-8 bytes without stripping a leading BOM. | 0.x |
 
@@ -230,7 +235,7 @@ What the engine is doing while a call runs, and a way to stop it ([ADR 0020](adr
 | `ProgressCancelled` | Raised by a callback to stop the call that is running. A `BaseException`. | 0.x |
 | `ProgressLog` | A callback that keeps finished work: `ProgressLog(forward=None)`, `entries`, `slowest(count=10)`. Each entry has `work`, `resource`, `id`, `parent`, `elapsed`, `own`, `error`. | 0.x |
 
-The keyword `progress=None` is taken by `dom.parse`, `dom.parse_bytes`, `css.document_stylesheets`, `css.parse_stylesheet` and `renderer.Page`, which pass it a `ProgressEvent`. `renderer.decode_image`, `decode_png`, `decode_jpeg`, `decode_gif` and `decode_webp` take a different function, `progress(done, total)`, and `DecodeRequest.progress` hands it to a decoder.
+The keyword `progress=None` is taken by `dom.parse`, `dom.parse_bytes`, `dom.Parser`, `css.document_stylesheets`, `css.parse_stylesheet` and `renderer.Page`, which pass it a `ProgressEvent`. `renderer.decode_image`, `decode_png`, `decode_jpeg`, `decode_gif` and `decode_webp` take a different function, `progress(done, total)`, and `DecodeRequest.progress` hands it to a decoder.
 
 ## `fastenough.renderer`
 

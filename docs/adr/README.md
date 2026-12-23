@@ -51,6 +51,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0026](0026-transforms-as-matrices-in-the-display-list.md) | Transforms are matrices in the display list | Accepted |
 | [0027](0027-container-queries.md) | Container queries across CSS and the renderer | Accepted |
 | [0031](0031-events-and-mutation-observers.md) | Events and mutation observers in `dom` | Accepted |
+| [0033](0033-incremental-parsing-and-script-hooks.md) | Incremental parsing, script hooks and `document.write` in `dom` | Accepted |
 
 ## Template
 

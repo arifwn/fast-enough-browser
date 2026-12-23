@@ -21,12 +21,12 @@ def _load(name):
 
 
 suite = _load("suite")
-# Document cases without scripting: a parser with scripting is tested in
-# test_scripts.py.
+# Every document case. Fragments are not parsed in chunks, and the cases whose
+# scripts have to run are in test_document_write.py.
 CASES = [
     case
     for case in suite.discover_cases()
-    if case.fragment_context is None and case.scripting != "on"
+    if case.fragment_context is None and not case.file.startswith("scripted/")
 ]
 
 # Pieces that have to be read over a chunk boundary.
@@ -127,9 +127,14 @@ def test_conformance_cases_in_chunks(sizes):
     }
     different, failures = [], set()
     for number, case in enumerate(CASES):
-        document = streamed(cut(case.data, makers[sizes](number)))
+        scripting = case.scripting == "on"
+        chunks = cut(case.data, makers[sizes](number))
+        document = streamed(chunks, scripting=scripting)
         actual = dump(document)
-        whole_document = dom.parse(case.data)
+        if scripting:
+            whole_document = streamed([case.data], scripting=True)
+        else:
+            whole_document = dom.parse(case.data)
         if actual != dump(whole_document) or document.mode != whole_document.mode:
             different.append(case.id)
         if actual != case.expected:

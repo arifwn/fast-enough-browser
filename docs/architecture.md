@@ -110,7 +110,7 @@ Key rules:
                  ui Surface         RGBA buffer          PNG file        text grid
 ```
 
-The component that runs this loop (the *page driver*) owns the event loop, schedules script execution and re-layout, and routes input events into the DOM (with `dom.fire_event`). It also runs the microtask checkpoint that delivers mutation records, through `dom.set_mutation_microtask_hook` ([ADR 0031](adr/0031-events-and-mutation-observers.md)). In the standalone browser that is `ui`. A minimal headless driver (load a URL, run scripts, render once) should also exist for screenshots and testing. Where it lives (`ui`, `renderer`, or a separate small module) is an open question.
+The component that runs this loop (the *page driver*) owns the event loop. It feeds the response to a `dom.Parser` in chunks and is its `ScriptHost`: it loads what `fetch` asks for, runs scripts in `execute` (where they call `document.write`), and, once everything that delays `load` has loaded, calls `finish_loading()` and fires `load` ([ADR 0033](adr/0033-incremental-parsing-and-script-hooks.md)). It also schedules script execution and re-layout, and routes input events into the DOM (with `dom.fire_event`). It also runs the microtask checkpoint that delivers mutation records, through `dom.set_mutation_microtask_hook` ([ADR 0031](adr/0031-events-and-mutation-observers.md)). In the standalone browser that is `ui`. A minimal headless driver (load a URL, run scripts, render once) should also exist for screenshots and testing. Where it lives (`ui`, `renderer`, or a separate small module) is an open question.
 
 ## Runtime modes
 

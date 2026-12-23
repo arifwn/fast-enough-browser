@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from fastenough import dom
+from fastenough.utils.progress import ProgressCancelled
 
 
 @pytest.fixture
@@ -103,10 +104,12 @@ def test_every_scripted_case_is_ported():
     assert len(SCRIPTED) == 4
 
 
+@pytest.mark.parametrize("size", [1, 7, 1 << 20])
 @pytest.mark.parametrize("case_id", sorted(SCRIPTED))
-def test_html5lib_scripted(run, case_id):
+def test_html5lib_scripted(run, case_id, size):
     case = SCRIPTED[case_id]
-    document = run(case.data, JAVASCRIPT)
+    chunks = [case.data[i : i + size] for i in range(0, len(case.data), size)]
+    document = run(case.data, JAVASCRIPT, chunks=chunks)
     assert suite.dump_tree(document) == case.expected
 
 
@@ -114,26 +117,26 @@ def test_html5lib_scripted(run, case_id):
 
 
 @pytest.mark.parametrize(
-    "script",
+    ("script", "identifier"),
     [
-        writes("PASS"),  # 001.html
-        writes("<i>Filler Text"),  # 002.html
-        writes("<", "i>Filler Text"),  # 003.html
-        writes("<i", ">Filler Text"),  # 004.html
-        writes("<i>", "Filler Text"),  # 005.html
-        writes("<i id='test'>Filler Text"),  # 006.html
-        writes("<i ", "id='test'>Filler Text"),  # 007.html
-        writes("<i i", "d='test'>Filler Text"),  # 008.html
-        writes("<i id", "='test'>Filler Text"),  # 009.html
-        writes("<i id=", "'test'>Filler Text"),  # 010.html
-        writes("<i id='", "test'>Filler Text"),  # 011.html
-        writes("<i id='te", "st'>Filler Text"),  # 012.html
-        writes("<i id='test", "'>Filler Text"),  # 013.html
-        writes("<i id='test'", ">Filler Text"),  # 014.html
+        (writes("PASS"), None),  # 001.html
+        (writes("<i>Filler Text"), None),  # 002.html
+        (writes("<", "i>Filler Text"), None),  # 003.html
+        (writes("<i", ">Filler Text"), None),  # 004.html
+        (writes("<i>", "Filler Text"), None),  # 005.html
+        (writes("<i id='test'>Filler Text"), "test"),  # 006.html
+        (writes("<i ", "id='test'>Filler Text"), "test"),  # 007.html
+        (writes("<i i", "d='test'>Filler Text"), "test"),  # 008.html
+        (writes("<i id", "='test'>Filler Text"), "test"),  # 009.html
+        (writes("<i id=", "'test'>Filler Text"), "test"),  # 010.html
+        (writes("<i id='", "test'>Filler Text"), "test"),  # 011.html
+        (writes("<i id='te", "st'>Filler Text"), "test"),  # 012.html
+        (writes("<i id='test", "'>Filler Text"), "test"),  # 013.html
+        (writes("<i id='test'", ">Filler Text"), "test"),  # 014.html
     ],
     ids=[f"{n:03}" for n in range(1, 15)],
 )
-def test_001_to_014(run, script):
+def test_001_to_014(run, script, identifier):
     document = run("<!DOCTYPE html><script>s</script>", {"s": script})
     body = document.query_selector("body")
     i = body.query_selector("i")
@@ -142,7 +145,7 @@ def test_001_to_014(run, script):
         return
     assert body.child_nodes[0] is i
     assert element(i) == ("i", "Filler Text")
-    assert i.get_attribute("id") in (None, "test")
+    assert i.get_attribute("id") == identifier
 
 
 def test_015(run):
@@ -268,13 +271,21 @@ def test_034_to_036_cdata(run, write, rest):
 
 
 @pytest.mark.parametrize(
-    "write",
-    ["", "<body><", "<body><!"],
+    ("write", "rest"),
+    [
+        ("<body><!DOCTYPE html>", ""),  # 037.html
+        ("<body><", "!DOCTYPE html>"),  # 038.html
+        ("<body><!", "DOCTYPE html>"),  # 039.html
+    ],
     ids=["037", "038", "039"],
 )
-def test_037_to_039_nothing_is_added(run, write):
-    document = run("<body><script>s</script>", {"s": chars(write)})
-    assert document.query_selector("body").child_nodes[0].local_name == "script"
+def test_037_to_039_a_late_doctype_adds_nothing(run, write, rest):
+    document = run(
+        f"<!DOCTYPE html><script>s</script>{rest}<script>t</script>",
+        {"s": chars(write)},
+    )
+    (second,) = document.query_selector("body").child_nodes
+    assert (second.local_name, second.text_content) == ("script", "t")
 
 
 @pytest.mark.parametrize(
@@ -832,3 +843,72 @@ def test_written_and_following_input_parse_like_one_input(run_scripted, seed):
         if suite.dump_tree(parser.document) != suite.dump_tree(whole.document):
             different.append((case.id, cut))
     assert different == []
+
+
+# Re-entrancy and cancellation
+
+
+def test_feed_and_close_from_a_script_go_after_the_rest(script_host):
+    host = script_host()
+    parser = dom.Parser(host=host)
+    host.parser = parser
+
+    def script(document):
+        parser.feed("<b>fed</b>")
+        document.write("<i>written</i>")
+        parser.close()
+
+    host.scripts["s"] = script
+    parser.feed("<body><script>s</script><p>rest</p>")
+    body = parser.document.query_selector("body")
+    assert [e.local_name for e in body.children] == ["script", "i", "p", "b"]
+    assert parser.document.ready_state == "interactive"
+
+
+def test_a_late_meta_still_restarts_before_any_script():
+    class Host:
+        def fetch(self, script):
+            script.ready("")
+
+        def execute(self, script):
+            pass
+
+    parser = dom.Parser(host=Host())
+    parser.feed_bytes(b"<p>x" + b" " * 1100)
+    parser.feed_bytes(b"</p><meta charset=koi8-r><script>s</script><p>\xc1")
+    parser.close()
+    assert parser.document.character_set == "KOI8-R"
+    assert parser.document.query_selector_all("p")[-1].text_content == "\u0430"
+
+
+@pytest.mark.parametrize("error", [ProgressCancelled, RuntimeError])
+@pytest.mark.parametrize("swallow", [False, True])
+def test_cancelling_inside_a_write(
+    make_events, every_report, script_host, error, swallow
+):
+    def run(events):
+        host = script_host()
+        parser = dom.Parser(host=host, progress=events)
+        host.parser = parser
+
+        def script(document):
+            try:
+                document.write("<p>a</p><script>t</script><p>b</p>")
+            except BaseException:
+                if not swallow:
+                    raise
+
+        host.scripts["s"] = script
+        host.scripts["t"] = writes("<p>c</p>")
+        parser.feed("<body><script>s</script><p>d")
+        parser.close()
+        return parser
+
+    all_events = make_events()
+    run(all_events)
+    all_events.finish()
+    for n in range(1, len(all_events.events) + 1):
+        events = make_events(n, error)
+        with pytest.raises(error):
+            run(events)
+        assert len(events.events) == n
