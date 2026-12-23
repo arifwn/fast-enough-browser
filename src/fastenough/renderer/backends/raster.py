@@ -93,6 +93,7 @@ from ..fonts.truetype._font import VectorFont, lookup_font
 from ..geometry import Radii, Rect, fit_radii
 from ..images import Image
 from ..images.scale import _resample_region
+from ..svg import SvgImage
 from ..vector import (
     BuiltinPathRasterizer,
     Mask,
@@ -1080,72 +1081,133 @@ class RasterBackend:
             return
 
         img = cmd.image
-        if img.width <= 0 or img.height <= 0:
-            return
-        if cmd.source_rect is not None:
-            sr = cmd.source_rect
-            sx0 = max(0, min(img.width, _snap(sr.x)))
-            sy0 = max(0, min(img.height, _snap(sr.y)))
-            sx1 = max(sx0, min(img.width, _snap(sr.right)))
-            sy1 = max(sy0, min(img.height, _snap(sr.bottom)))
-        else:
-            sx0, sy0, sx1, sy1 = 0, 0, img.width, img.height
-        sw = sx1 - sx0
-        sh = sy1 - sy0
-        if sw <= 0 or sh <= 0:
-            return
-
         rx0 = vx0 - dx0
         ry0 = vy0 - dy0
         rw = vx1 - vx0
         rh = vy1 - vy0
-
         max_cache_pixels = max(65_536, self.width * self.height * 2)
-        if dw * dh <= max_cache_pixels:
-            ckey = (id(img), dw, dh, (sx0, sy0, sw, sh))
-            full_scaled = scale_cache.get(ckey)
-            if full_scaled is None:
-                full_scaled = bytes(
-                    _resample_region(
-                        img.rgba,
-                        img.width,
-                        sx0,
-                        sy0,
-                        sw,
-                        sh,
-                        dw,
-                        dh,
-                        0,
-                        0,
-                        dw,
-                        dh,
-                        tick,
-                    )
+
+        if isinstance(img, SvgImage):
+            if cmd.source_rect is not None:
+                sr = cmd.source_rect
+                nat_w = img.natural.width or float(dw)
+                nat_h = img.natural.height or float(dh)
+                if nat_w <= 0.0 or nat_h <= 0.0:
+                    return
+                sx0 = max(0, _snap(sr.x))
+                sy0 = max(0, _snap(sr.y))
+                sx1 = max(sx0, _snap(sr.right))
+                sy1 = max(sy0, _snap(sr.bottom))
+                sw, sh = sx1 - sx0, sy1 - sy0
+                if sw <= 0 or sh <= 0:
+                    return
+                full_w = max(1, _snap(dw * (nat_w / sw)))
+                full_h = max(1, _snap(dh * (nat_h / sh)))
+                off_x = _snap(sx0 * (dw / sw))
+                off_y = _snap(sy0 * (dh / sh))
+                src_buf = img.rasterize_region(
+                    full_w,
+                    full_h,
+                    off_x + rx0,
+                    off_y + ry0,
+                    rw,
+                    rh,
+                    path_rasterizer=self.path_rasterizer,
+                    tick=tick,
                 )
-                scale_cache[ckey] = full_scaled
-            src_buf: bytes | bytearray = full_scaled
-            src_stride = dw * 4
-            src_x0 = rx0 * 4
-            src_y0 = ry0
+                src_stride = rw * 4
+                src_x0 = 0
+                src_y0 = 0
+            elif dw * dh <= max_cache_pixels:
+                ckey = (id(img), dw, dh, (0, 0, dw, dh))
+                full_scaled = scale_cache.get(ckey)
+                if full_scaled is None:
+                    full_scaled = img.rasterize(
+                        dw,
+                        dh,
+                        path_rasterizer=self.path_rasterizer,
+                        tick=tick,
+                    )
+                    scale_cache[ckey] = full_scaled
+                src_buf = full_scaled
+                src_stride = dw * 4
+                src_x0 = rx0 * 4
+                src_y0 = ry0
+            else:
+                src_buf = img.rasterize_region(
+                    dw,
+                    dh,
+                    rx0,
+                    ry0,
+                    rw,
+                    rh,
+                    path_rasterizer=self.path_rasterizer,
+                    tick=tick,
+                )
+                src_stride = rw * 4
+                src_x0 = 0
+                src_y0 = 0
         else:
-            src_buf = _resample_region(
-                img.rgba,
-                img.width,
-                sx0,
-                sy0,
-                sw,
-                sh,
-                dw,
-                dh,
-                rx0,
-                ry0,
-                rw,
-                rh,
-                tick,
-            )
-            src_stride = rw * 4
-            src_x0 = 0
-            src_y0 = 0
+            if img.width <= 0 or img.height <= 0:
+                return
+            if cmd.source_rect is not None:
+                sr = cmd.source_rect
+                sx0 = max(0, min(img.width, _snap(sr.x)))
+                sy0 = max(0, min(img.height, _snap(sr.y)))
+                sx1 = max(sx0, min(img.width, _snap(sr.right)))
+                sy1 = max(sy0, min(img.height, _snap(sr.bottom)))
+            else:
+                sx0, sy0, sx1, sy1 = 0, 0, img.width, img.height
+            sw = sx1 - sx0
+            sh = sy1 - sy0
+            if sw <= 0 or sh <= 0:
+                return
+
+            if dw * dh <= max_cache_pixels:
+                ckey = (id(img), dw, dh, (sx0, sy0, sw, sh))
+                full_scaled = scale_cache.get(ckey)
+                if full_scaled is None:
+                    full_scaled = bytes(
+                        _resample_region(
+                            img.rgba,
+                            img.width,
+                            sx0,
+                            sy0,
+                            sw,
+                            sh,
+                            dw,
+                            dh,
+                            0,
+                            0,
+                            dw,
+                            dh,
+                            tick,
+                        )
+                    )
+                    scale_cache[ckey] = full_scaled
+                src_buf = full_scaled
+                src_stride = dw * 4
+                src_x0 = rx0 * 4
+                src_y0 = ry0
+            else:
+                src_buf = _resample_region(
+                    img.rgba,
+                    img.width,
+                    sx0,
+                    sy0,
+                    sw,
+                    sh,
+                    dw,
+                    dh,
+                    rx0,
+                    ry0,
+                    rw,
+                    rh,
+                    tick,
+                )
+                src_stride = rw * 4
+                src_x0 = 0
+                src_y0 = 0
 
         dst = self.rgba
         dst_stride = self.width * 4
@@ -1195,6 +1257,19 @@ class RasterBackend:
 
             def sample(x: int, y: int, w: int, h: int) -> bytes:
                 return gradient_pixels(gradient, scale_x, scale_y, x, y, w, h, tick)
+
+        elif isinstance(cmd.image, SvgImage):
+            svg_img = cmd.image
+            key = (id(svg_img), tw, th, (0, 0, tw, th))
+
+            def sample(x: int, y: int, w: int, h: int) -> bytes:
+                if x == 0 and y == 0 and w == tw and h == th:
+                    return svg_img.rasterize(
+                        tw, th, path_rasterizer=self.path_rasterizer, tick=tick
+                    )
+                return svg_img.rasterize_region(
+                    tw, th, x, y, w, h, path_rasterizer=self.path_rasterizer, tick=tick
+                )
 
         else:
             img = cmd.image

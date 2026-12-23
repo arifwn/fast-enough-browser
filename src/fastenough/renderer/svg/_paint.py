@@ -10,7 +10,9 @@ from .._transforms import HIDDEN, has_transform, style_matrix
 from ..display_list import (
     RGBA,
     DisplayCommand,
+    DrawImage,
     DrawPath,
+    FillRect,
     PopClip,
     PopGroup,
     PopTransform,
@@ -20,7 +22,7 @@ from ..display_list import (
     channel_byte,
     color_to_rgba,
 )
-from ..geometry import Radii, Rect
+from ..geometry import NaturalSize, Radii, Rect
 from ..vector.path import Path
 from ..vector.stroke import Stroke
 from ..vector.transform import Transform
@@ -35,7 +37,7 @@ from ._geometry import (
     resolve_length,
     viewbox_matrix,
 )
-from ._tree import SvgGroup, SvgScene, SvgShape, SvgViewport
+from ._tree import SvgGroup, SvgRasterImage, SvgScene, SvgShape, SvgViewport
 
 _UNCLIPPED_BOUND = 1e9
 _HUGE_COORD = 1e15
@@ -304,6 +306,133 @@ def _is_axis_aligned_positive(t: Transform) -> bool:
     )
 
 
+def _image_natural_dims(img: Any) -> tuple[float, float] | None:
+    """Return ``(w, h)`` for a nested raster or SVG ``<image>`` payload."""
+    natural = getattr(img, "natural", None)
+    if natural is not None:
+        nw, nh, ratio = natural.width, natural.height, natural.ratio
+        if nw is not None and nh is not None:
+            return (float(nw), float(nh))
+        if nw is not None:
+            return (float(nw), float(nw) / ratio if ratio else 150.0)
+        if nh is not None:
+            return (float(nh) * ratio if ratio else 300.0, float(nh))
+        if ratio is not None:
+            return (
+                (300.0, 300.0 / ratio)
+                if 300.0 / 150.0 <= ratio
+                else (150.0 * ratio, 150.0)
+            )
+        return (300.0, 150.0)
+    w = getattr(img, "width", 0)
+    h = getattr(img, "height", 0)
+    if w > 0 and h > 0:
+        return (float(w), float(h))
+    return None
+
+
+def _emit_raster_image(
+    commands: list[DisplayCommand],
+    node: SvgRasterImage,
+    ctm: Transform,
+    cur_vb: Rect,
+    uvw: float,
+    uvh: float,
+    root_fs: float,
+) -> None:
+    istyle = node.style
+    opacity = float(istyle["opacity"])
+    if opacity <= 0.0:
+        return
+    dims = _image_natural_dims(node.image)
+    if dims is None or dims[0] <= 0.0 or dims[1] <= 0.0:
+        return
+    nat_w, nat_h = dims
+    fs = float(istyle["font-size"])
+    ix = resolve_length(istyle["x"], uvw, font_size=fs, root_font_size=root_fs)
+    iy = resolve_length(istyle["y"], uvh, font_size=fs, root_font_size=root_fs)
+    raw_w = istyle["width"]
+    raw_h = istyle["height"]
+    if raw_w == "auto" and raw_h == "auto":
+        iw, ih = nat_w, nat_h
+    elif raw_w == "auto":
+        ih = resolve_length(raw_h, uvh, font_size=fs, root_font_size=root_fs)
+        iw = ih * (nat_w / nat_h)
+    elif raw_h == "auto":
+        iw = resolve_length(raw_w, uvw, font_size=fs, root_font_size=root_fs)
+        ih = iw * (nat_h / nat_w)
+    else:
+        iw = resolve_length(raw_w, uvw, font_size=fs, root_font_size=root_fs)
+        ih = resolve_length(raw_h, uvh, font_size=fs, root_font_size=root_fs)
+    if iw <= 0.0 or ih <= 0.0:
+        return
+
+    if has_transform(istyle):
+        ref = Rect(ix, iy, iw, ih) if istyle["transform-box"] != "view-box" else cur_vb
+        local_t = _node_transform(istyle, node.has_explicit_to, ref)
+        if local_t is HIDDEN:
+            return
+        node_ctm = ctm if local_t is None else ctm @ local_t
+    else:
+        node_ctm = ctm
+    if not node_ctm.is_finite or node_ctm.inverse() is None:
+        return
+
+    vb_m = viewbox_matrix(
+        ix, iy, iw, ih, (0.0, 0.0, nat_w, nat_h), node.preserve_aspect_ratio
+    )
+    img_ctm = node_ctm @ vb_m
+    if not img_ctm.is_finite:
+        return
+
+    pushed_group = False
+    if opacity < 1.0:
+        commands.append(PushGroup(opacity))
+        pushed_group = True
+
+    if _is_axis_aligned_positive(node_ctm) and _is_axis_aligned_positive(img_ctm):
+        clip_r = Rect(
+            node_ctm.a * ix + node_ctm.e,
+            node_ctm.d * iy + node_ctm.f,
+            node_ctm.a * iw,
+            node_ctm.d * ih,
+        )
+        dest_r = Rect(
+            img_ctm.e,
+            img_ctm.f,
+            img_ctm.a * nat_w,
+            img_ctm.d * nat_h,
+        )
+        need_clip = (
+            istyle["overflow-x"] != "visible" or istyle["overflow-y"] != "visible"
+        )
+        if need_clip:
+            commands.append(PushClip(clip_r))
+        commands.append(DrawImage(dest_r, node.image))
+        if need_clip:
+            commands.append(PopClip())
+    else:
+        commands.append(PushTransform(node_ctm))
+        need_clip = (
+            istyle["overflow-x"] != "visible" or istyle["overflow-y"] != "visible"
+        )
+        if need_clip:
+            commands.append(PushClip(Rect(ix, iy, iw, ih)))
+        dest_local = Rect(
+            vb_m.e,
+            vb_m.f,
+            vb_m.a * nat_w,
+            vb_m.d * nat_h,
+        )
+        commands.append(DrawImage(dest_local, node.image))
+        if need_clip:
+            commands.append(PopClip())
+        commands.append(PopTransform())
+
+    if pushed_group:
+        commands.append(PopGroup())
+
+
 def paint_svg(
     commands: list[DisplayCommand],
     scene: SvgScene,
@@ -311,6 +440,8 @@ def paint_svg(
     *,
     style: Mapping[str, Any] | None = None,
     content_radii: Radii | None = None,
+    standalone: bool = False,
+    natural_size: NaturalSize | None = None,
     work: Any = None,
 ) -> None:
     """Emit display-list commands for ``scene`` inside ``content_box``."""
@@ -322,28 +453,66 @@ def paint_svg(
         return
 
     outer_style = style if style is not None else scene.style
-    if outer_style["opacity"] <= 0.0:
+    if standalone:
+        bg = color_to_rgba(outer_style["background-color"])
+        if bg is not None:
+            commands.append(FillRect(content_box, bg))
+    root_opacity = float(outer_style["opacity"])
+    if root_opacity <= 0.0:
         return
-    clip_x = outer_style["overflow-x"] != "visible"
-    clip_y = outer_style["overflow-y"] != "visible"
-    outer_clip = _clip_rect(content_box, clip_x, clip_y)
+
     pushed_outer_clip = False
-    if outer_clip is not None:
-        if content_radii is not None:
-            commands.append(PushClip(content_box, radii=content_radii))
-        else:
-            commands.append(PushClip(outer_clip))
-        pushed_outer_clip = True
+    if not standalone:
+        clip_x = outer_style["overflow-x"] != "visible"
+        clip_y = outer_style["overflow-y"] != "visible"
+        outer_clip = _clip_rect(content_box, clip_x, clip_y)
+        if outer_clip is not None:
+            if content_radii is not None:
+                commands.append(PushClip(content_box, radii=content_radii))
+            else:
+                commands.append(PushClip(outer_clip))
+            pushed_outer_clip = True
+
+    pushed_root_group = False
+    if standalone and root_opacity < 1.0:
+        commands.append(PushGroup(root_opacity))
+        pushed_root_group = True
 
     vx = content_box.x
     vy = content_box.y
     root_fs = float(outer_style.get("_root_font_size", outer_style["font-size"]))
     vb = scene.viewbox
-    vb_ctm = viewbox_matrix(vx, vy, vw, vh, vb, scene.preserve_aspect_ratio)
     if vb is not None:
+        vb_ctm = viewbox_matrix(vx, vy, vw, vh, vb, scene.preserve_aspect_ratio)
         vb_rect = Rect(vb[0], vb[1], vb[2], vb[3])
         user_vw, user_vh = vb[2], vb[3]
+    elif standalone and natural_size is not None:
+        # Standalone SVG without viewBox: explicit root width/height scale
+        # to the concrete viewport; missing axes stay 1:1 CSS px (Chrome 158).
+        sx = (
+            vw / natural_size.width
+            if natural_size.width is not None and natural_size.width > 0.0
+            else 1.0
+        )
+        sy = (
+            vh / natural_size.height
+            if natural_size.height is not None and natural_size.height > 0.0
+            else 1.0
+        )
+        vb_ctm = Transform(sx, 0.0, 0.0, sy, vx, vy)
+        user_vw = (
+            natural_size.width
+            if natural_size.width is not None and natural_size.width > 0.0
+            else vw
+        )
+        user_vh = (
+            natural_size.height
+            if natural_size.height is not None and natural_size.height > 0.0
+            else vh
+        )
+        vb_rect = Rect(0.0, 0.0, user_vw, user_vh)
     else:
+        vb_ctm = viewbox_matrix(vx, vy, vw, vh, None, scene.preserve_aspect_ratio)
         vb_rect = Rect(0.0, 0.0, vw, vh)
         user_vw, user_vh = vw, vh
     diag = normalized_diagonal(user_vw, user_vh)
@@ -374,6 +543,10 @@ def paint_svg(
         emitted += 1
         if work is not None:
             work.tick()
+
+        if isinstance(node, SvgRasterImage):
+            _emit_raster_image(commands, node, ctm, cur_vb, uvw, uvh, root_fs)
+            continue
 
         if isinstance(node, SvgShape):
             path = _shape_path(node, uvw, uvh, ud, root_fs)
@@ -616,5 +789,7 @@ def paint_svg(
                     )
                 )
 
+    if pushed_root_group:
+        commands.append(PopGroup())
     if pushed_outer_clip:
         commands.append(PopClip())

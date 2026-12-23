@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 from fastenough import css
@@ -177,6 +177,30 @@ class SvgShape:
         self.has_explicit_to = has_explicit_to
 
 
+class SvgRasterImage:
+    """An SVG ``<image>`` element holding a decoded raster or nested SVG image."""
+
+    __slots__ = (
+        "has_explicit_to",
+        "image",
+        "preserve_aspect_ratio",
+        "style",
+    )
+
+    def __init__(
+        self,
+        style: Mapping[str, Any],
+        *,
+        image: Any,
+        preserve_aspect_ratio: tuple[str, str],
+        has_explicit_to: bool,
+    ) -> None:
+        self.style = style
+        self.image = image
+        self.preserve_aspect_ratio = preserve_aspect_ratio
+        self.has_explicit_to = has_explicit_to
+
+
 class SvgGroup:
     """An SVG container node (``<g>``, ``<a>``, or ``<use>`` wrapper)."""
 
@@ -200,7 +224,7 @@ class SvgGroup:
         self.has_explicit_to = has_explicit_to
         self.offset_x = offset_x
         self.offset_y = offset_y
-        self.children: list[SvgShape | SvgGroup | SvgViewport] = []
+        self.children: list[SvgShape | SvgRasterImage | SvgGroup | SvgViewport] = []
 
 
 class SvgViewport:
@@ -247,7 +271,7 @@ class SvgViewport:
         self.clip_x = clip_x
         self.clip_y = clip_y
         self.has_explicit_to = has_explicit_to
-        self.children: list[SvgShape | SvgGroup | SvgViewport] = []
+        self.children: list[SvgShape | SvgRasterImage | SvgGroup | SvgViewport] = []
 
 
 class SvgScene:
@@ -273,7 +297,7 @@ class SvgScene:
         self.has_viewbox = has_viewbox
         self.viewbox = viewbox
         self.preserve_aspect_ratio = preserve_aspect_ratio
-        self.children: list[SvgShape | SvgGroup | SvgViewport] = []
+        self.children: list[SvgShape | SvgRasterImage | SvgGroup | SvgViewport] = []
 
 
 def _collapsed_text(text: str | None) -> str:
@@ -331,7 +355,7 @@ def _has_explicit_transform_origin(
     return "transform-origin" in resolver.cascaded_values(element)
 
 
-def _use_href(element: Any) -> str | None:
+def _element_href(element: Any) -> str | None:
     href = element.get_attribute("href")
     if href is None:
         fn = getattr(element, "get_attribute_ns", None)
@@ -341,7 +365,13 @@ def _use_href(element: Any) -> str | None:
             href = element.get_attribute("xlink:href")
     if href is None:
         return None
-    stripped = href.strip(" \t\r\n\f")
+    return href.strip(" \t\r\n\f")
+
+
+def _use_href(element: Any) -> str | None:
+    stripped = _element_href(element)
+    if stripped is None:
+        return None
     if not stripped.startswith("#") or len(stripped) <= 1:
         return None
     return stripped[1:]
@@ -418,6 +448,7 @@ def build_svg_tree(
     id_map: dict[str, Any] | None = None,
     use_budget: list[int] | None = None,
     path_cache: dict[int, Path] | None = None,
+    image_loader: Callable[[str], Any] | None = None,
     work: Any = None,
 ) -> SvgScene:
     """Build an :class:`SvgScene` iteratively for an inline ``<svg>`` element."""
@@ -474,12 +505,38 @@ def build_svg_tree(
 
         tag = node.local_name
         # Skip non-rendered metadata / paint-server elements unless we just
-        # entered a ``symbol`` via ``<use>`` (marked by ``pop_id is not None``).
-        if tag in _NON_RENDERED_TAGS and not (tag == "symbol" and pop_id is not None):
+        # entered a ``symbol`` via ``<use>`` (marked by ``pop_id is not None``),
+        # or ``<image>`` when an ``image_loader`` is supplied.
+        if tag in _NON_RENDERED_TAGS and not (
+            (tag == "symbol" and pop_id is not None)
+            or (tag == "image" and image_loader is not None)
+        ):
             continue
 
         el_style = resolver.computed_style(node)
         if el_style["display"] == "none":
+            continue
+
+        if tag == "image":
+            assert image_loader is not None
+            if el_style["visibility"] == "visible":
+                href = _element_href(node)
+                if href:
+                    loaded = image_loader(href)
+                    if loaded is not None:
+                        par = parse_preserve_aspect_ratio(
+                            node.get_attribute("preserveAspectRatio")
+                        )
+                        parent_container.children.append(
+                            SvgRasterImage(
+                                el_style,
+                                image=loaded,
+                                preserve_aspect_ratio=par,
+                                has_explicit_to=_has_explicit_transform_origin(
+                                    resolver, node, el_style
+                                ),
+                            )
+                        )
             continue
 
         if tag in _SHAPE_TAGS:

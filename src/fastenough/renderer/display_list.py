@@ -38,13 +38,16 @@ from __future__ import annotations
 import math
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any, TypeAlias
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 from fastenough.css import values
 
 from .geometry import Edges, Point, Radii, Rect, Size
 from .images import Image
 from .vector import Path, Stroke, Transform
+
+if TYPE_CHECKING:
+    from .svg._document import SvgImage
 
 RGBA: TypeAlias = tuple[int, int, int, int]
 
@@ -238,7 +241,7 @@ class DrawImage:
     """
 
     rect: Rect
-    image: Image
+    image: Image | SvgImage
     source_rect: Rect | None = None
     clip_rect: Rect | None = None
     radii: Radii | None = None
@@ -251,7 +254,7 @@ class DrawTiledImage:
     ``radii`` rounds the corners of ``clip_rect``.
     """
 
-    image: Image
+    image: Image | SvgImage
     clip_rect: Rect | None
     origin: Point
     tile_size: Size
@@ -455,6 +458,15 @@ DisplayCommand: TypeAlias = (
 )
 
 
+def _fmt_image_label(img: Image | SvgImage) -> str:
+    if isinstance(img, Image):
+        return f"{img.width}x{img.height}"
+    n = img.natural
+    w = "?" if n.width is None else _fmt_num(n.width)
+    h = "?" if n.height is None else _fmt_num(n.height)
+    return f"svg({w}x{h})"
+
+
 def _dump_command(cmd: DisplayCommand) -> str:
     if isinstance(cmd, FillCanvas):
         return f"FillCanvas {_fmt_color(cmd.color)}"
@@ -490,7 +502,7 @@ def _dump_command(cmd: DisplayCommand) -> str:
             f"{_fmt_shadows(cmd.shadows)}"
         )
     if isinstance(cmd, DrawImage):
-        base = f"DrawImage {_fmt_rect(cmd.rect)} {cmd.image.width}x{cmd.image.height}"
+        base = f"DrawImage {_fmt_rect(cmd.rect)} {_fmt_image_label(cmd.image)}"
         if cmd.source_rect is not None:
             base = f"{base} src={_fmt_rect(cmd.source_rect)}"
         if cmd.clip_rect is not None:
@@ -499,7 +511,7 @@ def _dump_command(cmd: DisplayCommand) -> str:
     if isinstance(cmd, DrawTiledImage):
         clip_s = "canvas" if cmd.clip_rect is None else _fmt_rect(cmd.clip_rect)
         return (
-            f"DrawTiledImage {cmd.image.width}x{cmd.image.height} clip={clip_s} "
+            f"DrawTiledImage {_fmt_image_label(cmd.image)} clip={clip_s} "
             f"origin=({_fmt_num(cmd.origin.x)}, {_fmt_num(cmd.origin.y)}) "
             f"tile=({_fmt_num(cmd.tile_size.width)}, {_fmt_num(cmd.tile_size.height)}) "
             f"spacing=({_fmt_num(cmd.spacing.width)}, {_fmt_num(cmd.spacing.height)}) "

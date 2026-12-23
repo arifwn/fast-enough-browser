@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import base64
 import logging
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING, Any
-from urllib.parse import unquote_to_bytes
 
 from fastenough import css
 from fastenough.css.media import MediaContext
@@ -15,6 +13,7 @@ from fastenough.utils.progress import ProgressEvent, _Reporter, _reporter, _Work
 from fastenough.utils.resource import Resource, mime_essence
 from fastenough.utils.url import document_base_url, resolve_url
 
+from ._data_url import parse_data_url
 from ._svg import svg_natural_size
 from ._terminal_safe import safe_text
 from .boxes import BlockBox, Box, InlineBox, ReplacedBox, build_box_tree
@@ -60,41 +59,8 @@ def _find_base_href(document: Any) -> str | None:
     return None
 
 
-def _forgiving_base64(data: bytes) -> bytes:
-    """The Infra Standard's forgiving-base64 decode: padding is optional."""
-    data = data.translate(None, b" \t\n\f\r")
-    if len(data) % 4 == 0:
-        if data.endswith(b"=="):
-            data = data[:-2]
-        elif data.endswith(b"="):
-            data = data[:-1]
-    if b"=" in data:
-        raise ValueError("misplaced base64 padding")
-    return base64.b64decode(data + b"=" * (-len(data) % 4), validate=True)
-
-
 def _parse_data_url(url: str) -> tuple[bytes, str | None]:
-    """Return the payload and media type of a ``data:`` URL.
-
-    As in the Fetch Standard, a fragment is not part of the payload, and the
-    payload is percent-decoded before it is base64-decoded.
-    """
-    meta, comma, payload = url[5:].partition("#")[0].partition(",")
-    if not comma:
-        raise ImageLoadError("malformed data: URL: no comma")
-    parts = [p.strip() for p in meta.split(";") if p.strip()]
-    is_base64 = False
-    if parts and parts[-1].lower() == "base64":
-        is_base64 = True
-        parts.pop()
-    mime_type = mime_essence(parts[0]) if parts and "/" in parts[0] else None
-    try:
-        raw = unquote_to_bytes(payload)
-        if is_base64:
-            raw = _forgiving_base64(raw)
-    except ValueError as error:
-        raise ImageLoadError(f"malformed data: URL: {error}") from error
-    return raw, mime_type
+    return parse_data_url(url)
 
 
 def _image_payload(loaded: object, url: str) -> tuple[bytes, str | None]:
