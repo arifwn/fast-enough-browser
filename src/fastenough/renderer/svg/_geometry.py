@@ -413,3 +413,116 @@ def path_bounds(path: Path) -> tuple[float, float, float, float] | None:
     x0, x1 = min(xs), max(xs)
     y0, y1 = min(ys), max(ys)
     return (x0, y0, x1 - x0, y1 - y0)
+
+
+_TRANSFORM_NAME_RE = re.compile(r"[A-Za-z]+")
+_TRANSFORM_COUNTS: dict[str, tuple[int, ...]] = {
+    "matrix": (6,),
+    "translate": (1, 2),
+    "scale": (1, 2),
+    "rotate": (1, 3),
+    "skewX": (1,),
+    "skewY": (1,),
+}
+
+
+def parse_svg_transform(raw: str | None) -> Transform | None:
+    """Parse an SVG ``transform`` / ``gradientTransform`` list to a :class:`Transform`.
+
+    Returns ``None`` when absent or syntactically invalid (Chrome ignores invalid
+    ``gradientTransform`` attributes).
+    """
+    if not raw:
+        return None
+    pos = 0
+    n = len(raw)
+    result = Transform()
+    found = False
+    while True:
+        while pos < n and raw[pos] in _SPACE:
+            pos += 1
+        if pos == n:
+            return result if found else None
+        if raw[pos] == "," and found:
+            pos += 1
+            while pos < n and raw[pos] in _SPACE:
+                pos += 1
+        match = _TRANSFORM_NAME_RE.match(raw, pos)
+        if match is None:
+            return None
+        name = match.group()
+        counts = _TRANSFORM_COUNTS.get(name)
+        if counts is None:
+            return None
+        pos = match.end()
+        while pos < n and raw[pos] in _SPACE:
+            pos += 1
+        if pos == n or raw[pos] != "(":
+            return None
+        pos += 1
+        args: list[float] = []
+        while True:
+            begin = pos
+            while pos < n and raw[pos] in _SPACE:
+                pos += 1
+            separated = pos > begin
+            if pos < n and raw[pos] == ")":
+                pos += 1
+                break
+            if args and pos < n and raw[pos] == ",":
+                pos += 1
+                while pos < n and raw[pos] in _SPACE:
+                    pos += 1
+            elif args and not separated:
+                return None
+            num_m = _NUMBER_RE.match(raw, pos)
+            if num_m is None:
+                return None
+            val = float(num_m.group())
+            if not math.isfinite(val):
+                return None
+            args.append(val)
+            pos = num_m.end()
+        if len(args) not in counts:
+            return None
+        found = True
+        if name == "matrix":
+            step = Transform(args[0], args[1], args[2], args[3], args[4], args[5])
+        elif name == "translate":
+            step = Transform.translate(args[0], args[1] if len(args) > 1 else 0.0)
+        elif name == "scale":
+            sx = args[0]
+            step = Transform.scale(sx, args[1] if len(args) > 1 else sx)
+        elif name == "rotate":
+            if len(args) == 3:
+                step = (
+                    Transform.translate(args[1], args[2])
+                    @ Transform.rotate(args[0])
+                    @ Transform.translate(-args[1], -args[2])
+                )
+            else:
+                step = Transform.rotate(args[0])
+        elif name == "skewX":
+            step = Transform.skew(args[0], 0.0)
+        else:
+            step = Transform.skew(0.0, args[0])
+        result = result @ step
+
+
+def parse_stop_offset(raw: str | None) -> float:
+    """Parse an SVG ``<stop offset>`` number or percentage, clamped to ``[0, 1]``."""
+    if not raw:
+        return 0.0
+    stripped = raw.strip(_SPACE)
+    if not stripped:
+        return 0.0
+    is_pct = stripped.endswith("%")
+    num_str = stripped[:-1] if is_pct else stripped
+    if not _PLAIN_NUMBER_RE.fullmatch(num_str):
+        return 0.0
+    val = float(num_str)
+    if not math.isfinite(val):
+        return 0.0
+    if is_pct:
+        val *= 0.01
+    return 0.0 if val <= 0.0 else (min(1.0, val))

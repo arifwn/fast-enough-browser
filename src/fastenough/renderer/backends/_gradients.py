@@ -16,26 +16,34 @@ from collections.abc import Callable
 
 from fastenough.css import values
 
-from ..display_list import Gradient, channel_byte
+from ..display_list import Gradient, PathGradient, channel_byte
 
-__all__ = ["color_at", "gradient_pixels", "gradient_tiled_pixels"]
+__all__ = [
+    "blend_path_gradient_mask",
+    "color_at",
+    "gradient_pixels",
+    "gradient_tiled_pixels",
+    "path_gradient_solid",
+]
 
 #: Most entries of a colour ramp.
 _RAMP = 16384
 
 
-def _sampler(gradient: Gradient) -> Callable[[float], bytes]:
+def _sampler(gradient: Gradient | PathGradient) -> Callable[[float], bytes]:
     """The colour, as straight RGBA bytes, at an offset on the gradient line."""
     stops = gradient.stops
     offsets = [stop.offset for stop in stops]
-    space, hue = gradient.space, gradient.hue
+    space = gradient.space
+    hue = getattr(gradient, "hue", "shorter")
+    opacity = getattr(gradient, "opacity", 1.0)
     first, last = offsets[0], offsets[-1]
     period = last - first
-    repeating = gradient.repeating and period > 0.0
+    repeating = getattr(gradient, "repeating", False) and period > 0.0
     memo: dict[tuple[int, int], bytes] = {}
 
     def convert(channels: tuple, alpha: float | None) -> bytes:
-        a = 0.0 if alpha is None else alpha
+        a = (0.0 if alpha is None else alpha) * opacity
         if space == "srgb":
             r, g, b = (255.0 * (v or 0.0) for v in channels)
         else:
@@ -657,3 +665,269 @@ def _accum_grad_pixel(
         out[dp + 1] = min(255, int(g_a / a_a + 0.5))
         out[dp + 2] = min(255, int(b_a / a_a + 0.5))
         out[dp + 3] = min(255, int(a_a + 0.5))
+
+
+def path_gradient_solid(pg: PathGradient) -> tuple[int, int, int, int] | None:
+    """Return an RGBA tuple if ``pg`` collapses to a single solid colour, else ``None``."""
+    stops = pg.stops
+    if not stops or pg.opacity <= 0.0:
+        return (0, 0, 0, 0)
+    if len(stops) == 1:
+        c = _sampler(pg)(0.0)
+        return (c[0], c[1], c[2], c[3])
+    if pg.kind == "linear":
+        x1, y1, x2, y2 = pg.geometry
+        dx, dy = x2 - x1, y2 - y1
+        if not 0.0 < (dx * dx + dy * dy) < math.inf:
+            c = _sampler(pg)(stops[-1].offset)
+            return (c[0], c[1], c[2], c[3])
+    elif pg.kind == "radial":
+        _, _, r, _, _, fr = pg.geometry
+        if r <= 0.0 and fr <= 0.0:
+            c = _sampler(pg)(stops[-1].offset)
+            return (c[0], c[1], c[2], c[3])
+    return None
+
+
+def _path_gradient_ramp(
+    pg: PathGradient,
+    ramp_cache: dict[tuple[int, str, float], tuple[bytes, bytes, list[bytes], int]]
+    | None,
+    tick: Callable[[], object] | None,
+) -> tuple[bytes, bytes, list[bytes], int]:
+    key = (id(pg.stops), pg.space, pg.opacity)
+    if ramp_cache is not None:
+        cached = ramp_cache.get(key)
+        if cached is not None:
+            return cached
+    sample = _sampler(pg)
+    size = min(_RAMP, max(1024, len(pg.stops) * 2))
+    inv_size = 1.0 / size
+    c_lo = sample(0.0)
+    c_hi = sample(1.0)
+    table: list[bytes] = []
+    for i in range(size):
+        if tick is not None and not i & 255:
+            tick()
+        table.append(sample((i + 0.5) * inv_size))
+    entry = (c_lo, c_hi, table, size)
+    if ramp_cache is not None and len(ramp_cache) < 256:
+        ramp_cache[key] = entry
+    return entry
+
+
+def _blend_pixel_cov(rgba: bytearray, dp: int, col: bytes, cov: int) -> None:
+    sa = col[3]
+    if sa == 0:
+        return
+    a = sa if cov == 255 else (sa * cov + 127) // 255
+    if a == 0:
+        return
+    sr, sg, sb = col[0], col[1], col[2]
+    da = rgba[dp + 3]
+    if a == 255:
+        rgba[dp] = sr
+        rgba[dp + 1] = sg
+        rgba[dp + 2] = sb
+        rgba[dp + 3] = 255
+    elif da == 255:
+        inv = 255 - a
+        rgba[dp] = (sr * a + rgba[dp] * inv + 127) // 255
+        rgba[dp + 1] = (sg * a + rgba[dp + 1] * inv + 127) // 255
+        rgba[dp + 2] = (sb * a + rgba[dp + 2] * inv + 127) // 255
+    elif da == 0:
+        rgba[dp] = sr
+        rgba[dp + 1] = sg
+        rgba[dp + 2] = sb
+        rgba[dp + 3] = a
+    else:
+        da_inv = da * (255 - a)
+        out_a_255 = a * 255 + da_inv
+        half = out_a_255 >> 1
+        rgba[dp] = (sr * a * 255 + rgba[dp] * da_inv + half) // out_a_255
+        rgba[dp + 1] = (sg * a * 255 + rgba[dp + 1] * da_inv + half) // out_a_255
+        rgba[dp + 2] = (sb * a * 255 + rgba[dp + 2] * da_inv + half) // out_a_255
+        rgba[dp + 3] = (out_a_255 + 127) // 255
+
+
+def blend_path_gradient_mask(
+    rgba: bytearray,
+    stride: int,
+    mask: object,
+    pg: PathGradient,
+    buf_to_grad: object,
+    ramp_cache: dict[tuple[int, str, float], tuple[bytes, bytes, list[bytes], int]]
+    | None = None,
+    tick: Callable[[], object] | None = None,
+) -> None:
+    """Source-over blend ``pg`` through ``mask`` into ``rgba``.
+
+    The colour ramp is built before ``rgba`` is modified, so cancellation during
+    ramp construction leaves ``rgba`` untouched.
+    """
+    c_lo, c_hi, table, size = _path_gradient_ramp(pg, ramp_cache, tick)
+    spread = pg.spread
+    last_idx = size - 1
+
+    def lookup(t: float) -> bytes:
+        if spread == "pad":
+            if t <= 0.0:
+                return c_lo
+            if t >= 1.0:
+                return c_hi
+            return table[min(last_idx, int(t * size))]
+        if spread == "repeat":
+            u = t % 1.0
+            return table[min(last_idx, int(u * size))]
+        m = t % 2.0
+        u = m if m <= 1.0 else 2.0 - m
+        return table[min(last_idx, int(u * size))]
+
+    inv_a = buf_to_grad.a  # type: ignore[attr-defined]
+    inv_b = buf_to_grad.b  # type: ignore[attr-defined]
+    inv_c = buf_to_grad.c  # type: ignore[attr-defined]
+    inv_d = buf_to_grad.d  # type: ignore[attr-defined]
+    inv_e = buf_to_grad.e  # type: ignore[attr-defined]
+    inv_f = buf_to_grad.f  # type: ignore[attr-defined]
+
+    mx: int = mask.x  # type: ignore[attr-defined]
+    my: int = mask.y  # type: ignore[attr-defined]
+    rows = mask.rows  # type: ignore[attr-defined]
+
+    if pg.kind == "linear":
+        x1, y1, x2, y2 = pg.geometry
+        dx, dy = x2 - x1, y2 - y1
+        inv_len2 = 1.0 / (dx * dx + dy * dy)
+        dt_dx = (inv_a * dx + inv_b * dy) * inv_len2
+        dt_dy = (inv_c * dx + inv_d * dy) * inv_len2
+        t_base = ((inv_e - x1) * dx + (inv_f - y1) * dy) * inv_len2
+        for ry, row in enumerate(rows):
+            if not row:
+                continue
+            y = my + ry
+            t_row = t_base + (y + 0.5) * dt_dy
+            row_off = y * stride
+            for rx, n, cov in row:
+                t = t_row + (mx + rx + 0.5) * dt_dx
+                dp = row_off + (mx + rx) * 4
+                if type(cov) is int:
+                    if cov <= 0:
+                        continue
+                    for _ in range(n):
+                        _blend_pixel_cov(rgba, dp, lookup(t), cov)
+                        t += dt_dx
+                        dp += 4
+                else:
+                    for c in cov:
+                        if c:
+                            _blend_pixel_cov(rgba, dp, lookup(t), c)
+                        t += dt_dx
+                        dp += 4
+        return
+
+    cx, cy, r, fx, fy, fr = pg.geometry
+    centered = fx == cx and fy == cy and fr == 0.0
+    hypot = math.hypot
+    sqrt = math.sqrt
+    if centered:
+        inv_r = 1.0 / r
+        for ry, row in enumerate(rows):
+            if not row:
+                continue
+            y = my + ry
+            yc = y + 0.5
+            gx_row = yc * inv_c + inv_e
+            gy_row = yc * inv_d + inv_f
+            row_off = y * stride
+            for rx, n, cov in row:
+                xc = mx + rx + 0.5
+                gx = xc * inv_a + gx_row
+                gy = xc * inv_b + gy_row
+                dp = row_off + (mx + rx) * 4
+                if type(cov) is int:
+                    if cov <= 0:
+                        continue
+                    for _ in range(n):
+                        _blend_pixel_cov(
+                            rgba, dp, lookup(hypot(gx - cx, gy - cy) * inv_r), cov
+                        )
+                        gx += inv_a
+                        gy += inv_b
+                        dp += 4
+                else:
+                    for c in cov:
+                        if c:
+                            _blend_pixel_cov(
+                                rgba, dp, lookup(hypot(gx - cx, gy - cy) * inv_r), c
+                            )
+                        gx += inv_a
+                        gy += inv_b
+                        dp += 4
+        return
+
+    dx = cx - fx
+    dy = cy - fy
+    dr = r - fr
+    a_coef = dx * dx + dy * dy - dr * dr
+    near_zero_a = abs(a_coef) < 1e-12
+    fr2 = fr * fr
+    fr_dr = fr * dr
+
+    def radial_t(gx: float, gy: float) -> float | None:
+        px_g = gx - fx
+        py_g = gy - fy
+        b_coef = px_g * dx + py_g * dy + fr_dr
+        c_coef = px_g * px_g + py_g * py_g - fr2
+        if near_zero_a:
+            if abs(b_coef) < 1e-12:
+                return None
+            t = 0.5 * c_coef / b_coef
+            return t if fr + t * dr >= -1e-9 else None
+        disc = b_coef * b_coef - a_coef * c_coef
+        if disc < 0.0:
+            return None
+        sq = sqrt(disc)
+        t1 = (b_coef + sq) / a_coef
+        t2 = (b_coef - sq) / a_coef
+        v1 = fr + t1 * dr >= -1e-9
+        v2 = fr + t2 * dr >= -1e-9
+        if v1 and v2:
+            return max(t1, t2)
+        if v1:
+            return t1
+        if v2:
+            return t2
+        return None
+
+    for ry, row in enumerate(rows):
+        if not row:
+            continue
+        y = my + ry
+        yc = y + 0.5
+        gx_row = yc * inv_c + inv_e
+        gy_row = yc * inv_d + inv_f
+        row_off = y * stride
+        for rx, n, cov in row:
+            xc = mx + rx + 0.5
+            gx = xc * inv_a + gx_row
+            gy = xc * inv_b + gy_row
+            dp = row_off + (mx + rx) * 4
+            if type(cov) is int:
+                if cov <= 0:
+                    continue
+                for _ in range(n):
+                    t = radial_t(gx, gy)
+                    if t is not None:
+                        _blend_pixel_cov(rgba, dp, lookup(t), cov)
+                    gx += inv_a
+                    gy += inv_b
+                    dp += 4
+            else:
+                for c in cov:
+                    if c:
+                        t = radial_t(gx, gy)
+                        if t is not None:
+                            _blend_pixel_cov(rgba, dp, lookup(t), c)
+                    gx += inv_a
+                    gy += inv_b
+                    dp += 4

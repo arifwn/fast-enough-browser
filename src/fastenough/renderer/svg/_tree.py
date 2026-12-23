@@ -19,6 +19,7 @@ from ._geometry import (
     parse_viewbox,
     svg_path_to_vector_path,
 )
+from ._gradients import SvgGradientDef, resolve_gradient_def
 
 #: Maximum total ``<use>`` element instantiations per document.
 MAX_USE_ELEMENTS = 4096
@@ -280,6 +281,7 @@ class SvgScene:
     __slots__ = (
         "children",
         "has_viewbox",
+        "paint_servers",
         "preserve_aspect_ratio",
         "style",
         "viewbox",
@@ -298,6 +300,7 @@ class SvgScene:
         self.viewbox = viewbox
         self.preserve_aspect_ratio = preserve_aspect_ratio
         self.children: list[SvgShape | SvgRasterImage | SvgGroup | SvgViewport] = []
+        self.paint_servers: dict[str, SvgGradientDef | None] = {}
 
 
 def _collapsed_text(text: str | None) -> str:
@@ -430,13 +433,14 @@ def _is_svg_element(node: Any) -> bool:
 class SvgContext:
     """Shared per-document state across inline ``<svg>`` roots."""
 
-    __slots__ = ("id_map", "path_cache", "root", "use_budget")
+    __slots__ = ("gradient_cache", "id_map", "path_cache", "root", "use_budget")
 
     def __init__(self, root: Any = None) -> None:
         self.root = root
         self.id_map: dict[str, Any] | None = None
         self.use_budget = [MAX_USE_ELEMENTS]
         self.path_cache: dict[int, Path] = {}
+        self.gradient_cache: dict[str, SvgGradientDef | None] = {}
 
 
 def build_svg_tree(
@@ -471,11 +475,28 @@ def build_svg_tree(
             use_budget = context.use_budget
         if path_cache is None:
             path_cache = context.path_cache
+        gradient_cache = context.gradient_cache
+    else:
+        gradient_cache = {}
     if use_budget is None:
         use_budget = [MAX_USE_ELEMENTS]
     if path_cache is None:
         path_cache = {}
     doc_root = context.root if context is not None else None
+
+    def ensure_id_map() -> dict[str, Any]:
+        nonlocal id_map, doc_root
+        if id_map is not None:
+            return id_map
+        if context is not None and context.id_map is not None:
+            id_map = context.id_map
+            return id_map
+        if doc_root is None:
+            doc_root = _document_root(svg_element)
+        id_map = build_id_map(doc_root)
+        if context is not None:
+            context.id_map = id_map
+        return id_map
 
     active_use_targets: set[int] = set()
     visited = 0
@@ -541,6 +562,24 @@ def build_svg_tree(
 
         if tag in _SHAPE_TAGS:
             if el_style["visibility"] == "visible":
+                for prop in ("fill", "stroke"):
+                    pval = el_style[prop]
+                    if isinstance(pval, tuple):
+                        url_obj = pval[0]
+                        if (
+                            isinstance(url_obj, values.URL)
+                            and url_obj.value.startswith("#")
+                            and len(url_obj.value) > 1
+                        ):
+                            gid = url_obj.value[1:]
+                            if gid not in scene.paint_servers:
+                                scene.paint_servers[gid] = resolve_gradient_def(
+                                    gid,
+                                    ensure_id_map(),
+                                    resolver,
+                                    gradient_cache,
+                                    tick,
+                                )
                 extra = _shape_extra(tag, node, el_style, path_cache, tick)
                 parent_container.children.append(
                     SvgShape(
@@ -560,16 +599,7 @@ def build_svg_tree(
             target_id = _use_href(node)
             if target_id is None:
                 continue
-            if id_map is None:
-                if context is not None and context.id_map is not None:
-                    id_map = context.id_map
-                else:
-                    if doc_root is None:
-                        doc_root = _document_root(svg_element)
-                    id_map = build_id_map(doc_root)
-                    if context is not None:
-                        context.id_map = id_map
-            target = id_map.get(target_id)
+            target = ensure_id_map().get(target_id)
             if target is None or not _is_svg_element(target):
                 continue
             target_tag = target.local_name

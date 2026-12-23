@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
+
+from fastenough.css import values
 
 from .._transforms import HIDDEN, has_transform, style_matrix
 from ..display_list import (
@@ -13,6 +16,7 @@ from ..display_list import (
     DrawImage,
     DrawPath,
     FillRect,
+    PathGradient,
     PopClip,
     PopGroup,
     PopTransform,
@@ -37,18 +41,45 @@ from ._geometry import (
     resolve_length,
     viewbox_matrix,
 )
+from ._gradients import SvgGradientDef, instantiate_path_gradient
 from ._tree import SvgGroup, SvgRasterImage, SvgScene, SvgShape, SvgViewport
 
 _UNCLIPPED_BOUND = 1e9
 _HUGE_COORD = 1e15
 
 
-def _resolve_paint(paint_val: Any, element_color: Any, opacity: float) -> RGBA | None:
-    """Resolve an SVG ``fill`` or ``stroke`` paint + opacity to ``RGBA`` or ``None``."""
+def _resolve_paint(
+    paint_val: Any,
+    element_color: Any,
+    opacity: float,
+    paint_servers: Mapping[str, SvgGradientDef | None] | None = None,
+    bbox: tuple[float, float, float, float] | None = None,
+    user_vw: float = 0.0,
+    user_vh: float = 0.0,
+    diag: float = 0.0,
+    root_fs: float = 16.0,
+) -> tuple[RGBA, PathGradient | None] | None:
+    """Resolve an SVG ``fill`` or ``stroke`` paint + opacity to ``(RGBA, PathGradient | None)``."""
     if opacity <= 0.0:
         return None
     if isinstance(paint_val, tuple):
-        _, paint_val = paint_val
+        url_obj, fallback = paint_val
+        if (
+            paint_servers is not None
+            and isinstance(url_obj, values.URL)
+            and url_obj.value.startswith("#")
+            and len(url_obj.value) > 1
+        ):
+            gdef = paint_servers.get(url_obj.value[1:])
+            if gdef is not None:
+                pg = instantiate_path_gradient(
+                    gdef, bbox, user_vw, user_vh, diag, root_fs, opacity
+                )
+                if pg == "none":
+                    return None
+                if isinstance(pg, PathGradient):
+                    return ((0, 0, 0, 0), pg)
+        paint_val = fallback
     if paint_val is None or paint_val in ("none", "context-fill", "context-stroke"):
         return None
     if paint_val == "currentcolor":
@@ -57,11 +88,11 @@ def _resolve_paint(paint_val: Any, element_color: Any, opacity: float) -> RGBA |
     if rgba is None:
         return None
     if opacity >= 1.0:
-        return rgba
+        return (rgba, None)
     alpha = channel_byte(rgba[3] * opacity)
     if alpha == 0:
         return None
-    return (rgba[0], rgba[1], rgba[2], alpha)
+    return ((rgba[0], rgba[1], rgba[2], alpha), None)
 
 
 def _stroke_from_style(
@@ -523,6 +554,7 @@ def paint_svg(
     # ("node", node, ctm, pushed_ctm, vb_rect, user_vw, user_vh, diag)
     # ("pop_clip",)
     # ("pop_transform",)
+    paint_servers = scene.paint_servers
     stack: list[Any] = [
         ("node", child, vb_ctm, None, vb_rect, user_vw, user_vh, diag)
         for child in reversed(scene.children)
@@ -585,69 +617,110 @@ def paint_svg(
                 continue
 
             el_color = sstyle["color"]
-            fill_rgba_full = (
+            bbox = (
+                path_bounds(path)
+                if (
+                    isinstance(sstyle["fill"], tuple)
+                    or isinstance(sstyle["stroke"], tuple)
+                )
+                else None
+            )
+            fill_spec_full = (
                 None
                 if node.kind == "line"
                 else _resolve_paint(
-                    sstyle["fill"], el_color, float(sstyle["fill-opacity"])
+                    sstyle["fill"],
+                    el_color,
+                    float(sstyle["fill-opacity"]),
+                    paint_servers,
+                    bbox,
+                    uvw,
+                    uvh,
+                    ud,
+                    root_fs,
                 )
             )
-            stroke_rgba_full = _resolve_paint(
-                sstyle["stroke"], el_color, float(sstyle["stroke-opacity"])
+            stroke_spec_full = _resolve_paint(
+                sstyle["stroke"],
+                el_color,
+                float(sstyle["stroke-opacity"]),
+                paint_servers,
+                bbox,
+                uvw,
+                uvh,
+                ud,
+                root_fs,
             )
             stroke_obj = (
                 None
-                if stroke_rgba_full is None
+                if stroke_spec_full is None
                 else _stroke_from_style(sstyle, ud, root_fs)
             )
             if stroke_obj is None:
-                stroke_rgba_full = None
-            if fill_rgba_full is None and stroke_rgba_full is None:
+                stroke_spec_full = None
+            if fill_spec_full is None and stroke_spec_full is None:
                 continue
 
-            both = fill_rgba_full is not None and stroke_rgba_full is not None
+            both = fill_spec_full is not None and stroke_spec_full is not None
             use_group = both and 0.0 < shape_opacity < 1.0
             if use_group:
-                fill_rgba = fill_rgba_full
-                stroke_rgba = stroke_rgba_full
+                fill_spec = fill_spec_full
+                stroke_spec = stroke_spec_full
                 commands.append(PushGroup(shape_opacity))
+            elif shape_opacity >= 1.0:
+                fill_spec = fill_spec_full
+                stroke_spec = stroke_spec_full
             else:
-                fill_rgba = (
+                fill_spec = (
                     None
-                    if fill_rgba_full is None
+                    if fill_spec_full is None
                     else _resolve_paint(
                         sstyle["fill"],
                         el_color,
                         float(sstyle["fill-opacity"]) * shape_opacity,
+                        paint_servers,
+                        bbox,
+                        uvw,
+                        uvh,
+                        ud,
+                        root_fs,
                     )
                 )
-                stroke_rgba = (
+                stroke_spec = (
                     None
-                    if stroke_rgba_full is None
+                    if stroke_spec_full is None
                     else _resolve_paint(
                         sstyle["stroke"],
                         el_color,
                         float(sstyle["stroke-opacity"]) * shape_opacity,
+                        paint_servers,
+                        bbox,
+                        uvw,
+                        uvh,
+                        ud,
+                        root_fs,
                     )
                 )
 
             fill_rule = sstyle["fill-rule"]
             non_scaling = sstyle["vector-effect"] == "non-scaling-stroke"
             for stage in _paint_order(sstyle):
-                if stage == "fill" and fill_rgba is not None:
+                if stage == "fill" and fill_spec is not None:
                     commands.append(
                         DrawPath(
                             path=path,
                             transform=shape_ctm,
-                            color=fill_rgba,
+                            color=fill_spec[0],
                             fill_rule=fill_rule,
+                            gradient=fill_spec[1],
                         )
                     )
                 elif (
                     stage == "stroke"
-                    and stroke_rgba is not None
+                    and stroke_spec is not None
                     and stroke_obj is not None
                 ):
+                    stroke_rgba, stroke_grad = stroke_spec
                     if non_scaling:
                         if pushed_ctm is None:
                             to_host = host_offset_inv @ shape_ctm
@@ -664,12 +737,21 @@ def paint_svg(
                                 else pushed_inv @ host_offset
                             )
                         if ns_path.is_finite:
+                            ns_grad = (
+                                None
+                                if stroke_grad is None
+                                else replace(
+                                    stroke_grad,
+                                    transform=to_host @ stroke_grad.transform,
+                                )
+                            )
                             commands.append(
                                 DrawPath(
                                     path=ns_path,
                                     transform=ns_ctm,
                                     color=stroke_rgba,
                                     stroke=stroke_obj,
+                                    gradient=ns_grad,
                                 )
                             )
                     else:
@@ -679,6 +761,7 @@ def paint_svg(
                                 transform=shape_ctm,
                                 color=stroke_rgba,
                                 stroke=stroke_obj,
+                                gradient=stroke_grad,
                             )
                         )
             if use_group:

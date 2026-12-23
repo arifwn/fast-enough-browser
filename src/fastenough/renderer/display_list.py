@@ -69,6 +69,7 @@ __all__ = [
     "FontSpec",
     "Gradient",
     "GradientStop",
+    "PathGradient",
     "PopClip",
     "PopGroup",
     "PopTransform",
@@ -353,8 +354,29 @@ class DrawTextClip:
 
 
 @dataclass(frozen=True, slots=True)
+class PathGradient:
+    """A linear or radial gradient painting a :class:`DrawPath`.
+
+    ``kind`` is ``"linear"`` (``geometry = (x1, y1, x2, y2)``) or
+    ``"radial"`` (``geometry = (cx, cy, r, fx, fy, fr)``) in the
+    gradient's coordinate space. ``transform`` maps gradient coordinates to
+    the path's coordinate space (after ``objectBoundingBox`` scaling and
+    ``gradientTransform``). ``spread`` is ``"pad"``, ``"reflect"``, or
+    ``"repeat"``.
+    """
+
+    kind: str
+    geometry: tuple[float, ...]
+    stops: tuple[GradientStop, ...]
+    transform: Transform
+    spread: str = "pad"
+    space: str = "srgb"
+    opacity: float = 1.0
+
+
+@dataclass(frozen=True, slots=True)
 class DrawPath:
-    """Fill ``path`` (or stroke it, if ``stroke`` is given) with ``color``.
+    """Fill ``path`` (or stroke it, if ``stroke`` is given) with ``color`` or ``gradient``.
 
     ``transform`` maps the path's coordinates to page coordinates. ``fill_rule``
     is ``"nonzero"`` or ``"evenodd"`` and is ignored for a stroke. A stroke
@@ -368,6 +390,7 @@ class DrawPath:
     color: RGBA
     fill_rule: str = "nonzero"
     stroke: Stroke | None = None
+    gradient: PathGradient | None = None
 
     def __post_init__(self) -> None:
         if self.fill_rule not in ("nonzero", "evenodd"):
@@ -593,6 +616,24 @@ def _fmt_gradient(g: Gradient) -> str:
     return f"{g.kind}({geometry}) {how} [{', '.join(stops)}]"
 
 
+def _fmt_path_gradient(pg: PathGradient) -> str:
+    stops = []
+    for stop in pg.stops[:_DUMP_STOPS]:
+        channels = " ".join(_fmt_part(v) for v in stop.channels)
+        text = f"{_fmt_num(stop.offset)}: {channels} / {_fmt_part(stop.alpha)}"
+        stops.append(text)
+    if len(pg.stops) > _DUMP_STOPS:
+        stops.append(f"...+{len(pg.stops) - _DUMP_STOPS}")
+    geometry = ", ".join(_fmt_num(v) for v in pg.geometry)
+    gt = pg.transform
+    gmat = ", ".join(_fmt_num(v) for v in (gt.a, gt.b, gt.c, gt.d, gt.e, gt.f))
+    op = "" if pg.opacity >= 1.0 else f" opacity={_fmt_num(pg.opacity)}"
+    return (
+        f"{pg.kind}({geometry}) {pg.space} {pg.spread} "
+        f"gmatrix=({gmat}){op} [{', '.join(stops)}]"
+    )
+
+
 def _dump_path(cmd: DrawPath) -> str:
     segments = []
     for i, (letter, nums) in enumerate(cmd.path.segments()):
@@ -615,9 +656,14 @@ def _dump_path(cmd: DrawPath) -> str:
             f"stroke(width={_fmt_num(s.width)} join={s.join} cap={s.cap} "
             f"miter={_fmt_num(s.miter_limit)}{dash})"
         )
+    paint = (
+        _fmt_color(cmd.color)
+        if cmd.gradient is None
+        else _fmt_path_gradient(cmd.gradient)
+    )
     return (
         f"DrawPath [{'; '.join(segments)}{more}] ({total} segments) "
-        f"matrix=({matrix}) {how} {_fmt_color(cmd.color)}"
+        f"matrix=({matrix}) {how} {paint}"
     )
 
 

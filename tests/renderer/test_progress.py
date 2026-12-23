@@ -1248,3 +1248,39 @@ def test_fractional_tiled_backgrounds_cancel_at_every_report(
                 call()
         events.finish()
         assert outcome(page) == expected, n
+
+
+_SVG_GRADIENT_CANCEL_HTML = (
+    "<body style='margin:0'>"
+    "<svg width='60' height='40' viewBox='0 0 60 40'>"
+    "<defs>"
+    "<linearGradient id='g0'><stop offset='0' stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient>"
+    "<radialGradient id='g1' href='#g0'/>"
+    "</defs>"
+    "<rect x='2' y='2' width='25' height='36' fill='url(#g0)' stroke='url(#g1)' stroke-width='3'/>"
+    "</svg>"
+    "</body>"
+)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_svg_gradients_cancel_at_every_report(make_events, every_report, error):
+    expected = outcome(make_page(_SVG_GRADIENT_CANCEL_HTML))
+    all_events = make_events()
+    page = make_page(_SVG_GRADIENT_CANCEL_HTML, all_events)
+    for call in run_steps(page):
+        call()
+    events_list = all_events.finish()
+    total = len(events_list)
+    for n in range(1, total + 1):
+        events = make_events(n, error)
+        page = make_page(_SVG_GRADIENT_CANCEL_HTML, events)
+        for call in run_steps(page):
+            try:
+                call()
+            except error as caught:
+                assert caught is events.raised  # noqa: PT017
+                call()
+        events.finish()
+        assert outcome(page) == expected, n

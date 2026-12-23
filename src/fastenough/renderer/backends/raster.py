@@ -107,7 +107,12 @@ from ..vector import (
 from ..vector.stroke import stroke_reach
 from ._borders import Painter, border_layers, normalize_side
 from ._effects import Effects
-from ._gradients import gradient_pixels, gradient_tiled_pixels
+from ._gradients import (
+    blend_path_gradient_mask,
+    gradient_pixels,
+    gradient_tiled_pixels,
+    path_gradient_solid,
+)
 from ._text_tt import (
     GlyphMaskCache,
     default_glyph_cache,
@@ -518,8 +523,16 @@ def _faded(cmd: object, alpha: int) -> object:
     """``cmd`` drawn with ``alpha`` / 255 of its opacity, where that is just a
     colour (images, gradients and paths are drawn as they are)."""
     kind = type(cmd)
-    if kind is FillRect or kind is DrawShadow or kind is DrawPath:
+    if kind is FillRect or kind is DrawShadow:
         return replace(cmd, color=_fade(cmd.color, alpha))  # type: ignore[type-var,attr-defined]
+    if kind is DrawPath:
+        if cmd.gradient is None:  # type: ignore[attr-defined]
+            return replace(cmd, color=_fade(cmd.color, alpha))  # type: ignore[type-var,attr-defined]
+        pg = cmd.gradient  # type: ignore[attr-defined]
+        return replace(
+            cmd,  # type: ignore[type-var]
+            gradient=replace(pg, opacity=pg.opacity * (alpha / 255.0)),
+        )
     if kind is DrawText or kind is DrawLine:
         return replace(  # type: ignore[type-var]
             cmd,
@@ -1662,6 +1675,7 @@ class RasterBackend:
         oy: float,
         clip: tuple[int, int, int, int],
         work: _Work | None,
+        ramp_cache: dict | None = None,
     ) -> None:
         """Fill or stroke a path: ask the rasterizer for a mask, then blend it whole.
 
@@ -1669,9 +1683,23 @@ class RasterBackend:
         which leaves the buffer as it was. Once there is a mask nothing
         reports, so the buffer only ever gets whole masks.
         """
-        color = cmd.color
-        if color[3] <= 0 or clip[2] <= clip[0] or clip[3] <= clip[1]:
+        if clip[2] <= clip[0] or clip[3] <= clip[1]:
             return
+        pg = cmd.gradient
+        color = cmd.color
+        if pg is None:
+            if color[3] <= 0:
+                return
+            buf_to_grad = None
+        else:
+            if pg.opacity <= 0.0 or not pg.stops:
+                return
+            grad_to_buf = (
+                Transform(1.0, 0.0, 0.0, 1.0, -ox, -oy) @ cmd.transform @ pg.transform
+            )
+            buf_to_grad = grad_to_buf.inverse()
+            if buf_to_grad is None:
+                return
         stroke = cmd.stroke
         if stroke is not None and not stroke.is_visible:
             return
@@ -1689,8 +1717,26 @@ class RasterBackend:
         if work is not None:
             work.step()
         mask = check_mask(mask, clip)
-        if mask is not None:
+        if mask is None:
+            return
+        if pg is None:
             self._blend_mask(mask, color, clip)
+            return
+        solid = path_gradient_solid(pg)
+        if solid is not None:
+            if solid[3] > 0:
+                self._blend_mask(mask, solid, clip)
+            return
+        assert buf_to_grad is not None
+        blend_path_gradient_mask(
+            self.rgba,
+            self.width * 4,
+            mask,
+            pg,
+            buf_to_grad,
+            ramp_cache,
+            None if work is None else work.tick,
+        )
 
     def _blend_mask(
         self,
@@ -2356,6 +2402,7 @@ class RasterBackend:
         fonts: dict[int, BitmapFont] = {}
         corner_cache: dict = {}  # see _rounded_begin
         scale_cache: dict[tuple[int, int, int, tuple[int, int, int, int]], bytes] = {}
+        ramp_cache: dict = {}
 
         tick = None
         commands: Iterable[object] = display_list
@@ -2437,7 +2484,7 @@ class RasterBackend:
                 elif isinstance(cmd, DrawTextClip):
                     effects.text_clip(cmd, ox, oy, clip, fonts, clipped_content)
                 elif isinstance(cmd, DrawPath):
-                    self._draw_path(cmd, ox, oy, clip, work)
+                    self._draw_path(cmd, ox, oy, clip, work, ramp_cache)
                 elif isinstance(cmd, PushClip):
                     r = cmd.rect
                     nx0 = max(clip[0], _snap(r.x - ox))
