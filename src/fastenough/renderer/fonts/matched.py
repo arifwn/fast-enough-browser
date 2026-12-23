@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import unicodedata
 from collections.abc import Iterator, Mapping
+from dataclasses import replace
 from typing import Any
 
+from ..display_list import FontSpec
 from .matching import FontMatch, FontMatcher
 from .metrics import TextMetrics
-from .truetype import TrueTypeMeasurer
+from .truetype import TrueTypeMeasurer, VectorFont
 
 __all__ = ["MatchingMeasurer"]
 
@@ -19,11 +21,14 @@ class MatchingMeasurer:
     def __init__(self, matcher: FontMatcher) -> None:
         self.matcher = matcher
         self._measurers: dict[int, TrueTypeMeasurer] = {}
+        self.font_mapping: dict[str, VectorFont] = {}
 
     def _measurer(self, match: FontMatch) -> TrueTypeMeasurer:
         key = id(match.face)
         if key not in self._measurers:
             self._measurers[key] = TrueTypeMeasurer(match.face.open())
+            font = self._measurers[key].font
+            self.font_mapping[font.key] = font
         return self._measurers[key]
 
     def runs(
@@ -55,6 +60,28 @@ class MatchingMeasurer:
             self._measurer(match).measure_width(run, style)
             for run, match in self.runs(text, style)
         )
+
+    def font_spec(self, style: Mapping[str, Any]) -> FontSpec:
+        """Return the first available face's paint specification."""
+        return self.run_font_spec(style, self.matcher.first(style))
+
+    def measure_run_width(
+        self, text: str, style: Mapping[str, Any], match: FontMatch
+    ) -> float:
+        """Measure text already assigned to one face."""
+        return self._measurer(match).measure_width(text, style)
+
+    def run_font_spec(self, style: Mapping[str, Any], match: FontMatch) -> FontSpec:
+        """Return the paint specification for one selected face."""
+        spec = self._measurer(match).font_spec(style)
+        return replace(
+            spec,
+            synthetic_oblique=match.oblique_angle if match.synthetic_oblique else 0.0,
+            synthetic_bold=match.synthetic_bold,
+        )
+
+    def decoration_thickness(self, style: Mapping[str, Any]) -> float:
+        return self._measurer(self.matcher.first(style)).decoration_thickness(style)
 
     def font_metrics(self, style: Mapping[str, Any]) -> TextMetrics:
         return self._measurer(self.matcher.first(style)).font_metrics(style)

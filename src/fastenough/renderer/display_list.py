@@ -153,6 +153,8 @@ class FontSpec:
     weight: int
     style: str
     key: str
+    synthetic_oblique: float = 0.0
+    synthetic_bold: bool = False
 
 
 @dataclass(frozen=True, slots=True)

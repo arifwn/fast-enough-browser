@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import threading
 import unicodedata
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
@@ -21,6 +21,61 @@ GLYPH_CACHE_BYTES = 8 * 1024 * 1024
 _GLYPH_CACHE_MAX_PIXELS = 65_536
 _ZERO_WIDTH_CATEGORIES = frozenset({"Mn", "Me", "Cf"})
 _EMPTY_MASK = Mask(0, 0, 0, 0, ())
+
+
+def _embolden(
+    mask: Mask | None, amount: float, clip: tuple[int, int, int, int]
+) -> Mask | None:
+    """Extend glyph coverage around its outline without advancing the pen."""
+    if mask is None or amount <= 0 or not mask.width or not mask.height:
+        return mask
+    radius = math.ceil(amount)
+    x0, y0 = max(clip[0], mask.x - radius), max(clip[1], mask.y - radius)
+    x1 = min(clip[2], mask.x + mask.width + radius)
+    y1 = min(clip[3], mask.y + mask.height + radius)
+    width, height = x1 - x0, y1 - y0
+    source = bytearray(width * height)
+    data = mask.to_bytes()
+    for row in range(mask.height):
+        start = (mask.y - y0 + row) * width + mask.x - x0
+        source[start : start + mask.width] = data[
+            row * mask.width : (row + 1) * mask.width
+        ]
+    whole, fraction = int(amount), amount - int(amount)
+
+    def spread(values: list[int]) -> list[int]:
+        result = [0] * len(values)
+        maxima: deque[int] = deque()
+        for x in range(len(values) + whole):
+            if x < len(values):
+                while maxima and values[maxima[-1]] <= values[x]:
+                    maxima.pop()
+                maxima.append(x)
+            out = x - whole
+            if out < 0:
+                continue
+            while maxima and maxima[0] < out - whole:
+                maxima.popleft()
+            value = values[maxima[0]] if maxima else 0
+            if fraction:
+                for edge in (out - whole - 1, out + whole + 1):
+                    if 0 <= edge < len(values):
+                        value = max(value, round(values[edge] * fraction))
+            result[out] = value
+        return result
+
+    horizontal = bytearray(width * height)
+    for row in range(height):
+        start = row * width
+        horizontal[start : start + width] = bytes(
+            spread(list(source[start : start + width]))
+        )
+    out = bytearray(width * height)
+    for col in range(width):
+        values = spread([horizontal[row * width + col] for row in range(height)])
+        for row, value in enumerate(values):
+            out[row * width + col] = value
+    return Mask.from_bytes(x0, y0, width, height, out)
 
 
 class GlyphMaskCache:
@@ -156,6 +211,8 @@ def draw_truetype_text(
         return
 
     scale = size / font.units_per_em
+    skew = math.tan(math.radians(max(-45.0, min(45.0, cmd.font.synthetic_oblique))))
+    bold = size / 64.0 if cmd.font.synthetic_bold else 0.0
     pen_x = cmd.origin.x - ox
     baseline_y = cmd.origin.y - oy
     ascent_px = max(size, font.ascender * scale) + 2.0
@@ -213,20 +270,28 @@ def draw_truetype_text(
             fx = qx * 0.25
             fy = qy * 0.25
 
-            bx0 = math.floor(min_x * scale + fx) - 1
-            by0 = math.floor(-max_y * scale + fy) - 1
-            bx1 = math.ceil(max_x * scale + fx) + 1
-            by1 = math.ceil(-min_y * scale + fy) + 1
+            bx0 = (
+                math.floor(
+                    (min_x + min(skew * min_y, skew * max_y)) * scale + fx - bold
+                )
+                - 1
+            )
+            by0 = math.floor(-max_y * scale + fy - bold) - 1
+            bx1 = (
+                math.ceil((max_x + max(skew * min_y, skew * max_y)) * scale + fx + bold)
+                + 1
+            )
+            by1 = math.ceil(-min_y * scale + fy + bold) + 1
 
             if bx1 + ix > cx0 and bx0 + ix < cx1 and by1 + iy > cy0 and by0 + iy < cy1:
                 gw = bx1 - bx0
                 gh = by1 - by0
                 if gw * gh <= _GLYPH_CACHE_MAX_PIXELS and cache.max_bytes > 0:
-                    ckey = (font.key, gid, size, qx, qy)
+                    ckey = (font.key, gid, size, qx, qy, skew, bold)
                     mask = cache.get(ckey)
                     if mask is None:
                         path = font.glyph_path(gid)
-                        t = Transform(scale, 0.0, 0.0, -scale, fx, fy)
+                        t = Transform(scale, 0.0, skew * scale, -scale, fx, fy)
                         base_clip = (bx0, by0, bx1, by1)
                         if tick is not None and reports:
                             raw_mask = rasterizer.fill(
@@ -234,7 +299,9 @@ def draw_truetype_text(
                             )
                         else:
                             raw_mask = rasterizer.fill(path, t, "nonzero", base_clip)
-                        mask = check_mask(raw_mask, base_clip)
+                        mask = _embolden(
+                            check_mask(raw_mask, base_clip), bold, base_clip
+                        )
                         cache.put(ckey, mask if mask is not None else _EMPTY_MASK)
                     if mask is not None and mask.width > 0 and mask.height > 0:
                         visible = mask.translated(ix, iy).cropped(cx0, cy0, cx1, cy1)
@@ -242,21 +309,21 @@ def draw_truetype_text(
                             backend._blend_mask(visible, color, clip)
                 else:
                     vis_clip = (
-                        max(bx0, cx0 - ix),
-                        max(by0, cy0 - iy),
-                        min(bx1, cx1 - ix),
-                        min(by1, cy1 - iy),
+                        max(bx0, cx0 - ix - math.ceil(bold)),
+                        max(by0, cy0 - iy - math.ceil(bold)),
+                        min(bx1, cx1 - ix + math.ceil(bold)),
+                        min(by1, cy1 - iy + math.ceil(bold)),
                     )
                     if vis_clip[2] > vis_clip[0] and vis_clip[3] > vis_clip[1]:
                         path = font.glyph_path(gid)
-                        t = Transform(scale, 0.0, 0.0, -scale, fx, fy)
+                        t = Transform(scale, 0.0, skew * scale, -scale, fx, fy)
                         if tick is not None and reports:
                             raw_mask = rasterizer.fill(
                                 path, t, "nonzero", vis_clip, tick=tick
                             )
                         else:
                             raw_mask = rasterizer.fill(path, t, "nonzero", vis_clip)
-                        mask = check_mask(raw_mask, vis_clip)
+                        mask = _embolden(check_mask(raw_mask, vis_clip), bold, vis_clip)
                         if mask is not None:
                             backend._blend_mask(mask.translated(ix, iy), color, clip)
 

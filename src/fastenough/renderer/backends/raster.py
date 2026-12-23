@@ -89,6 +89,7 @@ from ..display_list import (
     PushTransform,
 )
 from ..fonts.bitmap import BitmapFont, BitmapGlyph, load_spleen_font, parse_font_key
+from ..fonts.matched import MatchingMeasurer
 from ..fonts.truetype._font import VectorFont, lookup_font
 from ..geometry import Radii, Rect, fit_radii
 from ..images import Image
@@ -854,6 +855,7 @@ class RasterBackend:
         fonts: Mapping[str, VectorFont]
         | Iterable[VectorFont]
         | VectorFont
+        | MatchingMeasurer
         | None = None,
     ) -> None:
         if width < 0 or height < 0:
@@ -874,7 +876,9 @@ class RasterBackend:
             else _default_path_rasterizer()
         )
         if fonts is None:
-            self._explicit_fonts: dict[str, VectorFont] | None = None
+            self._explicit_fonts: Mapping[str, VectorFont] | None = None
+        elif isinstance(fonts, MatchingMeasurer):
+            self._explicit_fonts = fonts.font_mapping
         elif isinstance(fonts, Mapping):
             self._explicit_fonts = dict(fonts)
         elif hasattr(fonts, "key"):

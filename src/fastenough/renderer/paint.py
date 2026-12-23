@@ -147,6 +147,29 @@ def _font_spec(
     ), bmp_scale
 
 
+def _emit_text_run(commands, command, style, measurer):
+    """Split a command at face changes when the measurer supports matching."""
+    runs = getattr(measurer, "runs", None)
+    run_spec = getattr(measurer, "run_font_spec", None)
+    run_width = getattr(measurer, "measure_run_width", None)
+    if runs is None or run_spec is None or run_width is None:
+        commands.append(command)
+        return
+    x = command.origin.x
+    for text, match in runs(command.text, style):
+        commands.append(
+            replace(
+                command,
+                origin=Point(x, command.origin.y),
+                text=text,
+                font=run_spec(style, match),
+            )
+        )
+        x += run_width(text, style, match)
+        if command.letter_spacing:
+            x += spacing_width(text, command.letter_spacing, 0.0)
+
+
 #: Lines and boxes walked for ``background-clip: text`` in one paint, at most;
 #: past it such backgrounds are left out.
 _MAX_MASK_WORK = 200_000
@@ -1260,14 +1283,17 @@ def _emit_outside_marker_commands(
             if isinstance(item, str):
                 if item:
                     if m_fg is not None:
-                        commands.append(
+                        _emit_text_run(
+                            commands,
                             DrawText(
                                 origin=Point(cx, m_baseline),
                                 text=item,
                                 font=m_spec,
                                 color=m_fg,
                                 shadows=_text_shadows(mstyle),
-                            )
+                            ),
+                            mstyle,
+                            measurer,
                         )
                     cx += measurer.measure_width(item, mstyle)
             elif isinstance(item, ReplacedBox):
@@ -1299,14 +1325,17 @@ def _emit_outside_marker_commands(
         return
     m_baseline = box.lines[0].baseline if box.lines else m.border_box.y + m_fm.ascent
     if m.text and m_fg is not None:
-        commands.append(
+        _emit_text_run(
+            commands,
             DrawText(
                 origin=Point(m.border_box.x, m_baseline),
                 text=m.text,
                 font=m_spec,
                 color=m_fg,
                 shadows=_text_shadows(mstyle),
-            )
+            ),
+            mstyle,
+            measurer,
         )
 
 
@@ -1407,8 +1436,11 @@ def _emit_alt_text(
     font, _ = _font_spec(box.style, measurer)
     baseline = area.y + measurer.font_metrics(box.style).ascent
     _push_clip(commands, area)
-    commands.append(
-        DrawText(Point(area.x, baseline), text, font, color, shadows=shadows)
+    _emit_text_run(
+        commands,
+        DrawText(Point(area.x, baseline), text, font, color, shadows=shadows),
+        box.style,
+        measurer,
     )
     _pop_clip(commands)
 
@@ -1454,6 +1486,7 @@ def _paint_line_resume(
     run_expected_x = 0.0
     run_baseline = 0.0
     run_font: FontSpec | None = None
+    run_style: Mapping[str, Any] | None = None
     run_color: RGBA | None = None
     run_decs: tuple[_ActiveDecoration, ...] = ()
     run_spacing = 0.0
@@ -1475,7 +1508,9 @@ def _paint_line_resume(
             shadows=run_shadows,
         )
         text = run_parts[0] if len(run_parts) == 1 else "".join(run_parts)
-        commands.append(
+        assert run_style is not None
+        _emit_text_run(
+            commands,
             DrawText(
                 origin=Point(run_x, run_baseline),
                 text=text,
@@ -1483,7 +1518,9 @@ def _paint_line_resume(
                 color=run_color,
                 letter_spacing=run_spacing,
                 shadows=run_shadows,
-            )
+            ),
+            run_style,
+            measurer,
         )
         _emit_decoration_lines(
             commands,
@@ -1691,6 +1728,7 @@ def _paint_line_resume(
                 if (
                     run_parts
                     and run_font == spec
+                    and (not hasattr(measurer, "runs") or run_style is fstyle)
                     and run_color == fg
                     and run_decs == frag_decs
                     and run_spacing == letter
@@ -1709,6 +1747,7 @@ def _paint_line_resume(
                 run_expected_x = fr.x + adv
                 run_baseline = frag.baseline
                 run_font = spec
+                run_style = fstyle
                 run_color = fg
                 run_decs = frag_decs
                 run_spacing = letter
