@@ -63,6 +63,7 @@ from .display_list import (
 )
 from .fonts.bitmap import BitmapFontMeasurer
 from .fonts.metrics import CellMeasurer, TextMeasurer, TextMetrics
+from .fonts.source import FontFace, FontSource, SystemFontSource
 from .fonts.truetype import (
     FontError,
     TrueTypeFont,
@@ -130,6 +131,8 @@ __all__ = [
     "FillCanvas",
     "FillRect",
     "FontError",
+    "FontFace",
+    "FontSource",
     "FontSpec",
     "GifDecoder",
     "Gradient",
@@ -168,6 +171,7 @@ __all__ = [
     "Resource",
     "Size",
     "Stroke",
+    "SystemFontSource",
     "TextBackend",
     "TextBox",
     "TextGrid",

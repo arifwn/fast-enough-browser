@@ -272,3 +272,7 @@ The keyword `progress=None` is taken by `dom.parse`, `dom.parse_bytes`, `css.doc
 | `encode_iterm2` | Encode an `Image` as an iTerm2 OSC 1337 inline PNG sequence. | 0.x |
 | `encode_sixel` | Quantize (median cut, optional 4×4 Bayer dither) and encode an `Image` as a sixel DCS sequence. | 0.x |
 | `grid_to_terminal` | Serialize a `TextGrid` and its `ImagePlacement`s into a scrolling terminal byte stream. | 0.x |
+
+### Font sources
+
+`renderer.FontSource` lists `FontFace` objects through `faces()`. A face supplies `family`, `weight`, `width` (OpenType classes), `style`, `open()` and `has_character(code_point)`. `renderer.SystemFontSource(directories=None, *, progress=None)` indexes on the first call, caches the result and reports skipped files and failures as `(path, reason)` pairs in `errors`. Full fonts and character maps are read only on demand. This API does not change the default bitmap font or connect to layout yet.
