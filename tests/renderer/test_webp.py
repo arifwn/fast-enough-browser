@@ -516,7 +516,9 @@ def _peak(data):
 )
 def test_memory_follows_the_pixels_and_the_file(data):
     result = decode_webp(data)
-    assert _peak(data) < 200_000 + 16 * result.width * result.height + 40 * len(data)
+    # The fixed part covers interpreter overhead: the same decode peaks at
+    # about 490 KB on Python 3.15 and 550 KB on 3.11 to 3.14 for "meta".
+    assert _peak(data) < 250_000 + 16 * result.width * result.height + 40 * len(data)
 
 
 @pytest.mark.slow
@@ -529,12 +531,13 @@ def test_many_prefix_code_groups_and_large_caches_stay_small():
         (0, 1), (1, 1), (11, 4), (1, 1), (0, 3), *entropy, *_simple(0), *one,
         width=2048, height=2048,
     )  # fmt: skip
-    started = time.perf_counter()
     # Far less than the pixels the file declares.
     assert _peak(data) < 4 * 2048 * 2048
-    assert time.perf_counter() - started < 5
+    # Timed without tracemalloc, which makes Python 3.11 several times slower.
+    started = time.perf_counter()
     with pytest.raises(ImageDecodeError, match=r"prefix code|truncated"):
         decode_webp(data)
+    assert time.perf_counter() - started < 5
 
 
 def _outcome(data, whole):
