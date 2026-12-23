@@ -6,6 +6,7 @@ The module runs in the browser process, never in a sandboxed engine process
 
 from __future__ import annotations
 
+from .context import FetchContext
 from .errors import (
     DecodeError,
     FetchTimeoutError,
@@ -19,10 +20,12 @@ from .errors import (
 from .headers import Headers
 from .request import DEFAULT_MAX_BODY, Request, Timeouts
 from .response import Response
+from .session import SchemeHandler, Session
 
 __all__ = [
     "DEFAULT_MAX_BODY",
     "DecodeError",
+    "FetchContext",
     "FetchTimeoutError",
     "HTTPStatusError",
     "Headers",
@@ -30,6 +33,8 @@ __all__ = [
     "RefusedError",
     "Request",
     "Response",
+    "SchemeHandler",
+    "Session",
     "TLSError",
     "Timeouts",
     "TooLargeError",

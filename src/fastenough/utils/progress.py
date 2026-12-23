@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from itertools import count
 from types import TracebackType
@@ -34,6 +35,8 @@ _STRIDE_LIMIT = sys.maxsize
 
 _ids = count(1)
 _ids_lock = threading.Lock()
+# The ``fetch`` work the caller of a loader is inside, for ``net`` to add to.
+_fetching: ContextVar[_Work | None] = ContextVar("fetching", default=None)
 
 
 def _stride(units: int) -> int:
@@ -89,6 +92,7 @@ class _Work:
         "_left",
         "_reporter",
         "_started",
+        "_token",
         "id",
         "is_open",
         "name",
@@ -120,6 +124,7 @@ class _Work:
         self._elapsed = 0.0
         #: ``id``s of what has been counted, for work that visits things twice.
         self.seen: set[int] = set()
+        self._token: Token[_Work | None] | None = None
 
     def _event(self, phase: str, done: int | None, error: Exception | None = None):
         # A clock that a test replaces may stand still or be odd.
@@ -160,6 +165,12 @@ class _Work:
         self._last = now
         self._reporter._send(self._event("step", self._count))
 
+    def flush(self) -> None:
+        """Send a ``step`` now, for a final count that must not be lost."""
+        if self.is_open:
+            self._last = _clock()
+            self._reporter._send(self._event("step", self._count))
+
     def advance(self, units: int = 1) -> None:
         """Count ``units`` more, and report when it is time to look."""
         self._count += units
@@ -197,6 +208,8 @@ class _Work:
             self._reporter._send(work._event("end", None, error))
 
     def __enter__(self) -> Self:
+        if self.name == "fetch":
+            self._token = _fetching.set(self)
         return self
 
     def __exit__(
@@ -205,6 +218,9 @@ class _Work:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
+        if self._token is not None:
+            _fetching.reset(self._token)
+            self._token = None
         if exc is None or isinstance(exc, Exception):
             self.end(exc)
         else:
@@ -255,6 +271,14 @@ class _Reporter:
         for work in self._open:
             work.is_open = False
         self._open.clear()
+
+
+def _current_fetch(resource: str) -> _Work | None:
+    """The open ``fetch`` work for ``resource`` that the caller is inside."""
+    work = _fetching.get()
+    if work is None or not work.is_open or work.resource != resource:
+        return None
+    return work
 
 
 def _reporter(callback: Callable[[ProgressEvent], object] | None) -> _Reporter | None:

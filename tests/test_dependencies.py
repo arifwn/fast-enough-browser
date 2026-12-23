@@ -21,8 +21,10 @@ CORE_MODULES = [
     "fastenough.css.selectors",
     "fastenough.css.tokenizer",
     "fastenough.dom",
+    "fastenough.net",
     "fastenough.renderer",
     "fastenough.utils",
+    "fastenough.utils.data_url",
     "fastenough.utils.encoding",
     "fastenough.utils.microsyntax",
     "fastenough.utils.progress",
@@ -39,6 +41,7 @@ ALLOWED_IMPORTS = {
     "utils": set(),
     "css": {"utils"},
     "dom": {"css", "utils"},
+    "net": {"utils"},
     "renderer": {"css", "dom", "utils"},
     "browser": {"ui"},
 }

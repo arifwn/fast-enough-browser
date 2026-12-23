@@ -39,6 +39,8 @@ PUBLIC_MODULES = [
     "fastenough.renderer.images.gif",
     "fastenough.renderer.images.png",
     "fastenough.renderer.terminal",
+    "fastenough.net",
+    "fastenough.utils.data_url",
     "fastenough.utils.encoding",
     "fastenough.utils.microsyntax",
     "fastenough.utils.progress",

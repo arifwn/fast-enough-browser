@@ -37,7 +37,7 @@ One `NetworkError`, with `FetchTimeoutError`, `TooManyRedirectsError`, `TooLarge
 
 ### `data:`, `file:` and `about:blank`
 
-`data:` follows the Fetch Standard's processor, including MIME type parsing. It lives in `utils.data_url`, and `renderer`, which had its own, uses it. `file:` reads a regular file (symlinks followed; directories, pipes and devices refused) on the local host only and takes its type from the extension with `mimetypes`, without reading the system's type files. `about:blank` is an empty HTML document; every other `about:` URL is an error until a handler is registered.
+`data:` follows the Fetch Standard's processor, including MIME type parsing. It lives in `utils.data_url`; `renderer`, which had its own looser one, now uses it and still reports no type for a URL that names none. A change in behaviour: `data:base64,...` is no longer read as base64, and a malformed type now means `text/plain`. `file:` reads a regular file (symlinks followed; directories, pipes and devices refused) on the local host only and takes its type from the extension with `mimetypes`, without reading the system's type files. `about:blank` is an empty HTML document; every other `about:` URL is an error until a handler is registered.
 
 ### HTTP and HTTPS
 
