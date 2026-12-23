@@ -96,7 +96,7 @@ def main():
     passed = failed = skipped = 0
 
     for case in cases:
-        if case.scripting == "on":
+        if case.scripting == "on" and case.file.startswith("scripted/"):
             skipped += 1
             continue
         category = failure_category(case)

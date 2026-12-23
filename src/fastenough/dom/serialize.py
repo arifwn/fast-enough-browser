@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from .elements import RAW_TEXT_ELEMENTS, VOID_ELEMENTS
 from .namespaces import HTML_NAMESPACE
-from .nodes import Comment, DocumentType, Element, TemplateElement, Text
+from .nodes import Comment, Document, DocumentType, Element, TemplateElement, Text
 
 # An element serializes as void when it is one of the void elements or one of
 # basefont, bgsound, frame, keygen and param. VOID_ELEMENTS has all but frame.
@@ -24,6 +24,13 @@ SERIALIZES_AS_VOID = VOID_ELEMENTS | frozenset({"frame"})
 def _is_html(element):
     """Whether ``element`` is an HTML element, the only kind with special rules."""
     return element.namespace_uri == HTML_NAMESPACE
+
+
+def _scripting_enabled(node):
+    """Whether the document ``node`` is in was parsed with scripting enabled."""
+    while node.parent is not None:
+        node = node.parent
+    return isinstance(node, Document) and node._scripting
 
 
 def serialize_children(node):
@@ -52,7 +59,10 @@ def _serialize_child(node):
         if (
             isinstance(parent, Element)
             and _is_html(parent)
-            and parent.local_name in RAW_TEXT_ELEMENTS
+            and (
+                parent.local_name in RAW_TEXT_ELEMENTS
+                or (parent.local_name == "noscript" and _scripting_enabled(parent))
+            )
         ):
             return node.data
         return _escape(node.data)

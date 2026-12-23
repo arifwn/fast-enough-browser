@@ -139,7 +139,12 @@ def is_foreign_context(fragment_context):
 
 def parse_and_dump(case):
     """Parse ``case`` with the public ``dom`` API and return the upstream tree dump."""
-    if case.fragment_context is None:
+    if case.fragment_context is None and case.scripting == "on":
+        parser = dom.Parser(scripting=True)
+        parser.feed(case.data)
+        parser.close()
+        root = parser.document
+    elif case.fragment_context is None:
         root = dom.parse(case.data)
     elif is_foreign_context(case.fragment_context):
         prefix, _, name = case.fragment_context.partition(" ")

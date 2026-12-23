@@ -483,7 +483,7 @@ class ParentNode(Node):
 class Document(ParentNode):
     """The root of a parsed HTML document."""
 
-    __slots__ = ("character_set", "mode")
+    __slots__ = ("_parser", "_ready_state", "_scripting", "character_set", "mode")
 
     def __init__(self) -> None:
         super().__init__()
@@ -491,6 +491,11 @@ class Document(ParentNode):
         # tree builder's "initial" insertion mode.
         self.mode: str = "no-quirks"
         self.character_set: str = "UTF-8"
+        # Set by dom.Parser: the parser while the document is loading, the
+        # "current document readiness" and the scripting flag.
+        self._parser = None
+        self._ready_state = "complete"
+        self._scripting = False
 
     def __repr__(self) -> str:
         return "<Document>"
@@ -499,7 +504,13 @@ class Document(ParentNode):
         clone = Document()
         clone.mode = self.mode
         clone.character_set = self.character_set
+        clone._scripting = self._scripting
         return clone
+
+    @property
+    def ready_state(self) -> str:
+        """``"loading"``, ``"interactive"`` or ``"complete"``."""
+        return self._ready_state
 
     def create_element(self, name: str) -> Element:
         """Create a detached HTML element with a lowercase name."""

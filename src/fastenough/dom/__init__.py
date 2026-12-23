@@ -25,6 +25,7 @@ from .events import (
     fire_event,
 )
 from .html.parser import Parser, parse, parse_bytes
+from .html.scripting import Script, ScriptHost
 from .html.treebuilder import parse_fragment
 from .mutation import (
     MutationObserver,
@@ -86,6 +87,8 @@ __all__ = [
     "NotSupportedError",
     "ParentNode",
     "Parser",
+    "Script",
+    "ScriptHost",
     "SelectorError",
     "TemplateElement",
     "Text",

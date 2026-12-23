@@ -43,8 +43,9 @@ EXPECTED_FAILURES = _read_expected_failures(EXPECTED_FAILURES_PATH)
 
 def _case_param(case):
     marks = []
-    if case.scripting == "on":
-        marks.append(pytest.mark.skip(reason="scripting is not supported"))
+    if case.scripting == "on" and case.file.startswith("scripted/"):
+        # These need their scripts run: tests/dom/test_document_write.py.
+        marks.append(pytest.mark.skip(reason="the scripts have to run"))
     elif case.id in EXPECTED_FAILURES:
         marks.append(
             pytest.mark.xfail(

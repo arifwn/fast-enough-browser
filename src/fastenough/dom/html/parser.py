@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable
 
 from fastenough.utils.encoding import (
@@ -15,10 +16,15 @@ from fastenough.utils.encoding import (
     incremental_decoder,
 )
 from fastenough.utils.progress import ProgressEvent, _reporter
+from fastenough.utils.url import document_base_url
 
+from .._agent import report_exception
 from ..errors import InvalidStateError
+from ..events import fire_event
+from ..mutation import run_checkpoint
 from ..nodes import Document
 from .encoding import PRESCAN_LIMIT, sniff_encoding
+from .scripting import Script, ScriptHost, prepare
 from .tokenizer import Tokenizer
 from .treebuilder import _ChangeEncoding, _TreeBuilder
 
@@ -35,6 +41,12 @@ class Parser:
     anywhere, inside a tag or a character reference too, and the result does not
     depend on where.
 
+    ``host`` runs the scripts (see :class:`ScriptHost`) and turns scripting on;
+    without one, no script runs. ``scripting`` sets the scripting flag by
+    itself, which only changes how ``<noscript>`` parses; it cannot be off
+    with a host. ``url`` is the document's URL, against which script ``src``
+    values are resolved.
+
     ``progress`` is told how far the parsing is, as ``parse-document`` work
     counted in characters (:mod:`fastenough.utils.progress`). A callback that
     raises stops the parser for good.
@@ -43,27 +55,56 @@ class Parser:
     def __init__(
         self,
         *,
+        host: ScriptHost | None = None,
+        url: str | None = None,
+        scripting: bool | None = None,
         transport_encoding: str | None = None,
         default_encoding: str = "windows-1252",
         progress: Callable[[ProgressEvent], object] | None = None,
     ) -> None:
         if get_encoding(default_encoding) is None:
             raise ValueError(f"unknown default encoding: {default_encoding!r}")
+        if scripting is None:
+            scripting = host is not None
+        elif host is not None and not scripting:
+            raise ValueError("a script host needs scripting to be enabled")
+        self._host = host
+        self._url = url
+        self._scripting = scripting
         self._transport_encoding = transport_encoding
         self._default_encoding = default_encoding
         self._reporter = _reporter(progress)
         self._work = None
-        self._builder = _TreeBuilder()
+        self._builder = self._new_builder()
         self._tokenizer = Tokenizer._open()
+        # Input that has arrived but is not yet in the tokenizer: it may not
+        # go there while a script has an insertion point in the middle.
+        self._incoming: deque[str] = deque()
         self._kind: str | None = None
         self._decoder = None
         self._encoding = ""
         # The bytes so far, while the encoding may still change.
         self._bytes = bytearray()
         self._closed = False
-        self._finished = False
+        # The end of the file has been processed, and DOMContentLoaded fired.
+        self._eof = False
+        self._parsed = False
         self._aborted = False
         self._running = False
+        # The scripts waiting: the pending parsing-blocking script, those that
+        # run when the document has been parsed, the async ones not ready yet
+        # and those ready to run. ``_tasks`` holds queued events.
+        self._pending: Script | None = None
+        self._deferred: deque[Script] = deque()
+        self._async: dict[Script, None] = {}
+        self._async_ready: deque[Script] = deque()
+        self._tasks: deque[Callable[[], object]] = deque()
+        # How many scripts are being run, which gives an insertion point, and
+        # the "script nesting level".
+        self._insertion = 0
+        self._nesting = 0
+        self._executing = 0
+        self._ignore_destructive = 0
 
     @property
     def document(self) -> Document:
@@ -74,6 +115,11 @@ class Parser:
         """
         return self._builder.document
 
+    @property
+    def blocking_script(self) -> Script | None:
+        """The script the parser is waiting for, if it has stopped for one."""
+        return self._pending
+
     def feed(self, text: str) -> None:
         """Parse ``text``, the next chunk of the input."""
         if not isinstance(text, str):
@@ -81,7 +127,7 @@ class Parser:
         self._check_open("feed")
         self._set_kind("text")
         self._start_work()
-        self._tokenizer._append(text)
+        self._incoming.append(text)
         self._pump()
 
     def feed_bytes(self, data: bytes | bytearray | memoryview) -> None:
@@ -98,11 +144,14 @@ class Parser:
         if self._decoder is None:
             self._start_decoding(final=False)
         else:
-            self._tokenizer._append(self._decoder.decode(bytes(data)))
+            self._incoming.append(self._decoder.decode(bytes(data)))
         self._pump()
 
     def close(self) -> None:
-        """End the input. Closing again does nothing."""
+        """End the input. Closing again does nothing.
+
+        With a script waiting, the parsing goes on when it is ready.
+        """
         self._check_usable()
         if self._closed:
             return
@@ -112,7 +161,7 @@ class Parser:
             if self._decoder is None:
                 self._start_decoding(final=True)
             else:
-                self._tokenizer._append(self._decoder.decode(b"", True))
+                self._incoming.append(self._decoder.decode(b"", True))
         self._pump()
 
     # Input
@@ -158,7 +207,7 @@ class Parser:
         self._encoding = encoding
         self._builder.document.character_set = encoding
         self._decoder = incremental_decoder(encoding)
-        self._tokenizer._append(self._decoder.decode(data, final))
+        self._incoming.append(self._decoder.decode(data, final))
 
     def _restart(self, encoding: str) -> None:
         """Parse the bytes so far again, in ``encoding``, into the same document."""
@@ -167,10 +216,10 @@ class Parser:
             child.parent = None
         document.child_nodes.clear()
         document.mode = "no-quirks"
-        builder = _TreeBuilder()
-        builder.document = document
+        builder = self._new_builder(document)
         self._builder = builder
         self._tokenizer = Tokenizer._open()
+        self._incoming.clear()
         data = bytes(self._bytes)
         self._bytes = bytearray()
         if bom_sniff(data) is not None:
@@ -181,35 +230,173 @@ class Parser:
 
     # Parsing
 
+    def _new_builder(self, document: Document | None = None) -> _TreeBuilder:
+        builder = _TreeBuilder(
+            scripting=self._scripting,
+            script_hook=None if self._host is None else self._script_end,
+        )
+        if document is not None:
+            builder.document = document
+        builder.document._scripting = self._scripting
+        builder.document._ready_state = "loading"
+        return builder
+
     def _pump(self) -> None:
-        """Parse what there is."""
+        """Do all that can be done now."""
         if self._running:
             return
         self._running = True
         try:
-            while not self._finished:
-                tokenizer = self._tokenizer
-                builder = self._builder
-                if self._closed:
-                    tokenizer._finish()
-                try:
-                    builder.run_available(tokenizer, self._work)
-                except _ChangeEncoding as change:
-                    self._restart(change.encoding)
-                    continue
-                builder._commit_text()
-                if self._decoder is not None and builder._tentative_encoding is None:
-                    self._bytes = bytearray()
-                if not self._closed:
-                    break
-                builder.finish()
-                self._end_work()
-                self._finished = True
+            while not self._aborted and self._step():
+                pass
         except BaseException as error:
             self._abort(error)
             raise
         finally:
             self._running = False
+
+    def _step(self) -> bool:
+        """Do one thing; False if there is nothing left to do for now."""
+        if self._tasks:
+            self._tasks.popleft()()
+        elif self._async_ready:
+            self._execute(self._async_ready.popleft())
+        elif self._pending is not None:
+            script = self._pending
+            if not script.is_ready:
+                return False
+            self._pending = None
+            self._builder.paused = False
+            self._with_insertion_point(self._execute, script)
+        elif not self._eof:
+            return self._parse_more()
+        elif self._deferred:
+            if not self._deferred[0].is_ready:
+                return False
+            self._execute(self._deferred.popleft())
+        elif not self._parsed:
+            self._parsed = True
+        else:
+            return False
+        return True
+
+    def _parse_more(self) -> bool:
+        """Tokenize the input there is, up to a script that has to wait."""
+        tokenizer = self._tokenizer
+        builder = self._builder
+        while self._incoming:
+            tokenizer._append(self._incoming.popleft())
+        if self._closed:
+            tokenizer._finish()
+        try:
+            builder.run_available(tokenizer, self._work)
+        except _ChangeEncoding as change:
+            self._restart(change.encoding)
+            return True
+        builder._commit_text()
+        if self._decoder is not None and builder._tentative_encoding is None:
+            self._bytes = bytearray()
+        if self._pending is not None or self._incoming:
+            return True
+        if not self._closed:
+            return bool(self._tasks or self._async_ready)
+        builder.finish()
+        self._end_work()
+        self._eof = True
+        builder.document._ready_state = "interactive"
+        return True
+
+    # Scripts
+
+    def _script_end(self, element) -> None:
+        """The parser's steps at the end tag of a script."""
+        self._builder._commit_text()
+        if not self._executing:
+            run_checkpoint()
+        self._with_insertion_point(self._prepare, element)
+        if self._pending is not None:
+            self._builder.paused = True
+
+    def _with_insertion_point(self, function, argument) -> None:
+        """Call ``function(argument)`` with the insertion point defined."""
+        tokenizer = self._tokenizer
+        saved = tokenizer._push_insertion_point()
+        self._insertion += 1
+        self._nesting += 1
+        try:
+            function(argument)
+        finally:
+            self._nesting -= 1
+            self._insertion -= 1
+            tokenizer._pop_insertion_point(saved)
+
+    def _prepare(self, element) -> None:
+        builder = self._builder
+        script = prepare(
+            element,
+            document_base_url(self._url, builder.base_href),
+            builder.document.character_set,
+        )
+        if script is None:
+            return
+        if script == "error":
+            self._tasks.append(lambda: fire_event(element, "error"))
+            return
+        # The host has seen the document: it cannot be parsed again.
+        builder._tentative_encoding = None
+        self._bytes = bytearray()
+        if script.mode == "immediate":
+            self._execute(script)
+            return
+        if script.mode == "blocking":
+            self._pending = script
+        elif script.mode == "defer":
+            self._deferred.append(script)
+        else:
+            self._async[script] = None
+        script._parser = self
+        try:
+            self._host.fetch(script)
+        except Exception as error:  # noqa: BLE001 - a script error
+            report_exception(error, script)
+            if not script.is_ready:
+                script.fail()
+
+    def _script_ready(self, script: Script) -> None:
+        if self._aborted:
+            return
+        if script in self._async:
+            del self._async[script]
+            self._async_ready.append(script)
+        self._pump()
+
+    def _execute(self, script: Script) -> None:
+        """ "Execute the script element"."""
+        element = script.element
+        if script.failed:
+            fire_event(element, "error")
+            return
+        # "Ignore-destructive-writes": such a script may not wipe the document.
+        counted = script.external or script.type == "module"
+        if counted:
+            self._ignore_destructive += 1
+        self._executing += 1
+        try:
+            self._host.execute(script)
+        except Exception as error:  # noqa: BLE001 - a script error
+            report_exception(error, script)
+        finally:
+            self._executing -= 1
+            if counted:
+                self._ignore_destructive -= 1
+        reporter = self._reporter
+        if reporter is not None and reporter.failure is not None:
+            # The host swallowed a cancellation from a progress callback.
+            raise reporter.failure
+        if not self._executing:
+            run_checkpoint()
+        if script.external:
+            fire_event(element, "load")
 
     def _abort(self, error: BaseException) -> None:
         self._aborted = True
@@ -222,7 +409,7 @@ class Parser:
                 self._reporter._abort(error)
 
     def _start_work(self) -> None:
-        if self._reporter is not None and self._work is None and not self._finished:
+        if self._reporter is not None and self._work is None and not self._eof:
             try:
                 self._work = self._reporter.start("parse-document")
             except BaseException as error:
@@ -244,7 +431,8 @@ class Parser:
         else:
             with self._reporter.start("parse-document", total=len(html)) as work:
                 builder.run(tokenizer, work)
-        self._closed = self._finished = True
+        self._closed = self._eof = self._parsed = True
+        builder.document._ready_state = "complete"
 
     def _parse_whole_bytes(self, data) -> None:
         reporter = self._reporter
@@ -275,7 +463,8 @@ class Parser:
                 self._builder = builder = _TreeBuilder()
                 builder.run(Tokenizer(text), work)
         builder.document.character_set = encoding
-        self._closed = self._finished = True
+        self._closed = self._eof = self._parsed = True
+        builder.document._ready_state = "complete"
 
 
 class _NoWork:

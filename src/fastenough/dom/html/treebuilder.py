@@ -5,9 +5,10 @@ stacked on top of the pure Python tokenizer in :mod:`fastenough.dom.html.tokeniz
 It is written the way the standard is written: one method per insertion mode,
 with the token cases in the same order as the specification.
 
-Scripting is disabled, so the "scripting flag is disabled" branches apply:
+The scripting flag is off unless the builder is told otherwise: then
 ``<noscript>`` is parsed as ordinary markup and the "in head noscript" insertion
-mode is used.
+mode is used. With it, ``<noscript>`` is raw text. At each ``</script>`` the
+builder calls ``script_hook``, which is where ``parser.py`` prepares the script.
 
 The list of active formatting elements, its markers and Noah's Ark clause,
 "reconstruct the active formatting elements" and the adoption agency algorithm
@@ -461,7 +462,7 @@ def parse_fragment(html: str, context: str | Element = "body") -> DocumentFragme
     context_element = _context_element(context)
     builder = _TreeBuilder(fragment_context=context_element)
     tokenizer = Tokenizer(html)
-    tokenizer.state = _fragment_state(context_element)
+    tokenizer.state = _fragment_state(context_element, builder.scripting)
     builder.run(tokenizer)
     return builder.move_children_into_fragment()
 
@@ -478,7 +479,7 @@ def _context_element(context):
     return _create_element(name)
 
 
-def _fragment_state(context):
+def _fragment_state(context, scripting):
     """The tokenizer's initial state when parsing a fragment in ``context``.
 
     Only HTML context elements have a content mode; a foreign context parses
@@ -489,7 +490,7 @@ def _fragment_state(context):
     name = context.local_name
     if name in RCDATA_ELEMENTS:
         return State.RCDATA
-    if name in RAWTEXT_ELEMENTS:
+    if name in RAWTEXT_ELEMENTS or (name == "noscript" and scripting):
         return State.RAWTEXT
     if name in SCRIPT_DATA_ELEMENTS:
         return State.SCRIPT_DATA
@@ -636,6 +637,7 @@ class _TreeBuilder:
         "_tentative_encoding",
         "_top_foreign",
         "active_formatting",
+        "base_href",
         "document",
         "form_element_pointer",
         "foster_parenting",
@@ -645,13 +647,26 @@ class _TreeBuilder:
         "insertion_mode",
         "original_insertion_mode",
         "paused",
+        "script_hook",
+        "scripting",
         "stack",
         "stopped",
         "template_insertion_modes",
         "tokenizer",
     )
 
-    def __init__(self, fragment_context=None, *, tentative_encoding=None):
+    def __init__(
+        self,
+        fragment_context=None,
+        *,
+        tentative_encoding=None,
+        scripting=False,
+        script_hook=None,
+    ):
+        self.scripting = scripting
+        self.script_hook = script_hook
+        # The href of the first <base> element that has one.
+        self.base_href = None
         self.document = Document()
         self._tentative_encoding = tentative_encoding
         self.stack = []
@@ -713,6 +728,8 @@ class _TreeBuilder:
         source = _owner_document(context)
         if source is not None:
             self.document.mode = source.mode
+            self.scripting = source._scripting
+            self.document._scripting = source._scripting
         root = _create_element("html")
         self._append_node(self.document, root)
         self.stack = [root]
@@ -973,8 +990,7 @@ class _TreeBuilder:
                 )
             self._insert_foreign_element(token, namespace_uri)
             if token.self_closing:
-                # The SVG script case also ends with a pop, because scripting
-                # is disabled.
+                # SVG script elements are not run.
                 self._pop()
             return False
         if token_type is EndTag:
@@ -1704,17 +1720,19 @@ class _TreeBuilder:
                 return self._in_body(token)
             if name in ("base", "basefont", "bgsound", "link", "meta"):
                 self._insert_void_element(token)
+                if name == "base" and self.base_href is None:
+                    self.base_href = token.attributes.get("href")
                 if name == "meta" and self._tentative_encoding is not None:
                     self._check_meta_encoding(token)
                 return False
             if name == "title":
                 self._generic_text_element(token, State.RCDATA)
                 return False
-            if name == "noscript":
+            if name == "noscript" and not self.scripting:
                 self._insert_element(token)
                 self.insertion_mode = self._in_head_noscript
                 return False
-            if name in ("noframes", "style"):
+            if name in ("noframes", "style", "noscript"):
                 self._generic_text_element(token, State.RAWTEXT)
                 return False
             if name == "script":
@@ -2073,7 +2091,7 @@ class _TreeBuilder:
             self._generic_text_element(token, State.RAWTEXT)
             return False
 
-        if name == "noembed":
+        if name == "noembed" or (name == "noscript" and self.scripting):
             self._generic_text_element(token, State.RAWTEXT)
             return False
 
@@ -2496,9 +2514,10 @@ class _TreeBuilder:
             self.insertion_mode = self.original_insertion_mode
             return True
         if token_type is EndTag and token.name == "script":
-            # Scripting is disabled: there is no script to prepare or run.
-            self._pop()
+            script = self._pop()
             self.insertion_mode = self.original_insertion_mode
+            if self.script_hook is not None:
+                self.script_hook(script)
             return False
         if token_type is EndTag:
             self._pop()
