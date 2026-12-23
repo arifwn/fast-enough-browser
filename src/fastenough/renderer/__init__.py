@@ -62,6 +62,7 @@ from .display_list import (
     TextShadow,
 )
 from .fonts.bitmap import BitmapFontMeasurer
+from .fonts.matching import DEFAULT_GENERIC_FAMILIES, FontMatch, FontMatcher
 from .fonts.metrics import CellMeasurer, TextMeasurer, TextMetrics
 from .fonts.source import FontFace, FontSource, SystemFontSource
 from .fonts.truetype import (
@@ -109,6 +110,7 @@ from .vector import (
 
 __all__ = [
     "BUILTIN_DECODERS",
+    "DEFAULT_GENERIC_FAMILIES",
     "BitmapFontMeasurer",
     "BlockBox",
     "Box",
@@ -132,6 +134,8 @@ __all__ = [
     "FillRect",
     "FontError",
     "FontFace",
+    "FontMatch",
+    "FontMatcher",
     "FontSource",
     "FontSpec",
     "GifDecoder",

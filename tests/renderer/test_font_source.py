@@ -132,3 +132,40 @@ def test_typographic_family_preferred() -> None:
         strings.extend(encoded)
     table = struct.pack(">3H", 0, len(names), 6 + len(records)) + records + strings
     assert _family(table) == "Preferred"
+
+
+@pytest.mark.slow
+def test_hostile_directories_scale_linearly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import time
+
+    root = tmp_path / "fonts"
+    root.mkdir()
+    for i in range(2500):
+        (root / f"{i}.ttf").write_bytes(b"x" if i % 2 else b"")
+    (root / "loop").symlink_to(root, target_is_directory=True)
+    denied = tmp_path / "denied"
+    denied.mkdir()
+    real_scandir = os.scandir
+
+    def scandir(path):
+        if Path(path) == denied:
+            raise PermissionError("unreadable directory")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    source = SystemFontSource([root, denied])
+    start = time.perf_counter()
+    assert not source.faces()
+    smaller = time.perf_counter() - start
+    assert len(source.errors) == 2501
+    for i in range(2500, 5000):
+        (root / f"{i}.ttf").write_bytes(b"x" if i % 2 else b"")
+    source = SystemFontSource([root, denied])
+    start = time.perf_counter()
+    assert not source.faces()
+    larger = time.perf_counter() - start
+    assert len(source.errors) == 5001
+    assert larger < max(smaller * 4, 0.1)

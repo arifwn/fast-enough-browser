@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from fastenough.css.values import FontDescriptorRange, FontStyleRange
 from fastenough.utils.progress import ProgressEvent, _reporter
 
 from .truetype import FontError, VectorFont, parse_truetype
@@ -29,9 +30,9 @@ class FontFace(Protocol):
     """A face's descriptors, on-demand coverage, and glyph source."""
 
     family: str
-    weight: int
-    width: int
-    style: str
+    weight: int | float | FontDescriptorRange | tuple[float, float]
+    width: int | float | FontDescriptorRange | tuple[float, float]
+    style: str | FontStyleRange | tuple[float, float]
 
     def open(self) -> VectorFont: ...
     def has_character(self, code_point: int) -> bool: ...
