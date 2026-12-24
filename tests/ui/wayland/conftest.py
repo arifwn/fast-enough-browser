@@ -1,0 +1,242 @@
+"""Fake Wayland compositor over a Unix socket pair for tests."""
+
+from __future__ import annotations
+
+import array
+import contextlib
+import os
+import selectors
+import socket
+import threading
+from collections import deque
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+
+from fastenough.ui.wayland import Connection
+from fastenough.ui.wayland._protocol import INTERFACES, Interface
+from fastenough.ui.wayland._wire import (
+    HEADER_SIZE,
+    marshal_message,
+    unmarshal_message,
+    unpack_header,
+)
+
+
+@dataclass
+class RecordedRequest:
+    oid: int
+    interface: str
+    name: str
+    args: tuple[Any, ...]
+    fds: tuple[int, ...] = ()
+
+
+@dataclass
+class GlobalSpec:
+    name: int
+    interface: str
+    version: int
+
+
+class FakeCompositor:
+    """Minimal in-process Wayland compositor talking over one end of a socketpair."""
+
+    def __init__(
+        self,
+        sock: socket.socket,
+        *,
+        globals_list: list[GlobalSpec] | None = None,
+    ) -> None:
+        self.sock = sock
+        self.sock.setblocking(False)
+        self.objects: dict[int, tuple[Interface, int]] = {
+            1: (INTERFACES["wl_display"], 1)
+        }
+        self.requests: list[RecordedRequest] = []
+        self.globals: list[GlobalSpec] = list(globals_list or [])
+        self._buf = bytearray()
+        self._fds: deque[int] = deque()
+        self._next_server_id = 0xFF000000
+        self._lock = threading.Lock()
+        self._stop = False
+        self._thread: threading.Thread | None = None
+        self._wake_r, self._wake_w = socket.socketpair()
+        self._wake_r.setblocking(False)
+        self._wake_w.setblocking(False)
+        self.auto_reply = True
+        self.on_request: Any = None
+        self._opened_fds: list[int] = []
+
+    def allocate_server_id(self, interface_name: str, version: int = 1) -> int:
+        oid = self._next_server_id
+        self._next_server_id += 1
+        self.objects[oid] = (INTERFACES[interface_name], version)
+        return oid
+
+    def send_event(
+        self, oid: int, event_name: str, *args: Any, fds: Sequence[int] = ()
+    ) -> None:
+        with self._lock:
+            iface, _ = self.objects[oid]
+            msg = iface.event(event_name)
+            wire_bytes, wire_fds = marshal_message(oid, msg, args)
+            send_fds = tuple(fds) or wire_fds
+            self._send_raw(wire_bytes, send_fds)
+
+    def send_raw(self, data: bytes, fds: tuple[int, ...] = ()) -> None:
+        with self._lock:
+            self._send_raw(data, fds)
+
+    def _send_raw(self, data: bytes, fds: tuple[int, ...] = ()) -> None:
+        # Socketpair buffers are large enough for test messages; spin briefly if needed.
+        view = memoryview(data)
+        sent_fds = False
+        while view:
+            try:
+                if fds and not sent_fds:
+                    n = self.sock.sendmsg(
+                        [view],
+                        [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds))],
+                    )
+                    sent_fds = True
+                else:
+                    n = self.sock.send(view)
+                view = view[n:]
+            except BlockingIOError:
+                selectors.DefaultSelector().select(0.01)
+
+    def process(self) -> int:
+        """Read and handle all currently available requests from the client."""
+        while True:
+            try:
+                data, anc, _flags, _addr = self.sock.recvmsg(
+                    65536, socket.CMSG_SPACE(64 * 4)
+                )
+            except BlockingIOError:
+                break
+            except OSError:
+                return 0
+            for level, kind, cdata in anc:
+                if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+                    arr = array.array("i")
+                    usable = len(cdata) - (len(cdata) % arr.itemsize)
+                    arr.frombytes(cdata[:usable])
+                    self._fds.extend(arr)
+                    self._opened_fds.extend(arr)
+            if not data:
+                break
+            self._buf.extend(data)
+
+        handled = 0
+        while len(self._buf) >= HEADER_SIZE:
+            oid, opcode, size = unpack_header(self._buf, 0)
+            if len(self._buf) < size:
+                break
+            body = bytes(self._buf[HEADER_SIZE:size])
+            del self._buf[:size]
+
+            iface, version = self.objects[oid]
+            msg = iface.requests[opcode]
+            args, fd_boxes = unmarshal_message(msg, body, self._fds)
+            raw_fds = tuple(box.take() for box in fd_boxes)
+            req = RecordedRequest(oid, iface.name, msg.name, args, raw_fds)
+            self.requests.append(req)
+            self._handle_builtin(oid, iface, version, msg.name, args)
+            if msg.is_destructor:
+                self.objects.pop(oid, None)
+                if self.auto_reply:
+                    self.send_event(1, "delete_id", oid)
+            if self.on_request is not None:
+                self.on_request(self, req)
+            handled += 1
+        return handled
+
+    def _handle_builtin(
+        self,
+        oid: int,
+        iface: Interface,
+        version: int,
+        req_name: str,
+        args: tuple[Any, ...],
+    ) -> None:
+        if not self.auto_reply:
+            return
+        if iface.name == "wl_display":
+            if req_name == "sync":
+                (cb_id,) = args
+                self.objects[cb_id] = (INTERFACES["wl_callback"], 1)
+                self.send_event(cb_id, "done", 0)
+                self.objects.pop(cb_id, None)
+                self.send_event(1, "delete_id", cb_id)
+            elif req_name == "get_registry":
+                (reg_id,) = args
+                self.objects[reg_id] = (INTERFACES["wl_registry"], 1)
+                for g in self.globals:
+                    self.send_event(reg_id, "global", g.name, g.interface, g.version)
+        elif iface.name == "wl_registry" and req_name == "bind":
+            _global_name, (new_iface, new_ver, new_oid) = args
+            self.objects[new_oid] = (INTERFACES[new_iface], new_ver)
+        else:
+            msg = iface.request(req_name)
+            for arg, val in zip(msg.args, args, strict=True):
+                if arg.type == "new_id" and arg.interface is not None:
+                    self.objects[val] = (INTERFACES[arg.interface], version)
+
+    @contextlib.contextmanager
+    def serving(self):
+        """Serve requests on a background thread for blocking calls like roundtrip()."""
+        self._stop = False
+
+        def _run() -> None:
+            with selectors.DefaultSelector() as sel:
+                sel.register(self.sock, selectors.EVENT_READ, "sock")
+                sel.register(self._wake_r, selectors.EVENT_READ, "wake")
+                while not self._stop:
+                    for key, _mask in sel.select(0.05):
+                        if key.data == "wake":
+                            with contextlib.suppress(OSError):
+                                self._wake_r.recv(1024)
+                        elif key.data == "sock":
+                            self.process()
+
+        self._thread = threading.Thread(target=_run, daemon=True)
+        self._thread.start()
+        try:
+            yield self
+        finally:
+            self._stop = True
+            with contextlib.suppress(OSError):
+                self._wake_w.send(b"x")
+            self._thread.join(timeout=2.0)
+            self._thread = None
+
+    def close(self) -> None:
+        self._stop = True
+        with contextlib.suppress(OSError):
+            self._wake_w.send(b"x")
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
+        for s in (self.sock, self._wake_r, self._wake_w):
+            with contextlib.suppress(OSError):
+                s.close()
+        for fd in self._opened_fds:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        self._opened_fds.clear()
+
+
+@pytest.fixture
+def compositor_pair():
+    """Return ``(Connection, FakeCompositor)`` connected over a socketpair."""
+    client_sock, server_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    conn = Connection(client_sock)
+    comp = FakeCompositor(server_sock)
+    try:
+        yield conn, comp
+    finally:
+        conn.close()
+        comp.close()

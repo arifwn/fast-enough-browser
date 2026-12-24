@@ -50,14 +50,16 @@ def test_spleen_fonts_are_bundled() -> None:
 
 def test_license_expression_and_notices() -> None:
     pyproject = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    expected_license = "MPL-2.0 AND BSD-3-Clause AND BSD-2-Clause"
+    expected_license = "MPL-2.0 AND BSD-3-Clause AND BSD-2-Clause AND MIT"
     assert pyproject["project"]["license"] == expected_license
     assert pyproject["project"]["license-files"] == ["LICENSE", "THIRD_PARTY_NOTICES"]
     assert metadata("fastenough")["License-Expression"] == expected_license
     notices = (_ROOT / "THIRD_PARTY_NOTICES").read_text(encoding="utf-8")
     assert "BSD 3-Clause License" in notices
     assert "BSD 2-Clause License" in notices
+    assert "MIT License" in notices
     assert "html.css" in notices
     assert "encoding.py" in notices
     assert "Spleen" in notices
     assert "Public Suffix List" in notices
+    assert "Wayland protocol specifications" in notices
