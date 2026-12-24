@@ -72,6 +72,23 @@ def test_relative_size_origin_and_explicit_pixels_across_monospace_switch():
     ] == pytest.approx(24)
 
 
+@pytest.mark.parametrize(
+    ("parent", "child", "expected"),
+    [
+        # Measured in Chrome 158: a math function keeps the parent's size.
+        ("serif", "monospace", 18),
+        ("monospace", "serif", 15),
+    ],
+)
+def test_calc_font_size_ignores_monospace_switch(parent, child, expected):
+    doc = parse(
+        f'<div style="font-family:{parent}"><i style="font-family:{child};'
+        'font-size:calc(1em + 2px)">x</i></div>'
+    )
+    style = css.StyleResolver().computed_style(doc.query_selector("i"))
+    assert style["font-size"] == pytest.approx(expected)
+
+
 class FakeElement:
     """Smallest object implementing the element protocol, plus attributes."""
 

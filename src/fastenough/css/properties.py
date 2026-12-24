@@ -3039,6 +3039,13 @@ def _compute_font_size(value, context):
         and not context.legacy_bitmap_font_sizes
         and _is_default_monospace(context.parent)
         != _is_default_monospace(context.computed)
+        # Only these follow the 13px/16px switch in Chrome 158; a math
+        # function such as calc(1em + 2px) uses the parent's size as is.
+        and (
+            (isinstance(value, str) and value in ("larger", "smaller"))
+            or isinstance(value, values.Percentage)
+            or (isinstance(value, values.Length) and value.unit == "em")
+        )
     ):
         parent_size *= (
             13.0 / 16.0 if _is_default_monospace(context.computed) else 16.0 / 13.0

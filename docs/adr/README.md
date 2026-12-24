@@ -54,6 +54,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0033](0033-incremental-parsing-and-script-hooks.md) | Incremental parsing, script hooks and `document.write` in `dom` | Accepted |
 | [0034](0034-svg-gradients-clip-paths-and-opacity.md) | SVG gradients, clip paths, group opacity and fractional tiles | Accepted |
 | [0035](0035-fetching-with-net.md) | Fetching with `net`: model, schemes and limits | Accepted |
+| [0036](0036-web-fonts.md) | Web fonts through `@font-face` | Accepted |
 
 ## Template
 
