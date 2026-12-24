@@ -10,6 +10,7 @@ import pytest
 from fastenough import css
 from fastenough.renderer import FontMatcher, SystemFontSource
 from fastenough.renderer.fonts.web import WebFontSource
+from fastenough.utils.progress import ProgressCancelled
 
 _spec = importlib.util.spec_from_file_location(
     "_web_font_make", Path(__file__).parent / "data" / "ttf" / "make.py"
@@ -131,3 +132,99 @@ def test_data_url_does_not_call_loader():
     web = WebFontSource(css.StyleResolver(author=sheet), calls.append)
     assert web.faces()[0].has_character(ord("A"))
     assert not calls
+
+
+def test_page_loads_web_fonts_only_when_opted_in(tmp_path):
+    from fastenough import dom
+    from fastenough.renderer import DrawText, Page, TextBackend
+
+    data = _make.make_sample_font()
+    (tmp_path / "system.ttf").write_bytes(data)
+    system = SystemFontSource([tmp_path])
+    doc = dom.parse("""<style>@font-face{font-family:Web;src:url(web.ttf);size-adjust:150%}
+        p{font-family:Web,TestSans}</style><p>A</p>""")
+    calls = []
+
+    def loader(url):
+        calls.append(url)
+        return data
+
+    bitmap = Page(doc, loader=loader)
+    bitmap.display_list()
+    assert not calls
+    page = Page(doc, loader=loader, fonts=system)
+    assert (
+        TextBackend(columns=40).render(page).to_string()
+        == TextBackend(columns=40).render(bitmap).to_string()
+    )
+    assert not calls
+    commands = [c for c in page.display_list() if isinstance(c, DrawText)]
+    assert calls == ["web.ttf"]
+    assert any(":css:" in c.font.key for c in commands)
+    page.display_list(width=400)
+    assert calls == ["web.ttf"]
+    assert not page.font_errors
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "exception",
+    [
+        ValueError,
+        pytest.param(ProgressCancelled, id="cancel"),
+    ],
+)
+def test_web_font_progress_cancellation_and_retry(tmp_path, exception):
+    from fastenough import dom
+    from fastenough.renderer import Page
+
+    data = _make.make_sample_font()
+    (tmp_path / "system.ttf").write_bytes(data)
+    system = SystemFontSource([tmp_path])
+    system.faces()
+    doc = dom.parse(
+        "<style>@font-face{font-family:Web;src:url(web.ttf)} p{font-family:Web,TestSans}</style><p>A</p>"
+    )
+    reports = []
+    page = Page(doc, fonts=system, loader=lambda _: data, progress=reports.append)
+    reports.clear()
+    page.layout()
+    font_indices = [
+        i for i, event in enumerate(reports) if event.work in ("fetch", "parse-font")
+    ]
+    assert font_indices
+    assert {reports[i].work for i in font_indices} == {"fetch", "parse-font"}
+    for target in font_indices:
+        count = 0
+        active = False
+
+        def report(event):
+            nonlocal count
+            if active and count == target:  # noqa: B023
+                raise exception("stop")
+            if active:  # noqa: B023
+                count += 1
+
+        page = Page(doc, fonts=system, loader=lambda _: data, progress=report)
+        active = True
+        with pytest.raises(exception):
+            page.layout()
+        active = False
+        assert not page.font_errors
+        page.layout()
+
+
+def test_page_reports_font_load_failure(tmp_path):
+    from fastenough import dom
+    from fastenough.renderer import Page
+
+    (tmp_path / "system.ttf").write_bytes(_make.make_sample_font())
+    page = Page(
+        dom.parse(
+            "<style>@font-face{font-family:Web;src:url(missing)}p{font-family:Web,TestSans}</style><p>A</p>"
+        ),
+        fonts=SystemFontSource([tmp_path]),
+        loader=lambda _: b"invalid",
+    )
+    page.layout()
+    assert "missing" in page.font_errors

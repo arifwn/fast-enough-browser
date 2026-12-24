@@ -23,6 +23,7 @@ from .fonts.matched import MatchingMeasurer
 from .fonts.matching import FontMatcher
 from .fonts.metrics import CellMeasurer, TextMeasurer
 from .fonts.source import FontSource, SystemFontSource
+from .fonts.web import WebFontSource
 from .geometry import Size
 from .images import (
     Image,
@@ -56,7 +57,10 @@ def _font_progress(measurer, reporter):
     saved = []
     seen = set()
     for source in measurer.matcher.sources:
-        if not isinstance(source, SystemFontSource) or id(source) in seen:
+        if (
+            not isinstance(source, (SystemFontSource, WebFontSource))
+            or id(source) in seen
+        ):
             continue
         seen.add(id(source))
         original = source.progress
@@ -196,6 +200,7 @@ class Page:
         "_caller_resolver",
         "_container_sizes",
         "_display_lists",
+        "_font_errors",
         "_image_cache",
         "_image_decoders",
         "_image_errors",
@@ -205,6 +210,9 @@ class Page:
         "_loader",
         "_reporter",
         "_resolvers",
+        "_web_enabled",
+        "_web_loaded",
+        "_web_measurers",
         "base_url",
         "document",
         "measurer",
@@ -262,6 +270,40 @@ class Page:
         self._image_cache: dict[str, Image | SvgImage | None] = {}
         self._image_decoders = tuple(image_decoders)
         self._image_errors: dict[str, Exception] = {}
+        self._web_enabled = fonts is not None
+        self._web_measurers: dict[float, MatchingMeasurer] = {}
+        self._web_loaded: dict = {}
+        self._font_errors: dict[str, Exception] = {}
+
+    @property
+    def font_errors(self) -> dict[str, Exception]:
+        """Failures encountered while loading web fonts, by source."""
+        return dict(self._font_errors)
+
+    def _effective_measurer(self, width: float, measurer: TextMeasurer) -> TextMeasurer:
+        if not self._web_enabled or measurer is not self.measurer:
+            return measurer
+        assert isinstance(measurer, MatchingMeasurer)
+        existing = self._web_measurers.get(width)
+        if existing is not None:
+            return existing
+        resolver = self._resolver_for_layout(width, self._legacy_bitmap_font_sizes)
+        if not resolver.font_faces():
+            return measurer
+        original = measurer.matcher
+        web = WebFontSource(
+            resolver, self._loader, base_url=self.base_url, sources=original.sources
+        )
+        web._loaded = self._web_loaded
+        web.errors = self._font_errors
+        matcher = FontMatcher(
+            (web, *original.sources),
+            generic=original.generic,
+            fallback=original.fallback,
+        )
+        effective = MatchingMeasurer(matcher)
+        self._web_measurers[width] = effective
+        return effective
 
     @property
     def image_errors(self) -> dict[str, Exception]:
@@ -433,6 +475,7 @@ class Page:
     ) -> BlockBox:
         w = self.viewport_width if width is None else float(width)
         m = self.measurer if measurer is None else measurer
+        m = self._effective_measurer(w, m)
         try:
             hash(m)
             m_key: Any = m
@@ -534,6 +577,7 @@ class Page:
     ) -> tuple[float, TextMeasurer, tuple[Any, float, bool]]:
         w = self.viewport_width if width is None else float(width)
         m = self.measurer if measurer is None else measurer
+        m = self._effective_measurer(w, m)
         try:
             hash(m)
             m_key: Any = m
@@ -551,6 +595,7 @@ class Page:
         """Return the laid-out content bounding :class:`Size` in CSS pixels."""
         w = self.viewport_width if width is None else float(width)
         m = self.measurer if measurer is None else measurer
+        m = self._effective_measurer(w, m)
         root = self.layout(width=w, measurer=m, force_wrap=force_wrap)
         max_x = root.border_box.right
         max_y = root.border_box.bottom
@@ -795,10 +840,11 @@ class Page:
         offset = (scroll_x, scroll_y)
         own_backend = getattr(type(target), "draw", None) is _raster_draw()
         previous_fonts = None
-        if own_backend and isinstance(self.measurer, MatchingMeasurer):
+        measurer = self._effective_measurer(float(target.width), self.measurer)
+        if own_backend and isinstance(measurer, MatchingMeasurer):
             previous_fonts = target._explicit_fonts
             target._explicit_fonts = {
-                **self.measurer.font_mapping,
+                **measurer.font_mapping,
                 **(previous_fonts or {}),
             }
         try:
@@ -809,5 +855,5 @@ class Page:
                 else:
                     target.draw(dl, offset=offset)
         finally:
-            if own_backend and isinstance(self.measurer, MatchingMeasurer):
+            if own_backend and isinstance(measurer, MatchingMeasurer):
                 target._explicit_fonts = previous_fonts

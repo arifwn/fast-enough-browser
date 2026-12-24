@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
+from dataclasses import replace
 from typing import Any
 
 from fastenough.css import StyleResolver
 from fastenough.css.values import FontSrcLocal, FontSrcUrl, Percentage
+from fastenough.utils.progress import ProgressEvent, _reporter
 from fastenough.utils.resource import Resource
 from fastenough.utils.url import resolve_url
 
@@ -119,11 +122,14 @@ class _WebFace:
                 self._font = font
                 return font
             except FontError as exc:
+                if exc is self._source._progress_failure:
+                    raise
                 if isinstance(entry, FontSrcLocal):
                     self._source._record_error(f"local({entry.name})", exc)
                 failures.append(str(exc))
         error = FontError("no usable font source: " + "; ".join(failures))
-        self._source._record_error(self.family, error)
+        if not failures:
+            self._source._record_error(self.family, error)
         raise error
 
 
@@ -145,6 +151,9 @@ class WebFontSource:
         self.sources = tuple(sources)
         self.errors: dict[str, Exception] = {}
         self._loaded: dict[str, VectorFont | FontError] = {}
+        self.progress: Callable[[ProgressEvent], object] | None = None
+        self._progress_failure: BaseException | None = None
+        self._progress_url: str | None = None
         self._faces = tuple(
             _WebFace(self, rule.descriptors) for rule in resolver.font_faces()
         )
@@ -166,28 +175,46 @@ class WebFontSource:
             self.errors[name] = error
             _LOG.warning("Could not load font %s: %s", name[:200], error)
 
+    def _report(self, event: ProgressEvent) -> None:
+        assert self.progress is not None
+        try:
+            self.progress(replace(event, resource=event.resource or self._progress_url))
+        except BaseException as exc:
+            self._progress_failure = exc
+            raise
+
     def _load(self, url: str) -> VectorFont:
         cached = self._loaded.get(url)
         if cached is not None:
             if isinstance(cached, FontError):
                 raise cached
             return cached
+        self._progress_failure = None
+        self._progress_url = url
+        reporter = _reporter(self._report if self.progress else None)
         try:
-            if url.lower().startswith("data:"):
-                data, _ = parse_data_url(url)
-            else:
-                if self.loader is None:
-                    raise FontError("no font loader")
-                data = self.loader(url)
-                if isinstance(data, Resource):
-                    data = data.data
-                elif isinstance(data, tuple) and data:
-                    data = data[0]
-                if not isinstance(data, (bytes, bytearray, memoryview)):
-                    raise FontError("font loader did not return bytes")
-                data = bytes(data)
-            font = parse_truetype(data)
+            with (
+                reporter.start("fetch", url) if reporter is not None else nullcontext()
+            ):
+                if url.lower().startswith("data:"):
+                    data, _ = parse_data_url(url)
+                else:
+                    if self.loader is None:
+                        raise FontError("no font loader")
+                    data = self.loader(url)
+                    if isinstance(data, Resource):
+                        data = data.data
+                    elif isinstance(data, tuple) and data:
+                        data = data[0]
+                    if not isinstance(data, (bytes, bytearray, memoryview)):
+                        raise FontError("font loader did not return bytes")
+                    data = bytes(data)
+            font = parse_truetype(
+                data, progress=self._report if self.progress else None
+            )
         except Exception as exc:
+            if exc is self._progress_failure:
+                raise
             error = FontError(str(exc))
             self._record_error(url, error)
             self._loaded[url] = error
