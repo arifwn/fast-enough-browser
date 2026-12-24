@@ -56,6 +56,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0035](0035-fetching-with-net.md) | Fetching with `net`: model, schemes and limits | Accepted |
 | [0036](0036-web-fonts.md) | Web fonts through `@font-face` | Accepted |
 | [0037](0037-cff-outlines.md) | CFF outlines in OpenType fonts | Accepted |
+| [0038](0038-svg-text.md) | SVG text | Accepted |
 | [0039](0039-cookies-and-the-http-cache.md) | Cookies and the HTTP cache | Accepted |
 
 ## Template

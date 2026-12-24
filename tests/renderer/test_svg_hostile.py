@@ -233,3 +233,162 @@ def test_hostile_opacity_on_1000_nested_groups_scaling_and_memory() -> None:
     assert large_ms < 20_000.0
     assert large_ms < max(small_ms, 1.0) * 6.5
     assert peak < 150 * 1024 * 1024
+
+
+def _text_page(body: str) -> str:
+    return (
+        '<body style="margin:0"><svg width="80" height="80" viewBox="0 0 80 80">'
+        f"{body}</svg></body>"
+    )
+
+
+def _text(content: str, attrs: str = "") -> str:
+    return _text_page(f'<text y="50" {attrs}>{content}</text>')
+
+
+def _nested(n: int, attrs: str = "", text: str = "x") -> str:
+    return f"<tspan {attrs}>{text}" * n + "</tspan>" * n
+
+
+def _number_list(name: str, n: int) -> str:
+    return f'{name}="{"3 " * n}"'
+
+
+_CLIP_DEF = '<defs><clipPath id="c"><rect width="9" height="9"/></clipPath></defs>'
+_CLIPPED = 'clip-path="url(#c)"'
+
+# name, make_html(n), small n, large n, peak MiB
+_TEXT_CASES = [
+    ("characters", lambda n: _text("a" * n), 25_000, 100_000, 130),
+    ("nested_tspans", lambda n: _text(_nested(n)), 2_500, 10_000, 40),
+    ("sibling_tspans", lambda n: _text("<tspan>x</tspan>" * n), 2_500, 10_000, 40),
+    (
+        "x_list",
+        lambda n: _text("a" * n, _number_list("x", n)),
+        25_000,
+        100_000,
+        150,
+    ),
+    (
+        "rotate_list",
+        lambda n: _text("a" * n, _number_list("rotate", n)),
+        25_000,
+        100_000,
+        150,
+    ),
+    (
+        "text_length_1e9",
+        lambda n: _text("a" * n, 'textLength="1e9"'),
+        25_000,
+        100_000,
+        130,
+    ),
+    ("text_length_0", lambda n: _text("a" * n, 'textLength="0"'), 25_000, 100_000, 130),
+    (
+        "font_size_1e6px",
+        lambda n: _text("a" * n, 'font-size="1000000px"'),
+        2_500,
+        10_000,
+        40,
+    ),
+    ("nested_rotate", lambda n: _text(_nested(n, 'rotate="5"')), 2_500, 10_000, 40),
+    (
+        "nested_text_length",
+        lambda n: _text(_nested(n, 'textLength="50"')),
+        2_500,
+        10_000,
+        40,
+    ),
+    (
+        "nested_stretched_text_length",
+        lambda n: _text(_nested(n, 'textLength="50" lengthAdjust="spacingAndGlyphs"')),
+        2_500,
+        10_000,
+        40,
+    ),
+    (
+        "sibling_stretched_text_length",
+        lambda n: _text(
+            '<tspan textLength="5" lengthAdjust="spacingAndGlyphs">x</tspan>' * n
+        ),
+        2_500,
+        10_000,
+        40,
+    ),
+    (
+        "nested_clipped_tspans",
+        lambda n: _text_page(f'{_CLIP_DEF}<text y="50">{_nested(n, _CLIPPED)}</text>'),
+        2_500,
+        10_000,
+        60,
+    ),
+    (
+        "clip_text_referenced_often",
+        lambda n: _text_page(
+            f'<defs><clipPath id="c"><text y="50">{"a" * n}</text></clipPath></defs>'
+            + '<rect width="9" height="9" clip-path="url(#c)"/>' * 20
+        ),
+        500,
+        2_000,
+        60,
+    ),
+]
+
+
+# tracemalloc makes a traced paint of much text take minutes, so the peak is
+# the process's own, its high-water mark reset after parsing (Linux).
+_TEXT_PEAK_SCRIPT = """
+import sys
+from fastenough import dom, renderer
+
+def status(key):
+    for line in open("/proc/self/status"):
+        if line.startswith(key):
+            return int(line.split()[1]) * 1024
+
+document = dom.parse(sys.stdin.read())
+with open("/proc/self/clear_refs", "w") as f:
+    f.write("5")
+before = status("VmRSS:")
+page = renderer.Page(document, viewport_width=80, viewport_height=80)
+page.paint(renderer.RasterBackend(80, 80))
+print(status("VmHWM:") - before)
+"""
+
+
+def _text_peak_bytes(html: str) -> int:
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the peak is read from /proc")
+    proc = subprocess.run(
+        [sys.executable, "-c", _TEXT_PEAK_SCRIPT],
+        input=html,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    )
+    return int(proc.stdout)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("make_html", "small_n", "large_n", "peak_mib"),
+    [case[1:] for case in _TEXT_CASES],
+    ids=[case[0] for case in _TEXT_CASES],
+)
+def test_hostile_svg_text_scaling_and_memory(
+    make_html, small_n: int, large_n: int, peak_mib: int
+) -> None:
+    times = []
+    docs = [dom.parse(make_html(n)) for n in (small_n, large_n)]
+    for doc in docs:
+        gc.collect()
+        t0 = time.perf_counter()
+        page = renderer.Page(doc, viewport_width=80, viewport_height=80)
+        page.paint(renderer.RasterBackend(80, 80))
+        times.append((time.perf_counter() - t0) * 1000.0)
+    small_ms, large_ms = times
+    assert large_ms < 40_000.0
+    assert large_ms < max(small_ms, 100.0) * 6.5
+
+    assert _text_peak_bytes(make_html(large_n)) < peak_mib * 1024 * 1024

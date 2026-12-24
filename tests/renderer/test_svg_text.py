@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import math
 
 import pytest
 
@@ -191,6 +192,7 @@ def test_svg_text_baselines_and_baseline_shift(sys_fonts: SystemFontSource) -> N
       <text x="60" y="60" dominant-baseline="middle">H</text>
       <text x="110" y="60" dominant-baseline="hanging">H</text>
       <text x="160" y="60" dominant-baseline="ideographic">H</text>
+      <text x="300" y="60" dominant-baseline="mathematical">H</text>
       <text x="210" y="60">H<tspan baseline-shift="sub" font-size="20">2</tspan><tspan baseline-shift="super" font-size="20">3</tspan></text>
     </svg></body>"""
     rgba = _render_rgba(html, 420, 120, fonts=sys_fonts)
@@ -210,6 +212,9 @@ def test_svg_text_baselines_and_baseline_shift(sys_fonts: SystemFontSource) -> N
     y_mid = y_range(60, 95)
     y_hang = y_range(110, 145)
     y_ideo = y_range(160, 195)
+    y_math = y_range(300, 335)
+    # mathematical sits half the ascent down, between middle and hanging
+    assert y_mid[0] < y_math[0] < y_hang[0]
     # ideographic < alphabetic < middle < hanging (top-to-bottom order)
     assert y_ideo[0] < y_alpha[0] < y_mid[0] < y_hang[0]
     assert y_ideo[1] < y_alpha[1] < y_mid[1] < y_hang[1]
@@ -469,3 +474,81 @@ def test_svg_image_document_renders_text(sys_fonts: SystemFontSource) -> None:
         ]
         assert img_red
         assert bg_red
+
+
+def test_svg_text_innermost_rotate_wins_and_repeats_its_last_value() -> None:
+    html = """<body style="margin:0"><svg width="200" height="60">
+      <text y="40" rotate="1 2">a<tspan rotate="30">bc</tspan>de</text></svg></body>"""
+    page = renderer.Page(dom.parse(html), viewport_width=200, viewport_height=60)
+    angles = [
+        round(math.degrees(math.atan2(c.transform.b, c.transform.a)))
+        for c in page.display_list()
+        if isinstance(c, DrawPath)
+    ]
+    # The outer list still counts the characters of the <tspan>.
+    assert angles == [1, 30, 30, 2, 2]
+
+
+def test_html_clip_path_with_text_uses_the_page_fonts(
+    sys_fonts: SystemFontSource,
+) -> None:
+    def painted(fonts: SystemFontSource | None) -> bytes:
+        html = """<body style="margin:0;background:#fff">
+          <svg width="0" height="0"><defs><clipPath id="c">
+            <text x="0" y="50" font-family="Liberation Serif" font-size="60">Wg</text>
+          </clipPath></defs></svg>
+          <div style="width:100px;height:60px;background:#000;clip-path:url(#c)"></div>
+          </body>"""
+        return _render_rgba(html, 120, 80, fonts=fonts)
+
+    matched = painted(sys_fonts)
+    assert matched != painted(None)
+    # Outlines are anti-aliased; the bitmap font has only two colours.
+    assert any(0 < matched[i] < 255 for i in range(0, len(matched), 4))
+
+
+def test_svg_text_length_stops_after_its_budget() -> None:
+    def xs(spans: int) -> list[float]:
+        opens = '<tspan textLength="500">ab' * spans
+        html = f"""<body><svg width="80" height="40"><text y="30">{opens}
+          {"</tspan>" * spans}</text></svg></body>"""
+        page = renderer.Page(dom.parse(html), viewport_width=80, viewport_height=40)
+        return [c.transform.e for c in page.display_list() if isinstance(c, DrawPath)]
+
+    # Within the budget the outermost span has the final say on its length.
+    near = xs(3)
+    assert near[-1] - near[0] == pytest.approx(500, abs=20)
+    # Past it, outer spans keep their natural length, and painting still ends.
+    far = xs(3000)
+    assert len(far) == 6000
+    assert far[-1] - far[0] > 500
+
+
+def test_svg_text_nested_text_length_counts_an_inner_span_as_one(
+    sys_fonts: SystemFontSource,
+) -> None:
+    html = """<body style="margin:0"><svg width="500" height="60"
+      style="font:30px Liberation Sans"><text x="10" y="40">A<tspan textLength="240">BC<tspan
+      textLength="100">DE</tspan>F</tspan>Z</text></svg></body>"""
+    page = renderer.Page(
+        dom.parse(html), viewport_width=500, viewport_height=60, fonts=sys_fonts
+    )
+    xs = [c.transform.e for c in page.display_list() if isinstance(c, DrawPath)]
+    # getStartPositionOfChar of Chrome 158.
+    assert xs == pytest.approx(
+        [10, 30.02, 57.26, 86.15, 173.36, 251.69, 277.24], abs=0.5
+    )
+
+
+def test_svg_text_paint_order_can_return_to_the_outer_order_inside_a_tspan() -> None:
+    html = """<body style="margin:0"><svg width="100" height="40"><text y="30"
+      stroke="red"><tspan paint-order="stroke">a<tspan paint-order="fill">b</tspan>
+      </tspan></text></svg></body>"""
+    page = renderer.Page(dom.parse(html), viewport_width=100, viewport_height=40)
+    stages = [
+        "fill" if c.stroke is None else "stroke"
+        for c in page.display_list()
+        if isinstance(c, DrawPath)
+    ]
+    # "a" strokes first, "b" fills first.
+    assert stages[:4] == ["stroke", "fill", "fill", "stroke"]

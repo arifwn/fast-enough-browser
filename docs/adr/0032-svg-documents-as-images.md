@@ -26,4 +26,4 @@ Because `ImageDecoder.decode` ([ADR 0019](0019-replaceable-components-and-image-
 
 - `ImageDecoder` and `decode_image` stay fixed-pixel per [ADR 0019](0019-replaceable-components-and-image-decoders.md); `Page` only treats `image/svg+xml` as natively supported in `<picture>`/`srcset` (`_sources.py`) and `image-set()`, while `decode_image(svg_bytes)` without a caller SVG decoder continues to raise `UnsupportedImageError`.
 - Existing `DisplayList` transforms, rounded clips, `DrawTextClip`, and tiled background logic apply to SVG images without duplicating layout or painting code.
-- SVG image gaps follow inline SVG (`renderer.svg`): gradients/patterns, `clip-path`, `mask`, filters, and `<text>` inside SVG files wait for step 6i.
+- SVG image gaps follow inline SVG (`renderer.svg`): patterns, `mask` and filters. Gradients and `clip-path` came with step 6i-1, and `<text>` with step 6i-2 ([ADR 0038](0038-svg-text.md), including which fonts an SVG image gets).

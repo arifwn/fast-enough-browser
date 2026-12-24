@@ -1358,3 +1358,48 @@ def test_svg_group_opacity_cancel_at_every_report(make_events, every_report, err
                 call()
         events.finish()
         assert outcome(page) == expected, n
+
+
+_SVG_TEXT_CANCEL_HTML = (
+    "<body style='margin:0'>"
+    "<svg width='80' height='40' viewBox='0 0 80 40'>"
+    "<defs>"
+    "<linearGradient id='tg'><stop offset='0' stop-color='red'/>"
+    "<stop offset='1' stop-color='blue'/></linearGradient>"
+    "<clipPath id='tcp'><text x='4' y='36' font-size='24'>CLIP</text></clipPath>"
+    "</defs>"
+    "<text x='4 16 28' y='20' rotate='5 10' textLength='60' fill='url(#tg)' "
+    "stroke='#111'>Hi <tspan dx='2' opacity='0.8' clip-path='url(#tcp)'>SVG</tspan>"
+    "</text>"
+    "<rect y='20' width='80' height='20' fill='green' clip-path='url(#tcp)'/>"
+    "<g clip-path='url(#tcp)'><text y='30' transform='rotate(3)'>ab</text></g>"
+    "</svg>"
+    "<div style='width:40px;height:10px;background:red;clip-path:url(#tcp)'></div>"
+    "</body>"
+)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_svg_text_cancel_at_every_report(make_events, every_report, error):
+    expected = outcome(make_page(_SVG_TEXT_CANCEL_HTML))
+    all_events = make_events()
+    page = make_page(_SVG_TEXT_CANCEL_HTML, all_events)
+    for call in run_steps(page):
+        call()
+    total = len(all_events.finish())
+    cancelled_at = set()
+    for n in range(1, total + 1):
+        events = make_events(n, error)
+        page = make_page(_SVG_TEXT_CANCEL_HTML, events)
+        for call in run_steps(page):
+            try:
+                call()
+            except error as caught:
+                assert caught is events.raised  # noqa: PT017
+                last = events.events[-1]
+                cancelled_at.add((last.phase, last.work))
+                call()
+        events.finish()
+        assert outcome(page) == expected, n
+    assert ("step", "paint") in cancelled_at

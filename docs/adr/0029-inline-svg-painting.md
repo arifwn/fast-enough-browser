@@ -19,4 +19,4 @@ CSS step 6e-1 added SVG 2 presentation properties, presentational hints, `d` pat
 
 - `DisplayList` commands and `RasterBackend`'s `PathRasterizer` contract remain unchanged; `RasterBackend._command_bounds` adds `DrawPath` bounds so opacity groups and transformed layers containing SVG stay tightly sized.
 - `css` requires no changes for 6e-2: `StyleResolver.cascaded_values` distinguishes unset SVG child `transform-origin` (`0 0`) and unset `<symbol>` `overflow` (`hidden`) from explicit/CSS-initial declarations without altering the user-agent stylesheet.
-- Gradients, patterns, `clip-path`, `mask`, filters, `<text>`, group `opacity` on `<g>`, markers and `<foreignObject>` content remain out of scope until step 6i (`url()` paints fall back to their fallback colour or `none`).
+- Patterns, `mask`, filters, markers and `<foreignObject>` content remain out of scope (their `url()` paints fall back to their fallback colour or `none`). Gradients, `clip-path` and group `opacity` came with [ADR 0034](0034-svg-gradients-clip-paths-and-opacity.md), and `<text>` with [ADR 0038](0038-svg-text.md).

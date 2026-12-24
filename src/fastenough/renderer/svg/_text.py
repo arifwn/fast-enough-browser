@@ -5,7 +5,9 @@ from __future__ import annotations
 import math
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -52,6 +54,63 @@ _ZERO_WIDTH_ALL_CATS = frozenset({"Mn", "Me", "Cf"})
 _HUGE_COORD = 1e15
 _BMP_PATH_CACHE_CAP = 4096
 _BMP_PATH_CACHE: OrderedDict[tuple[int, int, bool], Path] = OrderedDict()
+# Glyph visits ``textLength`` may spend on one ``<text>``: nested spans each
+# walk their own range, so without a bound 10,000 of them over 10,000
+# characters cost 100,000,000. Spans past the budget keep their natural length.
+_TEXT_LENGTH_MIN_BUDGET = 1_000_000
+_TEXT_LENGTH_BUDGET_PER_CHAR = 8
+
+
+@dataclass(slots=True)
+class _TextPass:
+    """What one paint of a tree shares between the ``<text>`` it lays out."""
+
+    work: Any
+    layouts: dict[tuple[int, float, float, float, int], tuple[Any, Any, Any]]
+
+
+_PASS: ContextVar[_TextPass | None] = ContextVar("svg_text_pass", default=None)
+
+
+@contextmanager
+def text_pass(work: Any = None) -> Iterator[None]:
+    """Share text layouts and ``work`` until the block ends; nests harmlessly.
+
+    A ``<clipPath>`` with text is laid out once however many elements refer to
+    it, and its layout reports through ``work``.
+    """
+    if _PASS.get() is not None:
+        yield
+        return
+    token = _PASS.set(_TextPass(work, {}))
+    try:
+        yield
+    finally:
+        _PASS.reset(token)
+
+
+def _cached_layout(
+    text_node: SvgText,
+    uvw: float,
+    uvh: float,
+    root_fs: float,
+    measurer: Any,
+) -> tuple[list[_GlyphPlacement], Rect]:
+    """``_layout_svg_text`` once per pass. The glyphs must not be changed."""
+    state = _PASS.get()
+    if state is None:
+        glyphs, bbox, _ = _layout_svg_text(text_node, uvw, uvh, root_fs, measurer)
+        return glyphs, bbox
+    key = (id(text_node), uvw, uvh, root_fs, id(measurer))
+    entry = state.layouts.get(key)
+    if entry is None:
+        glyphs, bbox, _ = _layout_svg_text(
+            text_node, uvw, uvh, root_fs, measurer, state.work
+        )
+        # The node and the measurer are kept so that their ids stay theirs.
+        entry = (glyphs, bbox, (text_node, measurer))
+        state.layouts[key] = entry
+    return entry[0], entry[1]
 
 
 @dataclass(slots=True)
@@ -59,13 +118,13 @@ class _SpanRecord:
     node: SvgText | SvgTextSpan
     start: int
     end: int
+    parent: int
 
 
 @dataclass(slots=True)
 class _GlyphPlacement:
     char: str
     is_mark: bool
-    dx_internal: float
     style: Mapping[str, Any]
     span_idx: int
     x: float
@@ -113,7 +172,8 @@ def _baseline_keyword_offset(
 
     Measured against Chrome 158 (Blink): ``text-top`` and ``text-bottom`` stay
     at ``0.0`` while ``text-before-edge`` / ``text-after-edge`` shift by
-    ``+ascent`` / ``-descent``.
+    ``+ascent`` / ``-descent``. ``hanging`` is 0.8 and ``mathematical`` 0.5 of
+    the ascent.
     """
     if keyword == "middle":
         return 0.5 * x_height
@@ -121,6 +181,8 @@ def _baseline_keyword_offset(
         return 0.5 * (ascent - descent)
     if keyword == "hanging":
         return 0.8 * ascent
+    if keyword == "mathematical":
+        return 0.5 * ascent
     if keyword in ("ideographic", "text-after-edge"):
         return -descent
     if keyword == "text-before-edge":
@@ -221,6 +283,41 @@ def _resolve_char_font(
     return None, 0, 0.0, False, None
 
 
+def _resolve_rotations(
+    spans: list[_SpanRecord], rot_arr: list[float], tick: Any
+) -> None:
+    """Give each character the ``rotate`` of its innermost span that has a list.
+
+    A list's last value repeats to the end of its span. Spans are walked from
+    the last, so descendants come first and every character is written once:
+    ``skip`` jumps over those already written.
+    """
+    skip = list(range(len(rot_arr) + 1))
+
+    def _next(i: int) -> int:
+        root = i
+        while skip[root] != root:
+            root = skip[root]
+        while skip[i] != root:
+            skip[i], i = root, skip[i]
+        return root
+
+    for rec in reversed(spans):
+        rlist = rec.node.rotate
+        if not rlist:
+            continue
+        rlen = len(rlist)
+        last = rlist[-1]
+        i = _next(rec.start)
+        while i < rec.end:
+            if tick is not None and not i & 4095:
+                tick()
+            j = i - rec.start
+            rot_arr[i] = rlist[j] if j < rlen else last
+            skip[i] = i + 1
+            i = _next(i + 1)
+
+
 def _layout_svg_text(
     text_node: SvgText,
     uvw: float,
@@ -256,7 +353,7 @@ def _layout_svg_text(
         return _baseline_shift_offset(st, fs, root_fs, asc, desc)
 
     prev_collapsible_space = False
-    stack: list[Any] = [("span", text_node, 0.0)]
+    stack: list[Any] = [("span", text_node, 0.0, -1)]
 
     while stack:
         frame = stack.pop()
@@ -265,9 +362,9 @@ def _layout_svg_text(
             spans[frame[1]].end = len(chars)
             continue
         if kind == "span":
-            _, node, parent_bs = frame
+            _, node, parent_bs, parent_idx = frame
             sidx = len(spans)
-            spans.append(_SpanRecord(node, len(chars), len(chars)))
+            spans.append(_SpanRecord(node, len(chars), len(chars), parent_idx))
             cur_bs = parent_bs + _node_bs(node.style)
             collapse = node.style["white-space-collapse"] in (
                 "collapse",
@@ -278,7 +375,7 @@ def _layout_svg_text(
                 if isinstance(child, str):
                     stack.append(("text", child, sidx, cur_bs, collapse))
                 else:
-                    stack.append(("span", child, cur_bs))
+                    stack.append(("span", child, cur_bs, sidx))
             continue
 
         # kind == "text"
@@ -347,6 +444,8 @@ def _layout_svg_text(
     y_arr[0] = 0.0
 
     for rec in spans:
+        if tick is not None:
+            tick()
         s, e = rec.start, rec.end
         if s >= e:
             continue
@@ -381,14 +480,8 @@ def _layout_svg_text(
                 dy_arr[s + j] = resolve_length(
                     node.dy[j], uvh, font_size=fs, root_font_size=root_fs
                 )
-        if node.rotate:
-            rlist = node.rotate
-            rlen = len(rlist)
-            last_r = rlist[-1]
-            for j in range(span_len):
-                if tick is not None and not j & 4095:
-                    tick()
-                rot_arr[s + j] = rlist[j] if j < rlen else last_r
+
+    _resolve_rotations(spans, rot_arr, tick)
 
     # Step 3: Measure glyphs, positions, baselines, kerning, spacing.
     glyphs: list[_GlyphPlacement] = []
@@ -406,6 +499,10 @@ def _layout_svg_text(
         tuple[int, int, int], tuple[VectorFont | None, int, float, bool]
     ] = {}
     spacing_cache: dict[int, tuple[float, float]] = {}
+    metrics_cache: dict[
+        tuple[int, int], tuple[float, float, float, BitmapFont | None, int]
+    ] = {}
+    adv_cache: dict[tuple[int, str], float] = {}
 
     for i, ch in enumerate(chars):
         if tick is not None and not i & 4095:
@@ -430,12 +527,19 @@ def _layout_svg_text(
             ch, style, measurer, base_match, is_mark, local_font_cache
         )
 
-        bmp_font: BitmapFont | None = None
-        bmp_scale = 1
-        if is_bmp:
-            bmp_font, bmp_scale = measurer.font_and_scale(style)
+        mkey = (id(style), id(vf))
+        m_entry = metrics_cache.get(mkey)
+        if m_entry is None:
+            bmp_font_v: BitmapFont | None = None
+            bmp_scale_v = 1
+            if is_bmp:
+                bmp_font_v, bmp_scale_v = measurer.font_and_scale(style)
+            asc, desc, xh = _font_metrics_for(style, fs, measurer, vf)
+            m_entry = (asc, desc, xh, bmp_font_v, bmp_scale_v)
+            if len(metrics_cache) < 4096:
+                metrics_cache[mkey] = m_entry
+        asc, desc, xh, bmp_font, bmp_scale = m_entry
 
-        asc, desc, xh = _font_metrics_for(style, fs, measurer, vf)
         ab = style["alignment-baseline"]
         bl_kw = style["dominant-baseline"] if ab == "auto" else ab
         bl_off = _baseline_keyword_offset(bl_kw, asc, desc, xh) + bs_off
@@ -449,7 +553,6 @@ def _layout_svg_text(
             spacing_cache[id(style)] = sp
         letter_sp, word_sp = sp
 
-        dx_int = 0.0
         if not is_mark:
             has_x = x_arr[i] is not None
             has_y = y_arr[i] is not None
@@ -489,7 +592,13 @@ def _layout_svg_text(
             if is_zw:
                 adv = 0.0
             else:
-                adv = measurer.measure_width(ch, style)
+                akey = (id(style), ch)
+                cached_adv = adv_cache.get(akey)
+                if cached_adv is None:
+                    cached_adv = measurer.measure_width(ch, style)
+                    if len(adv_cache) < 4096:
+                        adv_cache[akey] = cached_adv
+                adv = cached_adv
 
         if not is_zw:
             adv += letter_sp
@@ -506,7 +615,6 @@ def _layout_svg_text(
             _GlyphPlacement(
                 char=ch,
                 is_mark=is_mark,
-                dx_internal=dx_int,
                 style=style,
                 span_idx=sidx,
                 x=gx,
@@ -540,25 +648,38 @@ def _layout_svg_text(
             next_cs = chunk_starts[cs_ptr] if cs_ptr < len(chunk_starts) else n_chars
         chunk_of_char[i] = c_idx
 
+    budget = max(_TEXT_LENGTH_MIN_BUDGET, _TEXT_LENGTH_BUDGET_PER_CHAR * n_chars)
+    # Characters that an ancestor's textLength moves as part of one unit: all
+    # but the first of a descendant that has its own (as Chrome 158 does).
+    absorbed = bytearray(n_chars)
     for rec in reversed(spans):
+        if tick is not None:
+            tick()
         node = rec.node
         if node.text_length is None:
             continue
         s, e = rec.start, rec.end
-        if s >= e:
+        if s >= e or budget <= 0:
             continue
+        budget -= e - s
         fs = float(node.style["font-size"])
         target_len = resolve_length(
             node.text_length, uvw, font_size=fs, root_font_size=root_fs
         )
         if not math.isfinite(target_len) or target_len <= 0.0:
             continue
-        actual_len = glyphs[s].advance
-        for k in range(s + 1, e):
-            g = glyphs[k]
-            actual_len += g.advance
-            if chunk_of_char[k] == chunk_of_char[k - 1]:
-                actual_len += g.dx_internal
+        # Sum natural sub-chunk lengths inside [s, e) (includes advances, internal dx, and kerning).
+        actual_len = 0.0
+        sub_s = s
+        while sub_s < e:
+            cur_c = chunk_of_char[sub_s]
+            sub_e = sub_s + 1
+            while sub_e < e and chunk_of_char[sub_e] == cur_c:
+                sub_e += 1
+            actual_len += (
+                glyphs[sub_e - 1].x + glyphs[sub_e - 1].advance - glyphs[sub_s].x
+            )
+            sub_s = sub_e
         if not math.isfinite(actual_len):
             continue
         if node.length_adjust == "spacingAndGlyphs":
@@ -577,11 +698,16 @@ def _layout_svg_text(
                 if chunk_of_char[k] != last_chunk:
                     break
                 glyphs[k].x += shift_after
+                budget -= 1
+            absorbed[s + 1 : e] = b"\x01" * (e - s - 1)
         else:
-            n_base = sum(1 for k in range(s, e) if not glyphs[k].is_mark)
-            if n_base <= 1:
+            n_units = sum(
+                1 for k in range(s, e) if not glyphs[k].is_mark and not absorbed[k]
+            )
+            if n_units <= 1:
+                absorbed[s + 1 : e] = b"\x01" * (e - s - 1)
                 continue
-            delta = (target_len - actual_len) / (n_base - 1)
+            delta = (target_len - actual_len) / (n_units - 1)
             accum = 0.0
             cur_chunk = chunk_of_char[s]
             for k in range(s, e):
@@ -589,15 +715,19 @@ def _layout_svg_text(
                     accum = 0.0
                     cur_chunk = chunk_of_char[k]
                 glyphs[k].x += accum
-                if not glyphs[k].is_mark:
+                if not glyphs[k].is_mark and not absorbed[k]:
                     accum += delta
             for k in range(e, n_chars):
                 if chunk_of_char[k] != cur_chunk:
                     break
                 glyphs[k].x += accum
+                budget -= 1
+            absorbed[s + 1 : e] = b"\x01" * (e - s - 1)
 
     # Step 5: Apply text-anchor per chunk.
     for ci, cs in enumerate(chunk_starts):
+        if tick is not None and not ci & 1023:
+            tick()
         ce = chunk_starts[ci + 1] if ci + 1 < len(chunk_starts) else n_chars
         mode = chunk_modes[ci]
         if mode == "start" or cs >= ce:
@@ -619,7 +749,9 @@ def _layout_svg_text(
     # Step 6: Compute Chrome-matching <text> bounding box (union of character em-boxes).
     min_x = min_y = math.inf
     max_x = max_y = -math.inf
-    for g in glyphs:
+    for gi, g in enumerate(glyphs):
+        if tick is not None and not gi & 1023:
+            tick()
         top = g.baseline_y - g.ascent
         bot = g.baseline_y + g.descent
         x0, x1 = g.x, g.x + g.advance
@@ -658,8 +790,8 @@ def text_fill_bbox(
     work: Any = None,
 ) -> Rect:
     """Return the local-space fill bounding box of ``text_node``."""
-    _, bbox, _ = _layout_svg_text(text_node, uvw, uvh, root_fs, measurer, work)
-    return bbox
+    with text_pass(work):
+        return _cached_layout(text_node, uvw, uvh, root_fs, measurer)[1]
 
 
 def _glyph_outline_and_transforms(
@@ -692,9 +824,12 @@ def _glyph_outline_and_transforms(
 
     if not path:
         return None, Transform(), Transform()
-    rot_t = Transform.rotate(g.rotate) if g.rotate else Transform()
-    scale_t = Transform.scale(g.scale_x, 1.0) if g.scale_x != 1.0 else Transform()
-    pos_t = Transform.translate(g.x, g.baseline_y) @ rot_t @ scale_t
+    if g.rotate == 0.0 and g.scale_x == 1.0:
+        pos_t = Transform(1.0, 0.0, 0.0, 1.0, g.x, g.baseline_y)
+    else:
+        rot_t = Transform.rotate(g.rotate) if g.rotate else Transform()
+        scale_t = Transform.scale(g.scale_x, 1.0) if g.scale_x != 1.0 else Transform()
+        pos_t = Transform.translate(g.x, g.baseline_y) @ rot_t @ scale_t
     return path, base_t, pos_t
 
 
@@ -709,7 +844,8 @@ def flatten_svg_text_paths(
     work: Any = None,
 ) -> list[tuple[Path, Transform, str]]:
     """Flatten ``text_node`` inside ``<clipPath>`` into ``(Path, Transform, clip_rule)``."""
-    glyphs, bbox, _ = _layout_svg_text(text_node, uvw, uvh, root_fs, measurer, work)
+    with text_pass(work):
+        glyphs, bbox = _cached_layout(text_node, uvw, uvh, root_fs, measurer)
     if not glyphs:
         return []
     tstyle = text_node.style
@@ -724,7 +860,13 @@ def flatten_svg_text_paths(
     if not text_ctm.is_finite:
         return []
     out: list[tuple[Path, Transform, str]] = []
-    for g in glyphs:
+    state = _PASS.get()
+    if work is None and state is not None:
+        work = state.work
+    tick = None if work is None else work.tick
+    for gi, g in enumerate(glyphs):
+        if tick is not None and not gi & 1023:
+            tick()
         if g.style["visibility"] != "visible":
             continue
         path, base_t, pos_t = _glyph_outline_and_transforms(g, text_ctm)
@@ -791,7 +933,7 @@ def _emit_glyph_stage(
     host_offset: Transform,
     host_offset_inv: Transform,
     measurer: Any,
-    user_path_cache: dict[tuple[int, Transform], Path],
+    user_path_cache: dict[tuple[int, Transform], tuple[Path, Path]],
 ) -> None:
     """Emit either the ``fill`` or ``stroke`` command(s) for one glyph."""
     gstyle = g.style
@@ -823,8 +965,21 @@ def _emit_glyph_stage(
 
     if stage == "fill" and fill_spec is not None:
         fill_rgba, fill_grad = fill_spec
-        glyph_local_t = pos_t @ base_t
-        full_t = text_ctm @ glyph_local_t
+        if pos_t.b == 0.0 and pos_t.c == 0.0 and pos_t.a == 1.0 and pos_t.d == 1.0:
+            glyph_local_t = Transform(
+                base_t.a, base_t.b, base_t.c, base_t.d, pos_t.e, pos_t.f
+            )
+            full_t = Transform(
+                text_ctm.a * base_t.a + text_ctm.c * base_t.b,
+                text_ctm.b * base_t.a + text_ctm.d * base_t.b,
+                text_ctm.a * base_t.c + text_ctm.c * base_t.d,
+                text_ctm.b * base_t.c + text_ctm.d * base_t.d,
+                text_ctm.a * pos_t.e + text_ctm.c * pos_t.f + text_ctm.e,
+                text_ctm.b * pos_t.e + text_ctm.d * pos_t.f + text_ctm.f,
+            )
+        else:
+            glyph_local_t = pos_t @ base_t
+            full_t = text_ctm @ glyph_local_t
         if not full_t.is_finite:
             return
         if fill_grad is not None:
@@ -868,11 +1023,14 @@ def _emit_glyph_stage(
     if stage == "stroke" and stroke_spec is not None and stroke_obj is not None:
         stroke_rgba, stroke_grad = stroke_spec
         ukey = (id(path), base_t)
-        user_path = user_path_cache.get(ukey)
-        if user_path is None:
+        # The entry holds ``path``, so its id cannot be given to another.
+        cached_path = user_path_cache.get(ukey)
+        if cached_path is None:
             user_path = path.transformed(base_t)
             if len(user_path_cache) < 4096:
-                user_path_cache[ukey] = user_path
+                user_path_cache[ukey] = (path, user_path)
+        else:
+            user_path = cached_path[1]
         if not user_path or not user_path.is_finite:
             return
         stroke_ctm = text_ctm @ pos_t
@@ -973,6 +1131,14 @@ def emit_svg_text(
     if host_offset_inv is None:
         host_offset_inv = Transform()
 
+    stroke_boxes: list[Rect] = []
+
+    def _stroke_bbox() -> Rect:
+        # Every clipped <tspan> may ask: walk the glyphs once.
+        if not stroke_boxes:
+            stroke_boxes.append(_text_stroke_bbox(bbox, glyphs, diag, root_fs))
+        return stroke_boxes[0]
+
     n_text_clips = emit_clip_path(
         commands,
         tstyle["clip-path"],
@@ -980,7 +1146,7 @@ def emit_svg_text(
         text_ctm,
         tstyle,
         lambda: bbox,
-        lambda: _text_stroke_bbox(bbox, glyphs, diag, root_fs),
+        _stroke_bbox,
         cur_vb,
         uvw,
         uvh,
@@ -1051,7 +1217,8 @@ def emit_svg_text(
         op = float(st["opacity"])
         cp = st["clip-path"]
         po = svg_paint_order(st)
-        if op < 1.0 or (cp != "none" and cp is not None) or po != root_po:
+        outer_po = svg_paint_order(spans[rec.parent].node.style)
+        if op < 1.0 or (cp != "none" and cp is not None) or po != outer_po:
             span_starts.setdefault(rec.start, []).append(sidx)
             span_ends.setdefault(rec.end, []).append(sidx)
             boundaries.add(rec.start)
@@ -1062,7 +1229,7 @@ def emit_svg_text(
     po_stack: list[tuple[int, tuple[str, ...]]] = [(0, root_po)]
     hidden_depth = 0
     tick = None if work is None else work.tick
-    user_path_cache: dict[tuple[int, Transform], Path] = {}
+    user_path_cache: dict[tuple[int, Transform], tuple[Path, Path]] = {}
 
     for b_idx in range(len(sorted_bounds) - 1):
         seg_start = sorted_bounds[b_idx]
@@ -1097,7 +1264,7 @@ def emit_svg_text(
                     text_ctm,
                     st,
                     lambda: bbox,
-                    lambda: _text_stroke_bbox(bbox, glyphs, diag, root_fs),
+                    _stroke_bbox,
                     cur_vb,
                     uvw,
                     uvh,

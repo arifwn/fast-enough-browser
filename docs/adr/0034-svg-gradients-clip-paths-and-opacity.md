@@ -64,5 +64,5 @@ breaking existing consumers, CSS transforms or memory limits
 - Multi-child `<clipPath>` union is evaluated per pixel as `max` mask coverage
   rather than geometric boolean union, leaving tiny anti-aliased seam attenuation
   when child paths touch exactly edge-to-edge.
-- `<text>` children inside `<clipPath>`, `<pattern>`, `<mask>`, `<filter>` and
-  SVG `<text>` remain deferred to a follow-up step.
+- `<pattern>`, `<mask>` and `<filter>` remain deferred. SVG `<text>`, also
+  inside `<clipPath>`, came with [ADR 0038](0038-svg-text.md).

@@ -43,7 +43,7 @@ from ._gradients import (
 from ._gradients import (
     svg_paint_order as _paint_order,
 )
-from ._text import emit_svg_text, text_fill_bbox
+from ._text import emit_svg_text, text_fill_bbox, text_pass
 from ._tree import SvgGroup, SvgRasterImage, SvgScene, SvgShape, SvgText, SvgViewport
 
 _UNCLIPPED_BOUND = 1e9
@@ -405,6 +405,32 @@ def paint_svg(
     work: Any = None,
 ) -> None:
     """Emit display-list commands for ``scene`` inside ``content_box``."""
+    with text_pass(work):
+        _paint_svg(
+            commands,
+            scene,
+            content_box,
+            style=style,
+            content_radii=content_radii,
+            standalone=standalone,
+            natural_size=natural_size,
+            measurer=measurer,
+            work=work,
+        )
+
+
+def _paint_svg(
+    commands: list[DisplayCommand],
+    scene: SvgScene,
+    content_box: Rect,
+    *,
+    style: Mapping[str, Any] | None,
+    content_radii: Radii | None,
+    standalone: bool,
+    natural_size: NaturalSize | None,
+    measurer: Any,
+    work: Any,
+) -> None:
     vw = content_box.width
     vh = content_box.height
     if vw <= 0.0 or vh <= 0.0:

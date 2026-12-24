@@ -103,6 +103,7 @@ from .layout.text import spacing_width, text_spacing
 from .svg import SvgImage, paint_svg
 from .svg._clips import emit_clip_path
 from .svg._geometry import normalized_diagonal
+from .svg._text import text_pass
 from .vector.transform import Transform
 
 __all__ = ["paint_box_tree"]
@@ -2159,6 +2160,31 @@ def paint_box_tree(
     ``resolution`` in dppx between its resolutions. ``work``
     counts the boxes painted, and lines say that it is still working.
     """
+    # One pass, so that a <clipPath> with text that many elements refer to is
+    # laid out once.
+    with text_pass(work):
+        return _paint_box_tree(
+            root,
+            canvas_size,
+            measurer,
+            image_loader=image_loader,
+            image_types=image_types,
+            resolution=resolution,
+            work=work,
+        )
+
+
+def _paint_box_tree(
+    root: BlockBox,
+    canvas_size: Size,
+    measurer: TextMeasurer,
+    *,
+    image_loader: Callable[[str, str | None], Image | None] | None = None,
+    image_types: Collection[str] = BUILTIN_MIME_TYPES,
+    resolution: float = 1.0,
+    work: _Work | None = None,
+) -> DisplayList:
+    """:func:`paint_box_tree` inside its SVG text pass."""
     images = _ImageSource(
         image_loader or (lambda url, base: None), image_types, resolution, {}
     )
@@ -2580,6 +2606,7 @@ def paint_box_tree(
                         cp_box.height,
                         normalized_diagonal(cp_box.width, cp_box.height),
                         root_font_size,
+                        measurer=measurer,
                     )
                     for _ in range(n_cp):
                         sc_stack.append(("pop_path_clip",))

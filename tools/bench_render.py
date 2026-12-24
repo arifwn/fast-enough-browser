@@ -658,6 +658,42 @@ def _bench_svg() -> None:
     )
 
 
+def _bench_svg_text() -> None:
+    """Step 6i-2: a page with 100 inline SVG labels and wordmarks."""
+    label = (
+        '<svg width="120" height="32" viewBox="0 0 120 32">'
+        '<rect width="120" height="32" rx="6" fill="#1f2937"/>'
+        '<text x="60" y="21" text-anchor="middle" font-size="14" fill="#fff">'
+        'Get <tspan font-weight="bold" fill="#93c5fd">Started</tspan></text></svg>'
+    )
+    wordmark = (
+        '<svg width="120" height="32" viewBox="0 0 120 32">'
+        '<text x="4" y="24" font-size="22" fill="#2563eb" stroke="#1e3a8a" '
+        'stroke-width="0.5" letter-spacing="1">fastenough</text></svg>'
+    )
+    body = (label + wordmark) * 50
+    doc = dom.parse(
+        f"<!doctype html><html><body style='margin:8px'><div>{body}</div></body></html>"
+    )
+    measurer = BitmapFontMeasurer()
+
+    def run_cold() -> renderer.RasterBackend:
+        page = renderer.Page(
+            doc, viewport_width=512.0, viewport_height=512.0, measurer=measurer
+        )
+        buf = renderer.RasterBackend(
+            512, 512, path_rasterizer=renderer.BuiltinPathRasterizer(cache_bytes=0)
+        )
+        page.paint(buf)
+        return buf
+
+    cold_t, _ = _best_of(run_cold)
+    print(
+        f"SVG text:    {cold_t * 1000:7.2f} ms cold "
+        "(100 inline <svg> with <text>, 512x512)"
+    )
+
+
 def _bench_svg_images() -> None:
     """Step 6f: 200 <img> icons from 4 SVG files plus an SVG tiled background."""
     files = {
@@ -1158,6 +1194,8 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"Web fonts:    {web_t * 1000:7.2f} ms (layout, paint and viewport raster; warm source)"
         )
+
+    _bench_svg_text()
 
     if args.profile or layout_t > cascade_t or text_t > cascade_t:
         print("\nProfiling layout + text render:")
