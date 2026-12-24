@@ -370,6 +370,16 @@ class HitIndex:
             return HitResult(element, text, offset, _link_of(element))
         return None
 
+    def elements(self) -> set[int]:
+        """The ``id`` of every element drawn, and of its ancestors."""
+        found: set[int] = set()
+        for entry in self._entries:
+            element = _element_of(entry.box)
+            while element is not None and id(element) not in found:
+                found.add(id(element))
+                element = element.parent_element
+        return found
+
     def rects_of(self, element: Any) -> list[Rect]:
         """The border boxes ``element`` is drawn as, one per line for an inline."""
         rects = []

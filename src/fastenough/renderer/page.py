@@ -17,7 +17,13 @@ from fastenough.utils.url import document_base_url, resolve_url
 from ._data_url import parse_data_url
 from ._terminal_safe import safe_text
 from .boxes import BlockBox, Box, InlineBox, ReplacedBox, build_box_tree
-from .display_list import DisplayList
+from .display_list import (
+    DisplayCommand,
+    DisplayList,
+    FillCanvas,
+    PopTransform,
+    PushTransform,
+)
 from .fonts.bitmap import BitmapFontMeasurer
 from .fonts.matched import MatchingMeasurer
 from .fonts.matching import FontMatcher
@@ -42,6 +48,7 @@ from .images.decoder import BUILTIN_MIME_TYPES
 from .layout.block import layout_block_tree
 from .paint import paint_box_tree
 from .svg import SvgImage, is_svg_bytes, parse_svg_document
+from .vector import Transform
 
 if TYPE_CHECKING:
     from .backends.raster import RasterBackend
@@ -926,13 +933,40 @@ class Page:
         target: RasterBackend,
         scroll_x: float = 0.0,
         scroll_y: float = 0.0,
+        *,
+        scale: float = 1.0,
+        overlay: Sequence[DisplayCommand] = (),
     ) -> None:
-        """Lay out at ``target.width`` and draw onto ``target`` at ``(scroll_x, scroll_y)``."""
-        dl = self.display_list(width=float(target.width))
+        """Lay out at ``target.width`` and draw onto ``target`` at ``(scroll_x, scroll_y)``.
+
+        ``scale`` is device pixels per CSS pixel: the page is laid out at
+        ``target.width / scale`` and drawn that many times larger. ``overlay``
+        is drawn after the page's own commands, in page coordinates (see
+        :func:`~fastenough.renderer.hit.overlay_commands`).
+        """
+        if scale <= 0.0:
+            raise ValueError(f"scale must be positive, got {scale!r}")
+        width = target.width / scale
+        dl = self.display_list(width=width)
         offset = (scroll_x, scroll_y)
+        if overlay or scale != 1.0:
+            commands = [*dl, *overlay]
+            if scale != 1.0:
+                # The canvas background fills the target whatever the scale.
+                first = 1 if commands and type(commands[0]) is FillCanvas else 0
+                matrix = Transform.translate(
+                    -round(scroll_x * scale), -round(scroll_y * scale)
+                ) @ Transform.scale(scale)
+                commands[first:] = [
+                    PushTransform(matrix),
+                    *commands[first:],
+                    PopTransform(),
+                ]
+                offset = (0.0, 0.0)
+            dl = DisplayList(commands)
         own_backend = getattr(type(target), "draw", None) is _raster_draw()
         previous_fonts = None
-        measurer = self._effective_measurer(float(target.width), self.measurer)
+        measurer = self._effective_measurer(width, self.measurer)
         if own_backend and isinstance(measurer, MatchingMeasurer):
             previous_fonts = target._explicit_fonts
             target._explicit_fonts = {

@@ -1,0 +1,1157 @@
+"""One document in the engine: parse it, show it, and take input.
+
+A :class:`PageSession` is made from a response. It produces frames as plain
+data, takes input as plain data and returns plain dictionaries: nothing that
+could not be sent between processes (ADR 0043). It never navigates by itself:
+following a link, submitting a form and ``<meta http-equiv=refresh>`` come back
+as a *navigation request*::
+
+    {"method": "GET", "url": str, "body": bytes | None,
+     "content_type": str | None, "referrer": str}
+
+Coordinates are CSS pixels of the page (``cells=True`` takes columns and rows of
+the text grid). Every input method returns a *reaction*, see
+:meth:`PageSession._reaction`.
+"""
+
+from __future__ import annotations
+
+import base64
+import math
+import re
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from typing import Any
+from urllib.parse import unquote, urldefrag
+
+from fastenough import dom
+from fastenough.css.media import MediaContext
+from fastenough.dom import forms
+from fastenough.renderer import (
+    BUILTIN_DECODERS,
+    CellMeasurer,
+    FontMatcher,
+    FontSource,
+    Page,
+    RasterBackend,
+    Rect,
+    TextBackend,
+    image_urls,
+    overlay_commands,
+)
+from fastenough.utils.microsyntax import parse_non_negative_integer
+from fastenough.utils.progress import ProgressCancelled, ProgressEvent
+from fastenough.utils.resource import mime_charset, mime_essence
+from fastenough.utils.url import document_base_url, resolve_url
+
+__all__ = ["PageSession"]
+
+_HTML = "http://www.w3.org/1999/xhtml"
+_ASCII_WHITESPACE = " \t\n\f\r"
+_TEXT_INPUTS = frozenset(
+    [
+        "text",
+        "search",
+        "url",
+        "tel",
+        "email",
+        "password",
+        "number",
+        "date",
+        "month",
+        "week",
+        "time",
+        "datetime-local",
+    ]
+)
+# The types ``maxlength`` applies to.
+_LIMITED = frozenset(["text", "search", "url", "tel", "email", "password"])
+_BUTTONS = frozenset({"submit", "reset", "button", "image"})
+_ACTIVATABLE = frozenset(
+    {"a", "area", "button", "input", "label", "select", "summary", "textarea"}
+)
+_MAX_PIXELS = 100_000_000
+_REFRESH = re.compile(
+    r"[\t\n\f\r ]*(?P<delay>[0-9]+(?:\.[0-9.]*)?|\.[0-9.]+)"
+    r"(?:(?=[\t\n\f\r ;,])[\t\n\f\r ]*[;,]?[\t\n\f\r ]*(?P<rest>.*))?",
+    re.DOTALL,
+)
+
+
+def _is_html(element: Any, name: str) -> bool:
+    return (
+        getattr(element, "local_name", None) == name and element.namespace_uri == _HTML
+    )
+
+
+def _elements(root: Any) -> Iterator[Any]:
+    stack = list(reversed(root.children))
+    while stack:
+        element = stack.pop()
+        yield element
+        stack.extend(reversed(element.children))
+
+
+def _find_html(document: Any, name: str, attribute: str | None = None) -> Any:
+    for element in _elements(document):
+        if _is_html(element, name) and (
+            attribute is None or element.has_attribute(attribute)
+        ):
+            return element
+    return None
+
+
+def _text_field(element: Any) -> bool:
+    if element is None:
+        return False
+    if _is_html(element, "textarea"):
+        return True
+    return _is_html(element, "input") and forms.control_type(element) in _TEXT_INPUTS
+
+
+class PageSession:
+    """A response, parsed and ready to be shown and used.
+
+    ``headers`` are ``(name, value)`` pairs and ``body`` bytes or an iterable of
+    chunks. ``loader`` fetches subresources (what ``renderer.Page(loader=)``
+    takes) and is asked at most once per URL. HTML is parsed with scripting
+    off, so ``<noscript>`` content shows; other text is shown as plain text and
+    images as a page with one image. ``fonts`` turns on matched fonts.
+    ``width`` and ``height`` are the viewport in CSS pixels until a frame sets
+    another.
+    """
+
+    def __init__(
+        self,
+        url: str,
+        status: int = 200,
+        headers: Sequence[tuple[str, str]] = (),
+        body: bytes | Iterable[bytes] = b"",
+        *,
+        loader: Callable[[str], Any] | None = None,
+        width: float = 1024.0,
+        height: float = 720.0,
+        fonts: FontMatcher | FontSource | None = None,
+        progress: Callable[[ProgressEvent], object] | None = None,
+    ) -> None:
+        self.url = url
+        self.status = status
+        self.headers = [(str(name), str(value)) for name, value in headers]
+        self._loader = loader
+        self._fonts = fonts
+        self._progress = progress
+        self._loaded: dict[str, Any] = {}
+        content_type = next(
+            (v for k, v in self.headers if k.lower() == "content-type"), None
+        )
+        self.content_type = mime_essence(content_type)
+        chunks = (body,) if isinstance(body, (bytes, bytearray)) else body
+        self.document = self._parse(chunks, content_type, progress)
+        base = _find_html(self.document, "base", "href")
+        self.base_url = document_base_url(
+            url, None if base is None else base.get_attribute("href")
+        )
+        # The view: "pixels" or "cells", its size in CSS pixels and, for
+        # cells, the options of the text backend.
+        self._mode = "pixels"
+        self._width = float(width)
+        self._height = float(height)
+        self._cell_options = (80, False, "halfblocks", "grow")
+        self._scroll_x = 0.0
+        self._scroll_y = 0.0
+        self._page: Page | None = None
+        self._grid: Any = None
+        self._focus: Any = None
+        self._focus_shown = True
+        self._pressed: Any = None
+        self._carets: dict[int, int] = {}
+        self._query = ""
+        self._matches: list[Any] | None = None
+        self._current = -1
+        self._fragment: str | None = urldefrag(url).fragment if "#" in url else None
+
+    # Loading
+
+    def _parse(
+        self,
+        chunks: Iterable[bytes],
+        content_type: str | None,
+        progress: Callable[[ProgressEvent], object] | None,
+    ) -> Any:
+        essence = mime_essence(content_type)
+        if essence in (None, "text/html", "application/xhtml+xml"):
+            charset = mime_charset(content_type)
+            parser = dom.Parser(
+                url=self.url,
+                transport_encoding=charset,
+                progress=progress,
+            )
+            for chunk in chunks:
+                parser.feed_bytes(chunk)
+            parser.close()
+            return parser.document
+        data = b"".join(chunks)
+        name = unquote(urldefrag(self.url).url.partition("?")[0].rsplit("/", 1)[-1])
+        if essence.startswith("image/"):
+            document = dom.parse(
+                "<!DOCTYPE html><html><head><title></title></head>"
+                '<body style="margin:0"><img alt="" style="display:block"></body></html>'
+            )
+            image = _find_html(document, "img")
+            source = self.url
+            if len(source) > 2048 or not source.startswith(
+                ("http:", "https:", "file:")
+            ):
+                source = f"data:{essence};base64,{base64.b64encode(data).decode()}"
+            else:
+                self._loaded[source] = (data, essence)
+            image.set_attribute("src", source)
+        else:
+            document = dom.parse("<!DOCTYPE html><title></title><pre></pre>")
+            charset = mime_charset(content_type)
+            parser = dom.parse_bytes(
+                b"<plaintext>" + data,
+                transport_encoding=charset,
+                default_encoding="utf-8",
+            )
+            holder = _find_html(parser, "plaintext")
+            _find_html(document, "pre").append(
+                document.create_text_node(holder.text_content if holder else "")
+            )
+        _find_html(document, "title").append(document.create_text_node(name))
+        return document
+
+    def _load(self, url: str) -> Any:
+        """The loader, remembered: a rebuild must not fetch again."""
+        if url in self._loaded:
+            result = self._loaded[url]
+            if isinstance(result, Exception):
+                raise result
+            return result
+        if self._loader is None:
+            return None
+        try:
+            result = self._loader(url)
+        except ProgressCancelled:
+            raise
+        except Exception as error:
+            self._loaded[url] = error
+            raise
+        self._loaded[url] = result
+        return result
+
+    # The layout
+
+    def _ensure_page(self) -> Page:
+        page = self._page
+        if page is None:
+            with self._unfocused():
+                page = Page(
+                    self.document,
+                    viewport_width=self._width,
+                    viewport_height=self._height,
+                    url=self.url,
+                    loader=self._load,
+                    fonts=self._fonts,
+                    progress=self._progress,
+                )
+            self._page = page
+            self._grid = None
+            self._matches = None
+        return page
+
+    @contextmanager
+    def _unfocused(self) -> Iterator[None]:
+        """Style the page without ``:focus``: focus is drawn as an overlay, and
+        author styles for it are not applied yet (ADR 0043)."""
+        if self._focus is None:
+            yield
+            return
+        dom.set_focused_element(self.document, None)
+        try:
+            yield
+        finally:
+            dom.set_focused_element(
+                self.document, self._focus, visible=self._focus_shown
+            )
+
+    def _dirty(self) -> None:
+        """Something changed what the page looks like: rebuild it when asked."""
+        self._page = None
+        self._grid = None
+        self._matches = None
+
+    def _set_view(self, mode: str, width: float, height: float) -> None:
+        if (width, height) != (self._width, self._height):
+            self._width, self._height = float(width), float(height)
+            self._dirty()
+        if mode != self._mode:
+            self._mode = mode
+            self._matches = None
+
+    def _index(self) -> Any:
+        """The hit index of the layout the last frame drew."""
+        page = self._ensure_page()
+        with self._unfocused():
+            if self._mode == "cells":
+                columns, ascii, images, overflow = self._cell_options
+                measurer = CellMeasurer(ascii=ascii)
+                return page.hit_index(
+                    columns * measurer.cell_width,
+                    measurer=measurer,
+                    force_wrap=overflow == "wrap",
+                    load_images=images != "alt",
+                )
+            return page.hit_index(self._width)
+
+    def _render_grid(self) -> Any:
+        if self._grid is None:
+            columns, ascii, images, overflow = self._cell_options
+            page = self._ensure_page()
+            backend = TextBackend(columns, ascii, overflow, images=images)
+            with self._unfocused():
+                self._grid = backend.render(page)
+        return self._grid
+
+    def _content_size(self) -> tuple[float, float]:
+        if self._mode == "cells":
+            grid = self._render_grid()
+            return grid.width * 8.0, len(grid.rows) * 16.0
+        with self._unfocused():
+            size = self._ensure_page().content_size(self._width)
+        return size.width, size.height
+
+    def _clamp_scroll(self, x: float, y: float) -> None:
+        width, height = self._content_size()
+        self._scroll_x = max(0.0, min(x, width - self._width))
+        self._scroll_y = max(0.0, min(y, height - self._height))
+        if self._mode == "cells":
+            self._scroll_x = round(self._scroll_x / 8.0) * 8.0
+            self._scroll_y = round(self._scroll_y / 16.0) * 16.0
+
+    def _settle(self) -> None:
+        """Apply the URL's fragment, once there is a view to scroll."""
+        if self._fragment is not None:
+            fragment, self._fragment = self._fragment, None
+            self._go_to_fragment(fragment)
+
+    def _overlays(self) -> tuple[list[Rect], list[Rect], list[Rect]]:
+        """The focus ring, the other find matches and the current one."""
+        focus: list[Rect] = []
+        others: list[Rect] = []
+        current: list[Rect] = []
+        if self._focus is not None and self._focus_shown:
+            focus = self._index().rects_of(self._focus)
+        for number, match in enumerate(self._found()):
+            (current if number == self._current else others).extend(match.rects)
+        return focus, others, current
+
+    # Frames
+
+    def frame_pixels(
+        self,
+        width: int,
+        height: int,
+        scroll_x: float | None = None,
+        scroll_y: float | None = None,
+        scale: float = 1.0,
+        *,
+        full_page: bool = False,
+    ) -> dict[str, Any]:
+        """The view as RGBA bytes.
+
+        ``width`` and ``height`` are CSS pixels, ``scale`` device pixels per CSS
+        pixel. ``scroll_x``/``scroll_y`` default to the page's position and are
+        clamped to it. With ``full_page`` the whole page is drawn (laid out for
+        a ``height`` tall viewport).
+        """
+        self._set_view("pixels", float(width), float(height))
+        self._settle()
+        self._clamp_scroll(
+            self._scroll_x if scroll_x is None else scroll_x,
+            self._scroll_y if scroll_y is None else scroll_y,
+        )
+        content_width, content_height = self._content_size()
+        x, y, rows = self._scroll_x, self._scroll_y, float(height)
+        if full_page:
+            x = y = 0.0
+            rows = max(rows, math.ceil(content_height))
+        pixel_width = max(1, round(width * scale))
+        pixel_height = max(1, round(rows * scale))
+        if pixel_width * pixel_height > _MAX_PIXELS:
+            raise ValueError(f"a frame of {pixel_width}x{pixel_height} is too large")
+        backend = RasterBackend(pixel_width, pixel_height)
+        focus, others, current = self._overlays()
+        page = self._ensure_page()
+        with self._unfocused():
+            page.paint(
+                backend,
+                x,
+                y,
+                scale=scale,
+                overlay=overlay_commands(focus, others, current),
+            )
+        return {
+            "width": pixel_width,
+            "height": pixel_height,
+            "scale": scale,
+            "rgba": bytes(backend.rgba),
+            "scroll_x": x,
+            "scroll_y": y,
+            "content_width": content_width,
+            "content_height": content_height,
+        }
+
+    def frame_cells(
+        self,
+        columns: int,
+        rows: int | None = None,
+        scroll_row: int | None = None,
+        *,
+        ascii: bool = False,
+        images: str = "halfblocks",
+        overflow: str = "grow",
+        graphics: bool = False,
+    ) -> dict[str, Any]:
+        """The view as character cells.
+
+        ``rows`` of ``None`` gives the whole page. The result has the keys of
+        :meth:`fastenough.renderer.TextGrid.to_data` (the reference list's
+        links are in ``links``, in document order of their keys), plus
+        ``scroll_row``, ``total_rows`` and, with ``graphics``, ``images`` (the
+        RGBA data of each) and ``placements`` (where each is drawn, for the
+        image protocols). ``images`` is one of ``TextBackend``'s image modes.
+        """
+        options = (columns, ascii, images, overflow)
+        if options != self._cell_options:
+            self._cell_options = options
+            self._grid = None
+            self._matches = None
+        height = 16.0 * rows if rows else 720.0
+        self._set_view("cells", columns * 8.0, height)
+        self._settle()
+        if scroll_row is None:
+            scroll_row = round(self._scroll_y / 16.0)
+        total = len(self._render_grid().rows)
+        start = max(0, min(scroll_row, total - rows)) if rows else 0
+        stop = start + rows if rows else total
+        self._scroll_y = start * 16.0
+        data = self._render_grid().to_data(start, stop)
+        focus, others, current = self._overlays()
+        _reverse(data["rows"], [*focus, *others, *current], start)
+        data["scroll_row"] = start
+        data["total_rows"] = total
+        if graphics:
+            data["images"], data["placements"] = self._placements(start, stop)
+        return data
+
+    def _placements(self, start: int, stop: int) -> tuple[list[Any], list[Any]]:
+        numbers: dict[int, int] = {}
+        pictures: list[dict[str, Any]] = []
+        placements = []
+        for placement in self._render_grid().images:
+            top = max(placement.row, start)
+            bottom = min(placement.row + placement.rows, stop)
+            if bottom <= top:
+                continue
+            image = placement.image
+            number = numbers.get(id(image))
+            if number is None:
+                number = numbers[id(image)] = len(pictures)
+                pictures.append(
+                    {
+                        "width": image.width,
+                        "height": image.height,
+                        "rgba": image.rgba,
+                    }
+                )
+            source = placement.source
+            x, y, width, height = source.x, source.y, source.width, source.height
+            cell = height / placement.rows
+            y += (top - placement.row) * cell
+            height = (bottom - top) * cell
+            placements.append(
+                {
+                    "row": top - start,
+                    "column": placement.column,
+                    "rows": bottom - top,
+                    "columns": placement.columns,
+                    "source": [x, y, width, height],
+                    "image": number,
+                }
+            )
+        return pictures, placements
+
+    # What the page is
+
+    def info(self) -> dict[str, Any]:
+        """``url``, ``title``, ``status`` and ``content_type``."""
+        title = _find_html(self.document, "title")
+        text = "" if title is None else title.child_text_content
+        return {
+            "url": self.url,
+            "title": " ".join(text.split()),
+            "status": self.status,
+            "content_type": self.content_type,
+        }
+
+    def subresources(self) -> list[dict[str, str]]:
+        """The URLs the parsed document asks for, to fetch ahead of time.
+
+        Each is ``{"url": ..., "kind": "style" | "image" | "icon"}``; ``data:``
+        URLs are left out, and so are resources only style sheets name.
+        """
+        found: list[tuple[str, str]] = []
+        for element in _elements(self.document):
+            if element.namespace_uri != _HTML:
+                continue
+            name = element.local_name
+            if name == "link":
+                rel = (element.get_attribute("rel") or "").lower().split()
+                href = element.get_attribute("href")
+                if not href or element.has_attribute("disabled"):
+                    continue
+                if "stylesheet" in rel and "alternate" not in rel:
+                    found.append((href, "style"))
+                elif "icon" in rel:
+                    found.append((href, "icon"))
+            elif name == "input" and forms.control_type(element) == "image":
+                found.append((element.get_attribute("src") or "", "image"))
+            elif name == "video":
+                found.append((element.get_attribute("poster") or "", "image"))
+        types = frozenset(t for d in BUILTIN_DECODERS for t in d.mime_types)
+        media = MediaContext(width=self._width, height=self._height)
+        found += [(url, "image") for url in image_urls(self.document, media, types)]
+        result: dict[str, str] = {}
+        for href, kind in found:
+            href = href.strip(_ASCII_WHITESPACE)
+            if href and not href.startswith("data:"):
+                url = urldefrag(resolve_url(self.base_url, href)).url
+                if not url.startswith("data:"):
+                    result.setdefault(url, kind)
+        return [{"url": url, "kind": kind} for url, kind in result.items()]
+
+    def refresh(self) -> dict[str, Any] | None:
+        """``<meta http-equiv=refresh>``: ``{"delay", "request"}``, or ``None``."""
+        for element in _elements(self.document):
+            if not _is_html(element, "meta"):
+                continue
+            if (element.get_attribute("http-equiv") or "").lower() != "refresh":
+                continue
+            match = _REFRESH.fullmatch(element.get_attribute("content") or "")
+            if match is None:
+                continue
+            delay = float(match["delay"].split(".")[0] or 0)
+            rest = (match["rest"] or "").strip(_ASCII_WHITESPACE)
+            prefix = re.match(r"(?i)url[\t\n\f\r ]*=[\t\n\f\r ]*", rest)
+            if prefix:
+                rest = rest[prefix.end() :]
+            if rest[:1] in ("'", '"'):
+                rest = rest[1:].partition(rest[0])[0]
+            url = resolve_url(self.base_url, rest) if rest else self.url
+            if url.lower().startswith(("javascript:", "data:")):
+                continue
+            return {"delay": delay, "request": self._request("GET", url)}
+        return None
+
+    # Input
+
+    def scroll_to(self, x: float, y: float) -> dict[str, Any]:
+        """Scroll to ``(x, y)`` page CSS pixels, clamped to the page."""
+        self._settle()
+        before = (self._scroll_x, self._scroll_y)
+        self._clamp_scroll(x, y)
+        return self._reaction(changed=before != (self._scroll_x, self._scroll_y))
+
+    def scroll_by(self, dx: float, dy: float) -> dict[str, Any]:
+        """Scroll by CSS pixels (a row is 16 in text mode)."""
+        return self.scroll_to(self._scroll_x + dx, self._scroll_y + dy)
+
+    def _point(self, x: float, y: float, cells: bool) -> tuple[float, float]:
+        return ((x + 0.5) * 8.0, (y + 0.5) * 16.0) if cells else (x, y)
+
+    def _target_of(self, x: float, y: float) -> tuple[Any, Any]:
+        """The hit result and the element that a click there activates."""
+        result = self._index().hit_test(x, y)
+        element = None if result is None else result.element
+        while element is not None and not (
+            element.namespace_uri == _HTML
+            and element.local_name in _ACTIVATABLE
+            and (
+                element.local_name not in ("a", "area") or element.has_attribute("href")
+            )
+        ):
+            element = element.parent_element
+        return result, element
+
+    def pointer_down(
+        self, x: float, y: float, *, cells: bool = False
+    ) -> dict[str, Any]:
+        """A button is pressed at ``(x, y)``: it takes the focus."""
+        _, element = self._target_of(*self._point(x, y, cells))
+        self._pressed = element
+        before = self._focus
+        if element is None or not _is_html(element, "label"):
+            self._set_focus(
+                element if self._focusable(element) else None, visible=False
+            )
+        return self._reaction(changed=before is not self._focus)
+
+    def pointer_up(self, x: float, y: float, *, cells: bool = False) -> dict[str, Any]:
+        """The button is released: activates what it was pressed on."""
+        x, y = self._point(x, y, cells)
+        _, element = self._target_of(x, y)
+        pressed, self._pressed = self._pressed, None
+        if element is None or element is not pressed:
+            return self._reaction()
+        coordinates = (0, 0)
+        if _is_html(element, "input") and forms.control_type(element) == "image":
+            rects = self._index().rects_of(element)
+            if rects:
+                coordinates = (int(x - rects[0].x), int(y - rects[0].y))
+        return self._activate(element, coordinates)
+
+    def pointer_move(
+        self, x: float, y: float, *, cells: bool = False
+    ) -> dict[str, Any]:
+        """The pointer is at ``(x, y)``: says what is there."""
+        result, element = self._target_of(*self._point(x, y, cells))
+        link = None if result is None else result.link
+        cursor = "default"
+        if link is not None or (
+            element is not None
+            and element.local_name in ("button", "select", "summary")
+        ):
+            cursor = "pointer"
+        elif _text_field(element) or (result is not None and result.text is not None):
+            cursor = "text"
+        return self._reaction(
+            hover_link=None if link is None else self._link_url(link), cursor=cursor
+        )
+
+    def key(self, name: str, *, shift: bool = False) -> dict[str, Any]:
+        """A named key: ``Tab``, ``Enter``, ``Escape``, ``" "``, ``Backspace``,
+        ``Delete``, ``Home``, ``End`` or ``ArrowUp``/``Down``/``Left``/``Right``.
+
+        ``handled`` says whether the page used it; if not, the front end may
+        scroll with it.
+        """
+        if name == "Tab":
+            return self.focus_previous() if shift else self.focus_next()
+        element = self._focus
+        if element is None:
+            return self._reaction(handled=False)
+        if name == "Escape":
+            self._set_focus(None)
+            return self._reaction(changed=True)
+        if _text_field(element):
+            return self._edit_key(element, name)
+        local = element.local_name
+        kind = forms.control_type(element) if local in ("input", "button") else local
+        if local == "select":
+            return self._select_key(element, name)
+        if kind in ("checkbox", "radio"):
+            if name == " ":
+                return self._activate(element)
+            if kind == "radio" and name.startswith("Arrow"):
+                return self._move_radio(element, name in ("ArrowDown", "ArrowRight"))
+            if name == "Enter":
+                return self._implicit_submit(element)
+        elif (name == " " and (kind in _BUTTONS or local == "summary")) or (
+            name == "Enter" and self._focusable(element)
+        ):
+            return self._activate(element)
+        return self._reaction(handled=False)
+
+    def text(self, string: str) -> dict[str, Any]:
+        """Type ``string`` into the focused field."""
+        element = self._focus
+        if not _text_field(element):
+            return self.key(" ") if string == " " else self._reaction(handled=False)
+        if element.has_attribute("readonly") or forms.is_disabled(element):
+            return self._reaction()
+        value, caret = self._editing(element)
+        if element.local_name == "input":
+            string = string.replace("\r", "").replace("\n", "")
+        else:
+            string = string.replace("\r\n", "\n").replace("\r", "\n")
+        limit = None
+        if element.local_name == "textarea" or forms.control_type(element) in _LIMITED:
+            limit = parse_non_negative_integer(element.get_attribute("maxlength") or "")
+        if limit is not None:
+            string = string[: max(0, limit - len(value))]
+        if not string:
+            return self._reaction()
+        forms.set_user_value(element, value[:caret] + string + value[caret:])
+        self._carets[id(element)] = caret + len(string)
+        self._dirty()
+        return self._reaction(changed=True)
+
+    def focus_next(self) -> dict[str, Any]:
+        """Focus the next link or control in tab order."""
+        return self._move_focus(1)
+
+    def focus_previous(self) -> dict[str, Any]:
+        """Focus the previous link or control in tab order."""
+        return self._move_focus(-1)
+
+    def activate(self) -> dict[str, Any]:
+        """Do what clicking the focused element does."""
+        if self._focus is None:
+            return self._reaction(handled=False)
+        return self._activate(self._focus)
+
+    def choose(self, index: int) -> dict[str, Any]:
+        """Select option ``index`` of the focused ``<select>``."""
+        element = self._focus
+        if element is None or not _is_html(element, "select"):
+            return self._reaction(handled=False)
+        every = forms.options(element)
+        if not 0 <= index < len(every) or forms.is_disabled(every[index]):
+            return self._reaction()
+        if element.has_attribute("multiple"):
+            forms.set_selected(every[index], not forms.selectedness(every[index]))
+        else:
+            forms.set_selected(every[index], True)
+        self._dirty()
+        return self._reaction(changed=True)
+
+    # Find
+
+    def _found(self) -> list[Any]:
+        if self._matches is None:
+            self._matches = self._index().find(self._query) if self._query else []
+        return self._matches
+
+    def find(self, query: str, *, backwards: bool = False) -> dict[str, Any]:
+        """Highlight every ``query`` and scroll to the first one from the view.
+
+        An empty query ends the search. The reaction has ``matches`` and
+        ``match`` (the current one, or -1).
+        """
+        self._settle()
+        self._query = query
+        self._matches = None
+        matches = self._found()
+        self._current = -1
+        if matches:
+            below = [
+                number
+                for number, match in enumerate(matches)
+                if match.rects[0].y >= self._scroll_y
+            ]
+            self._current = below[0] if below else 0
+            if backwards:
+                self._current = (self._current - 1) % len(matches)
+            self._reveal(matches[self._current].rects[0])
+        return self._reaction(changed=True)
+
+    def find_next(self, *, backwards: bool = False) -> dict[str, Any]:
+        """Go to the next (or previous) match of the current search."""
+        matches = self._found()
+        if not matches:
+            return self._reaction(changed=False)
+        self._current = (self._current + (-1 if backwards else 1)) % len(matches)
+        self._reveal(matches[self._current].rects[0])
+        return self._reaction(changed=True)
+
+    # Internal behaviour
+
+    def _reveal(self, rect: Rect) -> None:
+        """Scroll so that ``rect`` is in view."""
+        x, y = self._scroll_x, self._scroll_y
+        if rect.y < y or rect.bottom > y + self._height:
+            y = rect.y - self._height / 3.0
+        if rect.x < x or rect.right > x + self._width:
+            x = rect.x - self._width / 3.0
+        self._clamp_scroll(x, y)
+
+    def _reaction(
+        self,
+        *,
+        changed: bool = False,
+        navigate: dict[str, Any] | None = None,
+        handled: bool = True,
+        hover_link: str | None = None,
+        cursor: str = "default",
+        options: list[dict[str, Any]] | None = None,
+        message: str | None = None,
+    ) -> dict[str, Any]:
+        """What an input did.
+
+        ``changed``: draw a new frame. ``navigate``: a navigation request.
+        ``handled``: the page used the input. ``hover_link`` and ``cursor``:
+        what the pointer is on. ``options``: the choices of a ``<select>`` to
+        pick from with :meth:`choose`. ``message``: something to show.
+        ``scroll_x``/``scroll_y``/``scroll_row``: the position. ``focus``:
+        ``None``, or ``tag``, ``type``, ``link``, ``value`` and ``caret`` of the
+        focused element. ``matches``/``match``: the find state.
+        """
+        return {
+            "changed": changed,
+            "navigate": navigate,
+            "handled": handled,
+            "hover_link": hover_link,
+            "cursor": cursor,
+            "options": options,
+            "message": message,
+            "scroll_x": self._scroll_x,
+            "scroll_y": self._scroll_y,
+            "scroll_row": round(self._scroll_y / 16.0),
+            "focus": self._describe_focus(),
+            "matches": len(self._matches or ()),
+            "match": self._current if self._matches else -1,
+        }
+
+    def _describe_focus(self) -> dict[str, Any] | None:
+        element = self._focus
+        if element is None:
+            return None
+        local = element.local_name
+        field = _text_field(element)
+        value, caret = self._editing(element) if field else (None, None)
+        return {
+            "tag": local,
+            "type": forms.control_type(element)
+            if local in ("input", "button")
+            else None,
+            "link": self._link_url(element) if local in ("a", "area") else None,
+            "value": value,
+            "caret": caret,
+        }
+
+    def _link_url(self, element: Any) -> str:
+        href = (element.get_attribute("href") or "").strip(_ASCII_WHITESPACE)
+        return resolve_url(self.base_url, href)
+
+    def _request(
+        self,
+        method: str,
+        url: str,
+        body: bytes | None = None,
+        content_type: str | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "method": method,
+            "url": url,
+            "body": body,
+            "content_type": content_type,
+            "referrer": urldefrag(self.url).url,
+        }
+
+    def _focusable(self, element: Any) -> bool:
+        if element is None:
+            return False
+        if element.has_attribute("tabindex"):
+            return True
+        if element.namespace_uri != _HTML:
+            return False
+        name = element.local_name
+        if name in ("a", "area"):
+            return element.has_attribute("href")
+        if name == "input" and forms.control_type(element) == "hidden":
+            return False
+        if name in ("button", "input", "select", "textarea"):
+            return not forms.is_disabled(element)
+        return name == "summary"
+
+    def _set_focus(self, element: Any, *, visible: bool = True) -> None:
+        self._focus = element
+        self._focus_shown = visible or _text_field(element)
+        dom.set_focused_element(self.document, element, visible=self._focus_shown)
+
+    def _tab_order(self) -> list[Any]:
+        shown = self._index().elements()
+        positive: list[tuple[int, int, Any]] = []
+        normal = []
+        for number, element in enumerate(_elements(self.document)):
+            if not self._focusable(element) or id(element) not in shown:
+                continue
+            raw = (element.get_attribute("tabindex") or "").strip(_ASCII_WHITESPACE)
+            try:
+                index = int(raw)
+            except ValueError:
+                index = 0
+            if index > 0:
+                positive.append((index, number, element))
+            elif index == 0:
+                normal.append(element)
+        return [item[2] for item in sorted(positive, key=lambda i: i[:2])] + normal
+
+    def _move_focus(self, step: int) -> dict[str, Any]:
+        self._settle()
+        order = self._tab_order()
+        if not order:
+            return self._reaction(handled=False)
+        at = next((i for i, e in enumerate(order) if e is self._focus), None)
+        if at is None:
+            at = -1 if step > 0 else 0
+        self._set_focus(order[(at + step) % len(order)])
+        rects = self._index().rects_of(self._focus)
+        if rects:
+            self._reveal(rects[0])
+        return self._reaction(changed=True)
+
+    def _editing(self, element: Any) -> tuple[str, int]:
+        """The field's text as typed and the caret, clamped to it."""
+        value = element.control_value()
+        if value is None:
+            value = forms.value(element)
+        caret = self._carets.get(id(element), len(value))
+        return value, max(0, min(caret, len(value)))
+
+    def _edit_key(self, element: Any, name: str) -> dict[str, Any]:
+        value, caret = self._editing(element)
+        area = element.local_name == "textarea"
+        if name == "Enter":
+            return self.text("\n") if area else self._implicit_submit(element)
+        if name in ("Backspace", "Delete"):
+            if element.has_attribute("readonly") or forms.is_disabled(element):
+                return self._reaction()
+            start = caret - 1 if name == "Backspace" else caret
+            if start < 0 or start >= len(value):
+                return self._reaction()
+            forms.set_user_value(element, value[:start] + value[start + 1 :])
+            self._carets[id(element)] = start
+            self._dirty()
+            return self._reaction(changed=True)
+        line = value.rfind("\n", 0, caret) + 1
+        end = value.find("\n", caret)
+        end = len(value) if end < 0 else end
+        if name == "ArrowLeft":
+            caret -= 1
+        elif name == "ArrowRight":
+            caret += 1
+        elif name == "Home":
+            caret = line
+        elif name == "End":
+            caret = end
+        elif area and name == "ArrowUp" and line:
+            above = value.rfind("\n", 0, line - 1) + 1
+            caret = min(above + (caret - line), line - 1)
+        elif area and name == "ArrowDown" and end < len(value):
+            below = value.find("\n", end + 1)
+            below = len(value) if below < 0 else below
+            caret = min(end + 1 + (caret - line), below)
+        elif name == " ":
+            return self.text(" ")
+        else:
+            return self._reaction(handled=False)
+        self._carets[id(element)] = max(0, min(caret, len(value)))
+        return self._reaction()
+
+    def _select_key(self, element: Any, name: str) -> dict[str, Any]:
+        if forms.is_disabled(element):
+            return self._reaction()
+        if name in (" ", "Enter"):
+            return self._activate(element)
+        every = forms.options(element)
+        usable = [i for i, o in enumerate(every) if not forms.is_disabled(o)]
+        chosen = forms.selected_options(element)
+        at = next(
+            (n for n, i in enumerate(usable) if chosen and every[i] is chosen[0]), 0
+        )
+        if name in ("ArrowUp", "ArrowLeft"):
+            at -= 1
+        elif name in ("ArrowDown", "ArrowRight"):
+            at += 1
+        elif name == "Home":
+            at = 0
+        elif name == "End":
+            at = len(usable) - 1
+        else:
+            return self._reaction(handled=False)
+        if not usable:
+            return self._reaction()
+        forms.set_selected(every[usable[max(0, min(at, len(usable) - 1))]], True)
+        self._dirty()
+        return self._reaction(changed=True)
+
+    def _move_radio(self, element: Any, forward: bool) -> dict[str, Any]:
+        group = [e for e in forms.radio_group(element) if not forms.is_disabled(e)]
+        if element not in group:
+            return self._reaction()
+        other = group[(group.index(element) + (1 if forward else -1)) % len(group)]
+        forms.set_checked(other, True)
+        self._set_focus(other)
+        self._dirty()
+        return self._reaction(changed=True)
+
+    def _labelled(self, label: Any) -> Any:
+        wanted = label.get_attribute("for")
+        labelable = (
+            "button",
+            "input",
+            "meter",
+            "output",
+            "progress",
+            "select",
+            "textarea",
+        )
+        pool = _elements(self.document) if wanted is not None else _elements(label)
+        for element in pool:
+            if wanted is not None:
+                if element.get_attribute("id") == wanted:
+                    return element if element.local_name in labelable else None
+            elif element.local_name in labelable:
+                return element
+        return None
+
+    def _activate(
+        self, element: Any, coordinates: tuple[int, int] = (0, 0)
+    ) -> dict[str, Any]:
+        local = element.local_name
+        if element.namespace_uri != _HTML:
+            return self._reaction(handled=False)
+        if local in ("a", "area") and element.has_attribute("href"):
+            return self._follow(self._link_url(element))
+        if local == "label":
+            control = self._labelled(element)
+            if control is None or forms.is_disabled(control):
+                return self._reaction()
+            self._set_focus(control, visible=False)
+            if _text_field(control):
+                return self._reaction(changed=True)
+            reaction = self._activate(control)
+            reaction["changed"] = True
+            return reaction
+        if local in ("button", "input", "select", "textarea") and forms.is_disabled(
+            element
+        ):
+            return self._reaction()
+        if local == "select":
+            return self._reaction(options=self._options(element))
+        if local == "summary":
+            details = element.parent_element
+            if details is None or not _is_html(details, "details"):
+                return self._reaction()
+            if details.has_attribute("open"):
+                details.remove_attribute("open")
+            else:
+                details.set_attribute("open", "")
+            self._dirty()
+            return self._reaction(changed=True)
+        if local not in ("button", "input"):
+            return self._reaction(changed=False)
+        kind = forms.control_type(element)
+        if kind == "checkbox":
+            forms.set_checked(element, not forms.checkedness(element))
+        elif kind == "radio":
+            if forms.checkedness(element):
+                return self._reaction()
+            forms.set_checked(element, True)
+        elif kind in ("submit", "image"):
+            form = forms.form_owner(element)
+            if form is None:
+                return self._reaction()
+            return self._submit(form, element, coordinates)
+        elif kind == "reset":
+            form = forms.form_owner(element)
+            if form is None:
+                return self._reaction()
+            forms.reset(form)
+            self._carets.clear()
+        else:
+            return self._reaction()
+        self._dirty()
+        return self._reaction(changed=True)
+
+    def _options(self, select: Any) -> list[dict[str, Any]]:
+        chosen = {id(option) for option in forms.selected_options(select)}
+        result = []
+        for option in forms.options(select):
+            group = option.parent_element
+            result.append(
+                {
+                    "label": forms.option_label(option),
+                    "selected": id(option) in chosen,
+                    "disabled": forms.is_disabled(option),
+                    "group": group.get_attribute("label")
+                    if _is_html(group, "optgroup")
+                    else None,
+                }
+            )
+        return result
+
+    def _implicit_submit(self, field: Any) -> dict[str, Any]:
+        found = forms.implicit_submission(field)
+        if found is None:
+            return self._reaction()
+        return self._submit(found[0], found[1], (0, 0))
+
+    def _submit(
+        self, form: Any, submitter: Any, coordinates: tuple[int, int]
+    ) -> dict[str, Any]:
+        novalidate = form.has_attribute("novalidate") or (
+            submitter is not None and submitter.has_attribute("formnovalidate")
+        )
+        if not novalidate:
+            invalid = forms.invalid_controls(form)
+            if invalid:
+                self._set_focus(invalid[0])
+                rects = self._index().rects_of(invalid[0])
+                if rects:
+                    self._reveal(rects[0])
+                return self._reaction(
+                    changed=True, message="Fill in this field correctly to submit."
+                )
+        found = forms.submission(
+            form,
+            submitter,
+            document_url=self.url,
+            base_url=self.base_url,
+            coordinates=coordinates,
+        )
+        if found is None:
+            return self._reaction()
+        return self._reaction(
+            navigate=self._request(
+                found.method, found.url, found.body, found.content_type
+            )
+        )
+
+    def _follow(self, url: str) -> dict[str, Any]:
+        if url.lower().startswith("javascript:"):
+            return self._reaction(message="JavaScript is not supported yet.")
+        parts = urldefrag(url)
+        if "#" in url and parts.url == urldefrag(self.url).url:
+            self.url = url
+            self._go_to_fragment(parts.fragment)
+            return self._reaction(changed=True)
+        return self._reaction(navigate=self._request("GET", url))
+
+    def _go_to_fragment(self, fragment: str) -> None:
+        """Set ``:target`` and scroll to it (HTML "scroll to the fragment")."""
+        target = None
+        if fragment:
+            for name in (fragment, unquote(fragment)):
+                for element in _elements(self.document):
+                    if element.get_attribute("id") == name or (
+                        _is_html(element, "a") and element.get_attribute("name") == name
+                    ):
+                        target = element
+                        break
+                if target is not None:
+                    break
+        top = not fragment or (target is None and unquote(fragment).lower() == "top")
+        if dom.target_element(self.document) is not target:
+            dom.set_target_element(self.document, target)
+            self._dirty()
+        if target is not None:
+            rects = self._index().rects_of(target)
+            if rects:
+                self._clamp_scroll(self._scroll_x, rects[0].y)
+        elif top:
+            self._clamp_scroll(0.0, 0.0)
+
+
+def _reverse(rows: list[list[list[Any]]], rects: list[Rect], start: int) -> None:
+    """Set the reverse flag of the cells ``rects`` cover, in grid data."""
+    for rect in rects:
+        c0 = max(0, round(rect.x / 8.0))
+        c1 = max(c0 + 1, round(rect.right / 8.0))
+        r0 = round(rect.y / 16.0) - start
+        r1 = max(r0 + 1, round(rect.bottom / 16.0) - start)
+        for row in rows[max(0, r0) : max(0, r1)]:
+            for column in range(c0, min(c1, len(row))):
+                row[column][3] |= 16

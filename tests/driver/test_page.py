@@ -1,0 +1,371 @@
+"""``driver.page``: the page session, headless."""
+
+import base64
+import json
+
+import pytest
+
+from fastenough import dom
+from fastenough.driver.page import PageSession
+from fastenough.renderer import TextGrid, decode_png, encode_png
+
+URL = "http://h/dir/page"
+
+
+def session(html, url=URL, content_type="text/html; charset=utf-8", **kwargs):
+    return PageSession(
+        url,
+        200,
+        [("Content-Type", content_type)],
+        [html.encode()] if isinstance(html, str) else [html],
+        **kwargs,
+    )
+
+
+def plain(value):
+    """``value`` with bytes replaced, as a message would carry it."""
+    if isinstance(value, bytes):
+        return base64.b64encode(value).decode()
+    if isinstance(value, dict):
+        return {k: plain(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [plain(v) for v in value]
+    return value
+
+
+def checked(value):
+    encoded = plain(value)
+    assert json.loads(json.dumps(encoded)) == encoded
+    return value
+
+
+def text_of(page, columns=40, rows=None, **kwargs):
+    frame = checked(page.frame_cells(columns, rows, **kwargs))
+    return TextGrid.from_data(frame).to_string(references=True)
+
+
+def cell_of(page, word, columns=40, rows=None):
+    grid = TextGrid.from_data(page.frame_cells(columns, rows))
+    for row, line in enumerate(grid.to_string().split("\n")):
+        if word in line:
+            return line.index(word), row
+    raise AssertionError(word)
+
+
+def click(page, word, columns=40, rows=None):
+    column, row = cell_of(page, word, columns, rows)
+    checked(page.pointer_down(column, row, cells=True))
+    return checked(page.pointer_up(column, row, cells=True))
+
+
+def test_info_and_frames():
+    page = session(
+        "<title> A\n title </title><p style='color:red'>Hi <a href=x>there</a>"
+        "<noscript>no script</noscript>"
+    )
+    assert checked(page.info()) == {
+        "url": URL,
+        "title": "A title",
+        "status": 200,
+        "content_type": "text/html",
+    }
+    out = text_of(page)
+    assert "Hi there[1]" in out
+    assert "no script" in out
+    assert "1. http://h/dir/x" in out
+    frame = checked(page.frame_pixels(200, 100, scale=2.0))
+    assert (frame["width"], frame["height"]) == (400, 200)
+    assert len(frame["rgba"]) == 400 * 200 * 4
+
+
+def test_scroll_is_clamped_and_cells_slice_rows():
+    page = session("".join(f"<div>line {i}</div>" for i in range(50)))
+    frame = page.frame_cells(20, 10, 100)
+    assert frame["scroll_row"] == frame["total_rows"] - 10
+    assert len(frame["rows"]) == 10
+    assert page.scroll_to(0, -5)["scroll_row"] == 0
+    assert page.scroll_by(0, 32)["scroll_row"] == 2
+    assert "line 2" in TextGrid.from_data(page.frame_cells(20, 10)).to_string()
+    pixels = page.frame_pixels(100, 100, 0, 1e9)
+    assert pixels["scroll_y"] == pixels["content_height"] - 100
+    assert page.frame_pixels(100, 100, full_page=True)["height"] >= 800
+
+
+def test_link_click_and_fragment():
+    page = session(
+        "<p><a href='other?x=1#f'>go</a> <a href='#far'>jump</a></p>"
+        + "<p>filler</p>" * 40
+        + "<p id=far>far away</p>"
+    )
+    reaction = click(page, "go")
+    assert reaction["navigate"] == {
+        "method": "GET",
+        "url": "http://h/dir/other?x=1#f",
+        "body": None,
+        "content_type": None,
+        "referrer": URL,
+    }
+    reaction = click(page, "jump", rows=10)
+    assert reaction["navigate"] is None
+    assert reaction["scroll_y"] > 100
+    assert page.url.endswith("#far")
+    assert dom.target_element(page.document).get_attribute("id") == "far"
+    assert "far away" in text_of(page, 40, 10)
+
+
+def test_fragment_of_the_url_scrolls_on_first_frame():
+    page = session("<p>x</p>" * 40 + "<a name=end>end</a>", url=URL + "#end")
+    assert page.frame_cells(20, 5)["scroll_row"] > 10
+
+
+def test_tab_order_focus_ring_and_enter():
+    page = session(
+        "<a href=a>one</a> <button tabindex=1 type=button>two</button> "
+        "<a href=c tabindex=-1>skip</a> <span style=display:none><a href=d>no</a>"
+        "</span> <a href=e>three</a>"
+    )
+    page.frame_cells(40)
+    seen = []
+    for _ in range(4):
+        reaction = checked(page.key("Tab"))
+        seen.append((reaction["focus"]["tag"], reaction["focus"]["link"]))
+    assert seen == [
+        ("button", None),
+        ("a", "http://h/dir/a"),
+        ("a", "http://h/dir/e"),
+        ("button", None),
+    ]
+    assert page.focus_previous()["focus"]["link"] == "http://h/dir/e"
+    frame = page.frame_cells(40)
+    assert any(cell[3] & 16 for row in frame["rows"] for cell in row)
+    assert page.key("Enter")["navigate"]["url"] == "http://h/dir/e"
+    assert page.key("Escape")["focus"] is None
+    assert not page.key("ArrowDown")["handled"]
+
+
+def test_typing_and_implicit_submission():
+    page = session(
+        "<form action=/s><input name=q maxlength=6><input type=hidden name=h value=1>"
+        "</form>"
+    )
+    page.frame_cells(40)
+    page.key("Tab")
+    page.text("helloXXX")
+    page.key("Backspace")
+    page.key("Home")
+    page.key("Delete")
+    page.key("ArrowRight")
+    reaction = checked(page.text("a"))
+    assert reaction["focus"]["value"] == "eallo"
+    assert "eallo" in text_of(page)
+    navigate = page.key("Enter")["navigate"]
+    assert navigate["url"] == "http://h/s?q=eallo&h=1"
+
+
+def test_textarea_keys():
+    page = session("<textarea>ab\ncd</textarea>")
+    page.frame_cells(40)
+    page.key("Tab")
+    page.key("ArrowUp")
+    page.key("Home")
+    page.text("X")
+    page.key("End")
+    page.key("Enter")
+    page.key("ArrowDown")
+    assert page.text("Y")["focus"]["value"] == "Xab\n\nYcd"
+
+
+def test_checkboxes_radios_labels_reset_and_post():
+    page = session(
+        "<form method=post action=/p>"
+        "<p><label>agree <input type=checkbox name=c></label></p>"
+        "<p><input type=radio name=r value=1 checked><input type=radio name=r value=2>"
+        "</p><p><button name=b value=go>Send</button> <input type=reset value=Undo>"
+        "</p></form>"
+    )
+    click(page, "agree")
+    assert click(page, "Send")["navigate"]["body"] == b"c=on&r=1&b=go"
+    page.key("Escape")
+    page.focus_next()  # the checkbox
+    page.key(" ")
+    page.focus_next()
+    reaction = page.key("ArrowRight")
+    assert reaction["focus"]["type"] == "radio"
+    navigate = click(page, "Send")["navigate"]
+    assert navigate["method"] == "POST"
+    assert navigate["body"] == b"r=2&b=go"
+    assert navigate["content_type"] == "application/x-www-form-urlencoded"
+    click(page, "Undo")
+    assert click(page, "Send")["navigate"]["body"] == b"r=1&b=go"
+
+
+def test_required_field_blocks_submission():
+    page = session(
+        "<form action=/s><input name=q required><button>Go</button>"
+        "<button formnovalidate>Skip</button></form>"
+    )
+    reaction = click(page, "Go")
+    assert reaction["navigate"] is None
+    assert reaction["message"]
+    assert reaction["focus"]["tag"] == "input"
+    assert click(page, "Skip")["navigate"]["url"] == "http://h/s?q="
+
+
+def test_select_keys_and_choose():
+    page = session(
+        "<form action=/s><select name=s><optgroup label=G><option>a<option disabled>b"
+        "<option>c</optgroup></select></form>"
+    )
+    page.frame_cells(40)
+    page.focus_next()
+    reaction = checked(page.key(" "))
+    assert [o["label"] for o in reaction["options"]] == ["a", "b", "c"]
+    assert reaction["options"][0]["group"] == "G"
+    assert page.key("ArrowDown")["changed"]
+    assert "c" in text_of(page)
+    assert not page.choose(1)["changed"]
+    page.choose(0)
+    assert page.key("End")["changed"]
+
+
+def test_details_summary():
+    page = session("<details><summary>more</summary><p>inside</p></details>")
+    assert "▸ more" in text_of(page)
+    click(page, "more")
+    assert "▾ more" in text_of(page)
+
+
+def test_disabled_controls_do_nothing():
+    page = session(
+        "<form action=/s><input name=q readonly value=v><input type=checkbox disabled>"
+        "<button disabled>No</button></form>"
+    )
+    assert click(page, "No")["navigate"] is None
+    page.focus_next()
+    assert not page.text("x")["changed"]
+    assert not page.key("Backspace")["changed"]
+
+
+def test_find_scrolls_and_highlights():
+    page = session("<p>x</p>" * 30 + "<p>Needle</p>" + "<p>y</p>" * 30 + "needle")
+    page.frame_cells(40, 10)
+    reaction = checked(page.find("needle"))
+    assert (reaction["matches"], reaction["match"]) == (2, 0)
+    first = reaction["scroll_row"]
+    frame = page.frame_cells(40, 10)
+    assert any(cell[3] & 16 for row in frame["rows"] for cell in row)
+    assert page.find_next()["scroll_row"] > first
+    assert page.find_next()["match"] == 0
+    assert page.find_next(backwards=True)["match"] == 1
+    assert page.find("")["matches"] == 0
+    assert page.find("zzz")["match"] == -1
+
+
+def test_subresources():
+    page = session(
+        "<base href=/base/><link rel=stylesheet href=a.css><link rel=icon href=i.png>"
+        "<link rel=stylesheet href=b.css disabled><img src=x.png>"
+        "<img src=y.png srcset='y2.png 2x'><picture><source srcset=p.webp type=image/webp>"
+        "<img src=q.png></picture><img src='data:,x'><input type=image src=btn.png>"
+        "<video poster=v.png></video>"
+    )
+    assert checked(page.subresources()) == [
+        {"url": "http://h/base/a.css", "kind": "style"},
+        {"url": "http://h/base/i.png", "kind": "icon"},
+        {"url": "http://h/base/btn.png", "kind": "image"},
+        {"url": "http://h/base/v.png", "kind": "image"},
+        {"url": "http://h/base/x.png", "kind": "image"},
+        {"url": "http://h/base/y.png", "kind": "image"},
+        {"url": "http://h/base/p.webp", "kind": "image"},
+    ]
+
+
+def test_loader_is_asked_once_and_failures_are_remembered():
+    calls = []
+
+    def loader(url):
+        calls.append(url)
+        if url.endswith("bad.css"):
+            raise OSError("no")
+        return b"p { color: red }"
+
+    page = session(
+        "<link rel=stylesheet href=a.css><link rel=stylesheet href=bad.css>"
+        "<input type=checkbox><p>x</p>",
+        loader=loader,
+    )
+    page.frame_cells(20)
+    page.focus_next()
+    page.key(" ")
+    page.frame_cells(20)
+    assert sorted(calls) == ["http://h/dir/a.css", "http://h/dir/bad.css"]
+
+
+@pytest.mark.parametrize(
+    ("content", "delay", "url"),
+    [
+        ("5", 5.0, URL),
+        ("0; url=next", 0.0, "http://h/dir/next"),
+        ("2;URL='n x'", 2.0, "http://h/dir/n x"),
+        ("1.5, /z", 1.0, "http://h/z"),
+    ],
+)
+def test_meta_refresh(content, delay, url):
+    page = session(f'<meta http-equiv=refresh content="{content}">')
+    found = checked(page.refresh())
+    assert (found["delay"], found["request"]["url"]) == (delay, url)
+
+
+@pytest.mark.parametrize("content", ["", "x", "1x", "0;url=javascript:alert(1)"])
+def test_meta_refresh_ignored(content):
+    assert session(f'<meta http-equiv=refresh content="{content}">').refresh() is None
+
+
+def test_plain_text_and_images():
+    page = session("<b>not bold</b>\n  x", content_type="text/plain")
+    assert "<b>not bold</b>" in text_of(page)
+    png = encode_png(16, 32, bytes((0, 0, 0, 255)) * 512)
+    page = session(png, url="http://h/i.png", content_type="image/png")
+    frame = checked(page.frame_pixels(20, 20))
+    image = decode_png(encode_png(20, 20, frame["rgba"]))
+    assert image.rgba[:4] == bytes((0, 0, 0, 255))
+    cells = checked(page.frame_cells(10, graphics=True))
+    assert cells["placements"][0]["image"] == 0
+    assert cells["images"][0]["width"] == 16
+    assert page.info()["title"] == "i.png"
+
+
+def test_every_public_result_is_plain_data():
+    """Step 3 sends these as messages."""
+    page = session(
+        "<meta http-equiv=refresh content='9'><title>t</title><link rel=stylesheet "
+        "href=a.css><a href=x>link</a> <select><option>o</select> <input>"
+    )
+    calls = {
+        "info": (),
+        "subresources": (),
+        "refresh": (),
+        "frame_pixels": (40, 40),
+        "frame_cells": (20, 5),
+        "scroll_to": (0, 0),
+        "scroll_by": (0, 1),
+        "pointer_down": (1, 1),
+        "pointer_up": (1, 1),
+        "pointer_move": (1, 1),
+        "focus_next": (),
+        "focus_previous": (),
+        "key": ("Tab",),
+        "text": ("a",),
+        "activate": (),
+        "choose": (0,),
+        "find": ("link",),
+        "find_next": (),
+    }
+    public = {
+        name
+        for name, value in vars(PageSession).items()
+        if not name.startswith("_") and callable(value)
+    }
+    assert public == set(calls)
+    for name, arguments in calls.items():
+        checked(getattr(page, name)(*arguments))

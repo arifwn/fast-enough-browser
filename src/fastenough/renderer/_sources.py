@@ -29,6 +29,7 @@ __all__ = [
     "ImageSources",
     "apply_density",
     "corrected_size",
+    "image_urls",
     "parse_srcset",
     "source_size",
 ]
@@ -181,6 +182,33 @@ def apply_density(size: NaturalSize, density: float) -> NaturalSize:
         None if size.height is None else min(size.height / density, _MAX_NATURAL),
         size.ratio,
     )
+
+
+def image_urls(
+    document: Any, context: MediaContext, types: frozenset[str]
+) -> list[str]:
+    """The URL each HTML ``<img>`` of ``document`` shows, as written.
+
+    The choice ``Page`` makes from ``src``, ``srcset``, ``sizes`` and
+    ``<picture>`` for ``context``, for a caller that fetches ahead. Template
+    contents are not searched.
+    """
+    sources = ImageSources(context, types)
+    found = []
+    stack = [document]
+    while stack:
+        element = stack.pop()
+        name = getattr(element, "local_name", None)
+        namespace = getattr(element, "namespace_uri", _HTML_NAMESPACE)
+        if namespace in (None, _HTML_NAMESPACE):
+            if name == "picture":
+                sources.enter_picture(element)
+            elif name == "img":
+                chosen = sources.select(element)
+                if chosen is not None:
+                    found.append(chosen[0])
+        stack.extend(reversed(list(element.element_children())))
+    return found
 
 
 class ImageSources:

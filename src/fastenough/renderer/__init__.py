@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from fastenough.utils.resource import Resource
 
+from ._sources import image_urls
 from .backends.raster import RasterBackend
 from .backends.text import Cell, ImagePlacement, TextBackend, TextGrid, reverse_cells
 from .boxes import (
@@ -208,6 +209,7 @@ __all__ = [
     "decode_png",
     "decode_webp",
     "encode_png",
+    "image_urls",
     "overlay_commands",
     "parse_truetype",
     "reverse_cells",

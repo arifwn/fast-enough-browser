@@ -437,6 +437,83 @@ class TextGrid:
         self.truncated = truncated
         self.images: list[ImagePlacement] = list(images) if images is not None else []
 
+    def to_data(self, start: int = 0, stop: int | None = None) -> dict[str, Any]:
+        """The rows ``start`` to ``stop`` as plain data (without the images).
+
+        Each cell is ``[char, fg, bg, flags, link]``: colours are ``[r, g, b]``
+        or ``None``, ``flags`` adds 1 bold, 2 italic, 4 underline, 8 strike and
+        16 reverse, and ``link`` is a key of ``links`` or 0. The empty cell
+        after a wide character is kept. :meth:`from_data` rebuilds a grid.
+        """
+        keys = self._cell_link_keys
+        rows = []
+        for index in range(start, len(self.rows) if stop is None else stop):
+            if not 0 <= index < len(self.rows):
+                break
+            row = self.rows[index]
+            row_keys = keys[index] if keys else ()
+            rows.append(
+                [
+                    [
+                        cell.char,
+                        None if cell.fg is None else list(cell.fg),
+                        None if cell.bg is None else list(cell.bg),
+                        cell.bold
+                        | cell.italic << 1
+                        | cell.underline << 2
+                        | cell.strike << 3
+                        | cell.reverse << 4,
+                        row_keys[column] if column < len(row_keys) else 0,
+                    ]
+                    for column, cell in enumerate(row)
+                ]
+            )
+        used = {cell[4] for row in rows for cell in row}
+        return {
+            "columns": self.columns,
+            "width": self.width,
+            "truncated": self.truncated,
+            "rows": rows,
+            "links": [
+                [key, url]
+                for key, url in sorted(self._link_urls.items())
+                if key in used
+            ],
+        }
+
+    @classmethod
+    def from_data(cls, data: Mapping[str, Any]) -> TextGrid:
+        """A grid from :meth:`to_data`, to write it out on the other side."""
+        links = dict(data["links"])
+        rows = []
+        keys = []
+        for row in data["rows"]:
+            rows.append(
+                [
+                    Cell(
+                        char,
+                        None if fg is None else tuple(fg),
+                        None if bg is None else tuple(bg),
+                        bool(flags & 1),
+                        bool(flags & 2),
+                        bool(flags & 4),
+                        bool(flags & 8),
+                        links.get(link),
+                        bool(flags & 16),
+                    )
+                    for char, fg, bg, flags, link in row
+                ]
+            )
+            keys.append([cell[4] for cell in row])
+        return cls(
+            rows,
+            data["columns"],
+            cell_link_keys=keys,
+            link_urls=links,
+            width=data["width"],
+            truncated=data["truncated"],
+        )
+
     def to_string(self, references: bool = False) -> str:
         """Render the grid as plain text, trimming trailing spaces and blank rows.
 
