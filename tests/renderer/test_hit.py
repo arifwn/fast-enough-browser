@@ -3,6 +3,7 @@
 import base64
 
 from fastenough import dom
+from fastenough.dom import forms
 from fastenough.renderer import (
     CellMeasurer,
     DisplayList,
@@ -175,3 +176,36 @@ def test_overlays_raster_and_cells():
     reverse_cells(grid, cells)
     assert [c.reverse for c in grid.rows[0][:6]] == [True] * 4 + [False, False]
     assert "\x1b[4;7m" in grid.to_ansi("none")
+
+
+def test_inline_block_beside_a_float_is_searched_once():
+    p = page(
+        "<p><span><b style=float:left>x</b>"
+        "<i style=display:inline-block>word</i></span></p>"
+    )
+    assert len(p.hit_index().find("word")) == 1
+
+
+def test_offsets_survive_changed_and_dropped_characters():
+    p = page("<p id=p style='text-transform:uppercase'>aß\xadb  cd</p>")
+    index = p.hit_index()
+    match = index.find("cd")[0]
+    rect = match.rects[0]
+    result = p.hit_test(rect.x + 1, rect.y + rect.height / 2)
+    assert result.text.data[result.offset :] == "cd"
+
+
+def test_live_control_state_is_drawn():
+    p = page(
+        "<input id=t><textarea id=a>old</textarea><input type=number id=n>"
+        "<input type=password id=w>"
+    )
+    forms.set_value(q(p, "#t"), "typed")
+    forms.set_value(q(p, "#a"), "area")
+    forms.set_user_value(q(p, "#n"), "1.")
+    forms.set_value(q(p, "#w"), "ab")
+    text = TextBackend(columns=80).render(p).to_string()
+    for shown in ("typed", "area", "1.", "**"):
+        assert shown in text
+    assert "old" not in text
+    assert forms.value(q(p, "#n")) == ""

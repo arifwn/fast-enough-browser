@@ -171,6 +171,206 @@ def _raster_draw() -> Callable[..., None]:
     return RasterBackend.draw
 
 
+def _content_size(
+    root: BlockBox, w: float, m: TextMeasurer, viewport_height: float
+) -> Size:
+    """:meth:`Page.content_size` of a layout already made."""
+    max_x = root.border_box.right
+    max_y = root.border_box.bottom
+    if not root.has_stacking and not root.has_abs_pos:
+        stack: list[Box] = [root]
+        while stack:
+            box = stack.pop()
+            if isinstance(box, InlineBox):
+                for child in box.children:
+                    if child.is_float or (
+                        isinstance(child, InlineBox) and child.has_paint_float
+                    ):
+                        stack.append(child)
+                continue
+            max_x = max(max_x, box.border_box.right)
+            max_y = max(max_y, box.border_box.bottom)
+            if isinstance(box, BlockBox):
+                for line in box.lines:
+                    max_x = max(max_x, line.rect.right)
+                    max_y = max(max_y, line.rect.bottom)
+                    for frag in line.fragments:
+                        max_x = max(max_x, frag.rect.right)
+                        if isinstance(frag.box, BlockBox) and frag.box.is_inline_block:
+                            stack.append(frag.box)
+                if box.marker is not None and box.marker.is_outside:
+                    max_x = max(max_x, box.marker.border_box.right)
+                    max_y = max(max_y, box.marker.border_box.bottom)
+                for child in box.children:
+                    if (
+                        (isinstance(child, BlockBox) and not child.is_inline_block)
+                        or (isinstance(child, ReplacedBox) and child.is_block)
+                        or (isinstance(child, InlineBox) and child.has_paint_float)
+                    ):
+                        stack.append(child)
+        return Size(max(0.0, max_x), max(0.0, max_y))
+
+    vh = m.snap_block(viewport_height)
+    pstack: list[tuple[Box, float | None, float | None, float | None, float | None]] = [
+        (root, None, None, None, None)
+    ]
+    while pstack:
+        box, cx0, cy0, cx1, cy1 = pstack.pop()
+        if box.is_abs_pos:
+            pc = box.paint_clip
+            cx0, cy0, cx1, cy1 = pc if pc is not None else (None, None, None, None)
+            if box.style["position"] == "fixed":
+                cx0 = 0.0 if cx0 is None else max(cx0, 0.0)
+                cy0 = 0.0 if cy0 is None else max(cy0, 0.0)
+                cx1 = w if cx1 is None else min(cx1, w)
+                cy1 = vh if cy1 is None else min(cy1, vh)
+        if isinstance(box, InlineBox):
+            for child in box.children:
+                if child.out_of_flow or (
+                    isinstance(child, InlineBox)
+                    and (child.has_paint_float or child.has_abs_pos)
+                ):
+                    pstack.append((child, cx0, cy0, cx1, cy1))
+            continue
+        bb = box.border_box
+        if (
+            bb.right > 0.0
+            and bb.bottom > 0.0
+            and not (
+                (cx0 is not None and bb.right <= cx0)
+                or (cx1 is not None and bb.x >= cx1)
+                or (cy0 is not None and bb.bottom <= cy0)
+                or (cy1 is not None and bb.y >= cy1)
+            )
+        ):
+            max_x = max(max_x, min(bb.right, cx1) if cx1 is not None else bb.right)
+            max_y = max(max_y, min(bb.bottom, cy1) if cy1 is not None else bb.bottom)
+        if isinstance(box, BlockBox):
+            ncx0, ncy0, ncx1, ncy1 = cx0, cy0, cx1, cy1
+            mask = box.overflow_clip
+            if mask:
+                pb = box.padding_box
+                if mask & 1:
+                    ncx0 = pb.x if ncx0 is None else max(ncx0, pb.x)
+                    ncx1 = pb.right if ncx1 is None else min(ncx1, pb.right)
+                if mask & 2:
+                    ncy0 = pb.y if ncy0 is None else max(ncy0, pb.y)
+                    ncy1 = pb.bottom if ncy1 is None else min(ncy1, pb.bottom)
+            for line in box.lines:
+                lr = line.rect
+                if (
+                    lr.right > 0.0
+                    and lr.bottom > 0.0
+                    and not (
+                        (ncx0 is not None and lr.right <= ncx0)
+                        or (ncx1 is not None and lr.x >= ncx1)
+                        or (ncy0 is not None and lr.bottom <= ncy0)
+                        or (ncy1 is not None and lr.y >= ncy1)
+                    )
+                ):
+                    max_x = max(
+                        max_x, min(lr.right, ncx1) if ncx1 is not None else lr.right
+                    )
+                    max_y = max(
+                        max_y,
+                        min(lr.bottom, ncy1) if ncy1 is not None else lr.bottom,
+                    )
+                for frag in line.fragments:
+                    fr = frag.rect
+                    if (
+                        fr.right > 0.0
+                        and fr.bottom > 0.0
+                        and not (
+                            (ncx0 is not None and fr.right <= ncx0)
+                            or (ncx1 is not None and fr.x >= ncx1)
+                            or (ncy0 is not None and fr.bottom <= ncy0)
+                            or (ncy1 is not None and fr.y >= ncy1)
+                        )
+                    ):
+                        max_x = max(
+                            max_x,
+                            min(fr.right, ncx1) if ncx1 is not None else fr.right,
+                        )
+                        max_y = max(
+                            max_y,
+                            min(fr.bottom, ncy1) if ncy1 is not None else fr.bottom,
+                        )
+                    if isinstance(frag.box, BlockBox) and frag.box.is_inline_block:
+                        pstack.append((frag.box, ncx0, ncy0, ncx1, ncy1))
+                    elif isinstance(frag.box, ReplacedBox):
+                        rbb = frag.box.border_box
+                        if (
+                            rbb.right > 0.0
+                            and rbb.bottom > 0.0
+                            and not (
+                                (ncx0 is not None and rbb.right <= ncx0)
+                                or (ncx1 is not None and rbb.x >= ncx1)
+                                or (ncy0 is not None and rbb.bottom <= ncy0)
+                                or (ncy1 is not None and rbb.y >= ncy1)
+                            )
+                        ):
+                            max_x = max(
+                                max_x,
+                                min(rbb.right, ncx1) if ncx1 is not None else rbb.right,
+                            )
+                            max_y = max(
+                                max_y,
+                                min(rbb.bottom, ncy1)
+                                if ncy1 is not None
+                                else rbb.bottom,
+                            )
+                for ibf in line.inline_boxes:
+                    ir = ibf.rect
+                    if (
+                        ir.right > 0.0
+                        and ir.bottom > 0.0
+                        and not (
+                            (ncx0 is not None and ir.right <= ncx0)
+                            or (ncx1 is not None and ir.x >= ncx1)
+                            or (ncy0 is not None and ir.bottom <= ncy0)
+                            or (ncy1 is not None and ir.y >= ncy1)
+                        )
+                    ):
+                        max_x = max(
+                            max_x,
+                            min(ir.right, ncx1) if ncx1 is not None else ir.right,
+                        )
+                        max_y = max(
+                            max_y,
+                            min(ir.bottom, ncy1) if ncy1 is not None else ir.bottom,
+                        )
+            if box.marker is not None and box.marker.is_outside:
+                mb = box.marker.border_box
+                if (
+                    mb.right > 0.0
+                    and mb.bottom > 0.0
+                    and not (
+                        (ncx0 is not None and mb.right <= ncx0)
+                        or (ncx1 is not None and mb.x >= ncx1)
+                        or (ncy0 is not None and mb.bottom <= ncy0)
+                        or (ncy1 is not None and mb.y >= ncy1)
+                    )
+                ):
+                    max_x = max(
+                        max_x, min(mb.right, ncx1) if ncx1 is not None else mb.right
+                    )
+                    max_y = max(
+                        max_y,
+                        min(mb.bottom, ncy1) if ncy1 is not None else mb.bottom,
+                    )
+            for child in box.children:
+                if (
+                    (isinstance(child, BlockBox) and not child.is_inline_block)
+                    or (isinstance(child, ReplacedBox) and child.is_block)
+                    or (
+                        isinstance(child, InlineBox)
+                        and (child.has_paint_float or child.has_abs_pos)
+                    )
+                ):
+                    pstack.append((child, ncx0, ncy0, ncx1, ncy1))
+    return Size(max(0.0, max_x), max(0.0, max_y))
+
+
 class Page:
     """A parsed document paired with stylesheets, resolvers, and cached layouts.
 
@@ -280,7 +480,7 @@ class Page:
         self._layout_size_key: dict[object, Any] = {}
         self._layouts: dict[tuple[Any, float, bool, bool], BlockBox] = {}
         self._display_lists: dict[tuple[Any, float, bool], DisplayList] = {}
-        self._hit_indexes: dict[tuple[Any, float, bool], HitIndex] = {}
+        self._hit_indexes: dict[tuple[Any, float, bool, bool], HitIndex] = {}
         self._image_cache: dict[str, Image | SvgImage | None] = {}
         self._image_decoders = tuple(image_decoders)
         self._image_errors: dict[str, Exception] = {}
@@ -615,207 +815,7 @@ class Page:
         m = self.measurer if measurer is None else measurer
         m = self._effective_measurer(w, m)
         root = self.layout(width=w, measurer=m, force_wrap=force_wrap)
-        max_x = root.border_box.right
-        max_y = root.border_box.bottom
-        if not root.has_stacking and not root.has_abs_pos:
-            stack: list[Box] = [root]
-            while stack:
-                box = stack.pop()
-                if isinstance(box, InlineBox):
-                    for child in box.children:
-                        if child.is_float or (
-                            isinstance(child, InlineBox) and child.has_paint_float
-                        ):
-                            stack.append(child)
-                    continue
-                max_x = max(max_x, box.border_box.right)
-                max_y = max(max_y, box.border_box.bottom)
-                if isinstance(box, BlockBox):
-                    for line in box.lines:
-                        max_x = max(max_x, line.rect.right)
-                        max_y = max(max_y, line.rect.bottom)
-                        for frag in line.fragments:
-                            max_x = max(max_x, frag.rect.right)
-                            if (
-                                isinstance(frag.box, BlockBox)
-                                and frag.box.is_inline_block
-                            ):
-                                stack.append(frag.box)
-                    if box.marker is not None and box.marker.is_outside:
-                        max_x = max(max_x, box.marker.border_box.right)
-                        max_y = max(max_y, box.marker.border_box.bottom)
-                    for child in box.children:
-                        if (
-                            (isinstance(child, BlockBox) and not child.is_inline_block)
-                            or (isinstance(child, ReplacedBox) and child.is_block)
-                            or (isinstance(child, InlineBox) and child.has_paint_float)
-                        ):
-                            stack.append(child)
-            return Size(max(0.0, max_x), max(0.0, max_y))
-
-        vh = m.snap_block(self.viewport_height)
-        pstack: list[
-            tuple[Box, float | None, float | None, float | None, float | None]
-        ] = [(root, None, None, None, None)]
-        while pstack:
-            box, cx0, cy0, cx1, cy1 = pstack.pop()
-            if box.is_abs_pos:
-                pc = box.paint_clip
-                cx0, cy0, cx1, cy1 = pc if pc is not None else (None, None, None, None)
-                if box.style["position"] == "fixed":
-                    cx0 = 0.0 if cx0 is None else max(cx0, 0.0)
-                    cy0 = 0.0 if cy0 is None else max(cy0, 0.0)
-                    cx1 = w if cx1 is None else min(cx1, w)
-                    cy1 = vh if cy1 is None else min(cy1, vh)
-            if isinstance(box, InlineBox):
-                for child in box.children:
-                    if child.out_of_flow or (
-                        isinstance(child, InlineBox)
-                        and (child.has_paint_float or child.has_abs_pos)
-                    ):
-                        pstack.append((child, cx0, cy0, cx1, cy1))
-                continue
-            bb = box.border_box
-            if (
-                bb.right > 0.0
-                and bb.bottom > 0.0
-                and not (
-                    (cx0 is not None and bb.right <= cx0)
-                    or (cx1 is not None and bb.x >= cx1)
-                    or (cy0 is not None and bb.bottom <= cy0)
-                    or (cy1 is not None and bb.y >= cy1)
-                )
-            ):
-                max_x = max(max_x, min(bb.right, cx1) if cx1 is not None else bb.right)
-                max_y = max(
-                    max_y, min(bb.bottom, cy1) if cy1 is not None else bb.bottom
-                )
-            if isinstance(box, BlockBox):
-                ncx0, ncy0, ncx1, ncy1 = cx0, cy0, cx1, cy1
-                mask = box.overflow_clip
-                if mask:
-                    pb = box.padding_box
-                    if mask & 1:
-                        ncx0 = pb.x if ncx0 is None else max(ncx0, pb.x)
-                        ncx1 = pb.right if ncx1 is None else min(ncx1, pb.right)
-                    if mask & 2:
-                        ncy0 = pb.y if ncy0 is None else max(ncy0, pb.y)
-                        ncy1 = pb.bottom if ncy1 is None else min(ncy1, pb.bottom)
-                for line in box.lines:
-                    lr = line.rect
-                    if (
-                        lr.right > 0.0
-                        and lr.bottom > 0.0
-                        and not (
-                            (ncx0 is not None and lr.right <= ncx0)
-                            or (ncx1 is not None and lr.x >= ncx1)
-                            or (ncy0 is not None and lr.bottom <= ncy0)
-                            or (ncy1 is not None and lr.y >= ncy1)
-                        )
-                    ):
-                        max_x = max(
-                            max_x, min(lr.right, ncx1) if ncx1 is not None else lr.right
-                        )
-                        max_y = max(
-                            max_y,
-                            min(lr.bottom, ncy1) if ncy1 is not None else lr.bottom,
-                        )
-                    for frag in line.fragments:
-                        fr = frag.rect
-                        if (
-                            fr.right > 0.0
-                            and fr.bottom > 0.0
-                            and not (
-                                (ncx0 is not None and fr.right <= ncx0)
-                                or (ncx1 is not None and fr.x >= ncx1)
-                                or (ncy0 is not None and fr.bottom <= ncy0)
-                                or (ncy1 is not None and fr.y >= ncy1)
-                            )
-                        ):
-                            max_x = max(
-                                max_x,
-                                min(fr.right, ncx1) if ncx1 is not None else fr.right,
-                            )
-                            max_y = max(
-                                max_y,
-                                min(fr.bottom, ncy1) if ncy1 is not None else fr.bottom,
-                            )
-                        if isinstance(frag.box, BlockBox) and frag.box.is_inline_block:
-                            pstack.append((frag.box, ncx0, ncy0, ncx1, ncy1))
-                        elif isinstance(frag.box, ReplacedBox):
-                            rbb = frag.box.border_box
-                            if (
-                                rbb.right > 0.0
-                                and rbb.bottom > 0.0
-                                and not (
-                                    (ncx0 is not None and rbb.right <= ncx0)
-                                    or (ncx1 is not None and rbb.x >= ncx1)
-                                    or (ncy0 is not None and rbb.bottom <= ncy0)
-                                    or (ncy1 is not None and rbb.y >= ncy1)
-                                )
-                            ):
-                                max_x = max(
-                                    max_x,
-                                    min(rbb.right, ncx1)
-                                    if ncx1 is not None
-                                    else rbb.right,
-                                )
-                                max_y = max(
-                                    max_y,
-                                    min(rbb.bottom, ncy1)
-                                    if ncy1 is not None
-                                    else rbb.bottom,
-                                )
-                    for ibf in line.inline_boxes:
-                        ir = ibf.rect
-                        if (
-                            ir.right > 0.0
-                            and ir.bottom > 0.0
-                            and not (
-                                (ncx0 is not None and ir.right <= ncx0)
-                                or (ncx1 is not None and ir.x >= ncx1)
-                                or (ncy0 is not None and ir.bottom <= ncy0)
-                                or (ncy1 is not None and ir.y >= ncy1)
-                            )
-                        ):
-                            max_x = max(
-                                max_x,
-                                min(ir.right, ncx1) if ncx1 is not None else ir.right,
-                            )
-                            max_y = max(
-                                max_y,
-                                min(ir.bottom, ncy1) if ncy1 is not None else ir.bottom,
-                            )
-                if box.marker is not None and box.marker.is_outside:
-                    mb = box.marker.border_box
-                    if (
-                        mb.right > 0.0
-                        and mb.bottom > 0.0
-                        and not (
-                            (ncx0 is not None and mb.right <= ncx0)
-                            or (ncx1 is not None and mb.x >= ncx1)
-                            or (ncy0 is not None and mb.bottom <= ncy0)
-                            or (ncy1 is not None and mb.y >= ncy1)
-                        )
-                    ):
-                        max_x = max(
-                            max_x, min(mb.right, ncx1) if ncx1 is not None else mb.right
-                        )
-                        max_y = max(
-                            max_y,
-                            min(mb.bottom, ncy1) if ncy1 is not None else mb.bottom,
-                        )
-                for child in box.children:
-                    if (
-                        (isinstance(child, BlockBox) and not child.is_inline_block)
-                        or (isinstance(child, ReplacedBox) and child.is_block)
-                        or (
-                            isinstance(child, InlineBox)
-                            and (child.has_paint_float or child.has_abs_pos)
-                        )
-                    ):
-                        pstack.append((child, ncx0, ncy0, ncx1, ncy1))
-        return Size(max(0.0, max_x), max(0.0, max_y))
+        return _content_size(root, w, m, self.viewport_height)
 
     def display_list(
         self,
@@ -853,26 +853,31 @@ class Page:
         *,
         measurer: TextMeasurer | None = None,
         force_wrap: bool = False,
+        load_images: bool = True,
     ) -> HitIndex:
         """Where each box and text fragment of the layout at ``width`` is.
 
-        Cached with the layout; building it paints the page once more.
+        Cached with the layout; building it paints the page once more. The
+        arguments must be those of the layout that was drawn.
         """
-        w, m, cache_key = self._cache_key(width, measurer, force_wrap)
+        w, m, key = self._cache_key(width, measurer, force_wrap)
+        cache_key = (*key, load_images)
         cached = self._hit_indexes.get(cache_key)
         if cached is not None:
             return cached
-        root = self.layout(width=w, measurer=m, force_wrap=force_wrap)
+        root = self._layout_internal(
+            width=w, measurer=m, force_wrap=force_wrap, load_images=load_images
+        )
         with (
             _work(self._reporter, "paint", self.url) as work,
             _font_progress(m, self._reporter),
         ):
-            size = self.content_size(width=w, measurer=m, force_wrap=force_wrap)
+            size = _content_size(root, w, m, self.viewport_height)
             commands = paint_box_tree(
                 root,
                 Size(max(w, size.width), size.height),
                 m,
-                image_loader=self._load_image_url,
+                image_loader=self._load_image_url if load_images else None,
                 image_types=self._image_types(),
                 resolution=self.resolver_for_width(w).media.resolution,
                 work=work,
@@ -891,11 +896,27 @@ class Page:
         return self.hit_index(width).hit_test(x, y)
 
     def hit_test_cell(
-        self, column: int, row: int, *, columns: int = 80, ascii: bool = False
+        self,
+        column: int,
+        row: int,
+        *,
+        columns: int = 80,
+        ascii: bool = False,
+        force_wrap: bool = False,
+        load_images: bool = True,
     ) -> HitResult | None:
-        """What is under a cell of a ``columns`` wide ``TextBackend`` grid."""
+        """What is under a cell of a ``columns`` wide ``TextBackend`` grid.
+
+        ``force_wrap`` and ``load_images`` are those of the backend that drew
+        it: ``overflow="wrap"`` and ``images`` other than ``"alt"``.
+        """
         measurer = CellMeasurer(ascii=ascii)
-        index = self.hit_index(columns * measurer.cell_width, measurer=measurer)
+        index = self.hit_index(
+            columns * measurer.cell_width,
+            measurer=measurer,
+            force_wrap=force_wrap,
+            load_images=load_images,
+        )
         return index.hit_test(
             (column + 0.5) * measurer.cell_width, (row + 0.5) * measurer.cell_height
         )

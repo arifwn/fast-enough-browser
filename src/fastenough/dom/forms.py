@@ -62,6 +62,7 @@ __all__ = [
     "selectedness",
     "set_checked",
     "set_selected",
+    "set_user_value",
     "set_value",
     "submission",
     "value",
@@ -351,9 +352,7 @@ def value(element: Element) -> str:
         return "on" if attribute is None else attribute
     if kind == "file":
         return ""
-    if live is not None:
-        return live
-    return _sanitize(element, kind, attribute or "")
+    return _sanitize(element, kind, (attribute or "") if live is None else live)
 
 
 def set_value(element: Element, text: str) -> None:
@@ -378,6 +377,15 @@ def set_value(element: Element, text: str) -> None:
         element.set_attribute("value", text)
     elif kind != "file":
         element._require_control().value = _sanitize(element, kind, text)
+
+
+def set_user_value(element: ControlElement, text: str) -> None:
+    """Keep what the user has typed into a text field, unsanitized.
+
+    A half typed number or date stays on screen; :func:`value`, and so
+    submission, sanitizes it.
+    """
+    element._require_control().value = _newlines(text)
 
 
 # Checkedness

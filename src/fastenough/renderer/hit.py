@@ -217,9 +217,15 @@ def _block_runs(root: BlockBox) -> Iterator[list[Any]]:
             yield item
             continue
         if isinstance(item, InlineBox):
+            # Its inline-blocks were visited with the lines.
             stack.extend(
                 reversed(
-                    [c for c in item.children if isinstance(c, (BlockBox, InlineBox))]
+                    [
+                        c
+                        for c in item.children
+                        if isinstance(c, InlineBox)
+                        or (isinstance(c, BlockBox) and not c.is_inline_block)
+                    ]
                 )
             )
             continue
@@ -251,27 +257,34 @@ def _block_runs(root: BlockBox) -> Iterator[list[Any]]:
 def _align(data: str, text: str, start: int) -> tuple[list[int], int]:
     """For each character of ``text`` (a laid-out piece of ``data``), its offset.
 
-    Layout collapses white space and may change case, so characters are matched
-    greedily from ``start``; one without a match keeps the last position.
+    Layout collapses white space, drops soft hyphens and zero-width characters
+    and may change case. Only those are skipped: any other character of
+    ``text`` consumes one character of ``data``, so a changed one (``ß`` shown
+    as ``SS``) cannot throw off the rest.
     """
     offsets = []
     position = start
     size = len(data)
+    pending = ""  # the rest of a character that upper casing made longer
     for char in text:
+        if pending and char == pending[0]:
+            pending = pending[1:]
+            offsets.append(offsets[-1])
+            continue
         space = char in " \t\n\f\r"
-        found = position
-        while found < size:
-            candidate = data[found]
-            if candidate == char or (
-                candidate in " \t\n\f\r" if space else candidate.lower() == char.lower()
+        while position < size:
+            candidate = data[position]
+            if candidate.lower() == char.lower() or (
+                space and candidate in " \t\n\f\r"
             ):
                 break
-            found += 1
-        if found < size:
-            offsets.append(found)
-            position = found + 1
-        else:
-            offsets.append(min(position, size))
+            if candidate not in " \t\n\f\r\xad\u200b":
+                break
+            position += 1
+        offsets.append(min(position, size))
+        upper = data[position : position + 1].upper()
+        pending = upper[1:] if len(upper) > 1 and upper[0] == char else ""
+        position += 1
     return offsets, position
 
 

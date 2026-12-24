@@ -1,9 +1,9 @@
-"""The state of a form control, as its attributes describe it (steps 6c-2, 6c-3).
+"""The state of a form control, as it is shown (steps 6c-2, 6c-3, ADR 0043).
 
 This is the one place that reads what a control shows: its kind, the value or
 label, whether that is a placeholder, whether it is checked or disabled and
-which options are selected. ``ui`` will later replace attribute values with
-what the user typed, and this module is where that goes in.
+which options are selected. A value, checkedness or selectedness that was set
+(``fastenough.dom.forms``) replaces what the attributes say.
 """
 
 from __future__ import annotations
@@ -128,6 +128,13 @@ def _strip_newlines(value: str) -> str:
     return value.replace("\r", "").replace("\n", "")
 
 
+def _value(element: Any) -> str | None:
+    """What the user or a script set, else the ``value`` attribute."""
+    hook = getattr(element, "control_value", None)
+    live = None if hook is None else hook()
+    return element.get_attribute("value") if live is None else live
+
+
 def shown_value(element: Any) -> tuple[str, bool]:
     """``(text, is_placeholder)`` for a text input or an input button.
 
@@ -140,7 +147,7 @@ def shown_value(element: Any) -> tuple[str, bool]:
         if value is None:
             return BUTTON_TYPES[kind], False
         return _strip_newlines(value), False
-    value = _strip_newlines(element.get_attribute("value") or "")
+    value = _strip_newlines(_value(element) or "")
     if value:
         if kind == "password":
             return "•" * len(value), False
@@ -155,9 +162,12 @@ def shown_value(element: Any) -> tuple[str, bool]:
 
 def text_area_value(element: Any) -> tuple[str, bool]:
     """``(text, is_placeholder)`` for a ``<textarea>``."""
-    value = "".join(
-        child.data for child in element.child_nodes if isinstance(child, dom.Text)
-    )
+    hook = getattr(element, "control_value", None)
+    value = None if hook is None else hook()
+    if value is None:
+        value = "".join(
+            child.data for child in element.child_nodes if isinstance(child, dom.Text)
+        )
     if value:
         return value.replace("\r\n", "\n").replace("\r", "\n"), False
     placeholder = element.get_attribute("placeholder")
@@ -314,7 +324,7 @@ def range_position(element: Any) -> float:
     low = 0.0 if low is None else low
     high = _number(element, "max")
     high = 100.0 if high is None else high
-    raw = element.get_attribute("value")
+    raw = _value(element)
     if raw is not None and is_valid_floating_point(raw):
         value = float(raw)
     elif high >= low:
@@ -335,7 +345,7 @@ def color_value(element: Any) -> tuple[int, int, int]:
     ``color-mix()``, ``light-dark()`` and one with a comment, and the alpha
     is dropped.
     """
-    raw = element.get_attribute("value")
+    raw = _value(element)
     color = None
     if raw is not None and "/*" not in raw:
         color = values.parse_color(parser.parse_component_value_list(raw))
