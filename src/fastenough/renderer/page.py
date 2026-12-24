@@ -23,7 +23,12 @@ from .fonts.matched import MatchingMeasurer
 from .fonts.matching import FontMatcher
 from .fonts.metrics import CellMeasurer, TextMeasurer
 from .fonts.source import FontSource, SystemFontSource
-from .fonts.web import WebFontSource
+from .fonts.web import (
+    DEFAULT_MAX_FONT_BYTES,
+    DEFAULT_MAX_FONT_FETCHES,
+    WebFontSource,
+    _FontBudget,
+)
 from .geometry import Size
 from .images import (
     Image,
@@ -210,6 +215,7 @@ class Page:
         "_loader",
         "_reporter",
         "_resolvers",
+        "_web_budget",
         "_web_enabled",
         "_web_loaded",
         "_web_measurers",
@@ -233,6 +239,8 @@ class Page:
         | None = None,
         *,
         fonts: FontMatcher | FontSource | None = None,
+        max_font_bytes: int = DEFAULT_MAX_FONT_BYTES,
+        max_font_fetches: int = DEFAULT_MAX_FONT_FETCHES,
         image_decoders: Sequence[ImageDecoder] = (),
         progress: Callable[[ProgressEvent], object] | None = None,
     ) -> None:
@@ -271,6 +279,7 @@ class Page:
         self._image_decoders = tuple(image_decoders)
         self._image_errors: dict[str, Exception] = {}
         self._web_enabled = fonts is not None
+        self._web_budget = _FontBudget(max_font_bytes, max_font_fetches)
         self._web_measurers: dict[float, MatchingMeasurer] = {}
         self._web_loaded: dict = {}
         self._font_errors: dict[str, Exception] = {}
@@ -295,6 +304,7 @@ class Page:
             resolver, self._loader, base_url=self.base_url, sources=original.sources
         )
         web._loaded = self._web_loaded
+        web._budget = self._web_budget
         web.errors = self._font_errors
         matcher = FontMatcher(
             (web, *original.sources),

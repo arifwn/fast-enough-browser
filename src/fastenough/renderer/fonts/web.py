@@ -21,6 +21,20 @@ from .truetype import FontError, VectorFont, parse_truetype
 __all__ = ["WebFontSource"]
 
 _LOG = logging.getLogger("fastenough.renderer")
+DEFAULT_MAX_FONT_BYTES = 8 * 1024 * 1024
+DEFAULT_MAX_FONT_FETCHES = 64
+
+
+class _FontBudget:
+    def __init__(self, max_bytes: int, max_fetches: int) -> None:
+        if not isinstance(max_bytes, int) or max_bytes < 0:
+            raise ValueError("max_font_bytes must be a non-negative integer")
+        if not isinstance(max_fetches, int) or max_fetches < 0:
+            raise ValueError("max_font_fetches must be a non-negative integer")
+        self.max_bytes = max_bytes
+        self.max_fetches = max_fetches
+        self.urls: set[str] = set()
+        self.raw: dict[str, bytes] = {}
 
 
 class _AdjustedFont:
@@ -84,7 +98,18 @@ class _WebFace:
         ranges = self._descriptors.get("unicode-range", ((0, 0x10FFFF),))
         if not any(start <= code_point <= end for start, end in ranges):
             return False
-        return bool(self.open().glyph_id(code_point))
+        font = self.open()
+        try:
+            glyph = font.glyph_id(code_point)
+            if glyph:
+                font.glyph_path(glyph)
+            return bool(glyph)
+        except Exception as exc:
+            if exc is self._source._progress_failure:
+                raise
+            error = FontError(str(exc))
+            self._source._record_error(self.family, error)
+            raise error from exc
 
     def open(self) -> VectorFont:
         if self._font is not None:
@@ -145,10 +170,13 @@ class WebFontSource:
         *,
         base_url: str | None = None,
         sources: Sequence[FontSource] = (),
+        max_font_bytes: int = DEFAULT_MAX_FONT_BYTES,
+        max_font_fetches: int = DEFAULT_MAX_FONT_FETCHES,
     ) -> None:
         self.loader = loader
         self.base_url = base_url
         self.sources = tuple(sources)
+        self._budget = _FontBudget(max_font_bytes, max_font_fetches)
         self.errors: dict[str, Exception] = {}
         self._loaded: dict[str, VectorFont | FontError] = {}
         self.progress: Callable[[ProgressEvent], object] | None = None
@@ -172,7 +200,7 @@ class WebFontSource:
 
     def _record_error(self, name: str, error: FontError) -> None:
         if name not in self.errors:
-            self.errors[name] = error
+            self.errors[name] = FontError(str(error))
             _LOG.warning("Could not load font %s: %s", name[:200], error)
 
     def _report(self, event: ProgressEvent) -> None:
@@ -187,28 +215,46 @@ class WebFontSource:
         cached = self._loaded.get(url)
         if cached is not None:
             if isinstance(cached, FontError):
-                raise cached
+                raise FontError(str(cached))
             return cached
         self._progress_failure = None
         self._progress_url = url
         reporter = _reporter(self._report if self.progress else None)
         try:
-            with (
-                reporter.start("fetch", url) if reporter is not None else nullcontext()
-            ):
-                if url.lower().startswith("data:"):
-                    data, _ = parse_data_url(url)
-                else:
-                    if self.loader is None:
-                        raise FontError("no font loader")
-                    data = self.loader(url)
-                    if isinstance(data, Resource):
-                        data = data.data
-                    elif isinstance(data, tuple) and data:
-                        data = data[0]
-                    if not isinstance(data, (bytes, bytearray, memoryview)):
-                        raise FontError("font loader did not return bytes")
+            data = self._budget.raw.get(url)
+            if data is None:
+                if url not in self._budget.urls:
+                    if len(self._budget.urls) >= self._budget.max_fetches:
+                        raise FontError("web font fetch limit exceeded")
+                    self._budget.urls.add(url)
+                with (
+                    reporter.start("fetch", url)
+                    if reporter is not None
+                    else nullcontext()
+                ):
+                    if url.lower().startswith("data:"):
+                        if len(url) > self._budget.max_bytes * 3 + 4096:
+                            raise FontError("web font exceeds size limit")
+                        data, _ = parse_data_url(url)
+                    else:
+                        if self.loader is None:
+                            raise FontError("no font loader")
+                        data = self.loader(url)
+                        if isinstance(data, Resource):
+                            data = data.data
+                        elif isinstance(data, tuple) and data:
+                            data = data[0]
+                        if not isinstance(data, (bytes, bytearray, memoryview)):
+                            raise FontError("font loader did not return bytes")
+                        if (
+                            isinstance(data, memoryview)
+                            and data.nbytes > self._budget.max_bytes
+                        ):
+                            raise FontError("web font exceeds size limit")
+                    if len(data) > self._budget.max_bytes:
+                        raise FontError("web font exceeds size limit")
                     data = bytes(data)
+                    self._budget.raw[url] = data
             font = parse_truetype(
                 data, progress=self._report if self.progress else None
             )
@@ -217,7 +263,9 @@ class WebFontSource:
                 raise
             error = FontError(str(exc))
             self._record_error(url, error)
-            self._loaded[url] = error
+            self._loaded[url] = FontError(str(error))
+            self._budget.raw.pop(url, None)
             raise error from exc
         self._loaded[url] = font
+        self._budget.raw.pop(url, None)
         return font

@@ -197,6 +197,7 @@ def test_web_font_progress_cancellation_and_retry(tmp_path, exception):
     for target in font_indices:
         count = 0
         active = False
+        calls = []
 
         def report(event):
             nonlocal count
@@ -205,13 +206,18 @@ def test_web_font_progress_cancellation_and_retry(tmp_path, exception):
             if active:  # noqa: B023
                 count += 1
 
-        page = Page(doc, fonts=system, loader=lambda _: data, progress=report)
+        def loader(url):
+            calls.append(url)  # noqa: B023
+            return data
+
+        page = Page(doc, fonts=system, loader=loader, progress=report)
         active = True
         with pytest.raises(exception):
             page.layout()
         active = False
         assert not page.font_errors
         page.layout()
+        assert calls.count("web.ttf") == 1
 
 
 def test_page_reports_font_load_failure(tmp_path):
@@ -228,3 +234,33 @@ def test_page_reports_font_load_failure(tmp_path):
     )
     page.layout()
     assert "missing" in page.font_errors
+
+
+def test_page_font_size_and_fetch_limits(tmp_path):
+    from fastenough import dom
+    from fastenough.renderer import Page
+
+    data = _make.make_sample_font()
+    (tmp_path / "system.ttf").write_bytes(data)
+    system = SystemFontSource([tmp_path])
+    doc = dom.parse("""<style>
+        @font-face{font-family:Web;src:url(a);unicode-range:U+41}
+        @font-face{font-family:Web;src:url(b);unicode-range:U+42}
+        p{font-family:Web,TestSans}</style><p>AB</p>""")
+    calls = []
+
+    def loader(url):
+        calls.append(url)
+        return data
+
+    page = Page(doc, fonts=system, loader=loader, max_font_fetches=1)
+    page.layout()
+    assert len(calls) == 1
+    assert page.font_errors
+    calls.clear()
+    page = Page(doc, fonts=system, loader=loader, max_font_bytes=10)
+    page.layout()
+    assert len(calls) == 2
+    assert all("size limit" in str(error) for error in page.font_errors.values())
+    with pytest.raises(ValueError, match="max_font_bytes"):
+        Page(doc, max_font_bytes=-1)
