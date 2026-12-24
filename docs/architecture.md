@@ -22,7 +22,7 @@ The browser is assembled from modules that are useful on their own. Another proj
 
 ## Security
 
-The engine (`dom`, `css`, `renderer`, `js`, `webapi`) will run in a sandboxed process without files, network or other programs, one per tab at first, while the browser process keeps those and never parses page content. Without a sandbox the browser refuses web pages unless a setting allows them ([ADR 0021](adr/0021-sandboxed-engine-process.md)). None of this is built yet. Until it is, the browser should not be treated as safe for untrusted sites.
+The engine (`dom`, `css`, `renderer`, `js`, `webapi`) will run in a sandboxed process without files, network or other programs, one per tab at first, while the browser process keeps those and never parses page content. Without a sandbox the browser refuses web pages unless a setting allows them ([ADR 0021](adr/0021-sandboxed-engine-process.md)). Only the Linux lock exists so far; the engine process host and client are not built yet. Until they are, the browser should not be treated as safe for untrusted sites.
 
 ## Modules
 
@@ -38,7 +38,7 @@ All modules live under the single `fastenough` package (see [ADR 0004](adr/0004-
 | `fastenough.webapi` | Bindings that expose `dom`, `net`, timers, `console`, etc. to any engine through `js.api`. | `dom`, `css`, `net`, `js.api`, `utils` |
 | `fastenough.renderer` | Style resolution, layout, painting to a display list, output backends. | stdlib, `utils`, `dom`, `css` |
 | `fastenough.driver` (planned) | The page driver: `driver.page` holds a page's document, layout, scrolling, focus, forms and frames (engine process), `driver.navigator` holds navigation, history and downloads (browser process), with a plain-data API that the sandbox turns into messages. See [ADR 0043](adr/0043-page-driver-and-front-ends.md). | `driver.page`: stdlib, `utils`, `css`, `dom`, `renderer`; `driver.navigator`: stdlib, `utils`, `net` |
-| `fastenough.sandbox` (planned) | Locks a process down, and runs the engine in one behind checked messages. See [ADR 0021](adr/0021-sandboxed-engine-process.md). | stdlib, `utils`, `dom`, `css`, `renderer`, `js`, `webapi`, `driver` |
+| `fastenough.sandbox` | Process isolation (`sandbox.lock`, `sandbox.prepare_engine`, Linux Landlock + `no_new_privs` + seccomp allow list + `resource` limits); host/client message layer next. See [ADR 0021](adr/0021-sandboxed-engine-process.md) and [modules/sandbox.md](modules/sandbox.md). | stdlib, `utils`, `dom`, `css`, `renderer`, `js`, `webapi`, `driver` |
 | `fastenough.ui` | The standalone browser: windows, tabs, chrome, input, event loop, page lifecycle, platform shells and shell selection. | everything above, plus platform toolkits behind extras |
 | `fastenough.browser` | Launcher (`python -m fastenough.browser`, `feb`): parses the command line and runs the shell `ui` selects for the platform. See [ADR 0008](adr/0008-browser-launcher-module.md) and [ADR 0009](adr/0009-platform-shells-extras-and-discovery.md). | `ui` |
 

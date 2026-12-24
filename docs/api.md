@@ -309,3 +309,11 @@ The keyword `progress=None` is taken by `dom.parse`, `dom.parse_bytes`, `dom.Par
 ### Font sources
 
 `renderer.FontSource` lists `FontFace` objects through `faces()`. A face supplies `family`, `weight`, `width` (OpenType classes), `style`, `open()` and `has_character(code_point)`. `renderer.SystemFontSource(directories=None, *, progress=None)` indexes on the first call, caches the result and reports skipped files and failures as `(path, reason)` pairs in `errors`. Full fonts and character maps are read only on demand. `renderer.FontMatcher(sources, generic=None, fallback=None)` selects a `FontMatch` with `match(style, code_point, *, base=None)`, reports synthesis flags, and records failures in `errors`; `first(style)` selects the first available face for line metrics. `renderer.DEFAULT_GENERIC_FAMILIES` supplies the default generic mapping. `Page(doc, fonts=source_or_matcher)` opts into matching; `Page(..., measurer=MatchingMeasurer(matcher))` is equivalent. For an independently drawn display list, `RasterBackend(..., fonts=measurer)` supplies the live face mapping. `Page.paint` supplies it automatically. The bitmap font remains the default, and text mode keeps its cell measurer.
+
+## `fastenough.sandbox`
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `lock` | `lock(*, keep_fds=(), memory_limit=None) -> LockReport`: irreversibly locks the calling process (Linux: closes unkept fds >= 3, applies `resource` limits, sets `PR_SET_NO_NEW_PRIVS`, enforces an empty Landlock ruleset, and installs a seccomp-BPF allow list on x86-64/ARM64). | 0.x |
+| `LockReport` | Frozen summary dataclass of applied restrictions, Landlock ABI/rights, seccomp status/arch, limits, `not_applied` reasons, and `sufficient` (true only when files, network, and program execution are all blocked). | 0.x |
+| `prepare_engine` | Lazily imports and warms `dom`, `css`, `renderer.Page`, `RasterBackend`, inline SVG, and all bundled Spleen bitmap fonts before locking. | 0.x |
