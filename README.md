@@ -319,7 +319,7 @@ Or from a checkout: `python tools/render.py https://example.com/ --png page.png 
 ## What is not there yet
 
 - Image formats other than PNG, JPEG, GIF, WebP and SVG; animation
-- Text shaping (Arabic joining, Indic reordering), bidirectional text, CFF-based fonts (which includes most CJK fonts), WOFF2, colour emoji and `@font-face` web fonts
+- Text shaping (Arabic joining, Indic reordering), bidirectional text, variable CFF2 fonts, WOFF2 and colour emoji
 - Painting of `filter`, `clip-path` and `mask`, 3D transforms, and SVG gradients, clipping and `<text>`
 - Grid `subgrid`, vertical writing modes, fragmentation (paged output)
 - Interactive form controls (typing, focus, clicking, opening a list or a picker)

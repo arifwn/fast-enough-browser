@@ -28,7 +28,7 @@ MAX_TRANSIENT = 32
 MAX_CHARSTRING_OPERATORS = 100_000
 #: Segment end and control points in one glyph.
 MAX_CFF_POINTS = 100_000
-#: Largest coordinate or computed operand, in charstring units.
+#: Largest coordinate, computed operand or FontMatrix entry.
 MAX_COORDINATE = 1_000_000.0
 _MAX_REAL_NIBBLES = 64
 
@@ -409,12 +409,12 @@ class CffOutlines:
         if glyph.accent is not None:
             self._accented(glyph, private)
         glyph.close()
-        coords = glyph.coords
+        coords = self._to_font_units(glyph.coords, private.matrix)
         if coords and not (
             -MAX_COORDINATE <= min(coords) and max(coords) <= MAX_COORDINATE
         ):
             raise FontError("glyph coordinates out of range")
-        return Path(glyph.verbs, self._to_font_units(coords, private.matrix))
+        return Path(glyph.verbs, coords)
 
     def _accented(self, glyph: _Glyph, private: _Private) -> None:
         """The deprecated ``endchar`` form of Type 1's ``seac``."""

@@ -98,12 +98,17 @@ class _WebFace:
         ranges = self._descriptors.get("unicode-range", ((0, 0x10FFFF),))
         if not any(start <= code_point <= end for start, end in ranges):
             return False
+        self.open()
+        return bool(self.check_glyph(code_point))
+
+    def check_glyph(self, code_point: int) -> int:
+        """Return the glyph for ``code_point``, reading its outline as a test."""
         font = self.open()
         try:
             glyph = font.glyph_id(code_point)
             if glyph:
                 font.glyph_path(glyph)
-            return bool(glyph)
+            return glyph
         except Exception as exc:
             if exc is self._source._progress_failure:
                 raise

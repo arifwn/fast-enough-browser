@@ -546,6 +546,51 @@ def _bench_truetype() -> None:
     )
 
 
+def _bench_cff() -> None:
+    """Step 6h-4: open a CID-keyed CFF font and draw 1,000 CJK characters."""
+    sys_font = Path("/usr/share/fonts/adobe-source-han-sans/SourceHanSansCN-Heavy.otf")
+    if sys_font.exists():
+        font_bytes = sys_font.read_bytes()
+        label = sys_font.name
+    else:
+        make_path = Path(__file__).parent.parent / "tests/renderer/data/ttf/make.py"
+        spec = importlib.util.spec_from_file_location("_bench_cff_make", make_path)
+        assert spec is not None
+        assert spec.loader is not None
+        make = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(make)
+        font_bytes = make.make_sample_cff_font()
+        label = "generated"
+
+    open_t, font = _best_of(lambda: renderer.TrueTypeFont.from_bytes(font_bytes))
+    assert isinstance(font, renderer.TrueTypeFont)
+    text = "".join(chr(c) for c in range(0x4E00, 0x9FFF) if font.glyph_id(c))[:1000]
+    text = text or "AOx"
+
+    def draw() -> None:
+        # A new font and backend, so that every outline and mask is made again.
+        cold = renderer.TrueTypeFont.from_bytes(font_bytes)
+        spec = renderer.TrueTypeMeasurer(cold).font_spec({"font-size": 16.0})
+        commands = [
+            renderer.DrawText(
+                renderer.Point(8.0, 20.0 + 18.0 * (i // 50)),
+                text[i : i + 50],
+                spec,
+                (0, 0, 0, 255),
+            )
+            for i in range(0, len(text), 50)
+        ]
+        renderer.RasterBackend(820, 380, fonts=cold).draw(
+            renderer.DisplayList(commands)
+        )
+
+    draw_t, _ = _best_of(draw)
+    print(
+        f"CFF:         {open_t * 1000:7.2f} ms open ({label}), "
+        f"{draw_t * 1000:7.2f} ms open and draw {len(text)} characters at 16px"
+    )
+
+
 def _bench_svg() -> None:
     """Step 6e-2: a page with 200 inline SVG icons."""
     icon_a = (
@@ -1072,6 +1117,7 @@ def main(argv: list[str] | None = None) -> int:
     _bench_layers()
     _bench_content_images()
     _bench_truetype()
+    _bench_cff()
     _bench_svg()
     _bench_svg_images()
 

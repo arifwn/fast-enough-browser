@@ -39,6 +39,9 @@ from ._woff import decode_woff
 _HMTX_METRIC = struct.Struct(">Hh")
 _I16 = struct.Struct(">h")
 _GLYPH_CACHE_CAP = 4096
+# Numbers kept in cached outlines. Subroutines and composites let a small file
+# make every glyph huge, so the entry count alone does not bound memory.
+_PATH_CACHE_COORDS = 2_000_000
 _RECENT_FONT_CAP = 64
 
 _FONT_LOCK = threading.Lock()
@@ -219,6 +222,7 @@ class TrueTypeFont:
         self._path_cache: dict[
             int, tuple[Path, tuple[float, float, float, float] | None]
         ] = {}
+        self._cached_coords = 0
         self._ascii_gids: list[int] | None = None
         self._ascii_advs: list[int] | None = None
 
@@ -446,8 +450,10 @@ class TrueTypeFont:
             path = contours_to_path(*self._glyph_contours(glyph_id))
         bounds = glyph_bounds_from_coords(path.coords)
         entry = (path, bounds)
-        if len(self._path_cache) < _GLYPH_CACHE_CAP:
+        size = self._cached_coords + len(path.coords)
+        if len(self._path_cache) < _GLYPH_CACHE_CAP and size <= _PATH_CACHE_COORDS:
             self._path_cache[glyph_id] = entry
+            self._cached_coords = size
         return entry
 
     def glyph_path(self, glyph_id: int) -> Path:

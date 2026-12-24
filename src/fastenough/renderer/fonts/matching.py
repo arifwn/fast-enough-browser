@@ -234,6 +234,19 @@ class FontMatcher:
             self.errors.append((face, str(exc)))
             return False
 
+    def _drawable(self, face: FontFace, code_point: int) -> bool:
+        """Whether a web face can draw a mark that stays with its base."""
+        check = getattr(face, "check_glyph", None)
+        if check is None:
+            return True
+        try:
+            check(code_point)
+        except FontError as exc:
+            self._failed.add(id(face))
+            self.errors.append((face, str(exc)))
+            return False
+        return True
+
     def match(
         self,
         style: Mapping[str, object],
@@ -293,6 +306,7 @@ class FontMatcher:
             and code_point is not None
             and unicodedata.category(chr(code_point)).startswith("M")
             and self._usable(base.face, None)
+            and self._drawable(base.face, code_point)
         ):
             selected = base.face
         names: list[str] = []
