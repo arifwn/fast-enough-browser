@@ -2,7 +2,7 @@
 
 Only the forms a browser needs are read: the OS/2 v1 header
 (``BITMAPCOREHEADER``) and the Windows info headers, bit depths 1, 4, 8, 16, 24
-and 32, and ``BI_RGB`` and ``BI_BITFIELDS`` masks. The
+and 32, ``BI_RGB`` and ``BI_BITFIELDS`` masks, and the RLE8 and RLE4 forms. The
 header is read and its sizes checked against ``max_pixels`` before any pixel
 buffer is allocated, so a hostile file cannot make the decoder reserve memory
 from its own size fields.
@@ -81,7 +81,7 @@ def decode_bmp(
 ) -> DecodedImage:
     """Decode a BMP into its one frame, as straight-alpha RGBA.
 
-    Palette, 16-, 24- and 32-bit images are read.
+    Palette, 16-, 24- and 32-bit images and the RLE8 and RLE4 forms are read.
     A 32-bit image without an alpha mask is opaque unless any fourth byte is
     set, in which case the fourth bytes are the alpha, as browsers show it.
 
@@ -380,5 +380,80 @@ def _fix_alpha(canvas: bytearray) -> None:
 def _decode_rle(
     data: bytes, header: _Header, table: bytes, report: _Counter | None
 ) -> bytearray:
-    """Decode a BI_RLE8 or BI_RLE4 image; unwritten pixels stay transparent."""
-    raise ImageDecodeError(f"unsupported BMP compression {header.compression}")
+    """Decode a BI_RLE8 or BI_RLE4 image.
+
+    The stream holds two-byte records: a nonzero first byte is a run of its
+    count, each pixel the second byte (RLE8) or its two nibbles in turn (RLE4);
+    a zero first byte is an end of line, an end of bitmap, a delta, or the
+    count of an absolute run of indices that follow. Pixels the stream never
+    writes stay transparent, as a browser shows them.
+    """
+    width = header.width
+    height = abs(header.height)
+    top_down = header.top_down
+    bits = header.bit_count
+    stride = width * 4
+    canvas = bytearray(width * height * 4)
+    end = len(data)
+    pos = header.data_start
+    x = y = 0
+
+    def plot(index: int) -> None:
+        nonlocal x
+        if index * 4 >= len(table):
+            raise ImageDecodeError(f"BMP palette index {index} is past the palette")
+        if x >= width or y >= height:
+            raise ImageDecodeError("BMP RLE run past the image")
+        row = y if top_down else height - 1 - y
+        offset = row * stride + x * 4
+        source = index * 4
+        canvas[offset] = table[source]
+        canvas[offset + 1] = table[source + 1]
+        canvas[offset + 2] = table[source + 2]
+        canvas[offset + 3] = 255
+        x += 1
+
+    while True:
+        if pos + 2 > end:
+            raise ImageDecodeError("truncated BMP RLE stream")
+        count = data[pos]
+        value = data[pos + 1]
+        pos += 2
+        if count:
+            for step in range(count):
+                if bits == 8:
+                    plot(value)
+                else:
+                    plot(value >> 4 if not step & 1 else value & 0x0F)
+            continue
+        if value == 0:  # end of line
+            x = 0
+            y += 1
+            if y < height and report is not None:
+                report()
+        elif value == 1:  # end of bitmap
+            break
+        elif value == 2:  # delta
+            if pos + 2 > end:
+                raise ImageDecodeError("truncated BMP RLE delta")
+            x += data[pos]
+            y += data[pos + 1]
+            pos += 2
+            if x > width or y > height:
+                raise ImageDecodeError("BMP RLE delta past the image")
+        else:  # an absolute run of ``value`` indices
+            if bits == 8:
+                if pos + value > end:
+                    raise ImageDecodeError("truncated BMP RLE absolute run")
+                for step in range(value):
+                    plot(data[pos + step])
+                pos += value + (value & 1)
+            else:
+                span = (value + 1) // 2
+                if pos + span > end:
+                    raise ImageDecodeError("truncated BMP RLE absolute run")
+                for step in range(value):
+                    byte = data[pos + (step >> 1)]
+                    plot(byte >> 4 if not step & 1 else byte & 0x0F)
+                pos += span + (span & 1)
+    return canvas

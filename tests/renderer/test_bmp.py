@@ -174,6 +174,29 @@ def _bmp_indexed(
     return _wrap(dib, _palette(full, entry), data)
 
 
+def _bmp_rle(
+    width: int,
+    height: int,
+    bits: int,
+    colors: list[Pixel],
+    stream: bytes,
+    *,
+    top_down: bool = False,
+    colors_used: int = 0,
+) -> bytes:
+    """A BI_RLE8 or BI_RLE4 file; ``stream`` is the record stream as written."""
+    full = list(colors) + [(0, 0, 0, 255)] * ((1 << bits) - len(colors))
+    compression = 1 if bits == 8 else 2
+    dib = _info(
+        width,
+        -height if top_down else height,
+        bits,
+        compression,
+        colors_used=colors_used,
+    )
+    return _wrap(dib, _palette(full), stream)
+
+
 def _pixels(image: Image) -> list[list[Pixel]]:
     rgba = image.rgba
     flat = [tuple(rgba[i : i + 4]) for i in range(0, len(rgba), 4)]
@@ -192,7 +215,7 @@ def _one(data: bytes, **options: object) -> list[Pixel]:
 
 # --- The files made by make.sh ----------------------------------------------
 
-FIXTURES = ["rgb24", "rgb16", "rgb555", "pal8", "pal4", "pal1", "core"]
+FIXTURES = ["rgb24", "rgb16", "rgb555", "pal8", "pal4", "pal1", "core", "rle8", "rle4"]
 
 
 @pytest.mark.parametrize("name", FIXTURES)
@@ -334,6 +357,165 @@ def test_four_and_one_bit_rows() -> None:
     ]
     one = _bmp_indexed([[0, 1, 1, 0]], [RED, GREEN], 1)
     assert _pixels(decode_bmp(one).image) == [[RED, GREEN, GREEN, RED]]
+
+
+# --- RLE --------------------------------------------------------------------
+
+AMBER: Pixel = (255, 165, 0, 255)
+TEAL: Pixel = (0, 128, 128, 255)
+RLE_COLORS = [RED, GREEN, BLUE, WHITE, AMBER, TEAL]
+
+
+def test_rle8_encoded_and_absolute_runs() -> None:
+    colors = [RED, GREEN, BLUE, WHITE]
+    # Stored bottom-up: a run of 5 white, then 2 red and an absolute run of
+    # green, blue, white, padded to four bytes.
+    stream = (
+        bytes((5, 0x03))
+        + bytes((0, 0))
+        + bytes((2, 0x00))
+        + bytes((0, 3))
+        + bytes((0x01, 0x02, 0x03, 0x00))
+        + bytes((0, 0))
+        + bytes((0, 1))
+    )
+    data = _bmp_rle(5, 2, 8, colors, stream)
+    assert _pixels(decode_bmp(data).image) == [
+        [RED, RED, GREEN, BLUE, WHITE],
+        [WHITE, WHITE, WHITE, WHITE, WHITE],
+    ]
+
+
+def test_rle4_nibbles() -> None:
+    stream = (
+        bytes((6, 0x12))
+        + bytes((0, 0))  # 1,2,1,2,1,2
+        + bytes((0, 6))
+        + bytes((0x01, 0x23, 0x45, 0x00))  # an absolute run, padded to four
+        + bytes((0, 0))
+        + bytes((0, 1))
+    )
+    data = _bmp_rle(6, 2, 4, RLE_COLORS, stream)
+    assert _pixels(decode_bmp(data).image) == [
+        [
+            RLE_COLORS[0],
+            RLE_COLORS[1],
+            RLE_COLORS[2],
+            RLE_COLORS[3],
+            RLE_COLORS[4],
+            RLE_COLORS[5],
+        ],
+        [
+            RLE_COLORS[1],
+            RLE_COLORS[2],
+            RLE_COLORS[1],
+            RLE_COLORS[2],
+            RLE_COLORS[1],
+            RLE_COLORS[2],
+        ],
+    ]
+
+
+def test_rle4_absolute_run_is_packed_two_nibbles_a_byte() -> None:
+    # A three-pixel absolute run: 0 and 4 share the first byte, 5 leads the next.
+    stream = bytes((0, 3)) + bytes((0x04, 0x50)) + bytes((0, 0)) + bytes((0, 1))
+    data = _bmp_rle(4, 1, 4, RLE_COLORS, stream)
+    assert _pixels(decode_bmp(data).image) == [
+        [RLE_COLORS[0], RLE_COLORS[4], RLE_COLORS[5], CLEAR]
+    ]
+
+
+def test_rle_delta_leaves_the_skipped_pixels_transparent() -> None:
+    stream = (
+        bytes((0, 2, 2, 0))
+        + bytes((2, 0x02))
+        + bytes((0, 0))  # skip two, two blue
+        + bytes((2, 0x00))
+        + bytes((0, 0))
+        + bytes((0, 1))
+    )
+    data = _bmp_rle(4, 2, 8, [RED, GREEN, BLUE, WHITE], stream)
+    assert _pixels(decode_bmp(data).image) == [
+        [RED, RED, CLEAR, CLEAR],
+        [CLEAR, CLEAR, BLUE, BLUE],
+    ]
+
+
+def test_rle_top_down_stream_fills_from_the_top() -> None:
+    stream = (
+        bytes((4, 0x00))
+        + bytes((0, 0))
+        + bytes((4, 0x01))
+        + bytes((0, 0))
+        + bytes((0, 1))
+    )
+    data = _bmp_rle(4, 2, 8, [RED, GREEN], stream, top_down=True)
+    assert _pixels(decode_bmp(data).image) == [[RED] * 4, [GREEN] * 4]
+
+
+def test_rle_stops_at_the_end_of_bitmap() -> None:
+    # Everything after the end of bitmap is ignored, damage included.
+    stream = bytes((4, 0x00)) + bytes((0, 1)) + b"\xff\xff\xff"
+    assert _pixels(decode_bmp(_bmp_rle(4, 1, 8, [RED], stream)).image) == [[RED] * 4]
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        (
+            _bmp_rle(4, 2, 8, [RED], bytes((4, 0x00))),
+            "truncated",
+        ),
+        (
+            _bmp_rle(4, 2, 8, [RED], bytes((5, 0x00)) + bytes((0, 0)) + bytes((0, 1))),
+            "past the image",
+        ),
+        (
+            _bmp_rle(4, 1, 8, [RED], bytes((0, 2, 200, 0)) + bytes((0, 1))),
+            "past the image",
+        ),
+        (
+            _bmp_rle(4, 1, 8, [RED], bytes((0, 2, 1))),
+            "truncated",
+        ),
+        (
+            _bmp_rle(4, 1, 8, [RED], bytes((0, 4)) + bytes((0x00, 0x00))),
+            "truncated",
+        ),
+        (
+            _bmp_rle(
+                6, 1, 4, [RED], bytes((0, 5)) + bytes((0x01, 0x02)) + bytes((0, 1))
+            ),
+            "truncated",
+        ),
+    ],
+    ids=[
+        "no-end",
+        "run-past-row",
+        "delta-past-image",
+        "short-delta",
+        "short-absolute",
+        "short-absolute-4bit",
+    ],
+)
+def test_rle_errors(data: bytes, message: str) -> None:
+    with pytest.raises(ImageDecodeError, match=message):
+        decode_bmp(data)
+
+
+def test_huge_rle_header_is_refused_at_once() -> None:
+    data = _bmp_rle(100_000, 100_000, 8, [RED], b"", colors_used=1)
+    tracemalloc.start()
+    try:
+        started = time.perf_counter()
+        with pytest.raises(ImageDecodeError, match="max_pixels"):
+            decode_bmp(data)
+        peak = tracemalloc.get_traced_memory()[1]
+        elapsed = time.perf_counter() - started
+    finally:
+        tracemalloc.stop()
+    assert peak < 100_000
+    assert elapsed < 1.0
 
 
 # --- Errors -----------------------------------------------------------------
