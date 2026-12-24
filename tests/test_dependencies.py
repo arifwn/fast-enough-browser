@@ -23,6 +23,7 @@ CORE_MODULES = [
     "fastenough.dom",
     "fastenough.net",
     "fastenough.renderer",
+    "fastenough.sandbox",
     "fastenough.utils",
     "fastenough.utils.data_url",
     "fastenough.utils.encoding",
@@ -46,6 +47,7 @@ ALLOWED_IMPORTS = {
     "dom": {"css", "utils"},
     "net": {"utils"},
     "renderer": {"css", "dom", "utils"},
+    "sandbox": {"css", "dom", "driver", "js", "renderer", "utils", "webapi"},
     "browser": {"ui"},
 }
 
@@ -106,4 +108,39 @@ def test_dependency_direction(package):
     root = files("fastenough") / package
     for path in sorted(root.rglob("*.py")):
         disallowed = _fastenough_imports(path) - ALLOWED_IMPORTS[package] - {package}
+        assert not disallowed, f"{path} imports fastenough.{disallowed}"
+
+
+def test_importing_sandbox_loads_no_engine_module():
+    code = (
+        "import sys\n"
+        "import fastenough.sandbox\n"
+        "print('\\n'.join(sorted(n for n in sys.modules if n.startswith('fastenough.'))))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True
+    )
+    loaded = {
+        name.split(".")[1] for name in result.stdout.split() if len(name.split(".")) > 1
+    }
+    forbidden = loaded & {
+        "browser",
+        "css",
+        "dom",
+        "driver",
+        "js",
+        "net",
+        "renderer",
+        "ui",
+        "webapi",
+    }
+    assert forbidden == set()
+
+
+def test_sandbox_lock_half_imports_only_utils():
+    root = files("fastenough") / "sandbox"
+    for path in sorted(root.rglob("*.py")):
+        if path.name == "_prepare.py":
+            continue
+        disallowed = _fastenough_imports(path) - {"utils", "sandbox"}
         assert not disallowed, f"{path} imports fastenough.{disallowed}"

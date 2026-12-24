@@ -1,0 +1,121 @@
+"""Irreversible process lockdown for untrusted engine execution."""
+
+from __future__ import annotations
+
+import sys
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
+
+__all__ = ["LockReport", "lock"]
+
+
+@dataclass(frozen=True, slots=True)
+class LockReport:
+    """Summary of the restrictions applied by :func:`lock`.
+
+    ``sufficient`` is ``True`` only when the process can no longer open
+    files, use the network, or start programs (ADR 0021's minimum).
+    """
+
+    platform: str
+    sufficient: bool
+    no_new_privs: bool = False
+    landlock_abi: int | None = None
+    landlock_handled: tuple[str, ...] = ()
+    landlock_missing: tuple[str, ...] = ()
+    seccomp: bool = False
+    seccomp_arch: str | None = None
+    limits: Mapping[str, tuple[int, int]] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    not_applied: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+
+
+def _validate_keep_fds(keep_fds: Iterable[int]) -> tuple[int, ...]:
+    validated: list[int] = []
+    for fd in keep_fds:
+        if isinstance(fd, bool) or not isinstance(fd, int) or fd < 0:
+            raise ValueError(f"keep_fds entries must be non-negative ints, got {fd!r}")
+        validated.append(fd)
+    return tuple(dict.fromkeys(validated))
+
+
+def _validate_memory_limit(memory_limit: int | None) -> int | None:
+    if memory_limit is None:
+        return None
+    if isinstance(memory_limit, bool) or not isinstance(memory_limit, int):
+        raise TypeError(
+            f"memory_limit must be an int or None, got {type(memory_limit).__name__}"
+        )
+    if memory_limit <= 0:
+        raise ValueError(f"memory_limit must be positive, got {memory_limit!r}")
+    return memory_limit
+
+
+def _apply_posix_memory_limit(
+    memory_limit: int | None,
+    limits: dict[str, tuple[int, int]],
+    not_applied: dict[str, str],
+) -> None:
+    if memory_limit is None:
+        return
+    try:
+        import resource
+    except ImportError as exc:
+        not_applied["RLIMIT_AS"] = f"resource module unavailable: {exc}"
+        return
+    rlimit_as = getattr(resource, "RLIMIT_AS", None)
+    if rlimit_as is None:
+        not_applied["RLIMIT_AS"] = "RLIMIT_AS unavailable on this platform"
+        return
+    try:
+        current_soft, current_hard = resource.getrlimit(rlimit_as)
+        target = memory_limit
+        if current_hard != resource.RLIM_INFINITY:
+            target = min(target, current_hard)
+        if current_soft != resource.RLIM_INFINITY:
+            target = min(target, current_soft)
+        resource.setrlimit(rlimit_as, (target, target))
+        limits["RLIMIT_AS"] = (target, target)
+    except (OSError, ValueError) as exc:
+        not_applied["RLIMIT_AS"] = str(exc)
+
+
+def lock(
+    *,
+    keep_fds: Iterable[int] = (),
+    memory_limit: int | None = None,
+) -> LockReport:
+    """Restrict the calling process irreversibly.
+
+    On Linux, future phases apply Landlock, ``PR_SET_NO_NEW_PRIVS``,
+    seccomp allow-listing, and resource limits. On other platforms, applies
+    whatever ``resource`` limits are available and returns a report with
+    ``sufficient=False`` and the reason in ``not_applied``.
+    """
+    _validate_keep_fds(keep_fds)
+    limit_bytes = _validate_memory_limit(memory_limit)
+
+    limits: dict[str, tuple[int, int]] = {}
+    not_applied: dict[str, str] = {}
+    _apply_posix_memory_limit(limit_bytes, limits, not_applied)
+
+    platform = sys.platform
+    if platform != "linux":
+        not_applied["sandbox"] = f"process sandboxing is not implemented for {platform}"
+        return LockReport(
+            platform=platform,
+            sufficient=False,
+            limits=MappingProxyType(limits),
+            not_applied=MappingProxyType(not_applied),
+        )
+
+    not_applied["landlock"] = "Landlock enforcement not implemented yet"
+    not_applied["seccomp"] = "seccomp allow-list filter not implemented yet"
+    return LockReport(
+        platform=platform,
+        sufficient=False,
+        limits=MappingProxyType(limits),
+        not_applied=MappingProxyType(not_applied),
+    )
