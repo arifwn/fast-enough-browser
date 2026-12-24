@@ -7,6 +7,9 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
+from ._limits import apply_limits, close_unkept_fds
+from ._linux import apply_landlock, enable_no_new_privs
+
 __all__ = ["LockReport", "lock"]
 
 
@@ -53,35 +56,6 @@ def _validate_memory_limit(memory_limit: int | None) -> int | None:
     return memory_limit
 
 
-def _apply_posix_memory_limit(
-    memory_limit: int | None,
-    limits: dict[str, tuple[int, int]],
-    not_applied: dict[str, str],
-) -> None:
-    if memory_limit is None:
-        return
-    try:
-        import resource
-    except ImportError as exc:
-        not_applied["RLIMIT_AS"] = f"resource module unavailable: {exc}"
-        return
-    rlimit_as = getattr(resource, "RLIMIT_AS", None)
-    if rlimit_as is None:
-        not_applied["RLIMIT_AS"] = "RLIMIT_AS unavailable on this platform"
-        return
-    try:
-        current_soft, current_hard = resource.getrlimit(rlimit_as)
-        target = memory_limit
-        if current_hard != resource.RLIM_INFINITY:
-            target = min(target, current_hard)
-        if current_soft != resource.RLIM_INFINITY:
-            target = min(target, current_soft)
-        resource.setrlimit(rlimit_as, (target, target))
-        limits["RLIMIT_AS"] = (target, target)
-    except (OSError, ValueError) as exc:
-        not_applied["RLIMIT_AS"] = str(exc)
-
-
 def lock(
     *,
     keep_fds: Iterable[int] = (),
@@ -89,17 +63,20 @@ def lock(
 ) -> LockReport:
     """Restrict the calling process irreversibly.
 
-    On Linux, future phases apply Landlock, ``PR_SET_NO_NEW_PRIVS``,
-    seccomp allow-listing, and resource limits. On other platforms, applies
-    whatever ``resource`` limits are available and returns a report with
+    On Linux, closes unkept file descriptors >= 3, applies ``resource``
+    limits, sets ``PR_SET_NO_NEW_PRIVS``, enforces an empty Landlock ruleset
+    covering every right of the running ABI, and (in phase 2) installs a
+    seccomp-BPF allow list. On other platforms, applies whatever
+    ``resource`` limits are available and returns a report with
     ``sufficient=False`` and the reason in ``not_applied``.
     """
-    _validate_keep_fds(keep_fds)
+    kept = _validate_keep_fds(keep_fds)
     limit_bytes = _validate_memory_limit(memory_limit)
 
     limits: dict[str, tuple[int, int]] = {}
     not_applied: dict[str, str] = {}
-    _apply_posix_memory_limit(limit_bytes, limits, not_applied)
+    close_unkept_fds(kept)
+    apply_limits(limit_bytes, limits, not_applied)
 
     platform = sys.platform
     if platform != "linux":
@@ -111,11 +88,32 @@ def lock(
             not_applied=MappingProxyType(not_applied),
         )
 
-    not_applied["landlock"] = "Landlock enforcement not implemented yet"
+    no_new_privs, nnp_err = enable_no_new_privs()
+    if not no_new_privs:
+        not_applied["no_new_privs"] = nnp_err or "PR_SET_NO_NEW_PRIVS failed"
+        not_applied["landlock"] = "requires PR_SET_NO_NEW_PRIVS"
+        not_applied["seccomp"] = "requires PR_SET_NO_NEW_PRIVS"
+        return LockReport(
+            platform=platform,
+            sufficient=False,
+            no_new_privs=False,
+            landlock_missing=("landlock",),
+            limits=MappingProxyType(limits),
+            not_applied=MappingProxyType(not_applied),
+        )
+
+    landlock_abi, landlock_handled, landlock_missing, ll_err = apply_landlock()
+    if ll_err is not None:
+        not_applied["landlock"] = ll_err
+
     not_applied["seccomp"] = "seccomp allow-list filter not implemented yet"
     return LockReport(
         platform=platform,
         sufficient=False,
+        no_new_privs=True,
+        landlock_abi=landlock_abi,
+        landlock_handled=landlock_handled,
+        landlock_missing=landlock_missing,
         limits=MappingProxyType(limits),
         not_applied=MappingProxyType(not_applied),
     )
