@@ -269,7 +269,15 @@ class EventLoop:
         return True
 
     def _read_signals(self) -> None:
-        assert self._signal_read is not None
+        self.poll_signals()
+
+    def poll_signals(self) -> list[int]:
+        """The signals that arrived, for code that runs long without the loop.
+
+        Their callbacks are queued for the next turn, as usual.
+        """
+        if self._signal_read is None:
+            return []
         seen: dict[int, None] = {}
         for data in _drain(self._signal_read):
             seen.update(dict.fromkeys(data))
@@ -277,6 +285,7 @@ class EventLoop:
             handle = self._signal_handlers.get(signum)
             if handle is not None:
                 self._ready.append(Handle(handle.callback, handle.args))
+        return list(seen)
 
     def _close_signal_sockets(self) -> None:
         for sock in (self._signal_read, self._signal_write):

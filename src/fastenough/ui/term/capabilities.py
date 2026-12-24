@@ -15,15 +15,18 @@ replies.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import select
+import signal
 import struct
 import sys
+import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 
-from .input import Decoder, Event, Reply
+from .input import Decoder, Event, KeyEvent, Modifiers, Reply
 from .output import DEPTHS, Mode, PosixMode, write_all
 
 __all__ = [
@@ -157,6 +160,50 @@ def _cell_size(replies: dict[str, Reply], fd: int) -> tuple[int, int]:
     return DEFAULT_CELL_SIZE
 
 
+@contextlib.contextmanager
+def _restored_on_signal(mode: Mode) -> Iterator[None]:
+    """Leave raw mode before a signal that ends the process is acted on."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous: dict[int, object] = {}
+
+    def handle(signum: int, frame: object) -> None:
+        mode.leave()
+        before = previous[signum]
+        if callable(before):
+            before(signum, frame)
+        else:
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+
+    for name in ("SIGTERM", "SIGHUP", "SIGINT"):
+        signum = getattr(signal, name, None)
+        if signum is None:
+            continue
+        before = signal.getsignal(signum)
+        if before is not signal.SIG_IGN and before is not None:
+            previous[signum] = before
+            signal.signal(signum, handle)
+    try:
+        yield
+    finally:
+        for signum, before in previous.items():
+            signal.signal(signum, before)  # type: ignore[arg-type]
+
+
+def _typed(event: Event) -> Event:
+    """Enter typed before raw mode was on arrives as a line feed, which raw
+    mode would read as Ctrl+J."""
+    if (
+        isinstance(event, KeyEvent)
+        and event.modifiers == Modifiers.CTRL
+        and event.name.lower() == "j"
+    ):
+        return KeyEvent("enter")
+    return event
+
+
 def _ask(
     in_fd: int,
     out_fd: int,
@@ -167,6 +214,21 @@ def _ask(
 ) -> tuple[dict[str, Reply], list[Event]]:
     replies: dict[str, Reply] = {}
     typed: list[Event] = []
+    with _restored_on_signal(mode):
+        _query(in_fd, out_fd, queries, decoder, timeout, mode, replies, typed)
+    return replies, typed
+
+
+def _query(
+    in_fd: int,
+    out_fd: int,
+    queries: str,
+    decoder: Decoder,
+    timeout: float,
+    mode: Mode,
+    replies: dict[str, Reply],
+    typed: list[Event],
+) -> None:
     mode.enter()
     try:
         write_all(out_fd, queries.encode("ascii"))
@@ -187,12 +249,11 @@ def _ask(
                     if event.kind != "mode" or event.params[:1] == (2026,):
                         replies[event.kind] = event
                 else:
-                    typed.append(event)
+                    typed.append(_typed(event))
         # A terminal that does not know a query may have printed some of it.
         write_all(out_fd, b"\r\x1b[2K")
     finally:
         mode.leave()
-    return replies, typed
 
 
 def detect(

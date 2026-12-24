@@ -27,6 +27,7 @@ from fastenough.renderer.colors import DEPTHS, nearest_16, nearest_256
 from fastenough.renderer.terminal_safe import safe_text
 
 from ..loop import EventLoop
+from .graphics import Graphics, Picture
 
 __all__ = [
     "DEPTHS",
@@ -42,6 +43,8 @@ __all__ = [
 # A terminal reporting a huge size must not make a frame exhaust memory.
 MAX_ROWS = 1000
 MAX_COLUMNS = 2000
+# A terminal that takes nothing for this long is given up on.
+WRITE_TIMEOUT = 5.0
 # Code points kept in one cell: a page can stack combining marks without end.
 _MAX_CLUSTER = 32
 
@@ -267,6 +270,8 @@ class PosixMode:
     def __init__(self, fd: int) -> None:
         self.fd = fd
         self._saved: list | None = None
+        # Set when the terminal stopped reading: do not wait for its output.
+        self.stalled = False
 
     def enter(self) -> None:
         import termios
@@ -295,18 +300,36 @@ class PosixMode:
     def leave(self) -> None:
         import termios
 
-        if self._saved is not None:
+        if self._saved is None:
+            return
+        if self.stalled:
+            termios.tcflush(self.fd, termios.TCOFLUSH)
+            termios.tcsetattr(self.fd, termios.TCSANOW, self._saved)
+        else:
             termios.tcsetattr(self.fd, termios.TCSADRAIN, self._saved)
 
 
-def write_all(fd: int, data: bytes) -> None:
-    """Write all of ``data``, waiting if the descriptor is non-blocking."""
+def write_all(fd: int, data: bytes, timeout: float = WRITE_TIMEOUT) -> None:
+    """Write all of ``data``; :class:`TimeoutError` if the reader takes nothing
+    for ``timeout`` seconds."""
     view = memoryview(data)
-    while view:
-        try:
+    if os.name != "posix":
+        while view:
             view = view[os.write(fd, view) :]
-        except BlockingIOError:
-            select.select([], [fd], [])
+        return
+    # A blocking write to a terminal that stopped reading never returns. The
+    # flag is shared with whoever else holds the terminal, so it is put back.
+    blocking = os.get_blocking(fd)
+    os.set_blocking(fd, False)
+    try:
+        while view:
+            try:
+                view = view[os.write(fd, view) :]
+            except BlockingIOError:
+                if not select.select([], [fd], [], timeout)[1]:
+                    raise TimeoutError("the terminal stopped reading") from None
+    finally:
+        os.set_blocking(fd, blocking)
 
 
 class Screen:
@@ -329,7 +352,10 @@ class Screen:
         focus: bool = True,
         synchronized: bool = False,
         kitty_keyboard: bool = False,
+        graphics: str | None = None,
+        cell_size: tuple[int, int] = (8, 16),
         mode: Mode | None = None,
+        write_timeout: float = WRITE_TIMEOUT,
     ) -> None:
         if depth not in DEPTHS:
             raise ValueError(f"unknown color depth: {depth!r}")
@@ -341,6 +367,10 @@ class Screen:
         self.focus = focus
         self.synchronized = synchronized
         self.kitty_keyboard = kitty_keyboard
+        self.graphics = None if graphics is None else Graphics(graphics, cell_size)
+        self.write_timeout = write_timeout
+        # Called after the screen gave up on a terminal that stopped reading.
+        self.on_stall: Callable[[], object] | None = None
         if mode is None:
             mode = _default_mode(out_fd if in_fd is None else in_fd)
         self._mode = mode
@@ -379,8 +409,16 @@ class Screen:
         self.active = False
         atexit.unregister(self.leave)
         try:
-            with contextlib.suppress(OSError):
-                self._write(self._leave_sequence())
+            if not getattr(self._mode, "stalled", False):
+                try:
+                    if self.graphics is not None:
+                        self._write_bytes(b"".join(self.graphics.forget()))
+                    self._write(self._leave_sequence())
+                except TimeoutError:
+                    if isinstance(self._mode, PosixMode):
+                        self._mode.stalled = True
+                except OSError:
+                    pass
         finally:
             with contextlib.suppress(OSError, _termios_error()):
                 self._mode.leave()
@@ -497,33 +535,60 @@ class Screen:
         self._previous = None
         self._cursor = None
 
-    def draw(self, frame: Frame, cursor: tuple[int, int] | None = None) -> None:
-        """Show ``frame``, with the cursor at ``(row, column)`` or hidden."""
+    def draw(
+        self,
+        frame: Frame,
+        cursor: tuple[int, int] | None = None,
+        pictures: Sequence[Picture] = (),
+    ) -> None:
+        """Show ``frame``, with the cursor at ``(row, column)`` or hidden, and
+        ``pictures`` over its cells where the screen draws images."""
         if not self.active:
             return
         parts: list[str] = []
+        graphics = self.graphics
+        shown: list[Picture] = []
         previous = self._previous
         if previous is not None and (
             len(previous) != frame.rows
             or (previous and len(previous[0]) != frame.columns)
         ):
             previous = None
+        if graphics is not None:
+            shown = graphics.visible(pictures, frame.rows, frame.columns)
+            if graphics.must_clear(shown):
+                previous = None
         if previous is None:
             parts.append("\x1b[0m\x1b[2J")
+        written: set[int] = set()
         for number, row in enumerate(frame.cells):
             if previous is None or previous[number] != row:
                 parts.append(self._render_row(number, row))
-        if not parts and cursor == self._cursor:
+                written.add(number)
+        images = []
+        if graphics is not None:
+            images = graphics.draw(shown, written, previous is None)
+        if not parts and not images and cursor == self._cursor:
             return
         head = "\x1b[?25l"
         if cursor is None:
             tail = ""
         else:
             tail = f"\x1b[{cursor[0] + 1};{cursor[1] + 1}H\x1b[?25h"
-        data = head + "".join(parts) + tail
+        data = b"".join(
+            [
+                (head + "".join(parts)).encode("utf-8", "replace"),
+                *images,
+                tail.encode("ascii"),
+            ]
+        )
         if self.synchronized:
-            data = f"\x1b[?2026h{data}\x1b[?2026l"
-        self._write(data)
+            data = b"\x1b[?2026h" + data + b"\x1b[?2026l"
+        try:
+            self._write_bytes(data)
+        except TimeoutError:
+            self._stalled()
+            return
         self._previous = [list(row) for row in frame.cells]
         self._cursor = cursor
 
@@ -552,7 +617,17 @@ class Screen:
         return "".join(parts)
 
     def _write(self, data: str) -> None:
-        write_all(self.out_fd, data.encode("utf-8", "replace"))
+        self._write_bytes(data.encode("utf-8", "replace"))
+
+    def _write_bytes(self, data: bytes) -> None:
+        write_all(self.out_fd, data, self.write_timeout)
+
+    def _stalled(self) -> None:
+        if isinstance(self._mode, PosixMode):
+            self._mode.stalled = True
+        self.leave()
+        if self.on_stall is not None:
+            self.on_stall()
 
 
 def _default_mode(fd: int) -> Mode:
