@@ -179,8 +179,11 @@ class Page:
     If a caller supplies ``resolver``, that resolver is used as is for every width.
 
     ``fonts`` opts into matched fonts with a :class:`FontMatcher` or
-    :class:`FontSource`. It cannot be combined with ``measurer``; without
-    either, the bundled bitmap font remains the default.
+    :class:`FontSource`, including the document's ``@font-face`` rules. It
+    cannot be combined with ``measurer``; without either, the bundled bitmap
+    font remains the default. ``max_font_bytes`` and ``max_font_fetches``
+    bound web-font files and distinct attempted URLs, respectively. Failures
+    are available from :attr:`font_errors`.
 
     ``image_decoders`` are preferred over the built-in ones for the formats
     they handle (:func:`~fastenough.renderer.images.decode_image`). An image

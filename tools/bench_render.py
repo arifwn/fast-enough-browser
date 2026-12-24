@@ -1088,6 +1088,31 @@ def main(argv: list[str] | None = None) -> int:
         f"System fonts: {system_t * 1000:7.2f} ms (layout, paint and viewport raster; warm source)"
     )
 
+    web_font = Path("/usr/share/fonts/liberation/LiberationSans-Regular.ttf")
+    if web_font.is_file():
+        web_bytes = web_font.read_bytes()
+        web_html = generate_page_html(args.sections).replace(
+            "</style>",
+            "@font-face{font-family:BenchWeb;src:url(bench.ttf)}"
+            "body{font-family:BenchWeb,serif}</style>",
+            1,
+        )
+        web_doc = dom.parse(web_html)
+
+        def run_web_fonts():
+            web_page = renderer.Page(
+                web_doc,
+                viewport_width=1024.0,
+                fonts=matcher,
+                loader=lambda _: web_bytes,
+            )
+            web_page.paint(renderer.RasterBackend(1024, 768))
+
+        web_t, _ = _best_of(run_web_fonts)
+        print(
+            f"Web fonts:    {web_t * 1000:7.2f} ms (layout, paint and viewport raster; warm source)"
+        )
+
     if args.profile or layout_t > cascade_t or text_t > cascade_t:
         print("\nProfiling layout + text render:")
         prof = cProfile.Profile()

@@ -76,6 +76,7 @@ from .fonts.truetype import (
     VectorFont,
     parse_truetype,
 )
+from .fonts.web import WebFontSource
 from .geometry import Edges, NaturalSize, Point, Rect, Size
 from .images import (
     BUILTIN_DECODERS,
@@ -195,6 +196,7 @@ __all__ = [
     "TrueTypeMeasurer",
     "UnsupportedImageError",
     "VectorFont",
+    "WebFontSource",
     "WebpDecoder",
     "decode_gif",
     "decode_image",

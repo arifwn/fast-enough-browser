@@ -1302,7 +1302,7 @@ def _parse_property_rule(raw, layer, position, source_order, parent):
     )
 
 
-def _parse_font_face_rule(raw, layer, position, source_order, parent):
+def _parse_font_face_rule(raw, layer, position, source_order, parent, base):
     """Compile one ``@font-face`` at-rule, or ``None`` if structurally invalid."""
     if raw.content is None:
         return None
@@ -1321,6 +1321,8 @@ def _parse_font_face_rule(raw, layer, position, source_order, parent):
         parsed = properties.parse_font_face_descriptor(decl.name, decl.value)
         if parsed is not None:
             canon, value = parsed
+            if canon == "src" and base is not None:
+                value = _with_base(value, base)
             descriptors[canon] = value
     return FontFaceRule(
         layer, declarations, descriptors, position, source_order, parent, raw
@@ -2286,7 +2288,9 @@ def _parse_sheets(
             output.append(rule)
         elif _is_font_face_at_rule(raw) and style_rule is None:
             state.imports_ended = True
-            rule = _parse_font_face_rule(raw, layer, position, source_order, parent)
+            rule = _parse_font_face_rule(
+                raw, layer, position, source_order, parent, state.base_url
+            )
             source_order += 1
             if rule is None:
                 state.dropped += 1

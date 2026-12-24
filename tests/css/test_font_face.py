@@ -247,3 +247,12 @@ def test_font_face_serialization_round_trip():
     assert "bogus: 1;" in with_unsup
     assert "src: url(x.woff2) !important;" in with_unsup
     assert 'src: url("y.woff2");' in with_unsup
+
+
+def test_font_face_src_retains_declaring_sheet_base():
+    sheet = css.parse_stylesheet(
+        '@font-face {font-family: A; src: local("A"), url(fonts/a.woff)}',
+        base_url="https://example.test/css/site.css",
+    )
+    src = sheet.rules[0].descriptors["src"]
+    assert src[1].url.base == "https://example.test/css/site.css"

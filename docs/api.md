@@ -263,9 +263,9 @@ The keyword `progress=None` is taken by `dom.parse`, `dom.parse_bytes`, `dom.Par
 
 | Name | Description | Stability |
 | --- | --- | --- |
-| `Page` | Document prepared with stylesheets, viewport, loader and image decoders; `fonts=` opts into a font matcher or source. Layouts and display lists are cached; `BitmapFontMeasurer` remains the default. | 0.x |
+| `Page` | Document prepared with stylesheets, viewport, loader and image decoders; `fonts=` opts into a font matcher or source and web fonts. `font_errors` records failures; `max_font_bytes` and `max_font_fetches` bound loading. Layouts and display lists are cached; `BitmapFontMeasurer` remains the default. | 0.x |
 | `BitmapFontMeasurer` | `TextMeasurer` backed by the bundled Spleen bitmap font. | 0.x |
-| `FontSource`, `FontFace`, `SystemFontSource`, `FontMatcher`, `FontMatch`, `DEFAULT_GENERIC_FAMILIES`, `MatchingMeasurer` | Replaceable font sources, CSS face matching and text measurement with per-character fallback (ADR 0030). | 0.x |
+| `FontSource`, `FontFace`, `SystemFontSource`, `WebFontSource`, `FontMatcher`, `FontMatch`, `DEFAULT_GENERIC_FAMILIES`, `MatchingMeasurer` | Replaceable font sources, lazy CSS web-font loading, face matching and text measurement with per-character fallback (ADRs 0030 and 0036). | 0.x |
 | `TrueTypeFont`, `parse_truetype`, `TrueTypeMeasurer`, `VectorFont`, `FontError` | Pure Python TrueType (`glyf`) parser, `TextMeasurer`, replaceable `VectorFont` protocol, and `FontError` (step 6g, ADR 0028). | 0.x |
 | `DisplayList` | Immutable, backend-independent sequence of drawing commands with `.dump()`. | 0.x |
 | `FontSpec` | Font metadata (`size`, `weight`, `style`, `key`, `synthetic_oblique`, `synthetic_bold`) attached to `DrawText`. | 0.x |

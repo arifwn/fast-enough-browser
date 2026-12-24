@@ -8,6 +8,8 @@ from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from typing import Any
 
+from fastenough.css.cascade import ComputedStyle
+
 from ..display_list import FontSpec
 from .matching import FontMatch, FontMatcher
 from .metrics import TextMetrics
@@ -26,6 +28,9 @@ class MatchingMeasurer:
         self.font_mapping: dict[str, VectorFont] = {}
         self._long_widths: OrderedDict[tuple[int, float, str], float] = OrderedDict()
         self._long_width_chars = 0
+        self._text_extents: OrderedDict[
+            tuple[int, str], tuple[Mapping[str, Any], tuple[float, float]]
+        ] = OrderedDict()
 
     def _measurer(self, match: FontMatch) -> TrueTypeMeasurer:
         key = id(match.face)
@@ -108,6 +113,13 @@ class MatchingMeasurer:
 
     def text_extents(self, text: str, style: Mapping[str, Any]) -> tuple[float, float]:
         """Return line extents contributed by the faces actually used by text."""
+        key = (id(style), text)
+        cached = (
+            self._text_extents.get(key) if isinstance(style, ComputedStyle) else None
+        )
+        if cached is not None and cached[0] is style:
+            self._text_extents.move_to_end(key)
+            return cached[1]
         above = below = 0.0
         for _, match in self.runs(text, style):
             measurer = self._measurer(match)
@@ -117,7 +129,12 @@ class MatchingMeasurer:
             ) / 2
             above = max(above, metrics.ascent + leading)
             below = max(below, metrics.descent + leading)
-        return above, below
+        result = (above, below)
+        if len(text) <= 128 and isinstance(style, ComputedStyle):
+            self._text_extents[key] = (style, result)
+            if len(self._text_extents) > 4096:
+                self._text_extents.popitem(last=False)
+        return result
 
     def space_width(self, style: Mapping[str, Any]) -> float:
         return self.measure_width(" ", style)

@@ -117,7 +117,7 @@ def test_overlapping_ranges_prefer_later_and_failed_sources_continue(tmp_path):
     selected = matcher.match({"font-family": ("Web",)}, ord("A")).face
     assert selected is web.faces()[0]
     assert calls == ["bad", "last.ttf"]
-    assert "bad" in web.errors
+    assert not web.errors
 
 
 def test_data_url_does_not_call_loader():
@@ -264,3 +264,56 @@ def test_page_font_size_and_fetch_limits(tmp_path):
     assert all("size limit" in str(error) for error in page.font_errors.values())
     with pytest.raises(ValueError, match="max_font_bytes"):
         Page(doc, max_font_bytes=-1)
+
+
+def test_missing_range_does_not_select_a_different_weight(tmp_path):
+    data = _make.make_sample_font()
+    (tmp_path / "system.ttf").write_bytes(data)
+    system = SystemFontSource([tmp_path])
+    sheet = css.parse_stylesheet("""
+        @font-face {font-family:Web;src:url(regular);font-weight:400;unicode-range:U+41}
+        @font-face {font-family:Web;src:url(bold);font-weight:700;unicode-range:U+69}
+    """)
+    calls = []
+
+    def loader(url):
+        calls.append(url)
+        return data
+
+    web = WebFontSource(css.StyleResolver(author=sheet), loader, sources=[system])
+    matcher = FontMatcher([web, system], generic={}, fallback=())
+    chosen = matcher.match(
+        {"font-family": ("Web", "TestSans"), "font-weight": 400}, ord("i")
+    )
+    assert chosen.face.family == "TestSans"
+    assert not calls
+
+
+def test_external_stylesheet_font_url_uses_sheet_base(tmp_path):
+    from fastenough import dom
+    from fastenough.renderer import Page
+
+    data = _make.make_sample_font()
+    (tmp_path / "system.ttf").write_bytes(data)
+    calls = []
+
+    def loader(url):
+        calls.append(url)
+        if url.endswith("/css/site.css"):
+            return b"@font-face{font-family:Web;src:url(fonts/web.ttf)}p{font-family:Web,TestSans}"
+        if url == "https://example.test/css/fonts/web.ttf":
+            return data
+        return None
+
+    page = Page(
+        dom.parse('<link rel="stylesheet" href="css/site.css"><p>A</p>'),
+        url="https://example.test/index.html",
+        loader=loader,
+        fonts=SystemFontSource([tmp_path]),
+    )
+    page.layout()
+    assert calls == [
+        "https://example.test/css/site.css",
+        "https://example.test/css/fonts/web.ttf",
+    ]
+    assert not page.font_errors

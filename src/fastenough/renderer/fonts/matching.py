@@ -313,24 +313,32 @@ class FontMatcher:
                     face, width, str(requested), angle, weight
                 ),
             )
+            matched_key = None
             for face in ordered:
                 if id(face) in self._failed:
                     continue
+                is_web = getattr(face, "_web_face", False)
                 if (
                     code_point is None
-                    and getattr(face, "_web_face", False)
+                    and is_web
                     and getattr(face, "_font", None) is None
                 ):
                     continue
+                if is_web:
+                    face_key = _selection_key(
+                        face, width, str(requested), angle, weight
+                    )
+                    if matched_key is not None and face_key != matched_key:
+                        break
                 preferred.append(face)
                 if self._usable(face, code_point):
                     selected = face
                     break
+                if is_web and id(face) not in self._failed:
+                    matched_key = face_key
                 # A missing glyph goes to the next family; a broken face may
                 # be replaced by another face in the same family.
-                if id(face) not in self._failed and not getattr(
-                    face, "_web_face", False
-                ):
+                if id(face) not in self._failed and not is_web:
                     break
         if selected is None:
             for face in (*preferred, *self._all):

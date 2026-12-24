@@ -115,9 +115,12 @@ class _WebFace:
         if self._font is not None:
             return self._font
         failures = []
+        failure_names = []
         for entry in self._descriptors["src"]:
+            failure_name = self.family
             try:
                 if isinstance(entry, FontSrcLocal):
+                    failure_name = f"local({entry.name})"
                     font = self._source._local(entry.name)
                 elif isinstance(entry, FontSrcUrl):
                     if entry.format is not None and entry.format.lower() not in (
@@ -131,6 +134,7 @@ class _WebFace:
                     url = resolve_url(
                         entry.url.base or self._source.base_url, entry.url.value
                     )
+                    failure_name = url
                     font = self._source._load(url)
                 else:
                     continue
@@ -147,14 +151,17 @@ class _WebFace:
                 self._font = font
                 return font
             except FontError as exc:
-                if exc is self._source._progress_failure:
+                if exc is self._source._progress_failure or any(
+                    exc is getattr(source, "_progress_failure", None)
+                    for source in self._source.sources
+                ):
                     raise
-                if isinstance(entry, FontSrcLocal):
-                    self._source._record_error(f"local({entry.name})", exc)
                 failures.append(str(exc))
+                failure_names.append(failure_name)
         error = FontError("no usable font source: " + "; ".join(failures))
-        if not failures:
-            self._source._record_error(self.family, error)
+        self._source._record_error(
+            failure_names[0] if failure_names else self.family, error
+        )
         raise error
 
 
@@ -262,7 +269,6 @@ class WebFontSource:
             if exc is self._progress_failure:
                 raise
             error = FontError(str(exc))
-            self._record_error(url, error)
             self._loaded[url] = FontError(str(error))
             self._budget.raw.pop(url, None)
             raise error from exc
