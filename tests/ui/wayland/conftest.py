@@ -41,6 +41,18 @@ class GlobalSpec:
     version: int
 
 
+DEFAULT_GLOBALS: tuple[GlobalSpec, ...] = (
+    GlobalSpec(1, "wl_compositor", 6),
+    GlobalSpec(2, "wl_shm", 1),
+    GlobalSpec(3, "xdg_wm_base", 6),
+    GlobalSpec(4, "wl_seat", 8),
+    GlobalSpec(5, "wl_output", 4),
+    GlobalSpec(6, "wp_viewporter", 1),
+    GlobalSpec(7, "wp_fractional_scale_manager_v1", 1),
+    GlobalSpec(8, "wp_cursor_shape_manager_v1", 2),
+)
+
+
 class FakeCompositor:
     """Minimal in-process Wayland compositor talking over one end of a socketpair."""
 
@@ -67,6 +79,8 @@ class FakeCompositor:
         self._wake_r.setblocking(False)
         self._wake_w.setblocking(False)
         self.auto_reply = True
+        self.shm_formats: list[int] = [0, 1, 0x34324241]  # ARGB8888, XRGB8888, ABGR8888
+        self.output_scales: dict[int, int] = {}
         self.on_request: Any = None
         self._opened_fds: list[int] = []
 
@@ -177,8 +191,16 @@ class FakeCompositor:
                 for g in self.globals:
                     self.send_event(reg_id, "global", g.name, g.interface, g.version)
         elif iface.name == "wl_registry" and req_name == "bind":
-            _global_name, (new_iface, new_ver, new_oid) = args
+            global_name, (new_iface, new_ver, new_oid) = args
             self.objects[new_oid] = (INTERFACES[new_iface], new_ver)
+            if new_iface == "wl_shm":
+                for fmt in self.shm_formats:
+                    self.send_event(new_oid, "format", fmt)
+            elif new_iface == "wl_output":
+                scale = self.output_scales.get(global_name, 1)
+                self.send_event(new_oid, "scale", scale)
+                if new_ver >= 2:
+                    self.send_event(new_oid, "done")
         else:
             msg = iface.request(req_name)
             for arg, val in zip(msg.args, args, strict=True):
@@ -239,4 +261,35 @@ def compositor_pair():
         yield conn, comp
     finally:
         conn.close()
+        comp.close()
+
+
+@pytest.fixture
+def display_factory():
+    """Factory creating ``(Display, FakeCompositor)`` with customizable globals."""
+    from fastenough.ui.wayland import Display
+
+    created: list[tuple[Display, FakeCompositor]] = []
+
+    def make(
+        globals_list: Sequence[GlobalSpec] = DEFAULT_GLOBALS,
+        *,
+        shm_formats: list[int] | None = None,
+        output_scales: dict[int, int] | None = None,
+    ) -> tuple[Display, FakeCompositor]:
+        client_sock, server_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn = Connection(client_sock)
+        comp = FakeCompositor(server_sock, globals_list=list(globals_list))
+        if shm_formats is not None:
+            comp.shm_formats = list(shm_formats)
+        if output_scales is not None:
+            comp.output_scales = dict(output_scales)
+        with comp.serving():
+            disp = Display(conn)
+        created.append((disp, comp))
+        return disp, comp
+
+    yield make
+    for disp, comp in created:
+        disp.close()
         comp.close()
