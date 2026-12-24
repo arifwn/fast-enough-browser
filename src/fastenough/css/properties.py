@@ -3033,6 +3033,16 @@ def _compute_position(value, context):
 
 def _compute_font_size(value, context):
     parent_size = context.parent["font-size"] if context.parent is not None else 16.0
+    if (
+        context.parent is not None
+        and context.parent._font_medium
+        and not context.legacy_bitmap_font_sizes
+        and _is_default_monospace(context.parent)
+        != _is_default_monospace(context.computed)
+    ):
+        parent_size *= (
+            13.0 / 16.0 if _is_default_monospace(context.computed) else 16.0 / 13.0
+        )
     if isinstance(value, str):
         if value in _ABSOLUTE_SIZES:
             if (

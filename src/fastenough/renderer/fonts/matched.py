@@ -106,6 +106,19 @@ class MatchingMeasurer:
     def line_height(self, style: Mapping[str, Any]) -> float:
         return self._measurer(self.matcher.first(style)).line_height(style)
 
+    def text_extents(self, text: str, style: Mapping[str, Any]) -> tuple[float, float]:
+        """Return line extents contributed by the faces actually used by text."""
+        above = below = 0.0
+        for _, match in self.runs(text, style):
+            measurer = self._measurer(match)
+            metrics = measurer.font_metrics(style)
+            leading = (
+                measurer.line_height(style) - metrics.ascent - metrics.descent
+            ) / 2
+            above = max(above, metrics.ascent + leading)
+            below = max(below, metrics.descent + leading)
+        return above, below
+
     def space_width(self, style: Mapping[str, Any]) -> float:
         return self.measure_width(" ", style)
 

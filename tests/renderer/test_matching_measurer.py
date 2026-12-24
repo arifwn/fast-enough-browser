@@ -78,6 +78,22 @@ def test_matching_runs_and_first_face_metrics(monkeypatch):
         style
     )
 
+    def line_height(text, line_height="normal"):
+        document = dom.parse(
+            f'<div style="font:20px/{line_height} First, Second">{text}</div>'
+        )
+        root = Page(document, measurer=measurer).layout()
+        pending = [root]
+        while pending:
+            box = pending.pop()
+            if getattr(box, "lines", None):
+                return box.lines[0].rect.height
+            pending.extend(box.children)
+        raise AssertionError("missing line")
+
+    assert line_height("AB") > line_height("A")
+    assert line_height("AB", "1") == pytest.approx(line_height("A", "1"))
+
     count = 0
     original_measure = TrueTypeMeasurer.measure_width
 

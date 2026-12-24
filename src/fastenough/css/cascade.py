@@ -4326,7 +4326,24 @@ class StyleResolver:
         medium_size = (
             (parent._font_medium if parent is not None else True)
             if inherited_size
-            else isinstance(size_value, str) and size_value in ("medium", "initial")
+            else (
+                (isinstance(size_value, str) and size_value in ("medium", "initial"))
+                or (
+                    parent is not None
+                    and parent._font_medium
+                    and (
+                        (
+                            isinstance(size_value, str)
+                            and size_value in ("larger", "smaller")
+                        )
+                        or isinstance(size_value, values.Percentage)
+                        or (
+                            isinstance(size_value, values.Length)
+                            and size_value.unit == "em"
+                        )
+                    )
+                )
+            )
         )
         for name in _FIRST if customs is None else _FIRST_REGISTERED:
             if (
@@ -4351,9 +4368,18 @@ class StyleResolver:
                 and medium_size
                 and not self._legacy_bitmap_font_sizes
             ):
-                computed[name] = (
-                    13.0 if properties._is_default_monospace(computed) else 16.0
-                )
+                if parent is None:
+                    computed[name] = (
+                        13.0 if properties._is_default_monospace(computed) else 16.0
+                    )
+                elif properties._is_default_monospace(
+                    parent
+                ) != properties._is_default_monospace(computed):
+                    computed[name] *= (
+                        13.0 / 16.0
+                        if properties._is_default_monospace(computed)
+                        else 16.0 / 13.0
+                    )
             if is_root:
                 if name == "font-size":
                     context.root_font_size = computed[name]

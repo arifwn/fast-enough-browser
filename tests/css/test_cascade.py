@@ -40,6 +40,38 @@ def test_style_sharing_keeps_keyword_size_origin():
     assert styles.computed_style(doc.query_selector("#pixels"))["font-size"] == 16
 
 
+@pytest.mark.parametrize(
+    ("parent", "child", "base"),
+    [
+        ("serif", "monospace", 13),
+        ("monospace", "serif", 16),
+        ("monospace", "monospace", 13),
+    ],
+)
+@pytest.mark.parametrize(
+    ("size", "factor"),
+    [("larger", 1.2), ("smaller", 1 / 1.2), ("1em", 1), ("120%", 1.2)],
+)
+def test_relative_font_size_across_monospace_switch(parent, child, base, size, factor):
+    doc = parse(
+        f'<div style="font-family:{parent}"><i style="font-family:{child};font-size:{size}">x</i></div>'
+    )
+    style = css.StyleResolver().computed_style(doc.query_selector("i"))
+    assert style["font-size"] == pytest.approx(base * factor)
+
+
+def test_relative_size_origin_and_explicit_pixels_across_monospace_switch():
+    doc = parse("""<div style="font-size:120%"><i id="relative" style="font-family:monospace">x</i></div>
+        <div style="font-size:20px"><i id="fixed" style="font-family:monospace;font-size:120%">x</i></div>""")
+    resolver = css.StyleResolver()
+    assert resolver.computed_style(doc.query_selector("#relative"))[
+        "font-size"
+    ] == pytest.approx(15.6)
+    assert resolver.computed_style(doc.query_selector("#fixed"))[
+        "font-size"
+    ] == pytest.approx(24)
+
+
 class FakeElement:
     """Smallest object implementing the element protocol, plus attributes."""
 

@@ -266,6 +266,10 @@ def _align_line(
         else:
             group, offset = parent[0], parent[1]
             include(group, offset, *extents(it.style))
+            if it.text and it.style["line-height"] == "normal":
+                text_extents = getattr(measurer, "text_extents", None)
+                if text_extents is not None:
+                    include(group, offset, *text_extents(it.text, it.style))
         item_places.append((group, offset))
 
     root_height = groups[0][1] - groups[0][0]
@@ -372,6 +376,12 @@ def _flush_line(
                 above, below = ext
                 max_above = max(max_above, above)
                 max_below = max(max_below, below)
+            if it.text and it.style["line-height"] == "normal":
+                text_extents = getattr(measurer, "text_extents", None)
+                if text_extents is not None:
+                    above, below = text_extents(it.text, it.style)
+                    max_above = max(max_above, above)
+                    max_below = max(max_below, below)
         ancestors = it.ancestors
         if ancestors and id(ancestors[-1]) not in parents:
             start = len(ancestors) - 1
