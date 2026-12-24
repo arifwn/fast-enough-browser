@@ -17,7 +17,7 @@ import os
 import select
 import signal
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Protocol, Self
@@ -188,6 +188,45 @@ class Frame:
         while i < len(cells) and cells[i][0] == "":
             cells[i] = (" ", cells[i][1])
             i += 1
+
+    def blit(
+        self,
+        row: int,
+        column: int,
+        cells: Sequence[tuple[str, Style]],
+        width: int,
+        start: int = 0,
+    ) -> None:
+        """Copy ``width`` cells of ``cells``, from ``start``, to a row.
+
+        A wide character cut by either edge leaves blanks.
+        """
+        if not 0 <= row < self.rows or column < 0:
+            return
+        width = min(width, self.columns - column)
+        if width <= 0:
+            return
+        part = list(cells[start : start + width])
+        index = 0
+        while index < len(part):
+            cluster, style = part[index]
+            if not cluster.isprintable():
+                cluster = safe_text(cluster[:_MAX_CLUSTER])
+            size = max(1, text_cell_width(cluster))
+            tail = part[index + 1 : index + size]
+            if (
+                not text_cell_width(cluster)
+                or len(tail) != size - 1
+                or any(other for other, _ in tail)
+            ):
+                part[index] = (" ", style)
+                size = 1
+            else:
+                part[index] = (cluster, style)
+            index += size
+        target = self.cells[row]
+        self._clear_halves(target, column, column + len(part))
+        target[column : column + len(part)] = part
 
     def fill(
         self,

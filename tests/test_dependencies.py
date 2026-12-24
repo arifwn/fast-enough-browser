@@ -32,6 +32,9 @@ CORE_MODULES = [
     "fastenough.utils.url",
     # Not core, but importing them must not pull in a toolkit: shells load lazily.
     "fastenough.ui",
+    "fastenough.ui.term.capabilities",
+    "fastenough.ui.term.demo",
+    "fastenough.ui.term.input_windows",
     "fastenough.browser",
 ]
 

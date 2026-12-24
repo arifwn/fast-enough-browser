@@ -104,10 +104,15 @@ fastenough/ui/
     windows.py      Windows shell (toolkit not decided)
     android.py      Android shell
     terminal.py     terminal shell (VT escape sequences, stdlib only)
-  term/             terminal layer for the terminal shell: output, POSIX and
-                    Windows input backends, small widget set
-    capabilities.py color depth, graphics protocol and cell pixel size
+  term/             terminal layer for the terminal shell
+    output.py       frames of styled cells, raw mode, the screen
+    input.py        input events and the escape sequence decoder
+    input_posix.py  reading a POSIX terminal on the event loop
+    input_windows.py  Windows console modes and input records
+    capabilities.py colour depth, graphics protocol and cell pixel size
                     detection (environment and terminal queries), overrides
+    widgets.py      line editor, status line, scrolled view, pop-up list, help
+    demo.py         python -m fastenough.ui.term.demo
   wayland/          Wayland client: wire protocol, generated protocol tables,
                     shared-memory buffers, seat, XKB keymap, cursors, scaling,
                     clipboard
@@ -119,7 +124,21 @@ The page driver lives in `fastenough.driver`, outside `ui`, so `feb --dump`, scr
 
 ## Current state
 
-Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `feb --list-shells`. Every shell module has a real `probe()`, but its `run` is a placeholder that prints that it is not implemented yet and returns 1. The `gnome` shell and extra are still in `pyproject.toml` until the `wayland` shell replaces them (ADR 0043).
+Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `feb --list-shells`. The event loop (`ui/loop.py`) and the terminal layer (`ui/term/`, "The terminal layer" below) exist; no shell uses them yet. Every shell module has a real `probe()`, but its `run` is a placeholder that prints that it is not implemented yet and returns 1. The `gnome` shell and extra are still in `pyproject.toml` until the `wayland` shell replaces them (ADR 0043).
+
+## The event loop
+
+`ui.loop.EventLoop` is the browser process's one `selectors` loop (ADR 0043): readers and writers on file descriptors, one-shot and repeating timers on the monotonic clock, `call_soon_threadsafe` for other threads (through a wake-up socket pair) and `add_signal` (through `signal.set_wakeup_fd`, main thread only). Each turn runs the callbacks that were ready when it began, so none starves the others. An exception in a callback is logged on `fastenough.ui` and the loop goes on. On Windows only sockets can be watched.
+
+## The terminal layer
+
+`python -m fastenough.ui.term.demo` shows it working; it loads no page.
+
+- **Output** (`output.py`). A `Frame` holds cells of one grapheme cluster and a `Style`; a wide character also takes the next cell. Every string is cleaned of control and reordering characters on the way in. `Screen` enters raw mode and the alternate screen, turns autowrap off, and switches on SGR mouse reporting, bracketed paste, focus events and, where detected, the kitty keyboard protocol (flags 1). It rewrites only the lines that changed, inside synchronized output where detected. It restores the terminal on leaving its `with` block; `attach(loop, ...)` adds `SIGTERM`, `SIGHUP` and `SIGINT` (end the loop), `SIGTSTP` and `SIGCONT` (leave, stop, re-enter and repaint) and `SIGWINCH`. Raw mode makes Ctrl+Z a key, for which the shell calls `suspend()`.
+- **Input** (`input.py`). `KeyEvent`, `MouseEvent`, `PasteEvent`, `FocusEvent`, `ResizeEvent` and `Reply` (answers to queries). The decoder handles C0 controls, UTF-8, CSI and SS3 keys with xterm's modifiers, `modifyOtherKeys`, the kitty keyboard protocol, Alt as a leading Escape, SGR mouse, paste and focus. A lone Escape is told from a sequence by a 50 ms timeout. It keeps at most 64 bytes of a control sequence, 1 KiB of a control string and 1 MiB of a paste, and skips the rest.
+- **Windows** (`input_windows.py`). Console modes through `SetConsoleMode` (virtual terminal output, raw input) and `ReadConsoleInputW` on a thread that posts to the loop. It imports everywhere and is tested with fake records; it has not run on Windows.
+- **Capabilities** (`capabilities.py`). The colour depth comes from `NO_COLOR`, `COLORTERM` and `TERM`; the graphics protocol from the kitty graphics query, `TERM_PROGRAM`, `XTVERSION` and device attributes; the cell size from `CSI 16 t` or `TIOCGWINSZ`; synchronized output and the kitty keyboard protocol from their own queries. The queries end with device attributes, whose reply ends the wait; a silent terminal costs 0.5 s. `color`, `images` and `render` override. Behind tmux or screen, and where no query can be sent (Windows), images default to character cells.
+- **Widgets** (`widgets.py`): the address and find bar editor, the status line, the scrolled view with its scroll bar, the pop-up list and the help screen. Each takes events and draws into a frame, with no I/O of its own.
 
 ## Roadmap
 
