@@ -40,7 +40,8 @@ from ._geometry import (
     viewbox_matrix,
 )
 from ._gradients import SvgGradientDef, instantiate_path_gradient
-from ._tree import SvgGroup, SvgRasterImage, SvgScene, SvgShape, SvgViewport
+from ._text import emit_svg_text, text_fill_bbox
+from ._tree import SvgGroup, SvgRasterImage, SvgScene, SvgShape, SvgText, SvgViewport
 
 _UNCLIPPED_BOUND = 1e9
 _HUGE_COORD = 1e15
@@ -219,6 +220,7 @@ def _container_fill_bbox(
     root_fs: float,
     *,
     include_stroke: bool = False,
+    measurer: Any = None,
 ) -> Rect:
     """Iteratively compute the fill (or stroke) bounding box of a container."""
     x0 = y0 = math.inf
@@ -229,6 +231,33 @@ def _container_fill_bbox(
     ]
     while stack:
         node, ctm, uvw, uvh, ud = stack.pop()
+        if isinstance(node, SvgText):
+            if measurer is None:
+                from ..fonts.bitmap import BitmapFontMeasurer
+
+                measurer = BitmapFontMeasurer()
+            tb = text_fill_bbox(node, uvw, uvh, root_fs, measurer)
+            if tb.width <= 0.0 and tb.height <= 0.0:
+                continue
+            local_t = _node_transform(
+                node.style,
+                node.has_explicit_to,
+                tb
+                if node.style["transform-box"] != "view-box"
+                else Rect(0.0, 0.0, uvw, uvh),
+            )
+            if local_t is HIDDEN:
+                continue
+            t = ctm if local_t is None else ctm @ local_t
+            for px in (tb.x, tb.right):
+                for py in (tb.y, tb.bottom):
+                    tx, ty = t.apply(px, py)
+                    if math.isfinite(tx) and math.isfinite(ty):
+                        x0 = min(x0, tx)
+                        y0 = min(y0, ty)
+                        x1 = max(x1, tx)
+                        y1 = max(y1, ty)
+            continue
         if isinstance(node, SvgShape):
             p = _shape_path(node, uvw, uvh, ud, root_fs)
             b = path_bounds(p)
@@ -462,6 +491,7 @@ def paint_svg(
     content_radii: Radii | None = None,
     standalone: bool = False,
     natural_size: NaturalSize | None = None,
+    measurer: Any = None,
     work: Any = None,
 ) -> None:
     """Emit display-list commands for ``scene`` inside ``content_box``."""
@@ -555,9 +585,17 @@ def paint_svg(
             clip_paths,
             vb_ctm,
             outer_style,
-            lambda: _container_fill_bbox(scene, user_vw, user_vh, diag, root_fs),
             lambda: _container_fill_bbox(
-                scene, user_vw, user_vh, diag, root_fs, include_stroke=True
+                scene, user_vw, user_vh, diag, root_fs, measurer=measurer
+            ),
+            lambda: _container_fill_bbox(
+                scene,
+                user_vw,
+                user_vh,
+                diag,
+                root_fs,
+                include_stroke=True,
+                measurer=measurer,
             ),
             vb_rect,
             user_vw,
@@ -595,6 +633,28 @@ def paint_svg(
         if isinstance(node, SvgRasterImage):
             _emit_raster_image(
                 commands, node, ctm, cur_vb, uvw, uvh, ud, root_fs, clip_paths
+            )
+            continue
+
+        if isinstance(node, SvgText):
+            text_measurer = measurer
+            if text_measurer is None:
+                from ..fonts.bitmap import BitmapFontMeasurer
+
+                text_measurer = BitmapFontMeasurer()
+            emit_svg_text(
+                commands,
+                node,
+                ctm,
+                cur_vb,
+                uvw,
+                uvh,
+                ud,
+                root_fs,
+                text_measurer,
+                paint_servers=paint_servers,
+                clip_paths=clip_paths,
+                work=work,
             )
             continue
 
@@ -818,7 +878,7 @@ def paint_svg(
                 continue
             if has_transform(gstyle):
                 ref = (
-                    _container_fill_bbox(node, uvw, uvh, ud, root_fs)
+                    _container_fill_bbox(node, uvw, uvh, ud, root_fs, measurer=measurer)
                     if gstyle["transform-box"] != "view-box"
                     else cur_vb
                 )
@@ -850,11 +910,11 @@ def paint_svg(
                 clip_paths,
                 next_ctm,
                 gstyle,
-                lambda n=node, w=uvw, h=uvh, d=ud: _container_fill_bbox(
-                    n, w, h, d, root_fs
+                lambda n=node, w=uvw, h=uvh, d=ud, m=measurer: _container_fill_bbox(
+                    n, w, h, d, root_fs, measurer=m
                 ),
-                lambda n=node, w=uvw, h=uvh, d=ud: _container_fill_bbox(
-                    n, w, h, d, root_fs, include_stroke=True
+                lambda n=node, w=uvw, h=uvh, d=ud, m=measurer: _container_fill_bbox(
+                    n, w, h, d, root_fs, include_stroke=True, measurer=m
                 ),
                 cur_vb,
                 uvw,
@@ -888,7 +948,7 @@ def paint_svg(
                 continue
             if has_transform(vstyle):
                 ref = (
-                    _container_fill_bbox(node, uvw, uvh, ud, root_fs)
+                    _container_fill_bbox(node, uvw, uvh, ud, root_fs, measurer=measurer)
                     if vstyle["transform-box"] != "view-box"
                     else cur_vb
                 )
@@ -946,9 +1006,16 @@ def paint_svg(
                 _w: float = next_uvw,
                 _h: float = next_uvh,
                 _d: float = next_ud,
+                _meas: Any = measurer,
             ) -> Rect:
                 inner = _container_fill_bbox(
-                    _n, _w, _h, _d, root_fs, include_stroke=include_stroke
+                    _n,
+                    _w,
+                    _h,
+                    _d,
+                    root_fs,
+                    include_stroke=include_stroke,
+                    measurer=_meas,
                 )
                 return _transform_rect(inner, _m)
 

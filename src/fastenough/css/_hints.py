@@ -522,6 +522,18 @@ def _svg_hints(element, name):
     from ._svg_transform import transform_css
 
     hints = []
+    getter_ns = getattr(element, "get_attribute_ns", None)
+    xml_space = (
+        getter_ns("http://www.w3.org/XML/1998/namespace", "space")
+        if getter_ns is not None
+        else None
+    )
+    if xml_space is None:
+        xml_space = element.get_attribute("xml:space")
+    if xml_space == "preserve":
+        hints.append(("white-space", "pre"))
+    elif xml_space == "default":
+        hints.append(("white-space", "normal"))
     names = _SVG_PRESENTATION | _SVG_GEOMETRY.get(name, set())
     if name == "stop":
         names |= {"offset"}

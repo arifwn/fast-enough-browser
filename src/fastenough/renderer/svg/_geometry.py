@@ -47,7 +47,10 @@ _ABS_UNIT_PX: dict[str, float] = {
 
 
 def parse_number_list(
-    raw: str | None, *, allow_trailing_comma: bool = False
+    raw: str | None,
+    *,
+    allow_trailing_comma: bool = False,
+    tick: Callable[[], object] | None = None,
 ) -> tuple[list[float], bool]:
     """Parse SVG comma/whitespace-separated numbers.
 
@@ -64,6 +67,8 @@ def parse_number_list(
     if pos == n:
         return [], False
     while pos < n:
+        if tick is not None and not len(numbers) & 1023:
+            tick()
         match = _NUMBER_RE.match(raw, pos)
         if match is None:
             return [], True
@@ -199,6 +204,86 @@ def parse_svg_length_attr(raw: str | None) -> Any:
     if parsed is None:
         return None
     return parsed.get("x")
+
+
+def parse_svg_length_list(
+    raw: str | None, *, tick: Callable[[], object] | None = None
+) -> tuple[Any, ...]:
+    """Parse an SVG ``<list-of-lengths>`` attribute (``x``, ``y``, ``dx``, ``dy``).
+
+    Rejects the whole list (returning ``()``) if any item is invalid, matching
+    Chrome 158.
+    """
+    if not raw:
+        return ()
+    nums, err = parse_number_list(raw, allow_trailing_comma=False, tick=tick)
+    if not err:
+        return tuple(nums)
+    # Slow path for units, percentages, or calc().
+    out: list[Any] = []
+    pos = 0
+    n = len(raw)
+    while pos < n and raw[pos] in _SPACE:
+        pos += 1
+    while pos < n:
+        if tick is not None and not len(out) & 1023:
+            tick()
+        start = pos
+        depth = 0
+        while pos < n:
+            ch = raw[pos]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                if depth > 0:
+                    depth -= 1
+            elif depth == 0 and (ch in _SPACE or ch == ","):
+                break
+            pos += 1
+        token = raw[start:pos]
+        if not token:
+            return ()
+        val = parse_svg_length_attr(token)
+        if val is None:
+            return ()
+        out.append(val)
+        saw_space = False
+        while pos < n and raw[pos] in _SPACE:
+            saw_space = True
+            pos += 1
+        if pos == n:
+            break
+        if raw[pos] == ",":
+            pos += 1
+            while pos < n and raw[pos] in _SPACE:
+                pos += 1
+            if pos == n:
+                return ()
+        elif not saw_space:
+            return ()
+    return tuple(out)
+
+
+def parse_svg_rotate_list(
+    raw: str | None, *, tick: Callable[[], object] | None = None
+) -> tuple[float, ...]:
+    """Parse an SVG ``rotate`` number list (returning ``()`` on any syntax error)."""
+    if not raw:
+        return ()
+    nums, err = parse_number_list(raw, allow_trailing_comma=False, tick=tick)
+    return () if err else tuple(nums)
+
+
+def parse_svg_text_length(raw: str | None) -> Any:
+    """Parse a non-negative SVG ``textLength`` attribute, else ``None``."""
+    val = parse_svg_length_attr(raw)
+    if val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return float(val) if val >= 0.0 else None
+    if isinstance(val, (values.Length, values.Percentage)):
+        return val if val.value >= 0.0 else None
+    return val
 
 
 def resolve_length(

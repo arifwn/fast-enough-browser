@@ -7,6 +7,7 @@ from typing import Any
 
 from fastenough import css
 from fastenough.css import values
+from fastenough.dom.nodes import Text
 
 from .._transforms import HIDDEN, has_transform, style_matrix
 from ..geometry import Rect
@@ -19,6 +20,9 @@ from ._geometry import (
     parse_points,
     parse_preserve_aspect_ratio,
     parse_svg_length_attr,
+    parse_svg_length_list,
+    parse_svg_rotate_list,
+    parse_svg_text_length,
     parse_viewbox,
     svg_path_to_vector_path,
 )
@@ -54,7 +58,6 @@ _NON_RENDERED_TAGS = frozenset(
         "mpath",
         "view",
         "foreignObject",
-        "text",
         "tspan",
         "textPath",
         "image",
@@ -205,6 +208,85 @@ class SvgRasterImage:
         self.has_explicit_to = has_explicit_to
 
 
+class SvgTextSpan:
+    """One ``<tspan>`` node inside an :class:`SvgText` subtree."""
+
+    __slots__ = (
+        "children",
+        "dx",
+        "dy",
+        "length_adjust",
+        "rotate",
+        "style",
+        "text_length",
+        "x",
+        "y",
+    )
+
+    def __init__(
+        self,
+        style: Mapping[str, Any],
+        *,
+        x: tuple[Any, ...],
+        y: tuple[Any, ...],
+        dx: tuple[Any, ...],
+        dy: tuple[Any, ...],
+        rotate: tuple[float, ...],
+        text_length: Any,
+        length_adjust: str,
+    ) -> None:
+        self.style = style
+        self.x = x
+        self.y = y
+        self.dx = dx
+        self.dy = dy
+        self.rotate = rotate
+        self.text_length = text_length
+        self.length_adjust = length_adjust
+        self.children: list[str | SvgTextSpan] = []
+
+
+class SvgText:
+    """One rendered SVG ``<text>`` node."""
+
+    __slots__ = (
+        "children",
+        "dx",
+        "dy",
+        "has_explicit_to",
+        "length_adjust",
+        "rotate",
+        "style",
+        "text_length",
+        "x",
+        "y",
+    )
+
+    def __init__(
+        self,
+        style: Mapping[str, Any],
+        *,
+        x: tuple[Any, ...],
+        y: tuple[Any, ...],
+        dx: tuple[Any, ...],
+        dy: tuple[Any, ...],
+        rotate: tuple[float, ...],
+        text_length: Any,
+        length_adjust: str,
+        has_explicit_to: bool,
+    ) -> None:
+        self.style = style
+        self.x = x
+        self.y = y
+        self.dx = dx
+        self.dy = dy
+        self.rotate = rotate
+        self.text_length = text_length
+        self.length_adjust = length_adjust
+        self.has_explicit_to = has_explicit_to
+        self.children: list[str | SvgTextSpan] = []
+
+
 class SvgGroup:
     """An SVG container node (``<g>``, ``<a>``, or ``<use>`` wrapper)."""
 
@@ -228,7 +310,9 @@ class SvgGroup:
         self.has_explicit_to = has_explicit_to
         self.offset_x = offset_x
         self.offset_y = offset_y
-        self.children: list[SvgShape | SvgRasterImage | SvgGroup | SvgViewport] = []
+        self.children: list[
+            SvgShape | SvgRasterImage | SvgText | SvgGroup | SvgViewport
+        ] = []
 
 
 class SvgViewport:
@@ -275,7 +359,9 @@ class SvgViewport:
         self.clip_x = clip_x
         self.clip_y = clip_y
         self.has_explicit_to = has_explicit_to
-        self.children: list[SvgShape | SvgRasterImage | SvgGroup | SvgViewport] = []
+        self.children: list[
+            SvgShape | SvgRasterImage | SvgText | SvgGroup | SvgViewport
+        ] = []
 
 
 class SvgScene:
@@ -303,7 +389,9 @@ class SvgScene:
         self.has_viewbox = has_viewbox
         self.viewbox = viewbox
         self.preserve_aspect_ratio = preserve_aspect_ratio
-        self.children: list[SvgShape | SvgRasterImage | SvgGroup | SvgViewport] = []
+        self.children: list[
+            SvgShape | SvgRasterImage | SvgText | SvgGroup | SvgViewport
+        ] = []
         self.paint_servers: dict[str, SvgGradientDef | None] = {}
         self.clip_paths: dict[str, SvgClipPathDef | None] = {}
 
@@ -456,6 +544,135 @@ class SvgContext:
         self.clip_cache: dict[str, SvgClipPathDef | None] = {}
 
 
+def _record_paint_servers(
+    el_style: Mapping[str, Any],
+    ensure_id_map: Callable[[], dict[str, Any]],
+    resolver: css.StyleResolver,
+    gradient_cache: dict[str, SvgGradientDef | None],
+    paint_servers: dict[str, SvgGradientDef | None] | None,
+    tick: Any,
+) -> None:
+    if paint_servers is None:
+        return
+    for prop in ("fill", "stroke"):
+        pval = el_style[prop]
+        if isinstance(pval, tuple):
+            url_obj = pval[0]
+            if (
+                isinstance(url_obj, values.URL)
+                and url_obj.value.startswith("#")
+                and len(url_obj.value) > 1
+            ):
+                gid = url_obj.value[1:]
+                if gid not in paint_servers:
+                    paint_servers[gid] = resolve_gradient_def(
+                        gid,
+                        ensure_id_map(),
+                        resolver,
+                        gradient_cache,
+                        tick,
+                    )
+
+
+def _iter_child_nodes(node: Any) -> Iterator[Any]:
+    if isinstance(node, _UseElement):
+        elem_map = {id(p._source): p for p in node.element_children()}
+        for child in getattr(node._source, "child_nodes", ()):
+            if isinstance(child, Text):
+                yield child
+            elif id(child) in elem_map:
+                yield elem_map[id(child)]
+        return
+    yield from getattr(node, "child_nodes", ())
+
+
+def _text_element_attrs(
+    node: Any, tick: Any
+) -> tuple[
+    tuple[Any, ...],
+    tuple[Any, ...],
+    tuple[Any, ...],
+    tuple[Any, ...],
+    tuple[float, ...],
+    Any,
+    str,
+]:
+    x = parse_svg_length_list(node.get_attribute("x"), tick=tick)
+    y = parse_svg_length_list(node.get_attribute("y"), tick=tick)
+    dx = parse_svg_length_list(node.get_attribute("dx"), tick=tick)
+    dy = parse_svg_length_list(node.get_attribute("dy"), tick=tick)
+    rotate = parse_svg_rotate_list(node.get_attribute("rotate"), tick=tick)
+    text_length = parse_svg_text_length(node.get_attribute("textLength"))
+    raw_adj = node.get_attribute("lengthAdjust")
+    length_adjust = "spacingAndGlyphs" if raw_adj == "spacingAndGlyphs" else "spacing"
+    return x, y, dx, dy, rotate, text_length, length_adjust
+
+
+def _build_svg_text(
+    text_el: Any,
+    text_style: Mapping[str, Any],
+    resolver: css.StyleResolver,
+    ensure_id_map: Callable[[], dict[str, Any]],
+    gradient_cache: dict[str, SvgGradientDef | None],
+    paint_servers: dict[str, SvgGradientDef | None] | None,
+    on_clip_ref: Callable[[Any], None] | None,
+    work: Any,
+) -> SvgText:
+    tick = None if work is None else work.tick
+    x, y, dx, dy, rotate, tl, la = _text_element_attrs(text_el, tick)
+    root = SvgText(
+        text_style,
+        x=x,
+        y=y,
+        dx=dx,
+        dy=dy,
+        rotate=rotate,
+        text_length=tl,
+        length_adjust=la,
+        has_explicit_to=_has_explicit_transform_origin(resolver, text_el, text_style),
+    )
+    _record_paint_servers(
+        text_style, ensure_id_map, resolver, gradient_cache, paint_servers, tick
+    )
+    stack: list[tuple[Any, SvgText | SvgTextSpan]] = [
+        (child, root) for child in reversed(list(_iter_child_nodes(text_el)))
+    ]
+    while stack:
+        child, parent = stack.pop()
+        if isinstance(child, Text):
+            if child.data:
+                parent.children.append(child.data)
+            continue
+        if not _is_svg_element(child) or child.local_name != "tspan":
+            continue
+        if work is not None:
+            work.advance()
+        cstyle = resolver.computed_style(child)
+        if cstyle["display"] == "none":
+            continue
+        if on_clip_ref is not None:
+            on_clip_ref(cstyle["clip-path"])
+        _record_paint_servers(
+            cstyle, ensure_id_map, resolver, gradient_cache, paint_servers, tick
+        )
+        cx, cy, cdx, cdy, crot, ctl, cla = _text_element_attrs(child, tick)
+        span = SvgTextSpan(
+            cstyle,
+            x=cx,
+            y=cy,
+            dx=cdx,
+            dy=cdy,
+            rotate=crot,
+            text_length=ctl,
+            length_adjust=cla,
+        )
+        parent.children.append(span)
+        grand = list(_iter_child_nodes(child))
+        for gc in reversed(grand):
+            stack.append((gc, span))
+    return root
+
+
 def _populate_svg_container(
     initial_children: list[Any],
     root_container: Any,
@@ -531,27 +748,31 @@ def _populate_svg_container(
                         )
             continue
 
+        if tag == "text":
+            parent_container.children.append(
+                _build_svg_text(
+                    node,
+                    el_style,
+                    resolver,
+                    ensure_id_map,
+                    gradient_cache,
+                    paint_servers,
+                    on_clip_ref,
+                    work,
+                )
+            )
+            continue
+
         if tag in _SHAPE_TAGS:
             if el_style["visibility"] == "visible":
-                if paint_servers is not None:
-                    for prop in ("fill", "stroke"):
-                        pval = el_style[prop]
-                        if isinstance(pval, tuple):
-                            url_obj = pval[0]
-                            if (
-                                isinstance(url_obj, values.URL)
-                                and url_obj.value.startswith("#")
-                                and len(url_obj.value) > 1
-                            ):
-                                gid = url_obj.value[1:]
-                                if gid not in paint_servers:
-                                    paint_servers[gid] = resolve_gradient_def(
-                                        gid,
-                                        ensure_id_map(),
-                                        resolver,
-                                        gradient_cache,
-                                        tick,
-                                    )
+                _record_paint_servers(
+                    el_style,
+                    ensure_id_map,
+                    resolver,
+                    gradient_cache,
+                    paint_servers,
+                    tick,
+                )
                 extra = _shape_extra(tag, node, el_style, path_cache, tick)
                 parent_container.children.append(
                     SvgShape(

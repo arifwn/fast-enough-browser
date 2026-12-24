@@ -1381,6 +1381,7 @@ def _emit_replaced_box(
             cbox,
             style=rstyle,
             content_radii=content_radii,
+            measurer=measurer,
             work=work,
         )
         return
