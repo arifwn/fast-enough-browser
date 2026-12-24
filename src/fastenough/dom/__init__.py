@@ -2,6 +2,7 @@
 
 from fastenough.css.selectors import SelectorError
 
+from . import forms
 from ._agent import (
     set_activation_behavior_provider,
     set_exception_reporter,
@@ -43,6 +44,7 @@ from .namespaces import (
 from .nodes import (
     CharacterData,
     Comment,
+    ControlElement,
     Document,
     DocumentFragment,
     DocumentType,
@@ -52,6 +54,12 @@ from .nodes import (
     ParentNode,
     TemplateElement,
     Text,
+)
+from .state import (
+    focused_element,
+    set_focused_element,
+    set_target_element,
+    target_element,
 )
 
 __all__ = [
@@ -68,6 +76,7 @@ __all__ = [
     "CharacterData",
     "ClassList",
     "Comment",
+    "ControlElement",
     "CustomEvent",
     "DOMException",
     "Document",
@@ -93,10 +102,15 @@ __all__ = [
     "TemplateElement",
     "Text",
     "fire_event",
+    "focused_element",
+    "forms",
     "parse",
     "parse_bytes",
     "parse_fragment",
     "set_activation_behavior_provider",
     "set_exception_reporter",
+    "set_focused_element",
     "set_mutation_microtask_hook",
+    "set_target_element",
+    "target_element",
 ]

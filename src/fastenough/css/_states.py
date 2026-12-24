@@ -20,11 +20,14 @@ memoized ancestor, so a deep subtree is walked once, not once per element.
 The first ``legend`` child of a fieldset is memoized the same way, because
 every child of a disabled fieldset asks for it.
 
-Approximations, documented per function: there is no value model, so
-``:checked`` reads the ``checked``/``selected`` attributes instead of
-checkedness and selectedness; there is no form owner, so default buttons match
-only through the hook; value sanitization is not modeled, so a ``type=number``
-input with a non-numeric ``value`` does not show its placeholder.
+Live values, checkedness and selectedness come from the optional
+``control_value()`` and ``control_checked()`` members when an element has them,
+else from the attributes.
+
+Approximations, documented per function: there is no form owner, so default
+buttons match only through the hook; a value from an attribute is not
+sanitized, so a ``type=number`` input with a non-numeric ``value`` does not
+show its placeholder.
 """
 
 from __future__ import annotations
@@ -170,6 +173,40 @@ def input_type(element):
         if value in _INPUT_TYPES:
             return value
     return "text"
+
+
+# Live control state. ``dom``'s controls (or a host's) say what the user
+# changed through two optional methods, ``control_value()`` and
+# ``control_checked()``; ``None`` means the attributes apply.
+
+
+def _value_of(element):
+    """The control's live value, else its ``value`` attribute."""
+    hook = getattr(element, "control_value", None)
+    if hook is not None:
+        value = hook()
+        if value is not None:
+            return value
+    return element.get_attribute("value")
+
+
+def _checked_of(element, attribute):
+    """Live checkedness or selectedness, else whether ``attribute`` is set."""
+    hook = getattr(element, "control_checked", None)
+    if hook is not None:
+        value = hook()
+        if value is not None:
+            return value
+    return element.get_attribute(attribute) is not None
+
+
+def _textarea_value(element):
+    hook = getattr(element, "control_value", None)
+    if hook is not None:
+        value = hook()
+        if value is not None:
+            return value
+    return getattr(element, "text_content", None)
 
 
 # :defined
@@ -444,23 +481,20 @@ def is_enabled(element, cache):
 
 
 def is_checked(element):
-    """:checked's default, from attributes: an approximation.
+    """:checked's default: live state, else the attributes.
 
-    The spec matches checkedness and selectedness, which need a value model.
-    Without one, a checkbox or radio ``input`` with a ``checked`` attribute and
-    an ``option`` with a ``selected`` attribute match. The selectedness rules
-    that pick a single select's first option, or the last of several selected
-    ones, are a later step; a host that models values answers through the hook.
+    A checkbox or radio ``input`` that is checked and an ``option`` that is
+    selected match. Without live state (``control_checked``) that is the
+    ``checked``/``selected`` attribute; the selectedness rules that pick a
+    single select's first option, or the last of several selected ones, apply
+    only once a host has set state.
     """
     if not is_html(element):
         return False
     if element.local_name == "input":
-        return (
-            input_type(element) in _CHECKED_TYPES
-            and element.get_attribute("checked") is not None
-        )
+        return input_type(element) in _CHECKED_TYPES and _checked_of(element, "checked")
     if element.local_name == "option":
-        return element.get_attribute("selected") is not None
+        return _checked_of(element, "selected")
     return False
 
 
@@ -623,13 +657,12 @@ def is_placeholder_shown(element):
         return (
             input_type(element) in _PLACEHOLDER_TYPES
             and element.get_attribute("placeholder") is not None
-            and not (element.get_attribute("value") or "")
+            and not (_value_of(element) or "")
         )
     if element.local_name == "textarea":
         if element.get_attribute("placeholder") is None:
             return False
-        text = getattr(element, "text_content", None)
-        return text == ""
+        return _textarea_value(element) == ""
     return False
 
 
@@ -1002,16 +1035,14 @@ def _select_missing(select) -> bool:
     )
 
     if multiple:
-        selected = [
-            opt for opt, _, _ in options if opt.get_attribute("selected") is not None
-        ]
+        selected = [opt for opt, _, _ in options if _checked_of(opt, "selected")]
         if not selected:
             return True
         return len(selected) == 1 and selected[0] is placeholder
 
     chosen = None
     for opt, _, _ in reversed(options):
-        if opt.get_attribute("selected") is not None:
+        if _checked_of(opt, "selected"):
             chosen = opt
             break
     if chosen is None and display_one:
@@ -1030,7 +1061,7 @@ def _evaluate_control(element, cache) -> tuple[bool, bool, bool, bool]:
     if tag == "button":
         return (True, True, False, False)
     if tag == "textarea":
-        text = getattr(element, "text_content", None) or ""
+        text = _textarea_value(element) or ""
         missing = element.get_attribute("required") is not None and text == ""
         return (True, not missing, False, False)
     if tag == "select":
@@ -1047,7 +1078,7 @@ def _evaluate_control(element, cache) -> tuple[bool, bool, bool, bool]:
         hook = getattr(element, "pseudo_class_state", None)
         checked = hook("checked") if hook is not None else None
         if checked is None:
-            checked = element.get_attribute("checked") is not None
+            checked = _checked_of(element, "checked")
         return (True, bool(checked), False, False)
     if kind == "radio":
         key = ("radio-missing", id(element))
@@ -1057,17 +1088,15 @@ def _evaluate_control(element, cache) -> tuple[bool, bool, bool, bool]:
     if kind in ("text", "search", "tel", "password"):
         if element.get_attribute("required") is None:
             return (True, True, False, False)
-        val = _strip_newlines(element.get_attribute("value") or "")
+        val = _strip_newlines(_value_of(element) or "")
         return (True, val != "", False, False)
     if kind == "url":
-        val = _strip_newlines(element.get_attribute("value") or "").strip(
-            _ASCII_WHITESPACE
-        )
+        val = _strip_newlines(_value_of(element) or "").strip(_ASCII_WHITESPACE)
         if not val:
             return (True, element.get_attribute("required") is None, False, False)
         return (True, _is_valid_absolute_url(val), False, False)
     if kind == "email":
-        raw = element.get_attribute("value") or ""
+        raw = _value_of(element) or ""
         if element.get_attribute("multiple") is not None:
             parts = [part.strip(_ASCII_WHITESPACE) for part in raw.split(",")]
             val = ",".join(parts)
@@ -1085,7 +1114,7 @@ def _evaluate_control(element, cache) -> tuple[bool, bool, bool, bool]:
 
     # number and the five temporal types
     if kind == "number":
-        raw_val = element.get_attribute("value")
+        raw_val = _value_of(element)
         val = None if raw_val is None else _parse_number_valid(raw_val)
         raw_min = element.get_attribute("min")
         raw_max = element.get_attribute("max")
@@ -1096,7 +1125,7 @@ def _evaluate_control(element, cache) -> tuple[bool, bool, bool, bool]:
         periodic = False
     else:
         parse_fn, default_step, scale, default_base, periodic = _TEMPORAL_SPEC[kind]
-        raw_val = element.get_attribute("value")
+        raw_val = _value_of(element)
         val = None if raw_val is None else parse_fn(raw_val)
         raw_min = element.get_attribute("min")
         raw_max = element.get_attribute("max")

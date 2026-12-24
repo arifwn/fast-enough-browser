@@ -9,6 +9,8 @@ import pytest
 PUBLIC_MODULES = [
     "fastenough",
     "fastenough.dom",
+    "fastenough.dom.forms",
+    "fastenough.dom.state",
     "fastenough.css",
     "fastenough.css.protocols",
     "fastenough.css.values",
@@ -43,6 +45,7 @@ PUBLIC_MODULES = [
     "fastenough.sandbox",
     "fastenough.utils.data_url",
     "fastenough.utils.encoding",
+    "fastenough.utils.forms",
     "fastenough.utils.microsyntax",
     "fastenough.utils.progress",
     "fastenough.utils.resource",

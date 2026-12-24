@@ -242,6 +242,8 @@ not depend on ``fastenough.dom``:
 - ``get_attribute(name)``: attribute value or ``None``,
 - ``element_children()``: iterable of child elements (also needed on the root passed
   to ``Selector.select``, which may be a document),
+- ``control_value()`` and ``control_checked()`` (optional): a form control's
+  live value and checkedness or selectedness, ``None`` to use the attributes;
 - ``pseudo_class_state(name)`` (optional): the state hook described above;
   an element without it is a normal element,
 - ``text_content`` (optional): concatenated text, used by ``:placeholder-shown``

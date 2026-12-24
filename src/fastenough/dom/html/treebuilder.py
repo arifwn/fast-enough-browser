@@ -47,6 +47,7 @@ from ..namespaces import (
 )
 from ..nodes import (
     Comment,
+    ControlElement,
     Document,
     DocumentFragment,
     DocumentType,
@@ -1210,7 +1211,15 @@ class _TreeBuilder:
         parent, reference = self._insertion_location()
         self._insert_before(parent, element, reference)
         self._push(element)
+        if element.__class__ is ControlElement:
+            self._associate_form(element)
         return element
+
+    def _associate_form(self, element):
+        """Remember the form element pointer (HTML "create an element for a token")."""
+        form = self.form_element_pointer
+        if form is not None and not self._open_template_count:
+            element._require_control().parser_form = form
 
     def _insert_named_element(self, name, attributes=None):
         self._flush_text()
@@ -1243,6 +1252,8 @@ class _TreeBuilder:
         element = _create_element(token.name, token.attributes)
         parent, reference = self._insertion_location()
         self._insert_before(parent, element, reference)
+        if element.__class__ is ControlElement:
+            self._associate_form(element)
         return element
 
     def _push(self, element):

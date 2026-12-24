@@ -47,6 +47,7 @@ __all__ = [
     "bom_sniff",
     "decode",
     "decode_with_bom",
+    "encode",
     "get_encoding",
     "incremental_decoder",
     "utf8_decode",
@@ -446,6 +447,30 @@ def _gb18030_errors(error):
 
 
 codecs.register_error("fastenough.gb18030", _gb18030_errors)
+
+
+def encode(text: str, encoding: str) -> bytes:
+    """Encode ``text``, writing what the encoding lacks as ``&#N;``.
+
+    This is the encoder form submission uses: ``replacement``, UTF-16BE and
+    UTF-16LE have UTF-8 as their output encoding. Legacy multi-byte encodings
+    use the standard library codecs, which differ from the Encoding Standard's
+    indexes in a few code points.
+    """
+    canonical = encoding if encoding in _ENCODING_LABELS else get_encoding(encoding)
+    if canonical is None:
+        raise ValueError(f"unknown encoding: {encoding!r}")
+    if canonical in ("replacement", "UTF-16BE", "UTF-16LE"):
+        canonical = "UTF-8"
+    table = _SINGLE_BYTE_TABLES.get(canonical)
+    if table is not None:
+        mapping = {ord(char): byte for byte, char in enumerate(table)}
+        mapping.pop(0xFFFD, None)
+        return codecs.charmap_encode(text, "xmlcharrefreplace", mapping)[0]
+    # A lone surrogate has no encoding, not even in UTF-8.
+    if canonical == "UTF-8":
+        text = text.encode("utf-8", "replace").decode("utf-8")
+    return text.encode(_PYTHON_CODECS[canonical], "xmlcharrefreplace")
 
 
 def get_encoding(label: str) -> str | None:

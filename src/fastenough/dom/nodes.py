@@ -27,6 +27,9 @@ from .namespaces import HTML_NAMESPACE
 _WHITESPACE = " \t\n\r\f"
 
 
+_RECORDED_STATES = frozenset({"focus", "focus-visible", "focus-within", "target"})
+
+
 class HierarchyRequestError(ValueError):
     """Raised when a tree operation would produce an invalid tree."""
 
@@ -489,7 +492,16 @@ _NO_DOCUMENT_OPEN = (
 class Document(ParentNode):
     """The root of a parsed HTML document."""
 
-    __slots__ = ("_parser", "_ready_state", "_scripting", "character_set", "mode")
+    __slots__ = (
+        "_focus",
+        "_focus_visible",
+        "_parser",
+        "_ready_state",
+        "_scripting",
+        "_target",
+        "character_set",
+        "mode",
+    )
 
     def __init__(self) -> None:
         super().__init__()
@@ -502,6 +514,10 @@ class Document(ParentNode):
         self._parser = None
         self._ready_state = "complete"
         self._scripting = False
+        # Interaction state that only a front end knows (``dom.state``).
+        self._focus: Element | None = None
+        self._focus_visible = False
+        self._target: Element | None = None
 
     def __repr__(self) -> str:
         return "<Document>"
@@ -896,6 +912,139 @@ class Element(ParentNode):
             self._attribute_namespaces = dict(source._attribute_namespaces)
 
 
+def _pseudo_class_state(self: Element, name: str) -> bool | None:
+    """The state hook of ADR 0014, for the states ``dom`` records.
+
+    ``focus``, ``focus-visible``, ``focus-within`` and ``target`` come from the
+    document's record (``set_focused_element``, ``set_target_element``);
+    ``None`` for every other name, and while nothing has been recorded.
+    """
+    if name not in _RECORDED_STATES:
+        return None
+    root: Node = self
+    while root.parent is not None:
+        root = root.parent
+    if not isinstance(root, Document):
+        return None
+    if name == "target":
+        return None if root._target is None else root._target is self
+    focused = root._focus
+    if focused is None:
+        return None
+    if name == "focus-within":
+        node: Node | None = focused
+        while node is not None:
+            if node is self:
+                return True
+            node = node.parent
+        return False
+    if focused is not self:
+        return False
+    return name == "focus" or root._focus_visible
+
+
+def _install_state_hook() -> None:
+    """Give elements ``pseudo_class_state``, when first there is state to tell.
+
+    A resolver matches every interaction-state rule of a sheet against each
+    element that has the hook, so elements do without it until a front end
+    records focus or a target.
+    """
+    Element.pseudo_class_state = _pseudo_class_state  # type: ignore[attr-defined]
+
+
+class _ControlState:
+    """What a form control holds beyond its attributes (HTML §4.10).
+
+    ``None`` means "as the attributes say". ``parser_form`` is the form element
+    pointer the tree builder associated the control with.
+    """
+
+    __slots__ = (
+        "checked",
+        "dirty_checked",
+        "parser_form",
+        "selected",
+        "selected_dirty",
+        "value",
+    )
+
+    def __init__(self) -> None:
+        self.value: str | None = None
+        self.checked: bool | None = None
+        self.dirty_checked = False
+        self.selected: bool | None = None
+        self.selected_dirty = False
+        self.parser_form: Element | None = None
+
+
+class ControlElement(Element):
+    """An HTML ``button``, ``input``, ``option``, ``select`` or ``textarea``.
+
+    Its only extra slot holds the state created on first use, so a document
+    without forms pays nothing. ``fastenough.dom.forms`` reads and writes it.
+    """
+
+    __slots__ = ("_control",)
+
+    def __init__(
+        self, local_name: str, attributes: Mapping[str, str] | None = None
+    ) -> None:
+        super().__init__(local_name, attributes)
+        self._control: _ControlState | None = None
+
+    def __repr__(self) -> str:
+        return f"<ControlElement {self.local_name}>"
+
+    def _require_control(self) -> _ControlState:
+        state = self._control
+        if state is None:
+            state = self._control = _ControlState()
+        return state
+
+    def control_value(self) -> str | None:
+        """The value once it is dirty, else ``None`` (the attributes apply)."""
+        state = self._control
+        return None if state is None else state.value
+
+    def control_checked(self) -> bool | None:
+        """Live checkedness (``input``) or selectedness (``option``), or ``None``."""
+        state = self._control
+        if state is None:
+            return None
+        return state.selected if self.local_name == "option" else state.checked
+
+    def set_attribute(self, name: str, value: str) -> None:
+        super().set_attribute(name, value)
+        if self._control is not None:
+            self._attribute_changed(name.lower())
+
+    def remove_attribute(self, name: str) -> None:
+        super().remove_attribute(name)
+        if self._control is not None:
+            self._attribute_changed(name.lower())
+
+    def _attribute_changed(self, name: str) -> None:
+        state = self._control
+        if state is None:
+            return
+        if name == "checked" and not state.dirty_checked:
+            state.checked = None
+        elif name == "selected" and not state.selected_dirty:
+            state.selected = None
+
+    def _shallow_clone(self) -> ControlElement:
+        clone = ControlElement(self.local_name, self._attributes)
+        clone._copy_attribute_namespaces(self)
+        state = self._control
+        if state is not None and self.local_name in ("input", "textarea"):
+            copy = clone._require_control()
+            copy.value = state.value
+            copy.checked = state.checked
+            copy.dirty_checked = state.dirty_checked
+        return clone
+
+
 class TemplateElement(Element):
     """A ``<template>`` element.
 
@@ -943,10 +1092,17 @@ def _index_of(siblings, node):
     return index
 
 
+_CONTROL_NAMES = frozenset({"button", "input", "option", "select", "textarea"})
+
+
 def _create_element(local_name, attributes=None, namespace_uri=HTML_NAMESPACE):
-    """Create an element, using the template subclass for an HTML template."""
-    if namespace_uri == HTML_NAMESPACE and local_name.lower() == "template":
-        return TemplateElement(local_name, attributes)
+    """Create an element, using the subclass for a template or a form control."""
+    if namespace_uri == HTML_NAMESPACE:
+        lowered = local_name.lower()
+        if lowered == "template":
+            return TemplateElement(local_name, attributes)
+        if lowered in _CONTROL_NAMES:
+            return ControlElement(local_name, attributes)
     return Element(local_name, attributes, namespace_uri)
 
 
