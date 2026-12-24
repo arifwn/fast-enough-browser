@@ -2,24 +2,60 @@
 
 import base64
 import json
+import sys
 
 import pytest
 
 from fastenough import dom
 from fastenough.driver.page import PageSession
 from fastenough.renderer import TextGrid, decode_png, encode_png
+from fastenough.sandbox import SandboxPages
+from fastenough.sandbox._api import METHODS
 
 URL = "http://h/dir/page"
 
 
-def session(html, url=URL, content_type="text/html; charset=utf-8", **kwargs):
-    return PageSession(
-        url,
-        200,
-        [("Content-Type", content_type)],
-        [html.encode()] if isinstance(html, str) else [html],
-        **kwargs,
-    )
+# The engine processes, when the pages are sandboxed.
+_SANDBOX: list[SandboxPages] = []
+
+
+@pytest.fixture(
+    autouse=True,
+    params=[
+        "in-process",
+        pytest.param(
+            "sandbox",
+            marks=[
+                pytest.mark.slow,
+                pytest.mark.skipif(
+                    sys.platform != "linux", reason="no sandbox on this system"
+                ),
+            ],
+        ),
+    ],
+)
+def factory(request):
+    """Every test runs on a page here and on one in an engine process."""
+    if request.param == "in-process":
+        yield request.param
+        return
+    pages = SandboxPages()
+    _SANDBOX.append(pages)
+    try:
+        if not pages.report().sufficient:
+            pytest.skip("no sufficient lock here")
+        yield request.param
+    finally:
+        _SANDBOX.remove(pages)
+        pages.close()
+
+
+def session(html, url=URL, content_type="text/html; charset=utf-8", loader=None):
+    headers = [("Content-Type", content_type)]
+    body = [html.encode()] if isinstance(html, str) else [html]
+    if _SANDBOX:
+        return _SANDBOX[0](url, 200, headers, body, loader or (lambda url: None))
+    return PageSession(url, 200, headers, body, loader=loader)
 
 
 def plain(value):
@@ -109,8 +145,9 @@ def test_link_click_and_fragment():
     reaction = click(page, "jump", rows=10)
     assert reaction["navigate"] is None
     assert reaction["scroll_y"] > 100
-    assert page.url.endswith("#far")
-    assert dom.target_element(page.document).get_attribute("id") == "far"
+    assert page.info()["url"].endswith("#far")
+    if isinstance(page, PageSession):
+        assert dom.target_element(page.document).get_attribute("id") == "far"
     assert "far away" in text_of(page, 40, 10)
 
 
@@ -370,6 +407,6 @@ def test_every_public_result_is_plain_data():
         for name, value in vars(PageSession).items()
         if not name.startswith("_") and callable(value)
     }
-    assert public == set(calls)
+    assert public == set(calls) == set(METHODS)
     for name, arguments in calls.items():
         checked(getattr(page, name)(*arguments))

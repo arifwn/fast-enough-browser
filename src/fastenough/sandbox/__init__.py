@@ -7,11 +7,17 @@ lazily inside the call so that the browser process never loads the engine.
 
 from __future__ import annotations
 
+from ._client import CallError, EngineError, EngineProcess
 from ._lock import LockReport, lock
+from ._pages import SandboxPages
 from ._prepare import prepare_engine
 
 __all__ = [
+    "CallError",
+    "EngineError",
+    "EngineProcess",
     "LockReport",
+    "SandboxPages",
     "lock",
     "prepare_engine",
 ]

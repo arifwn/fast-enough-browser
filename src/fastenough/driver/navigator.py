@@ -125,6 +125,13 @@ def _save(directory: Path, name: str, data: bytes) -> Path:
     raise FileExistsError(f"too many files named {name!r}")
 
 
+def _discard(page: Any) -> None:
+    """End a page that holds more than memory (a page in an engine process)."""
+    close = getattr(page, "close", None)
+    if close is not None:
+        close()
+
+
 def _referrer(source: str | None, target: str) -> str | None:
     """``strict-origin-when-cross-origin``, the default referrer policy."""
     if not source:
@@ -356,7 +363,10 @@ class Navigator:
         """Add a history entry if the page moved to another fragment itself."""
         if self.page is None or not self._entries:
             return
-        info = self.page.info()
+        try:
+            info = self.page.info()
+        except Exception:  # noqa: BLE001 - a dead engine has nothing to say
+            return
         url = info["url"]
         entry = self._entries[self._index]
         if url != entry["url"]:
@@ -385,7 +395,10 @@ class Navigator:
         for load in (self._load, self._shown):
             if load is not None:
                 load.cancel.set()
+        if self._load is not None and self._load.page is not self.page:
+            _discard(self._load.page)
         self._load = None
+        _discard(self.page)
         self._pool.shutdown(wait=True, cancel_futures=True)
         self._closed = True
         os.close(self._read)
@@ -395,7 +408,10 @@ class Navigator:
 
     def _remember_scroll(self) -> None:
         if self.page is not None and self._entries:
-            self._entries[self._index].update(self.page.scroll_position())
+            try:
+                self._entries[self._index].update(self.page.scroll_position())
+            except Exception:  # noqa: BLE001, S110 - keep the last known position
+                pass
 
     def _go(self, index: int, *, reload: bool = False) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
@@ -412,11 +428,16 @@ class Navigator:
             and self.page is not None
         ):
             # Another fragment of the document on screen.
-            self._index = index
-            self.page.go_to(entry["url"])
-            self.page.restore_scroll(entry["scroll_x"], entry["scroll_y"])
-            events.append(self._page_event(shown))
-            return events
+            try:
+                self.page.go_to(entry["url"])
+                self.page.restore_scroll(entry["scroll_x"], entry["scroll_y"])
+                event = self._page_event(shown)
+            except Exception:  # noqa: BLE001, S110 - its engine is gone: load it again
+                pass
+            else:
+                self._index = index
+                events.append(event)
+                return events
         self._start(
             entry["request"], "history", index=index, events=events, reload=reload
         )
@@ -442,6 +463,8 @@ class Navigator:
             load.cancel.set()
             for future in load.resources.values():
                 future.cancel()
+            if load.page is not self.page:
+                _discard(load.page)
 
     def _start(
         self,
@@ -472,10 +495,13 @@ class Navigator:
                 and "#" in url
                 and urldefrag(url).url == urldefrag(current["url"]).url
             ):
-                self.page.go_to(url)
-                self.note_url()
-                events.append(self._page_event(self._shown))
-                return
+                try:
+                    self.page.go_to(url)
+                    self.note_url()
+                    events.append(self._page_event(self._shown))
+                    return
+                except Exception:  # noqa: BLE001, S110 - load it again
+                    pass
         load = self._load = _Load(request, how, index)
         if how == "history":
             stored = self._entries[index]["response"]
@@ -567,6 +593,7 @@ class Navigator:
             )
             resources = load.page.subresources()
         except Exception as exception:  # noqa: BLE001 - hostile input
+            _discard(load.page)
             load.page = None
             self._load = None
             events.append(
@@ -652,13 +679,32 @@ class Navigator:
         self._load = None
         if load.cancel.is_set():
             load.cancel = threading.Event()
-        if self._shown is not None and self._shown is not load:
-            self._shown.cancel.set()
-        self._shown = load
-        self.page = load.page
+        page = load.page
         response = load.response
         assert response is not None
-        info = self.page.info()
+        try:
+            info = page.info()
+            if load.how == "history":
+                old = self._entries[load.index]
+                page.restore_scroll(old["scroll_x"], old["scroll_y"])
+            refresh = None if load.failed else page.refresh()
+        except Exception as error:  # noqa: BLE001 - a page whose engine failed
+            _discard(page)
+            events.append(
+                {
+                    "type": "failed",
+                    "url": response.url,
+                    "message": f"{type(error).__name__}: {error}",
+                }
+            )
+            return
+        if self._shown is not None and self._shown is not load:
+            self._shown.cancel.set()
+        previous = self.page
+        self._shown = load
+        self.page = page
+        if previous is not page:
+            _discard(previous)
         post = load.request["method"] != "GET" and not response.redirected
         request = load.request
         if not post:
@@ -685,14 +731,12 @@ class Navigator:
             load.document = entry["document"] = old["document"]
             self._entries[load.index] = entry
             self._index = load.index
-            self.page.restore_scroll(entry["scroll_x"], entry["scroll_y"])
         elif load.how == "replace" and self._entries:
             self._entries[self._index] = entry
         else:
             del self._entries[self._index + 1 :]
             self._entries.append(entry)
             self._index += 1
-        refresh = None if load.failed else self.page.refresh()
         if refresh is not None:
             # A quick or self refresh replaces the history entry.
             replace = (
@@ -705,14 +749,14 @@ class Navigator:
                 refresh["request"],
                 "replace" if replace else "new",
             )
-        events.append(self._page_event(load))
+        events.append(self._page_event(load, info["url"]))
 
-    def _page_event(self, load: _Load | None) -> dict[str, Any]:
+    def _page_event(self, load: _Load | None, url: str | None = None) -> dict[str, Any]:
         assert load is not None
         assert load.response is not None
         return {
             "type": "page",
-            "url": self.page.info()["url"],
+            "url": self.page.info()["url"] if url is None else url,
             "status": load.response.status,
             "error": load.error,
         }

@@ -11,6 +11,7 @@ import pytest
 from fastenough.driver import InProcessPages, Navigator
 from fastenough.driver.navigator import download_directory, safe_filename
 from fastenough.net import Session
+from fastenough.sandbox import SandboxPages
 
 HTML = [("Content-Type", "text/html; charset=utf-8")]
 
@@ -383,3 +384,32 @@ def test_a_fragment_on_first_load(server, navigator, path):
     navigator.page.frame_cells(40, 10)
     assert navigator.page.scroll_position()["scroll_y"] > 100
     assert navigator.history()["entries"][0]["url"] == server.url + "/a#far"
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(sys.platform != "linux", reason="no sandbox on this system")
+def test_navigation_through_engine_processes(server):
+    css = [("Content-Type", "text/css")]
+    server.reply("/a", b"<link rel=stylesheet href=s.css><p>first", headers=HTML)
+    server.reply("/b", b"<p>second", headers=HTML)
+    server.reply("/s.css", b"p::after { content: '!' }", headers=css)
+    pages = SandboxPages()
+    navigator = Navigator(Session(), pages)
+    try:
+        engines = []
+        for path in ("/a", "/b"):
+            visit(navigator, server.url + path)
+            engines.append(navigator.page._engine)
+        # The page that was left has no process any more.
+        assert not engines[0].alive
+        assert "second" in text_of(navigator)
+        pump(navigator, navigator.back())
+        assert "first!" in text_of(navigator)
+        # A dead engine does not stop the browser.
+        navigator.page._engine._process.kill()
+        visit(navigator, server.url + "/b")
+        assert "second" in text_of(navigator)
+    finally:
+        navigator.close()
+        assert not any(e.alive for e in pages._engines)
+        pages.close()
