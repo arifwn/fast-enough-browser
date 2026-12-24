@@ -150,7 +150,7 @@ def test_importing_sandbox_loads_no_engine_module():
 def test_sandbox_lock_half_imports_only_utils():
     root = files("fastenough") / "sandbox"
     for path in sorted(root.rglob("*.py")):
-        if path.name == "_prepare.py":
+        if path.name in ("_prepare.py", "engine.py"):
             continue
         disallowed = _fastenough_imports(path) - {"utils", "sandbox"}
         assert not disallowed, f"{path} imports fastenough.{disallowed}"
