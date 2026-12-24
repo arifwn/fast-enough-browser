@@ -54,7 +54,7 @@ where = ["src"]
 include = ["fastenough*"]
 
 [tool.setuptools.package-data]
-fastenough = ["py.typed", "css/data/default_css/*.css", "renderer/fonts/data/*.bdf.gz", "net/data/*.gz"]
+fastenough = ["py.typed", "css/data/default_css/*.css", "renderer/fonts/data/*.bdf.gz", "net/data/*.gz", "ui/wayland/data/*.gz"]
 
 [dependency-groups]
 test = ["pytest==9.2.0", "pytest-xdist==3.9.0"]

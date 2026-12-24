@@ -33,6 +33,7 @@ from ._seat import (
     BTN_LEFT,
     BTN_MIDDLE,
     BTN_RIGHT,
+    KeyEvent,
     PointerAxis,
     PointerButton,
     PointerFrame,
@@ -48,6 +49,22 @@ from ._shm import (
 )
 from ._window import ResizeEdge, ToplevelState, Window, WindowConfigure
 from ._wire import ProtocolError, ReceivedFd, WaylandError
+from ._xkb import (
+    MOD_CONTROL,
+    MOD_LOCK,
+    MOD_MOD1,
+    MOD_MOD2,
+    MOD_MOD3,
+    MOD_MOD4,
+    MOD_MOD5,
+    MOD_SHIFT,
+    KeyLookup,
+    Keymap,
+    XkbParseError,
+    is_dead_keysym,
+    keysym_name,
+    keysym_to_text,
+)
 
 __all__ = [
     "AXIS_HORIZONTAL",
@@ -67,6 +84,14 @@ __all__ = [
     "FORMAT_ARGB8888",
     "FORMAT_XRGB8888",
     "INTERFACES",
+    "MOD_CONTROL",
+    "MOD_LOCK",
+    "MOD_MOD1",
+    "MOD_MOD2",
+    "MOD_MOD3",
+    "MOD_MOD4",
+    "MOD_MOD5",
+    "MOD_SHIFT",
     "REQUIRED_GLOBALS",
     "SERVER_ID_MAX",
     "SERVER_ID_MIN",
@@ -82,6 +107,9 @@ __all__ = [
     "EnumEntry",
     "EventHandler",
     "Interface",
+    "KeyEvent",
+    "KeyLookup",
+    "Keymap",
     "Message",
     "MissingGlobalError",
     "OutputInfo",
@@ -97,8 +125,12 @@ __all__ = [
     "WaylandError",
     "Window",
     "WindowConfigure",
+    "XkbParseError",
     "builtin_arrow_cursor",
     "find_cursor_file",
+    "is_dead_keysym",
+    "keysym_name",
+    "keysym_to_text",
     "parse_xcursor",
     "rgba_to_argb8888",
 ]

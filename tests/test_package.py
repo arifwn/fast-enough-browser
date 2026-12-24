@@ -32,6 +32,14 @@ def test_package_data_declares_py_typed_and_default_css() -> None:
     assert "css/data/default_css/*.css" in package_data
     assert "renderer/fonts/data/*.bdf.gz" in package_data
     assert "net/data/*.gz" in package_data
+    assert "ui/wayland/data/*.gz" in package_data
+
+
+def test_keysyms_table_is_bundled() -> None:
+    packed = files("fastenough") / "ui/wayland/data/keysyms.tsv.gz"
+    assert packed.is_file()
+    header = gzip.decompress(packed.read_bytes())[:200].decode("utf-8")
+    assert "xkbcommon-keysyms.h" in header
 
 
 def test_public_suffix_list_is_bundled() -> None:
@@ -63,3 +71,4 @@ def test_license_expression_and_notices() -> None:
     assert "Spleen" in notices
     assert "Public Suffix List" in notices
     assert "Wayland protocol specifications" in notices
+    assert "xkbcommon-keysyms.h" in notices

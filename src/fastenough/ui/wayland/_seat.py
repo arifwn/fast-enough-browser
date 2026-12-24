@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import mmap
+import struct
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from ._cursor import CursorManager
 from ._protocol import INTERFACES
+from ._xkb import Keymap, XkbParseError, keysym_name
 
 if TYPE_CHECKING:
+    from ..loop import EventLoop, Timer
     from ._display import Display
 
 __all__ = [
@@ -22,6 +26,7 @@ __all__ = [
     "BTN_LEFT",
     "BTN_MIDDLE",
     "BTN_RIGHT",
+    "KeyEvent",
     "PointerAxis",
     "PointerButton",
     "PointerFrame",
@@ -30,6 +35,7 @@ __all__ = [
 
 _CAP_ENUM = INTERFACES["wl_seat"].enum("capability")
 _CAP_POINTER = _CAP_ENUM["pointer"]
+_CAP_KEYBOARD = _CAP_ENUM["keyboard"]
 
 _AXIS_ENUM = INTERFACES["wl_pointer"].enum("axis")
 AXIS_VERTICAL: int = _AXIS_ENUM["vertical_scroll"]
@@ -88,12 +94,32 @@ class PointerFrame:
     axis_source: int | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class KeyEvent:
+    """A keyboard press, release or repeat event."""
+
+    surface_oid: int | None
+    serial: int
+    time: int
+    keycode: int
+    pressed: bool
+    repeated: bool
+    keysym: int
+    text: str
+    keysym_name: str | None
+    group: int
+    mods_depressed: int
+    mods_latched: int
+    mods_locked: int
+
+
 class Seat:
-    """Manages ``wl_seat`` capabilities, ``wl_pointer`` frames and cursors."""
+    """Manages ``wl_seat`` capabilities, ``wl_pointer``, ``wl_keyboard`` and cursors."""
 
     def __init__(self, display: Display) -> None:
         self._display = display
         self._conn = display.connection
+        self._loop: EventLoop | None = None
         self.seat_name: str = ""
         self.capabilities: int = 0
 
@@ -101,11 +127,32 @@ class Seat:
         self.cursor: CursorManager | None = None
         self.on_pointer_frame: Callable[[PointerFrame], object] | None = None
 
+        self.keyboard_oid: int | None = None
+        self.keymap: Keymap | None = None
+        self.on_key: Callable[[KeyEvent], object] | None = None
+        self.on_keyboard_enter: Callable[[int, tuple[int, ...]], object] | None = None
+        self.on_keyboard_leave: Callable[[int], object] | None = None
+        self.on_modifiers: Callable[[int, int, int, int], object] | None = None
+
         self._focus_surface_oid: int | None = None
         self._x = 0.0
         self._y = 0.0
         self._last_enter_serial: int | None = None
         self._reset_pending_pointer()
+
+        self._kb_focus_surface_oid: int | None = None
+        self._last_kb_enter_serial: int | None = None
+        self._mods_depressed = 0
+        self._mods_latched = 0
+        self._mods_locked = 0
+        self._group = 0
+        self._repeat_rate = 0
+        self._repeat_delay = 0
+        self._repeat_key: int | None = None
+        self._repeat_serial = 0
+        self._repeat_time = 0
+        self._repeat_delay_timer: Timer | None = None
+        self._repeat_tick_timer: Timer | None = None
 
     def _reset_pending_pointer(self) -> None:
         self._pending_entered = False
@@ -146,6 +193,31 @@ class Seat:
             return
         self.cursor.set_cursor(use_serial, shape, scale=scale)
 
+    def set_loop(self, loop: EventLoop | None) -> None:
+        """Attach or detach the :class:`EventLoop` used for key repeat timers."""
+        if loop is not self._loop:
+            self._cancel_repeat()
+            self._loop = loop
+
+    @property
+    def keyboard_focus_surface(self) -> int | None:
+        return self._kb_focus_surface_oid
+
+    @property
+    def modifiers(self) -> tuple[int, int, int, int]:
+        """Current ``(depressed, latched, locked, group)`` modifier state."""
+        return (
+            self._mods_depressed,
+            self._mods_latched,
+            self._mods_locked,
+            self._group,
+        )
+
+    @property
+    def repeat_info(self) -> tuple[int, int]:
+        """Compositor ``(rate_hz, delay_ms)`` key repeat settings."""
+        return (self._repeat_rate, self._repeat_delay)
+
     def _on_seat_event(self, event: str, args: tuple[Any, ...]) -> None:
         if event == "name":
             (self.seat_name,) = args
@@ -157,6 +229,12 @@ class Seat:
                     self._bind_pointer()
             elif self.pointer_oid is not None:
                 self._release_pointer()
+
+            if caps & _CAP_KEYBOARD:
+                if self.keyboard_oid is None:
+                    self._bind_keyboard()
+            elif self.keyboard_oid is not None:
+                self._release_keyboard()
 
     def _bind_pointer(self) -> None:
         ver = self._display.seat_version
@@ -286,7 +364,161 @@ class Seat:
         if self.on_pointer_frame is not None:
             self.on_pointer_frame(frame)
 
+    def _bind_keyboard(self) -> None:
+        ver = self._display.seat_version
+        self.keyboard_oid = self._conn.allocate_id(
+            "wl_keyboard", version=ver, handler=self._on_keyboard_event
+        )
+        self._conn.send(self._display.seat_oid, "get_keyboard", self.keyboard_oid)
+
+    def _release_keyboard(self) -> None:
+        self._cancel_repeat()
+        if self.keyboard_oid is not None:
+            if self._display.seat_version >= 3 and not self._conn.closed:
+                self._conn.send(self.keyboard_oid, "release")
+            self.keyboard_oid = None
+        self._kb_focus_surface_oid = None
+        self._last_kb_enter_serial = None
+        self._mods_depressed = 0
+        self._mods_latched = 0
+        self._mods_locked = 0
+        self._group = 0
+
+    def _cancel_repeat(self) -> None:
+        if self._repeat_delay_timer is not None:
+            self._repeat_delay_timer.cancel()
+            self._repeat_delay_timer = None
+        if self._repeat_tick_timer is not None:
+            self._repeat_tick_timer.cancel()
+            self._repeat_tick_timer = None
+        self._repeat_key = None
+
+    def _schedule_repeat(self, key: int, serial: int, time_ms: int) -> None:
+        self._cancel_repeat()
+        if self._loop is None or self._repeat_rate <= 0:
+            return
+        if self.keymap is not None and not self.keymap.key_repeats(key):
+            return
+        self._repeat_key = key
+        self._repeat_serial = serial
+        self._repeat_time = time_ms
+        delay_s = max(0, self._repeat_delay) / 1000.0
+        self._repeat_delay_timer = self._loop.call_later(
+            delay_s, self._start_repeat_ticks, key
+        )
+
+    def _start_repeat_ticks(self, key: int) -> None:
+        self._repeat_delay_timer = None
+        if self._repeat_key != key or self._repeat_rate <= 0 or self._loop is None:
+            return
+        self._emit_repeat_tick(key)
+        interval_s = 1.0 / self._repeat_rate
+        self._repeat_tick_timer = self._loop.call_every(
+            interval_s, self._emit_repeat_tick, key
+        )
+
+    def _emit_repeat_tick(self, key: int) -> None:
+        if self._repeat_key != key:
+            return
+        self._emit_key_event(self._repeat_serial, self._repeat_time, key, 2)
+
+    def _emit_key_event(self, serial: int, time_ms: int, key: int, state: int) -> None:
+        if self.keymap is not None:
+            res = self.keymap.lookup(
+                key,
+                group=self._group,
+                depressed=self._mods_depressed,
+                latched=self._mods_latched,
+                locked=self._mods_locked,
+            )
+            ks, text, ks_name, eff_group = res.keysym, res.text, res.name, res.group
+        else:
+            ks, text, ks_name, eff_group = 0, "", None, self._group
+        ev = KeyEvent(
+            surface_oid=self._kb_focus_surface_oid,
+            serial=serial,
+            time=time_ms,
+            keycode=key,
+            pressed=(state != 0),
+            repeated=(state == 2),
+            keysym=ks,
+            text=text,
+            keysym_name=ks_name if ks_name is not None else keysym_name(ks),
+            group=eff_group,
+            mods_depressed=self._mods_depressed,
+            mods_latched=self._mods_latched,
+            mods_locked=self._mods_locked,
+        )
+        if self.on_key is not None:
+            self.on_key(ev)
+
+    def _on_keyboard_event(self, event: str, args: tuple[Any, ...]) -> None:
+        if event == "keymap":
+            fmt, fd_box, size = args
+            if fmt != 1:
+                self.keymap = None
+                return
+            if size == 0:
+                raise XkbParseError("empty XKB keymap")
+            with (
+                fd_box as fd,
+                mmap.mmap(
+                    fd,
+                    size,
+                    flags=mmap.MAP_PRIVATE,
+                    prot=mmap.PROT_READ,
+                ) as mm,
+            ):
+                self.keymap = Keymap.from_bytes(mm[:size])
+        elif event == "enter":
+            serial, surface_oid, keys_bytes = args
+            self._cancel_repeat()
+            self._kb_focus_surface_oid = surface_oid
+            self._last_kb_enter_serial = serial
+            count = len(keys_bytes) // 4
+            keys = struct.unpack(f"={count}I", keys_bytes) if count else ()
+            if self.on_keyboard_enter is not None:
+                self.on_keyboard_enter(surface_oid, keys)
+        elif event == "leave":
+            _serial, surface_oid = args
+            self._cancel_repeat()
+            if self._kb_focus_surface_oid == surface_oid:
+                self._kb_focus_surface_oid = None
+            self._mods_depressed = 0
+            self._mods_latched = 0
+            self._mods_locked = 0
+            self._group = 0
+            if self.on_keyboard_leave is not None:
+                self.on_keyboard_leave(surface_oid)
+        elif event == "key":
+            serial, time_ms, key, state = args
+            if state == 1:
+                self._emit_key_event(serial, time_ms, key, 1)
+                self._schedule_repeat(key, serial, time_ms)
+            elif state == 0:
+                if self._repeat_key == key:
+                    self._cancel_repeat()
+                self._emit_key_event(serial, time_ms, key, 0)
+            elif state == 2:
+                self._cancel_repeat()
+                self._emit_key_event(serial, time_ms, key, 2)
+        elif event == "modifiers":
+            _serial, depressed, latched, locked, group = args
+            self._mods_depressed = depressed
+            self._mods_latched = latched
+            self._mods_locked = locked
+            self._group = group
+            if self.on_modifiers is not None:
+                self.on_modifiers(depressed, latched, locked, group)
+        elif event == "repeat_info":
+            rate, delay = args
+            self._repeat_rate = max(0, rate)
+            self._repeat_delay = max(0, delay)
+            if self._repeat_rate == 0:
+                self._cancel_repeat()
+
     def close(self) -> None:
         self._release_pointer()
+        self._release_keyboard()
         if self._display.seat_version >= 5 and not self._conn.closed:
             self._conn.send(self._display.seat_oid, "release")

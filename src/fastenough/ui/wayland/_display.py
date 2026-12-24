@@ -295,6 +295,7 @@ class Display:
         on_error: Callable[[Exception], object] | None = None,
     ) -> None:
         self.connection.attach(loop, on_error=on_error)
+        self.seat.set_loop(loop)
 
     def handle(self) -> int:
         return self.connection.handle()
