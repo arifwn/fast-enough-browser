@@ -15,6 +15,7 @@ from fastenough.utils.progress import _Guard
 from fastenough.utils.resource import mime_essence
 
 from . import ImageDecodeError
+from .bmp import decode_bmp
 from .frames import DecodedImage, ImageFrame
 from .gif import decode_gif
 from .jpeg import decode_jpeg
@@ -23,6 +24,7 @@ from .webp import decode_webp
 
 __all__ = [
     "BUILTIN_DECODERS",
+    "BmpDecoder",
     "DecodeRequest",
     "DecodedImage",
     "GifDecoder",
@@ -119,6 +121,22 @@ class JpegDecoder:
         return DecodedImage((ImageFrame(image),))
 
 
+class BmpDecoder:
+    """The built-in BMP decoder, over :func:`decode_bmp`."""
+
+    mime_types: Collection[str] = ("image/bmp", "image/x-ms-bmp")
+
+    def matches(self, header: bytes) -> bool:
+        """Whether ``header`` starts with the ``BM`` bitmap signature."""
+        return header.startswith(b"BM")
+
+    def decode(self, data: bytes, request: DecodeRequest) -> DecodedImage:
+        """Decode ``data`` as a single still frame."""
+        return decode_bmp(
+            data, max_pixels=request.max_pixels, progress=request.progress
+        )
+
+
 class GifDecoder:
     """The built-in GIF decoder, over :func:`decode_gif`."""
 
@@ -164,6 +182,7 @@ BUILTIN_DECODERS: tuple[ImageDecoder, ...] = (
     JpegDecoder(),
     GifDecoder(),
     WebpDecoder(),
+    BmpDecoder(),
 )
 BUILTIN_MIME_TYPES = frozenset(
     mime for decoder in BUILTIN_DECODERS for mime in decoder.mime_types

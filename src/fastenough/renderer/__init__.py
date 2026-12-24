@@ -82,6 +82,7 @@ from .geometry import Edges, NaturalSize, Point, Rect, Size
 from .hit import HitIndex, HitResult, TextMatch, overlay_commands
 from .images import (
     BUILTIN_DECODERS,
+    BmpDecoder,
     DecodedImage,
     DecodeRequest,
     GifDecoder,
@@ -94,6 +95,7 @@ from .images import (
     PngDecoder,
     UnsupportedImageError,
     WebpDecoder,
+    decode_bmp,
     decode_gif,
     decode_image,
     decode_jpeg,
@@ -120,6 +122,7 @@ __all__ = [
     "DEFAULT_GENERIC_FAMILIES",
     "BitmapFontMeasurer",
     "BlockBox",
+    "BmpDecoder",
     "Box",
     "BuiltinPathRasterizer",
     "Cell",
@@ -203,6 +206,7 @@ __all__ = [
     "VectorFont",
     "WebFontSource",
     "WebpDecoder",
+    "decode_bmp",
     "decode_gif",
     "decode_image",
     "decode_jpeg",

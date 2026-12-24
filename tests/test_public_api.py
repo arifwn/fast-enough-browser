@@ -41,6 +41,7 @@ PUBLIC_MODULES = [
     "fastenough.renderer.backends.raster",
     "fastenough.renderer.vector",
     "fastenough.renderer.images",
+    "fastenough.renderer.images.bmp",
     "fastenough.renderer.images.decoder",
     "fastenough.renderer.images.frames",
     "fastenough.renderer.images.gif",

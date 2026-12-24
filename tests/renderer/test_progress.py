@@ -459,7 +459,7 @@ def test_the_request_progress_is_not_part_of_the_request():
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("name", ["png", "jpeg", "gif"])
+@pytest.mark.parametrize("name", ["png", "jpeg", "gif", "bmp"])
 def test_builtin_decoders_report_and_give_the_same_pixels(name, every_report):
     from pathlib import Path
 

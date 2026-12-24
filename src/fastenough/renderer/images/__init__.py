@@ -15,6 +15,7 @@ from __future__ import annotations
 
 __all__ = [
     "BUILTIN_DECODERS",
+    "BmpDecoder",
     "DecodeRequest",
     "DecodedImage",
     "GifDecoder",
@@ -27,6 +28,7 @@ __all__ = [
     "PngDecoder",
     "UnsupportedImageError",
     "WebpDecoder",
+    "decode_bmp",
     "decode_gif",
     "decode_image",
     "decode_jpeg",
@@ -84,8 +86,10 @@ class Image:
         return f"Image({self._width}x{self._height})"
 
 
+from .bmp import decode_bmp
 from .decoder import (
     BUILTIN_DECODERS,
+    BmpDecoder,
     DecodedImage,
     DecodeRequest,
     GifDecoder,
