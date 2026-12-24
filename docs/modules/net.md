@@ -80,7 +80,7 @@ fastenough/net/
 
 ## Current state
 
-Steps 1 and 2 exist. Step 1 ([ADR 0035](../adr/0035-fetching-with-net.md)): `http:`, `https:`, `file:`, `data:` and `about:blank`, redirects, `gzip` and `deflate`, limits and time limits, progress and cancellation, and the loader for `renderer.Page`. Step 2 ([ADR 0039](../adr/0039-cookies-and-the-http-cache.md)): cookies with the public suffix list, and an in-memory HTTP cache, both replaceable and optional. `tools/render.py` takes a web URL and loads every subresource through `net`, reporting each failure. `tools/bench_net.py` on the development machine: a 10 MB body at about 1,500 MB/s plain, 750 MB/s chunked and 230 MB/s gzipped; a small request from a local server in about 0.6 ms, 0.75 ms with 50 cookies (5.5 KB), and a 100 KB cache hit in about 0.1 ms.
+Steps 1 and 2 exist. Step 1 ([ADR 0035](../adr/0035-fetching-with-net.md)): `http:`, `https:`, `file:`, `data:` and `about:blank`, redirects, (a `Referer` or `Origin` the caller set is cut down across origins), `gzip` and `deflate`, limits and time limits, progress and cancellation, and the loader for `renderer.Page`. Step 2 ([ADR 0039](../adr/0039-cookies-and-the-http-cache.md)): cookies with the public suffix list, and an in-memory HTTP cache, both replaceable and optional. `tools/render.py` takes a web URL and loads every subresource through `net`, reporting each failure. `tools/bench_net.py` on the development machine: a 10 MB body at about 1,500 MB/s plain, 750 MB/s chunked and 230 MB/s gzipped; a small request from a local server in about 0.6 ms, 0.75 ms with 50 cookies (5.5 KB), and a 100 KB cache hit in about 0.1 ms.
 
 The public suffix list is updated with `.venv/bin/python tools/update_public_suffixes.py`, at least at each release.
 

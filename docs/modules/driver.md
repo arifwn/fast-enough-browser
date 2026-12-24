@@ -52,7 +52,9 @@ describe the document.
 **The page never navigates.** A link, a form submission and
 `<meta http-equiv=refresh>` give a request: `method`, `url`, `body`,
 `content_type`, `referrer`. A link to a fragment of the same document scrolls and
-sets `:target` instead.
+sets `:target` instead; `info()["left"]` then holds the scroll position it left,
+for history. `scroll_position()`, `restore_scroll()` and `go_to(url)` are what
+history needs to move around a document that is already loaded.
 
 **Keys.** `Tab` (with `shift`) moves focus in tab order (positive `tabindex`
 first). In a text field: typing, Backspace, Delete, Left, Right, Home, End, Up
@@ -73,6 +75,62 @@ presses before a frame cost one rebuild). Painting one rectangle and keeping
 parsed sheets and decoded images across a rebuild are later work, so typing on a
 large page is slow.
 
+## The navigator: `driver.navigator.Navigator`
+
+`Navigator(session, page_factory, check=None, downloads=None, save=True,
+workers=6)` turns requests into pages. The session is a `net.Session`, which
+follows redirects and keeps cookies and the cache.
+`driver.InProcessPages(**options)` is the factory that makes `PageSession`s
+here; a later one runs them in engine processes, and the navigator cannot tell
+the difference.
+
+**The loop.** Fetches run on a thread pool. Register `fileno()` with a
+`selectors` loop for reading, and call `handle()` when it is readable or when
+`timeout()` seconds have passed. `load`, `back`, `forward`, `reload`, `stop` and
+`handle` return events: `progress` (`url`, `done`, `total`), `page` (`url`,
+`status`, `error`: `navigator.page` is new or has moved), `download` (`url`,
+`path`), `stopped`, `refused` and `failed` (`url`, `message`).
+`history()` gives the entries with their scroll positions, `note_url()` records
+a fragment the page followed itself, and `close()` joins the threads.
+
+**Loading.** The document is fetched first. What `page.subresources()` names is
+then fetched in parallel, and the page is shown when all of it has arrived. The
+page's loader is answered from those results, waiting on the fetch itself and
+never on the wake-up pipe, so asking from the loop's thread cannot deadlock.
+What only a style sheet names (backgrounds, fonts, imports) is fetched when the
+page asks, on the loop's thread.
+
+**Responses.** HTML, `text/plain`, `image/*` and responses without a type are
+shown. Anything else, and `Content-Disposition: attachment`, is saved to
+`downloads` (else `XDG_DOWNLOAD_DIR` from `user-dirs.dirs`, else `~/Downloads`),
+never over an existing file, with path separators, control characters and
+leading dots taken out of the name. With `save=False` it is a `failed` event.
+A network error, or an HTTP error status without a body, becomes an error page.
+
+**Decisions.**
+
+- A submitted form is not sent again: Back, Forward and Reload of a `POST`
+  result use the stored response. A redirected `POST` is a `GET` entry.
+- A refresh of at most one second, or to the same document, replaces the history
+  entry; a later one adds one. An error page's refresh is not followed.
+- Stop during the document leaves the current page. Stop during the subresources
+  shows the new page with what arrived.
+- `check(url)` may refuse a URL by returning why. It is asked for every
+  navigation, refresh and subresource, but not for the targets of HTTP
+  redirects, which `net` follows itself (and never to a local file).
+- Only a local file may send the browser to a local file. A request dictionary
+  and a refresh come from the page: from any other document they may reach
+  `http:`, `https:`, `data:` and `about:` only. A URL given as a string is the
+  user's own choice.
+
+## `feb --dump` and `feb --screenshot`
+
+`ui.dump` drives the navigator for one page and writes it (see
+[ui.md](ui.md)). There is no sandbox yet, so it refuses everything but
+`about:`, `data:` and local files unless `--no-sandbox` is given. ADR 0043 would
+refuse local files too on a system without a lock; until any lock exists they
+are allowed, as `tools/render.py` allows them.
+
 ## Gaps
 
 - The caret position is given as an index; nothing draws a text cursor.
@@ -82,3 +140,13 @@ large page is slow.
 - `position: fixed` boxes scroll with the page.
 - File inputs choose nothing, and `<input type=color>` and ranges have no
   editing keys.
+- `:checked` of a control without recorded state is still its attribute, so
+  several `checked` radio buttons of a group all match until one is pressed.
+- A half-typed number is an empty value, not `badInput`.
+- `javascript:` links say that JavaScript is not supported; `mailto:` links and
+  form actions go nowhere.
+- No engine process or sandbox yet: everything runs in one process.
+- The renderer's output helpers still import the engine, so the browser side
+  of `ui.dump` loads it too; ADR 0043 wants them free of parsing and layout.
+- A refresh to another fragment of the same page loads it again.
+- `.ico` images are not decoded.

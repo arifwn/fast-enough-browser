@@ -7,6 +7,7 @@ import ssl
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from urllib.parse import urlsplit
 
 from fastenough import __version__
 from fastenough.utils.progress import ProgressEvent, _current_fetch, _reporter, _Work
@@ -501,9 +502,31 @@ def _redirect(request: Request, response: Response, redirects: int) -> Request |
     old, new = parse_http_url(request.url), parse_http_url(target)
     if old.origin != new.origin:
         dropped |= _CREDENTIAL_HEADERS
-    headers = [
-        (name, value)
-        for name, value in request.headers.multi_items()
-        if name.lower() not in dropped
-    ]
+    headers = []
+    for name, value in request.headers.multi_items():
+        field = name.lower()
+        if field in dropped:
+            continue
+        if field == "origin":
+            # A request that becomes a GET has none. One that another origin
+            # sends on elsewhere no longer says where it started.
+            if method != request.method:
+                continue
+            if old.origin != new.origin and _origin_of(value) != old.origin:
+                value = "null"
+        elif field == "referer" and _origin_of(value) != new.origin:
+            # The default referrer policy, strict-origin-when-cross-origin.
+            source = urlsplit(value)
+            if source.scheme == "https" and scheme_of(target) == "http":
+                continue
+            value = f"{source.scheme}://{source.netloc.rpartition('@')[2]}/"
+        headers.append((name, value))
     return replace(request, url=target, method=method, body=body, headers=headers)
+
+
+def _origin_of(value: str) -> object:
+    """The origin of a ``Referer`` or ``Origin`` value, or ``None``."""
+    try:
+        return parse_http_url(value).origin
+    except (NetworkError, ValueError):
+        return None

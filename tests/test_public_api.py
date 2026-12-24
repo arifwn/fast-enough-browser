@@ -30,6 +30,7 @@ PUBLIC_MODULES = [
     "fastenough.driver.navigator",
     "fastenough.driver.page",
     "fastenough.driver.pages",
+    "fastenough.ui.dump",
     "fastenough.renderer.display_list",
     "fastenough.renderer.paint",
     "fastenough.renderer.fonts.metrics",

@@ -1,0 +1,293 @@
+"""``feb --dump`` and ``feb --screenshot``: load one page, write it, exit.
+
+The page is loaded through :class:`~fastenough.driver.Navigator` and made by
+:class:`~fastenough.driver.InProcessPages`, so it runs in this process. There is
+no sandbox yet, so web content is refused unless the caller asks for it
+(ADR 0021, ADR 0043). Everything written to the terminal that came from a page
+or a server has its control characters replaced.
+"""
+
+from __future__ import annotations
+
+import base64
+import logging
+import os
+import re
+import selectors
+import shutil
+import sys
+import unicodedata
+from pathlib import Path
+from typing import Any, TextIO
+from urllib.parse import urlsplit
+
+from fastenough.driver import InProcessPages, Navigator
+from fastenough.net import Session
+from fastenough.renderer import TextGrid, write_png
+
+__all__ = ["run"]
+
+_MAX_PAGE_HEIGHT = 16_384
+# A page may refresh itself; only quick ones are followed, and not for ever.
+_MAX_REFRESH_DELAY = 5.0
+_MAX_REFRESHES = 5
+_UNSANDBOXED = frozenset({"about", "data", "file"})
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+:")
+
+
+def _clean(text: str) -> str:
+    """``text`` without the characters that would steer the terminal."""
+    return "".join(
+        "?" if unicodedata.category(c)[0] == "C" or c in "\u2028\u2029" else c
+        for c in text
+    )
+
+
+def _short(url: str) -> str:
+    return _clean(url if len(url) <= 70 else f"{url[:44]}...{url[-23:]}")
+
+
+def _refuse(url: str) -> str | None:
+    if urlsplit(url).scheme.lower() in _UNSANDBOXED:
+        return None
+    return (
+        "there is no sandbox yet, so web content is refused; "
+        "--no-sandbox opens it unprotected"
+    )
+
+
+def _target(source: str) -> str:
+    """The URL for what was typed: ``-``, a file path or a URL."""
+    if source == "-":
+        data = base64.b64encode(sys.stdin.buffer.read()).decode("ascii")
+        return f"data:text/html;base64,{data}"
+    path = Path(source)
+    try:
+        exists = path.exists()
+    except (OSError, ValueError):
+        exists = False
+    if exists:
+        return path.resolve().as_uri()
+    if _SCHEME.match(source):
+        return source
+    raise ValueError(
+        f"no such file: {source} (write the scheme, as in https://, for a web address)"
+    )
+
+
+class _Terminal(logging.Handler):
+    """Messages on ``stream``: one status line, and lines above it."""
+
+    def __init__(self, stream: TextIO) -> None:
+        super().__init__(logging.WARNING)
+        self.stream = stream
+        self.live = stream.isatty()
+        self.status_shown = False
+
+    def status(self, text: str) -> None:
+        if self.live:
+            columns = shutil.get_terminal_size().columns
+            self.stream.write(f"\r\x1b[K{_clean(text)[: max(0, columns - 1)]}")
+            self.stream.flush()
+            self.status_shown = True
+
+    def clear(self) -> None:
+        if self.status_shown:
+            self.stream.write("\r\x1b[K")
+            self.stream.flush()
+            self.status_shown = False
+
+    def say(self, message: str) -> None:
+        self.clear()
+        self.stream.write(f"feb: {_clean(message[:500])}\n")
+        self.stream.flush()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.say(record.getMessage())
+
+
+def _load(navigator: Navigator, url: str, terminal: _Terminal) -> dict[str, Any] | None:
+    """Load ``url`` and the refreshes it asks for; the last page event."""
+    page: dict[str, Any] | None = None
+    events = navigator.load(url)
+    refreshes = 0
+    with selectors.DefaultSelector() as selector:
+        selector.register(navigator, selectors.EVENT_READ)
+        while True:
+            for event in events:
+                kind = event["type"]
+                if kind == "page":
+                    page = event
+                    if event["error"]:
+                        terminal.say(event["error"])
+                elif kind == "progress":
+                    size = f" {event['done'] // 1024} KiB" if event["done"] else ""
+                    terminal.status(f"loading {_short(event['url'])}{size}")
+                elif kind in ("failed", "refused"):
+                    terminal.say(f"{_short(event['url'])}: {event['message']}")
+            wait = navigator.timeout()
+            if not navigator.loading:
+                if (
+                    wait is None
+                    or wait > _MAX_REFRESH_DELAY
+                    or refreshes >= _MAX_REFRESHES
+                ):
+                    return page
+                refreshes += 1
+                selector.select(wait)
+            else:
+                selector.select(wait)
+            events = navigator.handle()
+
+
+def _color_depth(environ: dict[str, str]) -> str:
+    if environ.get("NO_COLOR"):
+        return "none"
+    if environ.get("COLORTERM", "").lower() in ("truecolor", "24bit"):
+        return "truecolor"
+    term = environ.get("TERM", "")
+    if term in ("", "dumb"):
+        return "none"
+    return "256" if "256" in term else "16"
+
+
+def run(
+    source: str,
+    *,
+    screenshot: str | None = None,
+    columns: int | None = None,
+    color: str | None = None,
+    images: str | None = None,
+    width: int = 1024,
+    height: int = 768,
+    full_page: bool = False,
+    no_sandbox: bool = False,
+) -> int:
+    """Print the page as text, or with ``screenshot`` write a PNG.
+
+    Returns 0 when the page loaded, else 1 (also for an HTTP error status,
+    whose page is still written).
+    """
+    terminal = _Terminal(sys.stderr)
+    logger = logging.getLogger("fastenough")
+    logger.addHandler(terminal)
+    propagate, logger.propagate = logger.propagate, False
+    try:
+        return _run(
+            source,
+            terminal,
+            screenshot=screenshot,
+            columns=columns,
+            color=color,
+            images=images,
+            width=width,
+            height=height,
+            full_page=full_page,
+            no_sandbox=no_sandbox,
+        )
+    except KeyboardInterrupt:
+        terminal.say("interrupted")
+        return 130
+    finally:
+        terminal.clear()
+        logger.removeHandler(terminal)
+        logger.propagate = propagate
+
+
+def _run(
+    source: str,
+    terminal: _Terminal,
+    *,
+    screenshot: str | None,
+    columns: int | None,
+    color: str | None,
+    images: str | None,
+    width: int,
+    height: int,
+    full_page: bool,
+    no_sandbox: bool,
+) -> int:
+    try:
+        url = _target(source)
+    except (OSError, ValueError) as error:
+        terminal.say(str(error))
+        return 1
+    if no_sandbox:
+        terminal.say("warning: --no-sandbox: the page runs unprotected")
+    if screenshot is None:
+        columns = columns or shutil.get_terminal_size().columns or 80
+        pages = InProcessPages(width=columns * 8, height=720)
+    else:
+        pages = InProcessPages(width=width, height=height)
+    navigator = Navigator(
+        Session(), pages, check=None if no_sandbox else _refuse, save=False
+    )
+    try:
+        event = _load(navigator, url, terminal)
+        if event is None:
+            return 1
+        ok = not event["error"] and event["status"] < 400
+        if event["status"] >= 400 and not event["error"]:
+            terminal.say(f"HTTP status {event['status']}")
+        terminal.status("rendering")
+        try:
+            if screenshot is None:
+                _dump(navigator.page, terminal, columns, color, images)
+            else:
+                _screenshot(
+                    navigator.page, terminal, screenshot, width, height, full_page
+                )
+        except BrokenPipeError:
+            # The reader went away, as with ``| head``. Python would complain
+            # again when it flushes standard output at exit.
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+            os.close(devnull)
+        except Exception as error:  # noqa: BLE001 - a page must not show a traceback
+            terminal.say(f"cannot render: {type(error).__name__}: {error}")
+            return 1
+        return 0 if ok else 1
+    finally:
+        navigator.close()
+
+
+def _dump(
+    page: Any,
+    terminal: _Terminal,
+    columns: int,
+    color: str | None,
+    images: str | None,
+) -> None:
+    tty = sys.stdout.isatty()
+    depth = color or (_color_depth(dict(os.environ)) if tty else "none")
+    if images is None:
+        images = "halfblocks" if tty and depth != "none" else "alt"
+    data = page.frame_cells(columns, None, images=images)
+    if data["truncated"]:
+        terminal.say("warning: the page is too large; the output is cut short")
+    grid = TextGrid.from_data(data)
+    if depth == "none":
+        text = grid.to_string(references=True)
+    else:
+        text = grid.to_ansi(depth, references=True)
+    terminal.clear()
+    encoding = sys.stdout.encoding or "utf-8"
+    # A terminal that cannot write a character gets a question mark.
+    sys.stdout.write(text.encode(encoding, "replace").decode(encoding) + "\n")
+    sys.stdout.flush()
+
+
+def _screenshot(
+    page: Any,
+    terminal: _Terminal,
+    path: str,
+    width: int,
+    height: int,
+    full_page: bool,
+) -> None:
+    frame = page.frame_pixels(
+        width, height, full_page=full_page, max_height=_MAX_PAGE_HEIGHT
+    )
+    if full_page and frame["content_height"] > frame["height"]:
+        terminal.say(f"warning: the page is cut at {frame['height']} pixels")
+    write_png((frame["width"], frame["height"], frame["rgba"]), path)

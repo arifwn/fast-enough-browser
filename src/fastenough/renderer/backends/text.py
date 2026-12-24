@@ -514,21 +514,10 @@ class TextGrid:
             truncated=data["truncated"],
         )
 
-    def to_string(self, references: bool = False) -> str:
-        """Render the grid as plain text, trimming trailing spaces and blank rows.
-
-        When ``references=True``, appends ``[n]`` after each link's text and
-        adds a ``References`` section listing ``n. URL`` in document order.
-        """
-        if not references or not self._cell_link_keys:
-            lines = [
-                safe_text("".join(cell.char for cell in row if cell.char)).rstrip(" ")
-                for row in self.rows
-            ]
-            while lines and not lines[-1]:
-                lines.pop()
-            return "\n".join(lines)
-
+    def _references(
+        self,
+    ) -> tuple[dict[tuple[int, int], int], list[tuple[int, str]]]:
+        """Where each link's ``[n]`` goes, and the ``(n, url)`` list."""
         # Number distinct link elements in document order and locate each link's
         # last non-space cell (falling back to last cell if all spaces).
         key_to_num: dict[int, int] = {}
@@ -555,6 +544,25 @@ class TextGrid:
             for key, pos in last_pos.items()
         }
 
+        return markers_at, refs
+
+    def to_string(self, references: bool = False) -> str:
+        """Render the grid as plain text, trimming trailing spaces and blank rows.
+
+        When ``references=True``, appends ``[n]`` after each link's text and
+        adds a ``References`` section listing ``n. URL`` in document order.
+        """
+        if not references or not self._cell_link_keys:
+            lines = [
+                safe_text("".join(cell.char for cell in row if cell.char)).rstrip(" ")
+                for row in self.rows
+            ]
+            while lines and not lines[-1]:
+                lines.pop()
+            return "\n".join(lines)
+
+        markers_at, refs = self._references()
+
         lines = []
         for r, row in enumerate(self.rows):
             parts: list[str] = []
@@ -569,27 +577,40 @@ class TextGrid:
         while lines and not lines[-1]:
             lines.pop()
 
-        body = "\n".join(lines)
-        if not refs:
-            return body
-        ref_lines = "\n".join(f"{num}. {safe_url(url)}" for num, url in refs)
-        if body:
-            return f"{body}\n\nReferences\n\n{ref_lines}"
-        return f"References\n\n{ref_lines}"
+        return _with_references("\n".join(lines), refs)
 
-    def to_ansi(self, depth: str = "truecolor") -> str:
+    def to_ansi(self, depth: str = "truecolor", references: bool = False) -> str:
         """Render the grid with SGR escape sequences at ``depth``.
 
         Supported depths are ``"truecolor"``, ``"256"``, ``"16"``, and ``"none"``.
+        ``references`` numbers the links and lists them, as in :meth:`to_string`.
         """
         if depth not in _VALID_DEPTHS:
             raise ValueError(f"Unknown color depth: {depth!r}")
 
-        rendered_lines = [_render_ansi_row(row, depth) for row in self.rows]
+        rows = self.rows
+        refs: list[tuple[int, str]] = []
+        if references and self._cell_link_keys:
+            markers_at, refs = self._references()
+            rows = [list(row) for row in rows]
+            # From the right, so that earlier columns stay where they were.
+            for (r, c), num in sorted(markers_at.items(), reverse=True):
+                rows[r].insert(c + 1, Cell(f"[{num}]"))
+        rendered_lines = [_render_ansi_row(row, depth) for row in rows]
 
         while rendered_lines and not rendered_lines[-1]:
             rendered_lines.pop()
-        return "\n".join(rendered_lines)
+        return _with_references("\n".join(rendered_lines), refs)
+
+
+def _with_references(body: str, refs: list[tuple[int, str]]) -> str:
+    """``body`` followed by the numbered list of link URLs."""
+    if not refs:
+        return body
+    ref_lines = "\n".join(f"{num}. {safe_url(url)}" for num, url in refs)
+    if body:
+        return f"{body}\n\nReferences\n\n{ref_lines}"
+    return f"References\n\n{ref_lines}"
 
 
 def _format_text_for_marker(marker: MarkerBox, ascii_mode: bool) -> str:

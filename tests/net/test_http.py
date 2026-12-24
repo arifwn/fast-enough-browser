@@ -402,3 +402,28 @@ def test_the_failure_of_the_first_address_is_reported(monkeypatch, session):
     monkeypatch.setattr(socket, "socket", Fails)
     with pytest.raises(net.FetchTimeoutError):
         session.fetch("http://two.example/")
+
+
+def test_referer_and_origin_across_origins(server, session):
+    elsewhere = f"http://127.0.0.1:{server.server_port}/b"
+    server.reply("/a", status=307, headers=[("Location", elsewhere)])
+    server.reply("/b", status=307, headers=[("Location", server.url + "/c")])
+    server.reply("/c")
+    headers = {"Referer": server.url + "/private?token=1", "Origin": server.url}
+    post = net.Request(server.url + "/a", method="POST", body=b"x", headers=headers)
+    session.fetch(post)
+    first, second, third = (request[2] for request in server.requests)
+    assert first["Referer"] == server.url + "/private?token=1"
+    assert second["Referer"] == server.url + "/"
+    # As Fetch has it: the origin is withheld once another origin sends the
+    # request on.
+    assert (first["Origin"], second["Origin"], third["Origin"]) == (
+        server.url,
+        server.url,
+        "null",
+    )
+    server.requests.clear()
+    server.reply("/b", status=302, headers=[("Location", server.url + "/c")])
+    session.fetch(post)
+    assert server.requests[-1][0] == "GET"
+    assert server.requests[-1][2]["Origin"] is None

@@ -39,6 +39,8 @@ __all__ = ["Navigator", "download_directory", "safe_filename"]
 
 _SHOWN = frozenset({"text/html", "application/xhtml+xml", "text/plain"})
 _MAX_NAME_BYTES = 200
+# Where a page that is not a local file may send the browser.
+_FROM_THE_WEB = frozenset({"http", "https", "data", "about"})
 _DISPOSITION_NAME = re.compile(
     r"""(?:^|;)\s*filename\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;]*))""", re.IGNORECASE
 )
@@ -168,6 +170,9 @@ class _Load:
         self.resources: dict[str, Future] = {}
         self.failed = False
         self.error: str | None = None
+        # History entries of one document share this; holding the load itself
+        # would keep every page that was ever shown.
+        self.document = object()
 
 
 class Navigator:
@@ -241,7 +246,7 @@ class Navigator:
         if self._refresh is not None and time.monotonic() >= self._refresh[0]:
             _, request, how = self._refresh
             self._refresh = None
-            self._start(request, how, events=events)
+            self._start(request, how, events=events, from_page=True)
         while True:
             with self._lock:
                 if not self._messages:
@@ -291,10 +296,15 @@ class Navigator:
     def load(self, target: str | dict[str, Any]) -> list[dict[str, Any]]:
         """Go to a URL, or a page's navigation request.
 
+        A string is the user's own choice. A request dictionary comes from the
+        page, and like a refresh it may reach local files only from a local
+        file.
+
         Returns the events that happened at once (a fragment of the current
         document, a refusal); the rest come from :meth:`handle`.
         """
-        if isinstance(target, str):
+        from_page = not isinstance(target, str)
+        if not from_page:
             target = {
                 "method": "GET",
                 "url": target,
@@ -303,7 +313,7 @@ class Navigator:
                 "referrer": None,
             }
         events: list[dict[str, Any]] = []
-        self._start(target, "new", events=events)
+        self._start(target, "new", events=events, from_page=from_page)
         return events
 
     def back(self) -> list[dict[str, Any]]:
@@ -398,7 +408,7 @@ class Navigator:
         if (
             not reload
             and shown is not None
-            and entry["document"] is shown
+            and entry["document"] is shown.document
             and self.page is not None
         ):
             # Another fragment of the document on screen.
@@ -411,6 +421,19 @@ class Navigator:
             entry["request"], "history", index=index, events=events, reload=reload
         )
         return events
+
+    def _refuse_local(self, url: str) -> str | None:
+        """Why the current page may not send the browser to ``url``."""
+        if urlsplit(url).scheme.lower() in _FROM_THE_WEB:
+            return None
+        shown = self._shown
+        if (
+            shown is not None
+            and shown.response is not None
+            and urlsplit(shown.response.url).scheme.lower() == "file"
+        ):
+            return None
+        return "only a local file may open this"
 
     def _cancel(self) -> None:
         self._refresh = None
@@ -428,9 +451,12 @@ class Navigator:
         index: int = -1,
         events: list[dict[str, Any]],
         reload: bool = False,
+        from_page: bool = False,
     ) -> None:
         url = request["url"]
-        reason = None if self._check is None else self._check(url)
+        reason = self._refuse_local(url) if from_page else None
+        if reason is None and self._check is not None:
+            reason = self._check(url)
         if reason is not None:
             events.append({"type": "refused", "url": url, "message": reason})
             return
@@ -650,15 +676,13 @@ class Navigator:
             "scroll_y": 0.0,
             "request": request,
             "response": response if post else None,
-            "document": load,
+            "document": load.document,
         }
         if load.how == "history":
             old = self._entries[load.index]
             entry["scroll_x"], entry["scroll_y"] = old["scroll_x"], old["scroll_y"]
             # Other fragments of the old document are this one's now.
-            for other in self._entries:
-                if other["document"] is old["document"]:
-                    other["document"] = load
+            load.document = entry["document"] = old["document"]
             self._entries[load.index] = entry
             self._index = load.index
             self.page.restore_scroll(entry["scroll_x"], entry["scroll_y"])

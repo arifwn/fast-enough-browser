@@ -13,6 +13,13 @@ from fastenough import __version__, ui
 __all__ = ["main"]
 
 
+def _positive(text: str) -> int:
+    value = int(text)
+    if not 0 < value <= 100_000:
+        raise argparse.ArgumentTypeError(f"{text} is not between 1 and 100000")
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the browser and return its exit status."""
     parser = argparse.ArgumentParser(description="A web browser written in Python.")
@@ -31,7 +38,82 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--version", action="version", version=f"%(prog)s {__version__}"
     )
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument(
+        "--dump",
+        action="store_true",
+        help="print the page as text and exit (URL may be a file or -)",
+    )
+    output.add_argument(
+        "--screenshot",
+        metavar="FILE",
+        help="write the page to a PNG file and exit",
+    )
+    parser.add_argument("--columns", type=_positive, help="--dump: width in columns")
+    parser.add_argument(
+        "--color",
+        choices=("truecolor", "256", "16", "none"),
+        help="--dump: color depth (default: what the terminal can, none in a pipe)",
+    )
+    parser.add_argument(
+        "--images",
+        choices=(
+            "halfblocks",
+            "quadrants",
+            "sextants",
+            "braille",
+            "ascii",
+            "alt",
+            "none",
+        ),
+        help="--dump: how to draw images (default: halfblocks, alt without color)",
+    )
+    parser.add_argument(
+        "--width", type=_positive, help="--screenshot: CSS pixels (default 1024)"
+    )
+    parser.add_argument(
+        "--height", type=_positive, help="--screenshot: CSS pixels (default 768)"
+    )
+    parser.add_argument(
+        "--full-page",
+        action="store_true",
+        help="--screenshot: the whole page (at most 16384 pixels tall)",
+    )
+    parser.add_argument(
+        "--no-sandbox",
+        action="store_true",
+        help="--dump/--screenshot: open web pages although there is no sandbox yet",
+    )
     args = parser.parse_args(argv)
+
+    headless = args.dump or args.screenshot is not None
+    for flags, wanted, applies in (
+        (("columns", "color", "images"), "--dump", args.dump),
+        (("width", "height", "full_page"), "--screenshot", args.screenshot),
+        (("no_sandbox",), "--dump or --screenshot", headless),
+    ):
+        for flag in flags:
+            if not applies and getattr(args, flag) not in (None, False):
+                parser.error(f"--{flag.replace('_', '-')} needs {wanted}")
+    if headless:
+        if args.url is None:
+            parser.error("--dump and --screenshot need a URL")
+        if args.shell is not None or args.list_shells:
+            parser.error("--dump and --screenshot run without a shell")
+        # Imported here: it loads the engine.
+        from fastenough.ui import dump
+
+        return dump.run(
+            args.url,
+            screenshot=args.screenshot,
+            columns=args.columns,
+            color=args.color,
+            images=args.images,
+            width=args.width or 1024,
+            height=args.height or 768,
+            full_page=args.full_page,
+            no_sandbox=args.no_sandbox,
+        )
 
     if args.list_shells:
         results = ui.probe_shells()

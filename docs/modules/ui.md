@@ -126,6 +126,15 @@ The page driver lives in `fastenough.driver`, outside `ui`, so `feb --dump`, scr
 
 Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `feb --list-shells`. The event loop (`ui/loop.py`) and the terminal layer (`ui/term/`, "The terminal layer" below) exist; no shell uses them yet. Every shell module has a real `probe()`, but its `run` is a placeholder that prints that it is not implemented yet and returns 1. The `gnome` shell and extra are still in `pyproject.toml` until the `wayland` shell replaces them (ADR 0043).
 
+**The command line front end** (`ui/dump.py`) works:
+
+- `feb --dump URL` prints the page as text, `URL` being a URL, a file path or `-` for standard input, at the terminal's width or `--columns N`, with the links numbered and listed at the end. When standard output is a terminal it uses its colours (`NO_COLOR`, `COLORTERM`, `TERM`) and draws images in cells; `--color` (`truecolor`, `256`, `16`, `none`) and `--images` (the choices of `tools/render.py`) override that. In a pipe the output is plain text with images as their `alt`.
+- `feb --screenshot FILE URL` writes a PNG of `--width` by `--height` CSS pixels (1024 by 768), or of the whole page with `--full-page`, cut at 16384 pixels.
+- Web content is refused without `--no-sandbox`, which warns that the page runs unprotected.
+- The exit status is 0 when the page loaded, 1 when it did not (also for an HTTP error status, whose page is still written) and 2 for usage errors.
+- A `<meta>` refresh of up to 5 seconds is followed, at most 5 times. What cannot be shown is reported, not saved.
+- While loading, a status line on standard error names the resource, when that is a terminal. Messages have their control characters replaced.
+
 ## The event loop
 
 `ui.loop.EventLoop` is the browser process's one `selectors` loop (ADR 0043): readers and writers on file descriptors, one-shot and repeating timers on the monotonic clock, `call_soon_threadsafe` for other threads (through a wake-up socket pair) and `add_signal` (through `signal.set_wakeup_fd`, main thread only). Each turn runs the callbacks that were ready when it began, so none starves the others. An exception in a callback is logged on `fastenough.ui` and the loop goes on. On Windows only sockets can be watched.

@@ -1,9 +1,12 @@
-"""A real pseudo-terminal for the terminal layer's tests."""
+"""A real pseudo-terminal for the terminal layer's tests, and the ``net``
+servers for the headless commands."""
 
+import importlib.util
 import os
 import select
 import struct
 import time
+from pathlib import Path
 
 import pytest
 
@@ -77,3 +80,13 @@ def pty_factory():
 @pytest.fixture
 def pty(pty_factory):
     return pty_factory()
+
+
+_SOURCE = Path(__file__).parents[1] / "net" / "conftest.py"
+_spec = importlib.util.spec_from_file_location("ui_net_servers", _SOURCE)
+assert _spec is not None
+assert _spec.loader is not None
+_module = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_module)
+
+server = _module.server

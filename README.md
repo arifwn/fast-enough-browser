@@ -316,18 +316,29 @@ print(renderer.TextBackend(columns=72).render(page).to_string())
 
 Or from a checkout: `python tools/render.py https://example.com/ --png page.png --progress`.
 
+### Print or capture a page from the command line
+
+```sh
+feb --dump page.html                      # text, with numbered links
+echo "<p>Hello</p>" | feb --dump -
+feb --screenshot page.png --full-page page.html
+feb --dump --no-sandbox https://example.com/
+```
+
+In a terminal `--dump` uses colours and draws images in character cells (`--color`, `--images`, `--columns`). There is no sandbox yet, so web pages need `--no-sandbox` and then run unprotected; local files and `data:` URLs do not. The exit status is 0 when the page loaded. `fastenough.driver` offers the same from Python: pages, forms, clicking and history, without a user interface.
+
 ## What is not there yet
 
 - Image formats other than PNG, JPEG, GIF, WebP and SVG; animation
 - Text shaping (Arabic joining, Indic reordering), bidirectional text, variable CFF2 fonts, WOFF2 and colour emoji
 - Painting of `filter`, `clip-path` and `mask`, 3D transforms, and SVG gradients, clipping and `<text>`
 - Grid `subgrid`, vertical writing modes, fragmentation (paged output)
-- Interactive form controls (typing, focus, clicking, opening a list or a picker)
+- An interactive browser: `fastenough.driver` handles typing, clicking and forms, but no shell draws it yet
 - JavaScript engine (`js`). The parser already has the hooks one needs: `dom.Parser(host=...)` stops at scripts, and `Document.write` works from them. DOM events and `MutationObserver` are there too.
-- Concurrent loading (`net` fetches one resource at a time), and keeping cookies or the cache on disk
+- Keeping cookies or the cache on disk
 - A sandbox. The engine runs inside your process, so treat pages you do not trust with care. Text output is safe to print to a terminal since 0.4.0
 
-The `feb` command and platform UI shells (`terminal`, `gnome`, `macos`, `windows`, `android`) are placeholders that print `"not implemented yet"`.
+Apart from `--dump` and `--screenshot`, the `feb` command and its UI shells (`terminal`, `gnome`, `macos`, `windows`, `android`) are placeholders that print `"not implemented yet"`.
 
 ## Documentation
 

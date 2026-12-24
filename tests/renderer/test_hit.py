@@ -209,3 +209,14 @@ def test_live_control_state_is_drawn():
         assert shown in text
     assert "old" not in text
     assert forms.value(q(p, "#n")) == ""
+
+
+def test_to_ansi_numbers_the_links_as_to_string_does():
+    page = Page(dom.parse("<p><a href=a>one</a> <a href=b>two</a>"))
+    grid = TextBackend(20).render(page)
+    assert "one[1] two[2]" in grid.to_string(references=True)
+    ansi = grid.to_ansi("none", references=True)
+    assert "[1]" in ansi
+    assert ansi.endswith("References\n\n1. a\n2. b")
+    # The grid itself is left as it was.
+    assert "[1]" not in grid.to_ansi("none")

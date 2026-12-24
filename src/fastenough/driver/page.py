@@ -366,13 +366,14 @@ class PageSession:
         scale: float = 1.0,
         *,
         full_page: bool = False,
+        max_height: float | None = None,
     ) -> dict[str, Any]:
         """The view as RGBA bytes.
 
         ``width`` and ``height`` are CSS pixels, ``scale`` device pixels per CSS
         pixel. ``scroll_x``/``scroll_y`` default to the page's position and are
         clamped to it. With ``full_page`` the whole page is drawn (laid out for
-        a ``height`` tall viewport).
+        a ``height`` tall viewport), cut at ``max_height`` if given.
         """
         self._set_view("pixels", float(width), float(height))
         self._settle()
@@ -385,6 +386,8 @@ class PageSession:
         if full_page:
             x = y = 0.0
             rows = max(rows, math.ceil(content_height))
+            if max_height is not None:
+                rows = min(rows, max(float(height), max_height))
         pixel_width = max(1, round(width * scale))
         pixel_height = max(1, round(rows * scale))
         if pixel_width * pixel_height > _MAX_PIXELS:

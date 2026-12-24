@@ -1,8 +1,10 @@
+import gc
 import selectors
 import subprocess
 import sys
 import threading
 import time
+import weakref
 
 import pytest
 
@@ -331,3 +333,53 @@ def test_importing_the_navigator_loads_no_engine():
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     )
     assert done.stdout.strip() == "[]"
+
+
+@pytest.mark.parametrize("source", ["web", "data"])
+def test_only_a_local_file_may_send_the_browser_to_one(
+    server, navigator, tmp_path, source
+):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("the secret")
+    markup = f"<meta http-equiv=refresh content='0;url={secret.as_uri()}'>page"
+    if source == "web":
+        server.reply("/a", markup.encode(), headers=HTML)
+        start = server.url + "/a"
+    else:
+        start = "data:text/html," + markup
+    visit(navigator, start)
+    refused = pump(navigator, navigator.handle(), "refused")
+    assert refused["url"] == secret.as_uri()
+    # A link or a form of the page is no different.
+    request = {
+        "method": "GET",
+        "url": secret.as_uri(),
+        "body": None,
+        "content_type": None,
+        "referrer": secret.as_uri(),
+    }
+    assert [e["type"] for e in navigator.load(request)] == ["refused"]
+    assert "the secret" not in text_of(navigator)
+    # The user may, and from a file a page may too.
+    visit(navigator, secret.as_uri())
+    assert "the secret" in text_of(navigator)
+    visit(navigator, dict(request))
+
+
+def test_old_pages_are_not_kept(navigator):
+    visit(navigator, "data:text/html,a")
+    old = weakref.ref(navigator._shown)
+    visit(navigator, "data:text/html,b")
+    gc.collect()
+    assert old() is None
+
+
+@pytest.mark.parametrize("path", ["/a", "/moved"])
+def test_a_fragment_on_first_load(server, navigator, path):
+    server.reply("/a", b"<p>x</p>" * 60 + b"<p id=far>far</p>", headers=HTML)
+    server.reply("/moved", status=302, headers=[("Location", "/a")])
+    event = visit(navigator, server.url + path + "#far")
+    assert event["url"] == server.url + "/a#far"
+    navigator.page.frame_cells(40, 10)
+    assert navigator.page.scroll_position()["scroll_y"] > 100
+    assert navigator.history()["entries"][0]["url"] == server.url + "/a#far"

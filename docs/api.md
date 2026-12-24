@@ -14,6 +14,16 @@ This document lists every public name in `fastenough` 0.4.0.
 | `__version__` | Package version string (`"0.4.0"`). | 0.x |
 | `execute_from_command_line` | Entry point for the `feb` CLI and `python -m fastenough`. | 0.x |
 
+## `fastenough.driver`
+
+The page driver ([ADR 0043](adr/0043-page-driver-and-front-ends.md), [modules/driver.md](modules/driver.md)). Arguments and results are plain data.
+
+| Name | Description | Stability |
+| --- | --- | --- |
+| `PageSession` | One loaded document: frames as pixels or cells, pointer and keyboard input, forms, find, scrolling. | 0.x |
+| `Navigator` | History, fetching, downloads, error pages and Stop, driven by a `selectors` loop. | 0.x |
+| `InProcessPages` | The page factory that runs pages in this process, without a sandbox. | 0.x |
+
 ## `fastenough.dom`
 
 | Name | Description | Stability |
@@ -230,6 +240,10 @@ Fetching documents and subresources ([ADR 0035](adr/0035-fetching-with-net.md)),
 | `NetworkError` | The base of `FetchTimeoutError`, `TooManyRedirectsError`, `TooLargeError`, `TLSError`, `RefusedError`, `DecodeError` and `HTTPStatusError`. `url` is the URL that failed. | 0.x |
 | `DEFAULT_USER_AGENT`, `DEFAULT_ACCEPT`, `DEFAULT_MAX_BODY`, `MAX_REDIRECTS` | The defaults and limits. | 0.x |
 
+## `fastenough.dom.forms`, `fastenough.utils.forms`
+
+`dom.forms` reads and changes the state of form controls and builds a submission (`value`, `set_value`, `set_checked`, `options`, `reset`, `implicit_submission`, `entry_list`, `invalid_controls`, `submission`, `FormSubmission`). `utils.forms` has the three form encodings (`encode_urlencoded`, `encode_multipart`, `encode_text_plain`, `FileEntry`). `dom.set_focused_element` and `dom.set_target_element` record the focused element and `:target`. 0.x.
+
 ## `fastenough.utils.data_url`
 
 | Name | Description | Stability |
@@ -288,7 +302,9 @@ The keyword `progress=None` is taken by `dom.parse`, `dom.parse_bytes`, `dom.Par
 | `Resource` | See `fastenough.utils.resource`. | 0.x |
 | `TextBackend` | Render a `Page` into a `TextGrid` of styled character cells (`overflow="grow"` or `"wrap"`, `images=`, `max_rows`, `max_width`, `max_cells`, `max_image_cells`). | 0.x |
 | `TextGrid`, `ImagePlacement` | 2D grid of `Cell`s with `.to_string(references=...)`, `.to_ansi(depth=...)`, `.images` (each placement's cells and the `source` part of the image they show), and `.truncated`. | 0.x |
-| `Cell` | Immutable character cell with `fg`, `bg`, `bold`, `italic`, `underline`, `strike`, `link`. | 0.x |
+| `Cell` | Immutable character cell with `fg`, `bg`, `bold`, `italic`, `underline`, `strike`, `link`, `reverse`. | 0.x |
+| `HitIndex`, `HitResult`, `TextMatch`, `overlay_commands`, `reverse_cells` | What is at a point, where an element was drawn, find in page, and the focus ring and highlights over a frame. From `Page.hit_index()`. | 0.x |
+| `image_urls` | The image URLs a document asks for, without laying it out. | 0.x |
 | `CellMeasurer` | Character-grid `TextMeasurer` (8×16 px cells, East Asian width, half-up snapping). | 0.x |
 | `TextMeasurer` | Protocol for text measurement and layout length snapping. | 0.x |
 | `TextMetrics` | Measured text run dimensions (`width`, `height`, `ascent`, `descent`). | 0.x |
