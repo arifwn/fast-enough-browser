@@ -36,6 +36,8 @@ CORE_MODULES = [
     "fastenough.ui.term.capabilities",
     "fastenough.ui.term.demo",
     "fastenough.ui.term.input_windows",
+    "fastenough.ui.wayland",
+    "fastenough.ui.wayland.demo",
     "fastenough.browser",
 ]
 
@@ -165,9 +167,11 @@ def test_driver_halves():
 
 def test_ui_and_browser_load_no_engine():
     code = (
-        "import sys, fastenough.browser, fastenough.ui\n"
+        "import sys, fastenough.browser, fastenough.ui,"
+        " fastenough.ui.wayland, fastenough.ui.wayland.demo\n"
         "print([m for m in sys.modules if m.split('.')[:2] in"
         " (['fastenough', 'dom'], ['fastenough', 'css'],"
+        " ['fastenough', 'driver'], ['fastenough', 'net'],"
         " ['fastenough', 'renderer'])])"
     )
     done = subprocess.run(

@@ -69,6 +69,7 @@ addopts = ["-ra", "--import-mode=importlib"]
 strict = true
 filterwarnings = ["error"]
 markers = [
+    "compositor: Run against real headless Wayland compositors (weston, sway) when installed.",
     "conformance: Generated from an external conformance suite (html5lib-tests, css-parsing-tests, Test262).",
     "slow: Takes more than about a second (large conformance suites, benchmarks used as tests).",
 ]

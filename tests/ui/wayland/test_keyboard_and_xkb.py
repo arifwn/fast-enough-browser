@@ -278,6 +278,7 @@ def test_wl_keyboard_events_modifiers_and_key_repeat(display_factory) -> None:
 
         def _check_repeat() -> None:
             if sum(1 for e in events if e.repeated) >= 2:
+                checker.cancel()
                 # Release the key; verify no more repeats fire.
                 comp.send_event(kb_oid, "key", 203, 1060, 16, 0)
                 disp.handle()

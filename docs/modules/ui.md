@@ -113,9 +113,19 @@ fastenough/ui/
                     detection (environment and terminal queries), overrides
     widgets.py      line editor, status line, scrolled view, pop-up list, help
     demo.py         python -m fastenough.ui.term.demo
-  wayland/          Wayland client: wire protocol, generated protocol tables,
-                    shared-memory buffers, seat, XKB keymap, cursors, scaling,
-                    clipboard
+  wayland/          Wayland client (pure Python, stdlib only):
+    __init__.py     public exports
+    _protocol.py    generated protocol tables (tools/wayland_scanner.py)
+    _wire.py        wire marshalling, validation and ReceivedFd
+    _connection.py  non-blocking socket, object id map, EventLoop integration
+    _display.py     registry, required/optional globals, wl_output scales
+    _shm.py         memfd double-buffered pools, ABGR8888/ARGB8888, damage
+    _window.py      xdg_surface, xdg_toplevel, geometry, input region, scaling
+    _cursor.py      wp_cursor_shape_device_v1, Xcursor reader, fallback arrow
+    _seat.py        wl_seat, wl_pointer frames, wl_keyboard and key repeat
+    _xkb.py         XKB text keymap parser and keysym/text lookup
+    data/keysyms.tsv.gz  keysym names and Unicode table (tools/update_keysyms.py)
+    demo.py         python -m fastenough.ui.wayland.demo
   x11/              X11 client: wire protocol, MIT-SHM, XKB, selections
   dbus.py           a small D-Bus client for desktop portals
 ```
@@ -124,7 +134,7 @@ The page driver lives in `fastenough.driver`, outside `ui`, so `feb --dump`, scr
 
 ## Current state
 
-Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `feb --list-shells`. The event loop (`ui/loop.py`) and the terminal layer (`ui/term/`, "The terminal layer" below) exist; no shell uses them yet. Every shell module has a real `probe()`, but its `run` is a placeholder that prints that it is not implemented yet and returns 1. The `gnome` shell and extra are still in `pyproject.toml` until the `wayland` shell replaces them (ADR 0043).
+Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `feb --list-shells`. The event loop (`ui/loop.py`), the terminal layer (`ui/term/`, "The terminal layer" below) and the Wayland protocol layer (`ui/wayland/`, "The Wayland layer" below) exist; no interactive shell uses them yet. Every shell module has a real `probe()`, but its `run` is a placeholder that prints that it is not implemented yet and returns 1. The `gnome` shell and extra are still in `pyproject.toml` until the `wayland` shell replaces them (ADR 0043).
 
 **The command line front end** (`ui/dump.py`) works:
 
@@ -148,6 +158,23 @@ Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `feb --l
 - **Windows** (`input_windows.py`). Console modes through `SetConsoleMode` (virtual terminal output, raw input) and `ReadConsoleInputW` on a thread that posts to the loop. It imports everywhere and is tested with fake records; it has not run on Windows.
 - **Capabilities** (`capabilities.py`). The colour depth comes from `NO_COLOR`, `COLORTERM` and `TERM`; the graphics protocol from the kitty graphics query, `TERM_PROGRAM`, `XTVERSION` and device attributes; the cell size from `CSI 16 t` or `TIOCGWINSZ`; synchronized output and the kitty keyboard protocol from their own queries. The queries end with device attributes, whose reply ends the wait; a silent terminal costs 0.5 s. `color`, `images` and `render` override. Behind tmux or screen, and where no query can be sent (Windows), images default to character cells.
 - **Widgets** (`widgets.py`): the address and find bar editor, the status line, the scrolled view with its scroll bar, the pop-up list and the help screen. Each takes events and draws into a frame, with no I/O of its own.
+
+## The Wayland layer
+
+`python -m fastenough.ui.wayland.demo [--seconds N]` opens a window with a pure-Python test pattern; it imports no engine module (`dom`, `css`, `renderer`, `driver`, `net`) and uses only the standard library.
+
+- **Wire format and protocol tables** (`_protocol.py`, `_wire.py`, `_connection.py`). `tools/wayland_scanner.py` generates `_protocol.py` from the XML files in `tools/wayland-protocols/` (`wayland.xml`, `xdg-shell`, `viewporter`, `fractional-scale-v1`, `cursor-shape-v1`, `xdg-decoration-unstable-v1`). `Connection` runs on `EventLoop` (non-blocking reads/writes, partial message buffering, `SCM_RIGHTS` fd queuing across message boundaries, automatic closing of unclaimed fds), tracks client and server object IDs (`wl_display.delete_id`, `wl_display.error`), and validates every incoming message against the table.
+- **Globals, SHM buffers, windows and scaling** (`_display.py`, `_shm.py`, `_window.py`). Required globals are `wl_compositor`, `wl_shm`, `xdg_wm_base` (with `ping`/`pong`) and `wl_seat`; optional globals are recorded with fallbacks. Shared-memory buffers live in `os.memfd_create` double-buffered pools, reused only after `wl_buffer.release`, using `ABGR8888` when offered or fast channel-swapped `ARGB8888` otherwise, with `damage_buffer` rectangles and `wl_surface.frame` throttling. `Window` handles `xdg_surface`/`xdg_toplevel` configure sequences (collapsing storms and zero-size hints), `set_window_geometry` and input regions for transparent shadow/resize margins, interactive `move`/`resize`/`show_window_menu`, maximize/minimize/fullscreen, and fractional scaling via `wp_fractional_scale_v1` + `wp_viewporter` (falling back to integer `wl_output` scale).
+- **Pointer and cursors** (`_seat.py`, `_cursor.py`). Accumulates pointer `enter`, `leave`, `motion`, `button`, `axis`/`axis_value120`/`axis_discrete`/`axis_source`/`axis_stop` into one `PointerFrame` at `wl_pointer.frame`. Sets cursors via `wp_cursor_shape_device_v1` when offered, or reads Xcursor theme files (`XCURSOR_THEME`, `XCURSOR_SIZE`, `Inherits`) scaled with the window onto a cursor surface, with a built-in fallback arrow when no theme is found.
+- **Keyboard and XKB parser** (`_seat.py`, `_xkb.py`, `data/keysyms.tsv.gz`). Maps `wl_keyboard` `xkb_v1` keymaps read-only, tracks focus, modifiers/group and `repeat_info` (repeating on `EventLoop` timers), and parses `xkb_keycodes`, `xkb_types` (`preserve`), `xkb_compatibility` virtual-modifier mappings and `xkb_symbols` (multi-group, per-group types, hex/named/`Uxxxx` keysyms, default group wrapping) with a keysym-to-Unicode table generated from `xkbcommon-keysyms.h` plus the `0x01000000 + cp` Unicode range.
+
+Known gaps in the Wayland layer:
+
+- Clipboard and primary selection (`wl_data_device`, `zwp_primary_selection_v1`).
+- Text input / IME (`zwp_text_input_v3`).
+- Dead keys and compose sequences (dead-key keysyms return their keysym with empty text).
+- Server-side decorations negotiation (`zxdg_decoration_manager_v1` is probed/bound, not yet used on `Window`).
+- The `wayland` browser shell itself (`ui/shells/wayland.py` and HTML controls).
 
 ## Roadmap
 
