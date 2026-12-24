@@ -57,9 +57,7 @@ def build() -> bytes:
     for index in range(16):
         red, green, blue = PALETTE[index] if index < len(PALETTE) else (0, 0, 0)
         palette += bytes((blue, green, red, 0))
-    dib = struct.pack(
-        "<IiiHHIIiiII", 40, WIDTH, HEIGHT, 1, 4, 2, len(body), 0, 0, 0, 0
-    )
+    dib = struct.pack("<IiiHHIIiiII", 40, WIDTH, HEIGHT, 1, 4, 2, len(body), 0, 0, 0, 0)
     offset = 14 + len(dib) + len(palette)
     header = b"BM" + struct.pack("<IHHI", offset + len(body), 0, 0, offset)
     return header + dib + bytes(palette) + body

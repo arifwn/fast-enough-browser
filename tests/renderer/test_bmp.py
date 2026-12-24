@@ -643,3 +643,33 @@ def test_bmp_data_url_in_a_page() -> None:
     page.paint(buffer)
     assert page.image_errors == {}
     assert _flat(Image(4, 1, bytes(buffer.rgba))) == [RED, GREEN, BLUE, WHITE]
+
+
+def test_bmp_served_by_the_loader_in_a_page() -> None:
+    rows = [[RED, GREEN], [BLUE, WHITE]]
+    data = _bmp_rgb24(rows)
+    page = renderer.Page(
+        dom.parse("<body style='margin:0'><img src=a.bmp style='display:block'>"),
+        url="http://example.test/",
+        loader=lambda url: data,
+    )
+    buffer = renderer.RasterBackend(2, 2)
+    page.paint(buffer)
+    assert page.image_errors == {}
+    assert _flat(Image(2, 2, bytes(buffer.rgba))) == [RED, GREEN, BLUE, WHITE]
+
+
+def test_bmp_served_as_another_type_still_matches_by_bytes() -> None:
+    # A server may send a BMP with the wrong Content-Type; the bytes decide.
+    from fastenough.utils.resource import Resource
+
+    data = _bmp_rgb24([[RED, GREEN]])
+    page = renderer.Page(
+        dom.parse("<body style='margin:0'><img src=a.png style='display:block'>"),
+        url="http://example.test/",
+        loader=lambda url: Resource(data, "image/png"),
+    )
+    buffer = renderer.RasterBackend(2, 1)
+    page.paint(buffer)
+    assert page.image_errors == {}
+    assert _flat(Image(2, 1, bytes(buffer.rgba))) == [RED, GREEN]

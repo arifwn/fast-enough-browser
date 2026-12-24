@@ -19,7 +19,7 @@ In scope:
   - Terminal graphics encoders (`renderer.terminal`): the kitty graphics protocol, iTerm2 inline images and sixel, as pure functions from an RGBA image and a cell placement to escape sequences ([ADR 0017](../adr/0017-terminal-output-in-renderer.md)).
   - `Surface` protocol: implemented by `ui` shells to draw with native or toolkit primitives (for example hardware-accelerated rectangles and native text).
 - Hit testing (which element is at a point), needed by `ui` for clicks and hover.
-- Image decoding in pure Python for the formats a browser needs most: PNG (stdlib `zlib`), JPEG (sequential and progressive), GIF (with all frames) and WebP (lossy, lossless and alpha; the first frame of an animation). Decoders can be swapped for native ones by `ui`.
+- Image decoding in pure Python for the formats a browser needs most: PNG (stdlib `zlib`), JPEG (sequential and progressive), GIF (with all frames), WebP (lossy, lossless and alpha; the first frame of an animation) and BMP (the uncompressed, bit-field and RLE forms). Decoders can be swapped for native ones by `ui`.
 
 Out of scope:
 
@@ -85,6 +85,7 @@ photo = renderer.decode_jpeg(data, max_pixels=50_000_000)  # upright Image
 animation = renderer.decode_gif(
     data, max_pixels=50_000_000, max_frames=None
 )  # DecodedImage, every frame composited
+bitmap = renderer.decode_bmp(data, max_pixels=50_000_000)  # one RGBA frame
 renderer.write_png(buf, "out.png")
 
 # image decoders (step 6a, ADR 0019)
@@ -179,6 +180,18 @@ class PillowWebPDecoder:
             loop = source.info.get("loop", 1)
             return renderer.DecodedImage(tuple(frames), loop)
 ```
+
+### The built-in BMP decoder
+
+`decode_bmp` and `BmpDecoder` read Microsoft Windows bitmaps (`.bmp`, the MIME essences `image/bmp` and `image/x-ms-bmp`): the OS/2 v1 header (`BITMAPCOREHEADER`) and the 40-, 52-, 56-, 108- and 124-byte Windows info headers, bit depths 1, 4, 8, 16, 24 and 32, the `BI_RGB` and `BI_BITFIELDS` forms and the RLE8 and RLE4 forms. Rows are bottom-up when the height is positive and top-down when it is negative, each padded to four bytes.
+
+A channel mask of any width is scaled to eight bits with rounding (a 5-bit 16 becomes 132), the same shades ImageMagick and Chrome give, so 5-5-5 and 5-6-5 files match. The pixels are checked against `max_pixels` before any buffer is allocated and the file's own size fields are never trusted, so a hostile header is refused at once. A truncated file, an unknown compression, a palette index past the palette and a run or delta past the image all raise `ImageDecodeError`.
+
+Known differences:
+
+- A 32-bit image with no alpha mask is opaque unless some fourth byte is set, in which case every fourth byte is the alpha, as browsers show it (ImageMagick writes 32-bit BMP differently, and never as a `BI_RGB` file, so the tests build those by hand).
+- Pixels an RLE stream never writes are transparent (alpha 0), as browsers show them; ImageMagick paints them with palette index 0 instead.
+- ICO and CUR files, embedded JPEG or PNG (`BI_JPEG`, `BI_PNG`) and colour profiles are not read.
 
 ## Choosing an image
 
@@ -291,6 +304,7 @@ fastenough/renderer/
     _vp8_tables.py     its tables, from the RFC
     _vp8l.py           lossless WebP (VP8L, RFC 9649)
     jpeg.py            sequential and progressive JPEG decoder
+    bmp.py             BMP decoder: palette, 16/24/32-bit, RLE8 and RLE4
     scale.py           deterministic integer image cropping and scaling
   terminal/            kitty, iTerm2 and sixel encoders (ADR 0017)
     grid.py            grid_to_terminal reserve-and-skip stream serializer
