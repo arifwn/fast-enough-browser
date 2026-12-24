@@ -194,3 +194,50 @@ def test_the_client_and_its_font_index_load_no_engine_module(tmp_path):
         [sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True
     )
     assert done.stdout.strip() == "[]"
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        "fastenough.renderer.cellwidth",
+        "fastenough.renderer.colors",
+        "fastenough.renderer.terminal_safe",
+        "fastenough.renderer.grid",
+        "fastenough.renderer.backends.cellart",
+        "fastenough.renderer.terminal",
+        "fastenough.renderer.images.png",
+        "fastenough.ui.term",
+        "fastenough.ui.term.capabilities",
+        "fastenough.ui.term.widgets",
+        "fastenough.ui.dump",
+    ],
+)
+def test_terminal_output_loads_no_engine(module):
+    """ADR 0043: the browser process writes to the terminal without the engine."""
+    code = (
+        f"import sys, {module}\n"
+        "parts = [m.split('.') for m in sys.modules if m.startswith('fastenough.')]\n"
+        "print(sorted('.'.join(p) for p in parts if p[1] in ('css', 'dom')"
+        " or p[1] == 'renderer' and len(p) > 2 and p[2] in"
+        " ('layout', 'boxes', 'page', 'paint')))"
+    )
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True
+    )
+    assert done.stdout.strip() == "[]"
+
+
+def test_renderer_engine_names_load_together():
+    """A process that locks itself must have everything after one engine name."""
+    code = (
+        "import sys, fastenough.renderer as r\n"
+        "r.TextGrid\n"
+        "assert 'fastenough.renderer.page' not in sys.modules\n"
+        "r.Page\n"
+        "assert {'fastenough.renderer.page', 'fastenough.renderer.backends.raster',"
+        " 'fastenough.renderer.images.webp'} <= set(sys.modules)\n"
+        "assert all(hasattr(r, name) for name in r.__all__)\n"
+        "assert r.layout.block\n"
+        "assert not hasattr(r, 'nothing')\n"
+    )
+    subprocess.run([sys.executable, "-I", "-c", code], check=True)

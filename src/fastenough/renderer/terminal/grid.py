@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from ..backends.text import _VALID_DEPTHS, ImagePlacement, TextGrid, _render_ansi_row
+from ..colors import DEPTHS
+from ..grid import ImagePlacement, TextGrid, render_ansi_row
 from .iterm2 import encode_iterm2
 from .kitty import encode_kitty
 from .sixel import DEFAULT_MAX_PIXELS, encode_sixel
@@ -30,7 +31,7 @@ def grid_to_terminal(
         raise ValueError(
             f"Unknown terminal protocol {protocol!r}; expected None or one of {sorted(_VALID_PROTOCOLS)}"
         )
-    if depth not in _VALID_DEPTHS:
+    if depth not in DEPTHS:
         raise ValueError(f"Unknown color depth: {depth!r}")
     if (
         not isinstance(cell_size, tuple)
@@ -154,7 +155,7 @@ def grid_to_terminal(
                     + b"\x1b8"
                 )
         skip = covered_cols.get(r)
-        text_str = _render_ansi_row(
+        text_str = render_ansi_row(
             row, depth, skip_cols=frozenset(skip) if skip else None
         )
         if text_str:

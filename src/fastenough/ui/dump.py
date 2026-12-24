@@ -23,9 +23,10 @@ from pathlib import Path
 from typing import Any, TextIO
 from urllib.parse import urlsplit
 
-from fastenough.driver import InProcessPages, Navigator
+from fastenough.driver import Navigator
 from fastenough.net import Session
-from fastenough.renderer import TextGrid, write_png
+from fastenough.renderer.grid import TextGrid
+from fastenough.renderer.images.png import write_png
 from fastenough.sandbox import EngineError, SandboxPages
 
 __all__ = ["run"]
@@ -231,6 +232,8 @@ def _run(
     full_page: bool,
     no_sandbox: bool,
 ) -> int:
+    from fastenough.driver import InProcessPages  # loads the engine
+
     try:
         url = _target(source)
     except (OSError, ValueError) as error:

@@ -22,8 +22,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from ..grid import Cell
 from ..images import Image
-from .text import Cell
 
 __all__ = [
     "VALID_IMAGE_METHODS",

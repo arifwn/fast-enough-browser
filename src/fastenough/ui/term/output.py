@@ -22,9 +22,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Protocol, Self
 
-from fastenough.renderer._terminal_safe import safe_text
-from fastenough.renderer.backends.text import _nearest_16, _nearest_256
-from fastenough.renderer.fonts.metrics import text_cell_width
+from fastenough.renderer.cellwidth import text_cell_width
+from fastenough.renderer.colors import DEPTHS, nearest_16, nearest_256
+from fastenough.renderer.terminal_safe import safe_text
 
 from ..loop import EventLoop
 
@@ -38,8 +38,6 @@ __all__ = [
     "graphemes",
     "sgr",
 ]
-
-DEPTHS = ("truecolor", "256", "16", "none")
 
 # A terminal reporting a huge size must not make a frame exhaust memory.
 MAX_ROWS = 1000
@@ -87,9 +85,9 @@ def sgr(style: Style, depth: str) -> str:
             if depth == "truecolor":
                 codes.append(f"{truecolor};{color[0]};{color[1]};{color[2]}")
             elif depth == "256":
-                codes.append(f"{index};{_nearest_256(color)}")
+                codes.append(f"{index};{nearest_256(color)}")
             else:
-                codes.append(str(_nearest_16(color)[basic]))
+                codes.append(str(nearest_16(color)[basic]))
     return f"\x1b[{';'.join(codes)}m"
 
 

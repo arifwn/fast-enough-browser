@@ -10,9 +10,9 @@ from __future__ import annotations
 import unicodedata
 from collections.abc import Iterable, Sequence
 
-from fastenough.renderer._terminal_safe import safe_text, safe_url
-from fastenough.renderer.backends.text import Cell
-from fastenough.renderer.fonts.metrics import text_cell_width
+from fastenough.renderer.cellwidth import text_cell_width
+from fastenough.renderer.grid import Cell
+from fastenough.renderer.terminal_safe import safe_text, safe_url
 
 from .input import Event, KeyEvent, Modifiers, MouseEvent, PasteEvent
 from .output import PLAIN, Frame, Style, graphemes

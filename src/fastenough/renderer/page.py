@@ -15,7 +15,6 @@ from fastenough.utils.resource import Resource, mime_essence
 from fastenough.utils.url import document_base_url, resolve_url
 
 from ._data_url import parse_data_url
-from ._terminal_safe import safe_text
 from .boxes import BlockBox, Box, InlineBox, ReplacedBox, build_box_tree
 from .display_list import (
     DisplayCommand,
@@ -48,6 +47,7 @@ from .images.decoder import BUILTIN_MIME_TYPES
 from .layout.block import layout_block_tree
 from .paint import paint_box_tree
 from .svg import SvgImage, is_svg_bytes, parse_svg_document
+from .terminal_safe import safe_text
 from .vector import Transform
 
 if TYPE_CHECKING:

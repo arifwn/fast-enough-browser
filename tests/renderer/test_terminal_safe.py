@@ -9,7 +9,7 @@ import pytest
 
 from fastenough import dom, renderer
 from fastenough.renderer import terminal
-from fastenough.renderer._terminal_safe import safe_text, safe_url
+from fastenough.renderer.terminal_safe import safe_text, safe_url
 
 # Writes the clipboard, sets the title, and colours with the one-character CSI.
 PAYLOADS = ["\x1b]52;c;aGk=\x07", "\x1b]0;title\x1b\\", "\x9b31m", "\x08\x7f\x00\x0e"]
