@@ -61,6 +61,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0040](0040-javascript-api-and-engines.md) | The JavaScript API and its engines | Accepted |
 | [0041](0041-reference-engine-execution-model.md) | How the reference engine runs scripts | Accepted |
 | [0042](0042-node-compatible-runtime.md) | A Node-compatible runtime | Accepted |
+| [0043](0043-page-driver-and-front-ends.md) | A browser without JavaScript: the page driver and three front ends | Accepted |
 
 ## Template
 

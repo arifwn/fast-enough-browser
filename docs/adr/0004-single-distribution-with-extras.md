@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-30
-- Amended by: [0009](0009-platform-shells-extras-and-discovery.md) (`ui` extras are named after the shell: `gnome`, `macos`), [0040](0040-javascript-api-and-engines.md) (a JS engine extra installs that engine's own distribution)
+- Amended by: [0009](0009-platform-shells-extras-and-discovery.md) (`ui` extras are named after the shell: `gnome`, `macos`), [0040](0040-javascript-api-and-engines.md) (a JS engine extra installs that engine's own distribution), [0043](0043-page-driver-and-front-ends.md) (no `gnome` extra: the Linux desktop shell needs no dependency)
 
 ## Context
 

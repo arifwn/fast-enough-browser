@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-30
-- Amended by: [0008](0008-browser-launcher-module.md) (rule 4: `browser` may import `ui`), [0021](0021-sandboxed-engine-process.md) (new module `sandbox`), [0040](0040-javascript-api-and-engines.md) and [0042](0042-node-compatible-runtime.md) (`js.node` may import `net`)
+- Amended by: [0008](0008-browser-launcher-module.md) (rule 4: `browser` may import `ui`), [0021](0021-sandboxed-engine-process.md) (new module `sandbox`), [0040](0040-javascript-api-and-engines.md) and [0042](0042-node-compatible-runtime.md) (`js.node` may import `net`), [0043](0043-page-driver-and-front-ends.md) (new module `driver`)
 
 ## Context
 
@@ -21,6 +21,7 @@ The allowed dependencies are:
 | `js` | `utils` (`js.node`: also `net`; see ADR 0042) |
 | `webapi` | `utils`, `css`, `dom`, `net`, `js.api` |
 | `renderer` | `utils`, `css`, `dom` |
+| `driver` | `driver.page`: `utils`, `css`, `dom`, `renderer`; `driver.navigator`: `utils`, `net` (ADR 0043) |
 | `ui` | anything |
 
 Rules that resolve the entangled pairs:

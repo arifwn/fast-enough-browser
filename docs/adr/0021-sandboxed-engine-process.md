@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-14
+- Amended by: [0043](0043-page-driver-and-front-ends.md) (the browser process sends font bytes from an index built before locking; the browser's own HTML controls render in a locked controls process; the messages are the API of `fastenough.driver`)
 
 ## Context
 

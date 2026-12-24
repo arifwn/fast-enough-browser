@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-30
 - Amends: [0004](0004-single-distribution-with-extras.md) (names of the `ui` extras), [0008](0008-browser-launcher-module.md) (shell interface and selection)
+- Amended by: [0043](0043-page-driver-and-front-ends.md) (the `gnome` shell and extra are replaced by the pure Python `wayland` shell, followed by a pure Python `x11` shell; Linux tries `wayland`, `x11`, then `terminal`)
 
 ## Context
 

@@ -11,9 +11,10 @@ Unlike the other modules, `ui` is allowed third-party and platform dependencies.
 In scope:
 
 - Browser chrome: windows, tabs, address bar, back/forward/reload, status, basic settings.
-- The page driver for interactive use: navigation lifecycle, scheduling script execution and microtasks, timers, re-layout and repaint, routing input (mouse, keyboard, touch, scrolling) into DOM events through `renderer` hit testing.
+- Using the page driver (`fastenough.driver`, ADR 0043) and the sandboxed engine process (`fastenough.sandbox`, ADR 0021) for interactive use: turning toolkit input into driver calls and driver frames into pixels or cells. The driver itself, navigation and history included, is not part of `ui`.
+- The command line front end, `feb --dump`, which prints a page and exits (ADR 0043).
 - Platform shells, each a thin adapter that implements a small shell interface:
-  - Desktop shells named after the desktop or toolkit they target: `gnome` (GTK 4), `macos` (AppKit), `windows` (toolkit not decided).
+  - Desktop shells named after the desktop or toolkit they target: `wayland` (a pure Python Wayland client for GNOME, KDE and other Wayland desktops, [ADR 0043](../adr/0043-page-driver-and-front-ends.md)), `macos` (AppKit), `windows` (toolkit not decided).
   - Android shell.
   - The `terminal` shell, part of the base install: a modern TUI built on VT escape sequences with the standard library only, no `curses` (which Windows lacks) and no TUI framework ([ADR 0010](../adr/0010-stdlib-terminal-shell.md)). It has three output levels, picked from the terminal's detected capabilities and overridable by the user ([ADR 0012](../adr/0012-terminal-color-images-and-pixel-mode.md)):
     - **Text mode** (default): pages from the renderer's `TextBackend` with CSS colors and text attributes, reduced to the terminal's color depth (24-bit, 256, 16 or none; off with `NO_COLOR`).
@@ -26,7 +27,7 @@ Out of scope: anything another module owns. `ui` must not re-implement parsing, 
 
 ## Dependencies
 
-All `fastenough` modules, plus per-shell toolkits installed through extras named after the shell: `fastenough[gnome]` (PyGObject), `fastenough[macos]` (PyObjC). The `windows` extra waits for a toolkit decision. Shells are imported lazily, only when probed, so a missing toolkit only affects the shell that needs it. No toolkit is required to import `fastenough.ui` itself, and the `terminal` shell needs none at all.
+All `fastenough` modules, plus per-shell toolkits installed through extras named after the shell: `fastenough[macos]` (PyObjC). The `terminal` and `wayland` shells need no dependency. The `windows` extra waits for a toolkit decision. Shells are imported lazily, only when probed, so a missing toolkit only affects the shell that needs it. No toolkit is required to import `fastenough.ui` itself, and the `terminal` shell needs none at all.
 
 ## Shell selection
 
@@ -41,7 +42,7 @@ Each shell module provides:
 
 | `sys.platform` | Shells tried |
 | --- | --- |
-| `linux` | `gnome` (needs `DISPLAY` or `WAYLAND_DISPLAY`, PyGObject and GTK 4), then `terminal` |
+| `linux` | `wayland` (needs a Wayland socket: `WAYLAND_DISPLAY` or `WAYLAND_SOCKET`), then `x11` (needs `DISPLAY`), then `terminal` |
 | `darwin` | `macos` (needs PyObjC), then `terminal` |
 | `win32`, `cygwin` | `windows`, then `terminal` |
 | `android` | `android` |
@@ -94,10 +95,11 @@ The application core (tabs, navigation, the page driver) is toolkit-independent 
 fastenough/ui/
   __init__.py
   app.py            application core: windows, tabs, settings
-  driver.py         page driver: navigation, event loop integration, script scheduling
-  input.py          common input event types
+  loop.py           the selectors event loop of the browser process
+  chrome/           the browser controls of desktop shells as HTML and CSS
   shells/
-    gnome.py        GNOME shell (GTK 4 through PyGObject)
+    wayland.py      Wayland shell (pure Python, ADR 0043)
+    x11.py          X11 shell (pure Python, ADR 0043)
     macos.py        macOS shell (AppKit through PyObjC)
     windows.py      Windows shell (toolkit not decided)
     android.py      Android shell
@@ -106,34 +108,36 @@ fastenough/ui/
                     Windows input backends, small widget set
     capabilities.py color depth, graphics protocol and cell pixel size
                     detection (environment and terminal queries), overrides
+  wayland/          Wayland client: wire protocol, generated protocol tables,
+                    shared-memory buffers, seat, XKB keymap, cursors, scaling,
+                    clipboard
+  x11/              X11 client: wire protocol, MIT-SHM, XKB, selections
+  dbus.py           a small D-Bus client for desktop portals
 ```
 
-SGR output with color quantization (`TextGrid.to_ansi`) and the kitty, iTerm2 and sixel encoders live in `renderer` as pure functions ([ADR 0017](../adr/0017-terminal-output-in-renderer.md)); `term/` picks the depth and image method and writes their output to the terminal.
-
-Shells are named after the desktop or toolkit they target, and their extras use the same name. Shells that share a toolkit can share an implementation module.
-
-Command-line parsing lives in `fastenough/browser/`, not in `ui`.
+The page driver lives in `fastenough.driver`, outside `ui`, so `feb --dump`, screenshots and other projects can use it without `ui` (ADR 0043).
 
 ## Current state
 
-Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `feb --list-shells`. Every shell module has a real `probe()`, but its `run` is a placeholder that prints that it is not implemented yet and returns 1.
+Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `feb --list-shells`. Every shell module has a real `probe()`, but its `run` is a placeholder that prints that it is not implemented yet and returns 1. The `gnome` shell and extra are still in `pyproject.toml` until the `wayland` shell replaces them (ADR 0043).
 
 ## Roadmap
 
-1. Terminal shell plus a minimal page driver: open a URL, render with `TextBackend`, follow links with the keyboard. It needs no third-party dependency and exercises the whole pipeline. It includes the status bar with loading progress (see "Loading progress"), and the engine callbacks behind it. A lynx-style `--dump` mode for non-interactive use comes with it. Colors and text attributes come with it too, with capability detection and the `--color` override.
-   - 1a. Terminal images as character-cell art (half blocks first, then braille, quadrants, sextants, ASCII), with the `--images` override. Needs the renderer's image decoders.
-   - 1b. Terminal graphics protocols: real images inside text mode through kitty, iTerm2 and sixel, then pixel mode (`--render=pixels`), which shows the rasterized page and maps mouse input to page pixels. Needs `RasterBackend` with readable text.
-2. GNOME shell.
-3. Tabs, history, settings, JS engine selection.
-4. macOS shell, then Windows shell (toolkit decided then).
-5. Android shell.
-6. Spin `ui` off into its own project depending on `fastenough`.
+The first version is a browser without JavaScript ([ADR 0043](../adr/0043-page-driver-and-front-ends.md)); scripts come with `webapi` after the JavaScript engine.
+
+1. Below `ui`: `sandbox.lock` for Linux, `fastenough.driver` with hit testing in `renderer`, and the engine process with its messages (ADR 0021). Nothing opens a web page before the engine process exists.
+2. `feb --dump`: text with link references, colours and character-cell images on terminals, and PNG screenshots.
+3. Terminal shell: address bar, status bar with loading progress, links, scrolling, history, forms, find, then images through kitty, iTerm2 and sixel and pixel mode (`--render=pixels`).
+4. Wayland shell: the Wayland client, the XKB keymap, the HTML browser controls with GNOME's look, scaling, cursors, the clipboard, desktop portals over D-Bus; then dead keys, compose and input methods.
+5. X11 shell, sharing everything but the protocol layer with the Wayland shell.
+6. Tabs, history and bookmarks pages, settings, JS engine selection.
+7. macOS shell, then Windows shell (toolkit decided then).
+8. Android shell.
+9. Spin `ui` off into its own project depending on `fastenough`.
 
 ## Open questions
 
 - **Windows toolkit.** Deferred until the Windows shell is started ([ADR 0009](../adr/0009-platform-shells-extras-and-discovery.md)): plain `ctypes` Win32 (no dependency) or WinUI through the `winrt` packages, among others. Android likely needs its own approach (for example Kivy or BeeWare/Toga).
-- **Event loop.** Whether the page driver is built on `asyncio` with each shell integrating its toolkit loop, or the shell's loop drives the page with periodic ticks. This interacts with the sync/async question in [net.md](net.md). Either way the status bar must keep updating during long engine work ("Loading progress"), so that work runs outside the shell's loop, in a sandboxed engine process ([ADR 0021](../adr/0021-sandboxed-engine-process.md)).
-- **Headless driver location.** The page driver is needed by headless screenshots too, which should not require `ui`. It may belong in a small module of its own (for example `fastenough.driver`; `fastenough.browser` is taken by the launcher) that `ui` builds on.
-- Whether the chrome itself (address bar, tabs) is drawn with native widgets or rendered as HTML by `fastenough` itself.
+- Settled by ADR 0043: the browser process runs one `selectors` loop and the engine work runs in the engine process; the page driver is `fastenough.driver`; the desktop shells' controls are HTML rendered by `fastenough`, while the terminal shell draws its own with the terminal layer.
 - **Terminal page colors.** A page's background colors can clash with the terminal's own theme (a dark terminal showing a white page). ADR 0012 allows full colors, foreground only, or none; which one is the default is open.
 - **Pixel mode scrolling.** Whether to re-send the whole viewport on scroll, keep a taller rendered image and move its placement (kitty can display part of an image), or combine both. It depends on how fast the rasterizer turns out to be.

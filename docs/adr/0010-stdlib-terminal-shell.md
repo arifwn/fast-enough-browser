@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-30
+- Amended by: [0043](0043-page-driver-and-front-ends.md) (the first version's features and keys, the shared navigator and engine process)
 
 ## Context
 

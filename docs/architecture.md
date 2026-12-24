@@ -12,7 +12,7 @@ The browser is assembled from modules that are useful on their own. Another proj
 2. **Independent modules.** Each module has a documented public API, a narrow set of allowed dependencies, and can be used without the others (beyond those dependencies). See [ADR 0003](adr/0003-module-boundaries-and-dependency-direction.md).
 3. **Swappable JavaScript engine.** The pure Python engine is the default. Wrappers around SpiderMonkey and V8 can be selected at runtime through the same interface. See [ADR 0005](adr/0005-pluggable-js-engine-interface.md).
 4. **Many output targets.** The same rendering pipeline produces pixels for a GUI window, a raw RGBA buffer, a PNG file, or a character grid for a text-mode browser. See [ADR 0006](adr/0006-renderer-display-list-and-output-backends.md).
-5. **Multiplatform UI.** `pip install fastenough` alone gives a stdlib-only terminal shell. Native shells (GNOME, macOS, later Windows and Android) are one extra away, for example `fastenough[gnome]`, and are picked automatically when they can run ([ADR 0009](adr/0009-platform-shells-extras-and-discovery.md), [ADR 0010](adr/0010-stdlib-terminal-shell.md)). Platform dependencies are confined to `ui`.
+5. **Multiplatform UI.** `pip install fastenough` alone gives a stdlib-only terminal shell. On Linux the desktop shells for Wayland and X11 are pure Python too ([ADR 0043](adr/0043-page-driver-and-front-ends.md)); native shells elsewhere (macOS, later Windows and Android) are one extra away, for example `fastenough[macos]`, and every shell is picked automatically when it can run ([ADR 0009](adr/0009-platform-shells-extras-and-discovery.md), [ADR 0010](adr/0010-stdlib-terminal-shell.md)). Platform dependencies are confined to `ui`.
 
 ## Non-goals (for now)
 
@@ -37,7 +37,8 @@ All modules live under the single `fastenough` package (see [ADR 0004](adr/0004-
 | `fastenough.js` | Engine-agnostic API (`js.api`), the pure Python reference engine (`js.python`) and the Node-compatible runtime (`js.node`, `python -m fastenough.js`). Native engines are separate distributions found by entry point. See [ADR 0040](adr/0040-javascript-api-and-engines.md), [0041](adr/0041-reference-engine-execution-model.md) and [0042](adr/0042-node-compatible-runtime.md). | stdlib, `utils`; `js.node` also `net`. |
 | `fastenough.webapi` | Bindings that expose `dom`, `net`, timers, `console`, etc. to any engine through `js.api`. | `dom`, `css`, `net`, `js.api`, `utils` |
 | `fastenough.renderer` | Style resolution, layout, painting to a display list, output backends. | stdlib, `utils`, `dom`, `css` |
-| `fastenough.sandbox` (planned) | Locks a process down, and runs the engine in one behind checked messages. See [ADR 0021](adr/0021-sandboxed-engine-process.md). | stdlib, `utils`, `dom`, `css`, `renderer`, `js`, `webapi` |
+| `fastenough.driver` (planned) | The page driver: `driver.page` holds a page's document, layout, scrolling, focus, forms and frames (engine process), `driver.navigator` holds navigation, history and downloads (browser process), with a plain-data API that the sandbox turns into messages. See [ADR 0043](adr/0043-page-driver-and-front-ends.md). | `driver.page`: stdlib, `utils`, `css`, `dom`, `renderer`; `driver.navigator`: stdlib, `utils`, `net` |
+| `fastenough.sandbox` (planned) | Locks a process down, and runs the engine in one behind checked messages. See [ADR 0021](adr/0021-sandboxed-engine-process.md). | stdlib, `utils`, `dom`, `css`, `renderer`, `js`, `webapi`, `driver` |
 | `fastenough.ui` | The standalone browser: windows, tabs, chrome, input, event loop, page lifecycle, platform shells and shell selection. | everything above, plus platform toolkits behind extras |
 | `fastenough.browser` | Launcher (`python -m fastenough.browser`, `feb`): parses the command line and runs the shell `ui` selects for the platform. See [ADR 0008](adr/0008-browser-launcher-module.md) and [ADR 0009](adr/0009-platform-shells-extras-and-discovery.md). | `ui` |
 
@@ -49,8 +50,9 @@ Arrows point from a module to what it depends on. Dependencies only point downwa
 
 ```
   browser   ──► ui
-  ui        ──► sandbox, renderer, webapi, net, js, dom, css
-  sandbox   ──► renderer, webapi, js, dom, css
+  ui        ──► sandbox, driver, renderer, webapi, net, js, dom, css
+  sandbox   ──► driver, renderer, webapi, js, dom, css
+  driver    ──► renderer, dom, css (driver.page); net (driver.navigator)
   webapi    ──► dom, css, net, js.api
   renderer  ──► dom, css
   dom       ──► css.selectors
@@ -64,6 +66,10 @@ Arrows point from a module to what it depends on. Dependencies only point downwa
 graph TD
   browser --> ui
   ui --> sandbox
+  ui --> driver
+  sandbox --> driver
+  driver --> renderer
+  driver --> net
   sandbox --> renderer
   sandbox --> webapi
   sandbox --> js
@@ -111,7 +117,7 @@ Key rules:
                  ui Surface         RGBA buffer          PNG file        text grid
 ```
 
-The component that runs this loop (the *page driver*) owns the event loop. It feeds the response to a `dom.Parser` in chunks and is its `ScriptHost`: it loads what `fetch` asks for, runs scripts in `execute` (where they call `document.write`), and, once everything that delays `load` has loaded, calls `finish_loading()` and fires `load` ([ADR 0033](adr/0033-incremental-parsing-and-script-hooks.md)). It also schedules script execution and re-layout, and routes input events into the DOM (with `dom.fire_event`). It also runs the microtask checkpoint that delivers mutation records, through `dom.set_mutation_microtask_hook` ([ADR 0031](adr/0031-events-and-mutation-observers.md)). In the standalone browser that is `ui`. A minimal headless driver (load a URL, run scripts, render once) should also exist for screenshots and testing. Where it lives (`ui`, `renderer`, or a separate small module) is an open question.
+The component that runs this loop (the *page driver*) owns the event loop. It feeds the response to a `dom.Parser` in chunks and is its `ScriptHost`: it loads what `fetch` asks for, runs scripts in `execute` (where they call `document.write`), and, once everything that delays `load` has loaded, calls `finish_loading()` and fires `load` ([ADR 0033](adr/0033-incremental-parsing-and-script-hooks.md)). It also schedules script execution and re-layout, and routes input events into the DOM (with `dom.fire_event`). It also runs the microtask checkpoint that delivers mutation records, through `dom.set_mutation_microtask_hook` ([ADR 0031](adr/0031-events-and-mutation-observers.md)). It lives in `fastenough.driver` ([ADR 0043](adr/0043-page-driver-and-front-ends.md)), split into the page (engine process) and the navigator (browser process), and serves `ui`, `feb --dump`, screenshots and tests alike.
 
 ## Runtime modes
 
@@ -133,7 +139,7 @@ Besides the browser, the core modules should support tools built on them as sepa
 | --- | --- | --- |
 | HTML to PDF generator | `dom`, `css`, `renderer`, optionally `net` and `js` | Print media (`@media print`) and CSS Paged Media in `css` (`@page` size and margins, `break-before`/`break-after`/`break-inside`); layout fragmentation into pages in `renderer`; a PDF writer that consumes the display list (vector shapes, text with embedded fonts, images), which lives in the sibling project. Text in PDFs depends on the font approach (open question in [modules/renderer.md](modules/renderer.md)). |
 | Above-the-fold (critical) CSS generator | `dom`, `css`, `renderer`, optionally `net` | The rules that matched each element, with their position in the source stylesheet, from the cascade; rules serialized back to CSS text, keeping the at-rules that wrap them (`@media`, `@supports`) and those they depend on (`@font-face`, `@keyframes`, custom properties); element border boxes from layout at one or more viewport sizes, to tell which elements fall in the first viewport. |
-| Website thumbnail generator | `net`, `dom`, `css`, `renderer`, optionally `js` | The headless page driver (open question below), `RasterBackend` and the PNG writer at a fixed viewport size, and a good downscaling filter for small thumbnails. Fast enough rasterization for batch use. |
+| Website thumbnail generator | `net`, `dom`, `css`, `renderer`, optionally `js` | The headless page driver (`fastenough.driver`, ADR 0043), `RasterBackend` and the PNG writer at a fixed viewport size, and a good downscaling filter for small thumbnails. Fast enough rasterization for batch use. |
 
 ## Async API support (planned)
 
@@ -151,7 +157,7 @@ Development tracks the latest CPython release (currently 3.15, pinned in `.tool-
 
 ## Open questions
 
-- Where the page driver lives, and whether it is synchronous or built on `asyncio`. The answer should fit the async API plan above.
+- Whether `fastenough.driver` gets an async form for `asyncio` applications. The browser itself uses one `selectors` loop per process (ADR 0043).
 - The shape of the async API: a separate namespace (for example `fastenough.aio`), `async_` functions next to the sync ones, or only async-aware entry points at the I/O boundaries.
 - Whether `webapi` is its own top-level module or a subpackage (for example `fastenough.js.bindings`). A separate module is preferred because it depends on `dom`, which `js` must not.
 - How text shaping and fonts are handled without native dependencies (see [modules/renderer.md](modules/renderer.md)).
