@@ -108,7 +108,8 @@ class SandboxPages:
         if fonts:
             from fastenough.utils.fontfiles import FontIndex
 
-            self._fonts = FontIndex(None if fonts is True else fonts)
+            directories = None if fonts is True else fonts
+            self._fonts = FontIndex(directories, progress=progress)
         else:
             self._fonts = None
         self._wait = {

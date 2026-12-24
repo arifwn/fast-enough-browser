@@ -27,6 +27,7 @@ CORE_MODULES = [
     "fastenough.utils",
     "fastenough.utils.data_url",
     "fastenough.utils.encoding",
+    "fastenough.utils.fontfiles",
     "fastenough.utils.microsyntax",
     "fastenough.utils.progress",
     "fastenough.utils.resource",
@@ -173,6 +174,21 @@ def test_ui_and_browser_load_no_engine():
         " (['fastenough', 'dom'], ['fastenough', 'css'],"
         " ['fastenough', 'driver'], ['fastenough', 'net'],"
         " ['fastenough', 'renderer'])])"
+    )
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True
+    )
+    assert done.stdout.strip() == "[]"
+
+
+def test_the_client_and_its_font_index_load_no_engine_module(tmp_path):
+    code = (
+        "import sys\n"
+        "from fastenough.sandbox import EngineProcess, SandboxPages\n"
+        f"SandboxPages(fonts=[{str(tmp_path)!r}]).close()\n"
+        "print([m for m in sys.modules if m.split('.')[:2] in"
+        " (['fastenough', 'dom'], ['fastenough', 'css'],"
+        " ['fastenough', 'renderer'], ['fastenough', 'driver'])])"
     )
     done = subprocess.run(
         [sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True

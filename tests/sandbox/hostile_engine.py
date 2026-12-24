@@ -155,7 +155,7 @@ elif MODE == "other-page":
         },
     )
 elif MODE == "font-index":
-    send(type="font", id=1, file=10_000_000 % 100_000)
+    send(type="font", id=1, file=99_999)
 elif MODE == "font-path":
     raw({"type": "font", "id": 1, "file": "/etc/passwd"})
 elif MODE == "font-twice":

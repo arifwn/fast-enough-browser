@@ -52,6 +52,7 @@ class _Host:
         self.call = 0
         self.fetches = 0
         self.fonts: Any = None
+        self.font_requests = 0
         self.font_files: dict[int, bytes | OSError] = {}
 
     # The pipes
@@ -105,6 +106,30 @@ class _Host:
                 raise MessageError(f"a {message['type']} while waiting for a {kind}")
 
     # What the page asks for
+
+    def use_fonts(self, index: dict[str, Any]) -> None:
+        """System fonts from the browser process's index (ADR 0043)."""
+        from fastenough.renderer.fonts.source import SystemFontSource
+
+        self.fonts = SystemFontSource._from_index(index, self.read_font)
+
+    def read_font(self, number: int) -> bytes:
+        """The bytes of a font file, asked for once."""
+        found = self.font_files.get(number)
+        if found is None:
+            self.font_requests += 1
+            request = self.font_requests
+            self.send({"type": "font", "id": request, "file": number})
+            answer = self._answer("font", request)
+            data = answer["data"]
+            if data is None:
+                found = OSError(answer["error"] or "no font")
+            else:
+                found = data
+            self.font_files[number] = found
+        if isinstance(found, OSError):
+            raise found
+        return found
 
     def progress(self, event: ProgressEvent) -> None:
         error = None if event.error is None else str(event.error)[:_MAX_ERROR]
@@ -266,7 +291,7 @@ def main() -> NoReturn:
             raise MessageError("the first message is init")
         prepare_engine()
         if message["fonts"] is not None:
-            raise MessageError("fonts are not supported")
+            host.use_fonts(message["fonts"])
         report = lock(keep_fds=(0, 1, 2), memory_limit=message["memory_limit"])
         host.send({"type": "ready", "report": _report(report)})
         host.serve()

@@ -12,6 +12,13 @@ import struct
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+# Read by the browser process too, which must not import the renderer.
+from fastenough.utils.fontfiles import (
+    FontError,
+    Os2Table,  # noqa: F401 - part of this module
+    parse_os2,  # noqa: F401
+)
+
 if TYPE_CHECKING:
     from fastenough.utils.progress import _Work
 
@@ -36,10 +43,6 @@ _POST_HEADER = struct.Struct(">Ii2hI")
 _KERN_PAIR = struct.Struct(">HHh")
 
 
-class FontError(ValueError):
-    """Raised when a font file is malformed, truncated, or unsupported."""
-
-
 @dataclass(frozen=True, slots=True)
 class HeadTable:
     units_per_em: int
@@ -58,25 +61,6 @@ class HheaTable:
     line_gap: int
     advance_width_max: int
     number_of_h_metrics: int
-
-
-@dataclass(frozen=True, slots=True)
-class Os2Table:
-    version: int
-    weight_class: int
-    width_class: int
-    fs_selection: int
-    typo_ascender: int
-    typo_descender: int
-    typo_line_gap: int
-    win_ascent: int
-    win_descent: int
-    x_height: int | None
-    cap_height: int | None
-
-    @property
-    def use_typo_metrics(self) -> bool:
-        return bool(self.fs_selection & 0x0080)
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,33 +230,6 @@ def validate_loca(data: bytes, num_glyphs: int, index_to_loc_format: int) -> Non
     needed = (num_glyphs + 1) * entry
     if len(data) < needed:
         raise FontError("loca table truncated")
-
-
-def parse_os2(data: bytes) -> Os2Table:
-    if len(data) < 78:
-        raise FontError("OS/2 table too short")
-    version, _xavg, weight_class, width_class = struct.unpack_from(">HhHH", data, 0)
-    fs_selection = struct.unpack_from(">H", data, 62)[0]
-    typo_ascender, typo_descender, typo_line_gap, win_ascent, win_descent = (
-        struct.unpack_from(">3h2H", data, 68)
-    )
-    x_height: int | None = None
-    cap_height: int | None = None
-    if version >= 2 and len(data) >= 90:
-        x_height, cap_height = struct.unpack_from(">hh", data, 86)
-    return Os2Table(
-        version=version,
-        weight_class=weight_class,
-        width_class=width_class,
-        fs_selection=fs_selection,
-        typo_ascender=typo_ascender,
-        typo_descender=typo_descender,
-        typo_line_gap=typo_line_gap,
-        win_ascent=win_ascent,
-        win_descent=win_descent,
-        x_height=x_height,
-        cap_height=cap_height,
-    )
 
 
 def parse_post(data: bytes) -> PostTable:
