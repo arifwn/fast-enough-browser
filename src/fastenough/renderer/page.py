@@ -30,6 +30,7 @@ from .fonts.web import (
     _FontBudget,
 )
 from .geometry import Size
+from .hit import HitIndex, HitResult
 from .images import (
     Image,
     ImageDecoder,
@@ -209,6 +210,7 @@ class Page:
         "_container_sizes",
         "_display_lists",
         "_font_errors",
+        "_hit_indexes",
         "_image_cache",
         "_image_decoders",
         "_image_errors",
@@ -278,6 +280,7 @@ class Page:
         self._layout_size_key: dict[object, Any] = {}
         self._layouts: dict[tuple[Any, float, bool, bool], BlockBox] = {}
         self._display_lists: dict[tuple[Any, float, bool], DisplayList] = {}
+        self._hit_indexes: dict[tuple[Any, float, bool], HitIndex] = {}
         self._image_cache: dict[str, Image | SvgImage | None] = {}
         self._image_decoders = tuple(image_decoders)
         self._image_errors: dict[str, Exception] = {}
@@ -843,6 +846,59 @@ class Page:
             )
             self._display_lists[cache_key] = dl
         return dl
+
+    def hit_index(
+        self,
+        width: float | None = None,
+        *,
+        measurer: TextMeasurer | None = None,
+        force_wrap: bool = False,
+    ) -> HitIndex:
+        """Where each box and text fragment of the layout at ``width`` is.
+
+        Cached with the layout; building it paints the page once more.
+        """
+        w, m, cache_key = self._cache_key(width, measurer, force_wrap)
+        cached = self._hit_indexes.get(cache_key)
+        if cached is not None:
+            return cached
+        root = self.layout(width=w, measurer=m, force_wrap=force_wrap)
+        with (
+            _work(self._reporter, "paint", self.url) as work,
+            _font_progress(m, self._reporter),
+        ):
+            size = self.content_size(width=w, measurer=m, force_wrap=force_wrap)
+            commands = paint_box_tree(
+                root,
+                Size(max(w, size.width), size.height),
+                m,
+                image_loader=self._load_image_url,
+                image_types=self._image_types(),
+                resolution=self.resolver_for_width(w).media.resolution,
+                work=work,
+                marks=True,
+            )
+            index = self._hit_indexes[cache_key] = HitIndex(root, commands, m)
+        return index
+
+    def hit_test(
+        self, x: float, y: float, *, width: float | None = None
+    ) -> HitResult | None:
+        """What is under the point ``(x, y)``, in page CSS pixels.
+
+        See :mod:`fastenough.renderer.hit` for the rules.
+        """
+        return self.hit_index(width).hit_test(x, y)
+
+    def hit_test_cell(
+        self, column: int, row: int, *, columns: int = 80, ascii: bool = False
+    ) -> HitResult | None:
+        """What is under a cell of a ``columns`` wide ``TextBackend`` grid."""
+        measurer = CellMeasurer(ascii=ascii)
+        index = self.hit_index(columns * measurer.cell_width, measurer=measurer)
+        return index.hit_test(
+            (column + 0.5) * measurer.cell_width, (row + 0.5) * measurer.cell_height
+        )
 
     def paint(
         self,

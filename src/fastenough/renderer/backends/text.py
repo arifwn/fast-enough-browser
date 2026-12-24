@@ -12,8 +12,8 @@ are drawn across their content box using ``─`` (or ``-`` when ``ascii=True``).
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
 from typing import Any
 
 from fastenough.css import values
@@ -47,7 +47,7 @@ from ..layout.text import split_clusters, text_spacing
 from ..page import Page, _work
 from ..vector.transform import Transform
 
-__all__ = ["Cell", "ImagePlacement", "TextBackend", "TextGrid"]
+__all__ = ["Cell", "ImagePlacement", "TextBackend", "TextGrid", "reverse_cells"]
 
 _VALID_DEPTHS = frozenset({"truecolor", "256", "16", "none"})
 _VALID_OVERFLOWS = frozenset({"grow", "wrap"})
@@ -233,6 +233,7 @@ class Cell:
     underline: bool = False
     strike: bool = False
     link: str | None = None
+    reverse: bool = False
 
 
 _DEFAULT_CELL = Cell()
@@ -264,6 +265,8 @@ from .cellart import VALID_IMAGE_METHODS, render_image_cells
 def _cell_is_trimmable_space(cell: Cell, use_color: bool) -> bool:
     if cell.char != " " or cell.bold or cell.italic or cell.underline or cell.strike:
         return False
+    if cell.reverse:
+        return False
     return not (use_color and (cell.fg is not None or cell.bg is not None))
 
 
@@ -290,6 +293,7 @@ def _render_ansi_row(
     cur_italic = False
     cur_underline = False
     cur_strike = False
+    cur_reverse = False
     line_styled = False
 
     c = 0
@@ -313,12 +317,14 @@ def _render_ansi_row(
         italic = cell.italic
         underline = cell.underline
         strike = cell.strike
+        reverse = cell.reverse
 
         need_reset = (
             (cur_bold and not bold)
             or (cur_italic and not italic)
             or (cur_underline and not underline)
             or (cur_strike and not strike)
+            or (cur_reverse and not reverse)
             or (cur_fg is not None and fg is None)
             or (cur_bg is not None and bg is None)
         )
@@ -332,6 +338,7 @@ def _render_ansi_row(
             cur_italic = False
             cur_underline = False
             cur_strike = False
+            cur_reverse = False
 
         if bold and not cur_bold:
             codes.append("1")
@@ -341,6 +348,8 @@ def _render_ansi_row(
             codes.append("4")
         if strike and not cur_strike:
             codes.append("9")
+        if reverse and not cur_reverse:
+            codes.append("7")
 
         if fg is not None and fg != cur_fg:
             if depth == "truecolor":
@@ -369,12 +378,14 @@ def _render_ansi_row(
         cur_italic = italic
         cur_underline = underline
         cur_strike = strike
+        cur_reverse = reverse
 
     if line_styled and (
         cur_bold
         or cur_italic
         or cur_underline
         or cur_strike
+        or cur_reverse
         or cur_fg is not None
         or cur_bg is not None
     ):
@@ -576,6 +587,28 @@ def _resolve_canvas_background(
     return None, None
 
 
+def reverse_cells(
+    grid: TextGrid,
+    rects: Iterable[Rect],
+    *,
+    cell_width: float = 8.0,
+    cell_height: float = 16.0,
+) -> None:
+    """Draw the cells that ``rects`` (page CSS pixels) cover in reverse video.
+
+    The text mode form of a focus ring and of find highlights
+    (:mod:`fastenough.renderer.hit`). Cells outside the grid are ignored.
+    """
+    for rect in rects:
+        c0 = max(0, round(rect.x / cell_width))
+        c1 = max(c0 + 1, round(rect.right / cell_width))
+        r0 = max(0, round(rect.y / cell_height))
+        r1 = max(r0 + 1, round(rect.bottom / cell_height))
+        for row in grid.rows[r0:r1]:
+            for column in range(c0, min(c1, len(row))):
+                row[column] = replace(row[column], reverse=True)
+
+
 def _is_blank_overflow(cell: Cell, fill: Cell) -> bool:
     """Whether ``cell`` past the requested width shows nothing but ``fill``."""
     return cell == fill or (
@@ -583,6 +616,7 @@ def _is_blank_overflow(cell: Cell, fill: Cell) -> bool:
         and cell.bg == fill.bg
         and not cell.underline
         and not cell.strike
+        and not cell.reverse
     )
 
 

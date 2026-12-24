@@ -26,6 +26,7 @@ PUBLIC_MODULES = [
     "fastenough.renderer.geometry",
     "fastenough.renderer.boxes",
     "fastenough.renderer.page",
+    "fastenough.renderer.hit",
     "fastenough.renderer.display_list",
     "fastenough.renderer.paint",
     "fastenough.renderer.fonts.metrics",

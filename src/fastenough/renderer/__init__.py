@@ -24,7 +24,7 @@ from __future__ import annotations
 from fastenough.utils.resource import Resource
 
 from .backends.raster import RasterBackend
-from .backends.text import Cell, ImagePlacement, TextBackend, TextGrid
+from .backends.text import Cell, ImagePlacement, TextBackend, TextGrid, reverse_cells
 from .boxes import (
     BlockBox,
     Box,
@@ -78,6 +78,7 @@ from .fonts.truetype import (
 )
 from .fonts.web import WebFontSource
 from .geometry import Edges, NaturalSize, Point, Rect, Size
+from .hit import HitIndex, HitResult, TextMatch, overlay_commands
 from .images import (
     BUILTIN_DECODERS,
     DecodedImage,
@@ -146,6 +147,8 @@ __all__ = [
     "GifDecoder",
     "Gradient",
     "GradientStop",
+    "HitIndex",
+    "HitResult",
     "Image",
     "ImageDecodeError",
     "ImageDecoder",
@@ -188,6 +191,7 @@ __all__ = [
     "TextBackend",
     "TextBox",
     "TextGrid",
+    "TextMatch",
     "TextMeasurer",
     "TextMetrics",
     "TextShadow",
@@ -204,7 +208,9 @@ __all__ = [
     "decode_png",
     "decode_webp",
     "encode_png",
+    "overlay_commands",
     "parse_truetype",
+    "reverse_cells",
     "scale_image",
     "write_png",
 ]

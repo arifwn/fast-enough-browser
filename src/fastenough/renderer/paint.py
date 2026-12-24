@@ -40,6 +40,7 @@ from fastenough.utils.progress import _stride, _Work
 
 from ._ellipsis import painted_fragments
 from ._gradient_geometry import GRADIENT_TYPES, resolve_gradient
+from ._marks import MarkList, mark
 from ._stacking import (
     StackingContext,
     build_stacking_tree,
@@ -1353,6 +1354,7 @@ def _emit_replaced_box(
     work: _Work | None = None,
 ) -> None:
     rstyle = box.style
+    mark(commands, box, box.border_box)
     is_visible = rstyle["visibility"] == "visible"
     if not is_visible and box.svg is None:
         return
@@ -1544,6 +1546,7 @@ def _paint_line_resume(
     def _paint_inline_box(ibf: InlineBoxFragment) -> None:
         anc = ibf.box
         astyle = anc.style
+        mark(commands, anc, ibf.rect)
         if astyle["visibility"] != "visible":
             return
         shadowed = astyle["box-shadow"] != "none"
@@ -1697,6 +1700,9 @@ def _paint_line_resume(
             frag_decs = _chain(frag.ancestors) if known is None else known
         else:
             frag_decs = line_decs
+        # After the inline boxes around it, so the text is found first.
+        if not isinstance(frag.box, (ReplacedBox, BlockBox)):
+            mark(commands, frag.box, fr, frag)
         fstyle = frag.style
         if fstyle["text-decoration-line"]:
             frag_decs = _extend_decorations(frag_decs, fstyle, measurer, mask)
@@ -2152,13 +2158,16 @@ def paint_box_tree(
     image_types: Collection[str] = BUILTIN_MIME_TYPES,
     resolution: float = 1.0,
     work: _Work | None = None,
+    marks: bool = False,
 ) -> DisplayList:
     """Paint the laid-out box tree rooted at ``root`` into a :class:`DisplayList`.
 
     ``image_types`` are the MIME types ``image_loader`` can decode, which
     decide between the ``type()`` options of an ``image-set()``, and
     ``resolution`` in dppx between its resolutions. ``work``
-    counts the boxes painted, and lines say that it is still working.
+    counts the boxes painted, and lines say that it is still working. With
+    ``marks``, the list also holds the private marks ``renderer.hit`` reads,
+    which no backend draws.
     """
     # One pass, so that a <clipPath> with text that many elements refer to is
     # laid out once.
@@ -2171,6 +2180,7 @@ def paint_box_tree(
             image_types=image_types,
             resolution=resolution,
             work=work,
+            marks=marks,
         )
 
 
@@ -2183,6 +2193,7 @@ def _paint_box_tree(
     image_types: Collection[str] = BUILTIN_MIME_TYPES,
     resolution: float = 1.0,
     work: _Work | None = None,
+    marks: bool = False,
 ) -> DisplayList:
     """:func:`paint_box_tree` inside its SVG text pass."""
     images = _ImageSource(
@@ -2191,7 +2202,7 @@ def _paint_box_tree(
     # Boxes painted, counted in line: a call for each would cost too much.
     painted = 0
     every = _stride(64)
-    commands: list[DisplayCommand] = []
+    commands: list[DisplayCommand] = MarkList() if marks else []
     font_spec_cache: dict[int, tuple[FontSpec, float]] = {}
     fg_cache: dict[int, tuple[RGBA | None, tuple[TextShadow, ...]]] = {}
 
@@ -2651,6 +2662,7 @@ def _paint_box_tree(
                     if escapes:
                         sc_stack.extend((("pop_clip",),) * len(own))
                 if isinstance(sbox, BlockBox):
+                    mark(commands, sbox, sbox.border_box)
                     table = table_of.get(id(sbox))
                     if table is not None and _is_own_part(sbox):
                         _emit_table_part(commands, table, sbox, images, _box_mask)
@@ -2708,6 +2720,7 @@ def _paint_box_tree(
                     )
                     continue
                 assert isinstance(box, BlockBox)
+                mark(commands, box, box.border_box)
                 if box.table_role == "table" and box.table_data is not None:
                     _emit_table_backgrounds_and_borders(
                         commands, box, cur_skip, images, _box_mask
@@ -2941,6 +2954,7 @@ def _paint_box_tree(
                 _emit_replaced_box(commands, box, measurer, images, outlines, work=work)
                 continue
             assert isinstance(box, BlockBox)
+            mark(commands, box, box.border_box)
             if box.table_role == "table" and box.table_data is not None:
                 _emit_table_backgrounds_and_borders(
                     commands, box, cur_skip, images, _box_mask
