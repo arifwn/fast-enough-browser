@@ -183,6 +183,7 @@ class FontMatcher:
             return
         families: dict[str, list[FontFace]] = {}
         all_faces: list[FontFace] = []
+        web_families: set[str] = set()
         for source in self.sources:
             try:
                 faces = source.faces()
@@ -192,9 +193,21 @@ class FontMatcher:
                 self.errors.append((source, str(exc)))
                 continue
             for face in faces:
-                families.setdefault(face.family.casefold(), []).append(face)
+                family = face.family.casefold()
+                if getattr(source, "_web_font_source", False):
+                    if family not in web_families:
+                        families[family] = []
+                        web_families.add(family)
+                elif family in web_families:
+                    continue
+                families.setdefault(family, []).append(face)
                 all_faces.append(face)
-        self._all = all_faces
+        self._all = [
+            face
+            for face in all_faces
+            if face.family.casefold() not in web_families
+            or getattr(face, "_web_face", False)
+        ]
         self._families = families
         self._family_names = tuple(sorted(families))
 
@@ -303,15 +316,29 @@ class FontMatcher:
             for face in ordered:
                 if id(face) in self._failed:
                     continue
+                if (
+                    code_point is None
+                    and getattr(face, "_web_face", False)
+                    and getattr(face, "_font", None) is None
+                ):
+                    continue
                 preferred.append(face)
                 if self._usable(face, code_point):
                     selected = face
+                    break
                 # A missing glyph goes to the next family; a broken face may
                 # be replaced by another face in the same family.
-                if id(face) not in self._failed:
+                if id(face) not in self._failed and not getattr(
+                    face, "_web_face", False
+                ):
                     break
         if selected is None:
             for face in (*preferred, *self._all):
+                if (
+                    getattr(face, "_web_face", False)
+                    and getattr(face, "_font", None) is None
+                ):
+                    continue
                 if self._usable(face, None):
                     selected = face
                     break
@@ -329,7 +356,10 @@ class FontMatcher:
         )
         bold = synth_weight and weight >= 600 and _range(selected.weight)[1] < 600
         result = FontMatch(selected, oblique, bold, angle if oblique else 0.0)
-        self._cache[key] = result
-        if len(self._cache) > _CACHE_LIMIT:
-            self._cache.popitem(last=False)
+        if code_point is not None or not any(
+            getattr(source, "_web_font_source", False) for source in self.sources
+        ):
+            self._cache[key] = result
+            if len(self._cache) > _CACHE_LIMIT:
+                self._cache.popitem(last=False)
         return result

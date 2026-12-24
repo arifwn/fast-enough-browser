@@ -1,0 +1,196 @@
+"""Lazy CSS ``@font-face`` sources for the font matcher."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Sequence
+from typing import Any
+
+from fastenough.css import StyleResolver
+from fastenough.css.values import FontSrcLocal, FontSrcUrl, Percentage
+from fastenough.utils.resource import Resource
+from fastenough.utils.url import resolve_url
+
+from .._data_url import parse_data_url
+from .source import FontFace, FontSource
+from .truetype import FontError, VectorFont, parse_truetype
+
+__all__ = ["WebFontSource"]
+
+_LOG = logging.getLogger("fastenough.renderer")
+
+
+class _AdjustedFont:
+    """Apply CSS metric descriptors in font units for measurement and paint."""
+
+    def __init__(self, font: VectorFont, descriptors: dict[str, Any]) -> None:
+        self._font = font
+        adjust = descriptors.get("size-adjust", Percentage(100.0)).value / 100.0
+        self.units_per_em = font.units_per_em / adjust if adjust else float("inf")
+        self.key = (
+            font.key
+            + ":css:"
+            + repr(
+                tuple(
+                    descriptors.get(name)
+                    for name in (
+                        "size-adjust",
+                        "ascent-override",
+                        "descent-override",
+                        "line-gap-override",
+                    )
+                )
+            )
+        )
+        for attr, descriptor, sign in (
+            ("ascender", "ascent-override", 1),
+            ("descender", "descent-override", -1),
+            ("line_gap", "line-gap-override", 1),
+        ):
+            value = descriptors.get(descriptor, "normal")
+            setattr(
+                self,
+                attr,
+                getattr(font, attr)
+                if value == "normal"
+                else sign * font.units_per_em * value.value / 100.0,
+            )
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._font, name)
+
+
+class _WebFace:
+    def __init__(self, source: WebFontSource, descriptors: dict[str, Any]) -> None:
+        self._source = source
+        self._descriptors = descriptors
+        self.family = descriptors["font-family"]
+        self.weight = descriptors.get("font-weight", 400.0)
+        self.width = descriptors.get("font-width", Percentage(100.0))
+        self.style = descriptors.get("font-style", "normal")
+        if self.weight == "auto":
+            self.weight = 400.0
+        if self.width == "auto":
+            self.width = Percentage(100.0)
+        if self.style == "auto":
+            self.style = "normal"
+        self._font: VectorFont | None = None
+        self._web_face = True
+
+    def has_character(self, code_point: int) -> bool:
+        ranges = self._descriptors.get("unicode-range", ((0, 0x10FFFF),))
+        if not any(start <= code_point <= end for start, end in ranges):
+            return False
+        return bool(self.open().glyph_id(code_point))
+
+    def open(self) -> VectorFont:
+        if self._font is not None:
+            return self._font
+        failures = []
+        for entry in self._descriptors["src"]:
+            try:
+                if isinstance(entry, FontSrcLocal):
+                    font = self._source._local(entry.name)
+                elif isinstance(entry, FontSrcUrl):
+                    if entry.format is not None and entry.format.lower() not in (
+                        "truetype",
+                        "opentype",
+                        "woff",
+                    ):
+                        continue
+                    if entry.tech:
+                        continue
+                    url = resolve_url(
+                        entry.url.base or self._source.base_url, entry.url.value
+                    )
+                    font = self._source._load(url)
+                else:
+                    continue
+                if any(
+                    name in self._descriptors
+                    for name in (
+                        "size-adjust",
+                        "ascent-override",
+                        "descent-override",
+                        "line-gap-override",
+                    )
+                ):
+                    font = _AdjustedFont(font, self._descriptors)
+                self._font = font
+                return font
+            except FontError as exc:
+                if isinstance(entry, FontSrcLocal):
+                    self._source._record_error(f"local({entry.name})", exc)
+                failures.append(str(exc))
+        error = FontError("no usable font source: " + "; ".join(failures))
+        self._source._record_error(self.family, error)
+        raise error
+
+
+class WebFontSource:
+    """A lazy font source built from a resolver's enabled font-face rules."""
+
+    _web_font_source = True
+
+    def __init__(
+        self,
+        resolver: StyleResolver,
+        loader: Callable[[str], object] | None,
+        *,
+        base_url: str | None = None,
+        sources: Sequence[FontSource] = (),
+    ) -> None:
+        self.loader = loader
+        self.base_url = base_url
+        self.sources = tuple(sources)
+        self.errors: dict[str, Exception] = {}
+        self._loaded: dict[str, VectorFont | FontError] = {}
+        self._faces = tuple(
+            _WebFace(self, rule.descriptors) for rule in resolver.font_faces()
+        )
+
+    def faces(self) -> tuple[FontFace, ...]:
+        return self._faces
+
+    def _local(self, name: str) -> VectorFont:
+        for source in self.sources:
+            lookup = getattr(source, "local_face", None)
+            if lookup is not None:
+                face = lookup(name)
+                if face is not None:
+                    return face.open()
+        raise FontError(f"local font not found: {name}")
+
+    def _record_error(self, name: str, error: FontError) -> None:
+        if name not in self.errors:
+            self.errors[name] = error
+            _LOG.warning("Could not load font %s: %s", name[:200], error)
+
+    def _load(self, url: str) -> VectorFont:
+        cached = self._loaded.get(url)
+        if cached is not None:
+            if isinstance(cached, FontError):
+                raise cached
+            return cached
+        try:
+            if url.lower().startswith("data:"):
+                data, _ = parse_data_url(url)
+            else:
+                if self.loader is None:
+                    raise FontError("no font loader")
+                data = self.loader(url)
+                if isinstance(data, Resource):
+                    data = data.data
+                elif isinstance(data, tuple) and data:
+                    data = data[0]
+                if not isinstance(data, (bytes, bytearray, memoryview)):
+                    raise FontError("font loader did not return bytes")
+                data = bytes(data)
+            font = parse_truetype(data)
+        except Exception as exc:
+            error = FontError(str(exc))
+            self._record_error(url, error)
+            self._loaded[url] = error
+            raise error from exc
+        self._loaded[url] = font
+        return font

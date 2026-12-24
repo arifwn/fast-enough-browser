@@ -1,0 +1,133 @@
+"""Resolver-backed web-font sources and lazy face selection."""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+from fastenough import css
+from fastenough.renderer import FontMatcher, SystemFontSource
+from fastenough.renderer.fonts.web import WebFontSource
+
+_spec = importlib.util.spec_from_file_location(
+    "_web_font_make", Path(__file__).parent / "data" / "ttf" / "make.py"
+)
+assert _spec
+assert _spec.loader
+_make = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_make)
+
+
+def test_web_face_loads_only_for_covered_text(tmp_path):
+    data = _make.make_sample_font()
+    (tmp_path / "font.ttf").write_bytes(data)
+    system = SystemFontSource([tmp_path])
+    sheet = css.parse_stylesheet(
+        "@font-face {font-family: Web; src:url(web.ttf);unicode-range: U+41}"
+    )
+    resolver = css.StyleResolver(author=sheet)
+    calls = []
+
+    def loader(url):
+        calls.append(url)
+        return data
+
+    web = WebFontSource(
+        resolver, loader, base_url="https://example.com/css/", sources=[system]
+    )
+    matcher = FontMatcher([web, system], generic={}, fallback=())
+    style = {"font-family": ("Web", "TestSans")}
+    matcher.match(style, ord("B"))
+    assert not calls
+    face = matcher.match(style, ord("A")).face
+    assert face.family == "Web"
+    assert calls == ["https://example.com/css/web.ttf"]
+    matcher.match(style, ord("A"))
+    assert len(calls) == 1
+
+
+def test_size_adjust_and_metric_overrides():
+    from fastenough.renderer import TrueTypeFont, TrueTypeMeasurer
+
+    data = _make.make_sample_font()
+    sheet = css.parse_stylesheet(
+        "@font-face {font-family: Web;src:url(web.ttf);size-adjust:150%;"
+        "ascent-override:150%;descent-override:40%;line-gap-override:20%}"
+    )
+    web = WebFontSource(css.StyleResolver(author=sheet), lambda _: data)
+    face = web.faces()[0]
+    font = face.open()
+    measurer = TrueTypeMeasurer(font)
+    style = {"font-size": 100.0}
+    metrics = measurer.font_metrics(style)
+    assert metrics.ascent == pytest.approx(225)
+    assert metrics.descent == pytest.approx(60)
+    assert metrics.height == pytest.approx(315)
+    normal = TrueTypeMeasurer(TrueTypeFont.from_bytes(data))
+    assert measurer.measure_width("A", style) == pytest.approx(
+        normal.measure_width("A", style) * 1.5
+    )
+
+
+def test_local_full_and_postscript_names(tmp_path):
+    import struct
+
+    names = [(1, "Family"), (4, "Full Face"), (6, "FullFacePS")]
+    records = bytearray()
+    strings = bytearray()
+    for ident, value in names:
+        raw = value.encode("utf-16-be")
+        records += struct.pack(">6H", 3, 1, 0x409, ident, len(raw), len(strings))
+        strings += raw
+    table = struct.pack(">3H", 0, len(names), 6 + len(records)) + records + strings
+    data = _make.build_ttf(
+        [_make.EmptyGlyph(500), _make.EmptyGlyph(500)],
+        {65: 1},
+        extra_tables={"name": table},
+    )
+    (tmp_path / "face.ttf").write_bytes(data)
+    system = SystemFontSource([tmp_path])
+    sheet = css.parse_stylesheet(
+        '@font-face {font-family: Web;src:local("FullFacePS")}'
+    )
+    web = WebFontSource(css.StyleResolver(author=sheet), None, sources=[system])
+    assert system.local_face("full face") is system.local_face("FULLFACEPS")
+    assert web.faces()[0].has_character(65)
+
+
+def test_overlapping_ranges_prefer_later_and_failed_sources_continue(tmp_path):
+    data = _make.make_sample_font()
+    (tmp_path / "system.ttf").write_bytes(data)
+    system = SystemFontSource([tmp_path])
+    sheet = css.parse_stylesheet("""
+        @font-face {font-family: Web;src:url(first.ttf);unicode-range:U+41}
+        @font-face {font-family: Web;src:url(unsupported) format("woff2"),url(bad),url(last.ttf);unicode-range:U+41}
+    """)
+    calls = []
+
+    def loader(url):
+        calls.append(url)
+        return b"bad" if url == "bad" else data
+
+    web = WebFontSource(css.StyleResolver(author=sheet), loader, sources=[system])
+    matcher = FontMatcher([web, system], generic={}, fallback=())
+    selected = matcher.match({"font-family": ("Web",)}, ord("A")).face
+    assert selected is web.faces()[0]
+    assert calls == ["bad", "last.ttf"]
+    assert "bad" in web.errors
+
+
+def test_data_url_does_not_call_loader():
+    import base64
+
+    data = _make.make_sample_font()
+    encoded = base64.b64encode(data).decode("ascii")
+    sheet = css.parse_stylesheet(
+        f'@font-face {{font-family:Web;src:url("data:font/ttf;base64,{encoded}")}}'
+    )
+    calls = []
+    web = WebFontSource(css.StyleResolver(author=sheet), calls.append)
+    assert web.faces()[0].has_character(ord("A"))
+    assert not calls

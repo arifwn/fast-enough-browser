@@ -151,7 +151,7 @@ def _table(
     return data
 
 
-def _family(data: bytes) -> str:
+def _names(data: bytes) -> dict[int, str]:
     if len(data) < 6:
         raise FontError("name table too short")
     fmt, count, strings = struct.unpack_from(">HHH", data)
@@ -163,7 +163,7 @@ def _family(data: bytes) -> str:
     ):
         if strings + offset + size > len(data):
             raise FontError("name record out of bounds")
-        if name not in (1, 16):
+        if name not in (1, 4, 6, 16):
             continue
         if platform == 3 and encoding in (1, 10):
             codec, rank = "utf-16-be", 4 if lang == 0x409 else 3
@@ -179,10 +179,16 @@ def _family(data: bytes) -> str:
             raise FontError("invalid family name") from exc
         if value and (name not in names or names[name][0] < rank):
             names[name] = (rank, value)
-    family = names.get(16, names.get(1, (0, "")))[1]
+    result = {name: value for name, (_, value) in names.items()}
+    family = result.get(16, result.get(1, ""))
     if not family:
         raise FontError("missing family name")
-    return family
+    return result
+
+
+def _family(data: bytes) -> str:
+    names = _names(data)
+    return names.get(16, names.get(1, ""))
 
 
 @dataclass(slots=True)
@@ -193,6 +199,7 @@ class _SystemFace:
     style: str
     path: Path
     index: int
+    local_names: tuple[str, ...]
     _source: SystemFontSource = field(repr=False)
     _cmap: CmapSubtable | None = field(default=None, repr=False)
     _font: VectorFont | None = field(default=None, repr=False)
@@ -269,6 +276,12 @@ class SystemFontSource:
         self._progress_failure: BaseException | None = None
         self.errors: list[tuple[str, str]] = []
         self._faces: tuple[FontFace, ...] | None = None
+        self._local_names: dict[str, FontFace] = {}
+
+    def local_face(self, name: str) -> FontFace | None:
+        """Find a face by its full or PostScript name, case-insensitively."""
+        self.faces()
+        return self._local_names.get(name.casefold())
 
     def _report(self, event: ProgressEvent) -> None:
         assert self.progress is not None
@@ -309,9 +322,10 @@ class SystemFontSource:
                                                 records, _ = _directory(
                                                     file, index, length
                                                 )
-                                            family = _family(
+                                            names = _names(
                                                 _table(file, records, b"name", length)
                                             )
+                                            family = names.get(16, names.get(1, ""))
                                             os2 = parse_os2(
                                                 _table(file, records, b"OS/2", length)
                                             )
@@ -330,6 +344,11 @@ class SystemFontSource:
                                                     style,
                                                     Path(entry.path),
                                                     index,
+                                                    tuple(
+                                                        names[n]
+                                                        for n in (4, 6)
+                                                        if n in names
+                                                    ),
                                                     self,
                                                 )
                                             )
@@ -352,5 +371,11 @@ class SystemFontSource:
                 reporter._abort(exc)
             raise
         self.errors.extend(errors)
+        local_names: dict[str, FontFace] = {}
+        for face in faces:
+            assert isinstance(face, _SystemFace)
+            for name in face.local_names:
+                local_names.setdefault(name.casefold(), face)
+        self._local_names = local_names
         self._faces = tuple(faces)
         return self._faces
