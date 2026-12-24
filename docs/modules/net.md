@@ -11,8 +11,8 @@ In scope:
 - A request/response model (method, URL, headers, body, status, final URL after redirects, content type and charset).
 - Scheme handlers: `http:` and `https:` (via `http.client` and `ssl`), `file:`, `data:`, and `about:blank`. Handlers can be registered, so `ui` can add internal schemes (for example `about:` pages or `view-source:`).
 - Redirect handling with a limit, and the request metadata a browser sends (User-Agent, Accept, Referer policy basics).
-- A cookie jar (start from `http.cookiejar`, check it against browser behaviour).
-- An HTTP cache honouring `Cache-Control`, `ETag` and `Last-Modified`, in memory first, on disk optional.
+- A cookie jar following RFC 6265bis as Chrome behaves ([ADR 0039](../adr/0039-cookies-and-the-http-cache.md); `http.cookiejar` follows older rules and is not used).
+- An HTTP cache following RFC 9111, in memory first, on disk optional.
 - Content decoding: `gzip` and `deflate` via `zlib`. Brotli and zstd only if a stdlib or pure Python option exists.
 - Timeouts and cancellation.
 
@@ -28,7 +28,7 @@ Python standard library and `fastenough.utils`. Must not import any other module
 
 ## Public API
 
-Decided in [ADR 0035](../adr/0035-fetching-with-net.md). The API is synchronous.
+Decided in [ADR 0035](../adr/0035-fetching-with-net.md) and [ADR 0039](../adr/0039-cookies-and-the-http-cache.md). The API is synchronous.
 
 ```py
 from fastenough import net
@@ -43,6 +43,21 @@ session.fetch(net.Request("https://example.com/", method="POST", body=b"..."))
 session.register_scheme("about", my_about_handler)  # handler(request, context)
 
 loader = session.loader(response.url)  # for renderer.Page and css
+
+# A link clicked on a page: cookies know who asked.
+session.fetch(net.Request(url, document_url=response.url))
+session.fetch(net.Request(url, cache="reload"))  # or "no-store", "no-cache"
+
+# Both stores are replaceable, and None turns one off.
+net.Session(cookies=None, cache=net.MemoryCache(max_bytes=8 * 1024 * 1024))
+net.Session(third_party_cookies=True)  # blocked by default
+
+jar = session.cookies  # a net.CookieJar
+jar.cookies()  # every unexpired net.Cookie, for a settings page
+jar.add(net.Cookie("theme", "dark", "example.com"))
+jar.remove(cookie), jar.clear("example.com"), jar.clear()
+jar.document_cookie(url)  # what document.cookie may read: no HttpOnly
+session.cache.clear()
 ```
 
 `NetworkError` is the base of every failure. `renderer` and `css` never import `net`: they take the loader.
@@ -56,10 +71,12 @@ fastenough/net/
   context.py         limits and progress of one fetch, given to handlers
   session.py         scheme dispatch, redirects, the loader and its policy
   _url.py            cleaning up URLs
+  cookies.py         Cookie, CookieContext, CookieStore, CookieJar
+  cache.py           StoredResponse, CacheStore, MemoryCache and the RFC 9111 rules
+  _dates.py          the cookie date algorithm, which reads HTTP dates too
+  _psl.py            the public suffix list; data/ holds it
   schemes/           http.py, _decode.py, file.py, data.py, about.py
 ```
-
-`cookies.py` and `cache.py` come with step 2.
 
 ## Current state
 
