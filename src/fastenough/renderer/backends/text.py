@@ -19,6 +19,7 @@ from fastenough.css import values
 from fastenough.utils.progress import _Work
 from fastenough.utils.url import resolve_url
 
+from .._edit import EDITABLE_KINDS
 from .._ellipsis import painted_fragments
 from .._gradient_geometry import GRADIENT_TYPES, resolve_gradient
 from .._stacking import (
@@ -31,6 +32,7 @@ from .._transforms import HIDDEN, box_matrix, has_transform
 from ..boxes import (
     BlockBox,
     Box,
+    ControlBox,
     InlineBox,
     MarkerBox,
     ReplacedBox,
@@ -45,7 +47,14 @@ from ..layout.text import split_clusters, text_spacing
 from ..page import Page, _work
 from ..vector.transform import Transform
 
-__all__ = ["Cell", "ImagePlacement", "TextBackend", "TextGrid", "reverse_cells"]
+__all__ = [
+    "Cell",
+    "ImagePlacement",
+    "TextBackend",
+    "TextGrid",
+    "edit_grid_control",
+    "reverse_cells",
+]
 
 _VALID_OVERFLOWS = frozenset({"grow", "wrap"})
 _HTML_NAMESPACE = "http://www.w3.org/1999/xhtml"
@@ -1163,6 +1172,8 @@ class TextBackend:
                 bg_cache[sid] = _bg_color(style)
             return bg_cache[sid]
 
+        control_areas: dict[int, tuple[int, int, int, int, int, int]] = {}
+
         def _paint_box_lines(
             box: BlockBox,
             line_idx: int,
@@ -1180,6 +1191,20 @@ class TextBackend:
             lines = box.lines
             n_lines = len(line_indices) if line_indices is not None else len(lines)
             clip_c0, clip_r0, clip_c1, clip_r1 = child_clip
+            if (
+                box.__class__ is ControlBox
+                and box.kind in EDITABLE_KINDS
+                and box.style["visibility"] == "visible"
+            ):
+                content = box.content_box
+                control_areas[id(box)] = (
+                    max(clip_c0, round(content.x / cw) + sdc),
+                    max(clip_r0, round(content.y / ch) + sdr),
+                    min(clip_c1, round(content.right / cw) + sdc),
+                    min(clip_r1, round(content.bottom / ch) + sdr),
+                    sdc,
+                    sdr,
+                )
             while line_idx < n_lines:
                 if work is not None:
                     work.tick()
@@ -2267,7 +2292,7 @@ class TextBackend:
                     del row[end:]
                     del link_keys[r][end:]
         width = max((len(row) for row in rows), default=cols)
-        return TextGrid(
+        grid = TextGrid(
             rows,
             self.columns,
             link_keys,
@@ -2276,3 +2301,49 @@ class TextBackend:
             truncated=truncated or budget.truncated or image_budget.truncated,
             images=placements,
         )
+        grid.control_areas = control_areas
+        return grid
+
+
+def edit_grid_control(grid: TextGrid, box: ControlBox, measurer: CellMeasurer) -> bool:
+    """Write the lines of a text field again, after ``Page.edit_control``.
+
+    ``False`` when the field was not drawn (clipped away or hidden). Only the
+    cells of its content box change: brackets and background stay.
+    """
+    area = grid.control_areas.get(id(box))
+    if area is None:
+        return False
+    c0, r0, c1, r1, dc, dr = area
+    link = None
+    for row in grid.rows[max(0, r0) : max(0, r1)]:
+        for column in range(max(0, c0), min(c1, len(row))):
+            old = row[column]
+            link = link or old.link
+            row[column] = Cell(" ", bg=old.bg, link=old.link)
+    cw, ch = measurer.cell_width, measurer.cell_height
+    keys = [[0] * len(row) for row in grid.rows[: max(0, r1)]]
+    for line in box.lines:
+        for frag in line.fragments:
+            r = (round(frag.baseline / ch) + dr) - 1
+            if not (r0 <= r < r1) or frag.style["visibility"] != "visible":
+                continue
+            # The key row is scratch: a field is not part of a link.
+            _draw_text(
+                grid.rows,
+                keys,
+                grid.columns,
+                r,
+                round(frag.rect.x / cw) + dc,
+                frag.text,
+                _raw_fg_color(frag.style),
+                _bg_color(frag.style),
+                frag.style["font-weight"] >= 600,
+                frag.style["font-style"] in ("italic", "oblique"),
+                False,
+                False,
+                link,
+                0,
+                clip=(c0, r0, c1, r1),
+            )
+    return True

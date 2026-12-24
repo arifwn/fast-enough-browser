@@ -214,6 +214,7 @@ class TextGrid:
         "_cell_link_keys",
         "_link_urls",
         "columns",
+        "control_areas",
         "images",
         "rows",
         "truncated",
@@ -237,6 +238,11 @@ class TextGrid:
         self._link_urls = link_urls if link_urls is not None else {}
         self.truncated = truncated
         self.images: list[ImagePlacement] = list(images) if images is not None else []
+        # Where the text of each text field was drawn, by the ``id`` of its
+        # box: ``(column0, row0, column1, row1, columns moved, rows moved)``.
+        # ``TextBackend`` fills it, to write one field again without drawing
+        # the page.
+        self.control_areas: dict[int, tuple[int, int, int, int, int, int]] = {}
 
     def to_data(self, start: int = 0, stop: int | None = None) -> dict[str, Any]:
         """The rows ``start`` to ``stop`` as plain data (without the images).

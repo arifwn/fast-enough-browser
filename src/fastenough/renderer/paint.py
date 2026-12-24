@@ -52,6 +52,7 @@ from ._transforms import HIDDEN, box_matrix, has_transform
 from .boxes import (
     BlockBox,
     Box,
+    ControlBox,
     InlineBox,
     InlineBoxFragment,
     LineBox,
@@ -2159,6 +2160,7 @@ def paint_box_tree(
     resolution: float = 1.0,
     work: _Work | None = None,
     marks: bool = False,
+    control_spans: dict[int, tuple[int, int, Any]] | None = None,
 ) -> DisplayList:
     """Paint the laid-out box tree rooted at ``root`` into a :class:`DisplayList`.
 
@@ -2167,7 +2169,9 @@ def paint_box_tree(
     ``resolution`` in dppx between its resolutions. ``work``
     counts the boxes painted, and lines say that it is still working. With
     ``marks``, the list also holds the private marks ``renderer.hit`` reads,
-    which no backend draws.
+    which no backend draws. ``control_spans`` is filled, by the ``id`` of each
+    text field's box, with where its text is in the list and what
+    :func:`paint_control_lines` needs to paint it again.
     """
     # One pass, so that a <clipPath> with text that many elements refer to is
     # laid out once.
@@ -2181,7 +2185,26 @@ def paint_box_tree(
             resolution=resolution,
             work=work,
             marks=marks,
+            control_spans=control_spans,
         )
+
+
+def paint_control_lines(
+    box: BlockBox, measurer: TextMeasurer, decorations: Any
+) -> list[DisplayCommand]:
+    """The commands for the lines of a text field, as :func:`paint_box_tree`
+    wrote them at the place ``control_spans`` names."""
+    commands: list[DisplayCommand] = []
+    for line in box.lines:
+        _paint_line_resume(
+            commands,
+            line,
+            decorations,
+            measurer,
+            lambda style: (_text_color(style), _text_shadows(style)),
+            lambda style: _font_spec(style, measurer)[0],
+        )
+    return commands
 
 
 def _paint_box_tree(
@@ -2194,6 +2217,7 @@ def _paint_box_tree(
     resolution: float = 1.0,
     work: _Work | None = None,
     marks: bool = False,
+    control_spans: dict[int, tuple[int, int, Any]] | None = None,
 ) -> DisplayList:
     """:func:`paint_box_tree` inside its SVG text pass."""
     images = _ImageSource(
@@ -2384,6 +2408,13 @@ def _paint_box_tree(
         line_indices: list[int] | None = None,
     ) -> None:
         n_lines = len(line_indices) if line_indices is not None else len(lines)
+        field_start = -1
+        if (
+            control_spans is not None
+            and box.__class__ is ControlBox
+            and box.kind in ("text", "password", "textarea")
+        ):
+            field_start = len(commands)
         while line_idx < n_lines:
             if work is not None:
                 work.tick()
@@ -2436,6 +2467,12 @@ def _paint_box_tree(
             start_idx = 0
             painted_inline = None
             ibf_by_id = None
+        if field_start >= 0:
+            if len(commands) == field_start:
+                # A clip or transform with nothing in it is taken back, and the
+                # field's text must stay inside them once there is some.
+                commands.extend((PushClip(box.border_box), PopClip()))
+            control_spans[id(box)] = (field_start, len(commands), box_decs)
 
     if (
         root.has_stacking

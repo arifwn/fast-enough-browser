@@ -15,12 +15,16 @@ from fastenough.utils.resource import Resource, mime_essence
 from fastenough.utils.url import document_base_url, resolve_url
 
 from ._data_url import parse_data_url
+from ._edit import control_boxes, edit_control
 from .boxes import BlockBox, Box, InlineBox, ReplacedBox, build_box_tree
 from .display_list import (
     DisplayCommand,
     DisplayList,
     FillCanvas,
+    FillRect,
+    PopClip,
     PopTransform,
+    PushClip,
     PushTransform,
 )
 from .fonts.bitmap import BitmapFontMeasurer
@@ -34,7 +38,7 @@ from .fonts.web import (
     WebFontSource,
     _FontBudget,
 )
-from .geometry import Size
+from .geometry import Rect, Size
 from .hit import HitIndex, HitResult
 from .images import (
     Image,
@@ -45,7 +49,7 @@ from .images import (
 )
 from .images.decoder import BUILTIN_MIME_TYPES
 from .layout.block import layout_block_tree
-from .paint import paint_box_tree
+from .paint import paint_box_tree, paint_control_lines
 from .svg import SvgImage, is_svg_bytes, parse_svg_document
 from .terminal_safe import safe_text
 from .vector import Transform
@@ -415,6 +419,8 @@ class Page:
         "_author_sheets",
         "_caller_resolver",
         "_container_sizes",
+        "_control_boxes",
+        "_control_spans",
         "_display_lists",
         "_font_errors",
         "_hit_indexes",
@@ -488,6 +494,8 @@ class Page:
         self._layouts: dict[tuple[Any, float, bool, bool], BlockBox] = {}
         self._display_lists: dict[tuple[Any, float, bool], DisplayList] = {}
         self._hit_indexes: dict[tuple[Any, float, bool, bool], HitIndex] = {}
+        self._control_boxes: dict[int, dict[int, Any]] = {}
+        self._control_spans: dict[tuple[Any, float, bool], dict] = {}
         self._image_cache: dict[str, Image | SvgImage | None] = {}
         self._image_decoders = tuple(image_decoders)
         self._image_errors: dict[str, Exception] = {}
@@ -842,6 +850,7 @@ class Page:
             _font_progress(m, self._reporter),
         ):
             size = self.content_size(width=w, measurer=m, force_wrap=force_wrap)
+            spans: dict[int, tuple[int, int, Any]] = {}
             dl = paint_box_tree(
                 root,
                 Size(max(w, size.width), size.height),
@@ -850,9 +859,79 @@ class Page:
                 image_types=self._image_types(),
                 resolution=self.resolver_for_width(w).media.resolution,
                 work=work,
+                control_spans=spans,
             )
             self._display_lists[cache_key] = dl
+            self._control_spans[cache_key] = spans
         return dl
+
+    def edit_control(
+        self,
+        element: Any,
+        caret: int,
+        scroll: tuple[float, float] = (0.0, 0.0),
+        *,
+        width: float | None = None,
+        measurer: TextMeasurer | None = None,
+        force_wrap: bool = False,
+    ) -> tuple[Rect, tuple[float, float], Any, Rect | None] | None:
+        """Show the current value of a text field without laying out again.
+
+        Every cached layout and display list that holds the field is brought up
+        to date. ``caret`` is an index into the value and ``scroll`` what the
+        last call returned. For the layout named by ``width``, ``measurer``
+        and ``force_wrap`` it returns the caret in page coordinates, the
+        field's new scroll position, its box, and the rectangle of page
+        coordinates to draw again (``None`` if that is not known, as under a
+        transform), or ``None`` if that layout has no such field. Layout never
+        changes: a field's size does not depend on its
+        value. Styles that depend on the value, such as
+        ``:placeholder-shown``, stay as they were until the page is rebuilt.
+        """
+        _, _, wanted = self._cache_key(width, measurer, force_wrap)
+        result = None
+        for key, root in self._layouts.items():
+            m, w, wrap, _ = key
+            if not hasattr(m, "measure_width"):
+                continue
+            boxes = self._control_boxes.get(id(root))
+            if boxes is None:
+                boxes = self._control_boxes[id(root)] = control_boxes(root)
+            box = boxes.get(id(element))
+            if box is None:
+                continue
+            resolver = self._caller_resolver or self._resolver_for_layout(
+                w, self._legacy_bitmap_font_sizes or isinstance(m, CellMeasurer)
+            )
+            rect, new_scroll = edit_control(
+                box, resolver, m, caret, scroll, force_wrap=wrap
+            )
+            damage: Rect | None = None
+            if key[:3] == wanted:
+                result = rect, new_scroll, box, damage
+            display_key = key[:3]
+            spans = self._control_spans.get(display_key, {})
+            span = spans.get(id(box))
+            commands = self._display_lists.get(display_key)
+            if span is None or commands is None or not key[3]:
+                continue
+            start, end, decorations = span
+            new = paint_control_lines(box, m, decorations)
+            if key[:3] == wanted:
+                before = commands[:start]
+                if sum(type(c) is PushTransform for c in before) == sum(
+                    type(c) is PopTransform for c in before
+                ):
+                    result = rect, new_scroll, box, box.border_box
+            self._display_lists[display_key] = DisplayList(
+                [*commands[:start], *new, *commands[end:]]
+            )
+            shift = len(new) - (end - start)
+            for other, (a, b, d) in spans.items():
+                if a >= end:
+                    spans[other] = (a + shift, b + shift, d)
+            spans[id(box)] = (start, start + len(new), decorations)
+        return result
 
     def hit_index(
         self,
@@ -936,13 +1015,16 @@ class Page:
         *,
         scale: float = 1.0,
         overlay: Sequence[DisplayCommand] = (),
+        clip: Rect | None = None,
     ) -> None:
         """Lay out at ``target.width`` and draw onto ``target`` at ``(scroll_x, scroll_y)``.
 
         ``scale`` is device pixels per CSS pixel: the page is laid out at
         ``target.width / scale`` and drawn that many times larger. ``overlay``
         is drawn after the page's own commands, in page coordinates (see
-        :func:`~fastenough.renderer.hit.overlay_commands`).
+        :func:`~fastenough.renderer.hit.overlay_commands`). With ``clip``, a
+        rectangle of page coordinates, only that part of ``target`` is drawn
+        again over what it holds.
         """
         if scale <= 0.0:
             raise ValueError(f"scale must be positive, got {scale!r}")
@@ -964,6 +1046,16 @@ class Page:
                 ]
                 offset = (0.0, 0.0)
             dl = DisplayList(commands)
+        if clip is not None:
+            if scale != 1.0:
+                clip = Rect(
+                    (clip.x - scroll_x) * scale,
+                    (clip.y - scroll_y) * scale,
+                    clip.width * scale,
+                    clip.height * scale,
+                )
+            white = (255, 255, 255, 255)
+            dl = DisplayList([PushClip(clip), FillRect(clip, white), *dl, PopClip()])
         own_backend = getattr(type(target), "draw", None) is _raster_draw()
         previous_fonts = None
         measurer = self._effective_measurer(width, self.measurer)

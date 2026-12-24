@@ -39,6 +39,7 @@ from fastenough.renderer import (
     image_urls,
     overlay_commands,
 )
+from fastenough.renderer.backends.text import edit_grid_control
 from fastenough.utils.microsyntax import parse_non_negative_integer
 from fastenough.utils.progress import ProgressCancelled, ProgressEvent
 from fastenough.utils.resource import mime_charset, mime_essence
@@ -165,6 +166,19 @@ class PageSession:
         self._focus_shown = True
         self._pressed: Any = None
         self._carets: dict[int, int] = {}
+        # Text fields: how far their content is scrolled, those whose text in
+        # the layout is older than their value, and the caret of the focused
+        # one (page coordinates, its box).
+        self._field_scroll: dict[int, tuple[float, float]] = {}
+        self._stale: dict[int, Any] = {}
+        self._caret: tuple[Rect, Any] | None = None
+        self._follow_caret = False
+        # The layout and view the caret was found in.
+        self._caret_view: tuple[Any, ...] = ()
+        self._size: tuple[Any, tuple[float, float]] | None = None
+        # The last pixel frame, to draw only what changed onto it.
+        self._drawn: tuple[Any, Any] | None = None
+        self._damage: list[Rect] | None = []
         self._query = ""
         self._matches: list[Any] | None = None
         self._current = -1
@@ -282,6 +296,66 @@ class PageSession:
         self._page = None
         self._grid = None
         self._matches = None
+        self._stale.clear()
+        self._drawn = None
+        self._size = None
+
+    def _edited(self, element: Any) -> None:
+        """The value or the caret of a text field changed: no new layout."""
+        self._stale[id(element)] = element
+        self._follow_caret = True
+
+    def _update_fields(self) -> None:
+        """Bring the text of edited fields into the layout of the view, and
+        find the caret."""
+        focus = self._focus
+        page = self._ensure_page()
+        view_now = (page, self._mode, self._cell_options, self._width, focus)
+        if view_now != self._caret_view:
+            self._caret_view = view_now
+            self._caret = None
+            if _text_field(focus):
+                self._stale[id(focus)] = focus
+        if not self._stale:
+            return
+        with self._unfocused():
+            if self._mode == "cells":
+                columns, ascii, _, overflow = self._cell_options
+                grid = self._render_grid()
+                measurer = CellMeasurer(ascii=ascii)
+                view = {
+                    "width": columns * measurer.cell_width,
+                    "measurer": measurer,
+                    "force_wrap": overflow == "wrap",
+                }
+            else:
+                page.display_list(self._width)
+                grid = None
+                view = {"width": self._width}
+            for key, element in self._stale.items():
+                # A field that is not focused shows its beginning.
+                caret = self._editing(element)[1] if element is focus else 0
+                done = page.edit_control(
+                    element, caret, self._field_scroll.get(key, (0.0, 0.0)), **view
+                )
+                if done is None:
+                    continue
+                rect, scroll, box, damage = done
+                self._field_scroll[key] = scroll
+                if element is focus:
+                    self._caret = rect, box
+                if grid is not None:
+                    edit_grid_control(grid, box, view["measurer"])
+                elif damage is None:
+                    self._damage = None
+                elif self._damage is not None:
+                    self._damage.append(damage)
+        # Only the focused field has to be done again for the next frame.
+        self._stale.clear()
+        if self._follow_caret:
+            self._follow_caret = False
+            if self._caret is not None:
+                self._reveal(self._caret[0])
 
     def _set_view(self, mode: str, width: float, height: float) -> None:
         if (width, height) != (self._width, self._height):
@@ -319,9 +393,13 @@ class PageSession:
         if self._mode == "cells":
             grid = self._render_grid()
             return grid.width * 8.0, len(grid.rows) * 16.0
-        with self._unfocused():
-            size = self._ensure_page().content_size(self._width)
-        return size.width, size.height
+        page = self._ensure_page()
+        # Measuring walks the whole layout; editing a field changes none of it.
+        if self._size is None or self._size[0] != (page, self._width):
+            with self._unfocused():
+                size = page.content_size(self._width)
+            self._size = (page, self._width), (size.width, size.height)
+        return self._size[1]
 
     def _clamp_scroll(self, x: float, y: float) -> None:
         width, height = self._content_size()
@@ -377,6 +455,8 @@ class PageSession:
         """
         self._set_view("pixels", float(width), float(height))
         self._settle()
+        self._damage = []
+        self._update_fields()
         self._clamp_scroll(
             self._scroll_x if scroll_x is None else scroll_x,
             self._scroll_y if scroll_y is None else scroll_y,
@@ -392,17 +472,33 @@ class PageSession:
         pixel_height = max(1, round(rows * scale))
         if pixel_width * pixel_height > _MAX_PIXELS:
             raise ValueError(f"a frame of {pixel_width}x{pixel_height} is too large")
-        backend = RasterBackend(pixel_width, pixel_height)
         focus, others, current = self._overlays()
         page = self._ensure_page()
+        overlay = overlay_commands(focus, others, current)
+        key = (pixel_width, pixel_height, scale, x, y, tuple(overlay))
+        damage = self._damage
         with self._unfocused():
-            page.paint(
-                backend,
-                x,
-                y,
-                scale=scale,
-                overlay=overlay_commands(focus, others, current),
-            )
+            if self._drawn is not None and self._drawn[0] == key and damage is not None:
+                backend = self._drawn[1]
+                for rect in damage:
+                    page.paint(backend, x, y, scale=scale, overlay=overlay, clip=rect)
+            else:
+                damage = None
+                backend = RasterBackend(pixel_width, pixel_height)
+                page.paint(backend, x, y, scale=scale, overlay=overlay)
+        self._drawn = key, backend
+        self._damage = []
+        caret = None
+        if self._caret is not None:
+            rect = self._caret[0]
+            left, top = (rect.x - x) * scale, (rect.y - y) * scale
+            if 0 <= left < pixel_width and -rect.height * scale < top < pixel_height:
+                caret = [
+                    round(left),
+                    round(top),
+                    max(1, round(scale)),
+                    max(1, round(rect.height * scale)),
+                ]
         return {
             "width": pixel_width,
             "height": pixel_height,
@@ -412,6 +508,18 @@ class PageSession:
             "scroll_y": y,
             "content_width": content_width,
             "content_height": content_height,
+            "caret": caret,
+            "damage": None
+            if damage is None
+            else [
+                [
+                    math.floor((r.x - x) * scale),
+                    math.floor((r.y - y) * scale),
+                    math.ceil(r.width * scale) + 1,
+                    math.ceil(r.height * scale) + 1,
+                ]
+                for r in damage
+            ],
         }
 
     def frame_cells(
@@ -442,7 +550,9 @@ class PageSession:
         height = 16.0 * rows if rows else 720.0
         self._set_view("cells", columns * 8.0, height)
         self._settle()
-        if scroll_row is None:
+        following = self._follow_caret
+        self._update_fields()
+        if scroll_row is None or (following and self._caret is not None):
             scroll_row = round(self._scroll_y / 16.0)
         total = len(self._render_grid().rows)
         start = max(0, min(scroll_row, total - rows)) if rows else 0
@@ -453,9 +563,26 @@ class PageSession:
         _reverse(data["rows"], [*focus, *others, *current], start)
         data["scroll_row"] = start
         data["total_rows"] = total
+        data["caret"] = self._cell_caret(start, stop, columns)
         if graphics:
             data["images"], data["placements"] = self._placements(start, stop)
         return data
+
+    def _cell_caret(self, start: int, stop: int, columns: int) -> list[int] | None:
+        """``[row, column]`` of the caret in the frame."""
+        if self._caret is None:
+            return None
+        rect, box = self._caret
+        area = self._render_grid().control_areas.get(id(box))
+        if area is None:
+            return None
+        column = round(rect.x / 8.0) + area[4]
+        row = round(rect.y / 16.0) + area[5]
+        if not (area[1] <= row < area[3] and area[0] <= column <= area[2]):
+            return None
+        if not (start <= row < stop and 0 <= column < columns):
+            return None
+        return [row - start, column]
 
     def _placements(self, start: int, stop: int) -> tuple[list[Any], list[Any]]:
         numbers: dict[int, int] = {}
@@ -717,7 +844,7 @@ class PageSession:
             return self._reaction()
         forms.set_user_value(element, value[:caret] + string + value[caret:])
         self._carets[id(element)] = caret + len(string)
-        self._dirty()
+        self._edited(element)
         return self._reaction(changed=True)
 
     def focus_next(self) -> dict[str, Any]:
@@ -889,6 +1016,11 @@ class PageSession:
         return name == "summary"
 
     def _set_focus(self, element: Any, *, visible: bool = True) -> None:
+        before = self._focus
+        if before is not element and _text_field(before):
+            # A field shows its beginning again when it is left.
+            self._field_scroll.pop(id(before), None)
+            self._stale[id(before)] = before
         self._focus = element
         self._focus_shown = visible or _text_field(element)
         dom.set_focused_element(self.document, element, visible=self._focus_shown)
@@ -946,7 +1078,7 @@ class PageSession:
                 return self._reaction()
             forms.set_user_value(element, value[:start] + value[start + 1 :])
             self._carets[id(element)] = start
-            self._dirty()
+            self._edited(element)
             return self._reaction(changed=True)
         line = value.rfind("\n", 0, caret) + 1
         end = value.find("\n", caret)
@@ -971,7 +1103,8 @@ class PageSession:
         else:
             return self._reaction(handled=False)
         self._carets[id(element)] = max(0, min(caret, len(value)))
-        return self._reaction()
+        self._edited(element)
+        return self._reaction(changed=True)
 
     def _select_key(self, element: Any, name: str) -> dict[str, Any]:
         if forms.is_disabled(element):
