@@ -17,7 +17,8 @@ class Response:
 
     ``url`` is the final URL, after redirects, and ``url_list`` every URL
     that was asked, the first one first. An HTTP error status is a response
-    like any other; see :attr:`ok`.
+    like any other; see :attr:`ok`. ``from_cache`` says that the body came from
+    the cache, after a ``304`` too.
     """
 
     url: str
@@ -26,6 +27,7 @@ class Response:
     headers: Headers = field(default_factory=Headers)
     body: bytes = b""
     url_list: tuple[str, ...] = ()
+    from_cache: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "headers", Headers(self.headers))

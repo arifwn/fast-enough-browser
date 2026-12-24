@@ -6,6 +6,7 @@ The module runs in the browser process, never in a sandboxed engine process
 
 from __future__ import annotations
 
+from .cache import CacheKey, CacheStore, MemoryCache, StoredResponse
 from .context import FetchContext
 from .cookies import Cookie, CookieContext, CookieJar, CookieStore
 from .errors import (
@@ -34,6 +35,8 @@ __all__ = [
     "DEFAULT_MAX_BODY",
     "DEFAULT_USER_AGENT",
     "MAX_REDIRECTS",
+    "CacheKey",
+    "CacheStore",
     "Cookie",
     "CookieContext",
     "CookieJar",
@@ -43,12 +46,14 @@ __all__ = [
     "FetchTimeoutError",
     "HTTPStatusError",
     "Headers",
+    "MemoryCache",
     "NetworkError",
     "RefusedError",
     "Request",
     "Response",
     "SchemeHandler",
     "Session",
+    "StoredResponse",
     "TLSError",
     "Timeouts",
     "TooLargeError",

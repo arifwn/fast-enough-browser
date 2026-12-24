@@ -63,6 +63,7 @@ class ProgressEvent:
     ``parent`` is the ``id`` of the work it is nested in. ``done`` is set in
     ``step`` events, ``total`` when it is known, ``elapsed`` is the seconds
     since the start and ``error``, in ``end`` events, says why it failed.
+    ``cached`` says that a ``fetch`` was answered from the HTTP cache.
     """
 
     phase: str
@@ -74,6 +75,7 @@ class ProgressEvent:
     total: int | None = None
     elapsed: float = 0.0
     error: Exception | None = None
+    cached: bool = False
 
 
 class _Work:
@@ -93,6 +95,7 @@ class _Work:
         "_reporter",
         "_started",
         "_token",
+        "cached",
         "id",
         "is_open",
         "name",
@@ -115,6 +118,7 @@ class _Work:
         self.resource = resource
         self.total = total
         self.parent = parent
+        self.cached = False
         with _ids_lock:
             self.id = next(_ids)
         self.is_open = True
@@ -139,6 +143,7 @@ class _Work:
             self.total,
             0.0 if phase == "start" else self._elapsed,
             error,
+            self.cached,
         )
 
     def every(self, units: int) -> None:

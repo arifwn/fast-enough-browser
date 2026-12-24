@@ -17,6 +17,7 @@ _METHODS = frozenset({"DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"})
 # Fields that frame the message, which only net may write.
 _FRAMING = frozenset({"connection", "content-length", "host", "transfer-encoding"})
 _REDIRECT_MODES = ("follow", "error", "manual")
+_CACHE_MODES = ("default", "no-store", "reload", "no-cache")
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +54,10 @@ class Request:
     and ``document_url`` names the document that makes it: the one navigated
     from, or the top-level one of a subresource. Cookies depend on both (ADR
     0039). The default is an address typed by the user.
+
+    ``cache`` is ``"default"``, ``"no-store"`` (neither read nor written),
+    ``"reload"`` (from the network, then stored) or ``"no-cache"``
+    (revalidated first, unless fresh and ``immutable``).
     """
 
     url: str
@@ -64,6 +69,7 @@ class Request:
     max_body: int | None = None
     navigation: bool = True
     document_url: str | None = None
+    cache: str = "default"
 
     def __post_init__(self) -> None:
         if not isinstance(self.url, str):
@@ -85,5 +91,7 @@ class Request:
             object.__setattr__(self, "body", bytes(self.body))
         if self.redirect not in _REDIRECT_MODES:
             raise ValueError(f"redirect must be one of {_REDIRECT_MODES}")
+        if self.cache not in _CACHE_MODES:
+            raise ValueError(f"cache must be one of {_CACHE_MODES}")
         if self.max_body is not None and self.max_body < 0:
             raise ValueError("max_body must not be negative")

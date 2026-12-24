@@ -264,6 +264,11 @@ class HTTPScheme:
         }
         self._ssl_context = ssl_context
 
+    @property
+    def default_headers(self) -> dict[str, str]:
+        """What is sent unless the request says otherwise."""
+        return dict(self._defaults)
+
     def _tls(self) -> ssl.SSLContext:
         if self._ssl_context is None:
             self._ssl_context = ssl.create_default_context()

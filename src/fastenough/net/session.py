@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import ssl
+import time
 from collections.abc import Callable
 from dataclasses import replace
 
@@ -15,6 +16,20 @@ from fastenough.utils.url import resolve_url
 from ._dates import parse_date
 from ._psl import site_of
 from ._url import normalize_url, parse_http_url, scheme_of
+from .cache import (
+    CacheStore,
+    MemoryCache,
+    StoredResponse,
+    _cache_control,
+    _is_fresh,
+    _is_immutable,
+    _matches,
+    _refreshed,
+    _storable,
+    _validators,
+    _vary_values,
+    _without_cookies,
+)
 from .context import FetchContext
 from .cookies import CookieContext, CookieJar, CookieStore
 from .errors import (
@@ -23,6 +38,7 @@ from .errors import (
     RefusedError,
     TooManyRedirectsError,
 )
+from .headers import Headers
 from .request import DEFAULT_MAX_BODY, Request, Timeouts
 from .response import Response
 from .schemes.about import fetch_about, is_about_blank
@@ -45,6 +61,19 @@ MAX_REDIRECTS = 20
 
 _HTTP_SCHEMES = frozenset({"http", "https"})
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
+# A request with one of these is neither answered from the cache nor stored.
+_UNCACHED_HEADERS = frozenset(
+    {
+        "authorization",
+        "cookie",
+        "if-match",
+        "if-modified-since",
+        "if-none-match",
+        "if-range",
+        "if-unmodified-since",
+        "range",
+    }
+)
 # Fields that describe a body, dropped with it.
 _BODY_HEADERS = frozenset(
     {"content-encoding", "content-language", "content-location", "content-type"}
@@ -76,7 +105,10 @@ class Session:
     ``cookies`` is the :class:`~fastenough.net.CookieStore`: a new
     :class:`~fastenough.net.CookieJar` if left out, and ``None`` to send and
     store no cookies. Third-party cookies are neither sent nor stored unless
-    ``third_party_cookies`` is true (ADR 0039).
+    ``third_party_cookies`` is true (ADR 0039). ``cache`` is the
+    :class:`~fastenough.net.CacheStore`: a new
+    :class:`~fastenough.net.MemoryCache` if left out, ``None`` to store
+    nothing.
 
     ``fetch`` may run on several threads at once, if the registered handlers
     may. ``timeouts`` and ``max_body`` are the defaults for requests that do
@@ -93,13 +125,16 @@ class Session:
         max_body: int = DEFAULT_MAX_BODY,
         cookies: CookieStore | _Default | None = _DEFAULT,
         third_party_cookies: bool = False,
+        cache: CacheStore | _Default | None = _DEFAULT,
     ) -> None:
         self.timeouts = timeouts or Timeouts()
         self.max_body = max_body
         # An empty jar is false, so only identity tells what was passed.
         self.cookies = CookieJar() if isinstance(cookies, _Default) else cookies
         self.third_party_cookies = third_party_cookies
+        self.cache = MemoryCache() if isinstance(cache, _Default) else cache
         web = HTTPScheme(user_agent, DEFAULT_ACCEPT, accept_language, ssl_context)
+        self._default_headers = web.default_headers
         self._schemes: dict[str, SchemeHandler] = {
             "about": fetch_about,
             "data": fetch_data,
@@ -227,6 +262,8 @@ class Session:
                     break
                 request = following
                 url = request.url
+            if work is not None and response.from_cache:
+                work.cached = True
             if work is not None and response.body:
                 work.flush()
             return replace(response, url=url, url_list=tuple(urls))
@@ -243,31 +280,109 @@ class Session:
     def _exchange(
         self, handler: SchemeHandler, request: Request, context: FetchContext
     ) -> Response:
-        """One hop over HTTP, with the cookies of the jar.
+        """One hop over HTTP, with the cookies and the cache.
 
-        ``request`` itself is not changed: the ``Cookie`` header of this hop
-        must not go to the next one.
+        ``request`` itself is not changed: what is added for this hop, the
+        ``Cookie`` header and the conditions, must not go to the next one.
         """
-        jar = self.cookies
-        if jar is None:
-            return handler(request, context)
+        jar, cache = self.cookies, self.cache
         cookie_context = self._cookie_context(request)
         sent = request
-        if "cookie" not in request.headers:
+        if jar is not None and "cookie" not in request.headers:
             value = jar.cookie_header(request.url, cookie_context)
             if value is not None:
-                fields = [*request.headers.multi_items(), ("Cookie", value)]
-                sent = replace(request, headers=fields)
-        response = handler(sent, context)
-        received = response.headers.get_all("set-cookie")
-        if received:
-            date = response.headers.get("date")
-            jar.set_cookies(
-                request.url,
-                received,
-                cookie_context,
-                server_time=None if date is None else parse_date(date),
+                sent = _with_headers(request, [("Cookie", value)])
+
+        def network(outgoing: Request) -> Response:
+            response = handler(outgoing, context)
+            received = response.headers.get_all("set-cookie")
+            if jar is not None and received:
+                date = response.headers.get("date")
+                jar.set_cookies(
+                    request.url,
+                    received,
+                    cookie_context,
+                    server_time=None if date is None else parse_date(date),
+                )
+            return response
+
+        if cache is None:
+            return network(sent)
+        url = request.url.partition("#")[0]
+        if request.method not in _SAFE_METHODS:
+            response = network(sent)
+            if response.status < 400:
+                _invalidate(cache, url, response.headers)
+            return response
+        control = _cache_control(request.headers)
+        if (
+            request.method != "GET"
+            or request.cache == "no-store"
+            or "no-store" in control
+            or not _UNCACHED_HEADERS.isdisjoint(request.headers)
+        ):
+            return network(sent)
+
+        key = (cookie_context.top_level_site or "", url)
+        # What the server saw, or would see: ``Vary`` speaks of these.
+        fields = Headers(
+            (name, value)
+            for name, value in self._default_headers.items()
+            if name not in sent.headers
+        )
+        effective = Headers([*fields.multi_items(), *sent.headers.multi_items()])
+        entry = None if request.cache == "reload" else cache.get(key)
+        if entry is not None and not (
+            _matches(entry, effective)
+            and (entry.body_read or request.redirect != "manual")
+        ):
+            entry = None
+        if entry is not None:
+            forced = request.cache == "no-cache" or "no-cache" in control
+            if _is_fresh(entry, time.time()) and (not forced or _is_immutable(entry)):
+                return _from_cache(request.url, entry)
+            conditions = _validators(entry)
+            if conditions:
+                sent = _with_headers(sent, conditions)
+            else:
+                entry = None
+
+        request_time = time.time()
+        response = network(sent)
+        response_time = time.time()
+        if entry is not None and response.status == 304:
+            entry = _refreshed(
+                entry,
+                _without_cookies(response.headers),
+                request_time,
+                response_time,
             )
+            entry = replace(entry, vary=_vary_values(entry.headers, effective))
+            if _storable(entry):
+                cache.put(key, entry)
+            else:
+                cache.remove(key)
+            return _from_cache(request.url, entry)
+        headers = _without_cookies(response.headers)
+        stored = StoredResponse(
+            response.status,
+            response.status_text,
+            headers,
+            response.body,
+            request_time,
+            response_time,
+            vary=_vary_values(headers, effective),
+            body_read=not (
+                response.status in REDIRECT_STATUSES
+                and "location" in headers
+                and request.redirect != "manual"
+            ),
+        )
+        # A body over the request's limit fails the fetch, so it is not kept.
+        if len(response.body) <= context.max_body and _storable(stored):
+            cache.put(key, stored)
+        else:
+            cache.remove(key)
         return response
 
     def _cookie_context(self, request: Request) -> CookieContext:
@@ -289,6 +404,35 @@ class Session:
                 not (request.navigation or same or self.third_party_cookies)
             ),
         )
+
+
+def _with_headers(request: Request, fields: list[tuple[str, str]]) -> Request:
+    return replace(request, headers=[*request.headers.multi_items(), *fields])
+
+
+def _from_cache(url: str, entry: StoredResponse) -> Response:
+    return Response(
+        url,
+        status=entry.status,
+        status_text=entry.status_text,
+        headers=entry.headers,
+        body=entry.body,
+        from_cache=True,
+    )
+
+
+def _invalidate(cache: CacheStore, url: str, headers: Headers) -> None:
+    """Forget what a successful unsafe request may have changed (RFC 9111 §4.4)."""
+    cache.remove_url(url)
+    origin = parse_http_url(url).origin
+    for name in ("location", "content-location"):
+        for value in headers.get_all(name):
+            try:
+                other = normalize_url(resolve_url(url, value)).partition("#")[0]
+                if parse_http_url(other).origin == origin:
+                    cache.remove_url(other)
+            except (NetworkError, ValueError):
+                pass
 
 
 def _redirect(request: Request, response: Response, redirects: int) -> Request | None:
