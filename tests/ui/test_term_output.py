@@ -1,0 +1,196 @@
+"""Frames and the screen, checked through a pseudo-terminal."""
+
+import os
+import signal
+import subprocess
+import sys
+import textwrap
+
+import pytest
+
+from fastenough.ui.term.output import PLAIN, Frame, Screen, Style, graphemes, sgr
+
+
+def test_graphemes():
+    assert graphemes("ab") == ["a", "b"]
+    assert graphemes("e\u0301x") == ["e\u0301", "x"]
+    family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+    assert graphemes(family + "!") == [family, "!"]
+    flags = "\U0001f1ee\U0001f1e9\U0001f1ef\U0001f1f5"
+    assert graphemes(flags) == [flags[:2], flags[2:]]
+    assert graphemes("\U0001f44d\U0001f3fd") == ["\U0001f44d\U0001f3fd"]
+    assert max(map(len, graphemes("a" + "\u0301" * 1000))) <= 32
+
+
+def test_frame_wide_characters_and_clipping():
+    frame = Frame(2, 6)
+    assert frame.put(0, 0, "a\u4e2db") == 4
+    assert frame.text(0) == "a\u4e2db  "
+    frame.put(0, 2, "x")  # cuts the wide character's right half
+    assert frame.text(0) == "a xb  "
+    frame.put(1, 0, "\u4e2d\u4e2d")
+    frame.put(1, 1, "y")
+    assert frame.text(1) == " y\u4e2d  "
+    assert frame.put(0, 4, "\u4e2d\u4e2d") == 6
+    assert frame.put(0, 5, "\u4e2d") == 5  # does not fit
+    frame.put(0, 0, "abcdef", width=2)
+    assert frame.text(0).startswith("abx")
+    frame.put(0, -2, "12345")
+    assert frame.text(0).startswith("345")
+    frame.put(5, 0, "outside")
+    frame.fill(0, 0, 9, 99, PLAIN, ".")
+    assert frame.text(0) == "......"
+
+
+def test_frame_replaces_controls():
+    frame = Frame(1, 20)
+    frame.put(0, 0, "a\x1b]52;c\x07\u202eb\x9bc\n")
+    text = frame.text(0)
+    assert not any(c in text for c in "\x1b\x07\x9b\n\u202e")
+    assert text.startswith("a\ufffd]52;c\ufffdb\ufffdc")
+
+
+@pytest.mark.parametrize(
+    ("depth", "expected"),
+    [
+        ("truecolor", "\x1b[0;1;7;38;2;255;0;0;48;2;0;0;0m"),
+        ("256", "\x1b[0;1;7;38;5;196;48;5;16m"),
+        ("16", "\x1b[0;1;7;91;40m"),
+        ("none", "\x1b[0;1;7m"),
+    ],
+)
+def test_sgr_depths(depth, expected):
+    style = Style(fg=(255, 0, 0), bg=(0, 0, 0), bold=True, reverse=True)
+    assert sgr(style, depth) == expected
+
+
+def test_enter_and_leave_restore_the_terminal(pty):
+    before = pty.attributes()
+    with Screen(pty.slave, mouse_motion=True, kitty_keyboard=True):
+        raw = pty.attributes()
+        assert raw != before
+        pty.read()
+        entered = pty.data
+    pty.read()
+    left = pty.data[len(entered) :]
+    for sequence in (b"?1049h", b"?25l", b">1u", b"?1003h", b"?1006h", b"?2004h"):
+        assert b"\x1b[" + sequence in entered
+    assert b"\x1b[?1004h" in entered
+    for sequence in (b"?1049l", b"?25h", b"<u", b"?1003l", b"?1006l", b"?2004l"):
+        assert b"\x1b[" + sequence in left
+    assert b"\x1b[?1004l" in left
+    assert b"\x1b[?7h" in left
+    assert pty.attributes() == before
+
+
+def test_exception_restores_the_terminal(pty):
+    before = pty.attributes()
+    with pytest.raises(KeyError), Screen(pty.slave):
+        raise KeyError("boom")
+    pty.read()
+    assert b"\x1b[?1049l" in pty.data
+    assert pty.attributes() == before
+
+
+def test_only_changed_lines_are_written(pty):
+    with Screen(pty.slave, synchronized=True) as screen:
+        assert screen.size() == (10, 40)
+        frame = Frame(*screen.size())
+        frame.put(0, 0, "first")
+        frame.put(1, 0, "second", Style(bold=True))
+        pty.read()
+        screen.draw(frame)
+        out = pty.read()
+        assert out.startswith(b"\x1b[?2026h")
+        assert out.endswith(b"\x1b[?2026l")
+        assert b"first" in out
+        assert b"\x1b[0;1msecond" in out
+
+        screen.draw(frame)
+        assert pty.read() == b""
+
+        frame.put(1, 0, "SECOND")
+        screen.draw(frame, cursor=(2, 3))
+        out = pty.read()
+        assert b"SECOND" in out
+        assert b"first" not in out
+        assert b"\x1b[3;4H\x1b[?25h" in out
+
+        screen.draw(frame)  # only the cursor changed: it is hidden
+        assert b"\x1b[?25l" in pty.read()
+
+        screen.invalidate()
+        screen.draw(frame)
+        assert b"first" in pty.read()
+
+
+def test_wide_characters_are_placed_by_column(pty):
+    with Screen(pty.slave) as screen:
+        frame = Frame(*screen.size())
+        frame.put(0, 0, "\u4e2dx")
+        screen.draw(frame)
+        assert "\u4e2d\x1b[3Gx".encode() in pty.read()
+
+
+def test_bad_depth():
+    with pytest.raises(ValueError, match="depth"):
+        Screen(1, depth="24")
+
+
+CHILD = """
+    import sys
+    from fastenough.ui.loop import EventLoop
+    from fastenough.ui.term.output import Frame, Screen
+
+    with EventLoop() as loop, Screen(1, 0) as screen:
+        def paint(*size):
+            frame = Frame(*screen.size())
+            frame.put(0, 0, "size %dx%d" % (frame.rows, frame.columns))
+            screen.draw(frame)
+
+        screen.attach(loop, on_resize=paint, on_repaint=paint)
+        loop.call_later(30, loop.stop)
+        paint()
+        loop.run()
+"""
+
+
+@pytest.fixture
+def child(pty):
+    """The script above on the pseudo-terminal, in its own process group."""
+    process = subprocess.Popen(
+        [sys.executable, "-c", textwrap.dedent(CHILD)],
+        stdin=pty.slave,
+        stdout=pty.slave,
+        process_group=0,
+    )
+    yield process
+    if process.poll() is None:
+        process.kill()
+    process.wait()
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGTSTP"), reason="POSIX job control")
+def test_signals(pty, child):
+    before = pty.attributes()
+    end = pty.read_until(b"size 10x40")
+    raw = pty.attributes()
+
+    pty.resize(12, 50)
+    child.send_signal(signal.SIGWINCH)
+    end = pty.read_until(b"size 12x50", start=end)
+
+    child.send_signal(signal.SIGTSTP)
+    end = pty.read_until(b"\x1b[?1049l", start=end)
+    _, status = os.waitpid(child.pid, os.WUNTRACED)
+    assert os.WIFSTOPPED(status)
+    assert pty.attributes() == before
+    child.send_signal(signal.SIGCONT)
+    end = pty.read_until(b"\x1b[?1049h", start=end)
+    end = pty.read_until(b"size 12x50", start=end)
+    assert pty.attributes() == raw
+
+    child.send_signal(signal.SIGTERM)
+    pty.read_until(b"\x1b[?1049l", start=end)
+    assert child.wait(timeout=10) == 0
+    assert pty.attributes() == before
