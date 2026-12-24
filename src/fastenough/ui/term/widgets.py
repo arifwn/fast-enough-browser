@@ -89,7 +89,15 @@ def grid_cells(row: Iterable[Cell]) -> list[tuple[str, Style]]:
     styles: dict[tuple, Style] = {}
     cells = []
     for cell in row:
-        key = (cell.fg, cell.bg, cell.bold, cell.italic, cell.underline, cell.strike)
+        key = (
+            cell.fg,
+            cell.bg,
+            cell.bold,
+            cell.italic,
+            cell.underline,
+            cell.strike,
+            cell.reverse,
+        )
         style = styles.get(key)
         if style is None:
             style = styles[key] = Style(
@@ -99,6 +107,7 @@ def grid_cells(row: Iterable[Cell]) -> list[tuple[str, Style]]:
                 italic=cell.italic,
                 underline=cell.underline,
                 strike=cell.strike,
+                reverse=cell.reverse,
             )
         cells.append((cell.char, style))
     return cells

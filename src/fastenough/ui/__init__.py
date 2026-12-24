@@ -13,6 +13,7 @@ Every shell module provides two functions:
     for missing toolkits name the extra to install.
 ``run(url: str | None) -> int``
     Start the browser, optionally opening ``url``, and return an exit status.
+    With ``--no-sandbox`` it is called with ``no_sandbox=True``.
     It raises ``ShellStartupError`` if it fails before entering its event
     loop, and the launcher then falls back to the next shell.
 """
@@ -106,7 +107,11 @@ def probe_shells(platform: str = sys.platform) -> list[tuple[str, str | None]]:
 
 
 def launch(
-    url: str | None = None, name: str | None = None, platform: str = sys.platform
+    url: str | None = None,
+    name: str | None = None,
+    platform: str = sys.platform,
+    *,
+    no_sandbox: bool = False,
 ) -> int:
     """Run the browser and return its exit status.
 
@@ -115,13 +120,14 @@ def launch(
     when one raises ``ShellStartupError``. Raise ``ShellUnavailableError`` when
     no shell could start.
     """
+    options = {"no_sandbox": True} if no_sandbox else {}
     candidates = (name,) if name else default_shells(platform)
     reasons = []
     for index, candidate in enumerate(candidates):
         reason = probe(candidate)
         if reason is None:
             try:
-                return load_shell(candidate).run(url)
+                return load_shell(candidate).run(url, **options)
             except ShellStartupError as exc:
                 reason = f"failed to start: {exc}"
                 if index + 1 < len(candidates):

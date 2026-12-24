@@ -66,10 +66,10 @@ def test_list_shells(monkeypatch, capsys, fake_launch):
 
 
 def test_unimplemented_shell_says_so(monkeypatch, capsys):
-    monkeypatch.setattr(ui.load_shell("terminal"), "probe", lambda: None)
+    monkeypatch.setattr(ui.load_shell("windows"), "probe", lambda: None)
 
-    assert browser.main(["--shell", "terminal"]) == 1
-    assert "terminal shell is not implemented yet" in capsys.readouterr().err
+    assert browser.main(["--shell", "windows"]) == 1
+    assert "windows shell is not implemented yet" in capsys.readouterr().err
 
 
 def test_list_shells_runs_for_real(capsys):

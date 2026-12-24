@@ -225,7 +225,6 @@ def test_screenshot_that_cannot_be_written(capsys, page, tmp_path):
         ["--dump", "--width", "10", "x"],
         ["--screenshot", "f", "--columns", "10", "x"],
         ["--columns", "10", "x"],
-        ["--no-sandbox", "x"],
         ["--dump", "--shell", "terminal", "x"],
         ["--dump", "--columns", "0", "x"],
     ],

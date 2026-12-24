@@ -22,7 +22,12 @@ def _positive(text: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """Run the browser and return its exit status."""
-    parser = argparse.ArgumentParser(description="A web browser written in Python.")
+    parser = argparse.ArgumentParser(
+        description="A web browser written in Python.",
+        epilog="In the terminal shell: g edits the address, Tab moves between links, "
+        "Enter follows, Backspace goes back, / finds, q quits; press ? or F1 for "
+        "all the keys.",
+    )
     parser.add_argument("url", nargs="?", help="page to open")
     parser.add_argument(
         "--shell",
@@ -82,7 +87,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--no-sandbox",
         action="store_true",
-        help="--dump/--screenshot: render in this process, unprotected",
+        help="render pages in this process, unprotected",
     )
     args = parser.parse_args(argv)
 
@@ -90,7 +95,6 @@ def main(argv: list[str] | None = None) -> int:
     for flags, wanted, applies in (
         (("columns", "color", "images"), "--dump", args.dump),
         (("width", "height", "full_page"), "--screenshot", args.screenshot),
-        (("no_sandbox",), "--dump or --screenshot", headless),
     ):
         for flag in flags:
             if not applies and getattr(args, flag) not in (None, False):
@@ -123,6 +127,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
-        return ui.launch(args.url, args.shell)
+        options = {"no_sandbox": True} if args.no_sandbox else {}
+        return ui.launch(args.url, args.shell, **options)
     except ui.ShellUnavailableError as exc:
         parser.exit(2, f"{parser.prog}: error: {exc}\n")

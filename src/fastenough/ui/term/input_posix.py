@@ -9,6 +9,8 @@ status flags, which a shell shares, are left alone. Resizes arrive as
 from __future__ import annotations
 
 import os
+import select
+import time
 from collections.abc import Callable
 
 from ..loop import EventLoop, Timer
@@ -40,6 +42,31 @@ class PosixInput:
         self.decoder = Decoder() if decoder is None else decoder
         self._timer: Timer | None = None
         self._active = False
+        self._polled_data = 0.0
+
+    def poll(self) -> list[Event]:
+        """What has been typed, for code that runs long without the loop.
+
+        The events are returned, not delivered to ``on_event``.
+        """
+        if not self._active:
+            return []
+        if not select.select([self.fd], [], [], 0)[0]:
+            # A lone Escape: nothing came after it for long enough.
+            timeout = self.decoder.timeout
+            if timeout is None or time.monotonic() - self._polled_data < timeout:
+                return []
+            self._disarm()
+            return self.decoder.flush()
+        try:
+            data = os.read(self.fd, 4096)
+        except OSError:
+            return []
+        self._polled_data = time.monotonic()
+        self._disarm()
+        events = self.decoder.feed(data)
+        self._arm()
+        return events
 
     def start(self) -> None:
         self._active = True
