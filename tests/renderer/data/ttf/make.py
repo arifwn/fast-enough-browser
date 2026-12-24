@@ -713,9 +713,17 @@ def build_cff(
     charset_format: int = 0,
     font_matrix: "Sequence[str] | None" = None,
     off_size: "int | None" = None,
+    fds: "Sequence[Sequence[bytes]] | None" = None,
+    fd_matrix: "Sequence[str] | None" = None,
+    fd_select: "bytes | None" = None,
 ) -> bytes:
-    """Build a name-keyed CFF table. ``charset`` holds the SIDs of glyphs 1.."""
+    """Build a CFF table. ``charset`` holds the SIDs (or CIDs) of glyphs 1..
+
+    ``fds`` makes it CID-keyed: one list of local subroutines per font DICT,
+    with ``fd_select`` the raw FDSelect (every glyph in DICT 0 by default).
+    """
     num_glyphs = len(charstrings)
+    cid = fds is not None
     if charset is None:
         charset = range(1, num_glyphs)
     if charset_format == 0:
@@ -725,44 +733,91 @@ def build_cff(
         charset_data = bytes((charset_format,)) + b"".join(
             struct.pack(size, sid, 0) for sid in charset
         )
+    if cid and fd_select is None:
+        fd_select = build_fd_select3([(0, 0)], num_glyphs)
+    elif not cid:
+        fd_select = b""
     header = bytes((1, 0, 4, 4))
     names = build_index([b"Test"])
     strings = build_index([])
     global_subrs = build_index(gsubrs, off_size)
     glyph_index = build_index(charstrings, off_size)
-    local_subrs = build_index(subrs, off_size) if subrs else b""
-    private = dict_int(6) + bytes((19,)) if subrs else b""
 
-    def top_dict(charset_at: int, glyphs_at: int, private_at: int) -> bytes:
-        out = dict_int(charset_at) + bytes((15,))
+    def matrix(values: "Sequence[str] | None") -> bytes:
+        if values is None:
+            return b""
+        return b"".join(map(dict_real, values)) + bytes((12, 7))
+
+    def private_block(local: Sequence[bytes]) -> "tuple[bytes, bytes]":
+        if not local:
+            return b"", b""
+        return dict_int(6) + bytes((19,)), build_index(local, off_size)
+
+    def top_dict(charset_at: int, glyphs_at: int, extra: bytes) -> bytes:
+        ros = b""
+        if cid:
+            ros = dict_int(391) + dict_int(392) + dict_int(0) + bytes((12, 30))
+        out = ros + dict_int(charset_at) + bytes((15,))
         out += dict_int(glyphs_at) + bytes((17,))
-        out += dict_int(len(private)) + dict_int(private_at) + bytes((18,))
-        if font_matrix is not None:
-            out += b"".join(map(dict_real, font_matrix)) + bytes((12, 7))
-        return out
+        return out + extra + matrix(font_matrix)
 
+    def private_entry(size: int, at: int) -> bytes:
+        return dict_int(size) + dict_int(at) + bytes((18,))
+
+    def cid_entries(select_at: int, array_at: int) -> bytes:
+        return (
+            dict_int(array_at) + bytes((12, 36)) + dict_int(select_at) + bytes((12, 37))
+        )
+
+    empty = cid_entries(0, 0) if cid else private_entry(0, 0)
     start = (
         len(header)
         + len(names)
-        + len(build_index([top_dict(0, 0, 0)]))
+        + len(build_index([top_dict(0, 0, empty)]))
         + len(strings)
         + len(global_subrs)
     )
-    glyphs_at = start + len(charset_data)
-    private_at = glyphs_at + len(glyph_index)
+    select_at = start + len(charset_data)
+    glyphs_at = select_at + len(fd_select)
+    at = glyphs_at + len(glyph_index)
+    blocks = [private_block(local) for local in (fds if cid else [subrs])]
+    if not cid:
+        private, local_subrs = blocks[0]
+        extra = private_entry(len(private), at)
+        tail = private + local_subrs
+    else:
+
+        def font_dict(size: int, offset: int) -> bytes:
+            return private_entry(size, offset) + matrix(fd_matrix)
+
+        fd_array_size = len(build_index([font_dict(0, 0) for _ in blocks]))
+        offset = at + fd_array_size
+        dicts = []
+        for private, local_subrs in blocks:
+            dicts.append(font_dict(len(private), offset))
+            offset += len(private) + len(local_subrs)
+        extra = cid_entries(select_at, at)
+        tail = build_index(dicts) + b"".join(p + q for p, q in blocks)
     return b"".join(
         (
             header,
             names,
-            build_index([top_dict(start, glyphs_at, private_at)]),
+            build_index([top_dict(start, glyphs_at, extra)]),
             strings,
             global_subrs,
             charset_data,
+            fd_select,
             glyph_index,
-            private,
-            local_subrs,
+            tail,
         )
     )
+
+
+def build_fd_select3(ranges: "Sequence[tuple[int, int]]", sentinel: int) -> bytes:
+    """FDSelect format 3 from ``(first_glyph, font_dict)`` pairs."""
+    out = struct.pack(">BH", 3, len(ranges))
+    out += b"".join(struct.pack(">HB", first, fd) for first, fd in ranges)
+    return out + struct.pack(">H", sentinel)
 
 
 def build_otf(

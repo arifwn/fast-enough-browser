@@ -77,17 +77,13 @@ def _directory(
         offset = struct.unpack(">I", _read(file, 12 + index * 4, 4, length))[0]
         head = _read(file, offset, 12, length)
         magic = head[:4]
-    if magic == b"OTTO":
-        raise FontError("CFF/OpenType ('OTTO') fonts are not supported")
     if magic == b"wOFF":
         header = _read(file, 0, 44, length)
         _, flavor, declared, count, reserved, _, _, _, mo, ml, mu, po, pl = (
             struct.unpack(">4sIIHHIHHIIIII", header)
         )
-        if flavor == 0x4F54544F:
-            raise FontError("CFF/OpenType ('OTTO') fonts are not supported")
         if (
-            flavor not in (0x10000, 0x74727565)
+            flavor not in (0x10000, 0x74727565, 0x4F54544F)
             or declared != length
             or reserved
             or not 0 < count < 4096
@@ -119,7 +115,7 @@ def _directory(
         if any(a[1] > b[0] for a, b in itertools.pairwise(spans)):
             raise FontError("overlapping WOFF blocks")
         return entries, 1
-    if magic not in (b"\x00\x01\x00\x00", b"true"):
+    if magic not in (b"\x00\x01\x00\x00", b"true", b"OTTO"):
         raise FontError("unsupported sfnt version")
     count = struct.unpack_from(">H", head, 4)[0]
     if not 0 < count < 4096:
@@ -230,7 +226,9 @@ class _SystemFace:
                 with self.path.open("rb") as file:
                     length = os.fstat(file.fileno()).st_size
                     entries, _ = _directory(file, self.index, length)
-                    glyphs = parse_maxp(_table(file, entries, b"maxp", length))
+                    glyphs = parse_maxp(
+                        _table(file, entries, b"maxp", length), cff=True
+                    )
                     self._cmap = parse_cmap(
                         _table(file, entries, b"cmap", length), glyphs
                     )
@@ -321,6 +319,13 @@ class SystemFontSource:
                                             if index:
                                                 records, _ = _directory(
                                                     file, index, length
+                                                )
+                                            if b"CFF2" in records and not (
+                                                {b"CFF ", b"glyf"} & records.keys()
+                                            ):
+                                                raise FontError(
+                                                    "CFF2 (variable) fonts are "
+                                                    "not supported"
                                                 )
                                             names = _names(
                                                 _table(file, records, b"name", length)

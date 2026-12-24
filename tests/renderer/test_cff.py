@@ -3,21 +3,27 @@
 from __future__ import annotations
 
 import importlib.util
+import struct
 from pathlib import Path as FilePath
 
 import pytest
 
+from fastenough import dom
 from fastenough.renderer import (
     DisplayList,
     DrawText,
     FontError,
+    Page,
     RasterBackend,
+    SystemFontSource,
     TrueTypeFont,
     TrueTypeMeasurer,
     VectorFont,
     parse_truetype,
 )
 from fastenough.renderer.geometry import Point
+from fastenough.utils import progress
+from fastenough.utils.progress import ProgressCancelled
 
 _spec = importlib.util.spec_from_file_location(
     "_cff_make", FilePath(__file__).parent / "data" / "ttf" / "make.py"
@@ -325,3 +331,233 @@ def test_collection_and_raster() -> None:
         backend = RasterBackend(300, 120, background=(255, 255, 255, 255))
         backend.draw(DisplayList([command]))
         assert 0 in backend.rgba
+
+
+@pytest.mark.parametrize(
+    "fd_select",
+    [bytes((0, 0, 0, 1)), _make.build_fd_select3([(0, 0), (2, 1)], 3)],
+)
+def test_cid_font_uses_each_font_dicts_subroutines(fd_select: bytes) -> None:
+    call = cs(0, 0, "rmoveto", -107, "callsubr", "endchar")
+    fds = [[cs(10, 0, "rlineto", "return")], [cs(0, 20, "rlineto", "return")]]
+    font = _font(call, call, fds=fds, fd_select=fd_select)
+    assert list(font.glyph_path(1).segments())[1] == ("L", (10.0, 0.0))
+    assert list(font.glyph_path(2).segments())[1] == ("L", (0.0, 20.0))
+
+
+@pytest.mark.parametrize(
+    ("fd_matrix", "top", "expected"),
+    [
+        (None, None, (10.0, 20.0)),
+        (["0.002", "0", "0", "0.002", "0", "0"], None, (20.0, 40.0)),
+        (None, ["0.002", "0", "0", "0.002", "0", "0"], (20.0, 40.0)),
+        (
+            ["0.001", "0", "0", "0.001", "0", "0"],
+            ["2", "0", "0", "3", "0", "0"],
+            (20.0, 60.0),
+        ),
+    ],
+)
+def test_cid_font_matrices(fd_matrix, top, expected) -> None:
+    glyph = cs(10, 20, "rmoveto", 1, 1, "rlineto", "endchar")
+    segments = _segments(glyph, fds=[[]], fd_matrix=fd_matrix, font_matrix=top)
+    assert segments[0] == ("M", expected)
+
+
+@pytest.mark.parametrize(
+    ("fd_select", "match"),
+    [
+        (bytes((1,)), "format"),
+        (_make.build_fd_select3([], 2), "truncated"),
+        (_make.build_fd_select3([(0, 0), (1, 0), (1, 0)], 2), "order"),
+        (_make.build_fd_select3([(1, 0)], 2), "cover"),
+        (_make.build_fd_select3([(0, 0)], 5), "cover"),
+    ],
+)
+def test_bad_fd_select(fd_select: bytes, match: str) -> None:
+    with pytest.raises(FontError, match=match):
+        _font(cs("endchar"), fds=[[]], fd_select=fd_select)
+
+
+@pytest.mark.parametrize("fmt", [0, 3])
+def test_missing_font_dict(fmt: int) -> None:
+    ranges = _make.build_fd_select3([(0, 0), (1, 9)], 2)
+    select = bytes((0, 0, 9)) if fmt == 0 else ranges
+    font = _font(cs("endchar"), fds=[[]], fd_select=select)
+    with pytest.raises(FontError, match="missing font DICT"):
+        font.glyph_path(1)
+
+
+#: StandardEncoding 65 is "A" (SID 34) and 194 is "acute" (SID 125).
+_BASE = cs(0, 0, "rmoveto", 100, 0, "rlineto", "endchar")
+_ACCENT = cs(400, 10, 10, "rmoveto", 5, 5, "rlineto", "endchar")
+
+
+@pytest.mark.parametrize("charset_format", [0, 1, 2])
+@pytest.mark.parametrize("width", [(), (500,)])
+def test_seac(charset_format: int, width: tuple) -> None:
+    accented = cs(*width, 30, 700, 65, 194, "endchar")
+    segments = _segments(
+        accented,
+        _BASE,
+        _ACCENT,
+        charset=[1, 34, 125],
+        charset_format=charset_format,
+    )
+    assert segments == [
+        ("M", (0.0, 0.0)),
+        ("L", (100.0, 0.0)),
+        ("Z", ()),
+        ("M", (40.0, 710.0)),
+        ("L", (45.0, 715.0)),
+        ("Z", ()),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("accented", "options", "match"),
+    [
+        (cs(0, 0, 66, 194, "endchar"), {}, "missing glyph"),
+        (cs(0, 0, 9, 194, "endchar"), {}, "missing glyph"),
+        (cs(0, 0, 34, 194, "endchar"), {}, "missing glyph"),
+        (cs(0, 0, 65, 34, "endchar"), {}, "missing glyph"),
+        (cs(0, 0, 65, 65, "endchar"), {"fds": [[]]}, "CID"),
+    ],
+)
+def test_bad_seac(accented: bytes, options: dict, match: str) -> None:
+    font = _font(accented, _BASE, _ACCENT, charset=[1, 34, 125], **options)
+    with pytest.raises(FontError, match=match):
+        font.glyph_path(1)
+
+
+def test_seac_cannot_nest() -> None:
+    accented = cs(0, 0, 65, 194, "endchar")
+    font = _font(accented, accented, _ACCENT, charset=[1, 34, 125])
+    with pytest.raises(FontError, match="nest"):
+        font.glyph_path(1)
+
+
+def _woff(sfnt: bytes) -> bytes:
+    """An uncompressed WOFF 1 container."""
+    count = int.from_bytes(sfnt[4:6])
+    directory, payload = b"", b""
+    for i in range(count):
+        tag, checksum, offset, length = struct.unpack_from(">4sIII", sfnt, 12 + i * 16)
+        at = 44 + count * 20 + len(payload)
+        directory += struct.pack(">4sIIII", tag, at, length, length, checksum)
+        payload += sfnt[offset : offset + length] + bytes(-length % 4)
+    total = 44 + len(directory) + len(payload)
+    header = struct.pack(
+        ">4s4sIHHIHHIIIII", b"wOFF", sfnt[:4], total, count, 0, len(sfnt), 1, 0,
+        0, 0, 0, 0, 0,
+    )  # fmt: skip
+    return header + directory + payload
+
+
+def test_woff_source_and_web_font(tmp_path: FilePath) -> None:
+    otf = _make.make_sample_cff_font()
+    woff = _woff(otf)
+    assert parse_truetype(woff).glyph_path(2) == parse_truetype(otf).glyph_path(2)
+    (tmp_path / "a.otf").write_bytes(otf)
+    (tmp_path / "b.woff").write_bytes(woff)
+    (tmp_path / "c.ttc").write_bytes(_make.build_ttc([otf, _make.make_sample_font()]))
+    source = SystemFontSource([tmp_path])
+    faces = source.faces()
+    assert len(faces) == 4
+    assert not source.errors
+    for face in faces:
+        assert face.has_character(ord("A"))
+        assert face.open().glyph_path(face.open().glyph_id(ord("A")))
+    html = (
+        "<style>@font-face{font-family:w;src:url(f.otf) format('opentype')}</style>"
+        "<p style='font:100px w'>AO</p>"
+    )
+    page = Page(
+        dom.parse(html),
+        fonts=source,
+        loader=lambda url: otf,
+        url="http://test/",
+    )
+    backend = RasterBackend(300, 200, background=(255, 255, 255, 255))
+    page.paint(backend)
+    assert 0 in backend.rgba
+    assert not page.font_errors
+
+
+class _Source:
+    def __init__(self, data: bytes) -> None:
+        self._font = parse_truetype(data)
+
+    def faces(self):
+        font = self._font
+
+        class Face:
+            family, weight, width, style = "TestCFF", 400, 5, "normal"
+
+            def open(self):
+                return font
+
+            def has_character(self, code_point):
+                return bool(font.glyph_id(code_point))
+
+        return (Face(),)
+
+
+def test_broken_web_font_is_reported() -> None:
+    otf = _make.build_otf(
+        _make.build_cff([b"\x02", cs("endchar")]), [500, 500], {ord("A"): 1}
+    )
+    html = (
+        "<style>@font-face{font-family:w;src:url(f.otf)}</style>"
+        "<p style='font:20px w, TestCFF'>A</p>"
+    )
+    fallback = _make.make_sample_cff_font()
+    page = Page(
+        dom.parse(html),
+        fonts=_Source(fallback),
+        loader=lambda url: otf,
+        url="http://test/",
+    )
+    page.paint(RasterBackend(100, 100))
+    assert page.font_errors
+
+
+def test_cff2_is_recorded_by_the_source(tmp_path: FilePath) -> None:
+    tables = {"CFF2": b"\x02\x00\x05\x00\x00", "name": b"", "OS/2": b""}
+    (tmp_path / "var.otf").write_bytes(_make.pack_sfnt(tables, b"OTTO"))
+    source = SystemFontSource([tmp_path])
+    assert not source.faces()
+    assert "CFF2" in source.errors[0][1]
+
+
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_cancel_at_every_parse_report(
+    monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    monkeypatch.setattr(progress, "_INTERVAL", 0)
+    monkeypatch.setattr(progress, "_STRIDE_LIMIT", 1)
+    ranges = _make.build_fd_select3([(i, 0) for i in range(600)], 600)
+    data = _make.build_otf(
+        _make.build_cff([cs("endchar")] * 600, fds=[[]], fd_select=ranges),
+        [500] * 600,
+    )
+    count = 0
+
+    def note(event: object) -> None:
+        nonlocal count
+        count += 1
+
+    parse_truetype(data, progress=note)
+    assert count > 2
+    for stop in range(count):
+        left = stop
+
+        def fail(event: object) -> None:
+            nonlocal left
+            if not left:
+                raise error("stop")
+            left -= 1
+
+        with pytest.raises(error):
+            parse_truetype(data, progress=fail)
+    assert parse_truetype(data).num_glyphs == 600

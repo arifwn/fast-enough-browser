@@ -249,7 +249,9 @@ class TrueTypeFont:
             validate_hmtx(tables["hmtx"], num_glyphs, hhea.number_of_h_metrics)
             cff = None
             if is_cff:
-                cff = CffOutlines(tables["CFF "], num_glyphs, head.units_per_em)
+                cff = CffOutlines(
+                    tables["CFF "], num_glyphs, head.units_per_em, work=work
+                )
             else:
                 validate_loca(tables["loca"], num_glyphs, head.index_to_loc_format)
             cmap = parse_cmap(tables["cmap"], num_glyphs, work=work)
@@ -439,8 +441,6 @@ class TrueTypeFont:
         if cached is not None:
             return cached
         if self._cff is not None:
-            if not 0 <= glyph_id < self.num_glyphs:
-                raise FontError(f"glyph id {glyph_id} out of range")
             path = self._cff.glyph_path(glyph_id)
         else:
             path = contours_to_path(*self._glyph_contours(glyph_id))

@@ -26,6 +26,11 @@ DEFAULT_FALLBACK_FAMILIES = (
     "Noto Sans Bengali",
     "Noto Sans Thai",
     "Noto Sans Ethiopic",
+    # CN is Chrome's choice for Han, kana and full-width forms; it lacks some
+    # Extension B ideographs (JP) and the Hangul syllables (KR).
+    "Source Han Sans CN",
+    "Source Han Sans JP",
+    "Source Han Sans KR",
     "Noto Color Emoji",
 )
 

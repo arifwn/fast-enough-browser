@@ -265,6 +265,8 @@ class WebFontSource:
             font = parse_truetype(
                 data, progress=self._report if self.progress else None
             )
+            # A broken ``.notdef`` would otherwise fail while painting.
+            font.glyph_path(0)
         except Exception as exc:
             if exc is self._progress_failure:
                 raise

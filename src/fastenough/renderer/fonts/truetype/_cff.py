@@ -10,10 +10,15 @@ from the tables that have to be checked as a whole.
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
+from typing import TYPE_CHECKING
 
 from fastenough.renderer.vector.path import CLOSE, CUBIC, LINE, MOVE, Path
 
 from ._tables import FontError
+
+if TYPE_CHECKING:
+    from fastenough.utils.progress import _Work
 
 #: Type 2 implementation limits (TN #5177, appendix B).
 MAX_STACK = 48
@@ -35,6 +40,22 @@ _SUBRS = 19
 _CHARSTRING_TYPE = 1206
 _FONT_MATRIX = 1207
 _ROS = 1230
+_FDARRAY = 1236
+_FDSELECT = 1237
+
+#: StandardEncoding codes above 160, in the order of their SIDs from 96
+#: (TN #5176, appendix B). Codes 32 to 126 are SIDs 1 to 95.
+_STANDARD_HIGH = (
+    161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175,
+    177, 178, 179, 180, 182, 183, 184, 185, 186, 187, 188, 189, 191, 193, 194,
+    195, 196, 197, 198, 199, 200, 202, 203, 205, 206, 207, 208, 225, 227, 232,
+    233, 234, 235, 241, 245, 248, 249, 250, 251,
+)  # fmt: skip
+_STANDARD_SIDS = {code: code - 31 for code in range(32, 127)} | {
+    code: sid for sid, code in enumerate(_STANDARD_HIGH, 96)
+}
+#: Glyphs named by the predefined ISOAdobe charset.
+_ISO_ADOBE_GLYPHS = 229
 
 
 class Index:
@@ -178,6 +199,24 @@ def _bias(count: int) -> int:
     return 1131 if count < 33900 else 32768
 
 
+def _concatenate(
+    first: tuple[float, ...] | None, second: tuple[float, ...] | None
+) -> tuple[float, ...] | None:
+    """The matrix applying ``first`` and then ``second``; ``None`` is absent."""
+    if first is None or second is None:
+        return first if second is None else second
+    a, b, c, d, e, f = first
+    g, h, i, j, k, m = second
+    return (
+        a * g + b * i,
+        a * h + b * j,
+        c * g + d * i,
+        c * h + d * j,
+        e * g + f * i + k,
+        e * h + f * j + m,
+    )
+
+
 class _Private:
     """Local subroutines and the transform to font units of one Font DICT."""
 
@@ -193,9 +232,10 @@ class _Private:
 class _Glyph:
     """The path built by one glyph's charstrings."""
 
-    __slots__ = ("coords", "moved", "open", "operators", "verbs", "x", "y")
+    __slots__ = ("accent", "coords", "moved", "open", "operators", "verbs", "x", "y")
 
     def __init__(self) -> None:
+        self.accent: tuple[float, float, int, int] | None = None
         self.verbs = bytearray()
         self.coords: list[float] = []
         self.operators = 0
@@ -244,10 +284,57 @@ class _Glyph:
         self.coords += (x1, y1, x2, y2, self.x, self.y)
 
 
-class CffOutlines:
-    """Glyph outlines of a name-keyed CFF version 1 table, read on demand."""
+class _FDSelect:
+    """Glyph ID to Font DICT number, formats 0 and 3."""
 
-    def __init__(self, data: bytes, num_glyphs: int, units_per_em: int) -> None:
+    def __init__(
+        self, data: bytes, pos: int, num_glyphs: int, work: _Work | None
+    ) -> None:
+        if pos >= len(data):
+            raise FontError("CFF FDSelect outside the table")
+        self._firsts: list[int] | None = None
+        fmt = data[pos]
+        if fmt == 0:
+            self._fds = data[pos + 1 : pos + 1 + num_glyphs]
+            if len(self._fds) != num_glyphs:
+                raise FontError("truncated CFF FDSelect")
+            return
+        if fmt != 3:
+            raise FontError(f"unsupported CFF FDSelect format {fmt}")
+        count = int.from_bytes(data[pos + 1 : pos + 3])
+        end = pos + 3 + 3 * count
+        if not count or end + 2 > len(data):
+            raise FontError("truncated CFF FDSelect")
+        firsts: list[int] = []
+        for at in range(pos + 3, end, 3):
+            if work is not None:
+                work.tick()
+            first = data[at] << 8 | data[at + 1]
+            if first <= (firsts[-1] if firsts else -1):
+                raise FontError("CFF FDSelect ranges are out of order")
+            firsts.append(first)
+        sentinel = int.from_bytes(data[end : end + 2])
+        if firsts[0] != 0 or not firsts[-1] < sentinel == num_glyphs:
+            raise FontError("CFF FDSelect ranges do not cover the glyphs")
+        self._firsts = firsts
+        self._fds = data[pos + 5 : end : 3]
+
+    def __getitem__(self, glyph_id: int) -> int:
+        if self._firsts is None:
+            return self._fds[glyph_id]
+        return self._fds[bisect_right(self._firsts, glyph_id) - 1]
+
+
+class CffOutlines:
+    """Glyph outlines of a CFF version 1 table, name- or CID-keyed, read on demand."""
+
+    def __init__(
+        self,
+        data: bytes,
+        num_glyphs: int,
+        units_per_em: int,
+        work: _Work | None = None,
+    ) -> None:
         if len(data) < 4:
             raise FontError("CFF table too short")
         if data[0] != 1:
@@ -263,8 +350,6 @@ class CffOutlines:
         strings = Index(data, tops.end)
         self._gsubrs = Index(data, strings.end)
         top = parse_dict(tops[0])
-        if _ROS in top:
-            raise FontError("CID-keyed CFF fonts are not supported")
         if top.get(_CHARSTRING_TYPE, [2]) != [2]:
             raise FontError("only Type 2 charstrings are supported")
         if _CHARSTRINGS not in top:
@@ -274,7 +359,17 @@ class CffOutlines:
             raise FontError("CFF CharStrings count differs from maxp numGlyphs")
         self._top_matrix = _matrix(top)
         self._top = top
-        self._private: _Private | None = None
+        self._privates: dict[int, _Private] = {}
+        self._sids: dict[int, int] | None = None
+        self._fd_array: Index | None = None
+        self._fd_select: _FDSelect | None = None
+        if _ROS in top:
+            if _FDARRAY not in top or _FDSELECT not in top:
+                raise FontError("CID-keyed CFF font without FDArray or FDSelect")
+            self._fd_array = Index(data, _integer(top, _FDARRAY))
+            self._fd_select = _FDSelect(
+                data, _integer(top, _FDSELECT), num_glyphs, work
+            )
 
     def _read_private(self, entries: dict[int, list[float]]) -> Index | None:
         if _PRIVATE not in entries:
@@ -290,15 +385,29 @@ class CffOutlines:
         return Index(self._data, offset + _integer(private, _SUBRS))
 
     def _private_for(self, glyph_id: int) -> _Private:
-        if self._private is None:
-            self._private = _Private(self._read_private(self._top), self._top_matrix)
-        return self._private
+        fd = 0 if self._fd_select is None else self._fd_select[glyph_id]
+        private = self._privates.get(fd)
+        if private is None:
+            if self._fd_array is None:
+                entries, matrix = self._top, self._top_matrix
+            else:
+                if fd >= len(self._fd_array):
+                    raise FontError(f"CFF FDSelect names a missing font DICT {fd}")
+                entries = parse_dict(self._fd_array[fd])
+                matrix = _concatenate(_matrix(entries), self._top_matrix)
+            private = _Private(self._read_private(entries), matrix)
+            self._privates[fd] = private
+        return private
 
     def glyph_path(self, glyph_id: int) -> Path:
         """Interpret one glyph's charstring into a path in font units."""
+        if not 0 <= glyph_id < len(self._charstrings):
+            raise FontError(f"glyph id {glyph_id} out of range")
         private = self._private_for(glyph_id)
         glyph = _Glyph()
         self._run(glyph, self._charstrings[glyph_id], private)
+        if glyph.accent is not None:
+            self._accented(glyph, private)
         glyph.close()
         coords = glyph.coords
         if coords and not (
@@ -306,6 +415,60 @@ class CffOutlines:
         ):
             raise FontError("glyph coordinates out of range")
         return Path(glyph.verbs, self._to_font_units(coords, private.matrix))
+
+    def _accented(self, glyph: _Glyph, private: _Private) -> None:
+        """The deprecated ``endchar`` form of Type 1's ``seac``."""
+        assert glyph.accent is not None
+        adx, ady, base, accent = glyph.accent
+        for code, x, y in ((base, 0.0, 0.0), (accent, adx, ady)):
+            component = self._standard_glyph(code)
+            glyph.close()
+            glyph.accent = None
+            glyph.moved = False
+            glyph.x, glyph.y = x, y
+            self._run(glyph, self._charstrings[component], private)
+            if glyph.accent is not None:
+                raise FontError("seac accents cannot nest")
+
+    def _standard_glyph(self, code: int) -> int:
+        """The glyph the charset gives a StandardEncoding code."""
+        if self._fd_array is not None:
+            raise FontError("seac is not valid in a CID-keyed font")
+        sid = _STANDARD_SIDS.get(code)
+        if sid is not None:
+            if self._sids is None:
+                self._sids = self._read_charset()
+            glyph_id = self._sids.get(sid)
+            if glyph_id is not None:
+                return glyph_id
+        raise FontError(f"seac names a missing glyph for code {code}")
+
+    def _read_charset(self) -> dict[int, int]:
+        """Map SID to glyph ID; only ``seac`` needs it."""
+        num_glyphs = len(self._charstrings)
+        offset = _integer(self._top, _CHARSET) if _CHARSET in self._top else 0
+        if offset == 0:
+            return {sid: sid for sid in range(min(num_glyphs, _ISO_ADOBE_GLYPHS))}
+        data = self._data
+        if offset <= 2 or offset >= len(data):
+            raise FontError("unsupported CFF charset for seac")
+        fmt = data[offset]
+        if fmt > 2:
+            raise FontError(f"unsupported CFF charset format {fmt}")
+        sids = {0: 0}
+        pos = offset + 1
+        glyph_id = 1
+        while glyph_id < num_glyphs:
+            size = 2 if fmt == 0 else 3 if fmt == 1 else 4
+            if pos + size > len(data):
+                raise FontError("truncated CFF charset")
+            sid = data[pos] << 8 | data[pos + 1]
+            left = 0 if fmt == 0 else int.from_bytes(data[pos + 2 : pos + size])
+            pos += size
+            for i in range(min(left + 1, num_glyphs - glyph_id)):
+                sids.setdefault(sid + i, glyph_id)
+                glyph_id += 1
+        return sids
 
     def _to_font_units(
         self, coords: list[float], matrix: tuple[float, ...] | None
@@ -457,7 +620,8 @@ class CffOutlines:
                 width_read = True
             elif b0 == 14:  # endchar
                 if n - (not width_read and n in (1, 5)) >= 4:
-                    raise FontError("seac accents are not supported")
+                    adx, ady, base, accent = stack[-4:]
+                    glyph.accent = (adx, ady, int(base), int(accent))
                 glyph.operators = operators
                 return
             elif b0 == 24:  # rcurveline

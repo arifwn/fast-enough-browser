@@ -39,7 +39,7 @@ def decode_woff(data: bytes, *, work: _Work | None = None) -> bytes:
     ) = _HEADER.unpack_from(data)
     if signature != b"wOFF" or length != len(data) or reserved or not 0 < count < 4096:
         raise FontError("invalid WOFF header")
-    if flavor not in (0x00010000, 0x74727565):
+    if flavor not in (0x00010000, 0x74727565, 0x4F54544F):
         raise FontError("unsupported WOFF sfnt flavor")
     directory_end = _HEADER.size + count * _RECORD.size
     if directory_end > len(data):
