@@ -22,8 +22,10 @@ __all__ = ["CacheKey", "CacheStore", "MemoryCache", "StoredResponse"]
 CacheKey = tuple[str, str]
 
 DEFAULT_MAX_BYTES = 32 * 1024 * 1024
-# What an entry costs besides its strings and body.
-_OVERHEAD = 512
+# What an entry, and a header field, cost besides their text and the body, as
+# measured with tracemalloc.
+_OVERHEAD = 1024
+_FIELD_OVERHEAD = 320
 # Responses cacheable without explicit freshness (RFC 9110), but not 206.
 _CACHEABLE = frozenset({200, 203, 204, 300, 301, 308, 404, 405, 410, 414, 501})
 _PERMANENT = frozenset({300, 301, 308, 410})
@@ -43,8 +45,10 @@ _KEPT_ON_304 = frozenset(
         "etag",
         "keep-alive",
         "proxy-authenticate",
+        "proxy-authorization",
         "proxy-connection",
         "set-cookie",
+        "te",
         "trailer",
         "transfer-encoding",
         "upgrade",
@@ -53,7 +57,8 @@ _KEPT_ON_304 = frozenset(
         "x-xss-protection",
     }
 )
-_DIRECTIVE = re.compile(r'(?:"(?:[^"\\]|\\.)*"?|[^,"])+')
+_KEPT_PREFIXES = ("x-content-", "x-webkit-")
+_DIRECTIVE = re.compile(r'(?:"(?:[^"\\]+|\\.)*"?|[^,"]+)+')
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,7 +84,7 @@ class StoredResponse:
         """About how many bytes of memory this takes."""
         fields = [*self.headers.multi_items(), *self.vary]
         text = sum(len(name) + len(value) for name, value in fields)
-        return _OVERHEAD + len(self.body) + text + 100 * len(fields)
+        return _OVERHEAD + len(self.body) + text + _FIELD_OVERHEAD * len(fields)
 
 
 @runtime_checkable
@@ -213,8 +218,7 @@ def _lifetime(entry: StoredResponse) -> float:
     directives = _cache_control(headers)
     if "no-cache" in directives or "no-store" in directives:
         return 0.0
-    pragma = ",".join(headers.get_all("pragma")).lower()
-    if "no-cache" in pragma and "immutable" not in directives:
+    if "no-cache" in ",".join(headers.get_all("pragma")).lower():
         return 0.0
     max_age = _seconds(directives.get("max-age", ""))
     if max_age is not None:
@@ -253,6 +257,18 @@ def _is_fresh(entry: StoredResponse, now: float) -> bool:
 
 def _is_immutable(entry: StoredResponse) -> bool:
     return "immutable" in _cache_control(entry.headers)
+
+
+def _request_allows(entry: StoredResponse, request: Headers, now: float) -> bool:
+    """Whether the request's own directives let a fresh response be reused."""
+    directives = _cache_control(request)
+    if "no-cache" in directives:
+        return False
+    # Pragma counts only without Cache-Control (RFC 9111 §5.4).
+    if not directives and "no-cache" in request.get("pragma", "").lower():
+        return False
+    max_age = _seconds(directives.get("max-age", ""))
+    return max_age is None or (max_age > 0 and _age(entry, now) <= max_age)
 
 
 def _validators(entry: StoredResponse) -> list[tuple[str, str]]:
@@ -324,6 +340,7 @@ def _refreshed(
         (name, value)
         for name, value in headers.multi_items()
         if name.lower() not in _KEPT_ON_304
+        and not name.lower().startswith(_KEPT_PREFIXES)
     ]
     replaced = {name.lower() for name, _ in new}
     # The age of the old response says nothing about the new answer.

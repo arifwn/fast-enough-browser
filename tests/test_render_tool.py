@@ -36,7 +36,7 @@ def test_progress_goes_to_stderr_and_stdout_is_the_same(tmp_path):
     assert "slowest, by own time:" in lines
     failed = lines[lines.index("failed:") :]
     assert any("ImageDecodeError" in line for line in failed)
-    assert any("LookupError" in line for line in failed)
+    assert any("NetworkError" in line for line in failed)
 
 
 def test_system_fonts_do_not_change_text_mode(tmp_path):

@@ -9,10 +9,11 @@ echo "<p>Hello</p>" | .venv/bin/python tools/render.py - --text
 line on a terminal and a line per start elsewhere, and lists the slowest work
 at the end.
 
-A file or stdin loads only local files. An ``http:`` or ``https:`` URL is
-loaded with :mod:`fastenough.net`, which keeps the page from reading local
-files; its encoding comes from the ``Content-Type`` and its base URL is the
-one it was redirected to.
+Subresources are loaded with :mod:`fastenough.net`, and each one that fails is
+reported on standard error. A file or stdin may load local files and web ones.
+An ``http:`` or ``https:`` URL may not read local files; its encoding comes
+from the ``Content-Type`` and its base URL is the one it was redirected to.
+One run is one session: cookies and the HTTP cache last until it ends.
 """
 
 from __future__ import annotations
@@ -26,8 +27,6 @@ import re
 import sys
 import unicodedata
 from pathlib import Path
-from urllib.parse import urlparse
-from urllib.request import url2pathname
 
 from fastenough import dom, net, renderer
 from fastenough.renderer import terminal
@@ -93,6 +92,8 @@ class _ProgressDisplay(logging.Handler):
         self.received: dict[int, int] = {}
 
     def progress(self, event: ProgressEvent) -> None:
+        if event.phase == "end" and event.cached:
+            self.say(f"from cache {_short_url(event.resource or '')}")
         if event.work == "fetch" and event.done:
             self.received[event.id] = event.done
         count = self.received.pop(event.id, None) if event.phase == "end" else None
@@ -195,16 +196,6 @@ def _parse_cell_size(raw: str) -> tuple[int, int]:
             f"--cell-size dimensions must be > 0, got {raw!r}"
         )
     return w, h
-
-
-def _local_file_loader(url: str) -> bytes | None:
-    parsed = urlparse(url)
-    if parsed.scheme != "file":
-        return None
-    path = Path(url2pathname(parsed.path))
-    if path.is_file():
-        return path.read_bytes()
-    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -335,9 +326,8 @@ def _render(args: argparse.Namespace, display: _ProgressDisplay | None) -> None:
     if not web:
         say(f"reading {'standard input' if args.source == '-' else args.source}")
     encoding = args.encoding
-    loader = _local_file_loader
+    session = net.Session()
     if web:
-        session = net.Session()
         response = session.fetch(args.source, progress=log)
         if not response.ok:
             warn(f"warning: HTTP status {response.status} {response.status_text}")
@@ -347,7 +337,6 @@ def _render(args: argparse.Namespace, display: _ProgressDisplay | None) -> None:
         raw = response.body
         encoding = encoding or response.charset
         page_url = response.url
-        loader = session.loader(page_url)
     elif args.source == "-":
         raw = sys.stdin.buffer.read()
         page_url = None
@@ -355,6 +344,17 @@ def _render(args: argparse.Namespace, display: _ProgressDisplay | None) -> None:
         src_path = Path(args.source).resolve()
         raw = src_path.read_bytes()
         page_url = src_path.as_uri()
+
+    # Standard input is the user's own, so it may read local files like a file.
+    load = session.loader("file:///" if page_url is None else page_url)
+    failures: dict[str, Exception] = {}
+
+    def loader(url: str):
+        try:
+            return load(url)
+        except Exception as error:
+            failures[url] = error
+            raise
 
     parse_progress = None
     if log is not None:
@@ -441,7 +441,13 @@ def _render(args: argparse.Namespace, display: _ProgressDisplay | None) -> None:
             say(f"writing {out_path}")
             renderer.write_png(buf, out_path)
 
-    if display is not None:
+    if display is None:
+        # The renderer logs its images and fonts; a style sheet fails quietly.
+        logged = page.image_errors.keys() | page.font_errors.keys()
+        for url, error in failures.items():
+            if url not in logged:
+                warn(f"warning: failed to load {_short_url(url)}: {_error_text(error)}")
+    else:
         assert log is not None
         sys.stdout.flush()
         display.finish(log)

@@ -5,7 +5,7 @@
 
 ## Context
 
-[ADR 0035](0035-fetching-with-net.md) left out cookies and caching. Without cookies most sites forget the user between two requests, and without a cache every page fetches the same style sheets, images and fonts again. Both are state shared by many fetches, both are driven by a server that may be hostile, and both decide what one site can learn about the user on another. The rules are RFC 6265bis and RFC 9111; where Chrome 158 differs, we follow Chrome, and say so.
+[ADR 0035](0035-fetching-with-net.md) left out cookies and caching. Without cookies most sites forget the user between two requests, and without a cache every page fetches the same style sheets, images and fonts again. Both are state shared by many fetches, both are driven by a server that may be hostile, and both decide what one site can learn about the user on another. The rules are RFC 6265bis and RFC 9111; where Chrome 158 differs, we follow Chrome, and say so. Chrome's rules and numbers were read in the sources of 158.0.8127.138, not measured.
 
 ## Decision
 
@@ -15,7 +15,7 @@ A `Session` owns a cookie jar and a cache. Both are replaceable components ([ADR
 
 `CacheStore` only keeps responses. The rules of RFC 9111 stay in `net`, so a disk cache does not have to repeat them.
 
-Cookies and the cache apply to `http:` and `https:` URLs, per redirect hop, whatever handler answers them.
+Cookies and the cache apply to `http:` and `https:` URLs, per redirect hop, whatever handler answers them. A handler reports the headers with `FetchContext.headers_received` before it reads the body, so a body that fails or is cancelled loses no cookie and still invalidates.
 
 ### The request context cookies need
 
@@ -39,6 +39,7 @@ A site is the scheme and the registrable domain (the host itself for IP addresse
 - Limits, as in Chrome: 4096 bytes of name and value, 1024 of an attribute value, a life of at most 400 days, 180 cookies for a site (150 are kept when it is passed) and 3,300 in all (3,000 kept). Excess cookies go expired first, then the least recently used ones without `Secure`, then those with it; Chrome's `Priority` attribute is ignored, and the 50 most recently used of a site are kept. Chrome's global limit is soft (cookies used in the last 30 days stay); ours is hard, because memory must be bounded.
 - A cookie that replaces one of the same name, domain and path keeps the creation time if its value is the same (Chrome), so its place in the header stays.
 - `Expires` follows the RFC's date algorithm and is corrected by the server's `Date`, as in Chrome.
+- Ours, not Chrome's: a cookie whose host is over 255 characters or whose default path is over 1024 is refused, to bound memory.
 
 ### Third-party cookies are blocked by default
 
@@ -56,10 +57,12 @@ A private cache, following RFC 9111:
 
 - Only responses to `GET` are stored: with a status cacheable by default (200, 203, 204, 300, 301, 308, 404, 405, 410, 414, 501) or with explicit freshness, not `no-store` in the request or the response, and only if they are fresh or have a validator. 206 and `Vary: *` are never stored.
 - Requests with an `Authorization` or `Cookie` header of the caller's own are neither answered from the cache nor stored. RFC 9111 restricts this for shared caches only, and Chrome caches them, but our key does not name the credentials and a library user may send different ones for one URL. Cookies of the jar do not have this effect (a response that depends on them says `Vary: Cookie`). Conditional and `Range` headers of the caller's also bypass the cache.
-- Freshness is Chrome's: `no-cache`, `no-store` or `Pragma: no-cache` give none; else `max-age`, else `Expires` minus `Date`, else for 200 and 203 a tenth of `Date` minus `Last-Modified` (not with `must-revalidate`), else for 300, 301, 308 and 410 for ever. An invalid `max-age` is ignored and an invalid `Expires` means stale.
+- A `GET` with a body bypasses the cache, since the key does not name it.
+- A request's own `no-cache`, `max-age` and (without `Cache-Control`) `Pragma: no-cache` are obeyed as RFC 9111 says.
+- Freshness is Chrome's: `no-cache`, `no-store` or `Pragma: no-cache` (even with `immutable`) give none; else `max-age`, else `Expires` minus `Date`, else for 200 and 203 a tenth of `Date` minus `Last-Modified` (not with `must-revalidate`), else for 300, 301, 308 and 410 for ever. An invalid `max-age` is ignored and an invalid `Expires` means stale.
 - A stale entry with an `ETag` or `Last-Modified` is revalidated; a `304` updates the headers (not those that describe the stored body) and the stored body is returned. A failed revalidation is an error: nothing stale is served. `stale-while-revalidate` is not done, as nothing runs in the background.
-- `Request.cache` is `"default"`, `"no-store"` (bypass), `"reload"` (from the network, then stored) or `"no-cache"` (revalidate, except a fresh `immutable` response).
-- One response per URL and partition; a `Vary` mismatch is a miss.
+- `Request.cache` is `"default"`, `"no-store"` (bypass), `"reload"` (from the network, then stored) or `"no-cache"` (revalidate, except a fresh `immutable` response: RFC 8246's rule; Chrome 158 has its `immutable` support switched off).
+- One response per URL and partition; a `Vary` mismatch is a miss. A response that varies on more than 100 names is not stored. `Set-Cookie` is never stored, so a hit sets no cookie.
 - A successful unsafe request removes what is stored for the URL.
 - `MemoryCache` holds 32 MiB, counting bodies, headers, URLs and a fixed cost per entry, evicts the least recently used, and takes no entry over an eighth of the budget.
 

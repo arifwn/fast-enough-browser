@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from typing import Protocol, runtime_checkable
 
 from ._dates import parse_date
-from ._psl import is_ip_address, public_suffix, registrable_domain
+from ._psl import is_ip_address, public_suffix, registrable_domain, site_of
 from ._url import HTTPURL, parse_http_url
 
 __all__ = ["Cookie", "CookieContext", "CookieJar", "CookieStore"]
@@ -113,6 +113,11 @@ class _Entry:
     cookie: Cookie
     order: int  # of creation, to break ties
     used: int  # of the last use, for eviction
+    # Kept here: a new ``Cookie`` for every request would cost too much.
+    accessed: float
+
+    def snapshot(self) -> Cookie:
+        return replace(self.cookie, last_access=self.accessed)
 
 
 _Key = tuple[str | None, str, bool, str, str]
@@ -218,10 +223,16 @@ class CookieJar:
         return "; ".join(pairs) or None
 
     def document_cookie(self, url: str, context: CookieContext | None = None) -> str:
-        """What a script of the document at ``url`` may read: no ``HttpOnly``."""
+        """What a script of the document at ``url`` may read: no ``HttpOnly``.
+
+        Without a ``context`` the document is taken to be the top-level one.
+        """
+        parsed = parse_http_url(url)
         with self._lock:
             found = self._select(
-                parse_http_url(url), context or CookieContext(), script=True
+                parsed,
+                context or CookieContext(top_level_site=site_of(url)),
+                script=True,
             )
         return "; ".join(
             f"{cookie.name}={cookie.value}" if cookie.name else cookie.value
@@ -256,7 +267,7 @@ class CookieJar:
                 if domain is None or _domain_match(entry.cookie.domain, domain)
             ]
         entries.sort(key=_header_order)
-        return [entry.cookie for entry in entries]
+        return [entry.snapshot() for entry in entries]
 
     def add(self, cookie: Cookie) -> None:
         """Store ``cookie``, replacing the one with its name, domain and path.
@@ -317,7 +328,7 @@ class CookieJar:
         for entry in found:
             self._tick += 1
             entry.used = self._tick
-            entry.cookie = replace(entry.cookie, last_access=now)
+            entry.accessed = now
         return [entry.cookie for entry in found]
 
     def _receive(
@@ -442,7 +453,7 @@ class CookieJar:
         elif old.cookie.value == cookie.value:
             cookie = replace(cookie, created=old.cookie.created)
             order = old.order
-        site[key] = _Entry(cookie, order, self._tick)
+        site[key] = _Entry(cookie, order, self._tick, cookie.last_access or now)
         if len(site) > _SITE_LIMIT:
             self._expire(site_name, now)
             if len(site) > _SITE_LIMIT:

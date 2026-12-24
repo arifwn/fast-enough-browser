@@ -146,3 +146,60 @@ def test_cancel_at_every_report_of_a_page(
             break
         assert number < 2000
     assert number > 20
+
+
+@pytest.mark.parametrize("stdin", [False, True])
+def test_render_tool_loads_web_subresources_of_a_local_page(server, tmp_path, stdin):
+    server.reply(
+        "/s.css",
+        b"p::before { content: 'fetched ' }",
+        headers=[("Content-Type", "text/css")],
+    )
+    local = tmp_path / "local.css"
+    local.write_text("p::after { content: ' local' }", encoding="utf-8")
+    html = (
+        f'<link rel=stylesheet href="{server.url}/s.css">'
+        f'<link rel=stylesheet href="{local.as_uri()}">'
+        f'<link rel=stylesheet href="{server.url}/missing.css">'
+        f'<img src="{server.url}/missing.png" alt="gone">'
+        "<p>text</p>"
+    )
+    page = tmp_path / "page.html"
+    page.write_text(html, encoding="utf-8")
+    shown = subprocess.run(
+        [sys.executable, str(TOOL), "-" if stdin else str(page), "--text"],
+        input=html if stdin else None,
+        capture_output=True,
+        cwd=tmp_path,
+        timeout=60,
+        check=False,
+        encoding="utf-8",
+    )
+    assert shown.returncode == 0, shown.stderr
+    assert "fetched text local" in shown.stdout
+    errors = shown.stderr.splitlines()
+    for name in ("missing.css", "missing.png"):
+        [line] = [line for line in errors if name in line]
+        assert "HTTP status 404" in line
+
+
+def test_a_cached_subresource_of_a_page_is_reported(server, make_events):
+    server.reply(
+        "/s.css",
+        b"p::before { content: 'styled ' }",
+        headers=[("Content-Type", "text/css"), ("Cache-Control", "max-age=60")],
+    )
+    session = net.Session()
+    document = dom.parse("<link rel=stylesheet href=s.css><p>text")
+    for cached in (False, True):
+        events = make_events()
+        page = renderer.Page(
+            document,
+            url=server.url + "/",
+            loader=session.loader(server.url + "/"),
+            progress=events,
+        )
+        assert "styled text" in renderer.TextBackend().render(page).to_string()
+        [end] = [e for e in events.events if e.work == "fetch" and e.phase == "end"]
+        assert end.cached is cached
+    assert len(server.requests) == 1

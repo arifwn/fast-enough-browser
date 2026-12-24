@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import functools
 import gzip
-import ipaddress
 from importlib.resources import files
 
 from ._url import parse_http_url
@@ -39,18 +38,12 @@ def _rules() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
 
 
 def is_ip_address(host: str) -> bool:
-    """Whether ``host`` is an address, in any of the ways one is written."""
+    """Whether ``host`` is an IPv6 address or written as an IPv4 one."""
     if ":" in host:
         return True
     # A numeric last label makes an IPv4 address in the URL Standard.
     last = host.removesuffix(".").rpartition(".")[2]
-    if last.isdigit() or (last.startswith("0x") and last[2:].isalnum()):
-        return True
-    try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return True
+    return last.isdigit() or (last.startswith("0x") and last[2:].isalnum())
 
 
 def public_suffix(host: str) -> str:

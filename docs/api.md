@@ -212,16 +212,21 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 
 ## `fastenough.net`
 
-Fetching documents and subresources ([ADR 0035](adr/0035-fetching-with-net.md)). The API is synchronous.
+Fetching documents and subresources ([ADR 0035](adr/0035-fetching-with-net.md)), with cookies and an HTTP cache ([ADR 0039](adr/0039-cookies-and-the-http-cache.md)). The API is synchronous.
 
 | Name | Description | Stability |
 | --- | --- | --- |
-| `Session` | `Session(user_agent=..., accept_language=..., ssl_context=None, timeouts=None, max_body=...)`: `fetch(request_or_url, progress=None)`, `loader(document_url, progress=None)`, `register_scheme(scheme, handler)`. | 0.x |
-| `Request` | `Request(url, method="GET", headers=..., body=None, redirect="follow", timeouts=None, max_body=None)`. Frozen. | 0.x |
-| `Response` | `url`, `status`, `status_text`, `headers`, `body`, `url_list`, `ok`, `redirected`, `content_type`, `charset`. Frozen. | 0.x |
+| `Session` | `Session(user_agent=..., accept_language=..., ssl_context=None, timeouts=None, max_body=..., cookies=..., third_party_cookies=False, cache=...)`: `fetch(request_or_url, progress=None)`, `loader(document_url, progress=None)`, `register_scheme(scheme, handler)`, `cookies`, `cache`. Left out, `cookies` and `cache` are new ones; `None` turns them off. | 0.x |
+| `Request` | `Request(url, method="GET", headers=..., body=None, redirect="follow", timeouts=None, max_body=None, navigation=True, document_url=None, cache="default")`. Frozen. | 0.x |
+| `Response` | `url`, `status`, `status_text`, `headers`, `body`, `url_list`, `ok`, `redirected`, `content_type`, `charset`, `from_cache`. Frozen. | 0.x |
 | `Headers` | A read-only, case-insensitive mapping that keeps order and repeats: `get_all(name)`, `multi_items()`. | 0.x |
 | `Timeouts` | `Timeouts(connect=30, idle=60, total=300)`, in seconds. | 0.x |
-| `SchemeHandler`, `FetchContext` | A handler is `handler(request, context) -> Response`; the context has `timeouts`, `max_body`, `remaining()`, `check_size()`, `expect()`, `received()`, `tick()`. | 0.x |
+| `SchemeHandler`, `FetchContext` | A handler is `handler(request, context) -> Response`; the context has `timeouts`, `max_body`, `remaining()`, `check_size()`, `headers_received(status, headers)`, `expect()`, `received()`, `tick()`. | 0.x |
+| `CookieJar` | `CookieJar(clock=time.time)`: `cookies(domain=None)`, `add(cookie)`, `remove(cookie)`, `clear(domain=None)`, `document_cookie(url)`, and the `CookieStore` methods. | 0.x |
+| `Cookie` | `Cookie(name, value, domain, path="/", host_only=True, secure=False, http_only=False, same_site=None, expires=None, created=0, last_access=0, partition_key=None)`. Frozen. | 0.x |
+| `CookieStore`, `CookieContext` | The protocol a jar implements: `cookie_header(url, context)` and `set_cookies(url, headers, context, server_time=None)`. The context says what the request is, for `SameSite` and third parties. | 0.x |
+| `MemoryCache` | `MemoryCache(max_bytes=32 MiB, max_entry_bytes=None)`, least recently used; `size`, `len()`. | 0.x |
+| `CacheStore`, `StoredResponse`, `CacheKey` | The protocol a cache implements: `get(key)`, `put(key, entry)`, `remove(key)`, `remove_url(url)`, `clear()`. A key is `(partition, url)`. | 0.x |
 | `NetworkError` | The base of `FetchTimeoutError`, `TooManyRedirectsError`, `TooLargeError`, `TLSError`, `RefusedError`, `DecodeError` and `HTTPStatusError`. `url` is the URL that failed. | 0.x |
 | `DEFAULT_USER_AGENT`, `DEFAULT_ACCEPT`, `DEFAULT_MAX_BODY`, `MAX_REDIRECTS` | The defaults and limits. | 0.x |
 
@@ -253,7 +258,7 @@ What the engine is doing while a call runs, and a way to stop it ([ADR 0020](adr
 
 | Name | Description | Stability |
 | --- | --- | --- |
-| `ProgressEvent` | One report: `phase` (`"start"`, `"step"`, `"end"`), `work`, `id`, `parent`, `resource`, `done`, `total`, `elapsed`, `error`. Frozen. | 0.x |
+| `ProgressEvent` | One report: `phase` (`"start"`, `"step"`, `"end"`), `work`, `id`, `parent`, `resource`, `done`, `total`, `elapsed`, `error`, `cached` (a `fetch` answered from the HTTP cache). Frozen. | 0.x |
 | `ProgressCancelled` | Raised by a callback to stop the call that is running. A `BaseException`. | 0.x |
 | `ProgressLog` | A callback that keeps finished work: `ProgressLog(forward=None)`, `entries`, `slowest(count=10)`. Each entry has `work`, `resource`, `id`, `parent`, `elapsed`, `own`, `error`. | 0.x |
 

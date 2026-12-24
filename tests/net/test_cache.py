@@ -79,6 +79,11 @@ def _hits(web, clock, after=0.0, url=URL, **kwargs):
         ([("Cache-Control", "max-age=60, no-cache")], 0, False),
         ([("Cache-Control", "max-age=60, no-store")], 0, False),
         ([("Cache-Control", "max-age=60"), ("Pragma", "no-cache")], 0, False),
+        (
+            [("Cache-Control", "max-age=60, immutable"), ("Pragma", "no-cache")],
+            0,
+            False,
+        ),
         ([("Cache-Control", 'community="a,no-store", max-age=60')], 0, True),
         ([("Expires", formatdate(1_800_000_060, usegmt=True))], 59, True),
         ([("Expires", formatdate(1_800_000_060, usegmt=True))], 61, False),
@@ -132,6 +137,7 @@ def test_statuses(web, clock, status, headers, hit):
         {"cache": "no-store"},
         {"cache": "reload"},
         {"method": "HEAD"},
+        {"body": b"query"},
     ],
 )
 def test_requests_that_bypass(web, clock, arguments):
@@ -168,6 +174,7 @@ def test_revalidation(web, clock):
         ("Content-Type", "evil/type"),
         ("Content-Length", "0"),
         ("X-Version", "2"),
+        ("X-Content-Type-Options", "nosniff"),
         ("Set-Cookie", "seen=1"),
         status=304,
     )
@@ -179,6 +186,7 @@ def test_revalidation(web, clock):
     assert second.headers["x-version"] == "2"
     assert second.headers["content-type"] == "text/plain"
     assert "content-length" not in second.headers
+    assert "x-content-type-options" not in second.headers
     # The 304's cookie is taken, and its new lifetime counts.
     assert web.session.cookies.cookies()[0].name == "seen"
     clock.now += 50
@@ -209,6 +217,37 @@ def test_no_cache_mode_and_immutable(web, clock, immutable):
     control = "max-age=100" + (", immutable" if immutable else "")
     web.set(URL, ("Cache-Control", control), ("ETag", '"v"'))
     assert _hits(web, clock, cache="no-cache") is immutable
+
+
+@pytest.mark.parametrize(
+    ("headers", "after", "hit"),
+    [
+        ({"Cache-Control": "max-age=0"}, 0, False),
+        ({"Cache-Control": "max-age=30"}, 20, True),
+        ({"Cache-Control": "max-age=30"}, 40, False),
+        ({"Cache-Control": "no-cache"}, 0, False),
+        ({"Pragma": "no-cache"}, 0, False),
+        ({"Pragma": "no-cache", "Cache-Control": "max-age=30"}, 0, True),
+    ],
+)
+def test_the_requests_directives(web, clock, headers, after, hit):
+    web.set(URL, ("Cache-Control", "max-age=100, immutable"), ("ETag", '"v"'))
+    assert _hits(web, clock, after, headers=headers) is hit
+
+
+@pytest.mark.parametrize("status", [200, 303])
+def test_a_post_whose_body_fails_still_invalidates(web, clock, status):
+    web.set(URL, ("Cache-Control", "max-age=60"))
+    web.get()
+
+    def half(request, context):
+        context.headers_received(status, net.Headers())
+        raise net.NetworkError("cut short")
+
+    web.session.register_scheme("https", half)
+    with pytest.raises(net.NetworkError):
+        web.get(method="POST")
+    assert len(web.session.cache) == 0
 
 
 def test_vary(web, clock):

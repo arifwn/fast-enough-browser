@@ -302,7 +302,7 @@ From the command line: `python tools/render.py page.html --text --images braille
 
 ### Render a live page
 
-`fastenough.net` fetches the document and its stylesheets and images. A web page cannot read your local files through them.
+`fastenough.net` fetches the document and its stylesheets and images. A web page cannot read your local files through them. A `Session` keeps cookies (third-party ones are blocked) and an in-memory HTTP cache for as long as it lives.
 
 ```py
 from fastenough import dom, net, renderer
@@ -324,7 +324,7 @@ Or from a checkout: `python tools/render.py https://example.com/ --png page.png 
 - Grid `subgrid`, vertical writing modes, fragmentation (paged output)
 - Interactive form controls (typing, focus, clicking, opening a list or a picker)
 - JavaScript engine (`js`). The parser already has the hooks one needs: `dom.Parser(host=...)` stops at scripts, and `Document.write` works from them. DOM events and `MutationObserver` are there too.
-- Cookies, an HTTP cache and concurrent loading (`net` fetches one resource at a time)
+- Concurrent loading (`net` fetches one resource at a time), and keeping cookies or the cache on disk
 - A sandbox. The engine runs inside your process, so treat pages you do not trust with care. Text output is safe to print to a terminal since 0.4.0
 
 The `feb` command and platform UI shells (`terminal`, `gnome`, `macos`, `windows`, `android`) are placeholders that print `"not implemented yet"`.

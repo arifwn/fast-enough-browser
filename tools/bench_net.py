@@ -1,4 +1,4 @@
-"""Time fetching a 10 MB body from a local server, plain and compressed.
+"""Time fetching from a local server: a large body, cookies and the cache.
 
 .venv/bin/python tools/bench_net.py [--size MB] [--runs N]
 """
@@ -35,6 +35,8 @@ def _serve(bodies: dict[str, tuple[bytes, str | None, bool]]) -> ThreadingHTTPSe
         def do_GET(self) -> None:
             body, coding, chunked = bodies[self.path]
             self.send_response(200)
+            if self.path == "/cached":
+                self.send_header("Cache-Control", "max-age=600")
             if coding:
                 self.send_header("Content-Encoding", coding)
             if chunked:
@@ -71,11 +73,14 @@ def main(argv: list[str] | None = None) -> None:
         "/chunked": (text, None, True),
         "/gzip": (packed, "gzip", False),
     }
+    bodies["/small"] = (b"x" * 1000, None, False)
+    bodies["/cached"] = (text[:100_000], None, False)
     server = _serve(bodies)
-    session = net.Session()
+    session = net.Session(cache=None)
     print(f"{args.size} MB body, {len(packed) / 1e6:.1f} MB gzipped")
     try:
-        for path, progress in [(p, f) for p in bodies for f in (None, _ignore)]:
+        large = ("/plain", "/chunked", "/gzip")
+        for path, progress in [(p, f) for p in large for f in (None, _ignore)]:
             times = []
             for _ in range(args.runs):
                 start = time.perf_counter()
@@ -85,9 +90,32 @@ def main(argv: list[str] | None = None) -> None:
                 assert response.body == text
             label = path[1:] + (" with progress" if progress else "")
             print(f"{label:24} {len(text) / min(times) / 1e6:8.0f} MB/s")
+        _state(f"http://127.0.0.1:{server.server_port}", args.runs)
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _state(origin: str, runs: int) -> None:
+    """A request with many cookies, and a response out of the cache."""
+    heavy = net.Session(cache=None)
+    for number in range(50):
+        heavy.cookies.add(net.Cookie(f"c{number}", "v" * 100, "127.0.0.1"))
+    cached = net.Session()
+    for label, session, path in (
+        ("no cookies", net.Session(cache=None), "/small"),
+        ("50 cookies, 5.5 KB", heavy, "/small"),
+        ("100 KB, no cache", net.Session(cache=None), "/cached"),
+        ("100 KB, cache hit", cached, "/cached"),
+    ):
+        session.fetch(origin + path)
+        times = []
+        for _ in range(runs * 20):
+            start = time.perf_counter()
+            response = session.fetch(origin + path)
+            times.append(time.perf_counter() - start)
+        assert response.from_cache == (session is cached)
+        print(f"{label:24} {min(times) * 1e6:8.0f} us a fetch")
 
 
 def _ignore(event: object) -> None:

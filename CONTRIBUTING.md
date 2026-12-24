@@ -86,6 +86,12 @@ When a CPython version reaches its end of life, raise `requires-python` and ruff
 
 ## Releasing
 
+First update the public suffix list that `net` ships, and commit the result if it changed:
+
+```sh
+.venv/bin/python tools/update_public_suffixes.py
+```
+
 Before cutting a release, run the whole test suite on every supported CPython version, not only the development one. With the interpreters installed (asdf, mise, pyenv or uv), for each version:
 
 ```sh

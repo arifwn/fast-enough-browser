@@ -340,6 +340,13 @@ def test_blocked_and_partitioned():
     assert _sent(jar, context=elsewhere) is None
 
 
+def test_document_cookie_sees_the_partition_of_its_own_page():
+    context = net.CookieContext(top_level_site="https://example.com")
+    jar = _jar("p=1; Secure; Partitioned", context=context)
+    assert jar.document_cookie(URL) == "p=1"
+    assert jar.document_cookie("https://other.com/") == ""
+
+
 def test_limit_of_a_site():
     jar = net.CookieJar()
     context = net.CookieContext()
@@ -536,3 +543,12 @@ def test_cookies_over_the_wire(server):
     session.fetch(server.url + "/read")
     sent = [headers.get_all("Cookie") for _, _, headers, _ in server.requests]
     assert sent == [None, ["a=1; b=2"], ["a=1; b=2"]]
+
+
+def test_cookies_are_kept_when_the_body_fails(server):
+    head = b"HTTP/1.1 200 OK\r\nSet-Cookie: kept=1\r\nContent-Length: 10\r\n\r\n"
+    server.raw("/", head + b"short")
+    session = net.Session()
+    with pytest.raises(net.NetworkError):
+        session.fetch(server.url + "/")
+    assert [cookie.name for cookie in session.cookies.cookies()] == ["kept"]

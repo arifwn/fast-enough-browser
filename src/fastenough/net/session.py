@@ -25,6 +25,7 @@ from .cache import (
     _is_immutable,
     _matches,
     _refreshed,
+    _request_allows,
     _storable,
     _validators,
     _vary_values,
@@ -293,30 +294,46 @@ class Session:
             if value is not None:
                 sent = _with_headers(request, [("Cookie", value)])
 
-        def network(outgoing: Request) -> Response:
-            response = handler(outgoing, context)
-            received = response.headers.get_all("set-cookie")
+        url = request.url.partition("#")[0]
+
+        def arrived(status: int, headers: Headers) -> None:
+            # Before the body is read, so that a body that fails loses nothing.
+            received = headers.get_all("set-cookie")
             if jar is not None and received:
-                date = response.headers.get("date")
+                date = headers.get("date")
                 jar.set_cookies(
                     request.url,
                     received,
                     cookie_context,
                     server_time=None if date is None else parse_date(date),
                 )
+            unsafe = request.method not in _SAFE_METHODS
+            if cache is not None and unsafe and status < 400:
+                _invalidate(cache, url, headers)
+
+        def network(outgoing: Request) -> Response:
+            told = False
+
+            def once(status: int, headers: Headers) -> None:
+                nonlocal told
+                told = True
+                arrived(status, headers)
+
+            context._on_headers = once
+            try:
+                response = handler(outgoing, context)
+            finally:
+                context._on_headers = None
+            if not told:  # a replaced handler need not say
+                arrived(response.status, response.headers)
             return response
 
-        if cache is None:
+        if cache is None or request.method not in _SAFE_METHODS:
             return network(sent)
-        url = request.url.partition("#")[0]
-        if request.method not in _SAFE_METHODS:
-            response = network(sent)
-            if response.status < 400:
-                _invalidate(cache, url, response.headers)
-            return response
         control = _cache_control(request.headers)
         if (
             request.method != "GET"
+            or request.body is not None
             or request.cache == "no-store"
             or "no-store" in control
             or not _UNCACHED_HEADERS.isdisjoint(request.headers)
@@ -338,8 +355,12 @@ class Session:
         ):
             entry = None
         if entry is not None:
-            forced = request.cache == "no-cache" or "no-cache" in control
-            if _is_fresh(entry, time.time()) and (not forced or _is_immutable(entry)):
+            now = time.time()
+            if (
+                _is_fresh(entry, now)
+                and _request_allows(entry, request.headers, now)
+                and (request.cache != "no-cache" or _is_immutable(entry))
+            ):
                 return _from_cache(request.url, entry)
             conditions = _validators(entry)
             if conditions:

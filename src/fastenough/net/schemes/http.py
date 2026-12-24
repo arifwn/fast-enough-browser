@@ -334,6 +334,7 @@ class HTTPScheme:
             (name, _FOLD.sub(" ", str(value)).strip(" \t"))
             for name, value in response.msg.items()
         )
+        context.headers_received(status, headers)
         redirect = (
             status in REDIRECT_STATUSES
             and "location" in headers

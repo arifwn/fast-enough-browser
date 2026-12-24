@@ -15,7 +15,7 @@ The engine can parse and render, but cannot load anything: `renderer.Page` and `
 
 Step 3 (concurrent loading) puts a thread pool behind this API. What it needs from this design:
 
-- A `Session` holds only settings and the scheme registry, so `fetch` may run on several threads at once. A scheme handler has to be thread-safe, and schemes are registered before fetching starts.
+- A `Session` holds only settings, the scheme registry and the thread-safe stores of [ADR 0039](0039-cookies-and-the-http-cache.md), so `fetch` may run on several threads at once. A scheme handler has to be thread-safe, and schemes are registered before fetching starts.
 - Progress callbacks are then called from worker threads, with event ids unique in the process. Cancelling a group is a shared flag that each fetch's callback reads.
 - A loader finds the engine's `fetch` work through a context variable, which a worker thread does not inherit, so the pool has to copy the context (`contextvars.copy_context`) or pass the work on.
 
@@ -43,7 +43,7 @@ One `NetworkError`, with `FetchTimeoutError`, `TooManyRedirectsError`, `TooLarge
 
 - `http.client` over our own socket, with `ssl.create_default_context()` (system trust store, hostname checks). `Session(ssl_context=...)` replaces it.
 - One connection per request (`Connection: close`). Keep-alive is not done: it saves round trips but needs stale-connection retries and a pool, which step 3 will design.
-- Redirects follow the Fetch Standard: at most 20; 301 and 302 turn a `POST` into a `GET`, 303 everything but `GET` and `HEAD`; the body and its headers go with it; `Authorization` and `Cookie` are dropped when the origin changes; `Location` is resolved against the current URL; a fragment is carried over; only `http:` and `https:` may be redirected to.
+- Redirects follow the Fetch Standard: at most 20; 301 and 302 turn a `POST` into a `GET`, 303 everything but `GET` and `HEAD`; the body and its headers go with it; `Authorization` and a caller's `Cookie` are dropped when the origin changes (the jar of ADR 0039 adds its own at every hop); `Location` is resolved against the current URL; a fragment is carried over; only `http:` and `https:` may be redirected to.
 - Ports that the Fetch Standard blocks are refused.
 - Requests send `User-Agent`, `Accept`, `Accept-Language` and `Accept-Encoding: gzip, deflate`. The default `User-Agent` is `fastenough/<version>`: a product token with no system details. See "User-Agent" below.
 - Bodies may be chunked, have a `Content-Length` or end when the server closes. `gzip`, `x-gzip` and `deflate` (zlib or raw) are decoded as they arrive; `br`, `zstd` and `compress` are errors, and other values are ignored. A body cut short is an error. A `gzip` body may have up to 1,000 members, and bytes after the last one are ignored.
@@ -64,8 +64,8 @@ A fetch is one `fetch` work item naming the URL. It advances by the bytes of eac
 
 | Left out | Why |
 | --- | --- |
-| Cookies, cache | Roadmap step 2. Nothing is stored or sent, so no request is made with credentials. |
-| CORS, CSP | They protect one origin's data from another's scripts. There are no scripts that can fetch yet, and no credentials. |
+| Cookies, cache | Added by roadmap step 2 ([ADR 0039](0039-cookies-and-the-http-cache.md)). Requests now carry cookies, except third-party ones. |
+| CORS, CSP | They protect one origin's data from another's scripts. There are no scripts that can fetch yet. |
 | Mixed content | An `https:` page can load `http:` images and style sheets. It belongs with the security policy design. |
 | Private network access | A web page can make the client request addresses of the local network (`<img src="http://192.168.0.1/...">`). It cannot read the answer without scripts. It needs the resolved address checked at connection time. |
 | `Referer` | No policy yet, so it is not sent. |

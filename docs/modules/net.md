@@ -80,28 +80,39 @@ fastenough/net/
 
 ## Current state
 
-Step 1 exists ([ADR 0035](../adr/0035-fetching-with-net.md)): `http:`, `https:`, `file:`, `data:` and `about:blank`, redirects, `gzip` and `deflate`, limits and time limits, progress and cancellation, and the loader for `renderer.Page`. `tools/render.py` takes a web URL. `tools/bench_net.py` times a 10 MB body from a local server (about 1,500 MB/s plain, 750 MB/s chunked and 230 MB/s gzipped on the development machine).
+Steps 1 and 2 exist. Step 1 ([ADR 0035](../adr/0035-fetching-with-net.md)): `http:`, `https:`, `file:`, `data:` and `about:blank`, redirects, `gzip` and `deflate`, limits and time limits, progress and cancellation, and the loader for `renderer.Page`. Step 2 ([ADR 0039](../adr/0039-cookies-and-the-http-cache.md)): cookies with the public suffix list, and an in-memory HTTP cache, both replaceable and optional. `tools/render.py` takes a web URL and loads every subresource through `net`, reporting each failure. `tools/bench_net.py` on the development machine: a 10 MB body at about 1,500 MB/s plain, 750 MB/s chunked and 230 MB/s gzipped; a small request from a local server in about 0.6 ms, 0.75 ms with 50 cookies (5.5 KB), and a 100 KB cache hit in about 0.1 ms.
+
+The public suffix list is updated with `.venv/bin/python tools/update_public_suffixes.py`, at least at each release.
 
 ## Roadmap
 
 1. `file:`, `data:` and `http(s):` fetching with redirects and decoding, enough for the headless renderer to load real pages. **Done.**
-2. Cookies and in-memory cache.
+2. Cookies and in-memory cache. **Done.**
 3. Concurrent subresource loading.
 4. Disk cache and security policies.
 
 ### Step 1 gaps
 
-- No cookies, cache or keep-alive. Every subresource costs a TCP and TLS handshake, one after another.
+- No keep-alive. Every request that the cache does not answer costs a TCP and TLS handshake, one after another.
 - No proxies, HTTP authentication (a URL with a user name is refused), `Referer`, `br` or `zstd`.
 - No CORS, mixed content or private network checks.
 - Host names are encoded with IDNA 2003, and URL cleaning is not the whole URL Standard parser (IPv4 in other notations, for one, is left to the resolver).
-- At most 100 response header fields (`http.client`).
+- At most 100 response header fields (`http.client`), so also at most 100 cookies in a response.
 - A name lookup is not bounded in time, and a connection attempt or the sending of a large request body is only cancelled by its timeout.
 - An exception of a callback given to `Session.loader` itself, other than `ProgressCancelled`, is recorded by the engine as a failed load.
 - A redirected style sheet resolves its relative URLs against the URL that was asked, because `Resource` has no final URL.
 - The loader refuses an image with a status outside 200 to 299, where a browser shows its body.
 - `file:` on Windows is not tested.
-- `tools/render.py` parses a document of any type as HTML, and loads local files' subresources from disk only.
+- `tools/render.py` parses a document of any type as HTML.
+
+### Step 2 gaps
+
+- Nothing is kept on disk, and session cookies never end except with the `Session`.
+- Third-party cookies are blocked by default, unlike Chrome.
+- `http://localhost` is not treated as secure, so it gets and sets no `Secure` cookies.
+- Cookies: `Priority` is ignored, `Partitioned` cookies have no cross-site ancestor bit and no limits of their own, and `document.cookie` can only be read (`CookieJar.document_cookie`).
+- Cache: one response per URL and partition; no `stale-while-revalidate` or `stale-if-error`; no `Range` requests or 206; a `Vary` mismatch asks again without the validators.
+- `tools/render.py` makes one session per run, so cookies and the cache do not outlive it, and nothing sets `Request.cache`.
 
 ## Open questions
 
