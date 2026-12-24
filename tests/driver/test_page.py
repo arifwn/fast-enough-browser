@@ -68,6 +68,7 @@ def test_info_and_frames():
         "title": "A title",
         "status": 200,
         "content_type": "text/html",
+        "left": None,
     }
     out = text_of(page)
     assert "Hi there[1]" in out
@@ -360,6 +361,9 @@ def test_every_public_result_is_plain_data():
         "choose": (0,),
         "find": ("link",),
         "find_next": (),
+        "scroll_position": (),
+        "restore_scroll": (0, 0),
+        "go_to": (URL + "#a",),
     }
     public = {
         name

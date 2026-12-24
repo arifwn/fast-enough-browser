@@ -169,6 +169,8 @@ class PageSession:
         self._matches: list[Any] | None = None
         self._current = -1
         self._fragment: str | None = urldefrag(url).fragment if "#" in url else None
+        self._restore: tuple[float, float] | None = None
+        self._left: dict[str, float] | None = None
 
     # Loading
 
@@ -330,7 +332,14 @@ class PageSession:
             self._scroll_y = round(self._scroll_y / 16.0) * 16.0
 
     def _settle(self) -> None:
-        """Apply the URL's fragment, once there is a view to scroll."""
+        """Apply a scroll position or the URL's fragment, once there is a view."""
+        if self._restore is not None:
+            # A position from history wins over the fragment's.
+            (x, y), self._restore = self._restore, None
+            if self._fragment is not None:
+                self._go_to_fragment(self._fragment)
+                self._fragment = None
+            self._clamp_scroll(x, y)
         if self._fragment is not None:
             fragment, self._fragment = self._fragment, None
             self._go_to_fragment(fragment)
@@ -485,7 +494,11 @@ class PageSession:
     # What the page is
 
     def info(self) -> dict[str, Any]:
-        """``url``, ``title``, ``status`` and ``content_type``."""
+        """``url``, ``title``, ``status``, ``content_type`` and ``left``.
+
+        ``left`` is the scroll position before the page last followed a link to
+        one of its own fragments, for history, or ``None``.
+        """
         title = _find_html(self.document, "title")
         text = "" if title is None else title.child_text_content
         return {
@@ -493,6 +506,7 @@ class PageSession:
             "title": " ".join(text.split()),
             "status": self.status,
             "content_type": self.content_type,
+            "left": self._left,
         }
 
     def subresources(self) -> list[dict[str, str]]:
@@ -553,6 +567,22 @@ class PageSession:
                 continue
             return {"delay": delay, "request": self._request("GET", url)}
         return None
+
+    # Position
+
+    def scroll_position(self) -> dict[str, float]:
+        """``scroll_x`` and ``scroll_y``, without laying anything out."""
+        x, y = self._restore or (self._scroll_x, self._scroll_y)
+        return {"scroll_x": x, "scroll_y": y}
+
+    def restore_scroll(self, x: float, y: float) -> None:
+        """Scroll to ``(x, y)`` when the next frame or input needs a view."""
+        self._restore = (float(x), float(y))
+
+    def go_to(self, url: str) -> None:
+        """Move to ``url``, a fragment of this document."""
+        self.url = url
+        self._fragment = urldefrag(url).fragment
 
     # Input
 
@@ -1115,6 +1145,7 @@ class PageSession:
             return self._reaction(message="JavaScript is not supported yet.")
         parts = urldefrag(url)
         if "#" in url and parts.url == urldefrag(self.url).url:
+            self._left = self.scroll_position()
             self.url = url
             self._go_to_fragment(parts.fragment)
             return self._reaction(changed=True)

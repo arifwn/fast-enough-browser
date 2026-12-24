@@ -1,0 +1,694 @@
+"""History, fetching and what to do with a response: the browser's half.
+
+A :class:`Navigator` fetches on a small thread pool so that its caller's loop
+never blocks on the network. It is driven by a ``selectors`` loop: register
+:meth:`Navigator.fileno` for reading, call :meth:`Navigator.handle` when it is
+readable or when :meth:`Navigator.timeout` passed, and act on the events that
+come back. Pages are made by the *page factory* given to it, so it does not know
+whether they run here or in another process; it talks to them through
+``subresources()``, ``refresh()``, ``info()``, ``scroll_position()``,
+``restore_scroll()`` and ``go_to()``.
+"""
+
+from __future__ import annotations
+
+import html
+import os
+import re
+import threading
+import time
+from collections import deque
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urldefrag, urlsplit
+
+from fastenough.net import (
+    Headers,
+    NetworkError,
+    RefusedError,
+    Request,
+    Response,
+    Session,
+)
+from fastenough.utils.progress import ProgressCancelled, ProgressEvent
+from fastenough.utils.resource import mime_essence
+
+__all__ = ["Navigator", "download_directory", "safe_filename"]
+
+_SHOWN = frozenset({"text/html", "application/xhtml+xml", "text/plain"})
+_MAX_NAME_BYTES = 200
+_DISPOSITION_NAME = re.compile(
+    r"""(?:^|;)\s*filename\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;]*))""", re.IGNORECASE
+)
+_DISPOSITION_NAME_STAR = re.compile(
+    r"(?:^|;)\s*filename\*\s*=\s*([\w-]+)'[\w-]*'([^;\s]*)", re.IGNORECASE
+)
+
+
+def download_directory(
+    environ: dict[str, str] | None = None, home: Path | None = None
+) -> Path:
+    """The user's downloads folder: ``XDG_DOWNLOAD_DIR`` of
+    ``user-dirs.dirs``, else ``~/Downloads``."""
+    environ = dict(os.environ) if environ is None else environ
+    home = Path.home() if home is None else home
+    config = environ.get("XDG_CONFIG_HOME") or str(home / ".config")
+    try:
+        text = (Path(config) / "user-dirs.dirs").read_text("utf-8", "replace")
+    except OSError:
+        text = ""
+    found = re.findall(
+        r'^\s*XDG_DOWNLOAD_DIR\s*=\s*"((?:\\.|[^"\\])*)"', text, re.MULTILINE
+    )
+    if found:
+        value = re.sub(r"\\(.)", r"\1", found[-1])
+        if value == "$HOME" or value.startswith("$HOME/"):
+            value = str(home) + value[len("$HOME") :]
+        # Only absolute paths count, and $HOME itself means "none".
+        if os.path.isabs(value) and Path(value) != home:
+            return Path(value)
+    return home / "Downloads"
+
+
+def safe_filename(disposition: str | None, url: str) -> str:
+    """A file name from ``Content-Disposition``, else from the URL, that cannot
+    name a path, hide itself or smuggle control characters."""
+    name = ""
+    if disposition:
+        starred = _DISPOSITION_NAME_STAR.search(disposition)
+        if starred:
+            try:
+                name = unquote(starred[2], starred[1], "replace")
+            except (LookupError, ValueError):
+                name = ""
+        if not name:
+            plain = _DISPOSITION_NAME.search(disposition)
+            if plain:
+                name = (
+                    re.sub(r"\\(.)", r"\1", plain[1])
+                    if plain[1] is not None
+                    else plain[2].strip()
+                )
+    if not name and not url.startswith("data:"):
+        name = unquote(urlsplit(url).path.rsplit("/", 1)[-1], errors="replace")
+    name = name.replace("\\", "/").rsplit("/", 1)[-1]
+    name = "".join(c for c in name if c.isprintable()).strip().lstrip(". ")
+    name = name.rstrip(". ")
+    while len(name.encode("utf-8", "replace")) > _MAX_NAME_BYTES:
+        stem, dot, ext = name.rpartition(".")
+        if dot and stem and len(ext) < 20:
+            name = stem[:-1] + dot + ext
+        else:
+            name = name[:-1]
+    return name or "download"
+
+
+def _save(directory: Path, name: str, data: bytes) -> Path:
+    """Write ``data`` to a new file, never over an old one."""
+    directory.mkdir(parents=True, exist_ok=True)
+    stem, dot, ext = name.rpartition(".")
+    if not stem:
+        stem, dot, ext = name, "", ""
+    for number in range(1000):
+        candidate = name if not number else f"{stem} ({number}){dot}{ext}"
+        path = directory / candidate
+        try:
+            with open(path, "xb") as file:
+                file.write(data)
+        except FileExistsError:
+            continue
+        return path
+    raise FileExistsError(f"too many files named {name!r}")
+
+
+def _referrer(source: str | None, target: str) -> str | None:
+    """``strict-origin-when-cross-origin``, the default referrer policy."""
+    if not source:
+        return None
+    old, new = urlsplit(source), urlsplit(target)
+    if old.scheme not in ("http", "https") or new.scheme not in ("http", "https"):
+        return None
+    if old.scheme == "https" and new.scheme == "http":
+        return None
+    netloc = old.netloc.rpartition("@")[2]
+    if (old.scheme, netloc) == (new.scheme, new.netloc.rpartition("@")[2]):
+        return f"{old.scheme}://{netloc}{old.path or '/'}" + (
+            f"?{old.query}" if old.query else ""
+        )
+    return f"{old.scheme}://{netloc}/"
+
+
+def _error_page(url: str, message: str) -> Response:
+    body = (
+        "<!DOCTYPE html><meta charset=utf-8><title>Cannot open the page</title>"
+        f"<h1>Cannot open the page</h1><p>{html.escape(url)}"
+        f"<p>{html.escape(message)}"
+    )
+    return Response(
+        url,
+        status=0,
+        status_text="",
+        headers=[("Content-Type", "text/html; charset=utf-8")],
+        body=body.encode("utf-8", "replace"),
+    )
+
+
+class _Load:
+    """One navigation, and the fetches of the page it made."""
+
+    def __init__(self, request: dict[str, Any], how: str, index: int) -> None:
+        self.request = request
+        self.how = how  # "new", "replace" or "history"
+        self.index = index  # the history entry, for "history"
+        self.cancel = threading.Event()
+        self.response: Response | None = None
+        self.page: Any = None
+        self.resources: dict[str, Future] = {}
+        self.failed = False
+        self.error: str | None = None
+
+
+class Navigator:
+    """Turns requests into pages.
+
+    ``page_factory(url, status, headers, chunks, loader)`` makes a page.
+    ``check(url)`` may refuse a URL, document or subresource, by returning the
+    reason. ``downloads`` is where what cannot be shown is saved (by default the
+    user's downloads folder), and ``None`` for ``save`` refuses it. Call
+    :meth:`close` when done.
+    """
+
+    def __init__(
+        self,
+        session: Session,
+        page_factory: Callable[..., Any],
+        *,
+        check: Callable[[str], str | None] | None = None,
+        downloads: Path | None = None,
+        save: bool = True,
+        workers: int = 6,
+    ) -> None:
+        self._session = session
+        self._factory = page_factory
+        self._check = check
+        self._downloads = downloads
+        self._save = save
+        self._read, self._write = os.pipe()
+        os.set_blocking(self._read, False)
+        os.set_blocking(self._write, False)
+        self._messages: deque[tuple[Any, ...]] = deque()
+        self._lock = threading.Lock()
+        self._pool = ThreadPoolExecutor(workers, thread_name_prefix="fetch")
+        self._load: _Load | None = None  # in progress
+        self._shown: _Load | None = None  # of the current page
+        self._entries: list[dict[str, Any]] = []
+        self._index = -1
+        self._refresh: tuple[float, dict[str, Any], str] | None = None
+        self._closed = False
+        self.page: Any = None
+
+    # The loop
+
+    def fileno(self) -> int:
+        """Readable when :meth:`handle` has something to do."""
+        return self._read
+
+    def timeout(self) -> float | None:
+        """Seconds until :meth:`handle` is wanted again for a timer, or ``None``."""
+        if self._refresh is None:
+            return None
+        return max(0.0, self._refresh[0] - time.monotonic())
+
+    def handle(self) -> list[dict[str, Any]]:
+        """Do what arrived and what is due, and say what happened.
+
+        Events are dictionaries with a ``type``: ``progress`` (``url``,
+        ``done``, ``total``), ``page`` (``url``, ``status``, ``error``: a new
+        :attr:`page` is current; ``error`` is why it is an error page),
+        ``download`` (``url``, ``path``), ``stopped``, ``refused`` and
+        ``failed`` (``url``, ``message``: nothing changed).
+        """
+        try:
+            while os.read(self._read, 4096):
+                pass
+        except BlockingIOError:
+            pass
+        events: list[dict[str, Any]] = []
+        # Timers first: one set below waits for the next call, so that the
+        # caller sees its page before the page is left.
+        if self._refresh is not None and time.monotonic() >= self._refresh[0]:
+            _, request, how = self._refresh
+            self._refresh = None
+            self._start(request, how, events=events)
+        while True:
+            with self._lock:
+                if not self._messages:
+                    break
+                message = self._messages.popleft()
+            self._receive(message, events)
+        return events
+
+    def _post(self, *message: Any) -> None:
+        with self._lock:
+            self._messages.append(message)
+        if not self._closed:
+            try:
+                os.write(self._write, b".")
+            except BlockingIOError:
+                pass  # the pipe is full, so the loop will wake anyway
+
+    def _receive(self, message: tuple[Any, ...], events: list[dict[str, Any]]) -> None:
+        kind, load = message[0], message[1]
+        if load is not self._load:
+            return  # stopped or replaced
+        if kind == "progress":
+            events.append(
+                {
+                    "type": "progress",
+                    "url": message[2],
+                    "done": message[3],
+                    "total": message[4],
+                }
+            )
+        elif kind == "response":
+            self._respond(load, message[2], None, events)
+        elif kind == "failed":
+            self._respond(
+                load, _error_page(load.request["url"], message[2]), message[2], events
+            )
+        elif kind == "resource" and all(f.done() for f in load.resources.values()):
+            self._commit(load, events)
+
+    # Commands
+
+    @property
+    def loading(self) -> bool:
+        """Whether a navigation is in progress."""
+        return self._load is not None
+
+    def load(self, target: str | dict[str, Any]) -> list[dict[str, Any]]:
+        """Go to a URL, or a page's navigation request.
+
+        Returns the events that happened at once (a fragment of the current
+        document, a refusal); the rest come from :meth:`handle`.
+        """
+        if isinstance(target, str):
+            target = {
+                "method": "GET",
+                "url": target,
+                "body": None,
+                "content_type": None,
+                "referrer": None,
+            }
+        events: list[dict[str, Any]] = []
+        self._start(target, "new", events=events)
+        return events
+
+    def back(self) -> list[dict[str, Any]]:
+        """Go back one entry, if there is one."""
+        return self._go(self._index - 1)
+
+    def forward(self) -> list[dict[str, Any]]:
+        """Go forward one entry, if there is one."""
+        return self._go(self._index + 1)
+
+    def reload(self) -> list[dict[str, Any]]:
+        """Load the current entry again; a submitted form is not sent twice."""
+        return self._go(self._index, reload=True)
+
+    def stop(self) -> list[dict[str, Any]]:
+        """Stop the navigation in progress.
+
+        A document that has arrived is shown with the subresources that came.
+        """
+        events: list[dict[str, Any]] = []
+        self._refresh = None
+        load = self._load
+        if load is None:
+            return events
+        load.cancel.set()
+        for url, future in list(load.resources.items()):
+            if not future.done():
+                future.cancel()
+                missing: Future = Future()
+                missing.set_result((False, NetworkError("stopped", url)))
+                load.resources[url] = missing
+        if load.page is not None:
+            self._commit(load, events)
+        else:
+            self._load = None
+        events.append({"type": "stopped", "url": load.request["url"]})
+        return events
+
+    def note_url(self) -> None:
+        """Add a history entry if the page moved to another fragment itself."""
+        if self.page is None or not self._entries:
+            return
+        info = self.page.info()
+        url = info["url"]
+        entry = self._entries[self._index]
+        if url != entry["url"]:
+            if info.get("left"):
+                entry.update(info["left"])
+            new = dict(entry, url=url, scroll_x=0.0, scroll_y=0.0)
+            new["request"] = dict(entry["request"], url=url)
+            del self._entries[self._index + 1 :]
+            self._entries.append(new)
+            self._index += 1
+
+    def history(self) -> dict[str, Any]:
+        """``entries`` (``url``, ``title``, ``scroll_x``, ``scroll_y``) and ``index``."""
+        return {
+            "entries": [
+                {k: e[k] for k in ("url", "title", "scroll_x", "scroll_y")}
+                for e in self._entries
+            ],
+            "index": self._index,
+        }
+
+    def close(self) -> None:
+        """Stop everything, join the threads and close the pipe."""
+        if self._closed:
+            return
+        for load in (self._load, self._shown):
+            if load is not None:
+                load.cancel.set()
+        self._load = None
+        self._pool.shutdown(wait=True, cancel_futures=True)
+        self._closed = True
+        os.close(self._read)
+        os.close(self._write)
+
+    # Navigation
+
+    def _remember_scroll(self) -> None:
+        if self.page is not None and self._entries:
+            self._entries[self._index].update(self.page.scroll_position())
+
+    def _go(self, index: int, *, reload: bool = False) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        if not 0 <= index < len(self._entries):
+            return events
+        self._remember_scroll()
+        entry = self._entries[index]
+        self._cancel()
+        shown = self._shown
+        if (
+            not reload
+            and shown is not None
+            and entry["document"] is shown
+            and self.page is not None
+        ):
+            # Another fragment of the document on screen.
+            self._index = index
+            self.page.go_to(entry["url"])
+            self.page.restore_scroll(entry["scroll_x"], entry["scroll_y"])
+            events.append(self._page_event(shown))
+            return events
+        self._start(
+            entry["request"], "history", index=index, events=events, reload=reload
+        )
+        return events
+
+    def _cancel(self) -> None:
+        self._refresh = None
+        load, self._load = self._load, None
+        if load is not None:
+            load.cancel.set()
+            for future in load.resources.values():
+                future.cancel()
+
+    def _start(
+        self,
+        request: dict[str, Any],
+        how: str,
+        *,
+        index: int = -1,
+        events: list[dict[str, Any]],
+        reload: bool = False,
+    ) -> None:
+        url = request["url"]
+        reason = None if self._check is None else self._check(url)
+        if reason is not None:
+            events.append({"type": "refused", "url": url, "message": reason})
+            return
+        self._cancel()
+        if how != "history":
+            self._remember_scroll()
+            current = self._entries[self._index] if self._entries else None
+            if (
+                how == "new"
+                and self.page is not None
+                and current is not None
+                and request["method"] == "GET"
+                and "#" in url
+                and urldefrag(url).url == urldefrag(current["url"]).url
+            ):
+                self.page.go_to(url)
+                self.note_url()
+                events.append(self._page_event(self._shown))
+                return
+        load = self._load = _Load(request, how, index)
+        if how == "history":
+            stored = self._entries[index]["response"]
+            if stored is not None:
+                self._respond(load, stored, None, events)
+                return
+        self._pool.submit(self._fetch_document, load, reload)
+
+    def _progress(self, load: _Load, url: str) -> Callable[[ProgressEvent], None]:
+        last = [0.0]
+        cancel = load.cancel
+
+        def report(event: ProgressEvent) -> None:
+            if cancel.is_set():
+                raise ProgressCancelled
+            now = time.monotonic()
+            if event.phase != "step" or now - last[0] >= 0.1:
+                last[0] = now
+                self._post("progress", load, url, event.done, event.total)
+
+        return report
+
+    def _fetch_document(self, load: _Load, reload: bool) -> None:
+        request = load.request
+        url = request["url"]
+        try:
+            headers = []
+            if request.get("content_type"):
+                headers.append(("Content-Type", request["content_type"]))
+            referrer = _referrer(request.get("referrer"), url)
+            if referrer:
+                headers.append(("Referer", referrer))
+            if request["method"] != "GET":
+                source = urlsplit(request.get("referrer") or "")
+                origin = "null"
+                if source.scheme in ("http", "https"):
+                    origin = f"{source.scheme}://{source.netloc.rpartition('@')[2]}"
+                headers.append(("Origin", origin))
+            response = self._session.fetch(
+                Request(
+                    url,
+                    method=request["method"],
+                    headers=Headers(headers),
+                    body=request.get("body"),
+                    document_url=request.get("referrer"),
+                    cache="no-cache" if reload else "default",
+                ),
+                progress=self._progress(load, url),
+            )
+        except ProgressCancelled:
+            return
+        except (NetworkError, ValueError) as error:
+            self._post("failed", load, str(error))
+        except Exception as error:  # noqa: BLE001 - a thread must always answer
+            self._post("failed", load, f"{type(error).__name__}: {error}")
+        else:
+            self._post("response", load, response)
+
+    def _respond(
+        self,
+        load: _Load,
+        response: Response,
+        error: str | None,
+        events: list[dict[str, Any]],
+    ) -> None:
+        load.response = response
+        load.failed = error is not None
+        essence = mime_essence(response.content_type)
+        disposition = response.headers.get("content-disposition")
+        attached = (
+            disposition is not None
+            and disposition.partition(";")[0].strip().lower() == "attachment"
+        )
+        shown = essence is None or essence in _SHOWN or essence.startswith("image/")
+        if attached or not shown:
+            self._download(load, response, disposition, events)
+            return
+        if response.status >= 400 and not response.body:
+            error = f"HTTP status {response.status} {response.status_text}".strip()
+            load.failed = True
+            response = load.response = _error_page(response.url, error)
+        try:
+            load.page = self._factory(
+                response.url,
+                response.status,
+                response.headers.multi_items(),
+                (response.body,),
+                self._loader(load, response.url),
+            )
+            resources = load.page.subresources()
+        except Exception as exception:  # noqa: BLE001 - hostile input
+            load.page = None
+            self._load = None
+            events.append(
+                {
+                    "type": "failed",
+                    "url": response.url,
+                    "message": f"{type(exception).__name__}: {exception}",
+                }
+            )
+            return
+        load.error = error
+        for resource in resources:
+            url = resource["url"]
+            if self._check is None or self._check(url) is None:
+                future = self._pool.submit(
+                    self._fetch_resource, load, response.url, url
+                )
+                load.resources[url] = future
+                future.add_done_callback(lambda _: self._post("resource", load))
+        if not load.resources:
+            self._commit(load, events)
+
+    def _download(
+        self,
+        load: _Load,
+        response: Response,
+        disposition: str | None,
+        events: list[dict[str, Any]],
+    ) -> None:
+        self._load = None
+        url = response.url
+        if not self._save:
+            events.append(
+                {
+                    "type": "failed",
+                    "url": url,
+                    "message": f"cannot show {response.content_type or 'this file'}",
+                }
+            )
+            return
+        directory = self._downloads or download_directory()
+        try:
+            path = _save(directory, safe_filename(disposition, url), response.body)
+        except OSError as error:
+            events.append({"type": "failed", "url": url, "message": str(error)})
+            return
+        events.append({"type": "download", "url": url, "path": str(path)})
+
+    def _loader(self, load: _Load, document_url: str) -> Callable[[str], Any]:
+        def fetch(url: str) -> Any:
+            reason = None if self._check is None else self._check(url)
+            if reason is not None:
+                raise RefusedError(reason, url)
+            future = load.resources.get(url)
+            if future is not None:
+                ok, value = future.result()
+                if not ok:
+                    raise value
+                return value
+            try:
+                return self._session.loader(
+                    document_url, progress=self._progress(load, url)
+                )(url)
+            except ProgressCancelled:
+                raise NetworkError("stopped", url) from None
+
+        return fetch
+
+    def _fetch_resource(
+        self, load: _Load, document_url: str, url: str
+    ) -> tuple[bool, Any]:
+        try:
+            loader = self._session.loader(
+                document_url, progress=self._progress(load, url)
+            )
+            return True, loader(url)
+        except ProgressCancelled:
+            return False, NetworkError("stopped", url)
+        except Exception as error:  # noqa: BLE001 - raised again by the loader
+            return False, error
+
+    def _commit(self, load: _Load, events: list[dict[str, Any]]) -> None:
+        self._load = None
+        if load.cancel.is_set():
+            load.cancel = threading.Event()
+        if self._shown is not None and self._shown is not load:
+            self._shown.cancel.set()
+        self._shown = load
+        self.page = load.page
+        response = load.response
+        assert response is not None
+        info = self.page.info()
+        post = load.request["method"] != "GET" and not response.redirected
+        request = load.request
+        if not post:
+            request = {
+                "method": "GET",
+                "url": info["url"],
+                "body": None,
+                "content_type": None,
+                "referrer": load.request.get("referrer"),
+            }
+        entry = {
+            "url": info["url"],
+            "title": info["title"],
+            "scroll_x": 0.0,
+            "scroll_y": 0.0,
+            "request": request,
+            "response": response if post else None,
+            "document": load,
+        }
+        if load.how == "history":
+            old = self._entries[load.index]
+            entry["scroll_x"], entry["scroll_y"] = old["scroll_x"], old["scroll_y"]
+            # Other fragments of the old document are this one's now.
+            for other in self._entries:
+                if other["document"] is old["document"]:
+                    other["document"] = load
+            self._entries[load.index] = entry
+            self._index = load.index
+            self.page.restore_scroll(entry["scroll_x"], entry["scroll_y"])
+        elif load.how == "replace" and self._entries:
+            self._entries[self._index] = entry
+        else:
+            del self._entries[self._index + 1 :]
+            self._entries.append(entry)
+            self._index += 1
+        refresh = None if load.failed else self.page.refresh()
+        if refresh is not None:
+            # A quick or self refresh replaces the history entry.
+            replace = (
+                refresh["delay"] <= 1
+                or urldefrag(refresh["request"]["url"]).url
+                == urldefrag(info["url"]).url
+            )
+            self._refresh = (
+                time.monotonic() + refresh["delay"],
+                refresh["request"],
+                "replace" if replace else "new",
+            )
+        events.append(self._page_event(load))
+
+    def _page_event(self, load: _Load | None) -> dict[str, Any]:
+        assert load is not None
+        assert load.response is not None
+        return {
+            "type": "page",
+            "url": self.page.info()["url"],
+            "status": load.response.status,
+            "error": load.error,
+        }
