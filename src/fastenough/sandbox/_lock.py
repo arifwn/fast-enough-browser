@@ -9,6 +9,7 @@ from types import MappingProxyType
 
 from ._limits import apply_limits, close_unkept_fds
 from ._linux import apply_landlock, enable_no_new_privs
+from ._seccomp import install_seccomp
 
 __all__ = ["LockReport", "lock"]
 
@@ -106,14 +107,20 @@ def lock(
     if ll_err is not None:
         not_applied["landlock"] = ll_err
 
-    not_applied["seccomp"] = "seccomp allow-list filter not implemented yet"
+    seccomp_ok, seccomp_arch, seccomp_err = install_seccomp()
+    if seccomp_err is not None:
+        not_applied["seccomp"] = seccomp_err
+
+    sufficient = bool(no_new_privs and landlock_abi is not None and seccomp_ok)
     return LockReport(
         platform=platform,
-        sufficient=False,
+        sufficient=sufficient,
         no_new_privs=True,
         landlock_abi=landlock_abi,
         landlock_handled=landlock_handled,
         landlock_missing=landlock_missing,
+        seccomp=seccomp_ok,
+        seccomp_arch=seccomp_arch,
         limits=MappingProxyType(limits),
         not_applied=MappingProxyType(not_applied),
     )

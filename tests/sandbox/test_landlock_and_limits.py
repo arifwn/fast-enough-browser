@@ -117,21 +117,20 @@ def test_lock_applies_landlock_no_new_privs_and_limits(tmp_path: Path) -> None:
     existing.write_text("hello", encoding="utf-8")
 
     code = (
-        "import json, os, resource\n"
+        "import json\n"
         "from fastenough import sandbox\n"
         "report = sandbox.lock(memory_limit=512 * 1024 * 1024)\n"
         "print(json.dumps({\n"
         "    'platform': report.platform,\n"
+        "    'sufficient': report.sufficient,\n"
         "    'no_new_privs': report.no_new_privs,\n"
         "    'landlock_abi': report.landlock_abi,\n"
         "    'landlock_handled': list(report.landlock_handled),\n"
         "    'landlock_missing': list(report.landlock_missing),\n"
+        "    'seccomp': report.seccomp,\n"
+        "    'seccomp_arch': report.seccomp_arch,\n"
         "    'limits': dict(report.limits),\n"
         "    'not_applied': dict(report.not_applied),\n"
-        "    'rlimit_core': list(resource.getrlimit(resource.RLIMIT_CORE)),\n"
-        "    'rlimit_fsize': list(resource.getrlimit(resource.RLIMIT_FSIZE)),\n"
-        "    'rlimit_nproc': list(resource.getrlimit(resource.RLIMIT_NPROC)),\n"
-        "    'rlimit_as': list(resource.getrlimit(resource.RLIMIT_AS)),\n"
         "}))\n"
     )
     proc = _run_child(code)
@@ -139,14 +138,17 @@ def test_lock_applies_landlock_no_new_privs_and_limits(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr
     data = json.loads(proc.stdout)
     assert data["platform"] == "linux"
+    assert data["sufficient"] is True
     assert data["no_new_privs"] is True
     assert isinstance(data["landlock_abi"], int)
     assert data["landlock_abi"] >= 1
     assert "read_file" in data["landlock_handled"]
-    assert data["rlimit_core"] == [0, 0]
-    assert data["rlimit_fsize"] == [0, 0]
-    assert data["rlimit_nproc"] == [0, 0]
-    assert data["rlimit_as"][0] <= 512 * 1024 * 1024
+    assert data["seccomp"] is True
+    assert data["not_applied"] == {}
+    assert data["limits"]["RLIMIT_CORE"] == [0, 0]
+    assert data["limits"]["RLIMIT_FSIZE"] == [0, 0]
+    assert data["limits"]["RLIMIT_NPROC"] == [0, 0]
+    assert data["limits"]["RLIMIT_AS"][0] <= 512 * 1024 * 1024
 
 
 def test_landlock_denies_filesystem_and_exec(tmp_path: Path) -> None:
@@ -194,10 +196,11 @@ def test_landlock_denies_tcp_and_scopes_ipc() -> None:
     try:
         code = (
             "import json, os, socket\n"
-            "from fastenough import sandbox\n"
-            "report = sandbox.lock()\n"
-            "abi = report.landlock_abi\n"
-            "assert abi is not None\n"
+            "from fastenough.sandbox import _linux\n"
+            "nnp, nnp_err = _linux.enable_no_new_privs()\n"
+            "assert nnp, nnp_err\n"
+            "abi, _, _, ll_err = _linux.apply_landlock()\n"
+            "assert abi is not None, ll_err\n"
             "out = {'abi': abi}\n"
             "def check(name, fn):\n"
             "    try:\n"
