@@ -2,121 +2,156 @@
 
 ## Purpose
 
-Run JavaScript. The module has two parts:
+Run JavaScript, in the browser and on its own. The module has three parts:
 
-1. **`js.api`**: an engine-agnostic interface for creating realms, evaluating code, converting values, and exposing Python objects to scripts. Everything else in the project (notably `webapi`) talks to engines only through this interface.
-2. **The pure Python engine**: the default implementation of `js.api`, with no dependencies outside the standard library, usable as an embeddable engine in other projects (the way SpiderMonkey or V8 are embedded).
+1. **`js.api`**: the engine-agnostic interface: engines, agents, realms, values, errors, interface templates for bindings, host hooks, binary data, limits. Everything else in the project (`webapi`, `js.node`) talks to engines only through it. See [ADR 0040](../adr/0040-javascript-api-and-engines.md).
+2. **`js.python`**: the pure Python reference engine, with no dependencies outside the standard library. Correctness and readability come before speed: it is what other engines are tested against, and what developers read and change. See [ADR 0041](../adr/0041-reference-engine-execution-model.md).
+3. **`js.node`**: a Node-compatible runtime, so that `python -m fastenough.js app.js` runs simple Node programs with `require`, `import`, `node_modules` and modules such as `fs`. See [ADR 0042](../adr/0042-node-compatible-runtime.md).
 
-Later, wrapper backends for SpiderMonkey and V8 implement the same interface, so the user can choose an engine at runtime. See [ADR 0005](../adr/0005-pluggable-js-engine-interface.md).
+Other engines (one written in Rust, adapters around SpiderMonkey, V8 or QuickJS) are separate distributions that implement `js.api` and are found through the `fastenough.js_engines` entry point group ([ADR 0005](../adr/0005-pluggable-js-engine-interface.md), amended by ADR 0040).
 
 ## Scope
 
 In scope:
 
-- ECMAScript language: lexer, parser (to an ESTree-like AST), and execution.
-- Built-ins required by the spec (Object, Function, Array, String, Number, Boolean, Symbol, Error types, Math, JSON, Date, RegExp, Map/Set, Promise, iterators and generators, and so on), added incrementally.
-- Job queue (microtasks) for promises, exposed so the host can drain it at the right time.
-- Host integration: host functions, host objects with property hooks, value conversion between Python and JS.
+- The ECMAScript language as current browsers implement it (roughly ES2024 and later): lexer, parser to ESTree-shaped nodes, interpreter, every built-in including `Proxy`, `Reflect`, `WeakRef`, `FinalizationRegistry`, typed arrays, `SharedArrayBuffer` and `Atomics`, modules, generators and async functions. `Intl` later.
+- Everything a large web application such as Gmail needs from its engine, expressed in `js.api`: several realms per agent, bindings from WebIDL, exotic host objects (`WindowProxy`, cross-origin objects, `document.all`), every host hook, binary data without copies, structured serialization, limits and interrupts.
+- The Node-compatible runtime and its command line (`js.node`).
 
 Out of scope:
 
-- Any web API (DOM, `fetch`, timers, `console`). These belong to `webapi`, which installs them into a realm.
-- An event loop. The host (page driver) owns it and calls into the engine.
+- Web APIs (DOM, `fetch` in pages, timers in pages): `webapi` installs them into a realm through `js.api`.
+- The browser's event loop: the host drives the engine. `js.node` has Node's loop, for programs run on their own.
 
 ## Dependencies
 
-- `js.api` and the pure Python engine: Python standard library and `fastenough.utils`.
-- `fastenough.js.spidermonkey`, `fastenough.js.v8` (future): their binding packages, installed only through extras such as `fastenough[js-v8]`, and imported lazily so that `import fastenough.js` never requires them.
+- `js.api` and `js.python`: the standard library and `fastenough.utils`.
+- `js.node`: also `fastenough.net` (for `fetch` and HTTP clients). Only `js/__main__.py` imports it, and the engine process of a tab never loads it.
+- Native engines: their own bindings, in their own distributions.
 
-Must not import `dom`, `css`, `net`, `webapi`, `renderer` or `ui`.
+Must not import `dom`, `css`, `webapi`, `renderer` or `ui`.
 
 ## Public API sketch
 
-Illustrative, not final.
+Illustrative, not final. `js.api` is provisional until an adapter for one native engine has been prototyped against it.
 
 ```python
 from fastenough import js
 
-engine = js.get_engine("python")  # or "spidermonkey", "v8" when installed
 js.available_engines()  # ["python", ...]
+engine = js.get_engine("python")
 
-realm = engine.create_realm()
-realm.evaluate("1 + 2")  # -> 3
-realm.evaluate(source, filename="app.js")
+agent = engine.create_agent(limits=js.Limits(steps=10_000_000, call_depth=10_000))
+realm = agent.create_realm()
+realm.evaluate_script("1 + 2")  # -> 3.0
+realm.evaluate_script(source, url="https://example.com/app.js")
 
 
-def py_log(*args):
+def log(*args):
     print(*args)
 
 
-realm.global_object.set("log", realm.host_function(py_log))
-realm.evaluate('log("hello from js")')
+realm.global_object.set("log", realm.host_function(log))
+realm.evaluate_script('log("hello from js")')
+agent.perform_microtask_checkpoint()
 
-
-class HostObjectSpec(Protocol):
-    """Describes a Python-backed JS object (used by webapi for DOM wrappers)."""
-
-    def get(self, realm, target, key): ...
-    def set(self, realm, target, key, value): ...
-    def has(self, realm, target, key): ...
-    def own_keys(self, realm, target): ...
-
-
-realm.run_jobs()  # drain the microtask queue
+# Bindings are data: one template per WebIDL interface, built by webapi.
+template = js.InterfaceTemplate(
+    "Element",
+    parent=node_template,
+    attributes=[js.Attribute("id", getter=get_id, setter=set_id)],
+    operations=[js.Operation("getAttribute", get_attribute, length=1)],
+)
+wrapper = realm.wrap(element, template)  # the same JS object every time
 ```
 
-Value conversion rules (draft): JS `undefined`/`null` map to `js.Undefined`/`None`, numbers to `float` (and `int` when exact, configurable), strings to `str`, `BigInt` to `int`, `true`/`false` to `bool`. Objects stay as opaque `js.JSObject` handles that are valid only within their realm. Python callables become JS functions only when wrapped explicitly with `host_function`.
+Values: `undefined` is `js.Undefined` (and a Python `None` going in, so a host function that returns nothing returns `undefined`), `null` is `js.Null`, a Number is `float`, a BigInt `js.BigInt`, a string `str` (lone surrogates kept as surrogate code points); symbols and objects are handles valid only in their agent. JS exceptions arrive as `js.ThrownError` with structured stack frames; host functions throw with `js.ThrowError(value)` or `js.TypeError(...)` and the other native error types.
+
+## Writing engine code
+
+Anything that may run JS is a generator that yields its requests to the driver loop (ADR 0041): evaluation, every internal method of an object, the conversions (`to_primitive`, `to_string`, `to_number`) and every built-in that takes a callback. Plain functions are for what can never run JS.
+
+```python
+def array_prototype_map(this, args):
+    o = yield ToObject(this)
+    length = yield LengthOfArrayLike(o)
+    callback = args.get(0)
+    if not is_callable(callback):
+        raise throw_type_error("callback is not a function")
+    a = yield ArraySpeciesCreate(o, length)
+    for k in range(length):
+        key = to_string_index(k)
+        if (yield HasProperty(o, key)):
+            value = yield Get(o, key)
+            mapped = yield Call(callback, args.get(1), [value, float(k), o])
+            yield CreateDataPropertyOrThrow(a, key, mapped)
+    return a
+```
+
+Names follow the specification's abstract operations, and each function's docstring names its section id, so `tools/spec_section.py --page https://tc39.es/ecma262/ ID` prints the steps it implements.
 
 ## Security rules
 
-From [ADR 0021](../adr/0021-sandboxed-engine-process.md). They hold with and without the sandbox:
+From [ADR 0021](../adr/0021-sandboxed-engine-process.md). They hold with and without the sandbox, for every engine:
 
 1. A script never holds a Python object, only values of the engine's own types. A host object exposes the properties its specification lists and never falls back to `getattr`, so nothing leads a script to `__class__` or `__globals__`.
-2. Text from a page is never turned into Python source for `exec`, `eval` or `compile`. Compiling scripts to Python for speed needs its own ADR.
+2. Text from a page is never turned into Python source for `exec`, `eval` or `compile`. The reference engine is an interpreter and never does (ADR 0041).
+
+Page scripts run in the sandboxed engine process of their tab, beside the DOM; workers run in processes of their own. A library caller runs untrusted scripted pages through the `sandbox` client; running page scripts with `webapi` in the caller's own process needs an explicit argument saying the page is trusted (ADR 0040).
 
 ## Internal structure (planned)
 
 ```
 fastenough/js/
   __init__.py         get_engine, available_engines, re-exports from api
-  api.py              Engine, Realm, JSObject, HostObjectSpec, errors, value conversion
-  python/             the pure Python engine
-    lexer.py
-    parser.py         ESTree-like AST
-    compiler.py       (later) AST -> bytecode
-    interpreter.py    AST walker first, bytecode VM later
-    runtime/          object model, property descriptors, realms, environments
+  __main__.py         python -m fastenough.js (imports js.node lazily)
+  api/                Engine, Agent, Realm, values, errors, templates, hooks, limits
+  python/             the reference engine
+    parser/           lexer, parser, ESTree-shaped nodes
+    interpreter/      the driver loop and evaluation generators
+    runtime/          object model, abstract operations, environments, realms
     builtins/         one file per built-in family
-  spidermonkey/       (future) backend wrapper
-  v8/                 (future) backend wrapper
+    regexp/           the regular expression engine
+  node/               the Node-compatible runtime
+    cli.py            command line and REPL
+    loop.py           Node's event loop
+    modules/          CommonJS and ES module loading, resolution
+    builtins/         path, fs, process, events, util, buffer, ...
 ```
 
 ## Standalone usage
 
+```sh
+python -m fastenough.js app.js arg1 arg2
+python -m fastenough.js -e "console.log([1, 2, 3].map(x => x * 2).join(','))"   # 2,4,6
+python -m fastenough.js                                                          # REPL
+```
+
 ```python
 from fastenough import js
 
-realm = js.get_engine().create_realm()
-print(realm.evaluate("[1, 2, 3].map(x => x * 2).join(',')"))  # 2,4,6
+realm = js.get_engine().create_agent().create_realm()
+print(realm.evaluate_script("[1, 2, 3].map(x => x * 2).join(',')"))  # 2,4,6
 ```
 
 ## Current state
 
-Empty directory.
+Not started. The package directory does not exist yet.
 
 ## Roadmap
 
-1. `js.api` drafted alongside the first engine work, kept small.
-2. Lexer and parser for ES5 plus `let`/`const`, arrow functions, template literals, classes. Parser tests against the [test262-parser-tests](https://github.com/tc39/test262-parser-tests) suite.
-3. Tree-walking interpreter with the core object model and enough built-ins to run simple page scripts.
-4. Promises and the job queue, generators, async/await.
-5. [Test262](https://github.com/tc39/test262) runner with an expected-failure list to track conformance.
-6. Performance work: bytecode compiler and VM, inline caches for property access.
-7. Native engine backends behind extras.
+1. ADRs 0040, 0041 and 0042 (accepted).
+2. Lexer and parser with ESTree-shaped nodes, tested against test262-parser-tests.
+3. The driver loop, object model and core built-ins, a first `js.api`, `python -m fastenough.js -e`, and the test262 runner with grouped expected failures.
+4. Generators, async functions, promises and the microtask queue, ES modules, the regular expression engine.
+5. `js.node`, first set of modules, and the first milestone: `semver`, `minimist` and `marked` give the same output as Node.
+6. The API suite (`tests/js/api/`) complete, and an adapter for one native engine prototyped against `js.api` before it is called stable.
+7. `webapi`: the WebIDL parser, templates, the HTML event loop and page scripts in the sandboxed engine process. This needs `sandbox` (ADR 0021) and style and layout invalidation after DOM mutations in `css` and `renderer`.
+8. Workers, `SharedArrayBuffer`, `Intl`, the remaining Node modules.
 
 ## Open questions
 
-- Whether `RegExp` can reuse Python's `re` (syntax and semantics differ: lookbehind rules, Unicode sets, the `y` and `d` flags) or needs its own regex engine. A translation layer with fallbacks is a likely first step.
-- Deep recursion: an AST walker on CPython hits the recursion limit on deeply nested code. An explicit-stack interpreter or early move to bytecode may be needed.
-- Garbage collection: rely on Python's GC for JS objects (simplest), at the cost of finalization semantics (`WeakRef`, `FinalizationRegistry`).
-- How much engine-specific behaviour (stack trace formats, error messages) `js.api` should normalize.
+- How many Python frames the parser uses per nesting level, and so its nesting limit (ADR 0041).
+- Which `Intl` locales and services to ship, and how big the CLDR data may be.
+- Whether the web-standard globals Node shares with browsers (`URL`, `TextEncoder`, `console`, `EventTarget`) move into a DOM-free part of `webapi` (ADR 0042).
+- The Node version whose behaviour `js.node` follows, and the list of differences from it.

@@ -34,7 +34,7 @@ All modules live under the single `fastenough` package (see [ADR 0004](adr/0004-
 | `fastenough.css` | CSS tokenizer and parser, selector engine, cascade, computed values, user-agent stylesheet. | stdlib, `utils` |
 | `fastenough.dom` | HTML parser, DOM node tree, DOM operations, events model, serialization. | stdlib, `utils`, `css.selectors` |
 | `fastenough.net` | Fetching: `http(s):`, `file:`, `data:` schemes, redirects; cookies and cache later. See [ADR 0035](adr/0035-fetching-with-net.md). | stdlib, `utils` |
-| `fastenough.js` | Engine-agnostic API (`js.api`) and the pure Python JavaScript engine. Optional native engine backends. | stdlib, `utils`. Native backends: their engine binding, behind an extra. |
+| `fastenough.js` | Engine-agnostic API (`js.api`), the pure Python reference engine (`js.python`) and the Node-compatible runtime (`js.node`, `python -m fastenough.js`). Native engines are separate distributions found by entry point. See [ADR 0040](adr/0040-javascript-api-and-engines.md), [0041](adr/0041-reference-engine-execution-model.md) and [0042](adr/0042-node-compatible-runtime.md). | stdlib, `utils`; `js.node` also `net`. |
 | `fastenough.webapi` | Bindings that expose `dom`, `net`, timers, `console`, etc. to any engine through `js.api`. | `dom`, `css`, `net`, `js.api`, `utils` |
 | `fastenough.renderer` | Style resolution, layout, painting to a display list, output backends. | stdlib, `utils`, `dom`, `css` |
 | `fastenough.sandbox` (planned) | Locks a process down, and runs the engine in one behind checked messages. See [ADR 0021](adr/0021-sandboxed-engine-process.md). | stdlib, `utils`, `dom`, `css`, `renderer`, `js`, `webapi` |
@@ -56,7 +56,7 @@ Arrows point from a module to what it depends on. Dependencies only point downwa
   dom       ──► css.selectors
   css       ──► (nothing)
   net       ──► (nothing)
-  js        ──► (nothing)
+  js        ──► (nothing; js.node ──► net)
   utils     ──► (nothing; any module may depend on it)
 ```
 
@@ -78,6 +78,7 @@ graph TD
   renderer --> dom
   renderer --> css
   dom --> css
+  js -. js.node .-> net
 ```
 
 Key rules:

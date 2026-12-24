@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-30
+- Amended by: [0040](0040-javascript-api-and-engines.md) (the full interface, bindings as data, where scripts run; native engines are separate distributions, installed through the extras)
 
 ## Context
 

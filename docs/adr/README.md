@@ -58,6 +58,9 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0037](0037-cff-outlines.md) | CFF outlines in OpenType fonts | Accepted |
 | [0038](0038-svg-text.md) | SVG text | Accepted |
 | [0039](0039-cookies-and-the-http-cache.md) | Cookies and the HTTP cache | Accepted |
+| [0040](0040-javascript-api-and-engines.md) | The JavaScript API and its engines | Accepted |
+| [0041](0041-reference-engine-execution-model.md) | How the reference engine runs scripts | Accepted |
+| [0042](0042-node-compatible-runtime.md) | A Node-compatible runtime | Accepted |
 
 ## Template
 

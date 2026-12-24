@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-30
-- Amended by: [0008](0008-browser-launcher-module.md) (rule 4: `browser` may import `ui`), [0021](0021-sandboxed-engine-process.md) (new module `sandbox`)
+- Amended by: [0008](0008-browser-launcher-module.md) (rule 4: `browser` may import `ui`), [0021](0021-sandboxed-engine-process.md) (new module `sandbox`), [0040](0040-javascript-api-and-engines.md) and [0042](0042-node-compatible-runtime.md) (`js.node` may import `net`)
 
 ## Context
 
@@ -18,7 +18,7 @@ The allowed dependencies are:
 | `css` | `utils` |
 | `dom` | `utils`, `css.selectors` |
 | `net` | `utils` |
-| `js` | `utils` |
+| `js` | `utils` (`js.node`: also `net`; see ADR 0042) |
 | `webapi` | `utils`, `css`, `dom`, `net`, `js.api` |
 | `renderer` | `utils`, `css`, `dom` |
 | `ui` | anything |
