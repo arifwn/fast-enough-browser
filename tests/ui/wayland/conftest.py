@@ -81,6 +81,7 @@ class FakeCompositor:
         self.auto_reply = True
         self.shm_formats: list[int] = [0, 1, 0x34324241]  # ARGB8888, XRGB8888, ABGR8888
         self.output_scales: dict[int, int] = {}
+        self.seat_capabilities: int = 0
         self.on_request: Any = None
         self._opened_fds: list[int] = []
 
@@ -201,6 +202,8 @@ class FakeCompositor:
                 self.send_event(new_oid, "scale", scale)
                 if new_ver >= 2:
                     self.send_event(new_oid, "done")
+            elif new_iface == "wl_seat" and self.seat_capabilities:
+                self.send_event(new_oid, "capabilities", self.seat_capabilities)
         else:
             msg = iface.request(req_name)
             for arg, val in zip(msg.args, args, strict=True):
@@ -276,6 +279,7 @@ def display_factory():
         *,
         shm_formats: list[int] | None = None,
         output_scales: dict[int, int] | None = None,
+        seat_capabilities: int = 0,
     ) -> tuple[Display, FakeCompositor]:
         client_sock, server_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         conn = Connection(client_sock)
@@ -284,6 +288,7 @@ def display_factory():
             comp.shm_formats = list(shm_formats)
         if output_scales is not None:
             comp.output_scales = dict(output_scales)
+        comp.seat_capabilities = seat_capabilities
         with comp.serving():
             disp = Display(conn)
         created.append((disp, comp))

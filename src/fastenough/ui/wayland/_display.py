@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from ._connection import DISPLAY_ID, Connection
 from ._protocol import INTERFACES
+from ._seat import Seat
 from ._shm import FORMAT_ABGR8888, FORMAT_ARGB8888
 from ._window import Window
 from ._wire import WaylandError
@@ -103,8 +104,10 @@ class Display:
         self.decoration_manager_oid, _ = self._bind_optional(
             "zxdg_decoration_manager_v1"
         )
+        self.seat = Seat(self)
+        conn.set_handler(self.seat_oid, self.seat._on_seat_event)
 
-        # Roundtrip to collect wl_shm.format and initial wl_output.scale events.
+        # Roundtrip to collect wl_shm.format, wl_seat.capabilities and wl_output.scale.
         conn.roundtrip()
 
     @classmethod
@@ -305,6 +308,7 @@ class Display:
         self._closed = True
         for win in list(self._windows):
             win.close()
+        self.seat.close()
         if not self.connection.closed:
             if self.cursor_shape_manager_oid is not None:
                 self.connection.send(self.cursor_shape_manager_oid, "destroy")

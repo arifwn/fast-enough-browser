@@ -13,8 +13,31 @@ from ._connection import (
     DisplayError,
     EventHandler,
 )
+from ._cursor import (
+    CURSOR_SHAPE_ALIASES,
+    CursorImage,
+    CursorManager,
+    builtin_arrow_cursor,
+    find_cursor_file,
+    parse_xcursor,
+)
 from ._display import REQUIRED_GLOBALS, Display, MissingGlobalError, OutputInfo
 from ._protocol import INTERFACES, Arg, Enum, EnumEntry, Interface, Message
+from ._seat import (
+    AXIS_HORIZONTAL,
+    AXIS_SOURCE_CONTINUOUS,
+    AXIS_SOURCE_FINGER,
+    AXIS_SOURCE_WHEEL,
+    AXIS_SOURCE_WHEEL_TILT,
+    AXIS_VERTICAL,
+    BTN_LEFT,
+    BTN_MIDDLE,
+    BTN_RIGHT,
+    PointerAxis,
+    PointerButton,
+    PointerFrame,
+    Seat,
+)
 from ._shm import (
     FORMAT_ABGR8888,
     FORMAT_ARGB8888,
@@ -27,8 +50,18 @@ from ._window import ResizeEdge, ToplevelState, Window, WindowConfigure
 from ._wire import ProtocolError, ReceivedFd, WaylandError
 
 __all__ = [
+    "AXIS_HORIZONTAL",
+    "AXIS_SOURCE_CONTINUOUS",
+    "AXIS_SOURCE_FINGER",
+    "AXIS_SOURCE_WHEEL",
+    "AXIS_SOURCE_WHEEL_TILT",
+    "AXIS_VERTICAL",
+    "BTN_LEFT",
+    "BTN_MIDDLE",
+    "BTN_RIGHT",
     "CLIENT_ID_MAX",
     "CLIENT_ID_MIN",
+    "CURSOR_SHAPE_ALIASES",
     "DISPLAY_ID",
     "FORMAT_ABGR8888",
     "FORMAT_ARGB8888",
@@ -41,6 +74,8 @@ __all__ = [
     "BufferChain",
     "Connection",
     "ConnectionClosedError",
+    "CursorImage",
+    "CursorManager",
     "Display",
     "DisplayError",
     "Enum",
@@ -50,13 +85,20 @@ __all__ = [
     "Message",
     "MissingGlobalError",
     "OutputInfo",
+    "PointerAxis",
+    "PointerButton",
+    "PointerFrame",
     "ProtocolError",
     "ReceivedFd",
     "ResizeEdge",
+    "Seat",
     "ShmBuffer",
     "ToplevelState",
     "WaylandError",
     "Window",
     "WindowConfigure",
+    "builtin_arrow_cursor",
+    "find_cursor_file",
+    "parse_xcursor",
     "rgba_to_argb8888",
 ]
