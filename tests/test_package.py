@@ -1,3 +1,4 @@
+import gzip
 import tomllib
 from importlib.metadata import metadata, version
 from importlib.resources import files
@@ -30,6 +31,15 @@ def test_package_data_declares_py_typed_and_default_css() -> None:
     assert "py.typed" in package_data
     assert "css/data/default_css/*.css" in package_data
     assert "renderer/fonts/data/*.bdf.gz" in package_data
+    assert "net/data/*.gz" in package_data
+
+
+def test_public_suffix_list_is_bundled() -> None:
+    packed = files("fastenough") / "net/data/public_suffix_list.dat.gz"
+    assert packed.is_file()
+    header = gzip.decompress(packed.read_bytes())[:400].decode("ascii")
+    assert "Public Suffix List" in header
+    assert "Mozilla Public" in header
 
 
 def test_spleen_fonts_are_bundled() -> None:
@@ -50,3 +60,4 @@ def test_license_expression_and_notices() -> None:
     assert "html.css" in notices
     assert "encoding.py" in notices
     assert "Spleen" in notices
+    assert "Public Suffix List" in notices

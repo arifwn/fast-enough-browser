@@ -12,8 +12,11 @@ from fastenough.utils.progress import ProgressEvent, _current_fetch, _reporter, 
 from fastenough.utils.resource import Resource
 from fastenough.utils.url import resolve_url
 
+from ._dates import parse_date
+from ._psl import site_of
 from ._url import normalize_url, parse_http_url, scheme_of
 from .context import FetchContext
+from .cookies import CookieContext, CookieJar, CookieStore
 from .errors import (
     HTTPStatusError,
     NetworkError,
@@ -41,6 +44,7 @@ DEFAULT_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.
 MAX_REDIRECTS = 20
 
 _HTTP_SCHEMES = frozenset({"http", "https"})
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
 # Fields that describe a body, dropped with it.
 _BODY_HEADERS = frozenset(
     {"content-encoding", "content-language", "content-location", "content-type"}
@@ -56,8 +60,23 @@ _SCHEME_NAME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*")
 _WEB_SCHEMES = frozenset({"http", "https", "data"})
 
 
+class _Default:
+    """Stands for "make a new one", as ``None`` means "do without"."""
+
+    def __repr__(self) -> str:
+        return "<new>"
+
+
+_DEFAULT = _Default()
+
+
 class Session:
     """Fetches URLs. Settings are fixed; only the scheme registry changes.
+
+    ``cookies`` is the :class:`~fastenough.net.CookieStore`: a new
+    :class:`~fastenough.net.CookieJar` if left out, and ``None`` to send and
+    store no cookies. Third-party cookies are neither sent nor stored unless
+    ``third_party_cookies`` is true (ADR 0039).
 
     ``fetch`` may run on several threads at once, if the registered handlers
     may. ``timeouts`` and ``max_body`` are the defaults for requests that do
@@ -72,9 +91,14 @@ class Session:
         ssl_context: ssl.SSLContext | None = None,
         timeouts: Timeouts | None = None,
         max_body: int = DEFAULT_MAX_BODY,
+        cookies: CookieStore | _Default | None = _DEFAULT,
+        third_party_cookies: bool = False,
     ) -> None:
         self.timeouts = timeouts or Timeouts()
         self.max_body = max_body
+        # An empty jar is false, so only identity tells what was passed.
+        self.cookies = CookieJar() if isinstance(cookies, _Default) else cookies
+        self.third_party_cookies = third_party_cookies
         web = HTTPScheme(user_agent, DEFAULT_ACCEPT, accept_language, ssl_context)
         self._schemes: dict[str, SchemeHandler] = {
             "about": fetch_about,
@@ -146,7 +170,12 @@ class Session:
                 raise RefusedError(f"a {document_scheme}: page may not load {scheme}:")
 
         def load(url: str) -> Resource:
-            request = Request(url, headers={"Accept": "*/*"})
+            request = Request(
+                url,
+                headers={"Accept": "*/*"},
+                navigation=False,
+                document_url=document_url,
+            )
             work = _current_fetch(url)
             reporter = None if work is not None else _reporter(progress)
             if reporter is None:
@@ -186,7 +215,10 @@ class Session:
                 handler = self._schemes.get(scheme)
                 if handler is None:
                     raise NetworkError(f"no handler for {scheme}: URLs")
-                response = handler(request, context)
+                if scheme in _HTTP_SCHEMES:
+                    response = self._exchange(handler, request, context)
+                else:
+                    response = handler(request, context)
                 context.check_size(len(response.body))
                 following = None
                 if scheme in _HTTP_SCHEMES:
@@ -207,6 +239,56 @@ class Session:
             # A replaced handler may fail in any way, and net must say so.
             context.check_callback(error)
             raise NetworkError(f"{type(error).__name__}: {error}", url) from error
+
+    def _exchange(
+        self, handler: SchemeHandler, request: Request, context: FetchContext
+    ) -> Response:
+        """One hop over HTTP, with the cookies of the jar.
+
+        ``request`` itself is not changed: the ``Cookie`` header of this hop
+        must not go to the next one.
+        """
+        jar = self.cookies
+        if jar is None:
+            return handler(request, context)
+        cookie_context = self._cookie_context(request)
+        sent = request
+        if "cookie" not in request.headers:
+            value = jar.cookie_header(request.url, cookie_context)
+            if value is not None:
+                fields = [*request.headers.multi_items(), ("Cookie", value)]
+                sent = replace(request, headers=fields)
+        response = handler(sent, context)
+        received = response.headers.get_all("set-cookie")
+        if received:
+            date = response.headers.get("date")
+            jar.set_cookies(
+                request.url,
+                received,
+                cookie_context,
+                server_time=None if date is None else parse_date(date),
+            )
+        return response
+
+    def _cookie_context(self, request: Request) -> CookieContext:
+        target = site_of(request.url)
+        if request.navigation:
+            top = target
+            same = (
+                request.document_url is None or site_of(request.document_url) == target
+            )
+        else:
+            top = site_of(request.document_url)
+            same = top is not None and top == target
+        return CookieContext(
+            top_level_site=top,
+            same_site=same,
+            navigation=request.navigation,
+            safe_method=request.method in _SAFE_METHODS,
+            block_unpartitioned=(
+                not (request.navigation or same or self.third_party_cookies)
+            ),
+        )
 
 
 def _redirect(request: Request, response: Response, redirects: int) -> Request | None:

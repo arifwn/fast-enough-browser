@@ -48,6 +48,11 @@ class Request:
     response is returned). ``timeouts`` and ``max_body`` of ``None`` take the
     session's. ``headers`` may not name ``Host``, ``Content-Length``,
     ``Transfer-Encoding`` or ``Connection``.
+
+    ``navigation`` says that this is a top-level navigation, not a subresource,
+    and ``document_url`` names the document that makes it: the one navigated
+    from, or the top-level one of a subresource. Cookies depend on both (ADR
+    0039). The default is an address typed by the user.
     """
 
     url: str
@@ -57,6 +62,8 @@ class Request:
     redirect: str = "follow"
     timeouts: Timeouts | None = None
     max_body: int | None = None
+    navigation: bool = True
+    document_url: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.url, str):

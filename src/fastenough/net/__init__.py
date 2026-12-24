@@ -7,6 +7,7 @@ The module runs in the browser process, never in a sandboxed engine process
 from __future__ import annotations
 
 from .context import FetchContext
+from .cookies import Cookie, CookieContext, CookieJar, CookieStore
 from .errors import (
     DecodeError,
     FetchTimeoutError,
@@ -33,6 +34,10 @@ __all__ = [
     "DEFAULT_MAX_BODY",
     "DEFAULT_USER_AGENT",
     "MAX_REDIRECTS",
+    "Cookie",
+    "CookieContext",
+    "CookieJar",
+    "CookieStore",
     "DecodeError",
     "FetchContext",
     "FetchTimeoutError",

@@ -29,6 +29,12 @@ except for the following portions:
    authors. Licensed under the BSD 3-Clause License (see below), with that
    copyright line.
 
+5. Public Suffix List (`src/fastenough/net/data/public_suffix_list.dat.gz`),
+   the rules of https://publicsuffix.org/list/public_suffix_list.dat as
+   rewritten by `tools/update_public_suffixes.py`, maintained by Mozilla and
+   contributors. Licensed under the Mozilla Public License 2.0, the licence of
+   fastenough itself (see LICENSE and https://mozilla.org/MPL/2.0/).
+
 BSD 3-Clause License
 --------------------
 
