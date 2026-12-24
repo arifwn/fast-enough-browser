@@ -206,6 +206,7 @@ def _flatten_clip_children(
     user_vh: float,
     diag: float,
     root_fs: float,
+    measurer: Any = None,
 ) -> list[tuple[Path, Transform, str]]:
     """Iteratively flatten ``SvgClipPathDef.children`` into ``(Path, Transform, rule)`` tuples."""
     out: list[tuple[Path, Transform, str]] = []
@@ -233,6 +234,24 @@ def _flatten_clip_children(
             if not shape_ctm.is_finite:
                 continue
             out.append((path, shape_ctm, sstyle["clip-rule"]))
+        elif hasattr(node, "text_length"):
+            from ._text import flatten_svg_text_paths
+
+            if measurer is None:
+                from ..fonts.bitmap import BitmapFontMeasurer
+
+                measurer = BitmapFontMeasurer()
+            out.extend(
+                flatten_svg_text_paths(
+                    node,
+                    ctm,
+                    Rect(0.0, 0.0, uvw, uvh),
+                    uvw,
+                    uvh,
+                    root_fs,
+                    measurer,
+                )
+            )
         elif hasattr(node, "viewbox"):
             vstyle = node.style
             if vstyle["display"] == "none":
@@ -292,6 +311,8 @@ def emit_clip_path(
     user_vh: float,
     diag: float,
     root_fs: float,
+    *,
+    measurer: Any = None,
 ) -> int:
     """Emit ``PushPathClip`` command(s) for ``clip_val`` and return count pushed."""
     if clip_val == "none" or clip_val is None:
@@ -346,7 +367,13 @@ def emit_clip_path(
                 base_ctm = clip_t
                 c_uvw, c_uvh, c_ud = user_vw, user_vh, diag
             paths = _flatten_clip_children(
-                cdef.children, base_ctm, c_uvw, c_uvh, c_ud, root_fs
+                cdef.children,
+                base_ctm,
+                c_uvw,
+                c_uvh,
+                c_ud,
+                root_fs,
+                measurer=measurer,
             )
             commands.append(PushPathClip(tuple(paths)))
             pushed += 1

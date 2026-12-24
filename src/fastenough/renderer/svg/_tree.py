@@ -716,7 +716,7 @@ def _populate_svg_container(
         ):
             continue
 
-        if not allow_groups and tag not in _SHAPE_TAGS and tag != "use":
+        if not allow_groups and tag not in _SHAPE_TAGS and tag not in ("use", "text"):
             continue
 
         el_style = resolver.computed_style(node)

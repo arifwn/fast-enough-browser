@@ -7,16 +7,12 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
-from fastenough.css import values
-
 from .._transforms import HIDDEN, has_transform, style_matrix
 from ..display_list import (
-    RGBA,
     DisplayCommand,
     DrawImage,
     DrawPath,
     FillRect,
-    PathGradient,
     PopClip,
     PopGroup,
     PopPathClip,
@@ -24,12 +20,11 @@ from ..display_list import (
     PushClip,
     PushGroup,
     PushTransform,
-    channel_byte,
     color_to_rgba,
 )
 from ..geometry import NaturalSize, Radii, Rect
 from ..vector.path import Path
-from ..vector.stroke import Stroke, stroke_reach
+from ..vector.stroke import stroke_reach
 from ..vector.transform import Transform
 from ._clips import emit_clip_path
 from ._geometry import (
@@ -39,94 +34,20 @@ from ._geometry import (
     resolve_length,
     viewbox_matrix,
 )
-from ._gradients import SvgGradientDef, instantiate_path_gradient
+from ._gradients import (
+    resolve_svg_paint as _resolve_paint,
+)
+from ._gradients import (
+    stroke_from_style as _stroke_from_style,
+)
+from ._gradients import (
+    svg_paint_order as _paint_order,
+)
 from ._text import emit_svg_text, text_fill_bbox
 from ._tree import SvgGroup, SvgRasterImage, SvgScene, SvgShape, SvgText, SvgViewport
 
 _UNCLIPPED_BOUND = 1e9
 _HUGE_COORD = 1e15
-
-
-def _resolve_paint(
-    paint_val: Any,
-    element_color: Any,
-    opacity: float,
-    paint_servers: Mapping[str, SvgGradientDef | None] | None = None,
-    bbox: tuple[float, float, float, float] | None = None,
-    user_vw: float = 0.0,
-    user_vh: float = 0.0,
-    diag: float = 0.0,
-    root_fs: float = 16.0,
-) -> tuple[RGBA, PathGradient | None] | None:
-    """Resolve an SVG ``fill`` or ``stroke`` paint + opacity to ``(RGBA, PathGradient | None)``."""
-    if opacity <= 0.0:
-        return None
-    if isinstance(paint_val, tuple):
-        url_obj, fallback = paint_val
-        if (
-            paint_servers is not None
-            and isinstance(url_obj, values.URL)
-            and url_obj.value.startswith("#")
-            and len(url_obj.value) > 1
-        ):
-            gdef = paint_servers.get(url_obj.value[1:])
-            if gdef is not None:
-                pg = instantiate_path_gradient(
-                    gdef, bbox, user_vw, user_vh, diag, root_fs, opacity
-                )
-                if pg == "none":
-                    return None
-                if isinstance(pg, PathGradient):
-                    return ((0, 0, 0, 0), pg)
-        paint_val = fallback
-    if paint_val is None or paint_val in ("none", "context-fill", "context-stroke"):
-        return None
-    if paint_val == "currentcolor":
-        paint_val = element_color
-    rgba = color_to_rgba(paint_val)
-    if rgba is None:
-        return None
-    if opacity >= 1.0:
-        return (rgba, None)
-    alpha = channel_byte(rgba[3] * opacity)
-    if alpha == 0:
-        return None
-    return ((rgba[0], rgba[1], rgba[2], alpha), None)
-
-
-def _stroke_from_style(
-    style: Mapping[str, Any], diag: float, root_fs: float
-) -> Stroke | None:
-    """Build a :class:`Stroke` from computed SVG stroke properties, or ``None``."""
-    fs = float(style["font-size"])
-    width = resolve_length(
-        style["stroke-width"], diag, font_size=fs, root_font_size=root_fs
-    )
-    if not math.isfinite(width) or width <= 0.0:
-        return None
-    join = style["stroke-linejoin"]
-    if join in ("miter-clip", "arcs"):
-        join = "miter"
-    cap = style["stroke-linecap"]
-    miter_limit = float(style["stroke-miterlimit"])
-    raw_dash = style["stroke-dasharray"]
-    dashes: tuple[float, ...] = ()
-    if raw_dash != "none" and raw_dash:
-        dashes = tuple(
-            resolve_length(item, diag, font_size=fs, root_font_size=root_fs)
-            for item in raw_dash
-        )
-    offset = resolve_length(
-        style["stroke-dashoffset"], diag, font_size=fs, root_font_size=root_fs
-    )
-    return Stroke(
-        width=width,
-        join=join,
-        cap=cap,
-        miter_limit=miter_limit,
-        dashes=dashes,
-        dash_offset=offset,
-    )
 
 
 def _shape_path(
@@ -161,17 +82,6 @@ def _shape_stroke_bbox(
             pad = min(1e12, stroke.width * 0.5 * reach)
             return Rect(bx - pad, by - pad, bw + 2.0 * pad, bh + 2.0 * pad)
     return Rect(bx, by, bw, bh)
-
-
-def _paint_order(style: Mapping[str, Any]) -> tuple[str, ...]:
-    po = style["paint-order"]
-    if po == "normal":
-        return ("fill", "stroke")
-    order = tuple(k for k in po if k in ("fill", "stroke"))
-    for k in ("fill", "stroke"):
-        if k not in order:
-            order = (*order, k)
-    return order
 
 
 def _clip_rect(rect: Rect, clip_x: bool, clip_y: bool) -> Rect | None:
@@ -602,6 +512,7 @@ def paint_svg(
             user_vh,
             diag,
             root_fs,
+            measurer=measurer,
         )
     stack: list[Any] = [
         ("node", child, vb_ctm, None, vb_rect, user_vw, user_vh, diag)
@@ -654,6 +565,9 @@ def paint_svg(
                 text_measurer,
                 paint_servers=paint_servers,
                 clip_paths=clip_paths,
+                pushed_ctm=pushed_ctm,
+                host_offset=host_offset,
+                host_offset_inv=host_offset_inv,
                 work=work,
             )
             continue
@@ -760,6 +674,7 @@ def paint_svg(
                 uvh,
                 ud,
                 root_fs,
+                measurer=measurer,
             )
 
             both = fill_spec_full is not None and stroke_spec_full is not None
@@ -921,6 +836,7 @@ def paint_svg(
                 uvh,
                 ud,
                 root_fs,
+                measurer=measurer,
             )
             for _ in range(n_clips):
                 stack.append(("pop_path_clip",))
@@ -1032,6 +948,7 @@ def paint_svg(
                 nvh,
                 normalized_diagonal(nvw, nvh),
                 root_fs,
+                measurer=measurer,
             )
             for _ in range(n_clips):
                 stack.append(("pop_path_clip",))

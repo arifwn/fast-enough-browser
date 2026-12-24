@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import base64
+
 import pytest
 
 from fastenough import dom, renderer
-from fastenough.renderer.display_list import DrawPath, PushGroup
+from fastenough.renderer.display_list import (
+    DrawPath,
+    PopPathClip,
+    PushGroup,
+    PushPathClip,
+)
 from fastenough.renderer.fonts.source import SystemFontSource
 
 
@@ -253,3 +260,212 @@ def test_svg_text_preserves_text_backend_accessible_name() -> None:
     page = renderer.Page(dom.parse(html), viewport_width=100, viewport_height=40)
     grid = renderer.TextBackend(columns=40).render(page)
     assert grid.to_string().strip() == "[chart label]"
+
+
+def test_svg_text_stroke_dashes_paint_order_and_non_scaling(
+    sys_fonts: SystemFontSource,
+) -> None:
+    html = """<!DOCTYPE html><body style="margin:0;background:#fff">
+    <svg width="320" height="160" viewBox="0 0 320 160" font-family="Liberation Sans" font-weight="700">
+      <text x="10" y="60" font-size="50" fill="#ff0" stroke="#00f" stroke-width="6" paint-order="stroke fill" letter-spacing="-10">OO</text>
+      <text x="10" y="130" font-size="50" fill="none" stroke="#0a0" stroke-width="4" stroke-dasharray="6 4">I</text>
+      <svg x="160" y="80" width="120" height="60" viewBox="0 0 24 12">
+        <text x="2" y="10" font-size="10" fill="none" stroke="#f00" stroke-width="2" vector-effect="non-scaling-stroke">I</text>
+      </svg>
+    </svg></body>"""
+    rgba = _render_rgba(html, 320, 160, fonts=sys_fonts)
+    # Yellow fill pixels exist inside 'OO', and blue stroke pixels surround them.
+    has_yellow = any(
+        _pixel(rgba, 320, x, y)[0] > 230
+        and _pixel(rgba, 320, x, y)[1] > 230
+        and _pixel(rgba, 320, x, y)[2] < 30
+        for y in range(20, 65)
+        for x in range(10, 90)
+    )
+    has_blue = any(
+        _pixel(rgba, 320, x, y)[2] > 200 and _pixel(rgba, 320, x, y)[0] < 30
+        for y in range(20, 65)
+        for x in range(10, 90)
+    )
+    assert has_yellow
+    assert has_blue
+    # Dashed green stroke has both green pixels and white gaps along vertical stem.
+    stem_xs = range(12, 24)
+    ys_green = [
+        y
+        for y in range(90, 132)
+        if any(
+            _pixel(rgba, 320, x, y)[1] > 140 and _pixel(rgba, 320, x, y)[0] < 50
+            for x in stem_xs
+        )
+    ]
+    ys_white = [
+        y
+        for y in range(95, 128)
+        if all(_pixel(rgba, 320, x, y) == (255, 255, 255, 255) for x in stem_xs)
+    ]
+    assert ys_green
+    assert ys_white
+    # Non-scaling-stroke inside 5x scaled viewBox stays ~2px wide, not 10px wide.
+    ns_row = [
+        x
+        for x in range(160, 220)
+        if _pixel(rgba, 320, x, 105)[0] > 200 and _pixel(rgba, 320, x, 105)[1] < 50
+    ]
+    assert ns_row
+    assert len(ns_row) <= 12
+
+
+def test_svg_text_gradients_and_tspan_bbox(sys_fonts: SystemFontSource) -> None:
+    html = """<!DOCTYPE html><body style="margin:0;background:#fff">
+    <svg width="360" height="120" viewBox="0 0 360 120" font-family="Liberation Sans" font-weight="700">
+      <defs>
+        <linearGradient id="g_obb" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="#f00"/>
+          <stop offset="1" stop-color="#00f"/>
+        </linearGradient>
+        <radialGradient id="g_rad" cx="0.5" cy="0.5" r="0.5">
+          <stop offset="0" stop-color="#0f0"/>
+          <stop offset="1" stop-color="#000"/>
+        </radialGradient>
+      </defs>
+      <text x="10" y="55" font-size="45">
+        <tspan fill="url(#g_obb)">MMMM</tspan><tspan fill="url(#g_obb)">MMMM</tspan>
+      </text>
+      <text x="10" y="105" font-size="45" fill="none" stroke="url(#g_rad)" stroke-width="4">OOO</text>
+    </svg></body>"""
+    rgba = _render_rgba(html, 360, 120, fonts=sys_fonts)
+    # First tspan starts red on the left (not blue on the right of its own box).
+    left_px = [
+        _pixel(rgba, 360, x, 40)
+        for x in range(10, 45)
+        if _pixel(rgba, 360, x, 40) != (255, 255, 255, 255)
+    ]
+    assert left_px
+    assert any(p[0] > 180 and p[2] < 80 for p in left_px)
+    # Second tspan ends blue on the far right (sharing <text>'s objectBoundingBox).
+    right_px = [
+        _pixel(rgba, 360, x, 40)
+        for x in range(250, 340)
+        if _pixel(rgba, 360, x, 40) != (255, 255, 255, 255)
+    ]
+    assert right_px
+    assert any(p[2] > 180 and p[0] < 80 for p in right_px)
+    # Gradient stroke draws green pixels near center of 'OOO'.
+    assert any(
+        _pixel(rgba, 360, x, 85)[1] > 140
+        for x in range(40, 90)
+        if _pixel(rgba, 360, x, 85) != (255, 255, 255, 255)
+    )
+
+
+def test_svg_text_clip_path_and_text_inside_clip_path(
+    sys_fonts: SystemFontSource,
+) -> None:
+    html = """<!DOCTYPE html><body style="margin:0;background:#fff">
+    <svg width="320" height="160" viewBox="0 0 320 160" font-family="Liberation Sans" font-weight="700">
+      <defs>
+        <clipPath id="cp_half" clipPathUnits="objectBoundingBox">
+          <rect x="0" y="0" width="0.5" height="1"/>
+        </clipPath>
+        <clipPath id="cp_txt">
+          <text x="10" y="135" font-size="60">H<tspan dy="-5">I</tspan></text>
+        </clipPath>
+        <clipPath id="cp_hid">
+          <text x="10" y="135" font-size="60" visibility="hidden">HI</text>
+        </clipPath>
+      </defs>
+      <text x="10" y="55" font-size="45" fill="#00f" clip-path="url(#cp_half)">MMMM</text>
+      <rect x="0" y="75" width="160" height="75" fill="#f00" clip-path="url(#cp_txt)"/>
+      <rect x="170" y="75" width="120" height="75" fill="#0a0" clip-path="url(#cp_hid)"/>
+    </svg></body>"""
+    page = renderer.Page(
+        dom.parse(html), viewport_width=320, viewport_height=160, fonts=sys_fonts
+    )
+    dl = page.display_list()
+    assert any(isinstance(c, PushPathClip) for c in dl)
+    assert any(isinstance(c, PopPathClip) for c in dl)
+
+    rgba = _render_rgba(html, 320, 160, fonts=sys_fonts)
+    # Clipped 'MMMM' has blue pixels on left half and none past midpoint.
+    blue_xs = [
+        x
+        for x in range(10, 180)
+        if _pixel(rgba, 320, x, 40)[2] > 200 and _pixel(rgba, 320, x, 40)[0] < 50
+    ]
+    assert blue_xs
+    assert blue_xs[-1] <= 90
+    # Red rectangle clipped by <clipPath><text>HI</text></clipPath> shows red inside glyphs and white outside.
+    assert any(_pixel(rgba, 320, x, 110) == (255, 0, 0, 255) for x in range(10, 60))
+    assert _pixel(rgba, 320, 5, 110) == (255, 255, 255, 255)
+    # Hidden <text> inside <clipPath> clips everything out.
+    assert all(
+        _pixel(rgba, 320, x, 110) == (255, 255, 255, 255) for x in range(170, 290)
+    )
+
+
+def test_svg_text_length_and_adjust(sys_fonts: SystemFontSource) -> None:
+    html = """<!DOCTYPE html><body style="margin:0;background:#fff">
+    <svg width="420" height="140" viewBox="0 0 420 140" font-family="Liberation Sans" font-size="30">
+      <text x="10" y="40" textLength="300" lengthAdjust="spacing">ABCD</text>
+      <text x="10" y="85" textLength="300" lengthAdjust="spacingAndGlyphs">ABCD</text>
+      <text x="10" y="125" textLength="0">ABCD</text>
+    </svg></body>"""
+    rgba = _render_rgba(html, 420, 140, fonts=sys_fonts)
+    row1 = [
+        x
+        for y in range(15, 42)
+        for x in range(420)
+        if _pixel(rgba, 420, x, y) != (255, 255, 255, 255)
+    ]
+    row2 = [
+        x
+        for y in range(60, 87)
+        for x in range(420)
+        if _pixel(rgba, 420, x, y) != (255, 255, 255, 255)
+    ]
+    row3 = [
+        x
+        for y in range(100, 127)
+        for x in range(420)
+        if _pixel(rgba, 420, x, y) != (255, 255, 255, 255)
+    ]
+    assert row1
+    assert 285 <= max(row1) - min(row1) <= 305
+    assert row2
+    assert 285 <= max(row2) - min(row2) <= 305
+    assert row3
+    assert max(row3) - min(row3) < 120
+
+
+def test_svg_image_document_renders_text(sys_fonts: SystemFontSource) -> None:
+    svg_bytes = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60" viewBox="0 0 160 60">'
+        b'<rect width="160" height="60" fill="#eef"/>'
+        b'<text x="10" y="42" font-family="Liberation Sans, sans-serif" font-size="32" fill="#c00">IMG</text>'
+        b"</svg>"
+    )
+    b64 = base64.b64encode(svg_bytes).decode()
+    html = (
+        '<!DOCTYPE html><body style="margin:0;background:#fff">'
+        f'<img src="data:image/svg+xml;base64,{b64}" style="display:block;width:160px;height:60px">'
+        f'<div style="width:160px;height:60px;background:url(data:image/svg+xml;base64,{b64})"></div>'
+        "</body>"
+    )
+    # Without fonts= (bitmap font mode) and with fonts=SystemFontSource()
+    for fonts_arg in (None, sys_fonts):
+        rgba = _render_rgba(html, 160, 120, fonts=fonts_arg)
+        img_red = [
+            (x, y)
+            for y in range(10, 50)
+            for x in range(10, 120)
+            if _pixel(rgba, 160, x, y)[0] > 180 and _pixel(rgba, 160, x, y)[2] < 80
+        ]
+        bg_red = [
+            (x, y)
+            for y in range(70, 110)
+            for x in range(10, 120)
+            if _pixel(rgba, 160, x, y)[0] > 180 and _pixel(rgba, 160, x, y)[2] < 80
+        ]
+        assert img_red
+        assert bg_red

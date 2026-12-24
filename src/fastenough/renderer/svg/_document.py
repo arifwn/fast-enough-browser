@@ -242,6 +242,7 @@ def _default_media_size(natural: NaturalSize) -> tuple[float, float]:
 def _make_data_image_loader(
     depth: int,
     max_pixels: int,
+    measurer: Any = None,
 ) -> Callable[[str], Any]:
     """Return an ``<image href>`` loader that decodes ``data:`` URLs only."""
     cache: dict[str, Any] = {}
@@ -259,7 +260,7 @@ def _make_data_image_loader(
                     cache[href] = None
                     return None
                 img: Any = parse_svg_document(
-                    raw, max_pixels=max_pixels, _depth=depth + 1
+                    raw, max_pixels=max_pixels, measurer=measurer, _depth=depth + 1
                 )
             else:
                 img = decode_image(
@@ -289,6 +290,7 @@ class SvgImage:
         "_data_image_loader",
         "_document",
         "_has_media",
+        "_measurer",
         "_scene_cache",
         "_sheets",
         "natural",
@@ -305,6 +307,7 @@ class SvgImage:
         has_media: bool = False,
         data_image_loader: Callable[[str], Any] | None = None,
         cache_bytes: int = DEFAULT_RASTER_CACHE_BYTES,
+        measurer: Any = None,
     ) -> None:
         self._document = document
         self.natural = natural
@@ -312,6 +315,7 @@ class SvgImage:
         self.scene = scene
         self._has_media = has_media
         self._data_image_loader = data_image_loader
+        self._measurer = measurer
         self._scene_cache: OrderedDict[tuple[int, int], SvgScene] = OrderedDict()
         self._cache: OrderedDict[tuple[int, int], bytes] = OrderedDict()
         self._cache_bytes = max(0, int(cache_bytes))
@@ -367,15 +371,18 @@ class SvgImage:
             Rect(0.0, 0.0, float(full_w), float(full_h)),
             standalone=True,
             natural_size=self.natural,
+            measurer=self._measurer,
             work=work,
         )
         if tick is not None:
             tick()
         dl = DisplayList(tuple(commands))
+        explicit_fonts = getattr(self._measurer, "font_mapping", None)
         backend = RasterBackend(
             out_w,
             out_h,
             background=(0, 0, 0, 0),
+            fonts=explicit_fonts,
             path_rasterizer=path_rasterizer,
         )
         offset = (float(scroll_x), float(scroll_y))
@@ -462,6 +469,7 @@ def parse_svg_document(
     *,
     max_pixels: int = 50_000_000,
     cache_bytes: int = DEFAULT_RASTER_CACHE_BYTES,
+    measurer: Any = None,
     progress: Callable[[ProgressEvent], object] | None = None,
     _depth: int = 0,
     _reporter_inst: _Reporter | None = None,
@@ -503,7 +511,27 @@ def parse_svg_document(
         media=MediaContext(width=mw, height=mh),
         document_mode="no-quirks",
     )
-    image_loader = _make_data_image_loader(_depth, max_pixels)
+    svg_measurer = measurer
+    if resolver.font_faces():
+        from ..fonts.matched import MatchingMeasurer
+        from ..fonts.matching import FontMatcher
+        from ..fonts.web import WebFontSource
+
+        if isinstance(measurer, MatchingMeasurer):
+            orig = measurer.matcher
+            web = WebFontSource(
+                resolver,
+                _data_only_stylesheet_loader,
+                sources=orig.sources,
+            )
+            svg_measurer = MatchingMeasurer(
+                FontMatcher(
+                    (web, *orig.sources),
+                    generic=orig.generic,
+                    fallback=orig.fallback,
+                )
+            )
+    image_loader = _make_data_image_loader(_depth, max_pixels, measurer=svg_measurer)
     with _reporter_work(reporter, "svg-tree") as work:
         scene = build_svg_tree(
             root,
@@ -520,6 +548,7 @@ def parse_svg_document(
         has_media=has_media,
         data_image_loader=image_loader,
         cache_bytes=cache_bytes,
+        measurer=svg_measurer,
     )
 
 

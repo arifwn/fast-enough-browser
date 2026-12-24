@@ -6,22 +6,20 @@ import math
 import unicodedata
 from collections import OrderedDict
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .._transforms import HIDDEN, has_transform, style_matrix
 from ..display_list import (
-    RGBA,
     DisplayCommand,
     DrawPath,
     DrawText,
     FontSpec,
     PopGroup,
+    PopPathClip,
     PopTransform,
     PushGroup,
     PushTransform,
-    channel_byte,
-    color_to_rgba,
 )
 from ..fonts.bitmap import (
     MAX_FONT_SIZE,
@@ -37,10 +35,16 @@ from ..fonts.truetype._measurer import TrueTypeMeasurer
 from ..geometry import Point, Rect
 from ..layout.text import _spacing_length
 from ..vector.path import Path, PathBuilder
-from ..vector.stroke import Stroke
+from ..vector.stroke import Stroke, stroke_reach
 from ..vector.transform import Transform
+from ._clips import emit_clip_path
 from ._geometry import resolve_length
-from ._gradients import SvgGradientDef
+from ._gradients import (
+    SvgGradientDef,
+    resolve_svg_paint,
+    stroke_from_style,
+    svg_paint_order,
+)
 from ._tree import SvgText, SvgTextSpan
 
 _ZERO_WIDTH_MARK_CATS = frozenset({"Mn", "Me"})
@@ -658,65 +662,109 @@ def text_fill_bbox(
     return bbox
 
 
-def _resolve_solid_paint(
-    paint_val: Any,
-    element_color: Any,
-    opacity: float,
-) -> RGBA | None:
-    if opacity <= 0.0:
-        return None
-    if isinstance(paint_val, tuple):
-        paint_val = paint_val[1]
-    if paint_val is None or paint_val in ("none", "context-fill", "context-stroke"):
-        return None
-    if paint_val == "currentcolor":
-        paint_val = element_color
-    rgba = color_to_rgba(paint_val)
-    if rgba is None:
-        return None
-    if opacity >= 1.0:
-        return rgba
-    alpha = channel_byte(rgba[3] * opacity)
-    if alpha == 0:
-        return None
-    return (rgba[0], rgba[1], rgba[2], alpha)
-
-
-def _glyph_outline_and_transform(
+def _glyph_outline_and_transforms(
     g: _GlyphPlacement,
     ctm: Transform,
-) -> tuple[Path | None, Transform, float]:
-    """Return ``(path, glyph_local_transform, scale_y)`` for ``g``."""
+) -> tuple[Path | None, Transform, Transform]:
+    """Return ``(path, base_unscaled_transform, pos_transform)`` for ``g``."""
     ctm_scale = max(math.hypot(ctm.a, ctm.b), math.hypot(ctm.c, ctm.d))
     if g.vector_font is not None:
         vf = g.vector_font
         fs = g.font_size
         if fs <= 0.0 or ctm_scale <= 0.0:
-            return None, Transform(), 0.0
+            return None, Transform(), Transform()
         eff_fs = fs
         if fs * ctm_scale > MAX_FONT_SIZE:
             eff_fs = MAX_FONT_SIZE / ctm_scale
         scale_y = eff_fs / vf.units_per_em
-        scale_x = scale_y * g.scale_x
         skew = math.tan(math.radians(max(-45.0, min(45.0, g.synthetic_oblique))))
-        base_t = Transform(scale_x, 0.0, skew * scale_x, -scale_y, 0.0, 0.0)
+        base_t = Transform(scale_y, 0.0, skew * scale_y, -scale_y, 0.0, 0.0)
         path = vf.glyph_path(g.gid)
     elif g.bmp_font is not None:
         bmp_glyph = g.bmp_font.glyph(ord(g.char))
         bold = float(g.style["font-weight"]) >= 600
         path = _bitmap_glyph_path(g.bmp_font.cell_height, bmp_glyph, bold)
         scale_y = float(g.bmp_scale)
-        scale_x = scale_y * g.scale_x
         skew = 0.25 if g.style["font-style"] in ("italic", "oblique") else 0.0
-        base_t = Transform(scale_x, 0.0, -skew * scale_x, scale_y, 0.0, 0.0)
+        base_t = Transform(scale_y, 0.0, -skew * scale_y, scale_y, 0.0, 0.0)
     else:
-        return None, Transform(), 0.0
+        return None, Transform(), Transform()
 
     if not path:
-        return None, Transform(), scale_y
+        return None, Transform(), Transform()
     rot_t = Transform.rotate(g.rotate) if g.rotate else Transform()
-    local_t = Transform.translate(g.x, g.baseline_y) @ rot_t @ base_t
-    return path, local_t, scale_y
+    scale_t = Transform.scale(g.scale_x, 1.0) if g.scale_x != 1.0 else Transform()
+    pos_t = Transform.translate(g.x, g.baseline_y) @ rot_t @ scale_t
+    return path, base_t, pos_t
+
+
+def flatten_svg_text_paths(
+    text_node: SvgText,
+    ctm: Transform,
+    cur_vb: Rect,
+    uvw: float,
+    uvh: float,
+    root_fs: float,
+    measurer: Any,
+    work: Any = None,
+) -> list[tuple[Path, Transform, str]]:
+    """Flatten ``text_node`` inside ``<clipPath>`` into ``(Path, Transform, clip_rule)``."""
+    glyphs, bbox, _ = _layout_svg_text(text_node, uvw, uvh, root_fs, measurer, work)
+    if not glyphs:
+        return []
+    tstyle = text_node.style
+    if has_transform(tstyle):
+        ref = bbox if tstyle["transform-box"] != "view-box" else cur_vb
+        local_t = style_matrix(tstyle, ref, origin_zero=not text_node.has_explicit_to)
+        if local_t is HIDDEN:
+            return []
+        text_ctm = ctm if local_t is None else ctm @ local_t
+    else:
+        text_ctm = ctm
+    if not text_ctm.is_finite:
+        return []
+    out: list[tuple[Path, Transform, str]] = []
+    for g in glyphs:
+        if g.style["visibility"] != "visible":
+            continue
+        path, base_t, pos_t = _glyph_outline_and_transforms(g, text_ctm)
+        if path is None:
+            continue
+        full_t = text_ctm @ pos_t @ base_t
+        if full_t.is_finite:
+            out.append((path, full_t, g.style["clip-rule"]))
+    return out
+
+
+def _text_stroke_bbox(
+    base_box: Rect,
+    glyphs: list[_GlyphPlacement],
+    diag: float,
+    root_fs: float,
+) -> Rect:
+    """Expand ``base_box`` by the maximum stroke reach across ``glyphs``."""
+    max_pad = 0.0
+    seen_styles: set[int] = set()
+    for g in glyphs:
+        st = g.style
+        sid = id(st)
+        if sid in seen_styles:
+            continue
+        seen_styles.add(sid)
+        if st["stroke"] == "none":
+            continue
+        stroke = stroke_from_style(st, diag, root_fs)
+        if stroke is not None:
+            pad = min(1e12, stroke.width * 0.5 * stroke_reach(stroke))
+            max_pad = max(max_pad, pad)
+    if max_pad <= 0.0:
+        return base_box
+    return Rect(
+        base_box.x - max_pad,
+        base_box.y - max_pad,
+        base_box.width + 2.0 * max_pad,
+        base_box.height + 2.0 * max_pad,
+    )
 
 
 def _custom_font_spec(style: Mapping[str, Any], measurer: Any) -> FontSpec:
@@ -728,6 +776,145 @@ def _custom_font_spec(style: Mapping[str, Any], measurer: Any) -> FontSpec:
     fstyle = str(style["font-style"])
     bh, sc = select_font_size(fs)
     return FontSpec(size=fs, weight=weight, style=fstyle, key=font_key(bh, sc))
+
+
+def _emit_glyph_stage(
+    commands: list[DisplayCommand],
+    g: _GlyphPlacement,
+    stage: str,
+    fill_spec: Any,
+    stroke_spec: Any,
+    stroke_obj: Stroke | None,
+    non_scaling: bool,
+    text_ctm: Transform,
+    pushed_ctm: Transform | None,
+    host_offset: Transform,
+    host_offset_inv: Transform,
+    measurer: Any,
+    user_path_cache: dict[tuple[int, Transform], Path],
+) -> None:
+    """Emit either the ``fill`` or ``stroke`` command(s) for one glyph."""
+    gstyle = g.style
+    path, base_t, pos_t = _glyph_outline_and_transforms(g, text_ctm)
+    if path is None:
+        if (
+            stage == "fill"
+            and fill_spec is not None
+            and fill_spec[1] is None
+            and g.vector_font is None
+            and g.bmp_font is None
+        ):
+            rot_t = Transform.rotate(g.rotate) if g.rotate else Transform()
+            scale_t = (
+                Transform.scale(g.scale_x, 1.0) if g.scale_x != 1.0 else Transform()
+            )
+            dt_t = text_ctm @ Transform.translate(g.x, g.baseline_y) @ rot_t @ scale_t
+            commands.append(PushTransform(dt_t))
+            commands.append(
+                DrawText(
+                    Point(0.0, 0.0),
+                    g.char,
+                    _custom_font_spec(gstyle, measurer),
+                    fill_spec[0],
+                )
+            )
+            commands.append(PopTransform())
+        return
+
+    if stage == "fill" and fill_spec is not None:
+        fill_rgba, fill_grad = fill_spec
+        glyph_local_t = pos_t @ base_t
+        full_t = text_ctm @ glyph_local_t
+        if not full_t.is_finite:
+            return
+        if fill_grad is not None:
+            glyph_inv = glyph_local_t.inverse()
+            if glyph_inv is None:
+                return
+            fill_grad = replace(fill_grad, transform=glyph_inv @ fill_grad.transform)
+        fill_rule = gstyle["fill-rule"]
+        if g.synthetic_bold and g.vector_font is not None:
+            bold_w = g.vector_font.units_per_em / 32.0
+            bold_stroke = Stroke(width=bold_w, join="round", cap="round")
+            if fill_grad is None and fill_rgba[3] < 255:
+                commands.append(PushGroup(fill_rgba[3] / 255.0))
+                opaque = (fill_rgba[0], fill_rgba[1], fill_rgba[2], 255)
+                commands.append(DrawPath(path, full_t, opaque, fill_rule=fill_rule))
+                commands.append(DrawPath(path, full_t, opaque, stroke=bold_stroke))
+                commands.append(PopGroup())
+            else:
+                commands.append(
+                    DrawPath(
+                        path, full_t, fill_rgba, fill_rule=fill_rule, gradient=fill_grad
+                    )
+                )
+                commands.append(
+                    DrawPath(
+                        path,
+                        full_t,
+                        fill_rgba,
+                        stroke=bold_stroke,
+                        gradient=fill_grad,
+                    )
+                )
+        else:
+            commands.append(
+                DrawPath(
+                    path, full_t, fill_rgba, fill_rule=fill_rule, gradient=fill_grad
+                )
+            )
+        return
+
+    if stage == "stroke" and stroke_spec is not None and stroke_obj is not None:
+        stroke_rgba, stroke_grad = stroke_spec
+        ukey = (id(path), base_t)
+        user_path = user_path_cache.get(ukey)
+        if user_path is None:
+            user_path = path.transformed(base_t)
+            if len(user_path_cache) < 4096:
+                user_path_cache[ukey] = user_path
+        if not user_path or not user_path.is_finite:
+            return
+        stroke_ctm = text_ctm @ pos_t
+        if not stroke_ctm.is_finite:
+            return
+        if stroke_grad is not None:
+            pos_inv = pos_t.inverse()
+            if pos_inv is None:
+                return
+            stroke_grad = replace(
+                stroke_grad, transform=pos_inv @ stroke_grad.transform
+            )
+        if non_scaling:
+            full_shape_ctm = (
+                stroke_ctm if pushed_ctm is None else pushed_ctm @ stroke_ctm
+            )
+            to_host = host_offset_inv @ full_shape_ctm
+            ns_path = user_path.transformed(to_host)
+            if not ns_path.is_finite:
+                return
+            pushed_inv = None if pushed_ctm is None else pushed_ctm.inverse()
+            ns_ctm = host_offset if pushed_inv is None else pushed_inv @ host_offset
+            ns_grad = (
+                None
+                if stroke_grad is None
+                else replace(stroke_grad, transform=to_host @ stroke_grad.transform)
+            )
+            commands.append(
+                DrawPath(
+                    ns_path, ns_ctm, stroke_rgba, stroke=stroke_obj, gradient=ns_grad
+                )
+            )
+        else:
+            commands.append(
+                DrawPath(
+                    user_path,
+                    stroke_ctm,
+                    stroke_rgba,
+                    stroke=stroke_obj,
+                    gradient=stroke_grad,
+                )
+            )
 
 
 def emit_svg_text(
@@ -742,6 +929,9 @@ def emit_svg_text(
     measurer: Any,
     paint_servers: Mapping[str, SvgGradientDef | None] | None = None,
     clip_paths: Mapping[str, Any] | None = None,
+    pushed_ctm: Transform | None = None,
+    host_offset: Transform | None = None,
+    host_offset_inv: Transform | None = None,
     work: Any = None,
 ) -> None:
     """Emit display-list commands for ``text_node``."""
@@ -778,116 +968,202 @@ def emit_svg_text(
     ):
         return
 
+    if host_offset is None:
+        host_offset = Transform()
+    if host_offset_inv is None:
+        host_offset_inv = Transform()
+
+    n_text_clips = emit_clip_path(
+        commands,
+        tstyle["clip-path"],
+        clip_paths,
+        text_ctm,
+        tstyle,
+        lambda: bbox,
+        lambda: _text_stroke_bbox(bbox, glyphs, diag, root_fs),
+        cur_vb,
+        uvw,
+        uvh,
+        diag,
+        root_fs,
+        measurer=measurer,
+    )
+
     pushed_text_group = False
     if text_opacity < 1.0:
         commands.append(PushGroup(text_opacity))
         pushed_text_group = True
 
-    # Track active <tspan> opacity groups (start/end events in pre-order).
+    bbox_tuple = (bbox.x, bbox.y, bbox.width, bbox.height)
+    style_paint_cache: dict[
+        int, tuple[Any, Any, Stroke | None, bool, tuple[str, ...]]
+    ] = {}
+
+    def _paints_for_style(
+        st: Mapping[str, Any],
+    ) -> tuple[Any, Any, Stroke | None, bool, tuple[str, ...]]:
+        sid = id(st)
+        cached = style_paint_cache.get(sid)
+        if cached is not None:
+            return cached
+        el_color = st["color"]
+        fspec = resolve_svg_paint(
+            st["fill"],
+            el_color,
+            float(st["fill-opacity"]),
+            paint_servers,
+            bbox_tuple,
+            uvw,
+            uvh,
+            diag,
+            root_fs,
+        )
+        sspec = resolve_svg_paint(
+            st["stroke"],
+            el_color,
+            float(st["stroke-opacity"]),
+            paint_servers,
+            bbox_tuple,
+            uvw,
+            uvh,
+            diag,
+            root_fs,
+        )
+        sobj = None if sspec is None else stroke_from_style(st, diag, root_fs)
+        if sobj is None:
+            sspec = None
+        ns = st["vector-effect"] == "non-scaling-stroke"
+        po = svg_paint_order(st)
+        res = (fspec, sspec, sobj, ns, po)
+        style_paint_cache[sid] = res
+        return res
+
+    # Identify <tspan> boundaries that open/close groups, clips, or paint-order shifts.
+    root_po = svg_paint_order(tstyle)
     span_starts: dict[int, list[int]] = {}
     span_ends: dict[int, list[int]] = {}
+    boundaries: set[int] = {0, len(glyphs)}
     for sidx in range(1, len(spans)):
         rec = spans[sidx]
-        if rec.start < rec.end:
-            op = float(rec.node.style["opacity"])
-            if op < 1.0:
-                span_starts.setdefault(rec.start, []).append(sidx)
-                span_ends.setdefault(rec.end, []).append(sidx)
+        if rec.start >= rec.end:
+            continue
+        st = rec.node.style
+        op = float(st["opacity"])
+        cp = st["clip-path"]
+        po = svg_paint_order(st)
+        if op < 1.0 or (cp != "none" and cp is not None) or po != root_po:
+            span_starts.setdefault(rec.start, []).append(sidx)
+            span_ends.setdefault(rec.end, []).append(sidx)
+            boundaries.add(rec.start)
+            boundaries.add(rec.end)
 
-    active_spans: list[tuple[int, bool]] = []  # (span_idx, pushed_group)
+    sorted_bounds = sorted(boundaries)
+    active_spans: list[tuple[int, bool, int]] = []  # (sidx, pushed_group, n_clips)
+    po_stack: list[tuple[int, tuple[str, ...]]] = [(0, root_po)]
     hidden_depth = 0
     tick = None if work is None else work.tick
+    user_path_cache: dict[tuple[int, Transform], Path] = {}
 
-    for i, g in enumerate(glyphs):
-        if tick is not None and not i & 1023:
-            tick()
-        if i in span_ends:
-            for _s in reversed(span_ends[i]):
-                if active_spans and active_spans[-1][0] == _s:
-                    _, pushed = active_spans.pop()
+    for b_idx in range(len(sorted_bounds) - 1):
+        seg_start = sorted_bounds[b_idx]
+        seg_end = sorted_bounds[b_idx + 1]
+        if seg_start in span_ends:
+            for sidx in reversed(span_ends[seg_start]):
+                if po_stack and po_stack[-1][0] == sidx:
+                    po_stack.pop()
+                if active_spans and active_spans[-1][0] == sidx:
+                    _, pushed, n_clips = active_spans.pop()
                     if pushed:
                         commands.append(PopGroup())
-                    else:
+                    elif (
+                        n_clips == 0 and float(spans[sidx].node.style["opacity"]) <= 0.0
+                    ):
                         hidden_depth -= 1
-        if i in span_starts:
-            for _s in span_starts[i]:
-                op = float(spans[_s].node.style["opacity"])
+                    for _ in range(n_clips):
+                        commands.append(PopPathClip())
+        if seg_start in span_starts:
+            for sidx in span_starts[seg_start]:
+                st = spans[sidx].node.style
+                op = float(st["opacity"])
+                po_stack.append((sidx, svg_paint_order(st)))
                 if op <= 0.0:
-                    active_spans.append((_s, False))
+                    active_spans.append((sidx, False, 0))
                     hidden_depth += 1
-                else:
-                    commands.append(PushGroup(op))
-                    active_spans.append((_s, True))
-
-        if hidden_depth > 0:
-            continue
-        gstyle = g.style
-        if gstyle["visibility"] != "visible":
-            continue
-
-        fill_rgba = _resolve_solid_paint(
-            gstyle["fill"], gstyle["color"], float(gstyle["fill-opacity"])
-        )
-        if fill_rgba is None:
-            continue
-
-        path, glyph_local_t, _scale_y = _glyph_outline_and_transform(g, text_ctm)
-        if path is not None:
-            full_t = text_ctm @ glyph_local_t
-            if not full_t.is_finite:
-                continue
-            fill_rule = gstyle["fill-rule"]
-            if g.synthetic_bold and g.vector_font is not None:
-                bold_w = g.vector_font.units_per_em / 32.0
-                if fill_rgba[3] < 255:
-                    commands.append(PushGroup(fill_rgba[3] / 255.0))
-                    opaque = (fill_rgba[0], fill_rgba[1], fill_rgba[2], 255)
-                    commands.append(DrawPath(path, full_t, opaque, fill_rule=fill_rule))
-                    commands.append(
-                        DrawPath(
-                            path,
-                            full_t,
-                            opaque,
-                            stroke=Stroke(width=bold_w, join="round", cap="round"),
-                        )
-                    )
-                    commands.append(PopGroup())
-                else:
-                    commands.append(
-                        DrawPath(path, full_t, fill_rgba, fill_rule=fill_rule)
-                    )
-                    commands.append(
-                        DrawPath(
-                            path,
-                            full_t,
-                            fill_rgba,
-                            stroke=Stroke(width=bold_w, join="round", cap="round"),
-                        )
-                    )
-            else:
-                commands.append(DrawPath(path, full_t, fill_rgba, fill_rule=fill_rule))
-        elif g.vector_font is None and g.bmp_font is None:
-            # Custom TextMeasurer fallback via DrawText under PushTransform.
-            rot_t = Transform.rotate(g.rotate) if g.rotate else Transform()
-            scale_t = (
-                Transform.scale(g.scale_x, 1.0) if g.scale_x != 1.0 else Transform()
-            )
-            dt_t = text_ctm @ Transform.translate(g.x, g.baseline_y) @ rot_t @ scale_t
-            commands.append(PushTransform(dt_t))
-            commands.append(
-                DrawText(
-                    Point(0.0, 0.0),
-                    g.char,
-                    _custom_font_spec(gstyle, measurer),
-                    fill_rgba,
+                    continue
+                n_clips = emit_clip_path(
+                    commands,
+                    st["clip-path"],
+                    clip_paths,
+                    text_ctm,
+                    st,
+                    lambda: bbox,
+                    lambda: _text_stroke_bbox(bbox, glyphs, diag, root_fs),
+                    cur_vb,
+                    uvw,
+                    uvh,
+                    diag,
+                    root_fs,
+                    measurer=measurer,
                 )
-            )
-            commands.append(PopTransform())
+                pushed = op < 1.0
+                if pushed:
+                    commands.append(PushGroup(op))
+                active_spans.append((sidx, pushed, n_clips))
+
+        if hidden_depth > 0 or seg_start >= seg_end:
+            continue
+
+        seg_po = po_stack[-1][1]
+        has_fill = False
+        has_stroke = False
+        for k in range(seg_start, seg_end):
+            gk = glyphs[k]
+            if gk.style["visibility"] != "visible":
+                continue
+            fspec, sspec, _, _, _ = _paints_for_style(gk.style)
+            if fspec is not None:
+                has_fill = True
+            if sspec is not None:
+                has_stroke = True
+            if has_fill and has_stroke:
+                break
+
+        for stage in seg_po:
+            if stage == "fill" and not has_fill:
+                continue
+            if stage == "stroke" and not has_stroke:
+                continue
+            for k in range(seg_start, seg_end):
+                if tick is not None and not k & 1023:
+                    tick()
+                gk = glyphs[k]
+                if gk.style["visibility"] != "visible":
+                    continue
+                fspec, sspec, sobj, ns, _ = _paints_for_style(gk.style)
+                _emit_glyph_stage(
+                    commands,
+                    gk,
+                    stage,
+                    fspec,
+                    sspec,
+                    sobj,
+                    ns,
+                    text_ctm,
+                    pushed_ctm,
+                    host_offset,
+                    host_offset_inv,
+                    measurer,
+                    user_path_cache,
+                )
 
     while active_spans:
-        _, pushed = active_spans.pop()
+        sidx, pushed, n_clips = active_spans.pop()
         if pushed:
             commands.append(PopGroup())
+        for _ in range(n_clips):
+            commands.append(PopPathClip())
 
     if pushed_text_group:
         commands.append(PopGroup())
+    for _ in range(n_text_clips):
+        commands.append(PopPathClip())

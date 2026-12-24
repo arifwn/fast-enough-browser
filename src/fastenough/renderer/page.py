@@ -411,7 +411,9 @@ class Page:
                         or _looks_like_xml_svg(raw)
                     ):
                         raise
-                    image = parse_svg_document(raw, _reporter_inst=reporter)
+                    image = parse_svg_document(
+                        raw, measurer=self.measurer, _reporter_inst=reporter
+                    )
             except Exception as error:  # noqa: BLE001 - a broken image is data
                 if reporter is not None:
                     reporter.check(error)

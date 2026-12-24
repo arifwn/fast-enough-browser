@@ -10,7 +10,14 @@ from typing import Any
 from fastenough import css
 from fastenough.css import values
 
-from ..display_list import GradientStop, PathGradient
+from ..display_list import (
+    RGBA,
+    GradientStop,
+    PathGradient,
+    channel_byte,
+    color_to_rgba,
+)
+from ..vector.stroke import Stroke
 from ..vector.transform import Transform
 from ._geometry import (
     SVG_NAMESPACE,
@@ -352,3 +359,97 @@ def instantiate_path_gradient(
         space=gdef.space,
         opacity=min(1.0, opacity),
     )
+
+
+def resolve_svg_paint(
+    paint_val: Any,
+    element_color: Any,
+    opacity: float,
+    paint_servers: Mapping[str, SvgGradientDef | None] | None = None,
+    bbox: tuple[float, float, float, float] | None = None,
+    user_vw: float = 0.0,
+    user_vh: float = 0.0,
+    diag: float = 0.0,
+    root_fs: float = 16.0,
+) -> tuple[RGBA, PathGradient | None] | None:
+    """Resolve an SVG ``fill`` or ``stroke`` paint + opacity to ``(RGBA, PathGradient | None)``."""
+    if opacity <= 0.0:
+        return None
+    if isinstance(paint_val, tuple):
+        url_obj, fallback = paint_val
+        if (
+            paint_servers is not None
+            and isinstance(url_obj, values.URL)
+            and url_obj.value.startswith("#")
+            and len(url_obj.value) > 1
+        ):
+            gdef = paint_servers.get(url_obj.value[1:])
+            if gdef is not None:
+                pg = instantiate_path_gradient(
+                    gdef, bbox, user_vw, user_vh, diag, root_fs, opacity
+                )
+                if pg == "none":
+                    return None
+                if isinstance(pg, PathGradient):
+                    return ((0, 0, 0, 0), pg)
+        paint_val = fallback
+    if paint_val is None or paint_val in ("none", "context-fill", "context-stroke"):
+        return None
+    if paint_val == "currentcolor":
+        paint_val = element_color
+    rgba = color_to_rgba(paint_val)
+    if rgba is None:
+        return None
+    if opacity >= 1.0:
+        return (rgba, None)
+    alpha = channel_byte(rgba[3] * opacity)
+    if alpha == 0:
+        return None
+    return ((rgba[0], rgba[1], rgba[2], alpha), None)
+
+
+def stroke_from_style(
+    style: Mapping[str, Any], diag: float, root_fs: float
+) -> Stroke | None:
+    """Build a :class:`Stroke` from computed SVG stroke properties, or ``None``."""
+    fs = float(style["font-size"])
+    width = resolve_length(
+        style["stroke-width"], diag, font_size=fs, root_font_size=root_fs
+    )
+    if not math.isfinite(width) or width <= 0.0:
+        return None
+    join = style["stroke-linejoin"]
+    if join in ("miter-clip", "arcs"):
+        join = "miter"
+    cap = style["stroke-linecap"]
+    miter_limit = float(style["stroke-miterlimit"])
+    raw_dash = style["stroke-dasharray"]
+    dashes: tuple[float, ...] = ()
+    if raw_dash != "none" and raw_dash:
+        dashes = tuple(
+            resolve_length(item, diag, font_size=fs, root_font_size=root_fs)
+            for item in raw_dash
+        )
+    offset = resolve_length(
+        style["stroke-dashoffset"], diag, font_size=fs, root_font_size=root_fs
+    )
+    return Stroke(
+        width=width,
+        join=join,
+        cap=cap,
+        miter_limit=miter_limit,
+        dashes=dashes,
+        dash_offset=offset,
+    )
+
+
+def svg_paint_order(style: Mapping[str, Any]) -> tuple[str, ...]:
+    """Return the ``("fill", "stroke")`` order for ``style["paint-order"]``."""
+    po = style["paint-order"]
+    if po == "normal":
+        return ("fill", "stroke")
+    order = tuple(k for k in po if k in ("fill", "stroke"))
+    for k in ("fill", "stroke"):
+        if k not in order:
+            order = (*order, k)
+    return order
