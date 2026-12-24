@@ -97,7 +97,7 @@ def test_sfnt_true_and_rejects_otto() -> None:
     assert font.num_glyphs == 1
 
     otto_data = b"OTTO" + true_data[4:]
-    with pytest.raises(FontError, match="OTTO"):
+    with pytest.raises(FontError, match="CFF "):
         TrueTypeFont.from_bytes(otto_data)
 
 

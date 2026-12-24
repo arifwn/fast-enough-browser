@@ -13,6 +13,7 @@ from weakref import WeakValueDictionary
 from fastenough.renderer.vector.path import Path
 from fastenough.utils.progress import ProgressEvent, _reporter
 
+from ._cff import CffOutlines
 from ._cmap import CmapSubtable, parse_cmap
 from ._glyf import (
     contours_to_path,
@@ -122,7 +123,11 @@ def lookup_font(key: str) -> VectorFont | None:
 
 
 class TrueTypeFont:
-    """A parsed TrueType (``glyf``) font face (step 6g, ADR 0028).
+    """A parsed OpenType font face (step 6g, ADR 0028; CFF since ADR 0037).
+
+    Outlines come from ``glyf`` or, for CFF fonts, from the ``CFF `` table;
+    everything else is read the same way for both.
+
 
     Glyph outlines and horizontal metrics are decoded lazily on demand and
     cached per glyph ID so opening a font does not parse every glyph.
@@ -134,11 +139,8 @@ class TrueTypeFont:
         key: str,
         units_per_em: int,
         num_glyphs: int,
-        index_to_loc_format: int,
         num_hmetrics: int,
         hmtx: bytes,
-        loca: bytes,
-        glyf: bytes,
         cmap: CmapSubtable,
         kern_pairs: dict[int, int],
         hhea_ascender: int,
@@ -160,6 +162,10 @@ class TrueTypeFont:
         underline_position: int,
         underline_thickness: int,
         is_fixed_pitch: bool,
+        index_to_loc_format: int = 0,
+        loca: bytes = b"",
+        glyf: bytes = b"",
+        cff: CffOutlines | None = None,
     ) -> None:
         self._key = key
         self._units_per_em = units_per_em
@@ -169,6 +175,7 @@ class TrueTypeFont:
         self._hmtx = hmtx
         self._loca = loca
         self._glyf = glyf
+        self._cff = cff
         self._cmap = cmap
         self._kern_pairs = kern_pairs
 
@@ -223,7 +230,7 @@ class TrueTypeFont:
         *,
         progress: Callable[[ProgressEvent], object] | None = None,
     ) -> TrueTypeFont:
-        """Parse a TrueType font (or face ``index`` from a ``ttcf`` collection)."""
+        """Parse an OpenType font (or face ``index`` from a ``ttcf`` collection)."""
         if not isinstance(data, (bytes, bytearray, memoryview)):
             raise FontError(f"font data must be bytes-like, got {type(data).__name__}")
         raw = bytes(data)
@@ -236,10 +243,15 @@ class TrueTypeFont:
                 raise FontError("WOFF2 fonts are not supported")
             tables = read_sfnt_tables(raw, index=index, work=work)
             head = parse_head(tables["head"])
-            num_glyphs = parse_maxp(tables["maxp"])
+            is_cff = "glyf" not in tables
+            num_glyphs = parse_maxp(tables["maxp"], cff=is_cff)
             hhea = parse_hhea(tables["hhea"], num_glyphs)
             validate_hmtx(tables["hmtx"], num_glyphs, hhea.number_of_h_metrics)
-            validate_loca(tables["loca"], num_glyphs, head.index_to_loc_format)
+            cff = None
+            if is_cff:
+                cff = CffOutlines(tables["CFF "], num_glyphs, head.units_per_em)
+            else:
+                validate_loca(tables["loca"], num_glyphs, head.index_to_loc_format)
             cmap = parse_cmap(tables["cmap"], num_glyphs, work=work)
 
             os2 = parse_os2(tables["OS/2"]) if "OS/2" in tables else None
@@ -254,7 +266,11 @@ class TrueTypeFont:
                 x_height = None
             if x_height is None:
                 x_gid = cmap.lookup(ord("x"))
-                if x_gid != 0:
+                if x_gid != 0 and cff is not None:
+                    box = glyph_bounds_from_coords(cff.glyph_path(x_gid).coords)
+                    if box is not None and box[3] > 0:
+                        x_height = round(box[3])
+                elif x_gid != 0:
                     bounds = glyph_header_bounds(
                         tables["glyf"],
                         tables["loca"],
@@ -275,8 +291,9 @@ class TrueTypeFont:
                 index_to_loc_format=head.index_to_loc_format,
                 num_hmetrics=hhea.number_of_h_metrics,
                 hmtx=tables["hmtx"],
-                loca=tables["loca"],
-                glyf=tables["glyf"],
+                loca=tables.get("loca", b""),
+                glyf=tables.get("glyf", b""),
+                cff=cff,
                 cmap=cmap,
                 kern_pairs=kern_pairs,
                 hhea_ascender=hhea.ascender,
@@ -421,8 +438,12 @@ class TrueTypeFont:
         cached = self._path_cache.get(glyph_id)
         if cached is not None:
             return cached
-        points, end_pts, on_curve = self._glyph_contours(glyph_id)
-        path = contours_to_path(points, end_pts, on_curve)
+        if self._cff is not None:
+            if not 0 <= glyph_id < self.num_glyphs:
+                raise FontError(f"glyph id {glyph_id} out of range")
+            path = self._cff.glyph_path(glyph_id)
+        else:
+            path = contours_to_path(*self._glyph_contours(glyph_id))
         bounds = glyph_bounds_from_coords(path.coords)
         entry = (path, bounds)
         if len(self._path_cache) < _GLYPH_CACHE_CAP:
@@ -430,7 +451,7 @@ class TrueTypeFont:
         return entry
 
     def glyph_path(self, glyph_id: int) -> Path:
-        """Return the flattened outline of ``glyph_id`` as a :class:`Path` in font units."""
+        """Return the outline of ``glyph_id`` as a :class:`Path` in font units."""
         return self._glyph_entry(glyph_id)[0]
 
     def glyph_bounds(self, glyph_id: int) -> tuple[float, float, float, float] | None:
@@ -444,5 +465,5 @@ def parse_truetype(
     *,
     progress: Callable[[ProgressEvent], object] | None = None,
 ) -> TrueTypeFont:
-    """Parse TrueType font bytes into a :class:`TrueTypeFont`."""
+    """Parse OpenType font bytes into a :class:`TrueTypeFont`."""
     return TrueTypeFont.from_bytes(data, index=index, progress=progress)

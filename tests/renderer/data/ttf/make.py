@@ -624,3 +624,248 @@ def make_sample_font(*, loca_format: int = 0, use_typo_metrics: bool = True) -> 
             "prep": b"\xb0\x00",
         },
     )
+
+
+# CFF version 1 and Type 2 charstrings (step 6h-4).
+
+CS_OPERATORS = {
+    "hstem": 1, "vstem": 3, "vmoveto": 4, "rlineto": 5, "hlineto": 6,
+    "vlineto": 7, "rrcurveto": 8, "callsubr": 10, "return": 11, "endchar": 14,
+    "hstemhm": 18, "hintmask": 19, "cntrmask": 20, "rmoveto": 21,
+    "hmoveto": 22, "vstemhm": 23, "rcurveline": 24, "rlinecurve": 25,
+    "vvcurveto": 26, "hhcurveto": 27, "callgsubr": 29, "vhcurveto": 30,
+    "hvcurveto": 31, "and": (12, 3), "or": (12, 4), "not": (12, 5),
+    "abs": (12, 9), "add": (12, 10), "sub": (12, 11), "div": (12, 12),
+    "neg": (12, 14), "eq": (12, 15), "drop": (12, 18), "put": (12, 20),
+    "get": (12, 21), "ifelse": (12, 22), "random": (12, 23), "mul": (12, 24),
+    "sqrt": (12, 26), "dup": (12, 27), "exch": (12, 28), "index": (12, 29),
+    "roll": (12, 30), "hflex": (12, 34), "flex": (12, 35), "hflex1": (12, 36),
+    "flex1": (12, 37),
+}  # fmt: skip
+
+
+def charstring(*items: "int | float | str | bytes") -> bytes:
+    """Encode numbers, operator names and raw bytes (hint masks)."""
+    out = bytearray()
+    for item in items:
+        if isinstance(item, bytes):
+            out += item
+        elif isinstance(item, str):
+            op = CS_OPERATORS[item]
+            out += bytes(op) if isinstance(op, tuple) else bytes((op,))
+        elif isinstance(item, float):
+            out += struct.pack(">Bi", 255, round(item * 65536))
+        elif -107 <= item <= 107:
+            out.append(item + 139)
+        elif 108 <= item <= 1131:
+            out += bytes((247 + (item - 108) // 256, (item - 108) % 256))
+        elif -1131 <= item <= -108:
+            out += bytes((251 + (-item - 108) // 256, (-item - 108) % 256))
+        else:
+            out += struct.pack(">Bh", 28, item)
+    return bytes(out)
+
+
+def build_index(items: Sequence[bytes], off_size: "int | None" = None) -> bytes:
+    if not items:
+        return b"\x00\x00"
+    offsets = [1]
+    for item in items:
+        offsets.append(offsets[-1] + len(item))
+    if off_size is None:
+        off_size = (offsets[-1].bit_length() + 7) // 8
+    return (
+        struct.pack(">HB", len(items), off_size)
+        + b"".join(o.to_bytes(off_size, "big") for o in offsets)
+        + b"".join(items)
+    )
+
+
+def dict_int(value: int) -> bytes:
+    """A DICT integer in its five-byte form, so offsets have a fixed size."""
+    return struct.pack(">Bi", 29, value)
+
+
+def dict_real(text: str) -> bytes:
+    nibbles = []
+    i = 0
+    while i < len(text):
+        if text.startswith("E-", i):
+            nibbles.append(12)
+            i += 2
+            continue
+        nibbles.append("0123456789.E??-".index(text[i]))
+        i += 1
+    nibbles.append(15)
+    if len(nibbles) % 2:
+        nibbles.append(15)
+    return b"\x1e" + bytes(
+        a << 4 | b for a, b in zip(nibbles[::2], nibbles[1::2], strict=True)
+    )
+
+
+def build_cff(
+    charstrings: Sequence[bytes],
+    *,
+    subrs: Sequence[bytes] = (),
+    gsubrs: Sequence[bytes] = (),
+    charset: "Sequence[int] | None" = None,
+    charset_format: int = 0,
+    font_matrix: "Sequence[str] | None" = None,
+    off_size: "int | None" = None,
+) -> bytes:
+    """Build a name-keyed CFF table. ``charset`` holds the SIDs of glyphs 1.."""
+    num_glyphs = len(charstrings)
+    if charset is None:
+        charset = range(1, num_glyphs)
+    if charset_format == 0:
+        charset_data = b"\x00" + struct.pack(f">{len(charset)}H", *charset)
+    else:
+        size = ">HB" if charset_format == 1 else ">HH"
+        charset_data = bytes((charset_format,)) + b"".join(
+            struct.pack(size, sid, 0) for sid in charset
+        )
+    header = bytes((1, 0, 4, 4))
+    names = build_index([b"Test"])
+    strings = build_index([])
+    global_subrs = build_index(gsubrs, off_size)
+    glyph_index = build_index(charstrings, off_size)
+    local_subrs = build_index(subrs, off_size) if subrs else b""
+    private = dict_int(6) + bytes((19,)) if subrs else b""
+
+    def top_dict(charset_at: int, glyphs_at: int, private_at: int) -> bytes:
+        out = dict_int(charset_at) + bytes((15,))
+        out += dict_int(glyphs_at) + bytes((17,))
+        out += dict_int(len(private)) + dict_int(private_at) + bytes((18,))
+        if font_matrix is not None:
+            out += b"".join(map(dict_real, font_matrix)) + bytes((12, 7))
+        return out
+
+    start = (
+        len(header)
+        + len(names)
+        + len(build_index([top_dict(0, 0, 0)]))
+        + len(strings)
+        + len(global_subrs)
+    )
+    glyphs_at = start + len(charset_data)
+    private_at = glyphs_at + len(glyph_index)
+    return b"".join(
+        (
+            header,
+            names,
+            build_index([top_dict(start, glyphs_at, private_at)]),
+            strings,
+            global_subrs,
+            charset_data,
+            glyph_index,
+            private,
+            local_subrs,
+        )
+    )
+
+
+def build_otf(
+    cff: bytes,
+    advances: Sequence[int],
+    cmap_mapping: "dict[int, int] | None" = None,
+    *,
+    units_per_em: int = 1000,
+    family: str = "TestCFF",
+    subfamily: str = "Regular",
+    os2: "dict | None" = None,
+    kern_pairs: "dict[tuple[int, int], int] | None" = None,
+    cmap_table: "bytes | None" = None,
+) -> bytes:
+    """Wrap a CFF table in an ``OTTO`` sfnt with ``maxp`` version 0.5."""
+    ttf = build_ttf(
+        [EmptyGlyph(advance) for advance in advances],
+        cmap_mapping,
+        units_per_em=units_per_em,
+        family=family,
+        subfamily=subfamily,
+        os2=os2,
+        kern_pairs=kern_pairs,
+        cmap_table=cmap_table,
+    )
+    tables = {}
+    for i in range(struct.unpack_from(">H", ttf, 4)[0]):
+        tag, _, offset, length = struct.unpack_from(">4sIII", ttf, 12 + i * 16)
+        tables[tag.decode("latin-1")] = ttf[offset : offset + length]
+    del tables["glyf"], tables["loca"]
+    tables["maxp"] = struct.pack(">IH", 0x00005000, len(advances))
+    tables["CFF "] = cff
+    return pack_sfnt(tables, sfnt_version=b"OTTO")
+
+
+def box_charstring(x0: int, y0: int, x1: int, y1: int, *width: int) -> bytes:
+    """A rectangle, wound counter-clockwise as CFF outer contours are."""
+    return charstring(
+        *width, x0, y0, "rmoveto", x1 - x0, y1 - y0, x0 - x1, "hlineto", "endchar"
+    )
+
+
+def make_sample_cff_font(**cff_options) -> bytes:
+    """``.notdef``, space, ``A`` (lines), ``O`` (curves) and ``x``."""
+    # fmt: off
+    glyphs = [
+        box_charstring(50, 0, 450, 700),
+        charstring("endchar"),
+        charstring(
+            50,
+            0,
+            "rmoveto",
+            250,
+            700,
+            "rlineto",
+            80,
+            0,
+            "rlineto",
+            250,
+            -700,
+            "rlineto",
+            "endchar",
+        ),
+        charstring(
+            340,
+            720,
+            "rmoveto",
+            -160,
+            0,
+            -120,
+            -160,
+            0,
+            -200,
+            "rrcurveto",
+            0,
+            -200,
+            120,
+            -160,
+            160,
+            0,
+            "rrcurveto",
+            160,
+            0,
+            120,
+            160,
+            0,
+            200,
+            "rrcurveto",
+            0,
+            200,
+            -120,
+            160,
+            -160,
+            0,
+            "rrcurveto",
+            "endchar",
+        ),
+        box_charstring(60, 0, 520, 500),
+    ]
+    # fmt: on
+    return build_otf(
+        build_cff(glyphs, **cff_options),
+        [500, 280, 680, 680, 580],
+        {0x20: 1, ord("A"): 2, ord("O"): 3, ord("x"): 4},
+        kern_pairs={(2, 3): -80},
+    )

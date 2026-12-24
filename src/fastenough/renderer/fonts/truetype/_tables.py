@@ -1,4 +1,4 @@
-"""Sfnt container and core TrueType table parsers (step 6g, ADR 0028).
+"""Sfnt container and core OpenType table parsers (step 6g, ADR 0028).
 
 Parses untrusted TrueType bytes safely: every offset, length, count, and
 string encoding is checked against its table and file bounds, raising
@@ -21,7 +21,8 @@ _SFNT_OTTO = b"OTTO"
 _SFNT_TTCF = b"ttcf"
 _HEAD_MAGIC = 0x5F0F3CF5
 
-_REQUIRED_TABLES = ("head", "hhea", "maxp", "hmtx", "loca", "glyf", "cmap")
+_REQUIRED_TABLES = ("head", "hhea", "maxp", "hmtx", "cmap")
+_GLYF_TABLES = ("loca", "glyf")
 
 _U16 = struct.Struct(">H")
 _I16 = struct.Struct(">h")
@@ -132,9 +133,7 @@ def read_sfnt_tables(
     elif index != 0:
         raise FontError(f"font index {index} out of range for single sfnt font")
 
-    if magic == _SFNT_OTTO:
-        raise FontError("CFF/OpenType ('OTTO') fonts are not supported")
-    if magic not in (_SFNT_TTF, _SFNT_TRUE):
+    if magic not in (_SFNT_TTF, _SFNT_TRUE, _SFNT_OTTO):
         raise FontError(f"unsupported sfnt version {magic!r}")
 
     num_tables = _u16(data, sfnt_offset + 4)
@@ -155,9 +154,13 @@ def read_sfnt_tables(
             raise FontError(f"duplicate table {tag!r}")
         tables[tag] = data[offset : offset + length]
 
-    if ("CFF " in tables or "CFF2" in tables) and "glyf" not in tables:
-        raise FontError("CFF/OpenType fonts are not supported")
-    for req in _REQUIRED_TABLES:
+    # ``OTTO`` promises CFF outlines; other flavours use ``glyf`` when present.
+    cff = magic == _SFNT_OTTO or ("glyf" not in tables and "CFF " in tables)
+    if "CFF2" in tables and "CFF " not in tables and "glyf" not in tables:
+        raise FontError("CFF2 (variable) fonts are not supported")
+    if cff:
+        tables.pop("glyf", None)
+    for req in _REQUIRED_TABLES + (("CFF ",) if cff else _GLYF_TABLES):
         if req not in tables:
             raise FontError(f"missing required table {req!r}")
     return tables
@@ -192,15 +195,16 @@ def parse_head(data: bytes) -> HeadTable:
     )
 
 
-def parse_maxp(data: bytes) -> int:
+def parse_maxp(data: bytes, *, cff: bool = False) -> int:
     if len(data) < _MAXP_HEADER.size:
         raise FontError("maxp table too short")
     version, num_glyphs = _MAXP_HEADER.unpack_from(data, 0)
     if version == 0x00005000:
-        raise FontError("CFF maxp version 0.5 is not supported")
-    if version != 0x00010000:
+        if not cff:
+            raise FontError("maxp version 0.5 needs CFF outlines")
+    elif version != 0x00010000:
         raise FontError(f"unsupported maxp version {version:#x}")
-    if len(data) < 32:
+    elif len(data) < 32:
         raise FontError("maxp v1.0 table too short")
     if num_glyphs == 0:
         raise FontError("maxp numGlyphs must be >= 1")
