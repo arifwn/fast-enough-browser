@@ -45,6 +45,9 @@ class Canvas:
         )
         self._template = self._make_template(margins, background)
         self.pixels = bytearray(self._template)
+        # (left, top, right, bottom): compose only these pixels again, over
+        # what is there, or None for the whole window.
+        self.clip: tuple[int, int, int, int] | None = None
 
     def _make_template(
         self, margins: tuple[int, int, int, int], background: tuple[int, int, int]
@@ -90,7 +93,14 @@ class Canvas:
 
     def begin(self) -> None:
         """The shadow and an empty window."""
-        self.pixels[:] = self._template
+        if self.clip is None:
+            self.pixels[:] = self._template
+            return
+        x0, y0, x1, y1 = self.clip
+        for row in range(max(0, y0), min(y1, self.height)):
+            start = (row * self.width + max(0, x0)) * 4
+            end = (row * self.width + min(x1, self.width)) * 4
+            self.pixels[start:end] = self._template[start:end]
 
     def blit(
         self,
@@ -108,6 +118,14 @@ class Canvas:
         height = min(height, source_height - sy, self.bottom - y)
         if width <= 0 or height <= 0 or x < self.left or y < self.top:
             return
+        if self.clip is not None:
+            x0, y0, x1, y1 = self.clip
+            cut_x, cut_y = max(0, x0 - x), max(0, y0 - y)
+            width = min(width, x1 - x) - cut_x
+            height = min(height, y1 - y) - cut_y
+            if width <= 0 or height <= 0:
+                return
+            x, y, sx, sy = x + cut_x, y + cut_y, sx + cut_x, sy + cut_y
         view = memoryview(source)
         out = self.pixels
         length = width * 4
@@ -119,7 +137,11 @@ class Canvas:
     def invert(self, x: int, y: int, width: int, height: int) -> None:
         """Invert the colours of a rectangle: the caret."""
         x0, x1 = max(x, self.left), min(x + width, self.right)
-        for row in range(max(y, self.top), min(y + height, self.bottom)):
+        y0, y1 = max(y, self.top), min(y + height, self.bottom)
+        if self.clip is not None:
+            x0, x1 = max(x0, self.clip[0]), min(x1, self.clip[2])
+            y0, y1 = max(y0, self.clip[1]), min(y1, self.clip[3])
+        for row in range(y0, y1):
             start = (row * self.width + x0) * 4
             end = (row * self.width + x1) * 4
             if start >= end:
@@ -145,6 +167,11 @@ class Canvas:
                         cover = max(0.0, cover)
                         x = corner_x + step_x * i
                         y = corner_y + step_y * j
+                        if self.clip is not None and not (
+                            self.clip[0] <= x < self.clip[2]
+                            and self.clip[1] <= y < self.clip[3]
+                        ):
+                            continue
                         at = (y * self.width + x) * 4
                         behind = outside(under, x, y)
                         for c in range(4):

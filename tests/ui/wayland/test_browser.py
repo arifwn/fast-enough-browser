@@ -1590,3 +1590,34 @@ def test_the_menu_pauses_animations_for_every_tab(harness, animated):
     _choose_animations(it, "play")
     before = len(steps)
     it.wait(lambda: len(steps) > before + 2)
+
+
+def test_composing_only_the_patches_gives_the_same_window(
+    harness, tmp_path, monkeypatch, make_gif
+):
+    """Over the image: the rounded corner, the status bubble and the menu."""
+    (tmp_path / "a.gif").write_bytes(make_gif(600, 354, [0, 1, 2], delays=5))
+    (tmp_path / "a.html").write_text(
+        "<!doctype html><title>Full</title><body style='margin:0'>"
+        "<img src=a.gif style='display:block'>"
+    )
+    monkeypatch.chdir(tmp_path)
+    it = harness("a.html")
+    steps = _counted(it)
+    it.wait(lambda: len(steps) > 2)
+    browser = it.browser
+
+    def compare() -> None:
+        before = len(steps)
+        it.wait(lambda: len(steps) > before + 2)
+        it.wait(lambda: not browser._undrawn)
+        shown = bytes(browser._canvas.pixels)
+        assert shown == bytes(browser.compose().pixels)
+
+    compare()
+    browser.say("a message over the image")
+    it.settle()
+    compare()
+    it.key("f10")
+    it.settle()
+    compare()

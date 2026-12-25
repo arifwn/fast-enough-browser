@@ -190,6 +190,8 @@ class WaylandBrowser:
         self._bar_dirty = True
         self._draw_queued = False
         self._undrawn = False  # something changed since the last commit
+        self._stale = True  # the whole canvas has to be composed again
+        self._patched: list[tuple[int, int, int, int]] = []  # or only these
         # What the next commit damages: rectangles, or None for everything.
         self._damage: list[tuple[int, int, int, int]] | None = None
         self._timers: dict[str, Timer] = {}
@@ -1109,10 +1111,12 @@ class WaylandBrowser:
             width = min(width, canvas.right - left - x)
             height = min(height, canvas.bottom - top - y)
             if width > 0 and height > 0:
-                self._damage.append((left + x, top + y, width, height))
+                rect = (left + x, top + y, width, height)
+                self._damage.append(rect)
+                self._patched.append(rect)
                 found = True
         if found:
-            self._schedule_draw()
+            self._queue_draw()
         return found
 
     def _patches_shown(self) -> None:
@@ -1130,11 +1134,15 @@ class WaylandBrowser:
     def _frame_done(self) -> None:
         """The compositor is ready for another frame: draw one if due."""
         if self._undrawn:
-            self._schedule_draw()
+            self._queue_draw()
         else:
             self._patches_shown()
 
     def _schedule_draw(self) -> None:
+        self._stale = True
+        self._queue_draw()
+
+    def _queue_draw(self) -> None:
         self._undrawn = True
         if not self._draw_queued and not self.closing:
             self._draw_queued = True
@@ -1278,6 +1286,25 @@ class WaylandBrowser:
                 return x + 1
         return 0
 
+    def _composed(self) -> Canvas:
+        """The canvas, up to date: only the animation's patches are composed
+        again when nothing else changed, as composing all of it costs several
+        milliseconds."""
+        canvas, _ = self._device()
+        # A new canvas has no damage yet, so is composed whole.
+        rects, self._patched = self._patched, []
+        if self._stale or self._damage is None:
+            self.compose()
+            self._stale = False
+            return canvas
+        for x, y, width, height in rects:
+            canvas.clip = x, y, x + width, y + height
+            try:
+                self.compose()
+            finally:
+                canvas.clip = None
+        return canvas
+
     def draw(self) -> None:
         self._draw_queued = False
         if self.closing or not self.window.configured:
@@ -1285,7 +1312,7 @@ class WaylandBrowser:
         if self.window.frame_pending:
             return  # on_frame calls again
         started = time.monotonic()
-        canvas = self.compose()
+        canvas = self._composed()
         presented = self.window.present(
             canvas.pixels, canvas.width, canvas.height, damage=self._damage
         )
