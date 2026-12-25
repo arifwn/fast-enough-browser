@@ -6,7 +6,7 @@ A pure Python HTML parser, DOM tree, CSS engine and page renderer (PNG and termi
 
 ![The Wikipedia main page rendered by fastenough 0.6.0 (left) and by Google Chrome (right)](https://raw.githubusercontent.com/arifwn/fast-enough-browser/master/docs/images/wikipedia-fastenough-vs-chrome.jpg)
 
-*`https://en.wikipedia.com/` at 1280 by 900: left, `fastenough --screenshot` (0.6.0, built-in bitmap font); right, Google Chrome.*
+*`https://en.wikipedia.com/` at 1280 by 900: left, fastenough 0.6.0 with the installed TrueType fonts (`tools/render.py --fonts system`); right, Google Chrome.*
 
 ## Installation
 
