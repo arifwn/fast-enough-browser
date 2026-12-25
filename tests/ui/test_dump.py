@@ -214,6 +214,28 @@ def test_screenshot(capsys, page, tmp_path):
     assert decode_png(png.read_bytes()).height > 300
 
 
+def test_screenshot_fonts(capsys, tmp_path):
+    from fastenough.renderer import SystemFontSource
+
+    if not SystemFontSource().faces():
+        pytest.skip("no fonts installed here")
+    page = tmp_path / "words.html"
+    page.write_text("<p style='font: 20px sans-serif'>Hello, fonts")
+
+    def shot(*options):
+        png = tmp_path / "shot.png"
+        argv = ["--screenshot", str(png), "--width", "200", "--height", "50"]
+        status, _, _ = browse(capsys, *argv, *options, str(page))
+        assert status == 0
+        return decode_png(png.read_bytes()).rgba
+
+    system = shot()
+    assert shot("--fonts", "system") == system
+    assert shot("--fonts", "bitmap") != system
+    # The engine process gets the same fonts as this one would use.
+    assert shot("--no-sandbox") == system
+
+
 def test_screenshot_that_cannot_be_written(capsys, page, tmp_path):
     status, _, err = browse(capsys, "--screenshot", str(tmp_path), str(page))
     assert status == 1
@@ -230,6 +252,9 @@ def test_screenshot_that_cannot_be_written(capsys, page, tmp_path):
         ["--columns", "10", "x"],
         ["--dump", "--shell", "terminal", "x"],
         ["--dump", "--columns", "0", "x"],
+        ["--dump", "--fonts", "system", "x"],
+        ["--fonts", "bitmap", "x"],
+        ["--screenshot", "f", "--fonts", "truetype", "x"],
     ],
 )
 def test_usage_errors(capsys, argv):

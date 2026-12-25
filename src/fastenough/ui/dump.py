@@ -189,6 +189,7 @@ def run(
     width: int = 1024,
     height: int = 768,
     full_page: bool = False,
+    fonts: str = "system",
     no_sandbox: bool = False,
     color_scheme: str = "light",
     colors: str = "page",
@@ -199,6 +200,9 @@ def run(
     the terminal's background is, light when unknown or there is none to ask
     (a pipe, or ``screenshot``). ``colors="terminal"`` draws text with the
     terminal's own colours (:mod:`~fastenough.ui.term.colors`).
+    ``fonts`` is ``"system"`` (the installed fonts) or ``"bitmap"`` (the
+    built-in Spleen font); it applies to ``screenshot`` only, as text mode
+    measures in cells.
 
     Returns 0 when the page loaded, else 1 (also for an HTTP error status,
     whose page is still written).
@@ -218,6 +222,7 @@ def run(
             width=width,
             height=height,
             full_page=full_page,
+            fonts=fonts,
             no_sandbox=no_sandbox,
             color_scheme=color_scheme,
             colors=colors,
@@ -242,6 +247,7 @@ def _run(
     width: int,
     height: int,
     full_page: bool,
+    fonts: str,
     no_sandbox: bool,
     color_scheme: str,
     colors: str,
@@ -264,16 +270,24 @@ def _run(
     if color_scheme == "terminal":
         color_scheme = "dark" if abilities and abilities.dark else "light"
     size["color_scheme"] = color_scheme
+    system_fonts = screenshot is not None and fonts == "system"
     check = None
     sandbox = None
     if no_sandbox:
         terminal.say("warning: --no-sandbox: the page runs unprotected")
     else:
         terminal.status("starting the engine")
-        sandbox, why = _sandbox_pages(**size)
+        sandbox, why = _sandbox_pages(fonts=system_fonts, **size)
         if sandbox is None:
             check = _refuse(why)
-    pages = InProcessPages(**size) if sandbox is None else sandbox
+    if sandbox is not None:
+        pages: Any = sandbox
+    elif system_fonts:
+        from fastenough.renderer import SystemFontSource
+
+        pages = InProcessPages(fonts=SystemFontSource(), **size)
+    else:
+        pages = InProcessPages(**size)
     navigator = Navigator(Session(), pages, check=check, save=False)
     try:
         event = _load(navigator, url, terminal)

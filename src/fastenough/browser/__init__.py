@@ -102,6 +102,11 @@ def main(argv: list[str] | None = None) -> int:
         help="--screenshot: the whole page (at most 16384 pixels tall)",
     )
     parser.add_argument(
+        "--fonts",
+        choices=("system", "bitmap"),
+        help="--screenshot: the installed fonts (default) or the built-in bitmap font",
+    )
+    parser.add_argument(
         "--no-sandbox",
         action="store_true",
         help="render pages in this process, unprotected",
@@ -121,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
     headless = args.dump or args.screenshot is not None
     for flags, wanted, applies in (
         (("columns", "color", "images"), "--dump", args.dump),
-        (("width", "height", "full_page"), "--screenshot", args.screenshot),
+        (("width", "height", "full_page", "fonts"), "--screenshot", args.screenshot),
     ):
         for flag in flags:
             if not applies and getattr(args, flag) not in (None, False):
@@ -143,6 +148,7 @@ def main(argv: list[str] | None = None) -> int:
             width=args.width or 1024,
             height=args.height or 768,
             full_page=args.full_page,
+            fonts=args.fonts or "system",
             no_sandbox=args.no_sandbox,
             color_scheme=args.color_scheme,
             colors=args.colors or "page",
