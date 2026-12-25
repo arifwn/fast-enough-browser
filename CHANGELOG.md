@@ -9,18 +9,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A browser in the terminal:** `fastenough [URL]` (or `fbrowse`) browses the web without JavaScript in any terminal: links, forms (text fields, check boxes, radio buttons, lists, submit), find in page, history, reload and stop, downloads, the mouse, and a progress bar that names what is loading. Images are drawn as character art, or as real pixels in terminals with the kitty, iTerm2 or sixel protocols, and `p` shows the whole page as pixels. `y`, `Y` and Ctrl+Y copy a link, the page's address or a field's text through `OSC 52`, and pasting works in the address bar, the find bar and text fields. The cursor takes a colour that shows on the cell under it. `?` lists the keys.
+- **Headless front end:** `fastenough --dump URL` prints a page as text (with colours on a terminal) and `fastenough --screenshot FILE URL` saves it as a PNG.
+- **A sandbox on Linux:** web pages are parsed, styled, laid out and painted in an engine process locked with seccomp, Landlock, `no_new_privs` and resource limits (`fastenough.sandbox`: `lock`, `SandboxPages`, `EngineProcess`). Without a sufficient lock, only `about:` pages open unless `--no-sandbox` is given. Messages from the engine are checked and bounded, so a taken-over engine cannot make the browser process use much memory.
+- **Light and dark color schemes:** `--color-scheme {light,dark,terminal}` (or `FASTENOUGH_COLOR_SCHEME`, default `light`) is the preference pages see through `prefers-color-scheme`, `color-scheme` and `light-dark()`; `terminal` follows the terminal's background, read with `OSC 11`. The system colours have Chrome's dark values. `d` switches the scheme in the terminal shell. `--colors terminal` keeps the terminal's own background and text colour in text mode and fixes text whose contrast is too low.
+- **The page driver** (`fastenough.driver`): `PageSession` holds one page and gives frames as pixels or cells, pointer and key input, forms, find and scrolling; `Navigator` holds history, fetches, downloads and error pages. Front ends are built on these.
 - **`fastenough.net`:** fetches `http:`, `https:`, `file:`, `data:` and `about:blank`, with redirects, `gzip` and `deflate`, size and time limits, progress and cancellation, and a loader for `renderer.Page` that keeps web pages away from local files.
+- **Cookies and an HTTP cache** in `net`: `CookieJar` (RFC 6265bis as Chrome does it, third-party cookies blocked, `Partitioned` cookies) and `MemoryCache` (RFC 9111, private, partitioned by top-level site), both replaceable and both in memory only.
+- **Web fonts:** `@font-face` with `url()`, `data:` and `local()` sources, `unicode-range`, descriptor ranges and the metric overrides, loaded only when a character needs them, when `Page(fonts=...)` opts in.
+- **CFF fonts:** OpenType fonts with CFF outlines (`.otf`, CFF-flavoured WOFF), name-keyed and CID-keyed, in system fonts and in `@font-face`.
+- **SVG:** linear and radial gradients, `<clipPath>` and CSS `clip-path` shapes (on HTML too), group opacity, and `<text>`/`<tspan>`.
+- **Forms in the DOM:** live control state (value, checkedness, selectedness), form submission with every encoding, constraint validation and radio groups (`dom/forms.py`).
+- **BMP images:** a pure Python decoder for every bit depth, bit fields and RLE (`decode_bmp`, `BmpDecoder`).
+- **A pure Python Wayland client layer** (`fastenough.ui.wayland`): the protocol, shared-memory buffers, windows, fractional scaling, the pointer and cursors, and the keyboard with an XKB keymap parser. No shell uses it yet; `python -m fastenough.ui.wayland.demo` shows a window.
+- `renderer`: `Page.hit_test`, focus rings and find highlights, `TextGrid.to_data`/`from_data`, and terminal output helpers that import no engine.
 - `tools/render.py` renders web URLs.
 - `utils.data_url`, the Fetch Standard's `data:` URL processor.
 
 ### Changed
 
 - The command is now `fastenough`, with `fbrowse` as a short alias; `feb` is gone.
+- Text mode draws pages on white with black text, as a browser does, whatever the terminal's own colours (see `--colors terminal` above).
+- `data:` URLs follow the Fetch Standard: `data:base64,...` is no longer read as base64.
 
 ### Removed
 
 - The `gnome` shell placeholder and the `fastenough[gnome]` extra (PyGObject). A pure Python Wayland shell replaces them (ADR 0043); on Linux `fastenough` runs the terminal shell until then.
-- `data:` URLs follow the Fetch Standard: `data:base64,...` is no longer read as base64.
+
+### Known limits
+
+- No JavaScript yet. The sandbox exists only on Linux: on macOS and Windows web pages open with `--no-sandbox` only, unprotected. Large pages are slow, and the terminal shell has no tabs or bookmarks yet.
 
 ## [0.5.0] - 2026-12-24
 
