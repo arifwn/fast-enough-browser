@@ -149,7 +149,7 @@ Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `fasteno
 | Keys | |
 | --- | --- |
 | `g`, Ctrl+L, a click in the address | edit the address: a URL or a file path, anything else is an error |
-| `m`, F10, a click on `⋮` | the menu |
+| `m`, F10, a click on `⋮` | the menu, with every display setting |
 | Ctrl+T / Ctrl+W | new tab / close tab (closing the last one quits) |
 | Alt+1 to Alt+9 | that tab, 9 being the last |
 | `]`, `[`, Ctrl+PageDown, Ctrl+PageUp | the next and the previous tab |
@@ -171,7 +171,7 @@ Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `fasteno
 | `?`, F1 | the list of keys |
 | Ctrl+Z / `q` | stop (`fg` comes back) / quit |
 
-`--images METHOD` (as for `--dump`: `halfblocks`, `quadrants`, `sextants`, `braille`, `ascii`, `alt`, `none`) and `--pixels` (start in pixel mode) override what `capabilities.detect` finds, through `ui.launch(images=, render=)`; a cell-art method turns the terminal's image protocol off, so `p` then says the terminal shows no images.
+`--images METHOD` (as for `--dump`: `halfblocks`, `quadrants`, `sextants`, `braille`, `ascii`, `alt`, `none`) and `--pixels` (start in pixel mode) give the starting values of the menu's settings, through `ui.launch(images=, render=)`. A cell-art method draws images as cells but keeps the protocol found (`Capabilities.protocol`), so real images and pixel mode can still be chosen.
 
 While a text field has the focus, keys type into it, with the terminal's cursor as the caret; Tab or Escape leaves it. A `<select>` opens a pop-up list. The wheel and the scroll bar scroll.
 
@@ -183,12 +183,30 @@ While a text field has the focus, keys type into it, with the terminal's cursor 
 ```
 
 - **The bar** (`ui/term/navbar.py`) is one row: back, forward, reload (stop, `✕`, while loading or while the engine works on the page), the address and the menu button. A button that cannot act is dim, the one under the pointer is highlighted, and a click does what the key does. A click in the address edits it with the caret where clicked. Under 40 columns the buttons lose their padding and under 24 forward goes, so the address keeps at least 10 cells; ` unsandboxed ` shrinks to ` ! ` where it has to.
-- **Glyphs** `‹ › ↻ ✕ ⋮ « »` are East Asian width N, one cell in every terminal (`←`, `≡` and `×` are width A). Where the locale is not UTF-8 they are `< > R x = < >`: `capabilities.utf8_locale` reads `LC_ALL`, else `LC_CTYPE`, else `LANG` (`LANG=C` counts over the `LC_CTYPE` that CPython sets itself in the C locale), and Windows counts as UTF-8. Only these glyphs have ASCII forms; the scroll bar, the boxes and `…` are not replaced. The tabs are separated by `|`, the box drawing bar being width A.
+- **Glyphs** `‹ › ↻ ✕ ⋮ « »` and the menu's `✓` are East Asian width N, one cell in every terminal (`←`, `≡` and `×` are width A). Where the locale is not UTF-8 they are `< > R x = < >` (and `*`): `capabilities.utf8_locale` reads `LC_ALL`, else `LC_CTYPE`, else `LANG` (`LANG=C` counts over the `LC_CTYPE` that CPython sets itself in the C locale), and Windows counts as UTF-8. These glyphs have ASCII forms, and the menu also draws its box, scroll arrows and cut mark in ASCII (`~` for `…`); the scroll bar, the pop-up list's box and `…` elsewhere are not replaced. The tabs are separated by `|`, the box drawing bar being width A.
 - **Tabs** (`ui/term/tabs.py`): a strip in row 1, only with two or more. Each tab is 10 to 24 cells, the active one highlighted, a loading one marked `↻`; when they do not fit, the strip scrolls to keep the active one visible, with `«` and `»`. A click switches, on `✕` closes, on `+` opens; a middle click closes. A link with a `target` (`driver.md`) opens in a new tab that is shown.
-- Each tab has its own `Navigator`, and so its own engine process; all share one `net.Session` (cookies and cache) and one page factory. At most 32 tabs. A tab keeps its last frame, so switching shows it at once; it is rendered again only if the size, the text or pixel mode or the color scheme changed since. A background tab keeps loading but draws nothing and runs no animations. Closing a tab closes its navigator and engine. One more tab costs one more engine process: measured on Linux (PSS), 48 MiB with a small page and 134 MiB with 283 KiB of HTML (5,000 paragraphs), so 32 large pages could take several GiB; the limit bounds the number, not the memory.
+- Each tab has its own `Navigator`, and so its own engine process; all share one `net.Session` (cookies and cache) and one page factory. At most 32 tabs. A tab keeps its last frame, so switching shows it at once; it is rendered again only if the size or a setting that changes its frame did ("Settings" below). A background tab keeps loading but draws nothing and runs no animations. Closing a tab closes its navigator and engine. One more tab costs one more engine process: measured on Linux (PSS), 48 MiB with a small page and 134 MiB with 283 KiB of HTML (5,000 paragraphs), so 32 large pages could take several GiB; the limit bounds the number, not the memory.
 - Engine calls block, for background tabs too: while a background page is parsed the status line names its tab, keys wait, and Escape or Ctrl+C stops that call.
 - Ctrl+W deletes a word while the address or find bar being edited has text, and closes the tab otherwise. `]` and `[` type into a focused text field, as `m` does.
-- **The menu** opens under `⋮`: new tab, close tab, reload, find in page, copy page address, light/dark scheme, show as pixels (only in terminals with images), pause animations, help, quit, each with its key. Items that cannot run are dim and skipped. Enter or a click runs one; Escape or a click outside closes it.
+- **The menu** (`widgets.Menu`) opens under `⋮`: the actions (new tab, close tab, reload, find in page, copy page address, help, quit) with their keys, a separator, and one item per setting with its current value. Items that cannot run are dim and skipped. Enter or a click runs one or opens a setting's list, as Right does; the list takes the menu's place, under a title. Left, Escape, Backspace or a click on the title go back; Escape at the top, `q`, `m`, F10, Ctrl+C or a click outside close the menu. Choosing a value applies it and closes. The menu is as wide as its longest row, at most the screen, and scrolls when it is too tall; where it is too narrow, values and hints are cut short or left out. Without a UTF-8 locale it is drawn in ASCII (`* > <` for `✓ › ‹`, `+-|` for the box).
+
+### Settings
+
+| Setting | Choices | Starts as |
+| --- | --- | --- |
+| Images (text mode) | real images (the protocol's name; dim without one), half blocks, quadrants, sextants, Braille, ASCII, alt text only, hide images | `--images`, else what the terminal can |
+| Display | text, pixels (dim without a protocol); also `p` | `--pixels`, else text |
+| Fonts (pixel mode) | system, bitmap; "Reload to apply" | `--fonts`, else system |
+| Color scheme | light, dark, follow terminal; `d` picks light or dark | `--color-scheme`, `FASTENOUGH_COLOR_SCHEME`, else light |
+| Colors (text mode) | the page's, the terminal's | `--colors`, else the page's |
+| Color depth | true color, 256, 16, none | what the terminal is found to do |
+| Animations | play, pause; also `a` | play |
+
+- **Images and Display together.** The image method is for text mode. Pixel mode sends the whole page as a picture through the protocol, whatever the method is, and the method applies again on going back to text. With real images, the cells under them are half blocks (ASCII at depth none).
+- **Following the terminal** uses the background found when the shell started (light when unknown); it is not asked again.
+- **Fonts** are given to an engine process when it starts, so a change applies to pages loaded afterwards. `ui/shells/terminal._PageFactory` keeps one page factory for each choice. "Reload to apply" reloads the tab shown, and is offered when its page was made with the other fonts; the shell does not reload by itself, which would lose what was typed into a form.
+- **Other tabs.** A tab's last frame remembers its size, mode and image method (`Tab.view_key`), its color scheme and the colors its cells were converted with; what differs is redone when the tab is next shown. Colors and color depth ask nothing of the engine (`TerminalBrowser._convert_cells`, `Screen.set_depth`), except that the depth changes the cells under real images.
+- Settings last for the session. There is no config file yet.
 
 - **Images**, SVG and CSS background images included (`renderer.md`, "Images in text mode"), are drawn in character cells, or with the kitty, iTerm2 or sixel protocol where detected. kitty keeps an image once sent; sixel and iTerm2 images are drawn again when text under them changes, and the screen is cleared when they move. **Pixel mode** shows the page as `RasterBackend` paints it, with the installed fonts unless `--fonts bitmap`, at a scale of the cell height over 16, with the two bars still text.
 - **Animated GIFs** play. A one-shot timer gives the engine the time that passed (`advance_animations`) and the shell repaints what came back: in text mode the changed cells, in pixel mode cell-aligned patches over the page's picture, which the terminal keeps. At most ten steps a second, and no sooner than four times what each of the last two took. A key pressed while a step runs (decoding a long GIF takes seconds) stops the step, is handled at once, and the step is tried again after 1 s, doubling up to 8 s while keys keep interrupting it. The timer stops when nothing in view animates, while help or a list is open and while paused; time spent suspended does not count. Escape during such a decode stops it and pauses. With kitty a new frame is placed before the old image is deleted; sixel and iTerm2 draw it over the old one (the rows are written again first when the frame has transparency). Not tried in a real kitty, iTerm2 or sixel window, only against what is written to a pseudo-terminal.
@@ -205,7 +223,7 @@ While a text field has the focus, keys type into it, with the terminal's cursor 
 
 **Selecting** text with the mouse is the terminal's: since the shell asks for mouse reports, hold Shift while dragging (some terminals use another modifier, such as Option in iTerm2).
 
-Not done: bookmarks, iframes, file inputs, a settings file (colour, image and render overrides have no command line flags), and Windows has not been tried.
+Not done: bookmarks, iframes, file inputs, a settings file (the menu's settings last for the session; color depth has no command line flag), and Windows has not been tried.
 
 ## The Wayland shell
 

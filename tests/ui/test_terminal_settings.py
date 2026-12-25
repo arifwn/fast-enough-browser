@@ -453,6 +453,24 @@ def test_the_menu_fits_the_screen(shell, rows, columns, unicode):
     assert one.browser.menu.items[one.browser.menu.selected].label == "Animations"
 
 
+def test_the_menu_adds_no_glyph_of_ambiguous_width(shell):
+    one = shell()
+    drawn = set()
+    for label in (None, *CHOICES):
+        if label is None:
+            key(one, "m")
+        else:
+            open_setting(one, label)
+        top, left, height, width = one.browser.menu.box
+        for line in screen(one)[top : top + height]:
+            drawn.update(line[left : left + width])
+        key(one, "q")
+    # The box and the scroll marks are the pop-up list's, not new.
+    new = drawn - set("┌┐└┘─│↑↓")
+    assert set(MENU_GLYPHS.values()) <= new
+    assert all(unicodedata.east_asian_width(g) in ("N", "Na") for g in new)
+
+
 def test_the_glyphs_of_the_menu_are_one_cell_everywhere():
     assert all(unicodedata.east_asian_width(g) == "N" for g in MENU_GLYPHS.values())
     assert all(g.isascii() for g in MENU_ASCII_GLYPHS.values())

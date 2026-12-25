@@ -29,7 +29,7 @@ It needs Python 3.11 or newer (every CPython version the Python Software Foundat
 | Backspace, Alt+Left / Alt+Right | back / forward |
 | Space, PageUp/PageDown, arrows, wheel | scroll |
 | Ctrl+T, Ctrl+W, Alt+1 to Alt+9, `]` / `[` | new tab, close tab, pick a tab, next / previous tab |
-| `m` | the menu (the `⋮` at the top right); the bar's buttons and the tabs can be clicked too |
+| `m` | the menu (the `⋮` at the top right), with the display settings (images, text or pixels, fonts, colors); the bar's buttons and the tabs can be clicked too |
 | `/`, `n` | find in the page |
 | `p` | show the page as real pixels (kitty, iTerm2, WezTerm, foot, other sixel terminals) |
 | `d` | light or dark |
@@ -45,7 +45,7 @@ fbrowse --screenshot wiki.png --width 1280 https://en.wikipedia.org/
 
 ### Pixel mode
 
-Press `p` in the browser to switch between text and pixels. In pixel mode the page is drawn as a picture, the way a desktop browser draws it, with the installed fonts, and sent to the terminal as an image; the address and status bars stay text. Press `p` again to go back to text.
+Press `p` in the browser to switch between text and pixels. In pixel mode the page is drawn as a picture, the way a desktop browser draws it, with the installed fonts, and sent to the terminal as an image; the address and status bars stay text. Press `p` again to go back to text. This and every other display setting is also in the `m` menu.
 
 It needs a terminal that shows images: the kitty graphics protocol (kitty, Ghostty, WezTerm, Konsole), iTerm2's (iTerm2, WezTerm) or sixel (foot, Windows Terminal, mlterm, xterm started as `xterm -ti vt340`). `fbrowse` asks the terminal what it supports when it starts; where it finds none, or inside tmux and GNU screen, `p` says "this terminal shows no images", and images are drawn with coloured block characters instead.
 

@@ -51,9 +51,9 @@ _COLUMN_STEP = 8
 # not UTF-8.
 MENU_GLYPHS = {"mark": "✓", "open": "›", "back": "‹"}  # noqa: RUF001
 MENU_ASCII_GLYPHS = {"mark": "*", "open": ">", "back": "<"}
-# The box: corners, lines, the ends of a separator and the scroll marks.
-_BOX = ("┌┐└┘", "─", "│", "├┤", "↑↓")
-_ASCII_BOX = ("++++", "-", "|", "++", "^v")
+# The box: corners, lines and the scroll marks, as PopupList draws them.
+_BOX = ("┌┐└┘", "─", "│", "↑↓")
+_ASCII_BOX = ("++++", "-", "|", "^v")
 
 
 def _take(clusters: Iterable[str], width: int) -> list[str]:
@@ -765,7 +765,7 @@ class Menu:
         return label, item.hint or item.key, ""
 
     def draw(self, frame: Frame) -> None:
-        corners, line, side, ends, marks = _BOX if self.unicode else _ASCII_BOX
+        corners, line, side, marks = _BOX if self.unicode else _ASCII_BOX
         glyphs = MENU_GLYPHS if self.unicode else MENU_ASCII_GLYPHS
         title = f"{glyphs['back']} {self.title} " if self._parents else ""
         wanted = text_cell_width(title) + 1
@@ -797,7 +797,7 @@ class Menu:
                 continue
             item = self.items[index]
             if not item.label:
-                frame.put(at, column, f"{ends[0]}{horizontal}{ends[1]}")
+                frame.put(at, column + 1, horizontal)
                 continue
             style = PLAIN if item.enabled else Style(dim=True)
             if index == self.selected and item.enabled:

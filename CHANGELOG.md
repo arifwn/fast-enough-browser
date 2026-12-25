@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A browser window on Wayland:** `fastenough --shell wayland [URL]` opens a window on GNOME and other Wayland desktops, written in pure Python: back, forward, reload, the address bar, links, forms, find, scrolling, resizing and fractional scaling, light and dark. No tabs, clipboard or input methods yet. `PageSession.update_elements` and `SandboxPages.prepare` came with it.
 
+### Changed
+
+- **Every display setting is in the terminal browser's menu** (`m`): how images are drawn, text or pixels, fonts, color scheme, the page's or the terminal's colors, color depth and animations, each with its current value, without restarting. `--images` with a character method no longer turns the terminal's image protocol off: real images and pixel mode can still be chosen, and `--pixels` works with it.
+
 ## [0.7.0] - 2026-12-25
 
 ### Added
