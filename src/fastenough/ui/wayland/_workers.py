@@ -117,6 +117,10 @@ class Worker:
         assert self._loop is not None
         self._loop.call_soon_threadsafe(self._run, job, args)
 
+    def run_job(self, job: Callable[[], object]) -> None:
+        """A job of the browser's that is not a method of the worker."""
+        job()
+
     def _run(self, job: Callable[..., object], args: tuple[Any, ...]) -> None:
         if self.closing and job != self._finish:
             return
@@ -222,7 +226,7 @@ class PageWorker(Worker):
     def post(self, job: Callable[..., object], *args: Any) -> None:
         # What the user waits for stops a slow step; a moving mouse does not.
         name = getattr(job, "__name__", "")
-        if name in ("load", "command", "render", "open_link") or (
+        if name in ("load", "command", "render", "open_link", "run_job") or (
             name == "input" and args[0] != "pointer_move"
         ):
             with self._urgent_lock:
@@ -313,6 +317,9 @@ class PageWorker(Worker):
         for event in events:
             kind = event["type"]
             if kind == "page":
+                # The new page starts its animations without the old hold.
+                self._due, self._hold, self._interruptions = None, 0.0, 0
+                self._cost = self._last_cost = 0.0
                 info = navigator.page.info()
                 self.deliver(
                     "on_page",

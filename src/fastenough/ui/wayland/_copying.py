@@ -83,10 +83,10 @@ class Copying:
         """Run ``job(worker, page)`` on the thread of ``target``'s engine."""
         if target == "page":
             worker = self.browser.tab.worker
-            worker.post(lambda: job(worker, worker.navigator.page))
+            worker.post(worker.run_job, lambda: job(worker, worker.navigator.page))
         else:
             worker = self.browser.controls_worker
-            worker.post(lambda: job(worker, worker.page))
+            worker.post(worker.run_job, lambda: job(worker, worker.page))
 
     def _take(self, action: str) -> None:
         browser = self.browser

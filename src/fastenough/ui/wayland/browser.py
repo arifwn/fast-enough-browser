@@ -621,11 +621,15 @@ class WaylandBrowser:
             if tab.slow:
                 tab.slow = False
                 self._update_status()
-        tab.lost = frame is None
+        lost, tab.lost = tab.lost, frame is None
         if frame is not None:
             previous, tab.frame = tab.frame, frame
             if shown:
                 self._damage_page(previous, frame)
+                if lost:
+                    # The window may lack what the engine's damage leaves out.
+                    self._damage = None
+                    self._schedule_draw()
         self._pump()
 
     def on_controls_frame(self, frame: dict[str, Any] | None) -> None:
@@ -1074,7 +1078,7 @@ class WaylandBrowser:
         self.say("Animations paused" if paused else "Animations playing")
 
     def on_step_interrupted(self, tab: Tab) -> None:
-        tab.dirty = True
+        tab.dirty = tab.lost = True
         self._pump()
 
     def on_page_patches(self, tab: Tab, patches: list[dict[str, Any]]) -> None:
@@ -1090,9 +1094,11 @@ class WaylandBrowser:
             for y in range(patch["height"]):
                 at = (patch["y"] + y) * stride + patch["x"] * 4
                 pixels[at : at + row] = patch["rgba"][y * row : (y + 1) * row]
-        if tab is not self.tab or not tab.playing:
+        if tab is not self.tab:
             return
-        tab.unshown = True
+        # Drawn even where the clock has just stopped, as for typed input:
+        # the engine counts these as painted, so no later damage names them.
+        tab.unshown = tab.playing
         rects = [(p["x"], p["y"], p["width"], p["height"]) for p in patches]
         if not self._damage_rects(rects):
             self._patches_shown()

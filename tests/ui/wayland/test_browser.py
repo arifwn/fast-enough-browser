@@ -1657,3 +1657,33 @@ def test_composing_only_the_patches_gives_the_same_window(
     it.key("f10")
     it.settle()
     compare()
+
+
+def test_patches_that_come_as_the_clock_stops_are_drawn(harness, animated):
+    it = harness("a.html")
+    steps = _counted(it)
+    it.wait(lambda: len(steps) > 2)
+    browser = it.browser
+    browser.set_animations("pause")
+    it.settle()
+    at = MARGIN + 2, MARGIN + BAR_HEIGHT + 2
+    patch = {"x": 0, "y": 0, "width": 8, "height": 8}
+    patch["rgba"] = bytes((9, 8, 7, 255)) * 64
+    browser.on_page_patches(browser.tab, [patch])
+    it.wait(lambda: it.screen.pixel(*at)[:3] == (9, 8, 7))
+    # After an interrupted step the next frame is drawn whole, whatever it
+    # says it changed.
+    browser.on_step_interrupted(browser.tab)
+    it.wait(lambda: it.screen.pixel(*at)[:3] != (9, 8, 7))
+
+
+def test_a_new_page_starts_without_the_old_hold(harness, animated):
+    it = harness("still.html")
+    it.wait(lambda: it.browser.title == "Still")
+    it.settle()
+    worker = it.browser.page_worker
+    worker._hold, worker._interruptions = time.monotonic() + 60, 7
+    steps = _counted(it)
+    it.browser.open("a.html")
+    it.wait(lambda: len(steps) > 2, timeout=20)
+    assert worker._interruptions == 0
