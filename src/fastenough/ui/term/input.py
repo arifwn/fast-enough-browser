@@ -242,6 +242,12 @@ def _modifiers(parameter: int | None) -> Modifiers:
     return result
 
 
+def _osc_reply(body: str, events: list[Event]) -> None:
+    """The reply to ``OSC 11 ; ?``, the only OSC that is used."""
+    if body.startswith("11;"):
+        events.append(Reply("background", data=body[3:]))
+
+
 class Decoder:
     """Bytes from a terminal in, events out, a chunk at a time."""
 
@@ -560,7 +566,9 @@ class Decoder:
         escape = buffer.find(_ESC, position + 2, limit)
         bell = buffer.find(0x07, position + 2, limit) if kind == "]" else -1
         if bell >= 0 and (escape < 0 or bell < escape):
-            return bell + 1 - position  # no OSC reply is used
+            body = buffer[position + 2 : bell].decode("utf-8", "replace")
+            _osc_reply(body, events)
+            return bell + 1 - position
         if escape < 0:
             if len(buffer) < limit:
                 return None
@@ -575,6 +583,8 @@ class Decoder:
             events.append(Reply("xtversion", data=body[2:]))
         elif kind == "_" and body.startswith("G"):
             events.append(Reply("kitty-graphics", data=body[1:]))
+        elif kind == "]":
+            _osc_reply(body, events)
         return escape + 2 - position
 
     def _start_discard(self, kind: str) -> None:

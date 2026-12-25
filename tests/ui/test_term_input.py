@@ -103,6 +103,8 @@ def key(name, modifiers=Modifiers.NONE, text=""):
         (b"\x1b[6;18;9t", Reply("window", (6, 18, 9))),
         (b"\x1bP>|XTerm(390)\x1b\\", Reply("xtversion", data="XTerm(390)")),
         (b"\x1b_Gi=31;OK\x1b\\", Reply("kitty-graphics", data="i=31;OK")),
+        (b"\x1b]11;rgb:1e1e/2/0ff\x07", Reply("background", data="rgb:1e1e/2/0ff")),
+        (b"\x1b]11;rgb:f/f/f\x1b\\", Reply("background", data="rgb:f/f/f")),
     ],
 )
 def test_decodes(data, expected):
@@ -126,8 +128,8 @@ def test_decodes(data, expected):
         b"\x1b[57441u",  # a modifier key
         b"\x1b[97;1:3u",  # a release
         b"\x1b[55296u",
-        b"\x1b]11;rgb:0/0/0\x07",
-        b"\x1b]11;rgb:0/0/0\x1b\\",
+        b"\x1b]10;rgb:0/0/0\x07",  # the foreground, which is not asked for
+        b"\x1b]10;rgb:0/0/0\x1b\\",
         b"\xff\xfe\x80",
         b"\xc2\x9b",  # a C1 control
         b"\xed\xa0\x80",  # a surrogate

@@ -1,8 +1,9 @@
 """What the terminal can do (ADR 0012, point 3).
 
 The environment gives the colour depth; queries to the terminal give the
-graphics protocol, the cell size in pixels, synchronized output and the kitty
-keyboard protocol. Detection can be wrong, so ``color``, ``images`` and
+graphics protocol, the cell size in pixels, synchronized output, the kitty
+keyboard protocol and the background colour (``COLORFGBG`` when the terminal
+does not say). Detection can be wrong, so ``color``, ``images`` and
 ``render`` override it.
 
 The queries end with a request for the primary device attributes, which every
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import select
 import signal
 import struct
@@ -39,6 +41,7 @@ __all__ = [
     "Detection",
     "color_depth",
     "detect",
+    "luminance",
 ]
 
 QUERY_TIMEOUT = 0.5
@@ -65,13 +68,39 @@ _KITTY_KEYBOARD = "\x1b[?u"
 _SYNCHRONIZED = "\x1b[?2026$p"
 _CELL_SIZE = "\x1b[16t"
 _DEVICE_ATTRIBUTES = "\x1b[c"
+_BACKGROUND = "\x1b]11;?\x1b\\"
+_RGB_REPLY = re.compile(
+    r"rgb:([0-9a-fA-F]{1,4})/([0-9a-fA-F]{1,4})/([0-9a-fA-F]{1,4})\Z"
+)
+# The colours of the 16 ANSI indexes ``COLORFGBG`` names, as xterm has them.
+_ANSI_COLORS = (
+    (0, 0, 0),
+    (205, 0, 0),
+    (0, 205, 0),
+    (205, 205, 0),
+    (0, 0, 238),
+    (205, 0, 205),
+    (0, 205, 205),
+    (229, 229, 229),
+    (127, 127, 127),
+    (255, 0, 0),
+    (0, 255, 0),
+    (255, 255, 0),
+    (92, 92, 255),
+    (255, 0, 255),
+    (0, 255, 255),
+    (255, 255, 255),
+)
 
 
 @dataclass(frozen=True, slots=True)
 class Capabilities:
     """``images`` is a protocol, a character-cell method, ``"alt"`` or
     ``"none"``; ``render`` is ``"text"`` or ``"pixels"``; ``cell_size`` is
-    ``(width, height)`` in pixels; ``name`` is what ``XTVERSION`` answered."""
+    ``(width, height)`` in pixels; ``name`` is what ``XTVERSION`` answered.
+
+    ``background`` is the terminal's background colour as ``(r, g, b)`` and
+    ``dark`` whether it is dark, both ``None`` when unknown."""
 
     depth: str = "none"
     images: str = "ascii"
@@ -80,6 +109,8 @@ class Capabilities:
     synchronized: bool = False
     kitty_keyboard: bool = False
     name: str = ""
+    background: tuple[int, int, int] | None = None
+    dark: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +145,37 @@ def color_depth(env: Mapping[str, str], tty: bool, platform: str = sys.platform)
 
 def _multiplexed(env: Mapping[str, str]) -> bool:
     return bool(env.get("TMUX")) or env.get("TERM", "").startswith(("screen", "tmux"))
+
+
+def luminance(color: tuple[int, int, int]) -> float:
+    """The relative luminance of an sRGB colour (WCAG)."""
+    r, g, b = (
+        c / 12.92 if (c := channel / 255.0) <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+        for channel in color
+    )
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _background(
+    replies: dict[str, Reply], env: Mapping[str, str]
+) -> tuple[tuple[int, int, int] | None, bool | None]:
+    """The background colour and whether it is dark."""
+    reply = replies.get("background")
+    match = None if reply is None else _RGB_REPLY.match(reply.data)
+    if match is not None:
+        r, g, b = (
+            (int(part, 16) * 255 * 2 + (limit := 16 ** len(part) - 1)) // (2 * limit)
+            for part in match.groups()
+        )
+        return (r, g, b), luminance((r, g, b)) < 0.5
+    last = env.get("COLORFGBG", "").split(";")
+    index = last[-1]
+    if len(last) < 2 or not (index.isascii() and index.isdigit() and len(index) <= 2):
+        return None, None
+    index = int(index)
+    if index >= len(_ANSI_COLORS):
+        return None, None
+    return _ANSI_COLORS[index], index <= 6 or index == 8
 
 
 def _protocol(
@@ -294,7 +356,7 @@ def detect(
         # Behind a multiplexer graphics are off unless asked for, and GNU
         # screen and the Linux console may print what they do not know.
         if not multiplexed and term != "linux":
-            queries.append(_KITTY_GRAPHICS)
+            queries += [_KITTY_GRAPHICS, _BACKGROUND]
         queries += [_KITTY_KEYBOARD, _SYNCHRONIZED, _CELL_SIZE, _DEVICE_ATTRIBUTES]
         replies, typed = _ask(
             in_fd, out_fd, "".join(queries), decoder, timeout, PosixMode(in_fd)
@@ -310,6 +372,7 @@ def detect(
         images = protocol or ("ascii" if depth == "none" else "halfblocks")
     render = "pixels" if render == "pixels" and images in PROTOCOLS else "text"
     mode = replies.get("mode")
+    background, dark = _background(replies, env) if tty else (None, None)
     capabilities = Capabilities(
         depth=depth,
         images=images,
@@ -318,5 +381,7 @@ def detect(
         synchronized=mode is not None and mode.params[1:2] in ((1,), (2,), (3,)),
         kitty_keyboard="kitty-keyboard" in replies,
         name=name,
+        background=background,
+        dark=dark,
     )
     return Detection(capabilities, decoder, tuple(typed))

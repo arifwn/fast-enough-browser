@@ -196,3 +196,77 @@ def test_dumb_terminal_is_not_asked(pty):
 def test_unknown_choice(option):
     with pytest.raises(ValueError, match=option):
         detect(**{option: "nope"})
+
+
+@pytest.mark.parametrize("end", [b"\x07", b"\x1b\\"])
+@pytest.mark.parametrize(
+    ("reply", "color", "dark"),
+    [
+        (b"rgb:0000/0000/0000", (0, 0, 0), True),
+        (b"rgb:ffff/ffff/ffff", (255, 255, 255), False),
+        (b"rgb:1e1e/2020/3030", (30, 32, 48), True),
+        (b"rgb:f/f/f", (255, 255, 255), False),
+        (b"rgb:fd/f6/e3", (253, 246, 227), False),
+        (b"rgb:800/800/800", (128, 128, 128), True),
+    ],
+)
+def test_background_reply(pty, reply, color, dark, end):
+    result = run(pty, b"\x1b]11;" + reply + end + b"\x1b[?62c")
+    found = result.capabilities
+    assert (found.background, found.dark) == (color, dark)
+    assert b"\x1b]11;?\x1b\\" in pty.data
+    assert not result.events
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        b"",
+        b"\x1b]11;rgb:zz/0/0\x07",
+        b"\x1b]11;rgb:00000/0/0\x07",
+        b"\x1b]11;#000000\x07",
+        b"\x1b]11;rgb:0/0\x07",
+    ],
+)
+def test_no_usable_background(pty, reply):
+    result = run(pty, reply + b"\x1b[?62c")
+    found = result.capabilities
+    assert (found.background, found.dark) == (None, None)
+    assert not result.events
+
+
+@pytest.mark.parametrize(
+    ("value", "color", "dark"),
+    [
+        ("15;0", (0, 0, 0), True),
+        ("0;15", (255, 255, 255), False),
+        ("0;default;7", (229, 229, 229), False),
+        ("15;default;8", (127, 127, 127), True),
+        ("0;12", (92, 92, 255), False),
+        ("15;6", (0, 205, 205), True),
+        ("15;default", None, None),
+        ("0;16", None, None),
+        ("0;-1", None, None),
+        ("7", None, None),
+        ("", None, None),
+    ],
+)
+def test_colorfgbg(pty, value, color, dark):
+    env = {"TERM": "xterm", "COLORFGBG": value}
+    found = run(pty, b"\x1b[?62c", env=env).capabilities
+    assert (found.background, found.dark) == (color, dark)
+
+
+def test_the_reply_wins_over_colorfgbg(pty):
+    env = {"TERM": "xterm", "COLORFGBG": "0;15"}
+    found = run(pty, b"\x1b]11;rgb:0/0/0\x07\x1b[?62c", env=env).capabilities
+    assert found.dark is True
+
+
+@pytest.mark.parametrize(
+    "env", [{"TERM": "linux"}, {"TERM": "screen"}, {"TERM": "xterm", "TMUX": "x"}]
+)
+def test_background_not_asked_where_it_may_be_printed(pty, env):
+    found = run(pty, b"\x1b[?62c", env=env).capabilities
+    assert b"\x1b]11" not in pty.data
+    assert found.background is None
