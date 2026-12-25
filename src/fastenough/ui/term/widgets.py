@@ -14,6 +14,7 @@ from fastenough.renderer.cellwidth import text_cell_width
 from fastenough.renderer.grid import Cell
 from fastenough.renderer.terminal_safe import safe_text, safe_url
 
+from .colors import TerminalColors
 from .input import Event, KeyEvent, Modifiers, MouseEvent, PasteEvent
 from .output import PLAIN, Frame, Style, graphemes
 
@@ -99,19 +100,25 @@ PAGE_TEXT = (0, 0, 0)
 
 
 def grid_cells(
-    row: Iterable[Cell], *, page_colors: bool = True
+    row: Iterable[Cell],
+    *,
+    page_colors: bool = True,
+    terminal: TerminalColors | None = None,
 ) -> list[tuple[str, Style]]:
     """A row of the renderer's ``TextGrid`` as cells for a :class:`ScrollView`.
 
     With ``page_colors`` an unset background is white and unset text black,
     as the page would be drawn in a browser, whatever the terminal's own
-    colours; without it they stay the terminal's.
+    colours; without it they stay the terminal's. ``terminal`` draws with the
+    terminal's own colours instead (:class:`~.colors.TerminalColors`).
     """
     styles: dict[tuple, Style] = {}
     cells = []
     for cell in row:
         fg, bg = cell.fg, cell.bg
-        if page_colors:
+        if terminal is not None:
+            fg, bg = terminal.adapt(cell.char, fg, bg)
+        elif page_colors:
             if fg is None:
                 fg = PAGE_TEXT
             if bg is None:

@@ -19,7 +19,7 @@ def probe() -> str | None:
     return None
 
 
-def run(url: str | None, *, no_sandbox: bool = False) -> int:
+def run(url: str | None, **options: object) -> int:
     from .. import ShellStartupError
 
     # So that the launcher goes on to the terminal shell.

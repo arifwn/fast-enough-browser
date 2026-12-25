@@ -30,6 +30,7 @@ from fastenough.utils.progress import ProgressCancelled, ProgressEvent
 from ..dump import _refuse, _target
 from ..loop import EventLoop, Timer
 from .capabilities import Capabilities
+from .colors import TerminalColors, canvas_color
 from .graphics import PROTOCOLS, Picture, pixel_page
 from .input import Event, KeyEvent, Modifiers, MouseEvent, PasteEvent, ResizeEvent
 from .output import MAX_COPY, Frame, Screen, Style, clean_text
@@ -82,6 +83,7 @@ HELP = (
     "",
     "Other",
     "  p               show the page as pixels (terminals with images)",
+    "  d               light or dark color scheme",
     "  ?, F1           this help",
     "  Ctrl+Z          stop; fg comes back",
     "  q               quit",
@@ -147,11 +149,17 @@ class TerminalBrowser:
         no_sandbox: bool = False,
         session: Session | None = None,
         downloads: Any = None,
+        color_scheme: str = "light",
+        colors: str = "page",
     ) -> None:
         self.screen = screen
         self.loop = loop
         self.abilities = abilities
         self.no_sandbox = no_sandbox
+        # The preference pages get, and whether text mode draws with the
+        # page's colours ("page") or the terminal's ("terminal").
+        self.color_scheme = color_scheme
+        self.colors = colors
         self._pages, self.refusal = pages(self._engine_progress)
         self.navigator = Navigator(
             Session() if session is None else session,
@@ -183,7 +191,7 @@ class TerminalBrowser:
         # What the page looked like last: cells data or the pixel picture.
         self._data: dict[str, Any] | None = None
         self._grid: list[list[tuple[str, Style]]] = []
-        self._canvas = Style(bg=PAGE_BACKGROUND)
+        self._canvas = Style(bg=None if colors == "terminal" else PAGE_BACKGROUND)
         self._pictures: list[Picture] = []
         self._images: dict[int, Image] = {}
         self._caret: list[int] | None = None
@@ -465,11 +473,16 @@ class TerminalBrowser:
         self._data = data
         self._notice = ()
         rows = TextGrid.from_data(data).rows
-        self._grid = [grid_cells(row) for row in rows]
-        # Below the page's last row the canvas goes on: the renderer pads every
-        # row with it, so the last row's last cell has its colour.
-        canvas = rows[-1][-1].bg if rows and rows[-1] else None
-        self._canvas = Style(bg=PAGE_BACKGROUND if canvas is None else canvas)
+        # Below the page's last row the canvas goes on.
+        canvas = canvas_color(rows)
+        terminal = None
+        if self.colors == "terminal":
+            background = self.abilities.background
+            terminal = TerminalColors(
+                (0, 0, 0) if background is None else background, canvas
+            )
+        self._grid = [grid_cells(row, terminal=terminal) for row in rows]
+        self._canvas = Style(bg=None if terminal is not None else canvas)
         self._top = data["scroll_row"]
         self._total = data["total_rows"]
         self._left = round(self.page.scroll_position()["scroll_x"] / 8.0)
@@ -802,6 +815,8 @@ class TerminalBrowser:
         elif name == "/":
             self.editing = "find"
             self.finder.set_text("")
+        elif name == "d":
+            self._switch_color_scheme()
         elif name == "r":
             self._navigate(self.navigator.reload)
         elif name == "backspace":
@@ -892,6 +907,15 @@ class TerminalBrowser:
     def _scroll_rows(self, rows: int) -> None:
         if self.page is not None:
             self._react(self.page.scroll_by, 0.0, rows * self._row_height())
+
+    def _switch_color_scheme(self) -> None:
+        """Change the preference of this page and of those that follow."""
+        scheme = "light" if self.color_scheme == "dark" else "dark"
+        self.color_scheme = self._pages.color_scheme = scheme
+        self.message = f"{scheme} color scheme"
+        if self.page is not None:
+            self._pixel_key = None
+            self._react(self.page.set_color_scheme, scheme)
 
     def _toggle_pixels(self) -> None:
         if self.protocol is None:

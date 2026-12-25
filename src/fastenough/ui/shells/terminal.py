@@ -16,7 +16,7 @@ def probe() -> str | None:
     return None
 
 
-def _pages(no_sandbox: bool):
+def _pages(no_sandbox: bool, color_scheme: str):
     """The navigator's page factory, given the page's progress callback.
 
     The one place that chooses where pages run. ``pages(progress)`` returns
@@ -29,19 +29,29 @@ def _pages(no_sandbox: bool):
         from fastenough.driver import InProcessPages
 
         if no_sandbox:
-            return InProcessPages(progress=progress), None
+            return InProcessPages(progress=progress, color_scheme=color_scheme), None
         from ..dump import _sandbox_pages
 
-        sandbox, why = _sandbox_pages(progress=progress)
+        sandbox, why = _sandbox_pages(progress=progress, color_scheme=color_scheme)
         if sandbox is None:
-            return InProcessPages(progress=progress), why
+            return InProcessPages(progress=progress, color_scheme=color_scheme), why
         return sandbox, None
 
     return pages
 
 
-def run(url: str | None, *, no_sandbox: bool = False) -> int:
-    """Browse in this terminal until the user quits."""
+def run(
+    url: str | None,
+    *,
+    no_sandbox: bool = False,
+    color_scheme: str = "light",
+    colors: str = "page",
+) -> int:
+    """Browse in this terminal until the user quits.
+
+    ``color_scheme`` is ``"light"``, ``"dark"`` or ``"terminal"`` (dark when
+    the terminal's background is), ``colors`` ``"page"`` or ``"terminal"``.
+    """
     from .. import ShellStartupError
     from ..loop import EventLoop
     from ..term import capabilities
@@ -53,6 +63,8 @@ def run(url: str | None, *, no_sandbox: bool = False) -> int:
     except OSError as error:
         raise ShellStartupError(str(error)) from error
     abilities = found.capabilities
+    if color_scheme == "terminal":
+        color_scheme = "dark" if abilities.dark else "light"
     logger = logging.getLogger("fastenough")
     with EventLoop() as loop:
         screen = Screen(
@@ -68,7 +80,13 @@ def run(url: str | None, *, no_sandbox: bool = False) -> int:
             cell_size=abilities.cell_size,
         )
         browser = TerminalBrowser(
-            screen, loop, abilities, _pages(no_sandbox), no_sandbox=no_sandbox
+            screen,
+            loop,
+            abilities,
+            _pages(no_sandbox, color_scheme),
+            no_sandbox=no_sandbox,
+            color_scheme=color_scheme,
+            colors=colors,
         )
         screen.on_stall = browser.quit
         handler = browser.log_handler()

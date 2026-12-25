@@ -29,6 +29,8 @@ from fastenough.net import Session
 from fastenough.renderer.grid import TextGrid
 from fastenough.renderer.images.png import write_png
 from fastenough.sandbox import EngineError, SandboxPages
+from fastenough.ui.term.capabilities import Capabilities, detect
+from fastenough.ui.term.colors import TerminalColors, canvas_color
 
 __all__ = ["run"]
 
@@ -188,8 +190,15 @@ def run(
     height: int = 768,
     full_page: bool = False,
     no_sandbox: bool = False,
+    color_scheme: str = "light",
+    colors: str = "page",
 ) -> int:
     """Print the page as text, or with ``screenshot`` write a PNG.
+
+    ``color_scheme`` is ``"light"``, ``"dark"`` or ``"terminal"``: dark when
+    the terminal's background is, light when unknown or there is none to ask
+    (a pipe, or ``screenshot``). ``colors="terminal"`` draws text with the
+    terminal's own colours (:mod:`~fastenough.ui.term.colors`).
 
     Returns 0 when the page loaded, else 1 (also for an HTTP error status,
     whose page is still written).
@@ -210,6 +219,8 @@ def run(
             height=height,
             full_page=full_page,
             no_sandbox=no_sandbox,
+            color_scheme=color_scheme,
+            colors=colors,
         )
     except KeyboardInterrupt:
         terminal.say("interrupted")
@@ -232,6 +243,8 @@ def _run(
     height: int,
     full_page: bool,
     no_sandbox: bool,
+    color_scheme: str,
+    colors: str,
 ) -> int:
     from fastenough.driver import InProcessPages  # loads the engine
 
@@ -240,11 +253,17 @@ def _run(
     except (OSError, ValueError) as error:
         terminal.say(str(error))
         return 1
+    abilities = None
     if screenshot is None:
+        if color_scheme == "terminal" or colors == "terminal":
+            abilities = _ask_terminal()
         columns = columns or shutil.get_terminal_size().columns or 80
         size = {"width": columns * 8, "height": 720}
     else:
         size = {"width": width, "height": height}
+    if color_scheme == "terminal":
+        color_scheme = "dark" if abilities and abilities.dark else "light"
+    size["color_scheme"] = color_scheme
     check = None
     sandbox = None
     if no_sandbox:
@@ -266,7 +285,10 @@ def _run(
         terminal.status("rendering")
         try:
             if screenshot is None:
-                _dump(navigator.page, terminal, columns, color, images)
+                background = None
+                if colors == "terminal":
+                    background = (abilities and abilities.background) or (0, 0, 0)
+                _dump(navigator.page, terminal, columns, color, images, background)
             else:
                 _screenshot(
                     navigator.page, terminal, screenshot, width, height, full_page
@@ -293,7 +315,9 @@ def _dump(
     columns: int,
     color: str | None,
     images: str | None,
+    background: tuple[int, int, int] | None,
 ) -> None:
+    """Print the page; with ``background``, in the terminal's colours."""
     tty = sys.stdout.isatty()
     depth = color or (_color_depth(dict(os.environ)) if tty else "none")
     if images is None:
@@ -303,7 +327,10 @@ def _dump(
         terminal.say("warning: the page is too large; the output is cut short")
     grid = TextGrid.from_data(data)
     if depth != "none":
-        _page_colors(grid)
+        if background is None:
+            _page_colors(grid)
+        else:
+            _terminal_colors(grid, background)
     if depth == "none":
         text = grid.to_string(references=True)
     else:
@@ -313,6 +340,26 @@ def _dump(
     # A terminal that cannot write a character gets a question mark.
     sys.stdout.write(text.encode(encoding, "replace").decode(encoding) + "\n")
     sys.stdout.flush()
+
+
+def _ask_terminal() -> Capabilities | None:
+    """What the terminal says about itself, or ``None`` in a pipe."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return None
+    try:
+        return detect(0, 1).capabilities
+    except Exception:  # noqa: BLE001 - termios.error is not an OSError
+        return None
+
+
+def _terminal_colors(grid: TextGrid, background: tuple[int, int, int]) -> None:
+    """Draw with the terminal's own colours."""
+    colors = TerminalColors(background, canvas_color(grid.rows))
+    for row in grid.rows:
+        for index, cell in enumerate(row):
+            fg, bg = colors.adapt(cell.char, cell.fg, cell.bg)
+            if (fg, bg) != (cell.fg, cell.bg):
+                row[index] = replace(cell, fg=fg, bg=bg)
 
 
 def _page_colors(grid: TextGrid) -> None:

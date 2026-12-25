@@ -17,5 +17,5 @@ def probe() -> str | None:
     return None
 
 
-def run(url: str | None) -> int:
+def run(url: str | None, **options: object) -> int:
     return not_implemented("macos")

@@ -7,6 +7,7 @@ this platform. See docs/adr/0008 and docs/adr/0009.
 from __future__ import annotations
 
 import argparse
+import os
 
 from fastenough import __version__, ui
 
@@ -18,6 +19,10 @@ def _positive(text: str) -> int:
     if not 0 < value <= 100_000:
         raise argparse.ArgumentTypeError(f"{text} is not between 1 and 100000")
     return value
+
+
+_SCHEMES = ("light", "dark", "terminal")
+_SCHEME_VARIABLE = "FASTENOUGH_COLOR_SCHEME"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -74,6 +79,18 @@ def main(argv: list[str] | None = None) -> int:
         help="--dump: how to draw images (default: halfblocks, alt without color)",
     )
     parser.add_argument(
+        "--color-scheme",
+        choices=_SCHEMES,
+        help="the color scheme pages are asked for; terminal: dark when the "
+        f"terminal's background is (default: ${_SCHEME_VARIABLE}, else light)",
+    )
+    parser.add_argument(
+        "--colors",
+        choices=("page", "terminal"),
+        help="text mode: draw with the page's colours (default) or keep the "
+        "terminal's background and fix the contrast",
+    )
+    parser.add_argument(
         "--width", type=_positive, help="--screenshot: CSS pixels (default 1024)"
     )
     parser.add_argument(
@@ -91,6 +108,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.colors is not None and args.screenshot is not None:
+        parser.error("--colors is for text mode, not --screenshot")
+    if args.color_scheme is None and not args.list_shells:
+        value = os.environ.get(_SCHEME_VARIABLE) or "light"
+        if value not in _SCHEMES:
+            parser.error(
+                f"{_SCHEME_VARIABLE} must be one of {', '.join(_SCHEMES)}, "
+                f"not {value!r}"
+            )
+        args.color_scheme = value
     headless = args.dump or args.screenshot is not None
     for flags, wanted, applies in (
         (("columns", "color", "images"), "--dump", args.dump),
@@ -117,6 +144,8 @@ def main(argv: list[str] | None = None) -> int:
             height=args.height or 768,
             full_page=args.full_page,
             no_sandbox=args.no_sandbox,
+            color_scheme=args.color_scheme,
+            colors=args.colors or "page",
         )
 
     if args.list_shells:
@@ -128,6 +157,10 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         options = {"no_sandbox": True} if args.no_sandbox else {}
+        if args.color_scheme != "light":
+            options["color_scheme"] = args.color_scheme
+        if args.colors == "terminal":
+            options["colors"] = args.colors
         return ui.launch(args.url, args.shell, **options)
     except ui.ShellUnavailableError as exc:
         parser.exit(2, f"{parser.prog}: error: {exc}\n")

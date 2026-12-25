@@ -77,3 +77,22 @@ def test_list_shells_runs_for_real(capsys):
     assert browser.main(["--list-shells"]) == 0
     names = [line.split()[0] for line in capsys.readouterr().out.splitlines()]
     assert sorted(names) == sorted(ui.installed_shells())
+
+
+def test_color_options_are_passed_only_when_set(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        ui, "launch", lambda url=None, name=None, **options: calls.append(options) or 0
+    )
+    monkeypatch.delenv("FASTENOUGH_COLOR_SCHEME", raising=False)
+    browser.main([])
+    browser.main(["--color-scheme", "light", "--colors", "page"])
+    browser.main(["--color-scheme", "terminal", "--colors", "terminal"])
+    monkeypatch.setenv("FASTENOUGH_COLOR_SCHEME", "dark")
+    browser.main([])
+    assert calls == [
+        {},
+        {},
+        {"color_scheme": "terminal", "colors": "terminal"},
+        {"color_scheme": "dark"},
+    ]

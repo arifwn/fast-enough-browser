@@ -24,11 +24,13 @@ _COPIED = re.compile(rb"\x1b\]52;c;([A-Za-z0-9+/=]*)\x1b\\")
 class Terminal:
     """A shell on a pseudo-terminal, and the screen its output draws."""
 
-    def __init__(self, pty, *arguments, replies=b""):
+    def __init__(self, pty, *arguments, replies=b"", env_extra=None):
         self.pty = pty
         env = dict(os.environ, TERM="xterm", NO_COLOR="1", HOME="/nonexistent")
         for name in ("TMUX", "TERM_PROGRAM", "COLORTERM"):
             env.pop(name, None)
+        env.pop("FASTENOUGH_COLOR_SCHEME", None)
+        env.update(env_extra or {})
         self.before = pty.attributes()
         self.child = subprocess.Popen(
             [
@@ -126,8 +128,8 @@ PAGE_DOWN, END, HOME, FORWARD = "\x1b[6~", "\x1b[F", "\x1b[H", "\x1b[1;3C"
 def terminal(pty_factory):
     made = []
 
-    def start(*arguments, rows=12, columns=60, replies=b""):
-        made.append(Terminal(pty_factory(rows, columns), *arguments, replies=replies))
+    def start(*arguments, rows=12, columns=60, **options):
+        made.append(Terminal(pty_factory(rows, columns), *arguments, **options))
         return made[-1]
 
     yield start
@@ -319,6 +321,62 @@ def test_paste_with_no_field_focused(terminal, pages):
     shell.wait("b.html", "onward", gone=["Arrived"])
     shell.keys("?", _paste("q"))
     shell.wait("Help (q to close)", "edit the address")
+
+
+SCHEME_PAGE = (
+    "<title>Scheme</title><style>:root{color-scheme: light dark}"
+    "p::after{content: ' day'}"
+    "@media (prefers-color-scheme: dark){p::after{content: ' night'}}</style>"
+    "<p>It is</p>"
+)
+DARK_TERMINAL = b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\"
+LIGHT_TERMINAL = b"\x1b]11;rgb:ffff/ffff/ffff\x07"
+
+
+@pytest.fixture
+def scheme_page(tmp_path):
+    path = tmp_path / "scheme.html"
+    path.write_text(SCHEME_PAGE)
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "env", "replies", "shown"),
+    [
+        ((), {}, DARK_TERMINAL, "It is day"),
+        (("--color-scheme", "dark"), {}, b"", "It is night"),
+        (("--color-scheme", "terminal"), {}, DARK_TERMINAL, "It is night"),
+        (("--color-scheme", "terminal"), {}, LIGHT_TERMINAL, "It is day"),
+        (("--color-scheme", "terminal"), {}, b"", "It is day"),
+        ((), {"FASTENOUGH_COLOR_SCHEME": "dark"}, b"", "It is night"),
+        (
+            ("--color-scheme", "light"),
+            {"FASTENOUGH_COLOR_SCHEME": "dark"},
+            b"",
+            "It is day",
+        ),
+    ],
+)
+def test_color_scheme(terminal, scheme_page, arguments, env, replies, shown):
+    shell = terminal(*arguments, scheme_page, env_extra=env, replies=replies)
+    shell.wait(shown)
+    shell.quit()
+
+
+def test_the_key_switches_the_color_scheme(terminal, scheme_page, tmp_path):
+    other = tmp_path / "other.html"
+    other.write_text(SCHEME_PAGE.replace("It is", "Then it is"))
+    shell = terminal(scheme_page, rows=40)
+    shell.wait("It is day")
+    shell.keys("d")
+    shell.wait("It is night", "dark color scheme")
+    # The following pages get it too.
+    shell.keys("g", "\x15", str(other), ENTER)
+    shell.wait("Then it is night")
+    shell.keys("d")
+    shell.wait("Then it is day", "light color scheme")
+    shell.keys("?")
+    shell.wait("light or dark color scheme")
     shell.keys("q")
     shell.quit()
 
@@ -379,4 +437,21 @@ def test_copy_a_field_and_type_the_keys_in_it(terminal, tmp_path):
     shell.keys("/", "yY", ENTER)
     shell.wait("not found")
     assert b"\x1b]52;" not in shell.pty.data[mark:]
+
+
+def test_colors_terminal_keeps_the_terminals_background(terminal, scheme_page):
+    env = {"NO_COLOR": "", "COLORTERM": "truecolor"}
+    white = b"48;2;255;255;255"
+    shell = terminal(scheme_page, env_extra=env)
+    shell.wait("It is day")
+    assert white in shell.pty.data
+    shell.quit()
+    shell = terminal(
+        "--colors", "terminal", scheme_page, env_extra=env, replies=DARK_TERMINAL
+    )
+    shell.wait("It is day")
+    assert white not in shell.pty.data
+    shell.keys("d")
+    shell.wait("It is night")
+    assert b"48;2;18;18;18" not in shell.pty.data
     shell.quit()

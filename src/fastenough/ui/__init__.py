@@ -112,15 +112,22 @@ def launch(
     platform: str = sys.platform,
     *,
     no_sandbox: bool = False,
+    color_scheme: str | None = None,
+    colors: str | None = None,
 ) -> int:
     """Run the browser and return its exit status.
 
     With ``name``, run only that shell. Otherwise try the default shells for
     ``platform`` in order, skipping those whose probe fails and falling back
     when one raises ``ShellStartupError``. Raise ``ShellUnavailableError`` when
-    no shell could start.
+    no shell could start. ``color_scheme`` (``"light"``, ``"dark"`` or
+    ``"terminal"``) and ``colors`` (``"page"`` or ``"terminal"``) are passed to
+    the shell only when given.
     """
-    options = {"no_sandbox": True} if no_sandbox else {}
+    options: dict[str, object] = {"no_sandbox": True} if no_sandbox else {}
+    for key, value in (("color_scheme", color_scheme), ("colors", colors)):
+        if value is not None:
+            options[key] = value
     candidates = (name,) if name else default_shells(platform)
     reasons = []
     for index, candidate in enumerate(candidates):

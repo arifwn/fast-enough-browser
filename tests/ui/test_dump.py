@@ -1,7 +1,10 @@
 """``fastenough --dump`` and ``fastenough --screenshot``."""
 
 import io
+import os
+import subprocess
 import sys
+import time
 
 import pytest
 
@@ -233,3 +236,118 @@ def test_usage_errors(capsys, argv):
     with pytest.raises(SystemExit) as exc:
         browser.main(argv)
     assert exc.value.code == 2
+
+
+SCHEME_PAGE = (
+    "<style>:root{color-scheme: light dark}"
+    "p::after{content: ' day'}"
+    "@media (prefers-color-scheme: dark){p::after{content: ' night'}}</style>"
+    "<p>It is</p>"
+)
+
+
+@pytest.fixture
+def scheme_page(tmp_path, monkeypatch):
+    monkeypatch.delenv("FASTENOUGH_COLOR_SCHEME", raising=False)
+    path = tmp_path / "scheme.html"
+    path.write_text(SCHEME_PAGE)
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "variable", "shown"),
+    [
+        ((), None, "It is day"),
+        (("--color-scheme", "dark"), None, "It is night"),
+        # A pipe has no terminal to ask.
+        (("--color-scheme", "terminal"), None, "It is day"),
+        ((), "dark", "It is night"),
+        ((), "", "It is day"),
+        (("--color-scheme", "light"), "dark", "It is day"),
+    ],
+)
+def test_dump_color_scheme(
+    capsys, monkeypatch, scheme_page, arguments, variable, shown
+):
+    if variable is not None:
+        monkeypatch.setenv("FASTENOUGH_COLOR_SCHEME", variable)
+    status, out, _ = browse(capsys, "--dump", *arguments, scheme_page)
+    assert status == 0
+    assert shown in out
+
+
+def test_dump_colors(capsys, scheme_page):
+    color = ("--dump", "--color", "truecolor", "--color-scheme", "dark")
+    _, out, _ = browse(capsys, *color, scheme_page)
+    assert "48;2;18;18;18" in out
+    _, out, _ = browse(capsys, *color, "--colors", "terminal", scheme_page)
+    assert "night" in out
+    assert "48;2;" not in out
+    # The page's white text stays readable on the terminal, assumed dark.
+    assert "38;2;255;255;255" in out
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_screenshot_color_scheme(capsys, tmp_path, scheme_page, scheme):
+    path = tmp_path / "shot.png"
+    status, _, _ = browse(
+        capsys, "--screenshot", str(path), "--color-scheme", scheme, scheme_page
+    )
+    assert status == 0
+    image = decode_png(path.read_bytes())
+    expected = b"\x12\x12\x12" if scheme == "dark" else b"\xff\xff\xff"
+    assert bytes(image.rgba[-4:-1]) == expected
+
+
+@pytest.mark.parametrize(
+    ("arguments", "variable"),
+    [
+        (("--dump", "x"), "blue"),
+        (("x",), "Dark"),
+        (("--dump", "--color-scheme", "blue", "x"), None),
+        (("--screenshot", "a.png", "--colors", "terminal", "x"), None),
+    ],
+)
+def test_color_usage_errors(capsys, monkeypatch, arguments, variable):
+    monkeypatch.delenv("FASTENOUGH_COLOR_SCHEME", raising=False)
+    if variable is not None:
+        monkeypatch.setenv("FASTENOUGH_COLOR_SCHEME", variable)
+    with pytest.raises(SystemExit) as error:
+        browser.main(list(arguments))
+    assert error.value.code == 2
+
+
+@linux
+@pytest.mark.slow
+def test_dump_asks_the_terminal(pty_factory, scheme_page):
+    pty = pty_factory(24, 80)
+    child = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "fastenough.browser",
+            "--dump",
+            "--color-scheme",
+            "terminal",
+            "--color",
+            "none",
+            scheme_page,
+        ],
+        stdin=pty.slave,
+        stdout=pty.slave,
+        stderr=subprocess.DEVNULL,
+        env=dict(os.environ, TERM="xterm"),
+    )
+    try:
+        pty.read_until(b"\x1b[c", timeout=30)
+        pty.send(b"\x1b]11;rgb:0/0/0\x07\x1b[?62c")
+        pty.read_until(b"It is night", timeout=60)
+        deadline = time.monotonic() + 30
+        while child.poll() is None:
+            pty.read()
+            assert time.monotonic() < deadline
+        assert child.returncode == 0
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
