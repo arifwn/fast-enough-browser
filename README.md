@@ -234,7 +234,7 @@ The layout engine covers block and inline layout, floats, positioning (`relative
 
 Text uses the bundled Spleen bitmap font by default, so the output is the same on every machine. `renderer.Page(..., fonts=renderer.SystemFontSource())` (or `tools/render.py --fonts system`) uses the installed TrueType and WOFF fonts instead: it matches them as CSS Fonts 4 describes, falls back per character, and draws anti-aliased text.
 
-`Page` takes a `loader`, a function that returns the bytes of a URL (or `None` when it cannot). The page uses it for `<link rel="stylesheet">` sheets and `<img>` images (PNG, JPEG, GIF, WebP and SVG, the first frame of an animation; `srcset` and `<picture>` choose which one); `data:` URLs are decoded without it. `fastenough` never touches the network on its own, so the loader decides where files come from: a dictionary, a directory, a cache, or HTTP.
+`Page` takes a `loader`, a function that returns the bytes of a URL (or `None` when it cannot). The page uses it for `<link rel="stylesheet">` sheets and `<img>` images (PNG, JPEG, GIF, WebP and SVG; of an animation the first frame, unless the caller plays it; `srcset` and `<picture>` choose which one); `data:` URLs are decoded without it. `fastenough` never touches the network on its own, so the loader decides where files come from: a dictionary, a directory, a cache, or HTTP.
 
 ```python
 import pathlib
@@ -378,11 +378,11 @@ Or from a checkout: `python tools/render.py https://example.com/ --png page.png 
 
 ## What is not there yet
 
-- Image formats other than PNG, JPEG, GIF, WebP, BMP and SVG; animated WebP and PNG
+- Image formats other than PNG (and APNG), JPEG, GIF, WebP, BMP and SVG; video
 - Text shaping (Arabic joining, Indic reordering), bidirectional text, variable CFF2 fonts, WOFF2 and colour emoji
 - Painting of `filter` and `mask` (icons drawn with `mask-image` show as plain boxes), and 3D transforms
 - Grid `subgrid`, vertical writing modes, fragmentation (paged output)
-- A desktop window: the browser runs in terminals only, without tabs or bookmarks
+- A desktop window: the browser runs in terminals only, without bookmarks
 - JavaScript engine (`js`). The parser already has the hooks one needs: `dom.Parser(host=...)` stops at scripts, and `Document.write` works from them. DOM events and `MutationObserver` are there too.
 - Keeping cookies or the cache on disk
 - A sandbox on macOS and Windows, and one engine process per site (today it is one per page). Calling the library directly runs the engine inside your process, so treat pages you do not trust with care, or use `fastenough.sandbox.SandboxPages`. Text output is safe to print to a terminal since 0.4.0

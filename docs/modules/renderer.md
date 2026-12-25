@@ -19,7 +19,7 @@ In scope:
   - Terminal graphics encoders (`renderer.terminal`): the kitty graphics protocol, iTerm2 inline images and sixel, as pure functions from an RGBA image and a cell placement to escape sequences ([ADR 0017](../adr/0017-terminal-output-in-renderer.md)).
   - `Surface` protocol: implemented by `ui` shells to draw with native or toolkit primitives (for example hardware-accelerated rectangles and native text).
 - Hit testing (which element is at a point), needed by `ui` for clicks and hover.
-- Image decoding in pure Python for the formats a browser needs most: PNG (stdlib `zlib`), JPEG (sequential and progressive), GIF (with all frames), WebP (lossy, lossless and alpha; the first frame of an animation) and BMP (the uncompressed, bit-field and RLE forms). Decoders can be swapped for native ones by `ui`.
+- Image decoding in pure Python for the formats a browser needs most: PNG (stdlib `zlib`), JPEG (sequential and progressive), GIF (with all frames), WebP (lossy, lossless and alpha, with all frames of an animation), APNG and BMP (the uncompressed, bit-field and RLE forms). Decoders can be swapped for native ones by `ui`.
 
 Out of scope:
 
@@ -146,12 +146,13 @@ The caller's decoders are asked before the built-in ones. The bytes decide first
 Known differences:
 
 - **Chroma** of lossy pictures is replicated, as in the JPEG decoder. Chrome and `dwebp` by default interpolate it, so colours differ slightly along sharp edges of colour.
-- **Animation:** only the first frame, placed on a transparent canvas, with its duration and the file's loop count. The result has one frame also when `max_frames` is `None`, which elsewhere means every frame. The frames after it are not read, so damage there goes unnoticed (Chrome rejects such a file).
 - **ICC profiles** are not applied.
 - **Orientation** in `EXIF` is not applied, unlike JPEG. Chrome does not apply it either.
 - **Broken files** raise `ImageDecodeError`, also where Chrome shows a blank or partial picture, such as for a short `ALPH` chunk. A chunk is never read past its size; `dwebp` does so for some damaged files.
 - `ALPH` in a file whose `VP8X` lacks the alpha flag is ignored for a still picture, as in Chrome (`dwebp` applies it). The alpha of `VP8L` pixels is used whatever the flags say.
 - A `VP8X` file with a second picture is an error; in a simple file, what follows the first picture is not decoded.
+
+**Animation.** Every `ANMF` frame is a full canvas, composited as `WebPAnimDecoderGetNext` of libwebp's `anim_decode.c` does it: the canvas starts transparent (the `ANIM` background colour is ignored, as in browsers), a frame goes at its even offset, replacing what is there or blended over it, and is then left or cleared to transparent (its rectangle only). The blending is libwebp's integer arithmetic, its key-frame test and its rule of not blending inside the rectangle just cleared. Fully transparent pixels of an animation are all zero. Durations and the loop count are the file's. The canvas times the frame count is checked against `max_pixels` in the walk of the chunks, before anything is decoded. With `max_frames=1` nothing after the first frame is read, so damage there goes unnoticed (Chrome rejects such a file). The frames equal `anim_dump -pam` of libwebp 1.6 byte for byte for lossless ones; `anim_dump` smooths the chroma of lossy frames and has no switch for it, so those keep the difference in chroma described above.
 
 Pure Python takes about 2 s per megapixel for a lossy photo and 1 to 2 s for a lossless one. A native decoder can take its place. An example adapter over Pillow, which is not a dependency of `fastenough`, and which wins over the built-in decoder:
 
@@ -185,6 +186,21 @@ class PillowWebPDecoder:
             return renderer.DecodedImage(tuple(frames), loop)
 ```
 
+### The built-in PNG decoder and APNG
+
+`decode_png` returns the image in the `IDAT` chunks and knows no animation. `PngDecoder` uses `images/apng.py`, which also reads `acTL`, `fcTL` and `fdAT`: every frame is the full canvas, after its `blend_op` (source, or over with rounded straight alpha, as Chrome) and before its `dispose_op` (none, background, previous; "previous" of the first frame is "background"). A delay is `delay_num * 1000 // delay_den` milliseconds, a zero denominator meaning 100, and `num_plays` is the loop count. The canvas times the frame count is checked against `max_pixels` before anything is decompressed.
+
+An `IDAT` image with no `fcTL` before it is not part of the animation and is never shown, as in Chrome 158: the first frame, also with `max_frames=1`, is the first `fdAT` frame.
+
+Broken files, measured in Chrome 158:
+
+- An `acTL` that is late, short, has a wrong CRC or a number out of range: no animation, the still image.
+- A bad `fcTL` (CRC, sequence number, size, place, operation) or a misplaced `fdAT` ends the animation before that frame. An `fcTL` without data is dropped, and frames past `num_frames` are too.
+- A frame whose data does not decode (bad or short stream, wrong `fdAT` number) leaves the canvas as it was. Rows past the frame are ignored, and the CRC of `fdAT` is not checked. When this is the first frame of an animation that `IDAT` is not part of, the still image is shown.
+- **Not as Chrome:** Chrome refuses a file whose first `fcTL`, the one before `IDAT`, has a wrong number, is smaller than the canvas or is offset; here the still image is shown. A file cut short is refused, as for a still PNG, where Chrome shows the frames it has.
+
+The frames of ffmpeg-made files equal those of ffmpeg n9.1. ffmpeg differs from Chrome (and so from this decoder) in "over" with partial alpha, and cannot read a file whose `IDAT` is outside the animation.
+
 ### The built-in BMP decoder
 
 `decode_bmp` and `BmpDecoder` read Microsoft Windows bitmaps (`.bmp`, the MIME essences `image/bmp` and `image/x-ms-bmp`): the OS/2 v1 header (`BITMAPCOREHEADER`) and the 40-, 52-, 56-, 108- and 124-byte Windows info headers, bit depths 1, 4, 8, 16, 24 and 32, the `BI_RGB` and `BI_BITFIELDS` forms and the RLE8 and RLE4 forms. Rows are bottom-up when the height is positive and top-down when it is negative, each padded to four bytes.
@@ -199,7 +215,7 @@ Known differences:
 
 ## Animated images
 
-An animated GIF plays where a caller lets time pass; a page that is only drawn shows its first frame, so `--dump` and `--screenshot` are unchanged. `renderer` never reads a clock.
+An animated GIF, WebP or PNG plays where a caller lets time pass; a page that is only drawn shows its first frame, so `--dump` and `--screenshot` are unchanged. `renderer` never reads a clock.
 
 ```python
 page = renderer.Page(document, animations=renderer.Animations())
@@ -213,11 +229,11 @@ for image in page.animations:
 
 - **One image per URL** (`images/animation.py`). `AnimatedImage` is an `Image` whose pixels change at `sync()`. Box trees, display lists and `ImagePlacement`s hold that one object, so a step runs no cascade, box tree, layout or paint, and every place showing the URL shows the same frame. `Animations` keeps them, and a caller that passes the same one to the next `Page` goes on where it was.
 - **Timing**, as Chrome: a delay of 0 or 10 ms plays as 100 ms (`frame_duration`); the file's `loop_count` plays (0 for ever), then the last frame stays. The first `advance` after `start()` counts nothing, since its time began before the image was shown. A long gap costs the same as a short one.
-- **Decoding** is lazy: loading walks the GIF's blocks for the delays (nothing is decompressed), and all frames are decoded when a second one is first wanted. A file whose later frames are broken keeps its first and is listed in `image_errors`.
+- **Decoding** is lazy: loading walks the file's blocks or chunks for the delays (`animation_timing`; nothing is decompressed), and all frames are decoded when a second one is first wanted. A file whose later frames are broken keeps its first and is listed in `image_errors`.
 - **Memory.** `Animations(budget=)` bounds the pixels of all the frames, 64 megapixels by default: 256 MB of RGBA, an eighth of the sandboxed engine's 2 GiB. It is reserved in load order; an image that does not fit, or has more pixels in all than a decoder takes (50 megapixels), is a still first frame, with no error.
 - **Drawing again.** `Page.image_regions(width)` says where the display list draws each image, and `Page.paint(target, clip=rect, cull=True)` draws one rectangle from the commands that reach it, chosen once per rectangle. For cells, `TextGrid.animated` records what each image wrote and `backends.text.refresh_animated_cells` redraws the cells that nothing drew over since.
 
-Gaps: only GIF (WebP and APNG stay on their first frame, though `Animations` takes any `DecodedImage`); SVG `<image>` and images inside SVG documents do not play; in text mode, text drawn straight over an image keeps the background of the frame it was first drawn on; the frames are decoded in one go, about 5 megapixels a second in pure Python, so a GIF at the budget takes many seconds before it moves, and a decode that is stopped starts over; an animated background with `background-clip: text` does not play, and in text mode an animated background shows its first frame (`backends/_text_backgrounds._still`), as `--dump` does, since a step redraws only the cells of `<img>`, `content` and marker images; an image under a transform is culled by the box around it, and nothing under a transform in the page is culled.
+Gaps: only the built-in formats are recognized as animated (`animation_timing`), so a caller's decoder for another format shows its first frame; SVG `<image>` and images inside SVG documents do not play; in text mode, text drawn straight over an image keeps the background of the frame it was first drawn on; the frames are decoded in one go, about 5 megapixels a second in pure Python, so an image at the budget takes many seconds before it moves, and a decode that is stopped starts over; an animated background with `background-clip: text` does not play, and in text mode an animated background shows its first frame (`backends/_text_backgrounds._still`), as `--dump` does, since a step redraws only the cells of `<img>`, `content` and marker images; an image under a transform is culled by the box around it, and nothing under a transform in the page is culled.
 
 ## Choosing an image
 
@@ -345,6 +361,7 @@ fastenough/renderer/
     decoder.py         ImageDecoder protocol and selection (ADR 0019)
     frames.py          DecodedImage and ImageFrame
     png.py             PNG decoder and write_png
+    apng.py            APNG frames and their compositing
     gif.py             GIF decoder with all frames
     webp.py            WebP decoder: container, alpha, animation
     _vp8.py            lossy WebP (VP8 key frames, RFC 6386)

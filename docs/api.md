@@ -301,7 +301,7 @@ The keyword `progress=None` is taken by `dom.parse`, `dom.parse_bytes`, `dom.Par
 | `Image`, `ImageDecodeError`, `scale_image`, `decode_png`, `encode_png`, `write_png` | Pure Python PNG decoder/encoder (`zlib` + `struct`), deterministic integer image scaling, and immutable RGBA `Image`. | 0.x |
 | `decode_jpeg` | Pure Python Huffman JPEG decoder, sequential and progressive (SOF0, SOF1 and SOF2, 8-bit), with the EXIF orientation applied. | 0.x |
 | `decode_gif` | Pure Python GIF87a/GIF89a decoder returning every frame composited, with durations and the loop count. | 0.x |
-| `decode_webp` | Pure Python WebP decoder: lossy, lossless and alpha, always one frame (the first of an animation). Matches `dwebp -nofancy -nodither`. | 0.x |
+| `decode_webp` | Pure Python WebP decoder: lossy, lossless and alpha, every frame of an animation composited (`max_frames=`). Matches `dwebp -nofancy -nodither`. | 0.x |
 | `decode_bmp` | Pure Python Windows bitmap decoder: the OS/2 v1 and Windows info headers, 1/4/8/16/24/32-bit pixels, `BI_RGB` and `BI_BITFIELDS` masks, and the RLE8 and RLE4 forms, as one RGBA frame. | 0.x |
 | `ImageDecoder`, `decode_image` | Protocol for replaceable image decoders, and the function that picks one (the caller's first, then `BUILTIN_DECODERS`). | 0.x |
 | `DecodedImage`, `ImageFrame`, `DecodeRequest` | A decoder's result (composited frames and `loop_count`) and its limits and MIME type. | 0.x |
