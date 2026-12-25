@@ -22,7 +22,7 @@ from collections import deque
 from collections.abc import Callable
 from typing import Any, NoReturn
 
-from fastenough.sandbox._cells import MAX_CELLS, MAX_ROWS
+from fastenough.sandbox._cells import cut
 from fastenough.sandbox._lock import LockReport, lock
 from fastenough.sandbox._messages import (
     FROM_ENGINE,
@@ -226,7 +226,7 @@ class _Host:
             delay = value["delay"]
             value["delay"] = min(delay, 1e12) if math.isfinite(delay) else 1e12
         elif method == "frame_cells":
-            _cut(value)
+            cut(value)
         return value
 
     def run(self, number: int, method: str, work: Callable[[], Any]) -> None:
@@ -264,17 +264,6 @@ class _Host:
             answer.update(ok=False, value=None, error=f"result: {error}"[:_MAX_ERROR])
             data = encode(FROM_ENGINE, answer)
         self._write(data)
-
-
-def _cut(frame: dict[str, Any]) -> None:
-    """Cut a frame that has more cells than a message may hold."""
-    cells = 0
-    for index, row in enumerate(frame["rows"]):
-        cells += len(row)
-        if cells > MAX_CELLS or index >= MAX_ROWS:
-            del frame["rows"][index:]
-            frame["truncated"] = True
-            return
 
 
 def _failure(text: str | None) -> OSError:

@@ -36,7 +36,7 @@ __all__ = [
 LONG_TEXT = 2048
 # A string that is not ASCII can take four bytes of memory per byte sent, so
 # one message may hold only this much of such text in its raw bytes.
-MAX_WIDE_TEXT = 16 * 1024 * 1024
+MAX_WIDE_TEXT = 8 * 1024 * 1024
 
 
 class MessageError(ValueError):

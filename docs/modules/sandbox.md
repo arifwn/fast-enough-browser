@@ -106,8 +106,8 @@ Every message is checked against one table of types (`_messages.py`,
   integer), finite numbers in range, bounded strings and lists;
 - pixel bytes exactly `width * height * 4`, at most 100 million pixels; cells
   and colours in range; a placement only of an image that was sent;
-- lengths over the limits (128 MiB of JSON, 464 MiB of bytes) refused from the
-  header, before anything is kept;
+- lengths over the limits refused from the header, before anything is kept (see
+  "Limits and encoding");
 - a `result` only for the outstanding call and method, fetches and font
   requests numbered in order and only during a call, at most 20,000 fetches,
   a font file only by a number of the index and only once;
@@ -126,10 +126,69 @@ Text from the page that reaches a terminal is cleaned by the writers in the
 browser process (`TextGrid`, `ui.dump`), so it does not matter what the engine
 sends.
 
+### Limits and encoding
+
+A message is two lengths (8 bytes), JSON and raw bytes. JSON can take thirty
+times its size in memory, so for messages from the engine it is small and the
+bulk travels as raw bytes, which cost about their own size.
+
+| Limit on a message from the engine | Value |
+| --- | --- |
+| JSON bytes (`MAX_ENGINE_JSON`) | 4 MiB |
+| Values in the JSON (`,`, `[` and `{` counted before parsing) | 300,000 |
+| Text that is not ASCII in the raw bytes, per message | 8 MiB |
+| Raw bytes, any call but the two frames | 16 MiB |
+| Raw bytes, `frame_cells` | 24 MiB |
+| Raw bytes, `frame_pixels` | 16 MiB and the pixels asked for (`max_height` for a full page) |
+| Raw bytes, `frame_cells(graphics=True)` and the most anything gets | 464 MiB |
+
+The raw bytes allowed grow by twice the URL and body that were sent to the
+engine, since URLs and links of the document come back. Messages to the engine
+keep the 128 MiB JSON limit.
+
+Two things travel as raw bytes besides `bytes` values. A string over 2,048
+characters is UTF-8 there (a document read from standard input is a `data:` URL
+of megabytes). The rows of a cell frame are one piece (`_cells.py`): four counts
+(rows, cells, distinct cells, text bytes), a length per row, a 32-bit index per
+cell into a table of distinct cells, a 20-byte record per distinct cell (text
+length, flags, which colours, the colours, the link) and the table's UTF-8 text.
+The limits are 200,000 rows, 2,000,000 cells, 150,000 distinct cells and 4 MiB
+of text. Before any cell is built the counts are checked against the limits and
+the piece's size, the row lengths against the cell count and the largest index
+against the table; records are checked as the table is read. `rows` is the last
+field of the frame, so the rest is checked first. Equal cells decode to one
+list, and `TextGrid.from_data` makes one `Cell` per kind, so a reader must not
+change a cell. The engine cuts a frame over any of these four limits at a row
+and marks it `truncated`; without the sandbox there is no such cut.
+
+What a message costs the browser process (the real reader, peak memory above
+its start, Linux x86-64):
+
+| Message | Before | After |
+| --- | --- | --- |
+| 120 MB of zeros as a list | 5.2 s, 687 MB | refused at the header, 0 MB |
+| 20 MB of `{}` | 4.6 s, 540 MB | refused at the header, 0 MB |
+| 125 MB of `[0]` | 9.7 s, 3,350 MB | refused at the header, 0 MB |
+| 460 MB of raw bytes, wrong JSON | 0.5 s, 878 MB | refused at the header in any call but the two with pictures |
+| Worst JSON that passes the limits | | at most 0.12 s, 40 MB |
+| 8 MiB of wide text in the raw bytes (the most allowed) | | 56 MB |
+| Raw bytes at the limit, wrong JSON (16 MiB, 32 MiB) | | 16 MB, 33 MB |
+| Largest valid cell frame (2,000,000 cells, 150,000 distinct, all colours different) | | 0.6 s, 76 MB |
+| The same through `TextGrid.from_data` | | 2.3 s, 168 MB |
+| Wikipedia "Python (programming language)", full page, 160 columns | 5.17 MB, 0.25 s, 61 MB; `from_data` 0.73 s, 71 MB | 1.42 MB, 0.06 s, 6 MB; `from_data` 0.12 s, 16 MB |
+
+That page has 228,160 cells, 17,737 of them distinct.
+
 ### The host
 
-`python -I -m fastenough.sandbox.engine`, started with a minimal environment
-(only the locale), `close_fds=True` and three pipes. It reads `init`, warms up
+The client starts `python -I -c BOOTSTRAP DIRECTORY`, with a minimal environment
+(only the locale), `close_fds=True` and three pipes. `DIRECTORY` is the
+`fastenough` package the browser process runs, from its own `__file__`. The
+fixed bootstrap loads that directory as the package `fastenough` and calls
+`sandbox.engine.main`. `-I` keeps the current directory, the user site and the
+`PYTHON*` variables out, and the directory above the package is not put on
+`sys.path`, so `pip install --user` works and nothing beside the package can be
+imported. It reads `init`, warms up
 (`prepare_engine`), builds the font source, locks with `keep_fds=(0, 1, 2)` and
 says `ready`. One page per process. It has one thread, as the lock requires: a
 fetch writes a message and reads until the answer arrives, and at every progress
@@ -179,8 +238,9 @@ same bytes.
 | DuckDuckGo HTML search, dump | 2.3 s | 1.8 s |
 | DuckDuckGo, screenshot | 3.2 s | 2.6 s |
 
-The difference is the engine start and, for cells, the messages (about 6 MB of
-JSON for the Wikipedia article).
+The difference is the engine start and, for cells, the messages. These times
+were taken when a cell frame was all JSON (about 6 MB for the Wikipedia
+article).
 
 ## Current state
 
@@ -217,12 +277,17 @@ Locked renders produce byte-for-byte identical pixels to unlocked renders for bo
   object)** locks are not implemented; `EngineProcess` needs a POSIX system.
 - A local document may still ask for other local files as subresources, and a
   taken-over engine showing one could send them out in a later fetch.
-- The engine is started with `python -I`, which leaves out user site-packages:
-  after `pip install --user` it cannot start, and `fastenough` then refuses all but
-  `about:`.
-- The 128 MiB JSON limit bounds what is read, not the objects it decodes into: a
-  taken-over engine can make the browser process use several GB before the
-  schema check refuses the message.
+- A taken-over engine can still make the browser process hold a frame's worth
+  of pixels: up to twice 464 MiB during `frame_cells(graphics=True)`, and twice
+  the requested pixels during `frame_pixels`.
+- A valid cell frame at the limits costs more in `TextGrid.from_data` and the
+  writers than in the reader.
+- A page whose links or other lists need over 4 MiB of JSON or 300,000 values
+  fails the call. A cell frame is cut before that for links with text: about 8
+  distinct cells a link, so near 18,000 links.
+- Half-block pictures make nearly every cell distinct (113,000 for a page at the
+  renderer's image budget), so a page with both many pictures and many links is
+  cut earlier in the sandbox than without it.
 - A document given on standard input larger than about 24 MB does not fit a
   message.
 - **ARM64 seccomp execution** is verified through table inspection and the BPF

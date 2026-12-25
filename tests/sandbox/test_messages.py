@@ -21,7 +21,6 @@ from fastenough.sandbox._messages import (
     encode,
 )
 from fastenough.sandbox._schema import MAX_WIDE_TEXT
-from fastenough.sandbox.engine import _cut
 
 REACTION = {
     "changed": True,
@@ -443,7 +442,7 @@ def through(message):
 
 
 def test_long_strings_travel_as_bytes():
-    url = "data:text/html," + "a" * (8 * 1024 * 1024) + "\udc80é"
+    url = "data:text/html," + "a" * (4 * 1024 * 1024) + "\udc80é"
     info = result(
         "info",
         {
@@ -551,6 +550,29 @@ def test_wrong_cell_bytes_are_refused(piece):
 def test_a_frame_over_the_cell_limit_is_cut():
     row = [["a", None, None, 0, 0]] * 1000
     frame = {"rows": [row] * (_cells.MAX_CELLS // 1000 + 5), "truncated": False}
-    _cut(frame)
+    _cells.cut(frame)
     assert len(frame["rows"]) == _cells.MAX_CELLS // 1000
     assert frame["truncated"]
+
+
+def test_a_frame_of_too_many_kinds_of_cell_is_cut_not_refused():
+    """Half-block pictures make nearly every cell different."""
+    rows = [
+        [
+            ["a", list((n * 1000 + c).to_bytes(3, "big")), None, 0, 0]
+            for c in range(1000)
+        ]
+        for n in range(_cells.MAX_DISTINCT // 1000 + 5)
+    ]
+    frame = {**CELLS, "rows": rows}
+    del frame["images"], frame["placements"]
+    _cells.cut(frame)
+    assert len(frame["rows"]) == _cells.MAX_DISTINCT // 1000
+    assert frame["truncated"]
+    assert through(result("frame_cells", frame))["value"] == frame
+
+
+@pytest.mark.parametrize("rows", [[], [[]], [[], []]])
+def test_an_empty_frame_of_cells(rows):
+    value = {**CELLS, "rows": rows}
+    assert through(result("frame_cells", value))["value"]["rows"] == rows

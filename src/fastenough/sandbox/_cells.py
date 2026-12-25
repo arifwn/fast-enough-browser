@@ -24,11 +24,11 @@ from typing import Any
 
 from ._schema import Blob, Check, MessageError
 
-__all__ = ["MAX_CELLS", "MAX_ROWS", "Rows"]
+__all__ = ["MAX_CELLS", "Rows", "cut"]
 
 MAX_CELLS = 2_000_000
 MAX_ROWS = 200_000
-MAX_DISTINCT = 200_000
+MAX_DISTINCT = 150_000
 MAX_CELL_TEXT = 100_000  # bytes of one cell's text
 MAX_TEXT_BYTES = 4 * 1024 * 1024  # of all the distinct cells
 
@@ -114,6 +114,44 @@ def pack(rows: Any) -> bytes:
     return b"".join((counts, lengths.tobytes(), indices.tobytes(), *records, *texts))
 
 
+def cut(frame: dict[str, Any]) -> None:
+    """Cut the rows of ``frame`` to what one message may hold, and say so in
+    ``truncated``. Without it a large page would fail as a whole."""
+    rows = frame["rows"]
+    total = sum(map(len, rows))
+    # A cell's text is rarely long: this much cannot pass any limit.
+    if (
+        len(rows) <= MAX_ROWS
+        and total <= MAX_DISTINCT
+        and sum(len(cell[0]) for row in rows for cell in row) * 4 <= MAX_TEXT_BYTES
+    ):
+        return
+    seen: set[tuple[Any, ...]] = set()
+    cells = size = 0
+    for index, row in enumerate(rows):
+        cells += len(row)
+        for char, fg, bg, flags, link in row:
+            key = (
+                char,
+                None if fg is None else tuple(fg),
+                None if bg is None else tuple(bg),
+                flags,
+                link,
+            )
+            if key not in seen:
+                seen.add(key)
+                size += len(char.encode("utf-8", "surrogatepass"))
+        if (
+            index >= MAX_ROWS
+            or cells > MAX_CELLS
+            or len(seen) > MAX_DISTINCT
+            or size > MAX_TEXT_BYTES
+        ):
+            del rows[index:]
+            frame["truncated"] = True
+            return
+
+
 def unpack(data: memoryview, blob: Blob) -> list[list[list[Any]]]:
     if len(data) < COUNTS.size:
         raise MessageError("cells cut short")
@@ -136,7 +174,6 @@ def unpack(data: memoryview, blob: Blob) -> list[list[list[Any]]]:
         raise MessageError("rows that do not match the cells")
     if cell_count and max(indices) >= distinct:
         raise MessageError("a cell of no kind")
-    colors: dict[bytes, list[int]] = {}
     table: list[list[Any]] = []
     position = text_at
     for length, flags, mask, fg, bg, link in RECORD.iter_unpack(data[table_at:text_at]):
@@ -148,16 +185,15 @@ def unpack(data: memoryview, blob: Blob) -> list[list[list[Any]]]:
             raise MessageError("bad colour")
         text = blob.text(data[position : position + length])
         position += length
-        pair = []
-        for bit, color in ((1, fg), (2, bg)):
-            if not mask & bit:
-                pair.append(None)
-                continue
-            found = colors.get(color)
-            if found is None:
-                found = colors[color] = list(color)
-            pair.append(found)
-        table.append([text, pair[0], pair[1], flags, link])
+        table.append(
+            [
+                text,
+                list(fg) if mask & 1 else None,
+                list(bg) if mask & 2 else None,
+                flags,
+                link,
+            ]
+        )
     if position != len(data):
         raise MessageError("text that no cell names")
     kind = table.__getitem__
