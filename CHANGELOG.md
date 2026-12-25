@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Tabs, a navigation bar and a menu in the terminal shell:** back, forward, reload or stop, the address and a menu at the top, usable with keys and the mouse; up to 32 tabs (Ctrl+T, Ctrl+W, Alt+1 to Alt+9, middle click or Ctrl+Enter for a background tab), and links with a `target` open in a new tab. `driver`'s navigation requests gained `target`, and `Navigator.load` an `opener`.
+
 ### Changed
 
 - `fastenough --screenshot` and the terminal browser's pixel mode (`p`) draw text with the installed TrueType and OpenType fonts by default; `--fonts bitmap` gives the built-in bitmap font as before.

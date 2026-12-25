@@ -61,8 +61,15 @@ describe the document.
 
 **The page never navigates.** A link, a form submission and
 `<meta http-equiv=refresh>` give a request: `method`, `url`, `body`,
-`content_type`, `referrer`. A link to a fragment of the same document scrolls and
-sets `:target` instead; `info()["left"]` then holds the scroll position it left,
+`content_type`, `referrer`, `target`. `target` names the browsing context a link
+opens in, `None` for this one: the `target` attribute of the `a` or `area`, or
+else of `<base target>`, cut at 256 characters, where empty, `_self`, `_top` and
+`_parent` (ASCII case-insensitive) are `None`. A front end with tabs opens a new
+one for any other name (names are not remembered, so the same name opens another
+tab each time). Forms and refreshes always have `None`: a form with a `target`
+submits in its own page. A link with a target gives a request even for a
+fragment of this document. A link without one to a fragment of the same document
+scrolls and sets `:target` instead; `info()["left"]` then holds the scroll position it left,
 for history. `scroll_position()`, `restore_scroll()` and `go_to(url)` are what
 history needs to move around a document that is already loaded.
 
@@ -142,7 +149,10 @@ A network error, or an HTTP error status without a body, becomes an error page.
 - Only a local file may send the browser to a local file. A request dictionary
   and a refresh come from the page: from any other document they may reach
   `http:`, `https:`, `data:` and `about:` only. A URL given as a string is the
-  user's own choice.
+  user's own choice. When another navigator loads a page's request (a link
+  opened in a new tab), `load(request, opener=url)` takes the `shown_url` of the
+  navigator that shows the page, and the rule is applied to it; without an
+  opener a navigator that shows nothing refuses.
 
 ## `fastenough --dump` and `fastenough --screenshot`
 
