@@ -256,7 +256,7 @@ def test_broken_svg_is_error_and_shows_alt_never_silent_blank() -> None:
     assert texts == ["[broken icon]"]
 
 
-def test_text_backend_shows_alt_not_pixel_art() -> None:
+def test_text_backend_shows_alt_when_images_are_off() -> None:
     svg = _b64_svg(
         '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16">'
         '<rect width="32" height="16" fill="red"/></svg>'
@@ -265,7 +265,7 @@ def test_text_backend_shows_alt_not_pixel_art() -> None:
         dom.parse(f"<p>a <img src='{svg}' alt='logo'> b</p>"),
         viewport_width=200,
     )
-    grid = renderer.TextBackend(columns=60).render(page)
+    grid = renderer.TextBackend(columns=60, images="alt").render(page)
     assert grid.images == []
     assert "a [logo] b" in grid.to_string()
 

@@ -169,12 +169,13 @@ def test_svg_sizes_in_text_mode(row) -> None:
     attributes, *expected = row
     cells = renderer.CellMeasurer()
     for markup, (width, height) in zip(COLUMNS, expected, strict=True):
-        got = _size(markup.format(alt=""), _svg(attributes), measurer=cells)
-        assert got == (cells.snap_inline(width), cells.snap_block(height)), markup
-        # With a name, the name is shown, as for any image that is not drawn.
+        for alt in ("", "alt=logo"):
+            got = _size(markup.format(alt=alt), _svg(attributes), measurer=cells)
+            assert got == (cells.snap_inline(width), cells.snap_block(height)), markup
+        # With images off, the name is shown, as for any image not drawn.
         page = _page(markup.format(alt="alt=logo"), _svg(attributes))
-        assert _boxes(page, measurer=cells) == []
-        assert "[logo]" in renderer.TextBackend().render(page).to_string()
+        backend = renderer.TextBackend(images="alt")
+        assert "[logo]" in backend.render(page).to_string()
 
 
 def test_svg_in_a_2x_srcset() -> None:

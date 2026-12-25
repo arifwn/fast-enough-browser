@@ -1685,7 +1685,7 @@ def _build_content_sequence(
                 had_failed = True
                 continue
             kind, payload, natural = resolved
-            if cells and kind in ("svg", "svg_image", "gradient") and alt_text:
+            if cells and kind in ("svg", "gradient") and alt_text:
                 had_failed = True
                 continue
             _flush()
@@ -3054,7 +3054,7 @@ def _run_build_loop(
                 if missing_ratio is not None:
                     found = NaturalSize(None, None, missing_ratio)
             # In text mode an image's name says more than an empty area.
-            if isinstance(found, (NaturalSize, SvgImage)) and cells and alt:
+            if isinstance(found, NaturalSize) and cells and alt:
                 found = None
             if found is not None:
                 svg_img: SvgImage | None = None
@@ -3127,7 +3127,7 @@ def _run_build_loop(
             )
             if resolved_el is not None:
                 rkind, rpayload, rnatural = resolved_el
-                if cells and rkind in ("svg", "svg_image", "gradient") and alt_text:
+                if cells and rkind in ("svg", "gradient") and alt_text:
                     resolved_el = None
                 else:
                     if rkind == "gradient":

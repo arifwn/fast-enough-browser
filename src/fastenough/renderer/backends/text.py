@@ -46,6 +46,7 @@ from ..layout.replaced import compute_image_draw_rect
 from ..layout.text import split_clusters, text_spacing
 from ..page import Page, _work
 from ..vector.transform import Transform
+from ._text_images import PixelBudget, SvgRasters
 
 __all__ = [
     "Cell",
@@ -553,6 +554,8 @@ class TextBackend:
     ``max_rows``, cells right of ``max_width`` and cells beyond a total of
     ``max_cells`` are not allocated, their content is dropped, and
     ``TextGrid.truncated`` is set. ``None`` lifts a limit.
+    ``max_image_pixels`` bounds the pixels one render rasterizes (SVG
+    images); an image past it stays blank and ``truncated`` is set.
     ``max_image_cells`` bounds the cells drawn as image art in one render
     (art costs far more per cell than text): image cells past it stay
     blank, still covered by their ``ImagePlacement``, and ``truncated`` is
@@ -566,6 +569,7 @@ class TextBackend:
         "images",
         "max_cells",
         "max_image_cells",
+        "max_image_pixels",
         "max_rows",
         "max_width",
         "overflow",
@@ -582,6 +586,7 @@ class TextBackend:
         max_width: int | None = 10_000,
         max_cells: int | None = 10_000_000,
         max_image_cells: int | None = 100_000,
+        max_image_pixels: int | None = 16_000_000,
     ) -> None:
         if overflow not in _VALID_OVERFLOWS:
             raise ValueError(
@@ -606,6 +611,11 @@ class TextBackend:
             raise ValueError(
                 f"max_image_cells must be >= 0 or None, got {max_image_cells!r}"
             )
+        if max_image_pixels is not None and max_image_pixels < 0:
+            raise ValueError(
+                f"max_image_pixels must be >= 0 or None, got {max_image_pixels!r}"
+            )
+        self.max_image_pixels = max_image_pixels
         self.max_cells = max_cells
         self.max_image_cells = max_image_cells
         self._measurer = CellMeasurer(ascii=ascii)
@@ -1029,6 +1039,8 @@ class TextBackend:
         link_key_map: dict[int, int] = {}
         placements: list[ImagePlacement] = []
         image_budget = _CellBudget(self.max_image_cells)
+        pixel_budget = PixelBudget(self.max_image_pixels)
+        svg_rasters = SvgRasters(pixel_budget, work)
         art_method = (
             "ascii"
             if (self.ascii and self.images not in ("ascii", "alt", "none"))
@@ -1066,7 +1078,8 @@ class TextBackend:
             if self.images in ("alt", "none"):
                 return
             image = rbox.image
-            if image is None:
+            svg = rbox.svg_image
+            if image is None and svg is None:
                 return
             cbox = rbox.content_box
             # object-fit / object-position, as the raster backend paints it.
@@ -1098,12 +1111,21 @@ class TextBackend:
             vis_rows = r1 - r0
             if vis_cols <= 0:
                 return
+            off_c, off_r = c0 - fc0, r0 - fr0
+            if image is None:
+                drawn = svg_rasters.raster(
+                    svg,
+                    dest,
+                    (full_cols, full_rows),
+                    (off_c, off_r, vis_cols, vis_rows),
+                )
+                if drawn is None:
+                    return
+                image, (full_cols, full_rows), (off_c, off_r) = drawn
             # The part of the image those cells show, in image pixels.
             sx = image.width / full_cols
             sy = image.height / full_rows
-            source = Rect(
-                (c0 - fc0) * sx, (r0 - fr0) * sy, vis_cols * sx, vis_rows * sy
-            )
+            source = Rect(off_c * sx, off_r * sy, vis_cols * sx, vis_rows * sy)
             placements.append(ImagePlacement(r0, c0, vis_rows, vis_cols, image, source))
             for rr in range(r0, r1):
                 touched_rows[rr] = 1
@@ -1125,7 +1147,7 @@ class TextBackend:
                 background=canvas_bg if root.dark else None,
                 color=True,
                 link=lurl,
-                window=(c0 - fc0, r0 - fr0, vis_cols, art_rows_n),
+                window=(off_c, off_r, vis_cols, art_rows_n),
                 tick=None if work is None else work.step,
             )
             for dr, art_row in enumerate(art_rows):
@@ -2318,7 +2340,12 @@ class TextBackend:
             link_keys,
             link_urls,
             width=width,
-            truncated=truncated or budget.truncated or image_budget.truncated,
+            truncated=(
+                truncated
+                or budget.truncated
+                or image_budget.truncated
+                or pixel_budget.truncated
+            ),
             canvas=canvas_bg,
             images=placements,
         )
