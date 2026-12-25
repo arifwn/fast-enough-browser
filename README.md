@@ -28,6 +28,8 @@ It needs Python 3.11 or newer (every CPython version the Python Software Foundat
 | Enter | follow the link, press the button |
 | Backspace, Alt+Left / Alt+Right | back / forward |
 | Space, PageUp/PageDown, arrows, wheel | scroll |
+| Ctrl+T, Ctrl+W, Alt+1 to Alt+9, `]` / `[` | new tab, close tab, pick a tab, next / previous tab |
+| `m` | the menu (the `⋮` at the top right); the bar's buttons and the tabs can be clicked too |
 | `/`, `n` | find in the page |
 | `p` | show the page as real pixels (kitty, iTerm2, WezTerm, foot, other sixel terminals) |
 | `d` | light or dark |
