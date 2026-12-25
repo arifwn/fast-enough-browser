@@ -205,10 +205,10 @@ An animated GIF plays where a caller lets time pass; a page that is only drawn s
 page = renderer.Page(document, animations=renderer.Animations())
 page.layout()
 for image in page.animations:
-    image.start()                      # it was shown
-page.animations.advance(elapsed_ms)    # numbers only
+    image.start()  # it was shown
+page.animations.advance(elapsed_ms)  # numbers only
 for image in page.animations:
-    page.sync_animation(image)         # its pixels, if a new frame is due
+    page.sync_animation(image)  # its pixels, if a new frame is due
 ```
 
 - **One image per URL** (`images/animation.py`). `AnimatedImage` is an `Image` whose pixels change at `sync()`. Box trees, display lists and `ImagePlacement`s hold that one object, so a step runs no cascade, box tree, layout or paint, and every place showing the URL shows the same frame. `Animations` keeps them, and a caller that passes the same one to the next `Page` goes on where it was.
