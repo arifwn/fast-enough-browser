@@ -45,6 +45,7 @@ from .widgets import (
     HelpScreen,
     LineEditor,
     Menu,
+    MenuItem,
     PopupList,
     StatusLine,
     elide_middle,
@@ -103,6 +104,17 @@ HELP = (
     "  ], [, Ctrl+PageDown/PageUp    the next and the previous tab",
     "  Ctrl+Enter, middle click      open the link in a background tab",
     "  click a tab, its cross or +; middle click closes",
+    "",
+    "Settings, in the menu",
+    "  Images          real images, half blocks, quadrants, sextants,",
+    "                  Braille, ASCII, alt text or hidden (text mode)",
+    "  Display         text or pixels",
+    "  Fonts           system or bitmap (pixel mode, pages loaded after)",
+    "  Color scheme    light, dark or the terminal's",
+    "  Colors          the page's or the terminal's (text mode)",
+    "  Color depth     true color, 256, 16 or none",
+    "  Animations      play or pause",
+    "  Right, Enter opens a list; Left, Escape goes back.",
 )
 
 _ADDRESS = BAR
@@ -130,6 +142,21 @@ _IMAGE_NAMES = {
     "ascii": "ASCII",
     "alt": "Alt text only",
     "none": "Hide images",
+}
+_IMAGE_HINTS = (
+    ("halfblocks", "any color terminal"),
+    ("quadrants", "2 by 2 blocks"),
+    ("sextants", "sharper, Unicode 13"),
+    ("braille", "fine dots"),
+    ("ascii", "plain characters"),
+    ("alt", ""),
+    ("none", ""),
+)
+_DEPTH_NAMES = {
+    "truecolor": "True color",
+    "256": "256 colors",
+    "16": "16 colors",
+    "none": "No color",
 }
 _REFUSED = (
     "Web pages are refused: there is no sufficient sandbox here.",
@@ -966,6 +993,8 @@ class TerminalBrowser:
         elif name == "display":
             if (value == "pixels") != self.pixels:
                 self._toggle_pixels()
+            if (value == "pixels") == self.pixels:
+                self.tab.message = f"shown as {value}"
         elif name == "fonts":
             self.fonts = self._pages.fonts = value
             self.tab.message = f"{value} fonts in pixel mode, for pages loaded from now"
@@ -1217,24 +1246,137 @@ class TerminalBrowser:
         tab = self.tab
         self.editing = None
         page = tab.page is not None
+        history = tab.navigator.history()["index"] >= 0
         items = [
-            ("New tab", "Ctrl+T", "new", len(self.tabs) < MAX_TABS),
-            ("Close tab", "Ctrl+W", "close", True),
-            ("Reload", "r", "reload", tab.navigator.history()["index"] >= 0),
-            ("Find in page", "/", "find", page),
-            ("Copy page address", "Y", "copy", bool(tab.location)),
-            ("Light/dark scheme", "d", "scheme", True),
+            MenuItem("New tab", "Ctrl+T", "new", len(self.tabs) < MAX_TABS),
+            MenuItem("Close tab", "Ctrl+W", "close"),
+            MenuItem("Reload", "r", "reload", history),
+            MenuItem("Find in page", "/", "find", page),
+            MenuItem("Copy page address", "Y", "copy", bool(tab.location)),
+            MenuItem("Help", "?", "help"),
+            MenuItem("Quit", "q", "quit"),
+            MenuItem(enabled=False),
+            *self._settings_items(),
         ]
-        if self.protocol is not None:
-            label = "Show as text" if self.pixels else "Show as pixels"
-            items.append((label, "p", "pixels", page))
-        label = "Resume animations" if self.paused else "Pause animations"
-        items += [
-            (label, "a", "pause", page),
-            ("Help", "?", "help", True),
-            ("Quit", "q", "quit", True),
+        self.menu = Menu(items, unicode=self.abilities.unicode)
+
+    def _settings_items(self) -> list[MenuItem]:
+        """One item for each setting, with its choices in a submenu."""
+        protocol = self.protocol
+        needs = "" if protocol else "needs image support"
+
+        def setting(
+            label: str,
+            name: str,
+            current: str,
+            value: str,
+            choices: list[tuple[str, str, str, bool]],
+            *more: MenuItem,
+        ) -> MenuItem:
+            submenu = tuple(
+                MenuItem(
+                    text,
+                    action=f"set:{name}:{choice}",
+                    enabled=enabled,
+                    hint=hint,
+                    checked=choice == current,
+                )
+                for choice, text, hint, enabled in choices
+            )
+            return MenuItem(label, value=value, submenu=submenu + more)
+
+        real = f"Real images ({protocol})" if protocol else "Real images"
+        images = [
+            ("real", real, needs, protocol is not None),
+            *(
+                (method, _IMAGE_NAMES[method], hint, True)
+                for method, hint in _IMAGE_HINTS
+            ),
         ]
-        self.menu = Menu(items)
+        shown = self.images
+        if shown == "real":
+            shown = protocol or ""
+        else:
+            shown = _IMAGE_NAMES[shown].lower()
+        display = "pixels" if self.pixels else "text"
+        reload = self.tab.page is not None and self.tab.fonts != self.fonts
+        dark = self.abilities.dark
+        follows = "now light" if dark is False else "now dark"
+        if dark is None:
+            follows = "unknown: light"
+        depth = self.screen.depth
+        depths = [
+            (name, text, "detected" if name == self.abilities.depth else "", True)
+            for name, text in _DEPTH_NAMES.items()
+        ]
+        paused = "pause" if self.paused else "play"
+        return [
+            setting(
+                "Images",
+                "images",
+                self.images,
+                shown,
+                images,
+                *(
+                    [MenuItem("(used in text mode)", enabled=False)]
+                    if self.pixels
+                    else []
+                ),
+            ),
+            setting(
+                "Display",
+                "display",
+                display,
+                display,
+                [
+                    ("text", "Text", "", True),
+                    ("pixels", "Pixels", needs, protocol is not None),
+                ],
+            ),
+            setting(
+                "Fonts",
+                "fonts",
+                self.fonts,
+                self.fonts,
+                [
+                    ("system", "System fonts", "pixel mode only", True),
+                    ("bitmap", "Bitmap font", "pixel mode only", True),
+                ],
+                MenuItem(enabled=False),
+                MenuItem(
+                    "Reload to apply", action="reload", enabled=reload, checked=False
+                ),
+            ),
+            setting(
+                "Color scheme",
+                "scheme",
+                self.scheme_choice,
+                self.scheme_choice,
+                [
+                    ("light", "Light", "", True),
+                    ("dark", "Dark", "", True),
+                    ("terminal", "Follow terminal", follows, True),
+                ],
+            ),
+            setting(
+                "Colors",
+                "colors",
+                self.colors,
+                self.colors,
+                [
+                    ("page", "Page's colors", "text mode", True),
+                    ("terminal", "Terminal's colors", "text mode", True),
+                ],
+            ),
+            setting("Color depth", "depth", depth, depth, depths),
+            setting(
+                "Animations",
+                "animations",
+                paused,
+                "paused" if self.paused else "playing",
+                [("play", "Play", "", True), ("pause", "Pause", "", True)],
+            ),
+        ]
 
     def _in_menu(self, event: Event) -> None:
         assert self.menu is not None
@@ -1247,7 +1389,10 @@ class TerminalBrowser:
 
     def _run(self, action: str) -> None:
         """What an item of the menu does, as its key does."""
-        if action == "new":
+        if action.startswith("set:"):
+            _, name, value = action.split(":")
+            self.set_setting(name, value)
+        elif action == "new":
             self.new_tab()
         elif action == "close":
             self.close_tab(self.active)
@@ -1257,12 +1402,6 @@ class TerminalBrowser:
             self._edit_find()
         elif action == "copy":
             self._copy(self.tab.location, "the page's address")
-        elif action == "scheme":
-            self._switch_color_scheme()
-        elif action == "pixels":
-            self._toggle_pixels()
-        elif action == "pause":
-            self._toggle_animations()
         elif action == "help":
             self.help = HelpScreen(HELP)
         elif action == "quit":

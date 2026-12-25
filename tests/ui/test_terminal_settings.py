@@ -6,7 +6,10 @@ what they are asked for.
 
 from __future__ import annotations
 
+# The angle quotes are the menu's arrows.
+# ruff: noqa: RUF001
 import os
+import unicodedata
 
 import pytest
 
@@ -17,7 +20,9 @@ from fastenough.renderer.images import encode_png
 from fastenough.ui.loop import EventLoop
 from fastenough.ui.term.browser import TerminalBrowser
 from fastenough.ui.term.capabilities import Capabilities
+from fastenough.ui.term.input import KeyEvent, MouseEvent, ResizeEvent
 from fastenough.ui.term.output import Screen
+from fastenough.ui.term.widgets import MENU_ASCII_GLYPHS, MENU_GLYPHS
 
 
 class Page:
@@ -94,8 +99,7 @@ class Shell:
         """The bytes a redraw writes."""
         mark = len(self.pty.data)
         self.browser.draw()
-        while self.pty.read(0.05):
-            pass
+        self.pty.read(0)
         return self.pty.data[mark:]
 
     def set(self, name, value):
@@ -122,8 +126,11 @@ def picture(tmp_path):
 def shell(pty_factory, picture):
     made = []
 
-    def start(*, protocol="kitty", images=None, depth="truecolor", **options):
+    def start(
+        *, protocol="kitty", images=None, depth="truecolor", unicode=True, **options
+    ):
         abilities = Capabilities(
+            unicode=unicode,
             depth=depth,
             images=images or protocol or "halfblocks",
             protocol=protocol,
@@ -273,3 +280,179 @@ def test_the_page_factory_makes_one_per_font_choice():
     factory.close()
     assert len(made) == 2
     assert len(closed) == 2
+
+
+# The menu
+
+IMAGES = (
+    "real",
+    "halfblocks",
+    "quadrants",
+    "sextants",
+    "braille",
+    "ascii",
+    "alt",
+    "none",
+)
+CHOICES = {
+    "Images": IMAGES,
+    "Display": ("text", "pixels"),
+    "Fonts": ("system", "bitmap"),
+    "Color scheme": ("light", "dark", "terminal"),
+    "Colors": ("page", "terminal"),
+    "Color depth": ("truecolor", "256", "16", "none"),
+    "Animations": ("play", "pause"),
+}
+
+
+def key(one, *names):
+    for name in names:
+        one.browser.handle(KeyEvent(name))
+        one.draw()
+
+
+def screen(one):
+    """The cells of the last frame drawn."""
+    one.draw()
+    return ["".join(c for c, _ in row) for row in one.browser._frame.cells]
+
+
+def row_of(one, text):
+    return next(n for n, line in enumerate(screen(one)) if text in line)
+
+
+def click(one, text):
+    lines = screen(one)
+    row = row_of(one, text)
+    column = lines[row].index(text)
+    for action in ("press", "release"):
+        one.browser.handle(MouseEvent("left", action, column, row))
+        one.draw()
+
+
+def open_setting(one, label):
+    """The menu's submenu of a setting, by keys."""
+    key(one, "m")
+    while one.browser.menu.items[one.browser.menu.selected].label != label:
+        key(one, "down")
+    key(one, "right")
+    assert one.browser.menu.title == label
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("label", "value"), [(label, v) for label, vs in CHOICES.items() for v in vs]
+)
+@pytest.mark.parametrize("how", ["keys", "click"])
+def test_every_choice_of_the_menu(shell, label, value, how):
+    one = shell()
+    chosen = []
+    one.browser.set_setting = lambda *args: chosen.append(args)
+    if how == "keys":
+        open_setting(one, label)
+    else:
+        click(one, "⋮")
+        click(one, label)
+    menu = one.browser.menu
+    index = next(i for i, x in enumerate(menu.items) if x.action.endswith(f":{value}"))
+    if how == "keys":
+        key(one, "home")
+        while menu.selected != index:
+            key(one, "down")
+        key(one, "enter")
+    else:
+        click(one, menu.items[index].label)
+    assert one.browser.menu is None
+    name = menu.items[index].action.split(":")[1]
+    assert chosen == [(name, value)]
+
+
+def test_the_menu_shows_values_marks_and_goes_back(shell):
+    one = shell(images="sextants")
+    key(one, "m")
+    text = "\n".join(screen(one))
+    for wanted in ("New tab", "Quit", "Images", "sextants ›", "truecolor ›"):
+        assert wanted in text
+    assert row_of(one, "Quit") < row_of(one, "Images")
+    open_setting_rows = row_of(one, "Animations")
+    assert open_setting_rows < 23
+    click(one, "Images")
+    assert "✓ Sextants" in "\n".join(screen(one))
+    assert "Real images (kitty)" in "\n".join(screen(one))
+    assert one.browser.menu.items[one.browser.menu.selected].label == "Sextants"
+    key(one, "left")
+    assert one.browser.menu.title == ""
+    key(one, "right", "escape")
+    assert one.browser.menu.title == ""
+    key(one, "enter")
+    click(one, "‹ Images")
+    assert one.browser.menu.title == ""
+    assert one.browser.menu.items[one.browser.menu.selected].label == "Images"
+    key(one, "escape")
+    assert one.browser.menu is None
+    key(one, "m", "end", "right", "q")
+    assert one.browser.menu is None
+
+
+def test_what_cannot_work_here_is_dim_and_skipped(shell):
+    one = shell(protocol=None)
+    open_setting(one, "Images")
+    assert "needs image support" in "\n".join(screen(one))
+    assert one.browser.menu.items[one.browser.menu.selected].label == "Half blocks"
+    key(one, "up", "home")
+    assert one.browser.menu.items[one.browser.menu.selected].label == "Half blocks"
+    click(one, "Real images")
+    assert one.browser.images == "halfblocks"
+    assert one.browser.menu is not None
+    key(one, "escape")
+    click(one, "Display")
+    click(one, "Pixels")
+    assert not one.browser.pixels
+
+
+@pytest.mark.slow
+def test_reload_to_apply_the_fonts(shell):
+    one = shell()
+    open_setting(one, "Fonts")
+    reload = one.browser.menu.items[-1]
+    assert (reload.label, reload.enabled) == ("Reload to apply", False)
+    click(one, "Bitmap font")
+    open_setting(one, "Fonts")
+    click(one, "Reload to apply")
+    one.run(lambda: one.browser.tab.fonts == "bitmap")
+    assert one.pages.made[-1][0] == "bitmap"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(("rows", "columns"), [(24, 80), (15, 40), (6, 20)])
+@pytest.mark.parametrize("unicode", [True, False])
+def test_the_menu_fits_the_screen(shell, rows, columns, unicode):
+    one = shell(unicode=unicode)
+    one.browser.handle(ResizeEvent(rows, columns))
+    key(one, "m")
+    labels = [x.label for x in one.browser.menu.items if x.label]
+    for label in CHOICES:
+        assert label in labels
+        while one.browser.menu.items[one.browser.menu.selected].label != label:
+            key(one, "down")
+        for _ in range(2):
+            top, left, height, width = one.browser.menu.box
+            assert top >= 0 and left >= 0  # noqa: PT018
+            assert top + height <= rows and left + width <= columns  # noqa: PT018
+            lines = screen(one)
+            assert len(lines) == rows
+            assert all(len(line) <= columns for line in lines)
+            if columns >= 40:
+                assert label in "\n".join(lines)
+            if not unicode:
+                box = "\n".join(line[left:] for line in lines[top : top + height])
+                assert box.isascii(), box
+            key(one, "right")
+        key(one, "left")
+    key(one, "end")
+    assert one.browser.menu.items[one.browser.menu.selected].label == "Animations"
+
+
+def test_the_glyphs_of_the_menu_are_one_cell_everywhere():
+    assert all(unicodedata.east_asian_width(g) == "N" for g in MENU_GLYPHS.values())
+    assert all(g.isascii() for g in MENU_ASCII_GLYPHS.values())

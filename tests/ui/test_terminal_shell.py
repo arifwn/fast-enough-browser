@@ -127,6 +127,7 @@ class Terminal:
 ENTER, TAB, ESCAPE, BACKSPACE = "\r", "\t", "\x1b", "\x7f"
 CTRL_Y = "\x19"
 PAGE_DOWN, END, HOME, FORWARD = "\x1b[6~", "\x1b[F", "\x1b[H", "\x1b[1;3C"
+LEFT, RIGHT = "\x1b[D", "\x1b[C"
 
 
 @pytest.fixture
@@ -895,6 +896,30 @@ def test_the_menu_by_keys_and_mouse(terminal, pages):
     _click(shell, "Quit")
     _wait_for(shell, lambda: shell.child.poll() is not None)
     assert shell.child.returncode == 0
+
+
+def test_the_menus_settings_by_keys_and_clicks(terminal, pages):
+    shell = terminal(str(pages / "a.html"), columns=80, rows=24)
+    shell.wait("Go onward")
+    shell.keys("m", END, RIGHT)
+    shell.wait("✓ Play", "Pause")
+    shell.keys(LEFT)
+    shell.wait("Animations", gone=["✓ Play"])
+    shell.keys("k", "k", "k", ENTER)  # the color scheme
+    shell.wait("✓ Light", "Follow terminal")
+    shell.keys("j", ENTER)
+    shell.wait("dark color scheme", gone=["Follow terminal"])
+    _click(shell, "⋮", row=0)
+    _click(shell, "Images")
+    shell.wait("needs image support", "✓ ASCII")  # NO_COLOR
+    _click(shell, "‹ Images")
+    shell.wait("Color depth")
+    _click(shell, "Images")
+    _click(shell, "Braille")
+    shell.wait("images: braille", gone=["Half blocks"])
+    shell.keys("m", ESCAPE)
+    shell.wait(gone=["Color depth"])
+    shell.quit()
 
 
 def test_a_locale_without_utf8_has_ascii_buttons(terminal, pages):

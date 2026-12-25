@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import unicodedata
 from collections.abc import Iterable, Sequence
+from typing import NamedTuple
 
 from fastenough.renderer.cellwidth import text_cell_width
 from fastenough.renderer.grid import Cell
@@ -25,6 +26,7 @@ __all__ = [
     "HelpScreen",
     "LineEditor",
     "Menu",
+    "MenuItem",
     "PopupList",
     "ScrollView",
     "StatusLine",
@@ -44,6 +46,14 @@ BAR = Style(fg=(225, 225, 225), bg=(0, 0, 0), reverse=True)
 _BAR = BAR
 _WHEEL_LINES = 3
 _COLUMN_STEP = 8
+# The menu's mark of the current choice, a submenu's arrow and the way back.
+# East Asian width N, one cell in every terminal; ASCII where the locale is
+# not UTF-8.
+MENU_GLYPHS = {"mark": "✓", "open": "›", "back": "‹"}  # noqa: RUF001
+MENU_ASCII_GLYPHS = {"mark": "*", "open": ">", "back": "<"}
+# The box: corners, lines, the ends of a separator and the scroll marks.
+_BOX = ("┌┐└┘", "─", "│", "├┤", "↑↓")
+_ASCII_BOX = ("++++", "-", "|", "++", "^v")
 
 
 def _take(clusters: Iterable[str], width: int) -> list[str]:
@@ -609,32 +619,80 @@ class PopupList:
             frame.put(row + height - 1, column + width - 2, "↓")
 
 
-class Menu:
-    """A menu below a button at the top right.
+class MenuItem(NamedTuple):
+    """One row of a :class:`Menu`. An item with no label is a separator.
 
-    ``items`` are ``(label, key, action, enabled)``; those not enabled are dim
-    and skipped. ``handle`` returns ``"select"`` (``action`` says which),
-    ``"cancel"`` or ``"move"``.
+    ``key`` is shown at the right; an item with a ``submenu`` shows ``value``
+    there with an arrow. ``checked`` is ``True`` or ``False`` in a list of
+    choices, marking the current one, and ``hint`` says more about a choice.
+    Those not ``enabled`` are dim and skipped.
     """
 
-    def __init__(self, items: Sequence[tuple[str, str, str, bool]]) -> None:
-        self.items = list(items)
-        self.selected = next((i for i, item in enumerate(items) if item[3]), 0)
+    label: str = ""
+    key: str = ""
+    action: str = ""
+    enabled: bool = True
+    value: str = ""
+    hint: str = ""
+    checked: bool | None = None
+    submenu: tuple[MenuItem, ...] = ()
+
+
+class Menu:
+    """A menu below a button at the top right, with submenus.
+
+    ``items`` are :class:`MenuItem` objects or ``(label, key, action,
+    enabled)`` tuples. A submenu takes the menu's place; Left, Escape or a
+    click on its title go back. ``handle`` returns ``"select"`` (``action``
+    says which), ``"cancel"`` or ``"move"``.
+    """
+
+    def __init__(
+        self, items: Sequence[MenuItem | tuple], *, unicode: bool = True
+    ) -> None:
+        self.items = [MenuItem(*item) for item in items]
+        self.title = ""
+        self.unicode = unicode
+        self.selected = self._first()
         self._top = 0
         self.box = (0, 0, 0, 0)
+        # The menus this submenu was opened from.
+        self._parents: list[tuple[list[MenuItem], str, int, int]] = []
 
     @property
     def action(self) -> str:
-        return self.items[self.selected][2]
+        return self.items[self.selected].action
+
+    def _first(self) -> int:
+        """The current choice, or else the first item that can be chosen."""
+        usable = [i for i, item in enumerate(self.items) if item.enabled]
+        current = [i for i in usable if self.items[i].checked]
+        return (current or usable or [0])[0]
 
     def _move(self, step: int, start: int | None = None) -> str:
         """To the next enabled item from ``start`` on, going ``step``."""
         index = self.selected + step if start is None else start
         while 0 <= index < len(self.items):
-            if self.items[index][3]:
+            if self.items[index].enabled:
                 self.selected = index
                 break
             index += step
+        return "move"
+
+    def _choose(self) -> str:
+        """Open the selected item's submenu, or say it was chosen."""
+        item = self.items[self.selected]
+        if not item.enabled:
+            return "move"
+        if not item.submenu:
+            return "select"
+        self._parents.append((self.items, self.title, self.selected, self._top))
+        self.items, self.title = list(item.submenu), item.label
+        self.selected, self._top = self._first(), 0
+        return "move"
+
+    def _back(self) -> str:
+        self.items, self.title, self.selected, self._top = self._parents.pop()
         return "move"
 
     def handle(self, event: Event) -> str | None:
@@ -651,7 +709,7 @@ class Menu:
                 inside
                 and row < event.row < row + height - 1
                 and index < len(self.items)
-                and self.items[index][3]
+                and self.items[index].enabled
             )
             if event.action == "move":
                 if on_item:
@@ -661,16 +719,22 @@ class Menu:
                 return None
             if not inside:
                 return "cancel"
-            if on_item and event.button == "left":
+            if event.button == "left" and on_item:
                 self.selected = index
-                return "select"
+                return self._choose()
+            if event.button == "left" and self._parents and event.row == row:
+                return self._back()
             return "move"
         if not isinstance(event, KeyEvent):
             return None
         name = event.name
         if event.modifiers & (Modifiers.CTRL | Modifiers.ALT):
             return "cancel" if name.lower() in ("c", "g") else None
-        if name in ("escape", "q", "m", "f10"):
+        if name in ("escape", "left", "backspace"):
+            if self._parents:
+                return self._back()
+            return "cancel" if name == "escape" else "move"
+        if name in ("q", "m", "f10"):
             return "cancel"
         if name in ("down", "j", "tab"):
             return self._move(-1 if event.modifiers & Modifiers.SHIFT else 1)
@@ -680,14 +744,36 @@ class Menu:
             return self._move(1, 0)
         if name == "end":
             return self._move(-1, len(self.items) - 1)
+        if name == "right":
+            return self._choose() if self.items[self.selected].submenu else "move"
         if name in ("enter", "space"):
-            return "select" if self.items[self.selected][3] else "move"
+            return self._choose()
         return None
 
+    def _cut(self, text: str, width: int) -> str:
+        cut = elide_end(text, width)
+        return cut if self.unicode else cut.replace("…", "~")
+
+    def _texts(self, item: MenuItem) -> tuple[str, str, str]:
+        """An item's left and right text, and the arrow after the right."""
+        glyphs = MENU_GLYPHS if self.unicode else MENU_ASCII_GLYPHS
+        label = item.label
+        if item.checked is not None:
+            label = f"{glyphs['mark'] if item.checked else ' '} {label}"
+        if item.submenu:
+            return label, item.value, f" {glyphs['open']}"
+        return label, item.hint or item.key, ""
+
     def draw(self, frame: Frame) -> None:
-        labels = max(text_cell_width(item[0]) for item in self.items)
-        keys = max(text_cell_width(item[1]) for item in self.items)
-        width = min(frame.columns, labels + keys + 6)
+        corners, line, side, ends, marks = _BOX if self.unicode else _ASCII_BOX
+        glyphs = MENU_GLYPHS if self.unicode else MENU_ASCII_GLYPHS
+        title = f"{glyphs['back']} {self.title} " if self._parents else ""
+        wanted = text_cell_width(title) + 1
+        for item in self.items:
+            label, right, arrow = self._texts(item)
+            used = text_cell_width(right) + len(arrow)
+            wanted = max(wanted, text_cell_width(label) + (used + 2 if used else 0))
+        width = min(frame.columns, wanted + 4)
         height = min(len(self.items) + 2, max(3, frame.rows - 1))
         row, column = 1, frame.columns - width
         self.box = (row, column, height, width)
@@ -696,28 +782,44 @@ class Menu:
         self._top = max(self._top, self.selected - inner + 1)
         self._top = max(0, min(self._top, len(self.items) - inner))
         frame.fill(row, column, height, width)
-        horizontal = "─" * max(0, width - 2)
-        frame.put(row, column, f"┌{horizontal}┐")
-        frame.put(row + height - 1, column, f"└{horizontal}┘")
+        horizontal = line * max(0, width - 2)
+        frame.put(row, column, f"{corners[0]}{horizontal}{corners[1]}")
+        frame.put(row + height - 1, column, f"{corners[2]}{horizontal}{corners[3]}")
+        if title:
+            frame.put(row, column + 2, self._cut(title, width - 5))
+        room = max(0, width - 4)
         for y in range(inner):
-            frame.put(row + 1 + y, column, "│")
-            frame.put(row + 1 + y, column + width - 1, "│")
+            at = row + 1 + y
+            frame.put(at, column, side)
+            frame.put(at, column + width - 1, side)
             index = self._top + y
             if index >= len(self.items):
                 continue
-            label, key, _, enabled = self.items[index]
-            style = PLAIN if enabled else Style(dim=True)
-            if index == self.selected and enabled:
+            item = self.items[index]
+            if not item.label:
+                frame.put(at, column, f"{ends[0]}{horizontal}{ends[1]}")
+                continue
+            style = PLAIN if item.enabled else Style(dim=True)
+            if index == self.selected and item.enabled:
                 style = _BAR
-            frame.fill(row + 1 + y, column + 1, 1, width - 2, style)
-            frame.put(row + 1 + y, column + 2, label, style, width - 4)
-            used = text_cell_width(key)
-            if used + text_cell_width(label) + 5 <= width:
-                frame.put(row + 1 + y, column + width - 2 - used, key, style)
+            frame.fill(at, column + 1, 1, width - 2, style)
+            label, right, arrow = self._texts(item)
+            label = self._cut(label, room - len(arrow))
+            frame.put(at, column + 2, label, style)
+            # What is left of the label: a value or a hint is cut to it, and
+            # left out when nothing of use would stay; a key is never cut.
+            left = room - text_cell_width(label) - len(arrow) - 2
+            if right != item.key and left >= min(4, text_cell_width(right)):
+                right = self._cut(right, left)
+            if text_cell_width(right) > left:
+                right = ""
+            used = text_cell_width(right) + len(arrow)
+            if used:
+                frame.put(at, column + 2 + room - used, right + arrow, style)
         if self._top > 0:
-            frame.put(row, column + width - 2, "↑")
+            frame.put(row, column + width - 2, marks[0])
         if self._top + inner < len(self.items):
-            frame.put(row + height - 1, column + width - 2, "↓")
+            frame.put(row + height - 1, column + width - 2, marks[1])
 
 
 class HelpScreen:
