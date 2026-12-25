@@ -2413,6 +2413,8 @@ def _paint_box_tree(
             control_spans is not None
             and box.__class__ is ControlBox
             and box.kind in ("text", "password", "textarea")
+            # An invisible field has no text to paint again.
+            and box.style["visibility"] == "visible"
         ):
             field_start = len(commands)
         while line_idx < n_lines:

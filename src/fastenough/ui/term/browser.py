@@ -38,7 +38,7 @@ from .widgets import (
     LineEditor,
     PopupList,
     StatusLine,
-    elide_end,
+    elide_middle,
     grid_cells,
 )
 
@@ -235,6 +235,9 @@ class TerminalBrowser:
             events = self.navigator.stop()
         for event in events:
             self._navigated(event)
+        if self.navigator.loading and not self.status.progress:
+            # Before the first report, as during a slow name lookup.
+            self.status.progress, self.status.url = "loading", self.location
         self._arm_refresh()
         self._redraw()
 
@@ -547,7 +550,7 @@ class TerminalBrowser:
         width = max(0, width)
         if self.editing == "address":
             return self.address.draw(frame, 0, len(_LABEL), width, _ADDRESS)
-        url = elide_end(safe_url(self.location), width)
+        url = elide_middle(safe_url(self.location), width)
         frame.put(0, len(_LABEL), url, _ADDRESS)
         return None
 

@@ -230,7 +230,7 @@ One layout engine serves every backend ([ADR 0006](../adr/0006-renderer-display-
 - Grid bounds: `TextBackend(..., max_rows=100_000, max_width=10_000, max_cells=10_000_000)` bounds memory and runtime against hostile pages (e.g. `height: 1e9px` or `width: 1e9px`): rows at or below `max_rows`, cells at or right of `max_width` and cells beyond a total of `max_cells` are not allocated and content there is dropped (the total budget exists because the first two multiply: 100,000 rows of 10,000 cells would be a billion cells), with `TextGrid.truncated` set to `True` when anything is cut (`None` disables a limit).
 - `<img>` uses the same replaced-element sizing snapped through `CellMeasurer` (8×16 px cells) and renders as character-cell art via `TextBackend(..., images="halfblocks")` (`"halfblocks"`, `"quadrants"`, `"sextants"`, `"braille"`, `"ascii"`, `"alt"`, or `"none"`; `ascii=True` defaults to `"ascii"` and never emits non-ASCII characters). Failed/missing images fall back to bracketed `alt` text (`[logo]`, nothing for an empty alt). A `content` bitmap image (on `::before`, `::after` or an element) is placed like an `<img>` when `images` is an art mode, and otherwise shows its bracketed alt text (under `images="alt"`, or nothing under `images="none"`), never a URL; a gradient `content` item shows its alt text when provided or nothing, and an image `list-style-image` keeps the `list-style-type` marker text instead of drawing a one-cell picture. `TextGrid.images` records `ImagePlacement(row, column, rows, columns, image, source)` for every drawn image (except `"alt"` and `"none"`): the cells it covers and `source`, the part of the image shown there in image pixels. `object-fit`/`object-position` place the image as in the raster backend; an image clipped by its content box or the grid's edges is cropped (its cells are a window of the full image's cells, same scale and dither phase, through `render_image_cells(..., window=...)`), never squeezed into the visible cells. Text and inline backgrounds sit on their fragment's baseline row (baseline minus one row), so text beside a taller inline image shares its bottom row as in the raster backend. Cell art costs about 8 µs per cell, far more than text, so `max_image_cells=100_000` bounds the art cells per render: cells past it stay blank (still covered by the placement) and `truncated` is set.
 - **Transforms** (step 6d-2c-2): a transformed box and everything in its stacking context moves by the distance its matrix moves the centre of its border box, rounded to whole columns and rows (half up), and is never rotated or scaled. `translate(-50%, -50%)` centring and a `scale(.9)` card land where a browser puts them. Moves of nested transforms add up, clips inside move with the content while clips of ancestors stay, a matrix that cannot be inverted hides the content, and the grid grows to the right and down to hold what was moved.
-- **Control characters.** A page can hold any character, and a terminal obeys the control characters it is sent (`&#27;]52;...` writes the clipboard). `TextGrid.to_string`, `TextGrid.to_ansi` and `terminal.grid_to_terminal` therefore write U+FFFD for C0, C1, DEL and the line separators, drop bidirectional embeddings, overrides and isolates, and percent-encode all of them in link URLs (`renderer/_terminal_safe.py`). This happens where the text is written, so every source of page text is covered. `Cell.char` and `Cell.link` keep the page's own text: code that writes cells to a terminal itself must clean them.
+- **Control characters.** A page can hold any character, and a terminal obeys the control characters it is sent (`&#27;]52;...` writes the clipboard). `TextGrid.to_string`, `TextGrid.to_ansi` and `terminal.grid_to_terminal` therefore write U+FFFD for C0, C1, DEL and the line separators, drop bidirectional embeddings, overrides and isolates, and percent-encode all of them in link URLs (`renderer/terminal_safe.py`). This happens where the text is written, so every source of page text is covered. `Cell.char` and `Cell.link` keep the page's own text: code that writes cells to a terminal itself must clean them.
 - `terminal.grid_to_terminal(grid, *, protocol=None, depth="truecolor", cell_size=(8, 16))` turns a `TextGrid` into a scrolling byte stream: when `protocol` is `None` it returns `grid.to_ansi(depth)` as UTF-8; when `protocol` is `"kitty"`, `"iterm2"` or `"sixel"`, each `ImagePlacement` reserves `rows - 1` lines with newlines + `CSI n A`, saves the cursor (`ESC 7`), moves to `column + 1` (`CSI n G`), emits the protocol image, restores (`ESC 8`), and skips covered cells on every row with `CSI n C` so image pixels are never overwritten by spaces. Shared `Image` objects in kitty transmit once with an `image_id` and place afterward; sixel placements whose pixel count would exceed `16_000_000` keep their cell art.
 
 ## Internal structure
@@ -246,7 +246,10 @@ fastenough/renderer/
   _sources.py          srcset, sizes and picture: which image, at what natural size
   _svg.py              the natural size of an SVG image, from its root element
   _data_url.py         RFC 2397 data: URL parsing shared by Page and SVG documents
-  _terminal_safe.py    removes control characters from page text that a terminal may show
+  terminal_safe.py     removes control characters from page text that a terminal may show
+  grid.py              Cell, TextGrid and ImagePlacement (an output helper)
+  colors.py            colour depths and the 256 and 16 colour palettes (an output helper)
+  cellwidth.py         how many cells a character takes (an output helper)
   forms.py             what a form control's attributes make it show (shares step/microsyntax helpers with utils/microsyntax.py)
   widgets.py           generated images: check box, radio button, select arrow, range thumb, gauge colours
   layout/
@@ -312,6 +315,17 @@ fastenough/renderer/
     iterm2.py
     sixel.py
 ```
+
+## Output helpers
+
+The browser process writes to the terminal and must not load the engine
+(ADR 0043). `renderer.grid`, `renderer.colors`, `renderer.cellwidth`,
+`renderer.terminal_safe`, `renderer.terminal` (the kitty, iTerm2 and sixel
+encoders), `renderer.images` (the PNG writer and scaling) and
+`renderer.geometry` import no parsing, styling or layout;
+`tests/test_dependencies.py` checks it. To make that possible `renderer/__init__.py`
+loads its names on first use; the first engine name loads all of them, so that
+`sandbox.prepare_engine` still imports everything before the lock.
 
 ## Vector paths
 

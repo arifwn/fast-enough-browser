@@ -69,11 +69,20 @@ holds the scroll position, the focused element, the carets and the find state.
 Focus is drawn as a ring over the page: author `:focus` styles are not applied,
 so `:focus` is cleared while the page is styled. `:target` styles are applied.
 
-**Rebuilding.** A change of control state, typing included, `:target` or
+**Typing and the caret.** A text field's size does not depend on its value, so
+typing lays out that field's content again and nothing else
+(`Page.edit_control`, `backends.text.edit_grid_control`). A frame of cells has
+`caret`, `[row, column]` or `None`; a frame of pixels has `caret`,
+`[x, y, width, height]` or `None`, and `damage`, `None` for a whole new frame or
+the rectangles that changed since the last one. Long values scroll in their
+field, and a focused field scrolls into view when typed into. On the English
+Wikipedia article on Python one typed character takes 6 to 9 ms in cells
+(150 by 45) and 24 ms in pixels (1200 by 800), where a rebuild took 4.7 s.
+
+**Rebuilding.** Any other change of control state, `:target` or
 `<details open>` makes a new `renderer.Page` for the next frame (several key
-presses before a frame cost one rebuild). Painting one rectangle and keeping
-parsed sheets and decoded images across a rebuild are later work, so typing on a
-large page is slow.
+presses before a frame cost one rebuild). Keeping parsed sheets and decoded
+images across a rebuild is later work.
 
 ## The navigator: `driver.navigator.Navigator`
 
@@ -148,7 +157,9 @@ drives `sandbox.EngineProcess` asynchronously, which is later work.
 
 ## Gaps
 
-- The caret position is given as an index; nothing draws a text cursor.
+- Find, hit testing and `:placeholder-shown` or `:valid` styles do not see
+  typed text until something else rebuilds the page. In a transformed field a
+  pixel frame is repainted whole and the caret ignores the transform.
 - A click in a text field puts the caret at its end.
 - The content of a closed `<details>` other than elements (bare text) still
   shows, and iframes are not shown as links.
@@ -162,7 +173,5 @@ drives `sandbox.EngineProcess` asynchronously, which is later work.
   form actions go nowhere.
 - The navigator calls pages synchronously, so it does not yet run engine
   processes from its loop (`EngineProcess` has the interface for it).
-- The renderer's output helpers still import the engine, so the browser side
-  of `ui.dump` loads it too; ADR 0043 wants them free of parsing and layout.
 - A refresh to another fragment of the same page loads it again.
 - `.ico` images are not decoded.

@@ -60,7 +60,7 @@ Tests import the installed package, so if you see `ModuleNotFoundError: No modul
 python -m fastenough.browser [URL]   # or: feb [URL], python -m fastenough [URL]
 ```
 
-The launcher picks the best user interface that can run: a native shell if its extra is installed (`pip install fastenough[gnome]` on Linux, `fastenough[macos]` on macOS), otherwise the terminal shell, which needs nothing beyond `pip install fastenough`. Choose one explicitly with `--shell`, for example `--shell terminal`, and run `--list-shells` to see each shell and why it can or cannot run. None of the shells are implemented yet, so for now each one only says so.
+The launcher picks the best user interface that can run: a native shell for the platform if one can, otherwise the terminal shell, which needs nothing beyond `pip install fastenough`. Only the terminal shell is implemented so far. Choose one explicitly with `--shell`, for example `--shell terminal`, and run `--list-shells` to see each shell and why it can or cannot run. `python -m fastenough.ui.term.demo` shows the terminal layer without loading a page.
 
 ## Writing tests
 

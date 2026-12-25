@@ -36,9 +36,9 @@ Shells are registered in the `fastenough.shells` entry point group (shell name -
 Each shell module provides:
 
 - `probe() -> str | None`: `None` if the shell can run here, otherwise the reason it cannot. A missing toolkit's reason names the extra to install.
-- `run(url) -> int`: start the browser. It raises `ui.ShellStartupError` if it fails before entering its event loop.
+- `run(url) -> int`: start the browser. It raises `ui.ShellStartupError` if it fails before entering its event loop. With `--no-sandbox` it is called as `run(url, no_sandbox=True)`.
 
-`ui.launch(url, name=None)` tries the shells for `sys.platform` in this order:
+`ui.launch(url, name=None, no_sandbox=False)` tries the shells for `sys.platform` in this order (today `linux` tries `gnome`, then `terminal`; the `wayland` and `x11` shells of the table do not exist yet):
 
 | `sys.platform` | Shells tried |
 | --- | --- |
@@ -62,7 +62,7 @@ A slow page is acceptable, a page that is slow without saying why is not. Every 
 | Running a script | the script's URL, or that it is an inline script |
 | Parsing the document, computing styles, layout, painting | the page |
 
-The engine side exists: `dom`, `css` and `renderer` take `progress=` and can be cancelled through it, and `utils.progress.ProgressLog` keeps the timings ([renderer.md](renderer.md), "Progress and cancellation"). The status bar itself comes with the terminal shell, and `net` and `js` still have to report. The support below `ui` was decided in [ADR 0020](../adr/0020-progress-reports-and-cancellation.md):
+`dom`, `css`, `renderer` and `net` take `progress=` and can be cancelled through it, and `utils.progress.ProgressLog` keeps the timings ([renderer.md](renderer.md), "Progress and cancellation"). The terminal shell has the status bar; `js` will have to report too. The support below `ui` was decided in [ADR 0020](../adr/0020-progress-reports-and-cancellation.md):
 
 - The engine modules report when a piece of work starts and ends, through an optional callback the caller passes in. They never import `ui`, and reporting costs next to nothing when no callback is given.
 - The start is reported before the work, so the status bar names the slow item while it is running, not after it has finished.
@@ -105,6 +105,8 @@ fastenough/ui/
     android.py      Android shell
     terminal.py     terminal shell (VT escape sequences, stdlib only)
   term/             terminal layer for the terminal shell
+    browser.py      the terminal browser
+    graphics.py     images over the screen
     output.py       frames of styled cells, raw mode, the screen
     input.py        input events and the escape sequence decoder
     input_posix.py  reading a POSIX terminal on the event loop
@@ -134,7 +136,36 @@ The page driver lives in `fastenough.driver`, outside `ui`, so `feb --dump`, scr
 
 ## Current state
 
-Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `feb --list-shells`. The event loop (`ui/loop.py`), the terminal layer (`ui/term/`, "The terminal layer" below) and the Wayland protocol layer (`ui/wayland/`, "The Wayland layer" below) exist; no interactive shell uses them yet. Every shell module has a real `probe()`, but its `run` is a placeholder that prints that it is not implemented yet and returns 1. The `gnome` shell and extra are still in `pyproject.toml` until the `wayland` shell replaces them (ADR 0043).
+Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `feb --list-shells`. The `terminal` shell works ("The terminal shell" below) on the event loop (`ui/loop.py`) and the terminal layer (`ui/term/`). The Wayland protocol layer (`ui/wayland/`, "The Wayland layer" below) exists; no shell uses it yet. The other shells are placeholders: `gnome` raises `ShellStartupError`, so that `feb` goes on to the terminal, until the `wayland` shell replaces it and its extra (ADR 0043); `macos`, `windows` and `android` print that they are not implemented and return 1.
+
+## The terminal shell
+
+`feb [URL]` or `feb --shell terminal`, where `URL` is a URL or a file path. It is `ui/shells/terminal.py`, which starts `ui.term.browser.TerminalBrowser` over `driver.Navigator`. The screen has an address bar, the page with a scroll bar, and a status bar. The status bar shows loading progress, the URL of the hovered or focused link, messages, and otherwise the page's title.
+
+| Keys | |
+| --- | --- |
+| `g`, Ctrl+L, a click on the bar | edit the address: a URL or a file path, anything else is an error |
+| Backspace, Alt+Left / Alt+Right | back / forward |
+| `r` | reload |
+| Escape, Ctrl+C | stop loading |
+| Up, Down, `j`, `k` / PageUp, PageDown, Space, Shift+Space / Home, End | scroll |
+| Left, Right | scroll sideways |
+| Tab, Shift+Tab | focus the next or previous link or control |
+| Enter, Space, a click | follow, press, check, open the list, submit |
+| `/`, then `n`, `N`; Escape ends it | find in the page |
+| `p` | text or pixels, where the terminal shows images |
+| `?`, F1 | the list of keys |
+| Ctrl+Z / `q` | stop (`fg` comes back) / quit |
+
+While a text field has the focus, keys type into it, with the terminal's cursor as the caret; Tab or Escape leaves it. A `<select>` opens a pop-up list. The wheel and the scroll bar scroll.
+
+- **Images** are drawn in character cells, or with the kitty, iTerm2 or sixel protocol where detected. kitty keeps an image once sent; sixel and iTerm2 images are drawn again when text under them changes, and the screen is cleared when they move. **Pixel mode** shows the page as `RasterBackend` paints it, at a scale of the cell height over 16, with the two bars still text.
+- **Sandbox.** There is none yet: web content is refused, with a message in the page area, unless `--no-sandbox` is given, and the address bar then says `unsandboxed`. Local files, `data:` and `about:` open without it.
+- **Long loads.** Fetches run on the navigator's threads. Parsing, styling and layout still run in the shell's process, so the loop cannot turn meanwhile: the page's progress callback repaints the status line and reads the terminal, and Escape, Ctrl+C or `q` raise `ProgressCancelled` there (at most every 0.1 s, at the engine's next report). A frame stopped this way is not tried again until something asks for it. This changes when the navigator drives the engine process asynchronously.
+- Downloads are saved as the navigator saves them and named in the status bar.
+- `_pages()` in `ui/shells/terminal.py` is the one place that chooses where pages run.
+
+Not done: clipboard, tabs, bookmarks, iframes, file inputs, a settings file (colour, image and render overrides have no command line flags), and Windows has not been tried.
 
 **The command line front end** (`ui/dump.py`) works:
 
@@ -153,10 +184,11 @@ Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `feb --l
 
 `python -m fastenough.ui.term.demo` shows it working; it loads no page.
 
-- **Output** (`output.py`). A `Frame` holds cells of one grapheme cluster and a `Style`; a wide character also takes the next cell. Every string is cleaned of control and reordering characters on the way in. `Screen` enters raw mode and the alternate screen, turns autowrap off, and switches on SGR mouse reporting, bracketed paste, focus events and, where detected, the kitty keyboard protocol (flags 1). It rewrites only the lines that changed, inside synchronized output where detected. It restores the terminal on leaving its `with` block; `attach(loop, ...)` adds `SIGTERM`, `SIGHUP` and `SIGINT` (end the loop), `SIGTSTP` and `SIGCONT` (leave, stop, re-enter and repaint) and `SIGWINCH`. Raw mode makes Ctrl+Z a key, for which the shell calls `suspend()`.
+- **Images** (`graphics.py`). `Screen.draw(frame, cursor, pictures)` places `Picture`s over the cells with kitty, iTerm2 or sixel, cut at the frame's edges, and removes them on leaving.
+- **Output** (`output.py`). A `Frame` holds cells of one grapheme cluster and a `Style`; a wide character also takes the next cell. Every string is cleaned of control and reordering characters on the way in. `Screen` enters raw mode and the alternate screen, turns autowrap off, and switches on SGR mouse reporting, bracketed paste, focus events and, where detected, the kitty keyboard protocol (flags 1). It rewrites only the lines that changed, inside synchronized output where detected. It restores the terminal on leaving its `with` block; `attach(loop, ...)` adds `SIGTERM`, `SIGHUP` and `SIGINT` (end the loop), `SIGTSTP` and `SIGCONT` (leave, stop, re-enter and repaint) and `SIGWINCH`. Raw mode makes Ctrl+Z a key, for which the shell calls `suspend()`. A terminal that takes no output for 5 seconds is given up on: unsent output is dropped, the terminal restored and `on_stall` called.
 - **Input** (`input.py`). `KeyEvent`, `MouseEvent`, `PasteEvent`, `FocusEvent`, `ResizeEvent` and `Reply` (answers to queries). The decoder handles C0 controls, UTF-8, CSI and SS3 keys with xterm's modifiers, `modifyOtherKeys`, the kitty keyboard protocol, Alt as a leading Escape, SGR mouse, paste and focus. A lone Escape is told from a sequence by a 50 ms timeout. It keeps at most 64 bytes of a control sequence, 1 KiB of a control string and 1 MiB of a paste, and skips the rest.
 - **Windows** (`input_windows.py`). Console modes through `SetConsoleMode` (virtual terminal output, raw input) and `ReadConsoleInputW` on a thread that posts to the loop. It imports everywhere and is tested with fake records; it has not run on Windows.
-- **Capabilities** (`capabilities.py`). The colour depth comes from `NO_COLOR`, `COLORTERM` and `TERM`; the graphics protocol from the kitty graphics query, `TERM_PROGRAM`, `XTVERSION` and device attributes; the cell size from `CSI 16 t` or `TIOCGWINSZ`; synchronized output and the kitty keyboard protocol from their own queries. The queries end with device attributes, whose reply ends the wait; a silent terminal costs 0.5 s. `color`, `images` and `render` override. Behind tmux or screen, and where no query can be sent (Windows), images default to character cells.
+- **Capabilities** (`capabilities.py`). The colour depth comes from `NO_COLOR`, `COLORTERM` and `TERM`; the graphics protocol from the kitty graphics query, `TERM_PROGRAM`, `XTVERSION` and device attributes; the cell size from `CSI 16 t` or `TIOCGWINSZ`; synchronized output and the kitty keyboard protocol from their own queries. The queries end with device attributes, whose reply ends the wait; a silent terminal costs 0.5 s. `SIGTERM`, `SIGHUP` and `SIGINT` during the wait restore the terminal first. `color`, `images` and `render` override. Behind tmux or screen, and where no query can be sent (Windows), images default to character cells.
 - **Widgets** (`widgets.py`): the address and find bar editor, the status line, the scrolled view with its scroll bar, the pop-up list and the help screen. Each takes events and draws into a frame, with no I/O of its own.
 
 ## The Wayland layer
@@ -182,7 +214,7 @@ The first version is a browser without JavaScript ([ADR 0043](../adr/0043-page-d
 
 1. Below `ui`: `sandbox.lock` for Linux, `fastenough.driver` with hit testing in `renderer`, and the engine process with its messages (ADR 0021). Nothing opens a web page before the engine process exists.
 2. `feb --dump`: text with link references, colours and character-cell images on terminals, and PNG screenshots.
-3. Terminal shell: address bar, status bar with loading progress, links, scrolling, history, forms, find, then images through kitty, iTerm2 and sixel and pixel mode (`--render=pixels`).
+3. ~~Terminal shell: address bar, status bar with loading progress, links, scrolling, history, forms, find, images through kitty, iTerm2 and sixel, and pixel mode.~~ Done.
 4. Wayland shell: the Wayland client, the XKB keymap, the HTML browser controls with GNOME's look, scaling, cursors, the clipboard, desktop portals over D-Bus; then dead keys, compose and input methods.
 5. X11 shell, sharing everything but the protocol layer with the Wayland shell.
 6. Tabs, history and bookmarks pages, settings, JS engine selection.

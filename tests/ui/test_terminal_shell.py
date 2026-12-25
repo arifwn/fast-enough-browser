@@ -1,0 +1,261 @@
+"""The terminal shell, run on a pseudo-terminal against local pages."""
+
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+import pytest
+
+pytest.importorskip("termios")
+
+pytestmark = pytest.mark.slow
+
+_SEQUENCE = re.compile(
+    r"\x1b(?:\[([0-9;?<>=]*)[ $]?([@-~])|[_P\]].*?(?:\x1b\\|\x07))|([^\x1b]+)",
+    re.DOTALL,
+)
+
+
+class Terminal:
+    """A shell on a pseudo-terminal, and the screen its output draws."""
+
+    def __init__(self, pty, *arguments, replies=b""):
+        self.pty = pty
+        env = dict(os.environ, TERM="xterm", NO_COLOR="1", HOME="/nonexistent")
+        for name in ("TMUX", "TERM_PROGRAM", "COLORTERM"):
+            env.pop(name, None)
+        self.before = pty.attributes()
+        self.child = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "fastenough.browser",
+                "--shell",
+                "terminal",
+                *arguments,
+            ],
+            stdin=pty.slave,
+            stdout=pty.slave,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+        pty.read_until(b"\x1b[c", timeout=30)
+        pty.send(replies + b"\x1b[?62c")
+
+    def lines(self):
+        rows, columns = 60, 200
+        screen = [[" "] * columns for _ in range(rows)]
+        row = column = 0
+        text = self.pty.data.decode("utf-8", "replace")
+        for match in _SEQUENCE.finditer(text):
+            parameters, final, plain = match.groups()
+            if plain is not None:
+                for char in plain:
+                    if char >= " " and row < rows and column < columns:
+                        screen[row][column] = char
+                        column += 1
+            elif final == "H":
+                numbers = [int(n or 1) for n in parameters.split(";")]
+                row, column = [*numbers, 1, 1][:2]
+                row, column = row - 1, column - 1
+            elif final == "G":
+                column = int(parameters or 1) - 1
+            elif final == "J":
+                screen = [[" "] * columns for _ in range(rows)]
+            elif final == "K":
+                screen[row] = [" "] * columns
+        return ["".join(line).rstrip() for line in screen]
+
+    def text(self):
+        return "\n".join(self.lines())
+
+    def wait(self, *wanted, gone=(), timeout=20.0):
+        deadline = time.monotonic() + timeout
+        while True:
+            self.pty.read()
+            shown = self.text()
+            if all(w in shown for w in wanted) and not any(g in shown for g in gone):
+                return shown
+            assert time.monotonic() < deadline, f"{wanted} not shown:\n{shown}"
+            assert self.child.poll() is None, self.child.stderr.read().decode()
+
+    def keys(self, *keys):
+        for key in keys:
+            self.pty.send(key.encode() if isinstance(key, str) else key)
+            time.sleep(0.05)
+            self.pty.read()
+
+    def resize(self, rows, columns):
+        self.pty.resize(rows, columns)
+        self.child.send_signal(signal.SIGWINCH)
+
+    def quit(self):
+        self.keys("q")
+        deadline = time.monotonic() + 20
+        while self.child.poll() is None:
+            self.pty.read()
+            assert time.monotonic() < deadline, "did not quit"
+        self.pty.read()
+        assert self.child.returncode == 0, self.child.stderr.read().decode()
+        assert self.pty.attributes() == self.before
+        assert self.pty.data.rfind(b"\x1b[?1049l") > self.pty.data.rfind(b"\x1b[?1049h")
+
+
+ENTER, TAB, ESCAPE, BACKSPACE = "\r", "\t", "\x1b", "\x7f"
+PAGE_DOWN, END, HOME, FORWARD = "\x1b[6~", "\x1b[F", "\x1b[H", "\x1b[1;3C"
+
+
+@pytest.fixture
+def terminal(pty_factory):
+    made = []
+
+    def start(*arguments, rows=12, columns=60, replies=b""):
+        made.append(Terminal(pty_factory(rows, columns), *arguments, replies=replies))
+        return made[-1]
+
+    yield start
+    for one in made:
+        if one.child.poll() is None:
+            one.child.kill()
+        one.child.wait()
+        one.child.stderr.close()
+
+
+@pytest.fixture
+def pages(tmp_path):
+    first = "".join(f"<p>line {n}</p>" for n in range(40))
+    (tmp_path / "a.html").write_text(
+        f"<title>First page</title><p>Go <a href=b.html>onward</a></p>{first}"
+    )
+    (tmp_path / "b.html").write_text("<title>Second page</title><p>Arrived at two")
+    return tmp_path
+
+
+def test_scroll_follow_history_find_and_resize(terminal, pages):
+    shell = terminal(str(pages / "a.html"))
+    shell.wait("a.html", "Go onward", "line 1", "First page")
+    shell.keys(PAGE_DOWN)
+    shell.wait("line 6", gone=["Go onward"])
+    shell.keys(END)
+    shell.wait("line 39")
+    shell.keys(HOME, "j", "k")
+    shell.wait("Go onward")
+    shell.keys(TAB)
+    shell.wait("/b.html")
+    shell.keys(ENTER)
+    shell.wait("Arrived at two", "Second page")
+    shell.keys(BACKSPACE)
+    shell.wait("Go onward", "First page", gone=["Arrived"])
+    shell.keys(FORWARD)
+    shell.wait("Arrived at two")
+    shell.keys(BACKSPACE, "/", "line 30", ENTER)
+    shell.wait("line 30", "match 1 of 1")
+    shell.keys("/", "nowhere", ENTER)
+    shell.wait("not found")
+    shell.keys("?")
+    shell.wait("Help (q to close)", "edit the address")
+    shell.keys("q", HOME)
+    shell.resize(30, 40)
+    shell.wait("line 12")
+    shell.keys("g", "\x15", str(pages / "b.html"), ENTER)
+    shell.wait("Arrived at two")
+    shell.keys("g", "\x15", "not a file", ENTER)
+    shell.wait("no such file")
+    shell.quit()
+
+
+def test_a_click_follows_a_link(terminal, pages):
+    shell = terminal(str(pages / "a.html"))
+    screen = shell.wait("onward").split("\n")
+    row = next(n for n, line in enumerate(screen) if "onward" in line)
+    column = screen[row].index("onward") + 1
+    shell.keys(f"\x1b[<0;{column + 1};{row + 1}M", f"\x1b[<0;{column + 1};{row + 1}m")
+    shell.wait("Arrived at two")
+    shell.quit()
+
+
+def test_fill_in_a_form_and_submit_it(terminal, server):
+    html = ("Content-Type", "text/html")
+    server.reply(
+        "/",
+        b"<title>Form</title><form action=/sent method=post>"
+        b"<p>Name <input name=who><p><input type=checkbox name=ok> agree"
+        b"<p><select name=size><option>small<option>large</select>"
+        b"<p><textarea name=note></textarea><p><button>Send it</button></form>",
+        headers=[html],
+    )
+    server.reply("/sent", b"<title>Sent</title><p>Thank you", headers=[html])
+    shell = terminal("--no-sandbox", server.url + "/", rows=20)
+    shell.wait("Send it", "unsandboxed")
+    shell.keys(TAB, "Ann q", BACKSPACE, BACKSPACE)
+    shell.wait("Ann")
+    shell.keys(TAB, " ", TAB, ENTER)
+    shell.wait("large")
+    shell.keys("j", ENTER, TAB, "one", ENTER, "two", TAB, ENTER)
+    shell.wait("Thank you")
+    method, path, _, body = server.requests[-1]
+    assert (method, path) == ("POST", "/sent")
+    assert body == b"who=Ann&ok=on&size=large&note=one%0D%0Atwo"
+    shell.quit()
+
+
+def test_web_pages_are_refused_without_the_flag(terminal, server):
+    server.reply("/", b"<p>secret", headers=[("Content-Type", "text/html")])
+    shell = terminal(server.url + "/", columns=80)
+    shell.wait("Web pages are refused", "--no-sandbox")
+    assert not server.requests
+    shell.quit()
+
+
+def test_stop_during_a_slow_response(terminal, server):
+    server.drip("/slow", b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", b"x ")
+    shell = terminal("--no-sandbox", server.url + "/slow")
+    shell.wait("loading")
+    shell.keys(ESCAPE)
+    shell.wait("stopped", timeout=5)
+    shell.quit()
+
+
+@pytest.mark.parametrize("key", [ESCAPE, "\x03"])
+def test_stop_while_the_page_is_laid_out(terminal, tmp_path, key):
+    big = tmp_path / "big.html"
+    big.write_text("<div><p>some <b>bold</b> words</p></div>" * 20_000)
+    shell = terminal(str(big))
+    shell.wait("reading the page")
+    started = time.monotonic()
+    shell.keys(key)
+    shell.wait("stopped", timeout=10)
+    assert time.monotonic() - started < 3
+    shell.quit()
+
+
+def test_images_and_pixel_mode(terminal, tmp_path):
+    from fastenough.renderer.images import encode_png
+
+    red = bytes((255, 0, 0, 255)) * (32 * 32)
+    (tmp_path / "red.png").write_bytes(encode_png(32, 32, red))
+    (tmp_path / "a.html").write_text("<p>Picture<p><img src=red.png alt=red>")
+    shell = terminal(str(tmp_path / "a.html"), replies=b"\x1b_Gi=31;OK\x1b\\")
+    shell.wait("Picture")
+    shell.pty.read_until(b"a=p,i=1,c=4,r=2")
+    mark = len(shell.pty.data)
+    shell.keys("p")
+    shell.pty.read_until(b"a=p,i=2,c=60,r=10", start=mark)
+    shell.wait("a.html", gone=["Picture"])
+    shell.keys("p")
+    shell.wait("Picture")
+    shell.quit()
+
+
+def test_sigterm_restores_the_terminal(terminal, pages):
+    shell = terminal(str(pages / "a.html"))
+    shell.wait("onward")
+    shell.child.send_signal(signal.SIGTERM)
+    deadline = time.monotonic() + 20
+    while shell.child.poll() is None:
+        shell.pty.read()
+        assert time.monotonic() < deadline
+    assert shell.pty.attributes() == shell.before

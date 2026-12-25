@@ -284,7 +284,7 @@ assert b"\x1b_G" in data  # kitty graphics escape sequences
 print(len(grid.images), "image placed at row", grid.images[0].row)
 ```
 
-To show it, write the bytes to the terminal. `fastenough` does not detect what your terminal supports; pick the protocol yourself (or let the `feb` terminal shell do it once it exists). For sixel, pass the terminal's cell size in pixels as `cell_size=`.
+To show it, write the bytes to the terminal. `fastenough` does not detect what your terminal supports; pick the protocol yourself (the `feb` terminal shell does it for itself). For sixel, pass the terminal's cell size in pixels as `cell_size=`.
 
 ```py
 import sys
@@ -316,6 +316,15 @@ print(renderer.TextBackend(columns=72).render(page).to_string())
 
 Or from a checkout: `python tools/render.py https://example.com/ --png page.png --progress`.
 
+### Browse in a terminal
+
+```sh
+feb page.html
+feb --no-sandbox https://news.ycombinator.com/
+```
+
+`feb` opens a browser without JavaScript in the terminal: links, forms, history, find, colours and images (real ones with the kitty, iTerm2 or sixel protocols). `g` edits the address, Tab moves between links, Enter follows, Backspace goes back, `q` quits and `?` lists every key. There is no sandbox yet, so web pages need `--no-sandbox` and then run unprotected. It is slow on large pages.
+
 ### Print or capture a page from the command line
 
 ```sh
@@ -333,12 +342,12 @@ In a terminal `--dump` uses colours and draws images in character cells (`--colo
 - Text shaping (Arabic joining, Indic reordering), bidirectional text, variable CFF2 fonts, WOFF2 and colour emoji
 - Painting of `filter`, `clip-path` and `mask`, 3D transforms, and SVG gradients, clipping and `<text>`
 - Grid `subgrid`, vertical writing modes, fragmentation (paged output)
-- An interactive browser: `fastenough.driver` handles typing, clicking and forms, but no shell draws it yet
+- A desktop window: the browser runs in terminals only, without tabs or bookmarks
 - JavaScript engine (`js`). The parser already has the hooks one needs: `dom.Parser(host=...)` stops at scripts, and `Document.write` works from them. DOM events and `MutationObserver` are there too.
 - Keeping cookies or the cache on disk
 - A sandbox on macOS and Windows, and one engine process per site (today it is one per page). Calling the library directly runs the engine inside your process, so treat pages you do not trust with care, or use `fastenough.sandbox.SandboxPages`. Text output is safe to print to a terminal since 0.4.0
 
-Apart from `--dump` and `--screenshot`, the `feb` command and its UI shells (`terminal`, `gnome`, `macos`, `windows`, `android`) are placeholders that print `"not implemented yet"`.
+The other UI shells (`gnome`, `macos`, `windows`, `android`) are placeholders; on Linux `feb` goes on to the terminal shell.
 
 ## Documentation
 
