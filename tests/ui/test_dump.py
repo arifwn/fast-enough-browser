@@ -253,6 +253,9 @@ def test_screenshot_that_cannot_be_written(capsys, page, tmp_path):
         ["--dump", "--shell", "terminal", "x"],
         ["--dump", "--columns", "0", "x"],
         ["--dump", "--fonts", "system", "x"],
+        ["--screenshot", "f", "--images", "braille", "x"],
+        ["--dump", "--pixels", "x"],
+        ["--screenshot", "f", "--pixels", "x"],
         ["--screenshot", "f", "--fonts", "truetype", "x"],
     ],
 )

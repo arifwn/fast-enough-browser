@@ -76,7 +76,14 @@ def main(argv: list[str] | None = None) -> int:
             "alt",
             "none",
         ),
-        help="--dump: how to draw images (default: halfblocks, alt without color)",
+        help="--dump and the terminal browser: how to draw images in text "
+        "(default: real images where the terminal shows them, else halfblocks; "
+        "alt without color)",
+    )
+    parser.add_argument(
+        "--pixels",
+        action="store_true",
+        help="terminal browser: start in pixel mode, where the terminal shows images",
     )
     parser.add_argument(
         "--color-scheme",
@@ -126,12 +133,16 @@ def main(argv: list[str] | None = None) -> int:
         args.color_scheme = value
     headless = args.dump or args.screenshot is not None
     for flags, wanted, applies in (
-        (("columns", "color", "images"), "--dump", args.dump),
+        (("columns", "color"), "--dump", args.dump),
         (("width", "height", "full_page"), "--screenshot", args.screenshot),
     ):
         for flag in flags:
             if not applies and getattr(args, flag) not in (None, False):
                 parser.error(f"--{flag.replace('_', '-')} needs {wanted}")
+    if args.screenshot is not None and args.images is not None:
+        parser.error("--images is for --dump and the terminal browser")
+    if headless and args.pixels:
+        parser.error("--pixels is for the terminal browser")
     if args.dump and args.fonts is not None:
         parser.error("--fonts is for --screenshot and the terminal browser")
     if headless:
@@ -172,6 +183,10 @@ def main(argv: list[str] | None = None) -> int:
             options["colors"] = args.colors
         if args.fonts == "bitmap":
             options["fonts"] = args.fonts
+        if args.images is not None:
+            options["images"] = args.images
+        if args.pixels:
+            options["render"] = "pixels"
         return ui.launch(args.url, args.shell, **options)
     except ui.ShellUnavailableError as exc:
         parser.exit(2, f"{parser.prog}: error: {exc}\n")

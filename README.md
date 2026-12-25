@@ -45,7 +45,9 @@ It needs a terminal that shows images: the kitty graphics protocol (kitty, Ghost
 
 ```sh
 fbrowse https://en.wikipedia.org/            # then press p
+fbrowse --pixels https://en.wikipedia.org/   # start in pixel mode
 fbrowse --fonts bitmap https://example.com/  # pixel mode with the built-in bitmap font
+fbrowse --images braille https://en.wikipedia.org/  # text mode, images in Braille dots
 ```
 
 The picture is scaled so that 16 pixels of the page fill one row of text, so a terminal with a larger font shows a larger page. In text mode those terminals already show the page's images as real images, between the text.

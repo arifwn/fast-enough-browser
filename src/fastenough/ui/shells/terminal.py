@@ -69,12 +69,17 @@ def run(
     color_scheme: str = "light",
     colors: str = "page",
     fonts: str = "system",
+    images: str = "auto",
+    render: str = "auto",
 ) -> int:
     """Browse in this terminal until the user quits.
 
     ``color_scheme`` is ``"light"``, ``"dark"`` or ``"terminal"`` (dark when
     the terminal's background is), ``colors`` ``"page"`` or ``"terminal"``,
-    ``fonts`` ``"system"`` or ``"bitmap"`` (for pixel mode).
+    ``fonts`` ``"system"`` or ``"bitmap"`` (for pixel mode). ``images`` and
+    ``render`` override what the terminal is found to do
+    (:func:`~fastenough.ui.term.capabilities.detect`): ``render="pixels"``
+    starts in pixel mode where the terminal shows images.
     """
     from .. import ShellStartupError
     from ..loop import EventLoop
@@ -83,7 +88,7 @@ def run(
     from ..term.output import Screen
 
     try:
-        found = capabilities.detect(0, 1)
+        found = capabilities.detect(0, 1, images=images, render=render)
     except OSError as error:
         raise ShellStartupError(str(error)) from error
     abilities = found.capabilities

@@ -167,6 +167,8 @@ Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `fasteno
 | `?`, F1 | the list of keys |
 | Ctrl+Z / `q` | stop (`fg` comes back) / quit |
 
+`--images METHOD` (as for `--dump`: `halfblocks`, `quadrants`, `sextants`, `braille`, `ascii`, `alt`, `none`) and `--pixels` (start in pixel mode) override what `capabilities.detect` finds, through `ui.launch(images=, render=)`; a cell-art method turns the terminal's image protocol off, so `p` then says the terminal shows no images.
+
 While a text field has the focus, keys type into it, with the terminal's cursor as the caret; Tab or Escape leaves it. A `<select>` opens a pop-up list. The wheel and the scroll bar scroll.
 
 ### The bar, tabs and the menu

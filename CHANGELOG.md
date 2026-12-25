@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Tabs, a navigation bar and a menu in the terminal shell:** back, forward, reload or stop, the address and a menu at the top, usable with keys and the mouse; up to 32 tabs (Ctrl+T, Ctrl+W, Alt+1 to Alt+9, middle click or Ctrl+Enter for a background tab), and links with a `target` open in a new tab. `driver`'s navigation requests gained `target`, and `Navigator.load` an `opener`.
 - **Animated WebP and APNG** play in the terminal shell, as animated GIFs do.
+- The terminal browser takes `--images` (how text mode draws images, as `--dump` does; for example `--images braille`) and `--pixels` (start in pixel mode).
 
 ### Changed
 

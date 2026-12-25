@@ -107,3 +107,14 @@ def test_the_bitmap_font_is_passed_only_when_asked(monkeypatch):
     browser.main(["--fonts", "system"])
     browser.main(["--fonts", "bitmap"])
     assert calls == [{}, {"fonts": "bitmap"}]
+
+
+def test_images_and_pixels_reach_the_shell(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        ui, "launch", lambda url=None, name=None, **options: calls.append(options) or 0
+    )
+    monkeypatch.delenv("FASTENOUGH_COLOR_SCHEME", raising=False)
+    browser.main(["--images", "braille"])
+    browser.main(["--pixels"])
+    assert calls == [{"images": "braille"}, {"render": "pixels"}]

@@ -115,6 +115,8 @@ def launch(
     color_scheme: str | None = None,
     colors: str | None = None,
     fonts: str | None = None,
+    images: str | None = None,
+    render: str | None = None,
 ) -> int:
     """Run the browser and return its exit status.
 
@@ -122,14 +124,18 @@ def launch(
     ``platform`` in order, skipping those whose probe fails and falling back
     when one raises ``ShellStartupError``. Raise ``ShellUnavailableError`` when
     no shell could start. ``color_scheme`` (``"light"``, ``"dark"`` or
-    ``"terminal"``), ``colors`` (``"page"`` or ``"terminal"``) and ``fonts``
-    (``"system"`` or ``"bitmap"``) are passed to the shell only when given.
+    ``"terminal"``), ``colors`` (``"page"`` or ``"terminal"``), ``fonts``
+    (``"system"`` or ``"bitmap"``), ``images`` (how text mode draws images)
+    and ``render`` (``"pixels"`` to start in pixel mode) are passed to the
+    shell only when given.
     """
     options: dict[str, object] = {"no_sandbox": True} if no_sandbox else {}
     for key, value in (
         ("color_scheme", color_scheme),
         ("colors", colors),
         ("fonts", fonts),
+        ("images", images),
+        ("render", render),
     ):
         if value is not None:
             options[key] = value
