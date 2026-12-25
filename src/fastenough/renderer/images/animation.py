@@ -54,6 +54,7 @@ class AnimatedImage(Image):
         "_decode",
         "_elapsed",
         "_ends",
+        "_first",
         "_frames",
         "_loops",
         "_plays",
@@ -76,6 +77,7 @@ class AnimatedImage(Image):
         self._loops = loop_count
         self._decode = decode
         self._frames: tuple[Image, ...] | None = None
+        self._first: Image | None = None
         self.failed: Exception | None = None
         self.index = 0
         self.shown = 0
@@ -89,6 +91,15 @@ class AnimatedImage(Image):
     @property
     def frame_count(self) -> int:
         return len(self._ends)
+
+    def first_frame(self) -> Image:
+        """The first frame, as a still image whose pixels never change."""
+        if self._frames is not None:
+            return self._frames[0]
+        if self._first is None:
+            # Before the frames are decoded, the pixels are the first frame.
+            self._first = Image(self.width, self.height, self.rgba)
+        return self._first
 
     @property
     def decoded(self) -> bool:

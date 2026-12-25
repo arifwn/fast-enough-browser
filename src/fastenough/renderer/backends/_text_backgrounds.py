@@ -27,6 +27,7 @@ from ..display_list import DisplayList, color_to_rgba
 from ..geometry import Rect
 from ..grid import Cell, ImagePlacement
 from ..images import Image
+from ..images.animation import AnimatedImage
 from ..page import Page
 from ..paint import (
     _box_radii,
@@ -67,6 +68,23 @@ def _readable(cell: Cell) -> Cell:
         # Black contrasts more than white above this (luminance + 0.05).
         fg = (0, 0, 0) if under > 0.229128 else (255, 255, 255)
     return cell if fg == cell.fg else replace(cell, fg=fg)
+
+
+def _still(load: Any) -> Any:
+    """``load`` with an animation's first frame in place of the animation.
+
+    Text mode draws a background once: the shell's animation steps redraw
+    only images in their own cells, so a background shows its first frame,
+    as ``--dump`` does, and stays equal to a fresh render.
+    """
+
+    def still(src: str, base: str | None = None) -> Any:
+        image = load(src, base)
+        if isinstance(image, AnimatedImage):
+            return image.first_frame()
+        return image
+
+    return still
 
 
 def _anonymous(style: Mapping[str, Any]) -> bool:
@@ -220,7 +238,7 @@ class Backgrounds:
             page = self._page
             resolver = page.resolver_for_width(self._columns * self._cw)
             self._source = _ImageSource(
-                page._load_image_url,
+                _still(page._load_image_url),
                 page._image_types(),
                 resolver.media.resolution,
                 {},
