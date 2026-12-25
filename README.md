@@ -4,6 +4,10 @@ A pure Python HTML parser, DOM tree, CSS engine and page renderer (PNG and termi
 
 `fastenough` is part of an in-progress web browser. Today it ships the HTML/DOM, CSS, and rendering subsystems (`fastenough.dom`, `fastenough.css`, `fastenough.renderer`, and `fastenough.utils`).
 
+![The Wikipedia main page rendered by fastenough 0.6.0 (left) and by Google Chrome (right)](https://raw.githubusercontent.com/arifwn/fast-enough-browser/master/docs/images/wikipedia-fastenough-vs-chrome.jpg)
+
+*`https://en.wikipedia.com/` at 1280 by 900: left, `fastenough --screenshot` (0.6.0, built-in bitmap font); right, Google Chrome.*
+
 ## Installation
 
 Requires Python 3.11 or newer (every CPython version the Python Software Foundation still supports):
