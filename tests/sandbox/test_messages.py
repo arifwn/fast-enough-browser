@@ -139,6 +139,17 @@ FROM_EXAMPLES = [
     result("open", None),
     result("frame_pixels", PIXELS),
     result("frame_cells", CELLS),
+    result(
+        "advance_animations",
+        {
+            "changed": True,
+            "next_ms": 100,
+            "patches": [{"x": 0, "y": 1, "width": 1, "height": 1, "rgba": bytes(4)}],
+            "segments": [[0, 1]],
+            "images": [{"image": 0, "width": 1, "height": 1, "rgba": bytes(4)}],
+            "rows": [[["a", None, [0, 0, 0], 16, 0]]],
+        },
+    ),
     result("scroll_by", REACTION),
     result("info", None, ok=False, error="nope"),
     result(
@@ -165,6 +176,7 @@ ARGUMENTS = {
     "set_color_scheme": {"scheme": "dark"},
     "frame_cells": {"columns": 80, "rows": None, "graphics": True},
     "restore_scroll": {"x": 0, "y": 1.5},
+    "advance_animations": {"elapsed_ms": 100},
     "go_to": {"url": "http://h/#a"},
     "scroll_to": {"x": 0, "y": 0},
     "scroll_by": {"dx": 0, "dy": 1},

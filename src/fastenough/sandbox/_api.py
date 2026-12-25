@@ -227,6 +227,47 @@ FRAME_CELLS = Obj(
     also=_check_cells,
 )
 
+
+def _check_patches(result: dict[str, Any]) -> None:
+    if len(result["segments"]) != len(result["rows"]):
+        raise MessageError("runs of cells without a place")
+
+
+ANIMATION = Obj(
+    {
+        "changed": Bool(),
+        "next_ms": Opt(Int(0, 2**53)),
+        "patches": List(
+            Obj(
+                {
+                    "x": Int(0, 2**40),
+                    "y": Int(0, 2**40),
+                    "width": _SIZE,
+                    "height": _SIZE,
+                    "rgba": _PIXEL_BYTES,
+                },
+                also=_check_pixels,
+            ),
+            _MAX_ITEMS,
+        ),
+        "segments": List(Tup(_CARET_INT, _CARET_INT), _MAX_ITEMS),
+        "images": List(
+            Obj(
+                {
+                    "image": Int(0, _MAX_ITEMS),
+                    "width": _SIZE,
+                    "height": _SIZE,
+                    "rgba": _PIXEL_BYTES,
+                },
+                also=_check_pixels,
+            ),
+            _MAX_ITEMS,
+        ),
+        "rows": Rows(),
+    },
+    also=_check_patches,
+)
+
 INFO = Obj(
     {
         "url": _URL,
@@ -281,6 +322,7 @@ METHODS: dict[str, Method] = {
         FRAME_CELLS,
     ),
     "set_color_scheme": Method((_p("scheme", Choice("light", "dark")),), REACTION),
+    "advance_animations": Method((_p("elapsed_ms", Int(0, 2**53)),), ANIMATION),
     "scroll_position": Method((), _SCROLL),
     "restore_scroll": Method(_POINT, Null()),
     "go_to": Method((_p("url", _URL),), Null()),

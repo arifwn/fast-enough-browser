@@ -13,6 +13,7 @@ _LAZY_MODULES = (
     "fastenough.css.properties",
     "fastenough.css.serialize",
     "fastenough.driver.page",
+    "fastenough.renderer.backends._animation",
     "fastenough.renderer.backends.raster",
     "fastenough.renderer.backends.text",
     "fastenough.renderer.fonts.matched",

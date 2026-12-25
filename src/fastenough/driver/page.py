@@ -29,6 +29,8 @@ from fastenough.css.media import MediaContext
 from fastenough.dom import forms
 from fastenough.renderer import (
     BUILTIN_DECODERS,
+    AnimatedImage,
+    Animations,
     CellMeasurer,
     FontMatcher,
     FontSource,
@@ -39,7 +41,10 @@ from fastenough.renderer import (
     image_urls,
     overlay_commands,
 )
-from fastenough.renderer.backends.text import edit_grid_control
+from fastenough.renderer.backends.text import (
+    edit_grid_control,
+    refresh_animated_cells,
+)
 from fastenough.utils.microsyntax import parse_non_negative_integer
 from fastenough.utils.progress import ProgressCancelled, ProgressEvent
 from fastenough.utils.resource import mime_charset, mime_essence
@@ -187,6 +192,14 @@ class PageSession:
         self._size: tuple[Any, tuple[float, float]] | None = None
         # The last pixel frame, to draw only what changed onto it.
         self._drawn: tuple[Any, Any] | None = None
+        # The animated images: their frames outlive a rebuild of the page.
+        self._animations = Animations()
+        # What the last frames showed of them: the pixels drawn (image to
+        # frame), and in cells the grid, the rows and columns of the view and
+        # the pictures sent with it, each with its frame.
+        self._painted: dict[Any, int] = {}
+        self._cell_view: tuple[Any, int, int, int] | None = None
+        self._sent: list[tuple[Any, int]] = []
         self._damage: list[Rect] | None = []
         self._query = ""
         self._matches: list[Any] | None = None
@@ -280,6 +293,7 @@ class PageSession:
                     fonts=self._fonts,
                     progress=self._progress,
                     color_scheme=self._color_scheme,
+                    animations=self._animations,
                 )
             self._page = page
             self._grid = None
@@ -484,6 +498,7 @@ class PageSession:
             raise ValueError(f"a frame of {pixel_width}x{pixel_height} is too large")
         focus, others, current = self._overlays()
         page = self._ensure_page()
+        self._sync_animations(self._animations)
         overlay = overlay_commands(focus, others, current)
         key = (pixel_width, pixel_height, scale, x, y, tuple(overlay))
         damage = self._damage
@@ -492,11 +507,16 @@ class PageSession:
                 backend = self._drawn[1]
                 for rect in damage:
                     page.paint(backend, x, y, scale=scale, overlay=overlay, clip=rect)
+                if len(self._animations):
+                    damage = [*damage, *self._repaint_animated()]
             else:
                 damage = None
                 backend = RasterBackend(pixel_width, pixel_height)
                 page.paint(backend, x, y, scale=scale, overlay=overlay)
+                self._painted = {image: image.shown for image in self._animations}
         self._drawn = key, backend
+        for image in self._visible_regions():
+            image.start()
         self._damage = []
         caret = None
         if self._caret is not None:
@@ -564,16 +584,22 @@ class PageSession:
         self._update_fields()
         if scroll_row is None or (following and self._caret is not None):
             scroll_row = round(self._scroll_y / 16.0)
+        self._sync_animations(self._animations)
         total = len(self._render_grid().rows)
         start = max(0, min(scroll_row, total - rows)) if rows else 0
         stop = start + rows if rows else total
         self._scroll_y = start * 16.0
+        self._cell_view = self._render_grid(), start, stop, columns
+        for record in self._visible_records():
+            record.image.start()
+            refresh_animated_cells(self._cell_view[0], record)
         data = self._render_grid().to_data(start, stop)
         focus, others, current = self._overlays()
         _reverse(data["rows"], [*focus, *others, *current], start)
         data["scroll_row"] = start
         data["total_rows"] = total
         data["caret"] = self._cell_caret(start, stop, columns)
+        self._sent = []
         if graphics:
             data["images"], data["placements"] = self._placements(start, stop)
         return data
@@ -607,6 +633,8 @@ class PageSession:
             number = numbers.get(id(image))
             if number is None:
                 number = numbers[id(image)] = len(pictures)
+                shown = image.shown if isinstance(image, AnimatedImage) else 0
+                self._sent.append((image, shown))
                 pictures.append(
                     {
                         "width": image.width,
@@ -630,6 +658,183 @@ class PageSession:
                 }
             )
         return pictures, placements
+
+    # Animations
+
+    def advance_animations(self, elapsed_ms: int) -> dict[str, Any]:
+        """Let ``elapsed_ms`` pass for the animated images, and draw what that
+        changed in the view of the last frame.
+
+        ``changed`` says whether anything did, ``next_ms`` when the next frame
+        of an image in the view is due (``None``: nothing in it animates). Of a
+        pixel frame, ``patches`` are the rectangles drawn again (``x``, ``y``,
+        ``width``, ``height`` in its pixels, and ``rgba``). Of a cell frame,
+        ``rows`` are the runs of cells that changed, each at the
+        ``[row, column]`` of the same index in ``segments``, and ``images`` the
+        new data of the frame's pictures, by their index in it (``image``). An
+        image scrolled out of view is only counted on, not drawn.
+        """
+        self._animations.advance(elapsed_ms)
+        result: dict[str, Any] = {
+            "changed": False,
+            "next_ms": None,
+            "patches": [],
+            "segments": [],
+            "images": [],
+            "rows": [],
+        }
+        if self._page is None or not len(self._animations):
+            return result
+        if self._mode == "cells":
+            visible = self._advance_cells(result)
+        else:
+            visible = self._advance_pixels(result)
+        due = [image.next_ms() for image in visible]
+        result["next_ms"] = min((ms for ms in due if ms is not None), default=None)
+        result["changed"] = bool(
+            result["patches"] or result["rows"] or result["images"]
+        )
+        return result
+
+    def _sync_animations(self, images: Iterable[Any]) -> None:
+        page = self._ensure_page()
+        for image in images:
+            page.sync_animation(image)
+
+    def _visible_records(self) -> list[Any]:
+        """The animated cells in the view of the last cell frame."""
+        if self._cell_view is None or self._cell_view[0] is not self._grid:
+            return []
+        grid, start, stop, columns = self._cell_view
+        left = round(self._scroll_x / 8.0)
+        return [
+            r
+            for r in grid.animated
+            if r.row < stop
+            and r.row + len(r.cells) > start
+            and r.column < left + columns
+            and r.column + r.window[2] > left
+        ]
+
+    def _advance_cells(self, result: dict[str, Any]) -> set[Any]:
+        records = self._visible_records()
+        visible = {record.image for record in records}
+        if not records:
+            return visible
+        grid, start, stop, _ = self._cell_view
+        self._sync_animations(visible)
+        runs = []
+        for record in records:
+            runs += refresh_animated_cells(grid, record)
+        runs = [run for run in runs if start <= run[0] < stop]
+        if runs:
+            focus, others, current = self._overlays()
+            overlays = [
+                (
+                    max(0, round(rect.x / 8.0)),
+                    max(1, round(rect.right / 8.0)),
+                    round(rect.y / 16.0),
+                    max(round(rect.y / 16.0) + 1, round(rect.bottom / 16.0)),
+                )
+                for rect in (*focus, *others, *current)
+            ]
+            for row, column, length in runs:
+                cells = [grid.cell_data(row, column + n) for n in range(length)]
+                for c0, c1, r0, r1 in overlays:
+                    if r0 <= row < r1:
+                        for n in range(length):
+                            if c0 <= column + n < c1:
+                                cells[n][3] |= 16
+                result["segments"].append([row - start, column])
+                result["rows"].append(cells)
+        for number, (image, shown) in enumerate(self._sent):
+            if isinstance(image, AnimatedImage) and image.shown != shown:
+                self._sent[number] = image, image.shown
+                result["images"].append(
+                    {
+                        "image": number,
+                        "width": image.width,
+                        "height": image.height,
+                        "rgba": image.rgba,
+                    }
+                )
+        return visible
+
+    def _visible_regions(self) -> dict[Any, list[Rect]]:
+        """Where the last pixel frame shows each animated image (page
+        coordinates, inside the view)."""
+        if self._drawn is None or not len(self._animations):
+            return {}
+        (width, height, scale, x, y, _), _ = self._drawn
+        right, bottom = x + width / scale, y + height / scale
+        found: dict[Any, list[Rect]] = {}
+        with self._unfocused():
+            regions = self._ensure_page().image_regions(self._width)
+        for image, rects in regions.items():
+            for rect in rects:
+                if rect is None:
+                    rect = Rect(x, y, right - x, bottom - y)
+                left, top = max(x, rect.x), max(y, rect.y)
+                across = min(right, rect.right) - left
+                down = min(bottom, rect.bottom) - top
+                if across > 0 and down > 0:
+                    found.setdefault(image, []).append(Rect(left, top, across, down))
+        return found
+
+    def _repaint_animated(self) -> list[Rect]:
+        """Draw again, on the last pixel frame, the images in view whose frame
+        is not the one painted. Returns the rectangles drawn."""
+        (_, _, scale, x, y, overlay), backend = self._drawn
+        rects = [
+            rect
+            for image, found in self._visible_regions().items()
+            if self._painted.get(image) != image.shown
+            for rect in found
+        ]
+        page = self._ensure_page()
+        with self._unfocused():
+            for rect in rects:
+                page.paint(
+                    backend,
+                    x,
+                    y,
+                    scale=scale,
+                    overlay=list(overlay),
+                    clip=rect,
+                    cull=True,
+                )
+        for image in self._animations:
+            self._painted[image] = image.shown
+        return rects
+
+    def _advance_pixels(self, result: dict[str, Any]) -> set[Any]:
+        visible = set(self._visible_regions())
+        if not visible:
+            return visible
+        self._sync_animations(visible)
+        (width, height, scale, x, y, _), backend = self._drawn
+        stride = width * 4
+        for rect in self._repaint_animated():
+            left = max(0, math.floor((rect.x - x) * scale) - 1)
+            top = max(0, math.floor((rect.y - y) * scale) - 1)
+            right = min(width, math.ceil((rect.right - x) * scale) + 1)
+            bottom = min(height, math.ceil((rect.bottom - y) * scale) + 1)
+            if right <= left or bottom <= top:
+                continue
+            view = memoryview(backend.rgba)
+            result["patches"].append(
+                {
+                    "x": left,
+                    "y": top,
+                    "width": right - left,
+                    "height": bottom - top,
+                    "rgba": b"".join(
+                        view[row * stride + left * 4 : row * stride + right * 4]
+                        for row in range(top, bottom)
+                    ),
+                }
+            )
+        return visible
 
     # What the page is
 

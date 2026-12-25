@@ -206,6 +206,7 @@ class EngineProcess:
         self._failure: str | None = None
         self._closed = False
         self._document = 0  # bytes of the page's URL and body that were sent
+        self._frame_blob = _BLOB  # that of the last frame asked for
         self._reader = MessageReader(FROM_ENGINE, max_blob=_BLOB)
         environment = {
             name: os.environ[name]
@@ -283,8 +284,13 @@ class EngineProcess:
             elif method == "frame_cells":
                 # With graphics the pictures of the view come along.
                 base = MAX_BLOB if args.get("graphics") else _CELLS_BLOB
+            elif method == "advance_animations":
+                # No more than the frames it draws into.
+                base = self._frame_blob
         elif kind != "body_end":
             return
+        if kind == "call" and message["method"].startswith("frame_"):
+            self._frame_blob = base
         self._reader.max_blob = min(base + 2 * self._document, MAX_BLOB)
 
     def _flush(self) -> None:

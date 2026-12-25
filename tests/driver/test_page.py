@@ -402,6 +402,7 @@ def test_every_public_result_is_plain_data():
         "restore_scroll": (0, 0),
         "go_to": (URL + "#a",),
         "set_color_scheme": ("dark",),
+        "advance_animations": (100,),
     }
     public = {
         name
