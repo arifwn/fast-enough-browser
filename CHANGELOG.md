@@ -9,7 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **A browser window on Wayland:** `fastenough --shell wayland [URL]` opens a window on GNOME and other Wayland desktops, written in pure Python: back, forward, reload, the address bar, links, forms, find, scrolling, resizing and fractional scaling, light and dark. No tabs, clipboard or input methods yet. `PageSession.update_elements` and `SandboxPages.prepare` came with it.
+- **Copy and paste in the Wayland window:** Ctrl+C, Ctrl+X, Ctrl+V and Shift+Insert in the address bar, the find bar and page fields, Ctrl+C on a focused link, and Ctrl+Shift+C for the page's address. `PageSession.clear_field` came with it.
+
+- **A browser window on Wayland:** `fastenough --shell wayland [URL]` opens a window on GNOME and other Wayland desktops, written in pure Python: back, forward, reload, the address bar, links, forms, find, scrolling, resizing and fractional scaling, light and dark. No tabs or input methods yet. `PageSession.update_elements` and `SandboxPages.prepare` came with it.
 
 ### Changed
 

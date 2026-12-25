@@ -1130,6 +1130,20 @@ class PageSession:
         self._edited(element)
         return self._reaction(changed=True)
 
+    def clear_field(self) -> dict[str, Any]:
+        """Empty the focused field, as cutting all of it does."""
+        element = self._focus
+        if not _text_field(element):
+            return self._reaction(handled=False)
+        if element.has_attribute("readonly") or forms.is_disabled(element):
+            return self._reaction()
+        if not self._editing(element)[0]:
+            return self._reaction()
+        forms.set_user_value(element, "")
+        self._carets[id(element)] = 0
+        self._edited(element)
+        return self._reaction(changed=True)
+
     def focus_next(self) -> dict[str, Any]:
         """Focus the next link or control in tab order."""
         return self._move_focus(1)

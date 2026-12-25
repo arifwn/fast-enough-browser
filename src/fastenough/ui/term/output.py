@@ -27,6 +27,7 @@ from fastenough.renderer.cellwidth import text_cell_width
 from fastenough.renderer.colors import DEPTHS, nearest_16, nearest_256
 from fastenough.renderer.terminal_safe import safe_text
 
+from .._text import clean_text
 from ..loop import EventLoop
 from .graphics import Graphics, Picture
 
@@ -385,17 +386,6 @@ def write_all(fd: int, data: bytes, timeout: float = WRITE_TIMEOUT) -> None:
                     raise TimeoutError("the terminal stopped reading") from None
     finally:
         os.set_blocking(fd, blocking)
-
-
-def clean_text(text: str) -> str:
-    """``text`` to be copied or pasted: line ends as ``"\\n"``, and no control
-    characters but those and tabs."""
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    return "".join(
-        ch
-        for ch in text
-        if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Cs")
-    )
 
 
 class Screen:

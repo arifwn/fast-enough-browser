@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import mmap
 import os
 import socket
 import struct
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -15,7 +17,7 @@ import pytest
 from fastenough.ui.dump import _refuse
 from fastenough.ui.loop import EventLoop
 from fastenough.ui.shells.wayland import _factories
-from fastenough.ui.wayland import BTN_LEFT, Connection, Display, ResizeEdge
+from fastenough.ui.wayland import BTN_LEFT, Connection, Display, ResizeEdge, _clipboard
 from fastenough.ui.wayland._protocol import INTERFACES
 from fastenough.ui.wayland.browser import BAR_HEIGHT, MARGIN, WaylandBrowser
 from tests.ui.wayland.conftest import DEFAULT_GLOBALS, FakeCompositor
@@ -57,6 +59,9 @@ KEYS = {
     "i": 23,
     "n": 49,
     "e": 18,
+    "x": 45,
+    "v": 47,
+    "insert": 110,
 }
 SHIFT, CONTROL, ALT = 1, 4, 8
 
@@ -664,3 +669,225 @@ def test_says_when_pages_run_unprotected(harness, site, unsandboxed):
         if (p := it.screen.pixel(x, y))[0] > 150 and p[1] < 90 and p[2] < 90
     ]
     assert bool(red) == unsandboxed
+
+
+@pytest.fixture
+def clip_site(tmp_path, monkeypatch):
+    style = "display:block;width:200px;height:30px"
+    (tmp_path / "clip.html").write_text(
+        "<!doctype html><title>Clip</title><body style='margin:0'>"
+        f"<input name=q value=one style='{style}'>"
+        f"<input type=password value=secret style='{style}'>"
+        f"<textarea style='{style}'></textarea>"
+        f"<a href=done.html style='{style}'>a link</a>"
+        f"<input type=checkbox style='{style}'>"
+    )
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _copied(it: Harness, key: str = "c", mods: int = CONTROL) -> str:
+    """Press the keys, and give what the window then made the selection."""
+    before = len(it.screen.serials)
+    clipboard = it.display.clipboard
+    it.key(key, mods)
+    it.wait(lambda: len(it.screen.serials) > before)
+    source = it.screen.selection_source
+    it.wait(lambda: it.screen.offers.get(clipboard._selection) == source)
+    assert it.screen.serials[-1] == 2  # that of the key press
+    return clipboard._sources[source].decode()
+
+
+def _offer(it: Harness, text: str) -> None:
+    """Another client copies ``text``."""
+
+    def owner(mime_type: str, fd: int) -> None:
+        os.write(fd, text.encode())
+        os.close(fd)
+
+    offer = it.screen.offer_selection(["text/plain;charset=utf-8"], owner)
+    clipboard = it.display.clipboard
+    it.wait(lambda: clipboard._selection == offer and clipboard._offers[offer])
+
+
+def _nothing_copied(it: Harness, key: str = "c") -> None:
+    before = len(it.screen.serials)
+    it.browser.message = ""
+    it.key(key, CONTROL)
+    it.wait(lambda: it.browser.message == "Nothing to copy")
+    assert len(it.screen.serials) == before
+
+
+def _value(it: Harness, expected: str) -> None:
+    it.settle()
+    it.wait(lambda: focused(it)["value"] == expected)
+
+
+def _open(harness) -> Harness:
+    it = harness("clip.html")
+    it.wait(lambda: it.browser.title == "Clip")
+    it.settle()
+    return it
+
+
+def test_copies_and_pastes_in_the_address(harness, clip_site):
+    it = _open(harness)
+    url = it.browser.url
+    assert _copied(it, "c", CONTROL | SHIFT) == url  # from the page
+    assert it.browser.message == "Copied"
+    it.key("l", CONTROL)
+    it.settle()
+    assert _copied(it) == url
+    assert _address(it) == url
+    _offer(it, "exam\nple.\r\ncom\x07")
+    it.key("v", CONTROL)
+    it.wait(lambda: _address(it) == "example.com")  # over what was selected
+    it.key("insert", SHIFT)
+    it.wait(lambda: _address(it) == "example.comexample.com")
+    assert _copied(it, "x") == "example.comexample.com"
+    it.wait(lambda: _address(it) == "")
+    _nothing_copied(it)
+    _nothing_copied(it, "x")
+    assert _copied(it, "c", CONTROL | SHIFT) == url  # from anywhere
+
+
+def test_copies_a_link_and_a_field_but_no_password(harness, clip_site):
+    it = _open(harness)
+    _nothing_copied(it)  # nothing has the focus
+    it.key("tab")
+    it.settle()
+    assert _copied(it) == "one"
+    assert _copied(it, "x") == "one"
+    _value(it, "")
+    _nothing_copied(it, "x")
+    it.key("tab")  # the password
+    it.settle()
+    _nothing_copied(it)
+    _nothing_copied(it, "x")
+    assert focused(it)["value"] == "secret"
+    it.key("tab")
+    it.key("tab")  # the link
+    it.settle()
+    assert _copied(it) == it.browser.url.replace("clip.html", "done.html")
+    assert it.browser.message == "Copied link address"
+    _nothing_copied(it, "x")
+
+
+def test_pastes_into_page_fields(harness, clip_site):
+    it = _open(harness)
+    _offer(it, "a\r\nb\tc\n")
+    it.key("tab")
+    it.settle()
+    it.key("v", CONTROL)
+    _value(it, "onea b c")
+    it.key("tab")
+    it.settle()
+    it.key("insert", SHIFT)
+    _value(it, "secreta b c")
+    it.key("tab")  # the textarea keeps its lines
+    it.settle()
+    it.key("v", CONTROL)
+    _value(it, "a\nb\tc\n")
+    assert it.browser.message == ""
+    it.key("tab")
+    it.key("tab")  # the check box: pasting a space must not press it
+    it.settle()
+    _offer(it, " ")
+    frame = it.screen.frame
+    it.key("v", CONTROL)
+    it.run(0.3)
+    it.settle()
+    assert it.screen.frame == frame
+
+
+def test_pastes_into_the_find_bar(harness, form_site):
+    it = harness("form.html")
+    it.wait(lambda: it.browser.title == "Form")
+    it.settle()
+    _offer(it, "line\n")
+    it.key("f", CONTROL)
+    it.settle()
+    it.key("v", CONTROL)
+    it.wait(lambda: it.browser._sent.get(("count", "#text")) == "1/100")
+    assert _copied(it) == "line"
+    assert _copied(it, "x") == "line"
+    it.wait(lambda: it.browser._sent.get(("count", "#text")) == "")
+
+
+def test_says_when_a_paste_was_cut(harness, clip_site, monkeypatch):
+    monkeypatch.setattr(_clipboard, "MAX_CLIPBOARD", 8)
+    it = _open(harness)
+    _offer(it, "0123456789")
+    it.key("tab")
+    it.settle()
+    it.key("v", CONTROL)
+    it.wait(lambda: it.browser.message == "Pasted 8 characters")
+    _value(it, "one01234567")
+
+
+def test_copies_for_the_menu(harness, site):
+    it = harness("a.html")
+    it.wait(lambda: it.browser.title == "Page A")
+    it.click(50, BAR_HEIGHT + 200)
+    it.wait(lambda: it.display.seat.input_serial is not None)
+    before = len(it.screen.serials)
+    it.browser.copy_text("an address")
+    it.wait(lambda: len(it.screen.serials) > before)
+    assert it.screen.serials[-1] == it.screen.serial  # the button's
+    assert it.browser.message == "Copied"
+
+
+@contextlib.contextmanager
+def _held(worker):
+    """The engine's thread is busy, so that the keys queue up behind it."""
+    gate = threading.Event()
+    worker.post(gate.wait, 10.0)
+    try:
+        yield
+    finally:
+        gate.set()
+
+
+def test_what_is_typed_after_a_cut_stays(harness, clip_site):
+    it = _open(harness)
+    it.key("tab")
+    it.settle()
+    with _held(it.browser.page_worker):
+        it.key("x", CONTROL)
+        it.key("a")
+    _value(it, "a")
+    assert it.display.clipboard._sources[it.screen.selection_source] == b"one"
+    it.key("l", CONTROL)
+    it.settle()
+    with _held(it.browser.controls_worker):
+        it.key("x", CONTROL)
+        it.key("b")
+    it.wait(lambda: _address(it) == "b")
+
+
+def test_a_cut_empties_the_field_it_copied(harness, clip_site):
+    it = _open(harness)
+    it.key("tab")
+    it.settle()
+    with _held(it.browser.page_worker):
+        it.key("x", CONTROL)
+        it.key("tab")
+    it.settle()
+    assert focused(it)["value"] == "secret"  # the next field is untouched
+    it.key("tab", SHIFT)
+    _value(it, "")
+
+
+def test_a_paste_goes_to_the_field_that_had_the_keys(harness, clip_site):
+    it = _open(harness)
+    _offer(it, "+")
+    it.key("tab")
+    it.settle()
+    with _held(it.browser.page_worker):
+        it.key("v", CONTROL)
+        it.wait(lambda: not it.display.clipboard._transfers)
+        it.key("tab")
+    it.settle()
+    assert focused(it)["value"] == "secret"
+    it.key("tab", SHIFT)
+    _value(it, "one+")

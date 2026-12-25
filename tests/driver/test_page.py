@@ -404,6 +404,7 @@ def test_every_public_result_is_plain_data():
         "go_to": (URL + "#a",),
         "set_color_scheme": ("dark",),
         "update_elements": ([["a", "#text", "x"]],),
+        "clear_field": (),
         "advance_animations": (100,),
     }
     public = {
@@ -508,3 +509,20 @@ def test_update_elements_sets_text_values_attributes_and_focus():
     assert not page.document.query_selector("#h").has_attribute("hidden")
     assert page.update_elements([["i", "#blur", None]])["focus"] is None
     assert not page.update_elements([])["changed"]
+
+
+def test_clear_field_empties_only_a_field_that_takes_input():
+    page = session(
+        "<input id=a value=old><input id=r value=old readonly><a id=l href=x>x</a>"
+    )
+    page.update_elements([["a", "#focus", None]])
+    reaction = page.clear_field()
+    assert reaction["changed"]
+    assert reaction["focus"]["value"] == ""
+    assert page.text("new")["focus"]["value"] == "new"
+    page.update_elements([["r", "#focus", None]])
+    reaction = page.clear_field()
+    assert not reaction["changed"]
+    assert reaction["focus"]["value"] == "old"
+    page.update_elements([["l", "#focus", None]])
+    assert not page.clear_field()["handled"]

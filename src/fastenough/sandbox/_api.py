@@ -346,6 +346,7 @@ METHODS: dict[str, Method] = {
         (_p("name", Str(100)), _p("shift", Bool(), False, kw=True)), REACTION
     ),
     "text": Method((_p("string", _TEXT),), REACTION),
+    "clear_field": Method((), REACTION),
     "focus_next": Method((), REACTION),
     "focus_previous": Method((), REACTION),
     "activate": Method((), REACTION),

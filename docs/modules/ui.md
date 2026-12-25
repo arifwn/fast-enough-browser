@@ -242,11 +242,17 @@ The window has a controls bar (back, forward, reload or stop, the address, maxim
 | Tab, Shift+Tab | focus the next or previous link or control |
 | Enter, Space, a click | follow, press, check, open the list, submit |
 | Ctrl+F, then Enter, Shift+Enter; Escape | find in the page |
+| Ctrl+C | copy the address or find text being edited, the focused link's address, or the focused field's text |
+| Ctrl+Shift+C | copy the page's address |
+| Ctrl+X | cut the address, the find text or the focused field |
+| Ctrl+V, Shift+Insert | paste into the address, the find bar or the focused field |
 | Ctrl+Q, the close button | quit |
 | Drag an empty part of the bar / double click it | move / maximize |
 | Drag an edge or corner | resize |
 
 The cursor is a hand over links, a text cursor over fields and the arrow elsewhere, with resize cursors at the edges.
+
+**Clipboard.** Without a text selection, copy and cut take a field whole, and a password field's text is never taken. A paste goes into the address, the find bar or a focused text field or textarea, without control characters; line ends are dropped from the address and become spaces in other one-line fields, while a textarea keeps them (the terminal shell's rules, `ui/_text.py`). `ui/wayland/_copying.py` reads the field in a job on the engine's thread, after what was typed before the key, and the same job clears or fills it, so keys pressed after a cut apply to the emptied field. A paste is dropped if the keys went to another of address, find bar and page, or the page changed, while the clipboard's owner was writing. The status bubble says "Copied", "Copied link address", "Nothing to copy", or "Pasted N characters" when the text was cut at 1 MiB. `WaylandBrowser.copy_text(text)` is for other parts of the window.
 
 **Controls.** They are `data/controls.html`, the browser's own document, with a light and a dark style (`--color-scheme`; `terminal` means light here). They run in a `PageSession` of their own, in a locked engine process, so the browser process imports no engine module. URLs, titles and option labels are set with `PageSession.update_elements`, as text and attribute values, never parsed as markup. A button is a link to `fastenough:NAME`: the driver returns it as a navigation request, which the shell runs as a command. Only the controls' requests are read so; a page that links to `fastenough:close` goes to the navigator, which does not know the scheme.
 
@@ -270,7 +276,9 @@ The cursor is a hand over links, a text cursor over fields and the arrow elsewhe
 
 Not done:
 
-- Selection, clipboard, input methods, dead keys and compose.
+- Selecting text, on the page or in a field; input methods, dead keys and compose.
+- The primary selection (middle click paste), drag and drop, and handing the clipboard to a clipboard manager on exit (GNOME keeps copied text itself; elsewhere it may be gone once the window closes).
+- A paste arrives when the clipboard's owner has written it (at most 2 s); a key pressed before that, a Tab too, is applied first.
 - A scroll bar or any sign of the scroll position.
 - Tabs, history and bookmark pages, settings.
 - D-Bus portals: no file chooser for file inputs, no opening of other applications, and the desktop's colour scheme and accent are not read. Downloads go to the downloads folder and are named in the status bubble.
@@ -327,7 +335,7 @@ Known gaps in the Wayland layer:
 
 - Primary selection, the middle click paste (`zwp_primary_selection_device_manager_v1`, whose XML is not in the repository).
 - Drag and drop.
-- No handoff to a clipboard manager: what was copied is this process's to give, so it may be gone once the window closes.
+- No handoff to a clipboard manager: what was copied is this process's to give. GNOME keeps a copy of copied text, so it survives the window (tried on this machine's GNOME); on a compositor that does not, it is gone when the window closes.
 - Text input / IME (`zwp_text_input_v3`).
 - Dead keys and compose sequences (dead-key keysyms return their keysym with empty text).
 - Server-side decorations negotiation (`zxdg_decoration_manager_v1` is probed/bound, not yet used on `Window`).
@@ -339,7 +347,7 @@ The first version is a browser without JavaScript ([ADR 0043](../adr/0043-page-d
 1. Below `ui`: `sandbox.lock` for Linux, `fastenough.driver` with hit testing in `renderer`, and the engine process with its messages (ADR 0021). Nothing opens a web page before the engine process exists.
 2. `fastenough --dump`: text with link references, colours and character-cell images on terminals, and PNG screenshots.
 3. ~~Terminal shell: address bar, status bar with loading progress, links, scrolling, history, forms, find, images through kitty, iTerm2 and sixel, and pixel mode.~~ Done.
-4. Wayland shell: ~~the Wayland client, the XKB keymap, the HTML browser controls with GNOME's look, scaling, cursors~~ (done), the clipboard, desktop portals over D-Bus; then dead keys, compose and input methods.
+4. Wayland shell: ~~the Wayland client, the XKB keymap, the HTML browser controls with GNOME's look, scaling, cursors, the clipboard~~ (done), desktop portals over D-Bus; then dead keys, compose and input methods.
 5. X11 shell, sharing everything but the protocol layer with the Wayland shell.
 6. Tabs, history and bookmarks pages, settings, JS engine selection.
 7. macOS shell, then Windows shell (toolkit decided then).

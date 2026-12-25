@@ -52,7 +52,7 @@ and keep it in an attribute of that name, for the pages made from then on.
 
 **Input.** `scroll_to`, `scroll_by`, `pointer_down`/`up`/`move` (page CSS
 pixels, or grid columns and rows with `cells=True`), `key`, `text`,
-`focus_next`, `focus_previous`, `activate`, `choose` (a `<select>` option),
+`clear_field` (empty the focused field), `focus_next`, `focus_previous`, `activate`, `choose` (a `<select>` option),
 `find`, `find_next`. Each returns a *reaction*: `changed` (draw a new frame),
 `navigate` (a request), `handled`, `hover_link`, `cursor`, `options`, `message`,
 `scroll_x`, `scroll_y`, `scroll_row`, `focus` (`tag`, `type`, `link`, `value`,

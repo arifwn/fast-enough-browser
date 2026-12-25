@@ -30,6 +30,7 @@ from fastenough.renderer.images import Image
 from fastenough.renderer.terminal_safe import safe_text, safe_url
 from fastenough.utils.progress import ProgressCancelled, ProgressEvent
 
+from .._text import one_line
 from ..dump import _refuse, _target
 from ..loop import EventLoop
 from .capabilities import Capabilities
@@ -176,11 +177,6 @@ class _StatusHandler(logging.Handler):
         if record.name.startswith("fastenough.renderer"):
             return
         self.browser.tab.message = record.getMessage()[:500]
-
-
-def _one_line(text: str) -> str:
-    """Pasted lines for a one-line field, as browsers join them."""
-    return text.rstrip("\n").replace("\n", " ").replace("\t", " ")
 
 
 class TerminalBrowser:
@@ -1430,14 +1426,14 @@ class TerminalBrowser:
             return
         text = clean_text(text)
         if self.tab.focus["tag"] != "textarea":
-            text = _one_line(text)
+            text = one_line(text)
         if text:
             self._react(self.page.text, text)
 
     def _in_editor(self, event: Event) -> None:
         # The address bar drops line ends itself: a long URL may be wrapped.
         if self.editing == "find" and isinstance(event, PasteEvent):
-            event = PasteEvent(_one_line(clean_text(event.text)))
+            event = PasteEvent(one_line(clean_text(event.text)))
         editor = self.address if self.editing == "address" else self.finder
         action = editor.handle(event)
         if action == "cancel":

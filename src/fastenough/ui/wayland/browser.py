@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..loop import EventLoop, Timer
 from ._compose import Canvas
+from ._copying import Copying, Want
 from ._seat import AXIS_HORIZONTAL, AXIS_VERTICAL, BTN_LEFT, KeyEvent, PointerFrame
 from ._window import ResizeEdge
 from ._workers import ControlsWorker, PageWorker
@@ -166,6 +167,7 @@ class WaylandBrowser:
         self.popup: dict[str, Any] | None = None
         self.finding = False
         self._query = ""
+        self.copying = Copying(self)
 
     # Life
 
@@ -336,6 +338,9 @@ class WaylandBrowser:
         self._pump()
 
     def on_page_reaction(self, reaction: dict[str, Any] | None, tag: Any) -> None:
+        if isinstance(tag, Want):
+            self.copying.answer(reaction, tag)
+            return
         if tag == "hover":
             self._hovered("page", reaction)
             return
@@ -356,6 +361,9 @@ class WaylandBrowser:
         self._pump()
 
     def on_controls_reaction(self, reaction: dict[str, Any] | None, tag: Any) -> None:
+        if isinstance(tag, Want):
+            self.copying.answer(reaction, tag)
+            return
         if tag == "hover":
             self._hovered("bar", reaction)
             return
@@ -985,6 +993,8 @@ class WaylandBrowser:
         text = event.text if event.text.isprintable() else ""
         if control or alt:
             text = ""
+        if self.copying.key(name, control, alt, shift):
+            return
         if self._shortcut(name, control, alt):
             return
         if name == "Escape":
@@ -995,6 +1005,10 @@ class WaylandBrowser:
             self._page_key(name, text, shift)
         else:
             self._field_key(name, text, shift)
+
+    def copy_text(self, text: str) -> None:
+        """Copy ``text`` to the clipboard and say so."""
+        self.copying.copy(text)
 
     def _shortcut(self, name: str, control: bool, alt: bool) -> bool:
         letter = name.lower()
