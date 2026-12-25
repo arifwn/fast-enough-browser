@@ -17,6 +17,7 @@ import logging
 import signal
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 from fastenough.driver import Navigator
@@ -31,7 +32,7 @@ from ..dump import _refuse, _target
 from ..loop import EventLoop, Timer
 from .capabilities import Capabilities
 from .colors import TerminalColors
-from .graphics import PROTOCOLS, Picture, pixel_page
+from .graphics import PROTOCOLS, Picture, invert, pixel_page
 from .input import Event, KeyEvent, Modifiers, MouseEvent, PasteEvent, ResizeEvent
 from .output import MAX_COPY, Frame, Screen, Style, clean_text
 from .widgets import (
@@ -84,6 +85,7 @@ HELP = (
     "Other",
     "  p               show the page as pixels (terminals with images)",
     "  d               light or dark color scheme",
+    "  a               pause and resume animations",
     "  ?, F1           this help",
     "  Ctrl+Z          stop; fg comes back",
     "  q               quit",
@@ -104,6 +106,8 @@ _WORKS = {
 _WHEEL_ROWS = 3
 # How often long engine work repaints the status line and looks for Stop.
 _POLL = 0.1
+# The shortest time between two steps of the animations.
+_STEP = 0.1
 _REFUSED = (
     "Web pages are refused: there is no sufficient sandbox here.",
     "Start fastenough with --no-sandbox to open them unprotected.",
@@ -209,6 +213,19 @@ class TerminalBrowser:
         self._draw_queued = False
         self._refresh_timer: Timer | None = None
         self._quitting = False
+        # Animated images: the next step, whether the page may have one, when
+        # time was last given to the engine and what the last step cost.
+        self._animation_timer: Timer | None = None
+        self._animation_due = 0.0
+        self._animating = False
+        self._animation_clock: float | None = None
+        self._animation_cost = 0.0
+        self.paused = False
+        # What animation steps change: the pictures of a cell frame by their
+        # number, the pixels of a pixel frame and the patches over it.
+        self._view_images: list[Image] = []
+        self._frame_rgba: bytearray | None = None
+        self._patches: dict[tuple[int, int, int, int], Picture] = {}
 
     # Life
 
@@ -222,6 +239,7 @@ class TerminalBrowser:
         self.loop.remove_reader(self.navigator.fileno())
         if self._refresh_timer is not None:
             self._refresh_timer.cancel()
+        self._stop_animation()
         self.navigator.close()
         close = getattr(self._pages, "close", None)
         if close is not None:
@@ -305,6 +323,13 @@ class TerminalBrowser:
             self._pictures = []
             self._images = {}
             self._pixel_key = None
+            self._stop_animation()
+            self._animating = False
+            self._animation_clock = None
+            self._animation_cost = 0.0
+            self._view_images = []
+            self._patches = {}
+            self._frame_rgba = None
             self._left = self._top = 0
             self._notice = ()
             self.popup = None
@@ -455,8 +480,15 @@ class TerminalBrowser:
             self._render_pixels(rows, columns)
         else:
             self._render_cells(rows, columns)
-        if self._data is None and not self._notice:
-            self._notice = ("This page was not drawn. r loads it again.",)
+        if self._data is None:
+            if not self._notice:
+                self._notice = ("This page was not drawn. r loads it again.",)
+            return
+        # The page may animate: the first step says.
+        self._animating = True
+        if self._animation_clock is None:
+            self._animation_clock = time.monotonic()
+        self._arm_animation(0.0)
 
     def _render_cells(self, rows: int, columns: int) -> None:
         images = self.abilities.images
@@ -503,6 +535,7 @@ class TerminalBrowser:
             images_by_data[key] = found
             pictures.append(found)
         self._images = images_by_data
+        self._view_images = pictures
         for placement in data["placements"]:
             x, y, width, height = placement["source"]
             self._pictures.append(
@@ -532,9 +565,12 @@ class TerminalBrowser:
         self._top = round(frame["scroll_y"] * scale / cell_height)
         self._total = round(frame["content_height"] * scale / cell_height)
         key = (frame["width"], frame["height"], frame["caret"])
+        # Patches are cut from the newest frame's pixels.
+        self._frame_rgba = None
         if frame["damage"] == [] and key == self._pixel_key and self._pictures:
             return
         self._pixel_key = key
+        self._patches = {}
         self._pictures = [
             pixel_page(
                 frame["rgba"],
@@ -545,6 +581,161 @@ class TerminalBrowser:
                 frame["caret"],
             )
         ]
+
+    # Animations
+
+    def _arm_animation(self, delay: float) -> None:
+        """Take the next step in ``delay`` seconds, at most ten a second and
+        less often when a step is slow, unless one is due sooner."""
+        if self.paused or self._quitting:
+            return
+        delay = max(delay, _STEP, 4 * self._animation_cost)
+        due = self.loop.time() + delay
+        if self._animation_timer is not None:
+            if self._animation_due <= due:
+                return
+            self._animation_timer.cancel()
+        self._animation_due = due
+        self._animation_timer = self.loop.call_later(delay, self._animate)
+
+    def _stop_animation(self) -> None:
+        if self._animation_timer is not None:
+            self._animation_timer.cancel()
+            self._animation_timer = None
+
+    def _animate(self) -> None:
+        """Let the engine know the time passed, and show what changed."""
+        self._animation_timer = None
+        if self.paused or self._quitting or self.page is None:
+            return
+        if self.help is not None or self.popup is not None:
+            return  # drawing without them starts the clock again
+        if self._stale or self._data is None:
+            self._redraw()  # the new frame arms the next step
+            return
+        if self._busy or self._queued:
+            self._arm_animation(0.0)
+            return
+        started = time.monotonic()
+        clock = started if self._animation_clock is None else self._animation_clock
+        elapsed = max(0, int((started - clock) * 1000))
+        self._animation_clock = clock + elapsed / 1000
+        step = self._work(self.page.advance_animations, elapsed)
+        if step is None:
+            # Stopped, as by Escape while a long GIF was decoded: leave it be.
+            self._animating = False
+            if self.message == "stopped":
+                self.paused = True
+                self.message = "stopped; animations paused (a resumes them)"
+            self._redraw()
+            return
+        if step["changed"]:
+            if self.pixels:
+                self._apply_patches(step["patches"])
+            else:
+                self._apply_cells(step)
+            self.draw()
+        self._animation_cost = time.monotonic() - started
+        if step["next_ms"] is None:
+            self._animating = False  # until something else is drawn
+        else:
+            self._arm_animation(step["next_ms"] / 1000)
+
+    def _apply_cells(self, step: dict[str, Any]) -> None:
+        data = self._data
+        made = TextGrid.from_data(
+            {**data, "rows": step["rows"], "columns": 0, "width": 0}
+        ).rows
+        for (row, column), runs, cells in zip(
+            step["segments"], step["rows"], made, strict=True
+        ):
+            if not (0 <= row < len(self._grid) and 0 <= column):
+                continue
+            stop = column + len(cells)
+            if stop > len(self._grid[row]):
+                continue
+            data["rows"][row][column:stop] = runs
+            self._grid[row][column:stop] = grid_cells(cells)
+        for changed in step["images"]:
+            number = changed["image"]
+            if number >= len(self._view_images):
+                continue
+            old = self._view_images[number]
+            new = Image(changed["width"], changed["height"], bytes(changed["rgba"]))
+            self._view_images[number] = new
+            data["images"][number] = changed
+            alpha = new.rgba[3::4]
+            erase = alpha.count(255) != len(alpha)
+            self._pictures = [
+                replace(picture, image=new, animated=True, erase=erase)
+                if picture.image is old
+                else picture
+                for picture in self._pictures
+            ]
+
+    def _apply_patches(self, patches: list[dict[str, Any]]) -> None:
+        """Pixel mode: put the cells the patches touch over the page's picture,
+        which stays as it is in the terminal."""
+        if not self._pictures:
+            return
+        base = self._pictures[0]
+        width, height = self._data["width"], self._data["height"]
+        if self._frame_rgba is None:
+            self._frame_rgba = bytearray(self._data["rgba"])
+        rgba = self._frame_rgba
+        places = []
+        for patch in patches:
+            x, y = patch["x"], patch["y"]
+            across, down = patch["width"], patch["height"]
+            if x + across > width or y + down > height:
+                continue
+            for line in range(down):
+                at = ((y + line) * width + x) * 4
+                rgba[at : at + across * 4] = patch["rgba"][
+                    line * across * 4 : (line + 1) * across * 4
+                ]
+            # The cells it covers, as the page's picture is laid over cells.
+            left = x * base.columns // width
+            top = y * base.rows // height
+            right = -(-(x + across) * base.columns // width)
+            bottom = -(-(y + down) * base.rows // height)
+            places.append((left, top, right, bottom))
+        for left, top, right, bottom in places:
+            x0 = round(left * width / base.columns)
+            x1 = round(right * width / base.columns)
+            y0 = round(top * height / base.rows)
+            y1 = round(bottom * height / base.rows)
+            crop = b"".join(
+                rgba[(line * width + x0) * 4 : (line * width + x1) * 4]
+                for line in range(y0, y1)
+            )
+            size = (x1 - x0, y1 - y0)
+            caret = self._data["caret"]
+            if caret is not None:
+                crop = invert(crop, size, (caret[0] - x0, caret[1] - y0, *caret[2:]))
+            picture = Picture(
+                base.row + top,
+                base.column + left,
+                bottom - top,
+                right - left,
+                Image(*size, crop),
+                Rect(0, 0, *size),
+                animated=True,
+            )
+            # The newest goes last, on top.
+            self._patches.pop(picture.place, None)
+            self._patches[picture.place] = picture
+        self._pictures = [base, *self._patches.values()]
+
+    def _toggle_animations(self) -> None:
+        self.paused = not self.paused
+        if self.paused:
+            self._stop_animation()
+            self.message = "animations paused (a resumes them)"
+        else:
+            self.message = "animations resumed"
+            self._animation_clock = time.monotonic()
+            self._arm_animation(0.0)
 
     # Drawing
 
@@ -569,6 +760,8 @@ class TerminalBrowser:
         if self.popup is not None:
             self.popup.draw(frame)
             cursor = None
+        elif self._animating and self._animation_timer is None:
+            self._arm_animation(0.0)
         self.screen.draw(frame, cursor, self._pictures_shown())
 
     def _pictures_shown(self) -> list[Picture]:
@@ -654,6 +847,8 @@ class TerminalBrowser:
         self.handle(ResizeEvent(rows, columns))
 
     def repaint(self) -> None:
+        # After a suspend: the time away does not count.
+        self._animation_clock = None
         self.screen.invalidate()
         self._redraw()
 
@@ -757,6 +952,7 @@ class TerminalBrowser:
                 self._copy_field()
             elif name == "z":
                 self.screen.suspend()
+                self._animation_clock = None
             return
         if alt:
             if name == "left":
@@ -839,6 +1035,8 @@ class TerminalBrowser:
                 self._matched(reaction)
         elif name == "p":
             self._toggle_pixels()
+        elif name == "a":
+            self._toggle_animations()
         elif name == "enter":
             self._activate_key("Enter")
         elif name == "space":

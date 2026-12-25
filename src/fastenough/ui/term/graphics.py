@@ -10,14 +10,14 @@ The encoders are those of :mod:`fastenough.renderer.terminal`.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 from fastenough.renderer.geometry import Rect
 from fastenough.renderer.images import Image
 from fastenough.renderer.terminal import encode_iterm2, encode_kitty, encode_sixel
 from fastenough.renderer.terminal.sixel import DEFAULT_MAX_PIXELS
 
-__all__ = ["PROTOCOLS", "Graphics", "Picture", "pixel_page"]
+__all__ = ["PROTOCOLS", "Graphics", "Picture", "invert", "pixel_page"]
 
 PROTOCOLS = ("kitty", "iterm2", "sixel")
 # Encoded sixel and iTerm2 images kept for redraws.
@@ -37,6 +37,22 @@ class Picture:
     columns: int
     image: Image
     source: Rect
+    # An animation's frame: it takes the place of the last one, over it.
+    animated: bool = field(default=False, compare=False)
+    # It has transparent pixels, so what it replaces must be erased first.
+    erase: bool = field(default=False, compare=False)
+
+    @property
+    def place(self) -> tuple[int, int, int, int]:
+        return self.row, self.column, self.rows, self.columns
+
+    def overlaps(self, other: Picture) -> bool:
+        return (
+            self.row < other.row + other.rows
+            and other.row < self.row + self.rows
+            and self.column < other.column + other.columns
+            and other.column < self.column + self.columns
+        )
 
     def clipped(self, rows: int, columns: int) -> Picture | None:
         """What shows in a frame of ``rows`` by ``columns`` cells."""
@@ -60,7 +76,14 @@ class Picture:
             (right - left) * across,
             (bottom - top) * down,
         )
-        return Picture(top, left, bottom - top, right - left, self.image, source)
+        return replace(
+            self,
+            row=top,
+            column=left,
+            rows=bottom - top,
+            columns=right - left,
+            source=source,
+        )
 
 
 def pixel_page(
@@ -78,18 +101,42 @@ def pixel_page(
     """
     width, height = size
     if caret is not None:
-        data = bytearray(rgba)
-        x, y, w, h = caret
-        for line in range(max(0, y), min(height, y + h)):
-            start = (line * width + max(0, x)) * 4
-            stop = (line * width + min(width, x + max(1, w))) * 4
-            for at in range(start, stop, 4):
-                data[at : at + 3] = bytes(255 - part for part in data[at : at + 3])
-        rgba = bytes(data)
+        rgba = invert(rgba, size, caret)
     columns = -(-width // cell_size[0])
     rows = -(-height // cell_size[1])
     image = Image(width, height, rgba)
     return Picture(row, column, rows, columns, image, Rect(0, 0, width, height))
+
+
+def invert(rgba: bytes, size: tuple[int, int], caret: Sequence[int]) -> bytes:
+    """``rgba`` with the colours of the rectangle ``caret`` turned over."""
+    width, height = size
+    x, y, w, h = caret
+    right = min(width, x + max(1, w))
+    if right <= max(0, x) or min(height, y + h) <= max(0, y):
+        return rgba
+    data = bytearray(rgba)
+    for line in range(max(0, y), min(height, y + h)):
+        start = (line * width + max(0, x)) * 4
+        stop = (line * width + right) * 4
+        for at in range(start, stop, 4):
+            data[at : at + 3] = bytes(255 - part for part in data[at : at + 3])
+    return bytes(data)
+
+
+def _swaps(
+    shown: list[Picture], pictures: list[Picture]
+) -> tuple[list[Picture], list[Picture]] | None:
+    """What was added and removed, if all of it is animation: new frames over
+    the old ones, which need no clearing."""
+    added = [p for p in pictures if p not in shown]
+    removed = [p for p in shown if p not in pictures]
+    if not all(p.animated for p in added):
+        return None
+    places = {p.place for p in added}
+    if not all(p.place in places for p in removed):
+        return None
+    return added, removed
 
 
 class Graphics:
@@ -117,7 +164,20 @@ class Graphics:
 
     def must_clear(self, pictures: list[Picture]) -> bool:
         """Whether old pixels would stay behind unless the screen is cleared."""
-        return self.protocol != "kitty" and bool(self.shown) and pictures != self.shown
+        if self.protocol == "kitty" or not self.shown or pictures == self.shown:
+            return False
+        return _swaps(self.shown, pictures) is None
+
+    def stale_rows(self, pictures: list[Picture]) -> set[int]:
+        """Rows whose old pixels would show through a new frame."""
+        if self.protocol == "kitty":
+            return set()
+        return {
+            row
+            for picture in pictures
+            if picture.erase and picture not in self.shown
+            for row in range(picture.row, picture.row + picture.rows)
+        }
 
     def draw(
         self, pictures: list[Picture], written: set[int], cleared: bool
@@ -127,15 +187,23 @@ class Graphics:
         out: list[bytes] = []
         if self.protocol == "kitty":
             if pictures != self.shown or cleared:
-                out += self._kitty(pictures)
+                swaps = None if cleared else _swaps(self.shown, pictures)
+                if swaps is None or not self.shown:
+                    out += self._kitty(pictures)
+                else:
+                    out += self._kitty_swap(pictures, *swaps)
         else:
+            drawn: list[Picture] = []
             for picture in pictures:
                 touched = range(picture.row, picture.row + picture.rows)
                 if (
                     cleared
                     or picture not in self.shown
                     or not written.isdisjoint(touched)
+                    # What lies over a picture drawn again goes on top again.
+                    or any(picture.overlaps(under) for under in drawn)
                 ):
+                    drawn.append(picture)
                     data = self._encode(picture)
                     if data:
                         out.append(_at(picture) + data)
@@ -156,29 +224,51 @@ class Graphics:
             number = self._numbers.pop(image)
             out.append(f"\x1b_Ga=d,d=I,i={number},q=2\x1b\\".encode("ascii"))
         for picture in pictures:
-            number = self._numbers.get(picture.image)
-            if number is None:
-                number = self._numbers[picture.image] = self._next
-                self._next = self._next % 0xFFFFFFFF + 1
-                out.append(
-                    encode_kitty(
-                        picture.image, 0, 0, image_id=number, action="transmit"
-                    )
+            out += self._kitty_place(picture)
+        return out
+
+    def _kitty_swap(
+        self,
+        pictures: list[Picture],
+        added: list[Picture],
+        removed: list[Picture],
+    ) -> list[bytes]:
+        """Show the new frames, then delete the old: nothing else moves."""
+        out: list[bytes] = []
+        for picture in added:
+            out += self._kitty_place(picture)
+        used = {picture.image for picture in pictures}
+        for picture in removed:
+            if picture.image in used:
+                continue
+            number = self._numbers.pop(picture.image, None)
+            if number is not None:
+                out.append(f"\x1b_Ga=d,d=I,i={number},q=2\x1b\\".encode("ascii"))
+        return out
+
+    def _kitty_place(self, picture: Picture) -> list[bytes]:
+        out = []
+        number = self._numbers.get(picture.image)
+        if number is None:
+            number = self._numbers[picture.image] = self._next
+            self._next = self._next % 0xFFFFFFFF + 1
+            out.append(
+                encode_kitty(picture.image, 0, 0, image_id=number, action="transmit")
+            )
+        try:
+            out.append(
+                _at(picture)
+                + encode_kitty(
+                    picture.image,
+                    picture.columns,
+                    picture.rows,
+                    source=picture.source,
+                    image_id=number,
+                    action="place",
                 )
-            try:
-                out.append(
-                    _at(picture)
-                    + encode_kitty(
-                        picture.image,
-                        picture.columns,
-                        picture.rows,
-                        source=picture.source,
-                        image_id=number,
-                        action="place",
-                    )
-                )
-            except ValueError:
-                continue  # nothing of the image is in the source
+            )
+        except ValueError:
+            pass  # nothing of the image is in the source
         return out
 
     def _encode(self, picture: Picture) -> bytes:

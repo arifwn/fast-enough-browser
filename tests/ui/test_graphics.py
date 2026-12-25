@@ -190,3 +190,64 @@ def test_a_page_as_pixels_carries_its_caret():
     rgba = page.image.rgba
     black = [i // 4 for i in range(0, len(rgba), 4) if rgba[i] == 0]
     assert black == [y * 8 + 3 for y in range(2, 6)]
+
+
+def frame_of(image, *, erase=False, **place):
+    return Picture(
+        image=image,
+        source=Rect(0, 0, 4, 4),
+        animated=True,
+        erase=erase,
+        **{"row": 1, "column": 2, "rows": 2, "columns": 4, **place},
+    )
+
+
+@pytest.mark.parametrize("protocol", ["sixel", "iterm2"])
+def test_a_new_frame_is_drawn_over_the_old_without_clearing(pty, protocol):
+    screen = screen_on(pty, protocol)
+    base = picture(row=0, column=0, rows=6, columns=20)
+    drawn(pty, screen, [base])
+    first = drawn(pty, screen, [base, frame_of(RED)])
+    second = drawn(pty, screen, [base, frame_of(BLUE)])
+    for output in (first, second):
+        assert b"\x1b[2J" not in output
+        # The frame's picture only: not the one under it.
+        assert b"\x1b[1;1H" not in output
+        assert b"\x1b[2;3H" in output
+    # Without the frames the screen is cleared and drawn again.
+    assert b"\x1b[2J" in drawn(pty, screen, [picture(row=2)])
+    screen.leave()
+
+
+def test_a_picture_over_a_redrawn_one_goes_on_top_again(pty):
+    screen = screen_on(pty, "sixel")
+    base = picture(row=0, column=0, rows=6, columns=20)
+    over = frame_of(RED, row=4, column=8)
+    drawn(pty, screen, [base, over])
+    # A row under the lower picture only is written.
+    output = drawn(pty, screen, [base, over], text="y")
+    assert output.index(b"\x1b[1;1H") < output.rindex(b"\x1b[5;9H")
+    screen.leave()
+
+
+def test_a_transparent_frame_erases_the_last_one(pty):
+    screen = screen_on(pty, "sixel")
+    drawn(pty, screen, [frame_of(RED)])
+    output = drawn(pty, screen, [frame_of(BLUE, erase=True)], text="x")
+    # The rows under it are written again, which wipes their pixels.
+    assert b"\x1b[2;1H" in output
+    assert b"\x1b[1;1H" not in output
+    screen.leave()
+
+
+def test_kitty_places_the_new_frame_before_deleting_the_old(pty):
+    under = Image(4, 4, bytes((0, 255, 0, 255)) * 16)
+    screen = screen_on(pty, "kitty")
+    base = picture(row=0, column=0, rows=6, columns=20, image=under)
+    drawn(pty, screen, [base])
+    drawn(pty, screen, [base, frame_of(RED)])
+    output = drawn(pty, screen, [base, frame_of(BLUE)])
+    assert output.index(b"a=p,i=3") < output.index(b"a=d,d=I,i=2")
+    assert b"a=d,d=a," not in output
+    assert b"i=1," not in output
+    screen.leave()

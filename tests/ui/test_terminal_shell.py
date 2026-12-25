@@ -522,3 +522,85 @@ def test_the_key_during_a_load_reaches_the_new_page(terminal):
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def _states(shell, seconds):
+    """The different screens shown over ``seconds``."""
+    seen = []
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        shell.pty.read()
+        shown = shell.text()
+        if shown not in seen:
+            seen.append(shown)
+        time.sleep(0.02)
+    return seen
+
+
+def _animated_page(tmp_path, make_gif, **options):
+    # Red, then nothing: they differ in every way of drawing cells.
+    (tmp_path / "anim.gif").write_bytes(make_gif(32, 32, [0, 3], delays=30, **options))
+    (tmp_path / "a.html").write_text("<p>Moving<p><img src=anim.gif alt=gif>")
+    return str(tmp_path / "a.html")
+
+
+def test_an_animated_gif_plays_and_pauses(terminal, tmp_path, make_gif):
+    shell = terminal(_animated_page(tmp_path, make_gif), rows=12)
+    shell.wait("Moving")
+    mark = len(shell.pty.data)
+    assert len(_states(shell, 1.5)) >= 2
+    # Steps write the image's rows, not the page again.
+    written = shell.pty.data[mark:]
+    assert written
+    assert b"Moving" not in written
+    assert b"\x1b[2J" not in written
+    shell.keys("a")
+    shell.wait("animations paused")
+    time.sleep(0.5)
+    shell.pty.read()
+    mark = len(shell.pty.data)
+    time.sleep(1.0)
+    shell.pty.read()
+    assert len(shell.pty.data) == mark
+    shell.keys("a")
+    shell.wait("animations resumed")
+    assert len(_states(shell, 1.5)) >= 2
+    shell.quit()
+
+
+def test_an_animation_that_is_over_stops_writing(terminal, tmp_path, make_gif):
+    shell = terminal(_animated_page(tmp_path, make_gif, loops=None), rows=12)
+    shell.wait("Moving")
+    time.sleep(1.5)
+    shell.pty.read()
+    mark = len(shell.pty.data)
+    time.sleep(1.0)
+    shell.pty.read()
+    assert len(shell.pty.data) == mark
+    shell.quit()
+
+
+def test_animation_frames_replace_each_other_in_kitty(terminal, tmp_path, make_gif):
+    shell = terminal(_animated_page(tmp_path, make_gif), replies=b"\x1b_Gi=31;OK\x1b\\")
+    shell.wait("Moving")
+    shell.pty.read_until(b"a=p,i=1,c=4,r=2")
+    # Cell mode: the next frame is placed, then the old one deleted.
+    shell.pty.read_until(b"a=p,i=2,c=4,r=2")
+    shell.pty.read_until(b"a=d,d=I,i=1,")
+    mark = len(shell.pty.data)
+    shell.keys("p")
+    shell.pty.read_until(b"c=60,r=10", start=mark)
+    time.sleep(1.5)
+    shell.pty.read()
+    mark = len(shell.pty.data)
+    time.sleep(1.5)
+    shell.pty.read()
+    written = shell.pty.data[mark:]
+    # Only the cells of the image are sent again: never the page's picture,
+    # and nothing is cleared.
+    assert re.search(rb"a=p,i=\d+,c=[1-6],r=[1-4]", written), written[:500]
+    assert b"c=60,r=10" not in written
+    assert b"\x1b[2J" not in written
+    assert b"a=d,d=a," not in written
+    assert len(written) < 20_000
+    shell.quit()

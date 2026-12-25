@@ -670,6 +670,11 @@ class Screen:
             shown = graphics.visible(pictures, frame.rows, frame.columns)
             if graphics.must_clear(shown):
                 previous = None
+            elif previous is not None and (stale := graphics.stale_rows(shown)):
+                previous = [
+                    None if number in stale else row
+                    for number, row in enumerate(previous)
+                ]
         if previous is None:
             parts.append("\x1b[0m\x1b[2J")
         written: set[int] = set()
