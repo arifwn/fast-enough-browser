@@ -47,7 +47,9 @@ from .images import (
     UnsupportedImageError,
     decode_image,
 )
-from .images.decoder import BUILTIN_MIME_TYPES
+from .images.animation import AnimatedImage, Animations
+from .images.decoder import _DEFAULT_MAX_PIXELS, BUILTIN_MIME_TYPES
+from .images.gif import gif_timing
 from .layout.block import layout_block_tree
 from .paint import paint_box_tree, paint_control_lines
 from .svg import SvgImage, is_svg_bytes, parse_svg_document
@@ -412,6 +414,11 @@ class Page:
     candidate is tried when it fails. An SVG image that no decoder handles is
     listed as unsupported too, but its box takes its natural size.
 
+    An animated GIF shows its first frame until :meth:`Animations.advance` and
+    :meth:`sync_animation` move it on; ``animations`` holds the frames and
+    where each image is, and a page built later with the same object goes on
+    from there.
+
     ``progress`` is told what the page is doing
     (:mod:`fastenough.utils.progress`): ``fetch`` and ``parse-stylesheet``
     while it is built, then ``style``, ``layout``, ``paint``, ``fetch`` and
@@ -421,6 +428,7 @@ class Page:
     """
 
     __slots__ = (
+        "_animation_cache",
         "_author_sheets",
         "_caller_resolver",
         "_container_sizes",
@@ -442,6 +450,7 @@ class Page:
         "_web_enabled",
         "_web_loaded",
         "_web_measurers",
+        "animations",
         "base_url",
         "color_scheme",
         "document",
@@ -468,12 +477,15 @@ class Page:
         image_decoders: Sequence[ImageDecoder] = (),
         progress: Callable[[ProgressEvent], object] | None = None,
         color_scheme: str = "light",
+        animations: Animations | None = None,
     ) -> None:
         if color_scheme not in ("light", "dark"):
             raise ValueError(
                 f'color_scheme must be "light" or "dark", got {color_scheme!r}'
             )
         self.color_scheme = color_scheme
+        self.animations = Animations() if animations is None else animations
+        self._animation_cache: dict[tuple[str, Any], tuple[DisplayList, Any]] = {}
         self.document = document
         self.viewport_width = float(viewport_width)
         self.viewport_height = float(viewport_height)
@@ -587,6 +599,10 @@ class Page:
             return None
         if resolved in self._image_cache:
             return self._image_cache[resolved]
+        animated = self.animations.get(resolved)
+        if animated is not None:
+            self._image_cache[resolved] = animated
+            return animated
 
         return self._fetch_image(resolved)
 
@@ -648,8 +664,85 @@ class Page:
                 if reporter is not None:
                     reporter.check(error)
                 failure = error
+            if type(image) is Image and raw is not None and raw[:3] == b"GIF":
+                image = self._animate(resolved, image, raw, mime_type)
             self._finish_image(resolved, image, failure, work)
             return image
+
+    def _animate(
+        self, url: str, first: Image, data: bytes, mime_type: str | None
+    ) -> Image:
+        """``first``, or the image that can play the frames of ``data``."""
+        timing = gif_timing(data, _DEFAULT_MAX_PIXELS)
+        if timing is None:
+            return first
+        durations, loop_count = timing
+        decoders = self._image_decoders
+
+        def decode(progress: Callable[..., object] | None) -> Any:
+            return decode_image(
+                data,
+                decoders=decoders,
+                mime_type=mime_type,
+                max_frames=len(durations),
+                progress=progress,
+            )
+
+        return self.animations.add(url, first, durations, loop_count, decode)
+
+    def sync_animation(self, image: AnimatedImage) -> bool:
+        """Show the frame of ``image`` that is due. Whether its pixels changed.
+
+        Layout and display lists hold ``image`` itself, so whatever draws them
+        next draws the new frame. An image whose frames do not decode stays
+        as it is and is listed in :attr:`image_errors`.
+        """
+        if image.index == image.shown:
+            return False
+        reporter = self._reporter
+        url = next(
+            (u for u, i in self._image_cache.items() if i is image), "animated image"
+        )
+        with _work(reporter, "decode-image", url) as work:
+            changed = image.sync(
+                None if work is None else work.step,
+                None if reporter is None else reporter.check,
+            )
+            if image.failed is not None:
+                self._report_image_error(url, image.failed)
+        return changed
+
+    def image_regions(self, width: float) -> dict[Image, list[Rect | None]]:
+        """Where the display list of ``width`` draws each animated image, in
+        page coordinates (``None``: anywhere)."""
+        from .backends._animation import image_regions
+
+        display_list = self.display_list(width)
+        key = ("regions", float(width))
+        found = self._animation_cache.get(key)
+        if found is None or found[0] is not display_list:
+            found = (display_list, image_regions(display_list))
+            self._animation_cache[key] = found
+        return found[1]
+
+    def _culled(self, display_list: DisplayList, clip: Rect) -> DisplayList:
+        """The commands of ``display_list`` that can draw inside ``clip``."""
+        from .backends._animation import commands_in
+
+        key = ("culled", clip)
+        found = self._animation_cache.get(key)
+        if found is None or found[0] is not display_list:
+            if len(self._animation_cache) >= 256:
+                self._animation_cache.clear()
+            measurer = self.measurer
+            fonts = (
+                measurer.font_mapping
+                if isinstance(measurer, MatchingMeasurer)
+                else None
+            )
+            found = (display_list, commands_in(display_list, clip, fonts))
+            self._animation_cache[key] = found
+        return found[1]
 
     def _finish_image(
         self,
@@ -1032,6 +1125,7 @@ class Page:
         scale: float = 1.0,
         overlay: Sequence[DisplayCommand] = (),
         clip: Rect | None = None,
+        cull: bool = False,
     ) -> None:
         """Lay out at ``target.width`` and draw onto ``target`` at ``(scroll_x, scroll_y)``.
 
@@ -1040,12 +1134,16 @@ class Page:
         is drawn after the page's own commands, in page coordinates (see
         :func:`~fastenough.renderer.hit.overlay_commands`). With ``clip``, a
         rectangle of page coordinates, only that part of ``target`` is drawn
-        again over what it holds.
+        again over what it holds; ``cull`` first picks, once for each
+        rectangle, the commands that can reach it, so that drawing it again
+        and again (an animation) costs what is in it, not what is on the page.
         """
         if scale <= 0.0:
             raise ValueError(f"scale must be positive, got {scale!r}")
         width = target.width / scale
         dl = self.display_list(width=width)
+        if cull and clip is not None:
+            dl = self._culled(dl, clip)
         offset = (scroll_x, scroll_y)
         if overlay or scale != 1.0:
             commands = [*dl, *overlay]

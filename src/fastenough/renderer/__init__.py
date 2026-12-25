@@ -87,6 +87,9 @@ if TYPE_CHECKING:
     from .hit import HitIndex, HitResult, TextMatch, overlay_commands
     from .images import (
         BUILTIN_DECODERS,
+        DEFAULT_ANIMATION_BUDGET,
+        AnimatedImage,
+        Animations,
         BmpDecoder,
         DecodedImage,
         DecodeRequest,
@@ -107,6 +110,7 @@ if TYPE_CHECKING:
         decode_png,
         decode_webp,
         encode_png,
+        frame_duration,
         scale_image,
         write_png,
     )
@@ -124,7 +128,10 @@ if TYPE_CHECKING:
 
 __all__ = [
     "BUILTIN_DECODERS",
+    "DEFAULT_ANIMATION_BUDGET",
     "DEFAULT_GENERIC_FAMILIES",
+    "AnimatedImage",
+    "Animations",
     "BitmapFontMeasurer",
     "BlockBox",
     "BmpDecoder",
@@ -218,6 +225,7 @@ __all__ = [
     "decode_png",
     "decode_webp",
     "encode_png",
+    "frame_duration",
     "image_urls",
     "overlay_commands",
     "parse_truetype",
@@ -323,6 +331,10 @@ _ENGINE = {
     "WebFontSource": "fonts.web",
     "WebpDecoder": "images",
     "decode_bmp": "images",
+    "DEFAULT_ANIMATION_BUDGET": "images",
+    "AnimatedImage": "images",
+    "Animations": "images",
+    "frame_duration": "images",
     "decode_gif": "images",
     "decode_image": "images",
     "decode_jpeg": "images",

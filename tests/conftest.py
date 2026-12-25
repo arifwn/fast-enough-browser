@@ -78,3 +78,56 @@ def every_report(monkeypatch):
     """Send a ``step`` at every look at the clock, and look after every unit."""
     monkeypatch.setattr(progress_module, "_INTERVAL", 0.0)
     monkeypatch.setattr(progress_module, "_STRIDE_LIMIT", 1)
+
+
+def _gif_pixels(indices: list[int]) -> bytes:
+    """``indices`` (0 to 3) as GIF image data: a clear code before every other
+    pixel keeps every code three bits wide."""
+    codes: list[int] = []
+    for position, index in enumerate(indices):
+        if position % 2 == 0:
+            codes.append(4)
+        codes.append(index)
+    codes.append(5)
+    bits = sum(code << (3 * n) for n, code in enumerate(codes))
+    data = bits.to_bytes((3 * len(codes) + 7) // 8, "little")
+    blocks = b"".join(
+        bytes((len(data[i : i + 255]),)) + data[i : i + 255]
+        for i in range(0, len(data), 255)
+    )
+    return b"\x02" + blocks + b"\x00"
+
+
+@pytest.fixture
+def make_gif():
+    """Build a GIF: ``make_gif(width, height, frames, delays=10, loops=0)``.
+
+    Each frame is a colour number or a list of one per pixel: 0 red, 1 green,
+    2 blue, 3 transparent. ``delays`` are centiseconds; ``loops`` is the
+    NETSCAPE repeat count, ``None`` for no such extension.
+    """
+
+    def build(width, height, frames, delays=10, loops=0, disposal=2):
+        if isinstance(delays, int):
+            delays = [delays] * len(frames)
+        header = b"GIF89a" + width.to_bytes(2, "little")
+        header += height.to_bytes(2, "little") + b"\x81\x00\x00"
+        parts = [header, bytes((255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0))]
+        if loops is not None:
+            parts.append(
+                b"!\xff\x0bNETSCAPE2.0\x03\x01" + loops.to_bytes(2, "little") + b"\x00"
+            )
+        for frame, delay in zip(frames, delays, strict=True):
+            indices = [frame] * (width * height) if isinstance(frame, int) else frame
+            parts.append(
+                b"!\xf9\x04"
+                + bytes((disposal << 2 | 1,))
+                + delay.to_bytes(2, "little")
+                + b"\x03\x00"
+            )
+            parts.append(b",\x00\x00\x00\x00" + header[6:10] + b"\x00")
+            parts.append(_gif_pixels(indices))
+        parts.append(b";")
+        return b"".join(parts)
+
+    return build

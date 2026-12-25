@@ -14,7 +14,7 @@ from typing import Any
 
 from .colors import DEPTHS, nearest_16, nearest_256
 from .geometry import Rect
-from .images import Image
+from .images import AnimatedImage, Image
 from .terminal_safe import safe_text, safe_url
 
 __all__ = [
@@ -61,6 +61,42 @@ class ImagePlacement:
     columns: int
     image: Image
     source: Rect
+
+
+@dataclass(slots=True)
+class AnimatedCells:
+    """The cells an animated image was drawn into, to draw its next frame
+    without drawing the page (:func:`~.backends.text.refresh_animated_cells`).
+
+    ``cells`` are the objects the image wrote, by row of its window; one that
+    something drew over since is no longer in the grid and stays untouched.
+    ``under`` are the backgrounds the image was drawn over.
+    """
+
+    image: AnimatedImage
+    row: int
+    column: int
+    full: tuple[int, int]
+    window: tuple[int, int, int, int]
+    method: str
+    link: str | None
+    under: list[list[tuple[int, int, int] | None]]
+    cells: list[list[Cell]]
+    shown: int
+
+
+def _cell_data(cell: Cell, link: int) -> list[Any]:
+    return [
+        cell.char,
+        None if cell.fg is None else list(cell.fg),
+        None if cell.bg is None else list(cell.bg),
+        cell.bold
+        | cell.italic << 1
+        | cell.underline << 2
+        | cell.strike << 3
+        | cell.reverse << 4,
+        link,
+    ]
 
 
 def _cell_is_trimmable_space(cell: Cell, use_color: bool) -> bool:
@@ -213,6 +249,7 @@ class TextGrid:
     __slots__ = (
         "_cell_link_keys",
         "_link_urls",
+        "animated",
         "canvas",
         "columns",
         "control_areas",
@@ -248,6 +285,15 @@ class TextGrid:
         # ``TextBackend`` fills it, to write one field again without drawing
         # the page.
         self.control_areas: dict[int, tuple[int, int, int, int, int, int]] = {}
+        # The animated images drawn as cells, filled by ``TextBackend``.
+        self.animated: list[AnimatedCells] = []
+
+    def cell_data(self, row: int, column: int) -> list[Any]:
+        """One cell as :meth:`to_data` gives it."""
+        cell = self.rows[row][column]
+        keys = self._cell_link_keys
+        row_keys = keys[row] if keys else ()
+        return _cell_data(cell, row_keys[column] if column < len(row_keys) else 0)
 
     def to_data(self, start: int = 0, stop: int | None = None) -> dict[str, Any]:
         """The rows ``start`` to ``stop`` as plain data (without the images).
@@ -266,17 +312,7 @@ class TextGrid:
             row_keys = keys[index] if keys else ()
             rows.append(
                 [
-                    [
-                        cell.char,
-                        None if cell.fg is None else list(cell.fg),
-                        None if cell.bg is None else list(cell.bg),
-                        cell.bold
-                        | cell.italic << 1
-                        | cell.underline << 2
-                        | cell.strike << 3
-                        | cell.reverse << 4,
-                        row_keys[column] if column < len(row_keys) else 0,
-                    ]
+                    _cell_data(cell, row_keys[column] if column < len(row_keys) else 0)
                     for column, cell in enumerate(row)
                 ]
             )

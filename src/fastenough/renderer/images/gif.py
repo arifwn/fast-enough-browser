@@ -97,6 +97,19 @@ def decode_gif(
     return DecodedImage(_composite(data, width, height, frames, report), loop_count)
 
 
+def gif_timing(data: bytes, max_pixels: int) -> tuple[list[int], int] | None:
+    """The delays of an animated GIF in milliseconds and its play count, from
+    the blocks alone: nothing is decompressed. ``None`` for a still or broken
+    file, or one over ``max_pixels``."""
+    try:
+        _, _, frames, loop_count = _parse(data, max_pixels, None)
+    except ImageDecodeError:
+        return None
+    if len(frames) < 2:
+        return None
+    return [frame.control.delay * 10 for frame in frames], loop_count
+
+
 def _parse(
     data: bytes, max_pixels: int, max_frames: int | None
 ) -> tuple[int, int, list[_Frame], int]:

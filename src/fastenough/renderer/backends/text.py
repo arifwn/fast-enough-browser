@@ -12,7 +12,7 @@ are drawn across their content box using ``─`` (or ``-`` when ``ascii=True``).
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from fastenough.css import values
@@ -41,7 +41,15 @@ from ..boxes import (
 from ..display_list import color_to_rgba
 from ..fonts.metrics import CellMeasurer, char_cell_width
 from ..geometry import Rect
-from ..grid import DEFAULT_CELL, Cell, ImagePlacement, TextGrid, reverse_cells
+from ..grid import (
+    DEFAULT_CELL,
+    AnimatedCells,
+    Cell,
+    ImagePlacement,
+    TextGrid,
+    reverse_cells,
+)
+from ..images import AnimatedImage
 from ..layout.replaced import compute_image_draw_rect
 from ..layout.text import split_clusters, text_spacing
 from ..page import Page, _work
@@ -1047,6 +1055,7 @@ class TextBackend:
         link_urls: dict[int, str] = {}
         link_key_map: dict[int, int] = {}
         placements: list[ImagePlacement] = []
+        animated: list[AnimatedCells] = []
         image_budget = _CellBudget(self.max_image_cells)
         pixel_budget = PixelBudget(self.max_image_pixels)
         svg_rasters = SvgRasters(pixel_budget, work)
@@ -1168,6 +1177,10 @@ class TextBackend:
             sy = image.height / full_rows
             source = Rect(off_c * sx, off_r * sy, vis_cols * sx, vis_rows * sy)
             placements.append(ImagePlacement(r0, c0, vis_rows, vis_cols, image, source))
+            animating = isinstance(image, AnimatedImage) and art_method not in (
+                "alt",
+                "none",
+            )
             for rr in range(r0, r1):
                 touched_rows[rr] = 1
             # Art costs far more per cell than text: draw at most the image
@@ -1191,6 +1204,11 @@ class TextBackend:
                 window=(off_c, off_r, vis_cols, art_rows_n),
                 tick=None if work is None else work.step,
             )
+            if animating:
+                under = [
+                    [rows[r0 + dr][c0 + dc].bg for dc in range(len(art_row))]
+                    for dr, art_row in enumerate(art_rows)
+                ]
             for dr, art_row in enumerate(art_rows):
                 rr = r0 + dr
                 grid_row = rows[rr]
@@ -1210,6 +1228,24 @@ class TextBackend:
                         cell.link,
                     )
                     key_row[cc] = lkey
+            if animating:
+                animated.append(
+                    AnimatedCells(
+                        image,
+                        r0,
+                        c0,
+                        (full_cols, full_rows),
+                        (c0 - fc0, r0 - fr0, vis_cols, art_rows_n),
+                        art_method,
+                        lurl,
+                        under,
+                        [
+                            rows[r0 + dr][c0 : c0 + vis_cols]
+                            for dr in range(len(art_rows))
+                        ],
+                        image.shown,
+                    )
+                )
 
         def _intersect_cell_clip(
             clip: tuple[int, int, int, int], box: BlockBox
@@ -2412,7 +2448,66 @@ class TextBackend:
             images=placements,
         )
         grid.control_areas = control_areas
+        grid.animated = animated
         return grid
+
+
+def refresh_animated_cells(
+    grid: TextGrid,
+    record: AnimatedCells,
+    tick: Callable[..., object] | None = None,
+) -> list[tuple[int, int, int]]:
+    """Draw the frame ``record.image`` shows now into the cells it wrote.
+
+    Returns the runs of cells that changed, as ``(row, column, length)``.
+    """
+    image = record.image
+    if record.shown == image.shown:
+        return []
+    record.shown = image.shown
+    art = render_image_cells(
+        image,
+        *record.full,
+        method=record.method,
+        background=None,
+        color=True,
+        link=record.link,
+        window=record.window,
+        tick=tick,
+    )
+    changed = []
+    for dr, art_row in enumerate(art):
+        row = record.row + dr
+        grid_row = grid.rows[row]
+        written = record.cells[dr]
+        start = None
+        for dc, cell in enumerate(art_row):
+            column = record.column + dc
+            fresh = None
+            if column < len(grid_row) and grid_row[column] is written[dc]:
+                old = written[dc]
+                fresh = Cell(
+                    cell.char,
+                    cell.fg,
+                    cell.bg if cell.bg is not None else record.under[dr][dc],
+                    cell.bold,
+                    cell.italic,
+                    cell.underline,
+                    cell.strike,
+                    cell.link,
+                )
+                if fresh == old:
+                    fresh = None
+                else:
+                    grid_row[column] = written[dc] = fresh
+            if fresh is not None and start is None:
+                start = column
+            elif fresh is None and start is not None:
+                changed.append((row, start, column - start))
+                start = None
+        if start is not None:
+            changed.append((row, start, record.column + len(art_row) - start))
+    return changed
 
 
 def edit_grid_control(grid: TextGrid, box: ControlBox, measurer: CellMeasurer) -> bool:

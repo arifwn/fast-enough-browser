@@ -1,0 +1,142 @@
+"""Finding, in a display list, what has to be drawn again for an animation."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from ..display_list import (
+    DisplayList,
+    DrawBorder,
+    DrawGradient,
+    DrawImage,
+    DrawLine,
+    DrawPath,
+    DrawShadow,
+    DrawText,
+    DrawTextClip,
+    DrawTiledImage,
+    FillRect,
+    PopClip,
+    PopGroup,
+    PopPathClip,
+    PopTransform,
+    PushClip,
+    PushGroup,
+    PushPathClip,
+    PushTransform,
+)
+from ..fonts.truetype import VectorFont
+from ..geometry import Rect
+from ..images import AnimatedImage, Image
+from ..vector import Transform
+from .raster import _command_bounds
+
+__all__ = ["commands_in", "image_regions"]
+
+# Commands that only draw, so one that cannot reach a rectangle can be left out.
+_DRAWING = frozenset(
+    {
+        DrawBorder,
+        DrawGradient,
+        DrawImage,
+        DrawLine,
+        DrawPath,
+        DrawShadow,
+        DrawText,
+        DrawTextClip,
+        DrawTiledImage,
+        FillRect,
+    }
+)
+_PUSH = frozenset({PushClip, PushGroup, PushPathClip, PushTransform})
+_POP = frozenset({PopClip, PopGroup, PopPathClip, PopTransform})
+
+
+def _mapped(matrix: Transform, rect: Rect) -> Rect:
+    """The box around ``rect`` under ``matrix``."""
+    xs, ys = [], []
+    for x, y in (
+        (rect.x, rect.y),
+        (rect.right, rect.y),
+        (rect.x, rect.bottom),
+        (rect.right, rect.bottom),
+    ):
+        xs.append(matrix.a * x + matrix.c * y + matrix.e)
+        ys.append(matrix.b * x + matrix.d * y + matrix.f)
+    return Rect(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+
+
+def image_regions(display_list: DisplayList) -> dict[Image, list[Rect | None]]:
+    """The page rectangles where each :class:`AnimatedImage` is drawn
+    (``None``: a background that may be anywhere)."""
+    found: dict[Image, list[Rect | None]] = {}
+    matrices: list[Transform] = []
+    for command in display_list:
+        kind = type(command)
+        if kind is PushTransform:
+            matrices.append(
+                matrices[-1] @ command.matrix if matrices else command.matrix
+            )
+        elif kind is PopTransform:
+            if matrices:
+                matrices.pop()
+        elif (kind is DrawImage or kind is DrawTiledImage) and isinstance(
+            command.image, AnimatedImage
+        ):
+            if kind is DrawImage:
+                rect = command.rect
+                if command.clip_rect is not None:
+                    clip = command.clip_rect
+                    x, y = max(rect.x, clip.x), max(rect.y, clip.y)
+                    rect = Rect(
+                        x,
+                        y,
+                        max(0.0, min(rect.right, clip.right) - x),
+                        max(0.0, min(rect.bottom, clip.bottom) - y),
+                    )
+            else:
+                rect = command.clip_rect
+            if rect is not None and matrices:
+                rect = _mapped(matrices[-1], rect)
+            found.setdefault(command.image, []).append(rect)
+    return found
+
+
+def commands_in(
+    display_list: DisplayList,
+    clip: Rect,
+    fonts: Mapping[str, VectorFont] | None = None,
+) -> DisplayList:
+    """``display_list`` without the commands that cannot draw inside ``clip``.
+
+    Whatever is under a transform is kept: its bounds are not in page
+    coordinates.
+    """
+    kept: list = []
+    # Where each open scope begins in ``kept``, and whether it is a transform.
+    scopes: list[tuple[int, bool]] = []
+    turned = 0
+    for command in display_list:
+        kind = type(command)
+        if kind in _PUSH:
+            scopes.append((len(kept), kind is PushTransform))
+            turned += kind is PushTransform
+        elif kind in _POP:
+            if scopes:
+                start, transform = scopes.pop()
+                turned -= transform
+                if len(kept) == start + 1:
+                    # A scope with nothing left in it.
+                    kept.pop()
+                    continue
+        elif not turned and kind in _DRAWING:
+            bounds = _command_bounds(command, fonts)
+            if bounds is not None and (
+                bounds[0] >= clip.right
+                or bounds[2] <= clip.x
+                or bounds[1] >= clip.bottom
+                or bounds[3] <= clip.y
+            ):
+                continue
+        kept.append(command)
+    return DisplayList(kept)

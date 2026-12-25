@@ -15,6 +15,9 @@ from __future__ import annotations
 
 __all__ = [
     "BUILTIN_DECODERS",
+    "DEFAULT_ANIMATION_BUDGET",
+    "AnimatedImage",
+    "Animations",
     "BmpDecoder",
     "DecodeRequest",
     "DecodedImage",
@@ -35,6 +38,7 @@ __all__ = [
     "decode_png",
     "decode_webp",
     "encode_png",
+    "frame_duration",
     "scale_image",
     "write_png",
 ]
@@ -86,6 +90,12 @@ class Image:
         return f"Image({self._width}x{self._height})"
 
 
+from .animation import (
+    DEFAULT_ANIMATION_BUDGET,
+    AnimatedImage,
+    Animations,
+    frame_duration,
+)
 from .bmp import decode_bmp
 from .decoder import (
     BUILTIN_DECODERS,
