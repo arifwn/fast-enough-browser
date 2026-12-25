@@ -327,6 +327,16 @@ METHODS: dict[str, Method] = {
     "scroll_position": Method((), _SCROLL),
     "restore_scroll": Method(_POINT, Null()),
     "go_to": Method((_p("url", _URL),), Null()),
+    "update_elements": Method(
+        (
+            _p(
+                "changes",
+                List(Tup(Str(100), Str(100), Opt(_TEXT)), 1000),
+                (),
+            ),
+        ),
+        REACTION,
+    ),
     "scroll_to": Method(_POINT, REACTION),
     "scroll_by": Method((_p("dx", _COORDINATE), _p("dy", _COORDINATE)), REACTION),
     "pointer_down": Method((*_POINT, _CELLS), REACTION),

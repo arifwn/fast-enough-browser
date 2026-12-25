@@ -43,6 +43,7 @@ fbrowse = "fastenough:execute_from_command_line"
 android = "fastenough.ui.shells.android"
 macos = "fastenough.ui.shells.macos"
 terminal = "fastenough.ui.shells.terminal"
+wayland = "fastenough.ui.shells.wayland"
 windows = "fastenough.ui.shells.windows"
 
 [tool.setuptools.dynamic]
@@ -53,7 +54,7 @@ where = ["src"]
 include = ["fastenough*"]
 
 [tool.setuptools.package-data]
-fastenough = ["py.typed", "css/data/default_css/*.css", "renderer/fonts/data/*.bdf.gz", "net/data/*.gz", "ui/wayland/data/*.gz"]
+fastenough = ["py.typed", "css/data/default_css/*.css", "renderer/fonts/data/*.bdf.gz", "net/data/*.gz", "ui/wayland/data/*.gz", "ui/wayland/data/*.html"]
 
 [dependency-groups]
 test = ["pytest==9.2.0", "pytest-xdist==3.9.0"]

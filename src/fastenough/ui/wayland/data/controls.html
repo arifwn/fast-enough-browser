@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Browser controls</title>
+<!--
+The window's title bar, buttons and address field, drawn by fastenough in a
+process of its own. The shell composes parts of this document into the window:
+the bar (the top 46px), the status bubble, the find bar and the option list,
+each at a fixed place here. A link to "fastenough:NAME" is a command.
+The page's background is a colour the shell looks for to measure the bubble.
+-->
+<style>
+html { background: #010203; }
+body { margin: 0; color: #2e2e32; font: 14px/20px Cantarell, "Adwaita Sans", sans-serif; }
+[hidden] { display: none !important; }
+#bar {
+  position: absolute; top: 0; left: 0; right: 0; height: 46px;
+  box-sizing: border-box; display: flex; align-items: center; gap: 4px;
+  padding: 0 6px; background: #ebebed; border-bottom: 1px solid #d5d5d8;
+}
+.button {
+  display: flex; flex: none; width: 34px; height: 34px; border-radius: 8px;
+  align-items: center; justify-content: center; color: inherit;
+}
+.button:not([href]) { opacity: 0.3; }
+.button svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.round svg { border-radius: 12px; background: #dcdcdf; }
+input {
+  flex: 1; min-width: 0; height: 32px; box-sizing: border-box; margin: 0;
+  border: 0; border-radius: 8px; padding: 0 10px; font: inherit;
+  color: inherit; background: #dededf;
+}
+input[data-selected] { background: #bcd6f7; }
+#status {
+  position: absolute; top: 46px; left: 0; height: 22px; max-width: 70%;
+  box-sizing: border-box; overflow: hidden; white-space: nowrap;
+  text-overflow: ellipsis; padding: 0 8px; border: 1px solid #c0c0c4;
+  background: #fafafb; font-size: 12px; line-height: 20px;
+}
+#find {
+  position: absolute; top: 68px; left: 0; width: 360px; height: 44px;
+  box-sizing: border-box; display: flex; align-items: center; gap: 2px;
+  padding: 0 6px; background: #ebebed; border: 1px solid #c0c0c4;
+}
+#count { flex: none; min-width: 40px; text-align: center; font-size: 12px; }
+#list {
+  position: absolute; top: 112px; left: 0; width: 320px;
+  background: #fafafb; box-shadow: inset 0 0 0 1px #c0c0c4;
+}
+.item {
+  display: block; height: 26px; line-height: 26px; padding: 0 10px;
+  overflow: hidden; white-space: pre; color: inherit; text-decoration: none;
+}
+.item[data-selected] { background: #3584e4; color: #fff; }
+.item[data-disabled] { opacity: 0.4; }
+@media (prefers-color-scheme: dark) {
+  body { color: #fff; }
+  #bar, #find { background: #2e2e32; border-color: #1b1b1f; }
+  input { background: #45454a; }
+  input[data-selected] { background: #24508a; }
+  .round svg { background: #47474c; }
+  #status, #list { background: #36363a; }
+  #status { border-color: #55555a; }
+}
+</style>
+<div id="bar">
+  <a id="back" class="button" title="Back"><svg width="16" height="16"><path d="M10 3 5 8l5 5"/></svg></a>
+  <a id="forward" class="button" title="Forward"><svg width="16" height="16"><path d="M6 3l5 5-5 5"/></svg></a>
+  <a id="reload" class="button" href="fastenough:reload" title="Reload"><svg width="16" height="16"><path d="M13 8a5 5 0 1 1-1.5-3.5M12 1.5v3.5H8.500"/></svg></a>
+  <a id="stop" class="button" href="fastenough:stop" title="Stop" hidden><svg width="16" height="16"><path d="M4 4l8 8M12 4l-8 8"/></svg></a>
+  <input id="address" type="text" aria-label="Address" placeholder="Enter an address">
+  <a id="maximize" class="button round" href="fastenough:maximize" title="Maximize"><svg width="24" height="24"><path d="M8 8h8v8H8z"/></svg></a>
+  <a id="close" class="button round" href="fastenough:close" title="Close"><svg width="24" height="24"><path d="M8 8l8 8M16 8l-8 8"/></svg></a>
+</div>
+<div id="status" hidden></div>
+<div id="find" hidden>
+  <input id="query" type="text" aria-label="Find in page" placeholder="Find in page">
+  <span id="count"></span>
+  <a class="button" href="fastenough:find-previous" title="Previous"><svg width="16" height="16"><path d="M3 10l5-5 5 5"/></svg></a>
+  <a class="button" href="fastenough:find-next" title="Next"><svg width="16" height="16"><path d="M3 6l5 5 5-5"/></svg></a>
+  <a class="button" href="fastenough:find-close" title="Close"><svg width="16" height="16"><path d="M4 4l8 8M12 4l-8 8"/></svg></a>
+</div>
+<div id="list" hidden>
+  <a class="item" id="item0" href="fastenough:choose?0"></a>
+  <a class="item" id="item1" href="fastenough:choose?1"></a>
+  <a class="item" id="item2" href="fastenough:choose?2"></a>
+  <a class="item" id="item3" href="fastenough:choose?3"></a>
+  <a class="item" id="item4" href="fastenough:choose?4"></a>
+  <a class="item" id="item5" href="fastenough:choose?5"></a>
+  <a class="item" id="item6" href="fastenough:choose?6"></a>
+  <a class="item" id="item7" href="fastenough:choose?7"></a>
+  <a class="item" id="item8" href="fastenough:choose?8"></a>
+  <a class="item" id="item9" href="fastenough:choose?9"></a>
+</div>

@@ -951,6 +951,52 @@ class PageSession:
         self.url = url
         self._fragment = urldefrag(url).fragment
 
+    def update_elements(self, changes: Sequence[Sequence[Any]] = ()) -> dict[str, Any]:
+        """Set what elements show, for a front end that owns the document.
+
+        ``changes`` are ``(id, name, value)``. ``name`` ``"#text"`` replaces the
+        element's content with the text ``value``, ``"#value"`` sets a text
+        field's value (the caret at its end), ``"#focus"`` focuses the element
+        and ``"#blur"`` drops the focus, and any other name is an attribute,
+        removed when ``value`` is ``None``. An unknown id is skipped. Text is
+        never parsed as markup.
+        """
+        dirty = edited = False
+        wanted = {change[0] for change in changes}
+        found: dict[str, Any] = {}
+        for element in _elements(self.document):
+            identifier = element.get_attribute("id")
+            if identifier in wanted:
+                found.setdefault(identifier, element)
+        for identifier, name, value in changes:
+            element = found.get(identifier)
+            if name == "#blur":
+                dirty |= self._focus is not None
+                self._set_focus(None)
+            elif element is None:
+                continue
+            elif name == "#focus":
+                dirty |= self._focus is not element
+                self._set_focus(element)
+            elif name == "#value":
+                if _text_field(element):
+                    forms.set_user_value(element, value or "")
+                    self._carets[id(element)] = len(value or "")
+                    self._edited(element)
+                    edited = True
+            elif name == "#text":
+                element.text_content = value or ""
+                self._dirty()
+                dirty = True
+            else:
+                if value is None:
+                    element.remove_attribute(name)
+                else:
+                    element.set_attribute(name, value)
+                self._dirty()
+                dirty = True
+        return self._reaction(changed=dirty or edited)
+
     # Input
 
     def scroll_to(self, x: float, y: float) -> dict[str, Any]:

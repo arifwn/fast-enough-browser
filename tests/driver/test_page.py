@@ -403,6 +403,7 @@ def test_every_public_result_is_plain_data():
         "restore_scroll": (0, 0),
         "go_to": (URL + "#a",),
         "set_color_scheme": ("dark",),
+        "update_elements": ([["a", "#text", "x"]],),
         "advance_animations": (100,),
     }
     public = {
@@ -480,3 +481,30 @@ def test_the_request_names_the_target(head, attribute, target):
 def test_a_form_with_a_target_submits_here():
     page = session("<form action=/s target=_blank><button>Send</button></form>")
     assert click(page, "Send")["navigate"]["target"] is None
+
+
+def test_update_elements_sets_text_values_attributes_and_focus():
+    page = PageSession(
+        URL,
+        body=b"<!doctype html><p id=p>old</p><input id=i><a id=a href=x>a</a><b id=h hidden>",
+        headers=[("Content-Type", "text/html")],
+    )
+    reaction = page.update_elements(
+        [
+            ["p", "#text", "<b>not markup</b>"],
+            ["i", "#value", "typed"],
+            ["i", "#focus", None],
+            ["a", "href", None],
+            ["h", "hidden", None],
+            ["nothing", "#text", "skipped"],
+        ]
+    )
+    assert reaction["changed"]
+    assert reaction["focus"]["value"] == "typed"
+    assert reaction["focus"]["caret"] == 5
+    assert "<b>not markup</b>" in text_of(page)
+    assert page.document.query_selector("#p").children == []
+    assert not page.document.query_selector("#a").has_attribute("href")
+    assert not page.document.query_selector("#h").has_attribute("hidden")
+    assert page.update_elements([["i", "#blur", None]])["focus"] is None
+    assert not page.update_elements([])["changed"]

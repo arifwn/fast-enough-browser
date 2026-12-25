@@ -431,9 +431,9 @@ class Seat:
                 latched=self._mods_latched,
                 locked=self._mods_locked,
             )
-            ks, text, ks_name, eff_group = res.keysym, res.text, res.name, res.group
+            ks, text, eff_group = res.keysym, res.text, res.group
         else:
-            ks, text, ks_name, eff_group = 0, "", None, self._group
+            ks, text, eff_group = 0, "", self._group
         ev = KeyEvent(
             surface_oid=self._kb_focus_surface_oid,
             serial=serial,
@@ -443,7 +443,7 @@ class Seat:
             repeated=(state == 2),
             keysym=ks,
             text=text,
-            keysym_name=ks_name if ks_name is not None else keysym_name(ks),
+            keysym_name=keysym_name(ks),
             group=eff_group,
             mods_depressed=self._mods_depressed,
             mods_latched=self._mods_latched,

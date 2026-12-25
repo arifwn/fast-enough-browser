@@ -169,11 +169,28 @@ def test_driver_halves():
 def test_ui_and_browser_load_no_engine():
     code = (
         "import sys, fastenough.browser, fastenough.ui,"
-        " fastenough.ui.wayland, fastenough.ui.wayland.demo\n"
+        " fastenough.ui.wayland, fastenough.ui.wayland.demo,"
+        " fastenough.ui.shells.wayland\n"
         "print([m for m in sys.modules if m.split('.')[:2] in"
         " (['fastenough', 'dom'], ['fastenough', 'css'],"
         " ['fastenough', 'driver'], ['fastenough', 'net'],"
         " ['fastenough', 'renderer'])])"
+    )
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True
+    )
+    assert done.stdout.strip() == "[]"
+
+
+def test_the_window_browser_loads_no_engine():
+    code = (
+        "import sys, fastenough.ui.shells.wayland, fastenough.ui.wayland.browser,"
+        " fastenough.ui.dump\n"
+        "parts = [m.split('.') for m in sys.modules if m.startswith('fastenough.')]\n"
+        "print(sorted('.'.join(p) for p in parts if p[1] in ('css', 'dom')"
+        " or p[1] == 'renderer' and len(p) > 2 and p[2] in"
+        " ('layout', 'boxes', 'page', 'paint')"
+        " or p[1:] == ['driver', 'page']))"
     )
     done = subprocess.run(
         [sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True

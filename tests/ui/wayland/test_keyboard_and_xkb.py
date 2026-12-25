@@ -281,6 +281,7 @@ def test_wl_keyboard_events_modifiers_and_key_repeat(display_factory) -> None:
 
         assert len(events) == 1
         assert events[0].text == "'"
+        assert events[0].keysym_name == "apostrophe"  # not the key's name, AD01
         assert events[0].group == 1
         assert not events[0].repeated
 
