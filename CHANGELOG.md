@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tools/render.py` renders web URLs.
 - Text mode (the terminal shell, `--dump`) draws SVG images and CSS background images, which used to show as `[alt]` or nothing.
 - `utils.data_url`, the Fetch Standard's `data:` URL processor.
+- **Animated GIFs** play in the terminal shell, in text and pixel mode, with Chrome's timing; `a` pauses them. `renderer.Animations`, `PageSession.advance_animations`.
 
 ### Changed
 

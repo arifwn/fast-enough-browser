@@ -94,6 +94,8 @@ Wikipedia article on Python one typed character takes 6 to 9 ms in cells
 presses before a frame cost one rebuild). Keeping parsed sheets and decoded
 images across a rebuild is later work.
 
+**Animated images.** `advance_animations(elapsed_ms)` is how time reaches the page; the caller owns the clock. It returns `changed`, `next_ms` (when the next frame of an image in the view of the last frame is due, `None` when nothing there animates) and only what changed in that view: for a pixel frame `patches` (`x`, `y`, `width`, `height` in frame pixels and `rgba`), for a cell frame the changed runs of cells (`rows`, placed by `segments`) and, with `graphics`, the changed `images` of the frame by index. No frame call is needed after it; `frame_pixels` and `frame_cells` draw the current frames. An image starts when a frame first shows it. One out of view is only counted on: not decoded, not drawn, not in `next_ms`. The session owns the `renderer.Animations`, so a rebuilt page goes on where it was. On a saved Wikipedia article (1 MB of HTML, 1400 rows of 160 columns) with a 100x100 GIF, a step in an engine process takes 6 ms in cells and 1.2 ms in pixels (1280x800), against 10 ms and 40 ms for drawing the view again after a scroll; the first step, which decodes the frames, takes 62 and 24 ms.
+
 ## The navigator: `driver.navigator.Navigator`
 
 `Navigator(session, page_factory, check=None, downloads=None, save=True,

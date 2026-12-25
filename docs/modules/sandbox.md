@@ -141,6 +141,7 @@ bulk travels as raw bytes, which cost about their own size.
 | Raw bytes, `frame_cells` | 24 MiB |
 | Raw bytes, `frame_pixels` | 16 MiB and the pixels asked for (`max_height` for a full page) |
 | Raw bytes, `frame_cells(graphics=True)` and the most anything gets | 464 MiB |
+| Raw bytes, `advance_animations` | those of the last frame asked for |
 
 The raw bytes allowed grow by twice the URL and body that were sent to the
 engine, since URLs and links of the document come back. Messages to the engine

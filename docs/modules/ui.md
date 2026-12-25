@@ -158,12 +158,14 @@ Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `fasteno
 | Shift+drag | select text with the terminal |
 | `p` | text or pixels, where the terminal shows images |
 | `d` | switch between the light and dark color scheme, for this page and the following ones, without loading again |
+| `a` | pause and resume animations |
 | `?`, F1 | the list of keys |
 | Ctrl+Z / `q` | stop (`fg` comes back) / quit |
 
 While a text field has the focus, keys type into it, with the terminal's cursor as the caret; Tab or Escape leaves it. A `<select>` opens a pop-up list. The wheel and the scroll bar scroll.
 
 - **Images**, SVG and CSS background images included (`renderer.md`, "Images in text mode"), are drawn in character cells, or with the kitty, iTerm2 or sixel protocol where detected. kitty keeps an image once sent; sixel and iTerm2 images are drawn again when text under them changes, and the screen is cleared when they move. **Pixel mode** shows the page as `RasterBackend` paints it, at a scale of the cell height over 16, with the two bars still text.
+- **Animated GIFs** play. A one-shot timer gives the engine the time that passed (`advance_animations`) and the shell repaints what came back: in text mode the changed cells, in pixel mode cell-aligned patches over the page's picture, which the terminal keeps. At most ten steps a second, and no sooner than four times what the last one took, so keys come first. The timer stops when nothing in view animates, while help or a list is open and while paused; time spent suspended does not count. Escape during the decoding of a long GIF stops it and pauses. With kitty a new frame is placed before the old image is deleted; sixel and iTerm2 draw it over the old one (the rows are written again first when the frame has transparency). Not tried in a real kitty, iTerm2 or sixel window, only against what is written to a pseudo-terminal.
 - **Sandbox.** Pages run in locked engine processes (`sandbox.SandboxPages`, one per page), as with `--dump`. Where the lock is not sufficient, everything but `about:` is refused, with a message in the page area, unless `--no-sandbox` is given; that runs pages in the shell's process, and the address bar then says `unsandboxed`. Starting the first engine costs about half a second before the screen appears.
 - **Long loads.** Fetches run on the navigator's threads. Parsing, styling and layout still run in the shell's process, so the loop cannot turn meanwhile: the page's progress callback repaints the status line and reads the terminal, and Escape, Ctrl+C or `q` raise `ProgressCancelled` there (at most every 0.1 s, at the engine's next report). A frame stopped this way is not tried again until something asks for it. This changes when the navigator drives the engine process asynchronously.
 - Downloads are saved as the navigator saves them and named in the status bar.
