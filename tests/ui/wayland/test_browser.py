@@ -106,6 +106,7 @@ class Screen(FakeCompositor):
         self.moves = 0
         self.resizes: list[int] = []
         self.maximized = 0
+        self.minimized = 0
         self.fraction = 0
         self.serial = 100
 
@@ -141,6 +142,8 @@ class Screen(FakeCompositor):
             self.resizes.append(args[2])
         elif request.oid == self.toplevel and name == "set_maximized":
             self.maximized += 1
+        elif request.oid == self.toplevel and name == "set_minimized":
+            self.minimized += 1
         elif request.oid == self.surface and name == "attach":
             self.attached = args[0]
         elif request.oid == self.surface and name == "damage_buffer":
@@ -1179,7 +1182,7 @@ def test_the_menu_by_mouse_and_help(harness, linked):
     it.wait(lambda: it.browser.title == "Page A")
     it.settle()
     browser = it.browser
-    button = (600 - 92, 23)  # before maximize and close
+    button = (600 - 119, 23)  # before the window's buttons
 
     it.click(*button)
     it.wait(lambda: browser.popup is not None)
@@ -1266,15 +1269,55 @@ def test_the_color_scheme_reaches_hidden_tabs_and_the_strip_overflows(harness, l
     for _ in range(6):
         browser.new_tab()
     it.settle()
-    # Seven tabs in 600 px: five are shown, with an arrow to the earlier ones.
+    # Seven tabs in 600 px: four are shown, with an arrow to the earlier ones.
     assert browser._sent["earlier", "hidden"] is None
     assert browser._sent["later", "hidden"] == ""
-    assert browser._sent["tab4", "hidden"] is None
-    assert browser._sent["tab5", "hidden"] == ""
+    assert browser._sent["tab3", "hidden"] is None
+    assert browser._sent["tab4", "hidden"] == ""
     browser.set_color_scheme("dark")
     it.click(10, 15)  # the arrow: the tab before those shown
     it.settle()
-    assert browser.active == 1
+    assert browser.active == 2
     it.key("1", ALT)
     it.settle()
     assert screen.pixel(*inside)[:3] == (0, 0, 0)
+
+
+@pytest.mark.parametrize("side", ["right", "left"])
+@pytest.mark.parametrize("tabs", [1, 2])
+def test_the_window_buttons_stay_in_the_top_corner(harness, linked, tabs, side):
+    it = harness("a.html", controls_side=side)
+    it.wait(lambda: it.browser.title == "Page A")
+    it.settle()
+    browser, screen = it.browser, it.screen
+    for _ in range(tabs - 1):
+        browser.new_tab()
+    it.settle()
+    # The same three places whether or not the strip is shown (y = 19 is in
+    # both the 30 px strip and the bar).
+    if side == "right":
+        minimize, maximize, close = 516, 548, 580
+    else:  # macOS's order: close, minimize, maximize
+        close, minimize, maximize = 20, 52, 84
+    it.click(minimize, 19)
+    it.wait(lambda: screen.minimized == 1)
+    it.click(maximize, 19)
+    it.wait(lambda: screen.maximized == 1)
+    it.settle()
+    # An empty part of the topmost row drags the window and maximizes it.
+    if side == "right":
+        empty = (155, 23) if tabs == 1 else (490, 15)
+    else:
+        empty = (220, 23) if tabs == 1 else (585, 15)
+    it.run(0.5)  # not a double click with what came before
+    it.move(*empty)
+    it.button(True)
+    it.wait(lambda: screen.moves == 1)
+    it.button(False)
+    it.button(True)
+    it.button(False)
+    it.wait(lambda: screen.maximized == 2)
+    assert len(browser.tabs) == tabs
+    assert not browser.closing
+    it.click(close, 19)
+    it.wait(lambda: browser.closing)

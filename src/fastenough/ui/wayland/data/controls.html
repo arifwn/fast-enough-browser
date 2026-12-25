@@ -47,10 +47,10 @@ input[data-selected] { background: #bcd6f7; }
 #tabs {
   position: absolute; top: 0; left: 0; right: 0; height: 30px;
   box-sizing: border-box; display: flex; align-items: center; gap: 2px;
-  padding: 2px 4px 0; background: #dededf; font-size: 13px;
+  padding: 0 6px; background: #dededf; font-size: 13px;
 }
 .tab {
-  display: flex; flex: 1 1 0; min-width: 0; max-width: 220px; height: 28px;
+  display: flex; flex: 1 1 0; min-width: 0; max-width: 220px; height: 28px; align-self: flex-end;
   border-radius: 8px 8px 0 0; background: #d2d2d6; overflow: hidden;
 }
 .tab[data-active] { background: #ebebed; font-weight: bold; }
@@ -68,6 +68,14 @@ input[data-selected] { background: #bcd6f7; }
 }
 .tab .button, .step { flex: none; width: 24px; height: 28px; border-radius: 6px; }
 .plus { width: 30px; }
+/* The window's buttons end the topmost row, or begin it with data-side="left"
+   in macOS's order. */
+.window { display: flex; flex: none; gap: 4px; margin-left: auto; }
+.window .button { flex: none; width: 28px; height: 28px; }
+.window[data-side=left] { order: -1; margin-left: 0; }
+.window[data-side=left] .close { order: -1; }
+.window[data-side=left] .maximize { order: 1; }
+#tabs .round svg { background: #cdcdd1; }
 #unsandboxed { flex: none; padding: 0 8px; font-weight: bold; color: #c01c28; }
 #count { flex: none; min-width: 40px; text-align: center; font-size: 12px; }
 #list {
@@ -93,6 +101,7 @@ input[data-selected] { background: #bcd6f7; }
   body { color: #fff; }
   #bar, #find, .tab[data-active] { background: #2e2e32; border-color: #1b1b1f; }
   #tabs { background: #1b1b1f; }
+  #tabs .round svg { background: #3a3a3f; }
   .tab { background: #242428; }
   input { background: #45454a; }
   input[data-selected] { background: #24508a; }
@@ -137,6 +146,7 @@ input[data-selected] { background: #bcd6f7; }
   <span class="tab" id="tab31" hidden><a class="name" id="name31"><span class="busy" id="busy31" hidden></span><span class="label" id="label31"></span></a><a class="button" id="x31" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
   <a id="later" class="button step" title="Later tabs" hidden><svg width="12" height="12"><path d="M4 2l4 4-4 4"/></svg></a>
   <a class="button step plus" href="fastenough:new-tab" title="New tab"><svg width="12" height="12"><path d="M6 1v10M1 6h10"/></svg></a>
+  <span class="window" id="tabwindow"><a class="button round minimize" href="fastenough:minimize" title="Minimize"><svg width="24" height="24"><path d="M8 16h8"/></svg></a><a class="button round maximize" href="fastenough:maximize" title="Maximize"><svg width="24" height="24"><path d="M8 8h8v8H8z"/></svg></a><a class="button round close" href="fastenough:close" title="Close"><svg width="24" height="24"><path d="M8 8l8 8M16 8l-8 8"/></svg></a></span>
 </div>
 <div id="bar">
   <a id="back" class="button" title="Back"><svg width="16" height="16"><path d="M10 3 5 8l5 5"/></svg></a>
@@ -148,8 +158,7 @@ input[data-selected] { background: #bcd6f7; }
   <input id="address" type="text" aria-label="Address" placeholder="Enter an address">
   <span class="space"></span>
   <a id="menu" class="button" href="fastenough:menu" title="Menu"><svg width="16" height="16"><path d="M8 3v1M8 7.5v1M8 12v1"/></svg></a>
-  <a id="maximize" class="button round" href="fastenough:maximize" title="Maximize"><svg width="24" height="24"><path d="M8 8h8v8H8z"/></svg></a>
-  <a id="close" class="button round" href="fastenough:close" title="Close"><svg width="24" height="24"><path d="M8 8l8 8M16 8l-8 8"/></svg></a>
+  <span class="window" id="barwindow"><a class="button round minimize" href="fastenough:minimize" title="Minimize"><svg width="24" height="24"><path d="M8 16h8"/></svg></a><a class="button round maximize" href="fastenough:maximize" title="Maximize"><svg width="24" height="24"><path d="M8 8h8v8H8z"/></svg></a><a class="button round close" href="fastenough:close" title="Close"><svg width="24" height="24"><path d="M8 8l8 8M16 8l-8 8"/></svg></a></span>
 </div>
 <div id="status" hidden></div>
 <div id="find" hidden>

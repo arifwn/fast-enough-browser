@@ -256,7 +256,7 @@ def test_animations_setting(shell):
 
 
 def test_the_page_factory_makes_one_per_font_choice():
-    from fastenough.ui.shells import terminal
+    from fastenough.ui._factory import PageFactory
 
     made, closed = [], []
 
@@ -271,7 +271,7 @@ def test_the_page_factory_makes_one_per_font_choice():
         def close(self):
             closed.append(self)
 
-    factory = terminal._PageFactory(Factory, "system", "light", Factory(True, "light"))
+    factory = PageFactory(Factory, "system", "light", Factory(True, "light"))
     assert factory("u") == (True, "light")
     factory.fonts, factory.color_scheme = "bitmap", "dark"
     assert factory("u") == (False, "dark")

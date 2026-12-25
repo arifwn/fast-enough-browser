@@ -147,10 +147,13 @@ class WaylandBrowser:
         session: Any = None,
         downloads: Any = None,
         unsandboxed: bool = False,
+        controls_side: str = "right",
     ) -> None:
         self.display = display
         self.loop = loop
         self.color_scheme = color_scheme
+        # Where minimize, maximize and close are: "right", or "left" as on macOS.
+        self.controls_side = controls_side
         self.unsandboxed = unsandboxed  # web pages run in this process
         html = resources.files("fastenough.ui.wayland").joinpath("data/controls.html")
         self.fonts = fonts
@@ -221,6 +224,9 @@ class WaylandBrowser:
         seat.on_key = self._key
         self.controls_worker.start()
         self.tab.worker.start()
+        side = "left" if self.controls_side == "left" else None
+        for group in ("barwindow", "tabwindow"):
+            self._set(group, "data-side", side)
         self._strip()
         if self.unsandboxed:
             self._set("unsandboxed", "hidden", None)
@@ -392,6 +398,8 @@ class WaylandBrowser:
 
     def _strip(self) -> None:
         """Tell the controls which tabs the strip shows."""
+        # The window's buttons are in the topmost row only.
+        self._set("barwindow", "hidden", "" if len(self.tabs) > 1 else None)
         first, shown = shown_tabs(
             self.window.width, len(self.tabs), self.active, self._first
         )
@@ -472,6 +480,8 @@ class WaylandBrowser:
         """A button of the controls, or its key."""
         if name == "close":
             self.quit()
+        elif name == "minimize":
+            self.window.set_minimized()
         elif name == "maximize":
             state = self.window.configure_state
             if state is not None and state.maximized:

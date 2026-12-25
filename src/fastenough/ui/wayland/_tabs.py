@@ -18,6 +18,7 @@ __all__ = ["TABS_HEIGHT", "Tab", "shown_tabs", "title_of"]
 # CSS pixels, as in data/controls.html.
 TABS_HEIGHT = 30
 _PLUS = 34
+_WINDOW_BUTTONS = 100  # minimize, maximize and close
 _ARROW = 24
 _TAB_MIN = 100
 
@@ -69,7 +70,7 @@ def shown_tabs(width: int, count: int, active: int, first: int) -> tuple[int, in
     """The first tab and how many the strip of a window ``width`` wide shows:
     as many as fit at their smallest, moved from ``first`` as little as keeps
     the ``active`` one among them."""
-    room = width - _PLUS
+    room = width - _PLUS - _WINDOW_BUTTONS
     if count * _TAB_MIN <= room:
         return 0, count
     shown = max(1, (room - 2 * _ARROW) // _TAB_MIN)
