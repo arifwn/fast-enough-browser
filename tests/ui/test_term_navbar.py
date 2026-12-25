@@ -94,6 +94,7 @@ def test_ascii_bar():
     [
         ({"LANG": "en_US.UTF-8"}, True),
         ({"LANG": "en_US.utf8"}, True),
+        ({"LANG": "sr_RS.UTF-8@latin"}, True),
         ({"LANG": "C"}, False),
         ({"LC_ALL": "C", "LANG": "en_US.UTF-8"}, False),
         ({"LC_CTYPE": "C.UTF-8", "LANG": "C"}, False),  # CPython's coercion

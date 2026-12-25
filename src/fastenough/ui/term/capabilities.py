@@ -336,7 +336,8 @@ def utf8_locale(env: Mapping[str, str], platform: str = sys.platform) -> bool:
         lang = env.get("LANG") or ""
         if not value or (lang in ("C", "POSIX") and value.startswith(("C.", "UTF"))):
             value = lang
-    return value.lower().replace("-", "").endswith("utf8")
+    codeset = value.partition("@")[0]  # as in sr_RS.UTF-8@latin
+    return codeset.lower().replace("-", "").endswith("utf8")
 
 
 def detect(

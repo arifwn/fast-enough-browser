@@ -203,6 +203,7 @@ class TerminalBrowser:
         # A press on a bar was used: its release is not the page's.
         self._swallow = False
         self._frame: Frame | None = None
+        self._frame_top = 1  # the page's first row in that frame
         self._shown_pictures: list[Picture] = []
         # Long engine work: how deep, for which tab, and what the user did
         # meanwhile.
@@ -511,6 +512,10 @@ class TerminalBrowser:
                 and typed.row == 0
                 and self._bar is not None
                 and self._bar.at(typed.column) == "reload"
+                # Only for the tab's own work: a click that would stop
+                # another tab's waits, and then does what the bar says.
+                and self._running is self.tab
+                and self.menu is self.popup is self.help is None
             ):
                 stop = self._swallow = True
                 continue
@@ -537,8 +542,13 @@ class TerminalBrowser:
         if frame is None or self.help is not None:
             return
         cursor = self._draw_address(frame)
-        self._draw_strip(frame)
+        # A tab opened or closed since this frame: its rows are elsewhere.
+        if self._frame_top == self.page_top:
+            self._draw_strip(frame)
         cursor = self._draw_status(frame) or cursor
+        if self.menu is not None:
+            self.menu.draw(frame)
+            cursor = None
         self.screen.draw(frame, cursor, self._shown_pictures)
 
     def _react(self, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -916,6 +926,7 @@ class TerminalBrowser:
             return
         self._render()
         frame = self._frame = Frame(self.rows, self.columns)
+        self._frame_top = self.page_top
         if self.help is not None:
             self.help.draw(frame)
             self.screen.draw(frame)

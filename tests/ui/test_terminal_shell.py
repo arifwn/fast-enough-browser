@@ -935,3 +935,61 @@ def test_a_web_page_opens_no_local_file_in_a_new_tab(terminal, server, tmp_path)
     shell.wait("3 ", "only a local file may open this")
     assert "the secret" not in shell.text()
     shell.quit()
+
+
+def test_reload_does_not_stop_a_background_tabs_load(terminal, tmp_path):
+    (tmp_path / "big.html").write_text(
+        "<title>Big</title>" + "<div><p>some <b>bold</b> words</p></div>" * 20_000
+    )
+    first = tmp_path / "a.html"
+    first.write_text("<p><a href=big.html>large</a><p>before")
+    shell = terminal(str(first), columns=80)
+    shell.wait("before")
+    first.write_text("<p><a href=big.html>large</a><p>after")
+    shell.keys(TAB, CTRL_ENTER)
+    shell.wait("tab 2: reading the page")
+    _click(shell, "↻", row=0)
+    shell.wait("after", "2 Big", timeout=60)
+    assert "stopped" not in shell.text()
+    shell.quit()
+
+
+def test_closing_a_tab_that_is_loading(terminal, pages):
+    release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"<title>Start</title><p><a href=slow>slow one</a><p>more"
+            if self.path != "/":
+                release.wait(30)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *arguments):
+            pass
+
+    web = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=web.serve_forever)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{web.server_port}/"
+        shell = terminal("--no-sandbox", url, columns=80)
+        shell.wait("slow one")
+        shell.keys(TAB, CTRL_ENTER)
+        shell.wait("2 ↻ slow")
+        started = time.monotonic()
+        _click(shell, "2 ↻ slow", row=1, button=1)
+        shell.wait("slow one", gone=["2 ↻"])
+        shell.keys("?")
+        shell.wait("Help (q to close)")
+        assert time.monotonic() - started < 2.0
+        shell.keys("q")
+        shell.quit()
+    finally:
+        release.set()
+        web.shutdown()
+        web.server_close()
+        thread.join()
