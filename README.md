@@ -1,22 +1,65 @@
 # fastenough
 
-A pure Python HTML parser, DOM tree, CSS engine and page renderer (PNG and terminal output) with **no runtime dependencies outside the Python standard library**.
+A web browser written in pure Python, with **no dependencies outside the standard library**. It browses in your terminal today, with colours, images, forms, history and a sandbox, prints pages as text and takes screenshots. There is no JavaScript yet.
 
-`fastenough` is part of an in-progress web browser. Today it ships the HTML/DOM, CSS, and rendering subsystems (`fastenough.dom`, `fastenough.css`, `fastenough.renderer`, and `fastenough.utils`).
+Its parts are a library too: an HTML parser and DOM, a CSS engine and a page renderer to PNG and to the terminal (`fastenough.dom`, `fastenough.css`, `fastenough.renderer`, `fastenough.net`, `fastenough.driver`), see [Use it from Python](#use-it-from-python).
 
 ![The Wikipedia main page rendered by fastenough 0.6.0 (left) and by Google Chrome (right)](https://raw.githubusercontent.com/arifwn/fast-enough-browser/master/docs/images/wikipedia-fastenough-vs-chrome.jpg)
 
 *`https://en.wikipedia.com/` at 1280 by 900: left, fastenough with the installed fonts (`fastenough --screenshot URL`; in 0.6.0, `tools/render.py URL --fonts system`); right, Google Chrome. fastenough runs no JavaScript yet, and Wikipedia shows its "Appearance" sidebar only when JavaScript runs (Firefox with JavaScript off shows none either). The grey squares are icons drawn with CSS `mask-image`, which fastenough does not paint yet.*
 
-## Installation
-
-Requires Python 3.11 or newer (every CPython version the Python Software Foundation still supports):
+## Browse
 
 ```sh
 pip install fastenough
+fbrowse 'https://en.wikipedia.org/wiki/Python_(programming_language)'
 ```
 
-## Examples
+It needs Python 3.11 or newer (every CPython version the Python Software Foundation still supports) and nothing else. `fbrowse` (or `fastenough`) opens the page in the terminal. The keys you need first:
+
+| Key | Does |
+|---|---|
+| `g` | type an address or a file path |
+| Tab, Shift+Tab | move between links and form fields |
+| Enter | follow the link, press the button |
+| Backspace, Alt+Left / Alt+Right | back / forward |
+| Space, PageUp/PageDown, arrows, wheel | scroll |
+| `/`, `n` | find in the page |
+| `p` | show the page as real pixels (kitty, iTerm2, WezTerm, foot, other sixel terminals) |
+| `d` | light or dark |
+| `?` | every key |
+| `q` | quit |
+
+Without a terminal:
+
+```sh
+fbrowse --dump https://example.com/                     # the page as text, with numbered links
+fbrowse --screenshot wiki.png --width 1280 https://en.wikipedia.org/
+```
+
+### More on the terminal browser
+
+```sh
+fastenough page.html
+fastenough --no-sandbox https://news.ycombinator.com/
+```
+
+`fastenough` (or the shorter `fbrowse`) opens a browser without JavaScript in the terminal: links, forms, history, find, colours and images (real ones with the kitty, iTerm2 or sixel protocols). `g` edits the address, Tab moves between links, Enter follows, Backspace goes back, `q` quits and `?` lists every key. `y` copies a link's address through the terminal (`OSC 52`), text can be pasted into the bars and fields, and Shift+drag selects with the mouse. On Linux pages run in a locked engine process, as with `--dump` below; elsewhere web pages need `--no-sandbox` and then run unprotected. It is slow on large pages.
+
+### More on `--dump` and `--screenshot`
+
+```sh
+fastenough --dump page.html                      # text, with numbered links
+echo "<p>Hello</p>" | fastenough --dump -
+fastenough --screenshot page.png --full-page page.html
+fastenough --dump https://example.com/
+```
+
+Pages are shown light by default. `--color-scheme dark` (or `terminal`, to follow the terminal's background; `FASTENOUGH_COLOR_SCHEME` sets the default) asks pages for their dark style, as a browser does under a dark system, and `d` switches in the terminal browser; a page without one stays white. For text mode, `--colors terminal` keeps the terminal's own background and fixes the contrast.
+
+In a terminal `--dump` uses colours and draws images in character cells (`--color`, `--images`, `--columns`). On Linux (x86-64 and ARM64, with Landlock) the page runs in a locked engine process that cannot open files, use the network or start programs. Where there is no such lock (macOS, Windows, older kernels) `fastenough` refuses everything but `about:` unless you add `--no-sandbox`, which runs the page unprotected. The exit status is 0 when the page loaded. `fastenough.driver` offers the same from Python: pages, forms, clicking and history, without a user interface.
+
+## Use it from Python
 
 ### Parse HTML from a string or raw bytes
 
@@ -320,33 +363,11 @@ print(renderer.TextBackend(columns=72).render(page).to_string())
 
 Or from a checkout: `python tools/render.py https://example.com/ --png page.png --progress`.
 
-### Browse in a terminal
-
-```sh
-fastenough page.html
-fastenough --no-sandbox https://news.ycombinator.com/
-```
-
-`fastenough` (or the shorter `fbrowse`) opens a browser without JavaScript in the terminal: links, forms, history, find, colours and images (real ones with the kitty, iTerm2 or sixel protocols). `g` edits the address, Tab moves between links, Enter follows, Backspace goes back, `q` quits and `?` lists every key. `y` copies a link's address through the terminal (`OSC 52`), text can be pasted into the bars and fields, and Shift+drag selects with the mouse. On Linux pages run in a locked engine process, as with `--dump` below; elsewhere web pages need `--no-sandbox` and then run unprotected. It is slow on large pages.
-
-### Print or capture a page from the command line
-
-```sh
-fastenough --dump page.html                      # text, with numbered links
-echo "<p>Hello</p>" | fastenough --dump -
-fastenough --screenshot page.png --full-page page.html
-fastenough --dump https://example.com/
-```
-
-Pages are shown light by default. `--color-scheme dark` (or `terminal`, to follow the terminal's background; `FASTENOUGH_COLOR_SCHEME` sets the default) asks pages for their dark style, as a browser does under a dark system, and `d` switches in the terminal browser; a page without one stays white. For text mode, `--colors terminal` keeps the terminal's own background and fixes the contrast.
-
-In a terminal `--dump` uses colours and draws images in character cells (`--color`, `--images`, `--columns`). On Linux (x86-64 and ARM64, with Landlock) the page runs in a locked engine process that cannot open files, use the network or start programs. Where there is no such lock (macOS, Windows, older kernels) `fastenough` refuses everything but `about:` unless you add `--no-sandbox`, which runs the page unprotected. The exit status is 0 when the page loaded. `fastenough.driver` offers the same from Python: pages, forms, clicking and history, without a user interface.
-
 ## What is not there yet
 
-- Image formats other than PNG, JPEG, GIF, WebP and SVG; animation
+- Image formats other than PNG, JPEG, GIF, WebP, BMP and SVG; animated WebP and PNG
 - Text shaping (Arabic joining, Indic reordering), bidirectional text, variable CFF2 fonts, WOFF2 and colour emoji
-- Painting of `filter`, `clip-path` and `mask`, 3D transforms, and SVG gradients, clipping and `<text>`
+- Painting of `filter` and `mask` (icons drawn with `mask-image` show as plain boxes), and 3D transforms
 - Grid `subgrid`, vertical writing modes, fragmentation (paged output)
 - A desktop window: the browser runs in terminals only, without tabs or bookmarks
 - JavaScript engine (`js`). The parser already has the hooks one needs: `dom.Parser(host=...)` stops at scripts, and `Document.write` works from them. DOM events and `MutationObserver` are there too.
