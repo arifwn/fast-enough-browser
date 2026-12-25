@@ -176,6 +176,16 @@ _ANONYMOUS_OVERRIDES: dict[str, Any] = {
     "max-height": "none",
     "box-sizing": "content-box",
     "background-color": _TRANSPARENT,
+    # Not inherited, so the parent's box paints these, once.
+    "background-image": (),
+    "box-shadow": (),
+    "aspect-ratio": "auto",
+    "border-top-left-radius": (0.0, 0.0),
+    "border-top-right-radius": (0.0, 0.0),
+    "border-bottom-right-radius": (0.0, 0.0),
+    "border-bottom-left-radius": (0.0, 0.0),
+    "outline-style": "none",
+    "clip-path": "none",
     "text-decoration-line": _EMPTY_FROZENSET,
     "text-indent": 0.0,
     "position": "static",
@@ -208,15 +218,7 @@ _ANONYMOUS_OVERRIDES: dict[str, Any] = {
 _CONTENT_IMAGE_OVERRIDES: dict[str, Any] = {
     **_ANONYMOUS_OVERRIDES,
     "display": "inline",
-    "background-image": (),
-    "box-shadow": (),
-    "aspect-ratio": "auto",
     "vertical-align": "baseline",
-    "border-top-left-radius": (0.0, 0.0),
-    "border-top-right-radius": (0.0, 0.0),
-    "border-bottom-right-radius": (0.0, 0.0),
-    "border-bottom-left-radius": (0.0, 0.0),
-    "outline-style": "none",
 }
 
 _FALLBACK_STYLE_DICT: dict[str, Any] = {
