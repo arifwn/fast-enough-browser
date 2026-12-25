@@ -229,7 +229,7 @@ Not done: bookmarks, iframes, file inputs, a settings file (the menu's settings 
 
 `fastenough --shell wayland [URL]` opens one window. It is `ui/shells/wayland.py`, which starts `ui.wayland.browser.WaylandBrowser` over `driver.Navigator`. It needs no dependency. `probe()` refuses, with the reason shown by `--list-shells`, outside Linux, without `WAYLAND_DISPLAY` (or `WAYLAND_SOCKET`) and when the compositor lacks a required global. It is not in the `linux` default order yet.
 
-The window has a tab strip when two or more tabs are open, a controls bar (back, forward, reload or stop, the address, maximize, close) over the page, a status bubble in the bottom left corner of the page for loading progress, the hovered link and messages, a find bar and a list for `<select>`.
+The window has a tab strip when two or more tabs are open, a controls bar (back, forward, reload or stop, the address, the menu button, maximize, close) over the page, a status bubble in the bottom left corner of the page for loading progress, the hovered link and messages, a find bar and a list for `<select>`.
 
 | Input | |
 | --- | --- |
@@ -251,11 +251,19 @@ The window has a tab strip when two or more tabs are open, a controls bar (back,
 | Ctrl+Shift+C | copy the page's address |
 | Ctrl+X | cut the address, the find text or the focused field |
 | Ctrl+V, Shift+Insert | paste into the address, the find bar or the focused field |
+| F10, Alt+F, the `⋮` button | the menu |
+| Ctrl+plus, Ctrl+minus, Ctrl+0 | zoom the tab in, out, back to 100% |
 | Ctrl+Q, the close button | quit |
 | Drag an empty part of the bar or strip / double click it | move / maximize |
 | Drag an edge or corner | resize |
 
 The cursor is a hand over links, a text cursor over fields and the arrow elsewhere, with resize cursors at the edges.
+
+**The menu** is drawn by the controls page over the top of the page, under the `⋮` button: new tab, close tab, reload, find, copy address, zoom, color scheme, fonts, help and quit (`ui/wayland/_menu.py`; it uses the same list widget as a `<select>`, so it scrolls where the window is low). Up and Down move, Enter or a click chooses, Right opens a list, Left goes back, Escape goes back and then closes; the pointer highlights a row; a press outside closes the menu and, on the page, does nothing else. A new window size or switching tabs closes it. **Copy address** calls `WaylandBrowser.copy_text`, which only says "Copied" until there is a clipboard. **Help** is a fixed panel of the keys in the controls document, 600 by 300 px, cut in a smaller window; any key or a click closes it.
+
+**Zoom** (50% to 300%, per tab, not remembered per site) lays the page out in a viewport that much smaller and paints it that much larger; the controls are not zoomed.
+
+**Settings** apply to every tab and last for the session. The color scheme changes the controls and the pages at once (a hidden tab's when it is next shown), without loading again. Fonts (installed, or the built-in bitmap font) are given to an engine when it starts, so they apply to pages loaded afterwards; the fonts list offers "Reload to apply" while the tab's page has the other ones. The controls keep their fonts. There is no animation setting, since the window does not play animations yet.
 
 **Clipboard.** Without a text selection, copy and cut take a field whole, and a password field's text is never taken. A paste goes into the address, the find bar or a focused text field or textarea, without control characters; line ends are dropped from the address and become spaces in other one-line fields, while a textarea keeps them (the terminal shell's rules, `ui/_text.py`). `ui/wayland/_copying.py` reads the field in a job on the engine's thread, after what was typed before the key, and the same job clears or fills it, so keys pressed after a cut apply to the emptied field. A paste is dropped if the keys went to another of address, find bar and page, or the page changed, while the clipboard's owner was writing. The status bubble says "Copied", "Copied link address", "Nothing to copy", or "Pasted N characters" when the text was cut at 1 MiB. `WaylandBrowser.copy_text(text)` is for other parts of the window.
 

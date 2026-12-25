@@ -67,6 +67,9 @@ KEYS = {
     "x": 45,
     "v": 47,
     "insert": 110,
+    "0": 11,
+    "equal": 13,
+    "f10": 68,
 }
 SHIFT, CONTROL, ALT = 1, 4, 8
 
@@ -1089,3 +1092,131 @@ def test_a_paste_goes_to_the_field_that_had_the_keys(harness, clip_site):
     assert focused(it)["value"] == "secret"
     it.key("tab", SHIFT)
     _value(it, "one+")
+
+
+# The menu
+
+
+def rows(it: Harness) -> list[str]:
+    popup = it.browser.popup
+    return [] if popup is None else [option["label"] for option in popup["options"]]
+
+
+def test_the_menu_by_keys(harness, linked):
+    it = harness("a.html")
+    it.wait(lambda: it.browser.title == "Page A")
+    it.settle()
+    browser = it.browser
+
+    it.key("f10")
+    assert rows(it)[:2] == ["New tab", "Close tab"]
+    for _ in range(4):
+        it.key("down")
+    it.key("return")
+    assert browser.popup is None
+    assert browser.message == "Copied"
+    # "Copy address" puts the address on the clipboard.
+    clipboard = it.display.clipboard
+    it.wait(lambda: it.screen.selection_source in clipboard._sources)
+    assert clipboard._sources[it.screen.selection_source].decode() == browser.url
+
+    # Color scheme: into the list, choose dark.
+    it.key("f10")
+    for _ in range(6):
+        it.key("down")
+    it.key("right")
+    assert rows(it)[1:] == ["Light", "Dark"]
+    it.key("left")
+    assert rows(it)[0] == "New tab"
+    assert browser.popup["current"] == 6
+    it.key("right")
+    it.key("down")
+    it.key("return")
+    assert browser.color_scheme == "dark"
+    it.settle()
+    assert it.screen.pixel(MARGIN + 300, MARGIN + 3)[:3] == (0x2E, 0x2E, 0x32)
+
+    # Escape leaves a list, then the menu.
+    it.key("f", ALT)
+    for _ in range(5):
+        it.key("down")
+    it.key("return")
+    assert rows(it)[1:] == ["Zoom in", "Zoom out", "Actual size"]
+    it.key("return")
+    assert browser.tab.zoom == 1.1
+    assert rows(it)[1] == "Zoom in"
+    it.key("esc")
+    it.key("esc")
+    assert browser.popup is None
+    it.key("0", CONTROL)
+    assert browser.tab.zoom == 1.0
+
+
+def test_zoom_scales_the_page_and_the_pointer(harness, linked):
+    it = harness("a.html")
+    it.wait(lambda: it.browser.title == "Page A")
+    it.settle()
+    for _ in range(3):
+        it.key("equal", CONTROL)
+    it.settle()
+    assert it.browser.tab.zoom == 1.5
+    # The first link, 100 CSS px high, is now 150 high: its foot opens a tab.
+    assert it.screen.pixel(MARGIN + 300, MARGIN + BAR_HEIGHT + 140)[:3] == (255, 0, 0)
+    it.click(300, BAR_HEIGHT + 140)
+    it.wait(lambda: len(it.browser.tabs) == 2)
+
+
+def test_the_menu_by_mouse_and_help(harness, linked):
+    it = harness("a.html")
+    it.wait(lambda: it.browser.title == "Page A")
+    it.settle()
+    browser = it.browser
+    button = (600 - 92, 23)  # before maximize and close
+
+    it.click(*button)
+    it.wait(lambda: browser.popup is not None)
+    it.settle()
+    # The pointer highlights a row; a press outside closes and does no more.
+    it.move(400, BAR_HEIGHT + 26 * 2 + 5)
+    assert browser.popup["current"] == 2
+    it.click(40, BAR_HEIGHT + 50)
+    it.settle()
+    assert browser.popup is None
+    assert len(browser.tabs) == 1
+    # The button closes what it opened.
+    it.click(*button)
+    it.wait(lambda: browser.popup is not None)
+    it.settle()
+    it.click(*button)
+    it.settle()
+    assert browser.popup is None
+
+    it.click(*button)
+    it.wait(lambda: browser.popup is not None)
+    it.settle()
+    it.click(400, BAR_HEIGHT + 26 * 8 + 5)  # Help
+    it.wait(lambda: browser.help_open)
+    it.settle()
+    assert it.screen.pixel(MARGIN + 5, MARGIN + BAR_HEIGHT + 150)[:3] == (
+        250,
+        250,
+        251,
+    )
+    it.key("esc")
+    assert not browser.help_open
+
+
+def test_fonts_are_for_pages_loaded_from_then_on(harness, linked):
+    it = harness("a.html")
+    it.wait(lambda: it.browser.title == "Page A")
+    it.settle()
+    browser = it.browser
+    browser.set_fonts("bitmap")
+    browser.open_menu("fonts")
+    assert rows(it)[-1] == "Reload to apply"
+    it.key("down")
+    it.key("down")
+    it.key("return")
+    it.wait(lambda: browser.tab.fonts == "bitmap")
+    browser.open_menu("fonts")
+    assert "Reload to apply" not in rows(it)

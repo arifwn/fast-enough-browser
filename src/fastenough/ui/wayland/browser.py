@@ -22,6 +22,7 @@ from .._factory import MAX_TABS
 from ..loop import EventLoop, Timer
 from ._compose import Canvas
 from ._copying import Copying, Want
+from ._menu import items, zoom_step
 from ._seat import (
     AXIS_HORIZONTAL,
     AXIS_VERTICAL,
@@ -53,6 +54,9 @@ _BAR_TOP = TABS_HEIGHT
 _STATUS_TOP, _STATUS_HEIGHT = 76, 22
 _FIND_TOP, _FIND_WIDTH, _FIND_HEIGHT = 98, 360, 44
 _LIST_TOP, _LIST_WIDTH, _ITEM_HEIGHT, _ITEMS = 142, 320, 26, 10
+_HELP_TOP, _HELP_WIDTH, _HELP_HEIGHT = 402, 600, 300
+_ZOOM_IN = frozenset({"plus", "equal", "KP_Add"})
+_ZOOM_OUT = frozenset({"minus", "underscore", "KP_Subtract"})
 _SENTINEL = bytes((1, 2, 3))  # the document's background, around the bubble
 
 # Scrolling, in CSS pixels.
@@ -198,7 +202,9 @@ class WaylandBrowser:
         self._cursors = {"page": "default", "bar": "default"}
         self._hovering: set[str] = set()  # workers with a move under way
         self._hover_next: dict[str, tuple[float, float]] = {}
-        self.popup: dict[str, Any] | None = None
+        self.popup: dict[str, Any] | None = None  # a select's list, or the menu
+        self.help_open = False
+        self._menu_dismissed = False  # by the press that is being handled
         self.copying = Copying(self)
         self.tab = self._add_tab()
 
@@ -479,6 +485,9 @@ class WaylandBrowser:
             else:
                 self._leave_page_render()
             self.page_worker.post(self.page_worker.command, name)
+        elif name == "menu":
+            if not self._menu_dismissed:
+                self.open_menu()
         elif name == "new-tab":
             self.new_tab()
         elif name.startswith(("tab?", "tabclose?")):
@@ -506,6 +515,7 @@ class WaylandBrowser:
         self, tab: Tab, url: str, title: str, status: int, error: str | None
     ) -> None:
         tab.url, tab.title = url, title
+        tab.fonts = self.fonts
         tab.progress = ""
         tab.hover_link = None
         tab.scroll = [0.0, 0.0]
@@ -722,6 +732,8 @@ class WaylandBrowser:
 
     def _bar_height(self) -> int:
         """How much of the controls document has to be drawn."""
+        if self.help_open:
+            return _HELP_TOP + _HELP_HEIGHT
         if self.popup is not None:
             return _LIST_TOP + _ITEM_HEIGHT * _ITEMS
         if self.finding:
@@ -730,36 +742,68 @@ class WaylandBrowser:
             return _STATUS_TOP + _STATUS_HEIGHT
         return _BAR_TOP + BAR_HEIGHT
 
-    # Select lists
+    # Select lists and the menu
 
     def _open_popup(self, options: list[dict[str, Any]]) -> None:
         if not options:
             return
         current = next((i for i, o in enumerate(options) if o["selected"]), 0)
-        rows = min(len(options), _ITEMS)
-        height = rows * _ITEM_HEIGHT
+        top = self._page_top()
+        height = self._rows_in(len(options), top) * _ITEM_HEIGHT
         x, y = self._pointer
         x = max(0.0, min(x, self.window.width - _LIST_WIDTH))
         if y + height > self.window.height:
-            top = float(self._page_top())
-            y = max(top, min(y - height, self.window.height - height))
+            y = max(float(top), min(y - height, self.window.height - height))
+        self.close_popup()
+        self._place_popup(options, int(x), int(y), current, None)
+
+    def open_menu(self, name: str = "main", current: int | None = None) -> None:
+        """The menu under its button, or one of its lists."""
+        self.close_popup()
+        options = items(self, name)
+        if current is None:
+            current = 0 if name == "main" else 1
+        x = max(0, self.window.width - _LIST_WIDTH - 4)
+        self._place_popup(options, x, self._page_top(), current, name)
+
+    def _place_popup(
+        self,
+        options: list[dict[str, Any]],
+        x: int,
+        y: int,
+        current: int,
+        menu: str | None,
+    ) -> None:
         self.popup = {
             "options": options,
             "current": current,
-            "top": max(0, min(current - rows // 2, len(options) - rows)),
-            "x": int(x),
-            "y": int(y),
+            "top": 0,
+            "x": x,
+            "y": y,
+            "menu": menu,
         }
+        rows = self._rows()
+        self.popup["top"] = max(0, min(current - rows // 2, len(options) - rows))
+        self._damage = None
         self._show_popup()
+
+    def _rows_in(self, count: int, y: int) -> int:
+        """How many of ``count`` items a list at ``y`` shows."""
+        room = (self.window.height - y) // _ITEM_HEIGHT
+        return max(1, min(count, _ITEMS, room))
+
+    def _rows(self) -> int:
+        assert self.popup is not None
+        return self._rows_in(len(self.popup["options"]), self.popup["y"])
 
     def _show_popup(self) -> None:
         popup = self.popup
         assert popup is not None
-        options, top = popup["options"], popup["top"]
+        options, top, rows = popup["options"], popup["top"], self._rows()
         self._set("list", "hidden", None)
         for slot in range(_ITEMS):
             item = f"item{slot}"
-            if top + slot >= len(options):
+            if slot >= rows:
                 self._set(item, "hidden", "")
                 continue
             option = options[top + slot]
@@ -767,18 +811,19 @@ class WaylandBrowser:
             if option["group"]:
                 label = f"{option['group']}: {label}"
             self._set(item, "hidden", None)
-            self._set(item, "#text", label[:200])
+            self._set(f"what{slot}", "#text", label[:200])
+            self._set(f"hint{slot}", "#text", option.get("hint", ""))
             chosen = top + slot == popup["current"]
             self._set(item, "data-selected", "" if chosen else None)
             disabled = "" if option["disabled"] else None
             self._set(item, "data-disabled", disabled)
         self._pump()
 
-    def _scroll_popup(self, rows: int) -> None:
+    def _scroll_popup(self, step: int) -> None:
         popup = self.popup
         assert popup is not None
-        last = max(0, len(popup["options"]) - _ITEMS)
-        popup["top"] = max(0, min(popup["top"] + rows, last))
+        last = max(0, len(popup["options"]) - self._rows())
+        popup["top"] = max(0, min(popup["top"] + step, last))
         self._show_popup()
 
     def _move_popup(self, step: int) -> None:
@@ -791,24 +836,106 @@ class WaylandBrowser:
                 popup["current"] = at
                 break
         top = min(popup["top"], popup["current"])
-        popup["top"] = max(top, popup["current"] - _ITEMS + 1)
+        popup["top"] = max(top, popup["current"] - self._rows() + 1)
         self._show_popup()
+
+    def _point_popup(self, y: float) -> None:
+        """Highlight the item under the pointer, ``y`` down the list."""
+        popup = self.popup
+        assert popup is not None
+        index = popup["top"] + int(y // _ITEM_HEIGHT)
+        if (
+            0 <= index < len(popup["options"])
+            and index != popup["current"]
+            and not popup["options"][index]["disabled"]
+        ):
+            popup["current"] = index
+            self._show_popup()
 
     def _choose(self, index: int) -> None:
         popup = self.popup
         if popup is None or not 0 <= index < len(popup["options"]):
             return
-        if not popup["options"][index]["disabled"]:
+        option = popup["options"][index]
+        if option["disabled"]:
+            return
+        if popup["menu"] is None:
             self.close_popup()
             self._page("choose", index)
+        elif option["submenu"] is not None:
+            self.open_menu(option["submenu"])
+        elif option["back"]:
+            self._menu_back()
+        else:
+            name = popup["menu"]
+            self.close_popup()
+            option["do"]()
+            if option.get("stay"):
+                self.open_menu(name, index)
+
+    def _menu_back(self) -> None:
+        assert self.popup is not None
+        name = self.popup["menu"]
+        options = items(self, "main")
+        at = next((i for i, o in enumerate(options) if o["submenu"] == name), 0)
+        self.open_menu("main", at)
 
     def close_popup(self) -> None:
+        """Close the list or menu and the help."""
+        if self.popup is None and not self.help_open:
+            return
         if self.popup is not None:
             self.popup = None
             self._set("list", "hidden", "")
-            self._damage = None
-            self._schedule_draw()
+        if self.help_open:
+            self.help_open = False
+            self._set("help", "hidden", "")
+        self._damage = None
+        self._schedule_draw()
+        self._pump()
+
+    # The menu's actions
+
+    def open_help(self) -> None:
+        self.close_popup()
+        self.help_open = True
+        self._set("help", "hidden", None)
+        self._damage = None
+        self._pump()
+
+    def zoom(self, step: int) -> None:
+        """Zoom the tab shown in (``step`` 1), out (-1) or back to 100% (0)."""
+        zoom = 1.0 if step == 0 else zoom_step(self.tab.zoom, step)
+        if zoom != self.tab.zoom:
+            self.tab.zoom = zoom
+            self._page_dirty = True
             self._pump()
+        self.say(f"Zoom {round(zoom * 100)}%")
+
+    def set_color_scheme(self, scheme: str) -> None:
+        """Light or dark, for every tab's page and for the controls."""
+        if scheme == self.color_scheme:
+            return
+        self.color_scheme = scheme
+        self._tell_workers()
+        self._flush()
+        worker = self.controls_worker
+        worker.post(worker.input, "set_color_scheme", (scheme,), {}, None)
+        for tab in self.tabs:
+            tab.dirty = True
+        self._damage = None
+        self._schedule_draw()
+        self._pump()
+
+    def set_fonts(self, fonts: str) -> None:
+        """``"system"`` or ``"bitmap"``, for the pages loaded from now."""
+        self.fonts = fonts
+        self._tell_workers()
+        self.say("Fonts apply to pages loaded from now; reload to apply")
+
+    def _tell_workers(self) -> None:
+        for tab in self.tabs:
+            tab.worker.post(tab.worker.settings, self.color_scheme, self.fonts)
 
     # Find
 
@@ -856,11 +983,16 @@ class WaylandBrowser:
         self._pump()
 
     def _page_size(self) -> tuple[int, int]:
-        return self.window.width, max(1, self.window.height - self._page_top())
+        """The page's viewport, in CSS pixels at the tab's zoom."""
+        zoom = self.tab.zoom
+        width = max(1, round(self.window.width / zoom))
+        height = max(1, round((self.window.height - self._page_top()) / zoom))
+        return width, height
 
     def _frame_key(self) -> tuple[Any, ...]:
         """What a page frame has to have been made for to be up to date."""
-        return *self._page_size(), self.window.scale, self.color_scheme
+        scale = self.window.scale * self.tab.zoom
+        return *self._page_size(), scale, self.color_scheme
 
     def _pump(self) -> None:
         """Start the renders that are due and not under way."""
@@ -880,7 +1012,8 @@ class WaylandBrowser:
             self._page_busy = True
             self.tab.frame_key = self._frame_key()
             worker = self.page_worker
-            worker.post(worker.render, *self._page_size(), scale, scroll)
+            zoomed = scale * self.tab.zoom
+            worker.post(worker.render, *self._page_size(), zoomed, scroll)
             self._after("slow", _SLOW, self._render_is_slow)
 
     def _render_is_slow(self) -> None:
@@ -919,7 +1052,7 @@ class WaylandBrowser:
                 return
             if self._damage is not None:
                 left = self._canvas.left
-                top = self._canvas.top + round(self._page_top() * frame["scale"])
+                top = self._canvas.top + round(self._page_top() * self.window.scale)
                 self._damage += [(left + x, top + y, w, h) for x, y, w, h in rects]
         self._schedule_draw()
 
@@ -928,7 +1061,7 @@ class WaylandBrowser:
         scale = window.scale
         width, height = window.buffer_size()
         margins = tuple(round(m * scale) for m in window.margins)
-        key = (width, height, margins)
+        key = (width, height, margins, self.color_scheme)
         if key != self._canvas_key:
             self._canvas_key = key
             self._canvas = Canvas(
@@ -988,6 +1121,9 @@ class WaylandBrowser:
     def _find_place(self) -> tuple[int, int]:
         return max(0, self.window.width - _FIND_WIDTH - 8), self._page_top()
 
+    def _help_place(self) -> tuple[int, int]:
+        return max(0, (self.window.width - _HELP_WIDTH) // 2), self._page_top()
+
     def _blit_parts(self, canvas: Canvas, bar: dict[str, Any], scale: float) -> None:
         """The status bubble, the find bar and the option list, over the page."""
 
@@ -1008,9 +1144,12 @@ class WaylandBrowser:
         if self.finding:
             x, y = self._find_place()
             place(_FIND_TOP, round(_FIND_WIDTH * scale), _FIND_HEIGHT, x, y)
+        if self.help_open:
+            x, y = self._help_place()
+            place(_HELP_TOP, round(_HELP_WIDTH * scale), _HELP_HEIGHT, x, y)
         if self.popup is not None:
             popup = self.popup
-            rows = min(len(popup["options"]), _ITEMS)
+            rows = self._rows()
             place(
                 _LIST_TOP,
                 round(_LIST_WIDTH * scale),
@@ -1077,9 +1216,13 @@ class WaylandBrowser:
             return "edge", (x, y)
         if not (0 <= x < self.window.width and 0 <= y < self.window.height):
             return None, (x, y)
+        if self.help_open:
+            left, top = self._help_place()
+            if left <= x < left + _HELP_WIDTH and top <= y < top + _HELP_HEIGHT:
+                return "help", (x - left, y - top + _HELP_TOP)
         popup = self.popup
         if popup is not None:
-            rows = min(len(popup["options"]), _ITEMS)
+            rows = self._rows()
             if (
                 popup["x"] <= x < popup["x"] + _LIST_WIDTH
                 and popup["y"] <= y < popup["y"] + rows * _ITEM_HEIGHT
@@ -1097,7 +1240,8 @@ class WaylandBrowser:
         frame = self.page_frame
         scroll_x = 0.0 if frame is None else frame["scroll_x"]
         scroll_y = 0.0 if frame is None else frame["scroll_y"]
-        return "page", (scroll_x + x, scroll_y + y - top)
+        zoom = self.tab.zoom
+        return "page", (scroll_x + x / zoom, scroll_y + (y - top) / zoom)
 
     def _set_cursor(self, shape: str, *, force: bool = False) -> None:
         if force or shape != self._cursor:
@@ -1112,6 +1256,8 @@ class WaylandBrowser:
             self._set_cursor(_EDGE_CURSORS[edge], force=entered)
             return
         side = "page" if region == "page" else "bar"
+        if region == "list":
+            self._point_popup(point[1] - _LIST_TOP)
         if region != "page" and self.hover_link is not None:
             self.hover_link = None
             self._update_status()
@@ -1198,7 +1344,8 @@ class WaylandBrowser:
         elif region == "page":
             if self._modifiers() & MOD_SHIFT and not delta[0]:
                 delta = [delta[1], 0.0]
-            self.scroll_by(*delta)
+            zoom = self.tab.zoom
+            self.scroll_by(delta[0] / zoom, delta[1] / zoom)
 
     def scroll_by(self, dx: float, dy: float) -> None:
         """Scroll the page with its next frame; calls add up until then."""
@@ -1216,9 +1363,17 @@ class WaylandBrowser:
             assert edge is not None
             self.window.resize(self._serial, edge)
             return
-        if region != "list":
+        self._menu_dismissed = False
+        if region not in ("list", "help"):
+            menu = self.popup is not None and self.popup["menu"] is not None
+            self._menu_dismissed = menu or self.help_open
             self.close_popup()
-        if region == "page":
+            if self._menu_dismissed and region == "page":
+                self._pressed = None  # the click only closes it
+                return
+        if region == "help":
+            self.close_popup()
+        elif region == "page":
             self.focus_page()
             if self._modifiers() & MOD_CONTROL:
                 self._pressed = None  # the release follows nothing
@@ -1339,6 +1494,8 @@ class WaylandBrowser:
             return
         if name == "Escape":
             self._escape()
+        elif self.help_open:
+            self.close_popup()
         elif self.popup is not None:
             self._popup_key(name)
         elif self.focus == "page":
@@ -1368,7 +1525,25 @@ class WaylandBrowser:
             return False
         return True
 
+    def _menu_shortcut(self, name: str, control: bool, alt: bool) -> bool:
+        if name == "F10" or (alt and name.lower() == "f"):
+            if self.popup is not None and self.popup["menu"] is not None:
+                self.close_popup()
+            else:
+                self.open_menu()
+        elif control and name in _ZOOM_IN:
+            self.zoom(1)
+        elif control and name in _ZOOM_OUT:
+            self.zoom(-1)
+        elif control and name in ("0", "KP_0"):
+            self.zoom(0)
+        else:
+            return False
+        return True
+
     def _shortcut(self, name: str, control: bool, alt: bool) -> bool:
+        if self._menu_shortcut(name, control, alt):
+            return True
         if self._tab_shortcut(name, control, alt):
             return True
         letter = name.lower()
@@ -1388,7 +1563,9 @@ class WaylandBrowser:
         return True
 
     def _escape(self) -> None:
-        if self.popup is not None:
+        if self.popup is not None and self.popup["menu"] not in (None, "main"):
+            self._menu_back()
+        elif self.popup is not None or self.help_open:
             self.close_popup()
         elif self.finding:
             self.close_find()
@@ -1411,6 +1588,13 @@ class WaylandBrowser:
             self._move_popup(1 if name == "Down" else -1)
         elif name in ("Return", "KP_Enter", "space"):
             self._choose(self.popup["current"])
+        elif name == "Right":
+            current = self.popup["current"]
+            if self.popup["menu"] and self.popup["options"][current]["submenu"]:
+                self._choose(current)
+        elif name == "Left":
+            if self.popup["menu"] not in (None, "main"):
+                self._menu_back()
         elif name in ("Tab", "ISO_Left_Tab"):
             self.close_popup()
 

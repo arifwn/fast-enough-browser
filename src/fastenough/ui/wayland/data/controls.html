@@ -4,7 +4,8 @@
 <!--
 The window's title bar, buttons and address field, drawn by fastenough in a
 process of its own. The shell composes parts of this document into the window:
-the tab strip, the bar, the status bubble, the find bar and the option list,
+the tab strip, the bar, the status bubble, the find bar, the list (a select's
+options or the menu) and the help,
 each at a fixed place here (the strip is left out of the window with one tab). A link to "fastenough:NAME" is a command.
 The page's background is a colour the shell looks for to measure the bubble.
 -->
@@ -74,9 +75,18 @@ input[data-selected] { background: #bcd6f7; }
   background: #fafafb; box-shadow: inset 0 0 0 1px #c0c0c4;
 }
 .item {
-  display: block; height: 26px; line-height: 26px; padding: 0 10px;
+  display: flex; gap: 12px; height: 26px; line-height: 26px; padding: 0 10px;
   overflow: hidden; white-space: pre; color: inherit; text-decoration: none;
 }
+.what { display: block; flex: 1; min-width: 0; overflow: hidden; }
+.hint { flex: none; opacity: 0.7; }
+#help {
+  position: absolute; top: 402px; left: 0; width: 600px; height: 300px;
+  box-sizing: border-box; padding: 8px 20px; background: #fafafb;
+  border: 1px solid #c0c0c4; line-height: 21px; overflow: hidden;
+}
+.row { display: flex; }
+.keys { display: block; flex: none; width: 260px; font-weight: bold; }
 .item[data-selected] { background: #3584e4; color: #fff; }
 .item[data-disabled] { opacity: 0.4; }
 @media (prefers-color-scheme: dark) {
@@ -87,8 +97,8 @@ input[data-selected] { background: #bcd6f7; }
   input { background: #45454a; }
   input[data-selected] { background: #24508a; }
   .round svg { background: #47474c; }
-  #status, #list { background: #36363a; }
-  #status { border-color: #55555a; }
+  #status, #list, #help { background: #36363a; }
+  #status, #help { border-color: #55555a; }
 }
 </style>
 <div id="tabs">
@@ -137,6 +147,7 @@ input[data-selected] { background: #bcd6f7; }
   <span id="unsandboxed" hidden>unsandboxed</span>
   <input id="address" type="text" aria-label="Address" placeholder="Enter an address">
   <span class="space"></span>
+  <a id="menu" class="button" href="fastenough:menu" title="Menu"><svg width="16" height="16"><path d="M8 3v1M8 7.5v1M8 12v1"/></svg></a>
   <a id="maximize" class="button round" href="fastenough:maximize" title="Maximize"><svg width="24" height="24"><path d="M8 8h8v8H8z"/></svg></a>
   <a id="close" class="button round" href="fastenough:close" title="Close"><svg width="24" height="24"><path d="M8 8l8 8M16 8l-8 8"/></svg></a>
 </div>
@@ -149,14 +160,29 @@ input[data-selected] { background: #bcd6f7; }
   <a class="button" href="fastenough:find-close" title="Close"><svg width="16" height="16"><path d="M4 4l8 8M12 4l-8 8"/></svg></a>
 </div>
 <div id="list" hidden>
-  <a class="item" id="item0" href="fastenough:choose?0"></a>
-  <a class="item" id="item1" href="fastenough:choose?1"></a>
-  <a class="item" id="item2" href="fastenough:choose?2"></a>
-  <a class="item" id="item3" href="fastenough:choose?3"></a>
-  <a class="item" id="item4" href="fastenough:choose?4"></a>
-  <a class="item" id="item5" href="fastenough:choose?5"></a>
-  <a class="item" id="item6" href="fastenough:choose?6"></a>
-  <a class="item" id="item7" href="fastenough:choose?7"></a>
-  <a class="item" id="item8" href="fastenough:choose?8"></a>
-  <a class="item" id="item9" href="fastenough:choose?9"></a>
+  <a class="item" id="item0" href="fastenough:choose?0"><span class="what" id="what0"></span><span class="hint" id="hint0"></span></a>
+  <a class="item" id="item1" href="fastenough:choose?1"><span class="what" id="what1"></span><span class="hint" id="hint1"></span></a>
+  <a class="item" id="item2" href="fastenough:choose?2"><span class="what" id="what2"></span><span class="hint" id="hint2"></span></a>
+  <a class="item" id="item3" href="fastenough:choose?3"><span class="what" id="what3"></span><span class="hint" id="hint3"></span></a>
+  <a class="item" id="item4" href="fastenough:choose?4"><span class="what" id="what4"></span><span class="hint" id="hint4"></span></a>
+  <a class="item" id="item5" href="fastenough:choose?5"><span class="what" id="what5"></span><span class="hint" id="hint5"></span></a>
+  <a class="item" id="item6" href="fastenough:choose?6"><span class="what" id="what6"></span><span class="hint" id="hint6"></span></a>
+  <a class="item" id="item7" href="fastenough:choose?7"><span class="what" id="what7"></span><span class="hint" id="hint7"></span></a>
+  <a class="item" id="item8" href="fastenough:choose?8"><span class="what" id="what8"></span><span class="hint" id="hint8"></span></a>
+  <a class="item" id="item9" href="fastenough:choose?9"><span class="what" id="what9"></span><span class="hint" id="hint9"></span></a>
+</div>
+<div id="help" hidden>
+  <div class="row"><span class="keys">Ctrl+T, Ctrl+W</span><span>new tab, close tab</span></div>
+  <div class="row"><span class="keys">Ctrl+Tab, Alt+1 to 9</span><span>switch tabs</span></div>
+  <div class="row"><span class="keys">Ctrl or middle click</span><span>open in a background tab</span></div>
+  <div class="row"><span class="keys">Ctrl+L</span><span>edit the address</span></div>
+  <div class="row"><span class="keys">Alt+Left, Alt+Right</span><span>back, forward</span></div>
+  <div class="row"><span class="keys">Ctrl+R, F5</span><span>reload</span></div>
+  <div class="row"><span class="keys">Escape</span><span>close, or stop loading</span></div>
+  <div class="row"><span class="keys">Arrows, Page Up/Down, Space</span><span>scroll</span></div>
+  <div class="row"><span class="keys">Tab, Shift+Tab, Enter</span><span>move to a link, follow it</span></div>
+  <div class="row"><span class="keys">Ctrl+F</span><span>find in the page</span></div>
+  <div class="row"><span class="keys">Ctrl+plus, minus, 0</span><span>zoom</span></div>
+  <div class="row"><span class="keys">F10, Alt+F</span><span>the menu</span></div>
+  <div class="row"><span class="keys">Ctrl+Q</span><span>quit</span></div>
 </div>

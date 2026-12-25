@@ -43,6 +43,8 @@ class Tab:
 
     # The frame, and what is being rendered.
     frame: dict[str, Any] | None = None
+    zoom: float = 1.0
+    fonts: str | None = None  # those the page shown was made with
     frame_key: Any = None  # the size, scale and scheme it was asked for
     busy: bool = False
     dirty: bool = False
