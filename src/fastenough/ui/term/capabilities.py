@@ -97,7 +97,9 @@ _ANSI_COLORS = (
 @dataclass(frozen=True, slots=True)
 class Capabilities:
     """``images`` is a protocol, a character-cell method, ``"alt"`` or
-    ``"none"``; ``render`` is ``"text"`` or ``"pixels"``; ``cell_size`` is
+    ``"none"``; ``protocol`` the graphics protocol found (or forced by
+    ``images``), also when ``images`` asks for cells, else ``None``;
+    ``render`` is ``"text"`` or ``"pixels"``; ``cell_size`` is
     ``(width, height)`` in pixels; ``name`` is what ``XTVERSION`` answered.
 
     ``background`` is the terminal's background colour as ``(r, g, b)`` and
@@ -113,6 +115,7 @@ class Capabilities:
     background: tuple[int, int, int] | None = None
     dark: bool | None = None
     unicode: bool = True
+    protocol: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,7 +358,8 @@ def detect(
     ``color``, ``images`` and ``render`` take the values of
     :data:`COLOR_CHOICES`, :data:`IMAGE_CHOICES` and :data:`RENDER_CHOICES`.
     ``color`` overrides ``NO_COLOR``. ``render="pixels"`` needs a graphics
-    protocol and is ``"text"`` without one.
+    protocol and is ``"text"`` without one. A cell method in ``images`` leaves
+    the protocol found in ``protocol``, for pixels and for switching later.
     """
     for label, value, choices in (
         ("color", color, COLOR_CHOICES),
@@ -387,12 +391,15 @@ def detect(
     version = replies.get("xtversion")
     name = version.data[:100] if version is not None else ""
     depth = color_depth(env, tty) if color == "auto" else color
-    if images == "auto":
+    if images in PROTOCOLS:
+        protocol = images
+    else:
         protocol = None
         if tty and not multiplexed and term != "dumb":
             protocol = _protocol(env, replies, name)
-        images = protocol or ("ascii" if depth == "none" else "halfblocks")
-    render = "pixels" if render == "pixels" and images in PROTOCOLS else "text"
+        if images == "auto":
+            images = protocol or ("ascii" if depth == "none" else "halfblocks")
+    render = "pixels" if render == "pixels" and protocol is not None else "text"
     mode = replies.get("mode")
     background, dark = _background(replies, env) if tty else (None, None)
     capabilities = Capabilities(
@@ -406,5 +413,6 @@ def detect(
         background=background,
         dark=dark,
         unicode=utf8_locale(env),
+        protocol=protocol,
     )
     return Detection(capabilities, decoder, tuple(typed))

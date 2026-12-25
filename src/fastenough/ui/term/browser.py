@@ -120,6 +120,17 @@ _WHEEL_ROWS = 3
 _POLL = 0.1
 # The shortest time between two steps of the animations.
 _STEP = 0.1
+# The ways text mode draws images, as the user knows them.
+_IMAGE_NAMES = {
+    "real": "Real images",
+    "halfblocks": "Half blocks",
+    "quadrants": "Quadrants",
+    "sextants": "Sextants",
+    "braille": "Braille",
+    "ascii": "ASCII",
+    "alt": "Alt text only",
+    "none": "Hide images",
+}
 _REFUSED = (
     "Web pages are refused: there is no sufficient sandbox here.",
     "Start fastenough with --no-sandbox to open them unprotected.",
@@ -149,8 +160,11 @@ class TerminalBrowser:
     """The browser on a :class:`~.output.Screen`.
 
     ``pages(progress)`` returns the navigator's page factory and the reason
-    web pages are refused, or ``None`` when they may open. ``source`` is
-    the terminal's input, of which ``poll()`` is used while the engine works.
+    web pages are refused, or ``None`` when they may open. The factory has
+    ``color_scheme`` and ``fonts`` attributes, which it reads when it makes a
+    page. ``source`` is the terminal's input, of which ``poll()`` is used
+    while the engine works. ``color_scheme``, ``colors`` and ``fonts`` are the
+    settings' starting values; the menu changes them.
     """
 
     def __init__(
@@ -167,20 +181,29 @@ class TerminalBrowser:
         downloads: Any = None,
         color_scheme: str = "light",
         colors: str = "page",
+        fonts: str = "system",
     ) -> None:
         self.screen = screen
         self.loop = loop
         self.abilities = abilities
         self.no_sandbox = no_sandbox
-        # The preference pages get, and whether text mode draws with the
-        # page's colours ("page") or the terminal's ("terminal").
-        self.color_scheme = color_scheme
+        # The settings. The scheme asked for ("light", "dark" or "terminal")
+        # and the preference pages get; whether text mode draws with the
+        # page's colours ("page") or the terminal's ("terminal"); the fonts of
+        # pixel mode for the pages made from now on.
+        self.scheme_choice = color_scheme
+        self.color_scheme = self._effective_scheme(color_scheme)
         self.colors = colors
+        self.fonts = fonts
         self._pages, self.refusal = pages(self._engine_progress)
         self._session = Session() if session is None else session
         self._downloads = downloads
         self.source: Any = None
-        self.protocol = abilities.images if abilities.images in PROTOCOLS else None
+        self.protocol = abilities.protocol
+        if abilities.images in PROTOCOLS:
+            self.protocol = abilities.images
+        # How text mode draws images: "real" (the protocol) or a cell method.
+        self.images = "real" if abilities.images in PROTOCOLS else abilities.images
         self.pixels = self.protocol is not None and abilities.render == "pixels"
         self.rows, self.columns = screen.size()
         self.address = LineEditor()
@@ -407,6 +430,7 @@ class TerminalBrowser:
             # The page may have been made before the scheme was switched.
             self._work(tab, tab.page.set_color_scheme, self.color_scheme)
             tab.scheme = self.color_scheme
+            tab.fonts = self.fonts
             tab.view_key = None
             info = tab.page.info()
             tab.location = info["url"]
@@ -615,12 +639,18 @@ class TerminalBrowser:
             tab.scheme = self.color_scheme
             tab.stale, tab.pixel_key = True, None
         rows, columns = self._area()
-        key = (rows, columns, self.page_top, self.pixels)
+        drawing = None if self.pixels else self._drawing()
+        key = (rows, columns, self.page_top, self.pixels, drawing)
         if tab.view_key is not None and tab.view_key != key:
-            # Another size or mode than the last frame of this tab was for.
+            # Another size, mode or way to draw images than the last frame of
+            # this tab was for.
             if tab.view_key[3] != self.pixels:
                 tab.data, tab.pictures = None, []
+            elif tab.view_key[4] != drawing:
+                tab.pictures = []
             tab.stale, tab.pixel_key = True, None
+        if not self.pixels and tab.data is not None and tab.colors != self.colors:
+            self._convert_cells(tab)
         if not tab.stale:
             return
         # Once: a frame that was stopped is not tried again until asked for.
@@ -640,10 +670,33 @@ class TerminalBrowser:
             self.tab.animation_clock = time.monotonic()
         self._arm_animation(0.0)
 
+    def _drawing(self) -> tuple[str, bool]:
+        """What ``frame_cells`` is asked for: ``images`` and ``graphics``."""
+        if self.images != "real":
+            return self.images, False
+        # The cells under the real pictures.
+        return ("ascii" if self.screen.depth == "none" else "halfblocks"), True
+
+    def _terminal_colors(self, canvas: Any) -> TerminalColors | None:
+        """How cells on ``canvas`` are converted to the terminal's colours."""
+        if self.colors != "terminal":
+            return None
+        background = self.abilities.background
+        canvas = PAGE_BACKGROUND if canvas is None else tuple(canvas)
+        return TerminalColors((0, 0, 0) if background is None else background, canvas)
+
+    def _convert_cells(self, tab: Tab) -> None:
+        """The cells to draw, from the frame the page gave."""
+        grid = TextGrid.from_data(tab.data)
+        terminal = self._terminal_colors(grid.canvas)
+        tab.grid = [grid_cells(row, terminal=terminal) for row in grid.rows]
+        # Below the page's last row the canvas goes on.
+        canvas = PAGE_BACKGROUND if grid.canvas is None else grid.canvas
+        tab.canvas = Style(bg=None if terminal is not None else canvas)
+        tab.colors = self.colors
+
     def _render_cells(self, rows: int, columns: int) -> None:
-        images = self.abilities.images
-        if self.protocol is not None:
-            images = "ascii" if self.screen.depth == "none" else "halfblocks"
+        images, graphics = self._drawing()
         data = self._work(
             self.tab,
             self.page.frame_cells,
@@ -651,30 +704,20 @@ class TerminalBrowser:
             rows,
             images=images,
             overflow="wrap",
-            graphics=self.protocol is not None,
+            graphics=graphics,
         )
         if data is None:
             return
         self.tab.data = data
         self.tab.notice = ()
-        grid = TextGrid.from_data(data)
-        rows = grid.rows
-        # Below the page's last row the canvas goes on.
-        canvas = PAGE_BACKGROUND if grid.canvas is None else grid.canvas
-        terminal = None
-        if self.colors == "terminal":
-            background = self.abilities.background
-            terminal = TerminalColors(
-                (0, 0, 0) if background is None else background, canvas
-            )
-        self.tab.grid = [grid_cells(row, terminal=terminal) for row in rows]
-        self.tab.canvas = Style(bg=None if terminal is not None else canvas)
+        self._convert_cells(self.tab)
         self.tab.top = data["scroll_row"]
         self.tab.total = data["total_rows"]
         self.tab.left = round(self.page.scroll_position()["scroll_x"] / 8.0)
         self.tab.caret = data["caret"]
         self.tab.pictures = []
-        if self.protocol is None:
+        if not graphics:
+            self.tab.images, self.tab.view_images = {}, []
             return
         images_by_data = {}
         pictures = []
@@ -822,6 +865,7 @@ class TerminalBrowser:
         made = TextGrid.from_data(
             {**data, "rows": step["rows"], "columns": 0, "width": 0}
         ).rows
+        terminal = self._terminal_colors(data["canvas"])
         for (row, column), runs, cells in zip(
             step["segments"], step["rows"], made, strict=True
         ):
@@ -831,7 +875,7 @@ class TerminalBrowser:
             if stop > len(self.tab.grid[row]):
                 continue
             data["rows"][row][column:stop] = runs
-            self.tab.grid[row][column:stop] = grid_cells(cells)
+            self.tab.grid[row][column:stop] = grid_cells(cells, terminal=terminal)
         for changed in step["images"]:
             number = changed["image"]
             if number >= len(self.tab.view_images):
@@ -902,6 +946,47 @@ class TerminalBrowser:
             self.tab.patches.pop(picture.place, None)
             self.tab.patches[picture.place] = picture
         self.tab.pictures = [base, *self.tab.patches.values()]
+
+    # Settings
+
+    def set_setting(self, name: str, value: str) -> None:
+        """Change a setting of the menu: ``images`` (``"real"`` or a cell
+        method), ``display`` (``"text"`` or ``"pixels"``), ``fonts``,
+        ``scheme``, ``colors``, ``depth`` or ``animations`` (``"play"`` or
+        ``"pause"``). It applies to the tab shown at once, and to the others
+        when they are shown."""
+        if name == "images":
+            if value == "real" and self.protocol is None:
+                self.tab.message = "this terminal shows no images"
+                return
+            self.images = value
+            self.tab.message = f"images: {_IMAGE_NAMES[value].lower()}"
+            if self.pixels:
+                self.tab.message += " (in text mode)"
+        elif name == "display":
+            if (value == "pixels") != self.pixels:
+                self._toggle_pixels()
+        elif name == "fonts":
+            self.fonts = self._pages.fonts = value
+            self.tab.message = f"{value} fonts in pixel mode, for pages loaded from now"
+        elif name == "scheme":
+            self._set_color_scheme(value)
+        elif name == "colors":
+            self.colors = value
+            self.tab.message = f"the {value}'s colors in text mode"
+        elif name == "depth":
+            self.screen.set_depth(value)
+            self.tab.message = f"color depth: {value}"
+        elif name == "animations":
+            if (value == "pause") != self.paused:
+                self._toggle_animations()
+        else:
+            raise ValueError(f"unknown setting: {name!r}")
+
+    def _effective_scheme(self, choice: str) -> str:
+        if choice == "terminal":
+            return "dark" if self.abilities.dark else "light"
+        return choice
 
     def _toggle_animations(self) -> None:
         self.paused = not self.paused
@@ -1427,12 +1512,19 @@ class TerminalBrowser:
             self._react(self.page.scroll_by, 0.0, rows * self._row_height())
 
     def _switch_color_scheme(self) -> None:
+        """The ``d`` key: light or dark."""
+        self._set_color_scheme("light" if self.color_scheme == "dark" else "dark")
+
+    def _set_color_scheme(self, choice: str) -> None:
         """Change the preference of this page and of those that follow."""
-        scheme = "light" if self.color_scheme == "dark" else "dark"
+        self.scheme_choice = choice
+        scheme = self._effective_scheme(choice)
         self.color_scheme = self._pages.color_scheme = scheme
         # This page is told here, the other tabs' when they are shown.
         self.tab.scheme = scheme
         self.tab.message = f"{scheme} color scheme"
+        if choice == "terminal":
+            self.tab.message += ", as the terminal"
         if self.page is not None:
             self.tab.pixel_key = None
             self._react(self.page.set_color_scheme, scheme)

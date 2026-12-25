@@ -270,3 +270,13 @@ def test_background_not_asked_where_it_may_be_printed(pty, env):
     found = run(pty, b"\x1b[?62c", env=env).capabilities
     assert b"\x1b]11" not in pty.data
     assert found.background is None
+
+
+def test_a_cell_method_keeps_the_protocol_found(pty):
+    result = run(pty, b"\x1b_Gi=31;OK\x1b\\\x1b[?62c", images="sextants")
+    found = result.capabilities
+    assert (found.images, found.protocol) == ("sextants", "kitty")
+    pty.data = b""
+    result = run(pty, b"\x1b[?62c", images="sextants", render="pixels")
+    assert result.capabilities.protocol is None
+    assert result.capabilities.render == "text"

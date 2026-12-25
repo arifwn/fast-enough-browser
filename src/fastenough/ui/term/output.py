@@ -448,17 +448,35 @@ class Screen:
         # The cursor's colour follows the cell under it (OSC 12), so that it
         # shows on a page's light background in a dark terminal. Not without
         # colours, and not on the Linux console, which does not know OSC 12.
-        if cursor_color is None:
-            cursor_color = depth != "none" and os.environ.get("TERM") not in (
-                "linux",
-                "dumb",
-            )
-        self.cursor_color = cursor_color
+        self._cursor_color_given = cursor_color
+        self.cursor_color = self._wants_cursor_color()
         # What the cursor's colour was set to; None is the terminal's own.
         self._cursor_rgb: tuple[int, int, int] | None = None
         # The Linux console and dumb terminals have no OSC 52.
         self._clipboard = os.environ.get("TERM") not in ("linux", "dumb")
         self._tmux = bool(os.environ.get("TMUX"))
+
+    def _wants_cursor_color(self) -> bool:
+        if self._cursor_color_given is not None:
+            return self._cursor_color_given
+        return self.depth != "none" and os.environ.get("TERM") not in ("linux", "dumb")
+
+    def set_depth(self, depth: str) -> None:
+        """Write colors at another depth from the next frame on, which is
+        written whole."""
+        if depth not in DEPTHS:
+            raise ValueError(f"unknown color depth: {depth!r}")
+        self.depth = depth
+        self.cursor_color = self._wants_cursor_color()
+        reset = not self.cursor_color and self._cursor_rgb is not None
+        self.invalidate()
+        if reset:
+            self._cursor_rgb = None
+            if self.active:
+                try:
+                    self._write(_CURSOR_RESET)
+                except TimeoutError:
+                    self._stalled()
 
     def size(self) -> tuple[int, int]:
         """The terminal's ``(rows, columns)``; 24 by 80 when it does not say."""

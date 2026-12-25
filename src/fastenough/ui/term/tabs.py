@@ -54,10 +54,13 @@ class Tab:
         self.caret: list[int] | None = None
         self.pixel_key: Any = None
         self.stale = False
-        # The size and mode the last frame was made for, and the scheme the
-        # page was told.
-        self.view_key: tuple[int, int, int, bool] | None = None
+        # The size, mode and images the last frame was made for, the colors its
+        # cells were converted with, the scheme the page was told and the
+        # fonts it was made with.
+        self.view_key: tuple[int, int, int, bool, Any] | None = None
+        self.colors: str | None = None
         self.scheme: str | None = None
+        self.fonts: str | None = None
         self.left = 0
         self.top = 0
         self.total = 0

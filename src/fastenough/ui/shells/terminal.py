@@ -16,6 +16,35 @@ def probe() -> str | None:
     return None
 
 
+class _PageFactory:
+    """The page factory, with the font choice as an attribute.
+
+    Engines get their fonts when they start, so there is one factory per
+    choice, made when a page first needs it. ``color_scheme`` is passed on to
+    the factory that makes a page.
+    """
+
+    def __init__(self, make, fonts: str, color_scheme: str, first) -> None:
+        self._make = make  # make(system, color_scheme) -> factory
+        self._made = {fonts == "system": first}
+        self.fonts = fonts
+        self.color_scheme = color_scheme
+
+    def __call__(self, *args):
+        system = self.fonts == "system"
+        factory = self._made.get(system)
+        if factory is None:
+            factory = self._made[system] = self._make(system, self.color_scheme)
+        factory.color_scheme = self.color_scheme
+        return factory(*args)
+
+    def close(self) -> None:
+        for factory in self._made.values():
+            close = getattr(factory, "close", None)
+            if close is not None:
+                close()
+
+
 def _pages(no_sandbox: bool, color_scheme: str, fonts: str = "system"):
     """The navigator's page factory, given the page's progress callback.
 
@@ -24,14 +53,15 @@ def _pages(no_sandbox: bool, color_scheme: str, fonts: str = "system"):
     a locked engine process when the sandbox is sufficient here, in this
     process otherwise, where only local pages open unless ``--no-sandbox``.
     With ``fonts="system"`` pixel frames use the installed fonts; text mode
-    measures in cells either way.
+    measures in cells either way. The factory's ``fonts`` and
+    ``color_scheme`` may be changed for the pages made afterwards.
     """
     system = fonts == "system"
 
     def pages(progress):
         from fastenough.driver import InProcessPages
 
-        def here():
+        def here(system, color_scheme):
             options = {"progress": progress, "color_scheme": color_scheme}
             if system:
                 from fastenough.renderer import SystemFontSource
@@ -39,8 +69,11 @@ def _pages(no_sandbox: bool, color_scheme: str, fonts: str = "system"):
                 options["fonts"] = SystemFontSource()
             return InProcessPages(**options)
 
+        def factory(make, first, why):
+            return _PageFactory(make, fonts, color_scheme, first), why
+
         if no_sandbox:
-            return here(), None
+            return factory(here, here(system, color_scheme), None)
         from ..dump import _sandbox_pages
 
         # Indexing the fonts reports progress while the browser that asked
@@ -56,8 +89,14 @@ def _pages(no_sandbox: bool, color_scheme: str, fonts: str = "system"):
         )
         ready = True
         if sandbox is None:
-            return here(), why
-        return sandbox, None
+            return factory(here, here(system, color_scheme), why)
+
+        def sandboxed(system, color_scheme):
+            from fastenough.sandbox import SandboxPages
+
+            return SandboxPages(progress=relay, color_scheme=color_scheme, fonts=system)
+
+        return factory(sandboxed, sandbox, None)
 
     return pages
 
@@ -92,8 +131,9 @@ def run(
     except OSError as error:
         raise ShellStartupError(str(error)) from error
     abilities = found.capabilities
+    scheme = color_scheme
     if color_scheme == "terminal":
-        color_scheme = "dark" if abilities.dark else "light"
+        scheme = "dark" if abilities.dark else "light"
     logger = logging.getLogger("fastenough")
     with EventLoop() as loop:
         screen = Screen(
@@ -103,19 +143,18 @@ def run(
             mouse_motion=True,
             synchronized=abilities.synchronized,
             kitty_keyboard=abilities.kitty_keyboard,
-            graphics=abilities.images
-            if abilities.images in ("kitty", "iterm2", "sixel")
-            else None,
+            graphics=abilities.protocol,
             cell_size=abilities.cell_size,
         )
         browser = TerminalBrowser(
             screen,
             loop,
             abilities,
-            _pages(no_sandbox, color_scheme, fonts),
+            _pages(no_sandbox, scheme, fonts),
             no_sandbox=no_sandbox,
             color_scheme=color_scheme,
             colors=colors,
+            fonts=fonts,
         )
         screen.on_stall = browser.quit
         handler = browser.log_handler()

@@ -189,6 +189,26 @@ def test_no_cursor_colour_without_colours(pty):
     assert b"\x1b]112" not in pty.data
 
 
+def test_a_new_depth_writes_the_frame_whole_and_resets_the_cursor(pty):
+    with Screen(pty.slave) as screen:
+        frame = Frame(*screen.size())
+        frame.fill(1, 0, 1, 10, Style(bg=(255, 255, 255)))
+        screen.draw(frame, cursor=(1, 2))
+        pty.read()
+        screen.set_depth("none")
+        assert b"\x1b]112\x1b\\" in pty.read()
+        screen.draw(frame, cursor=(1, 2))
+        written = pty.read()
+        assert b"\x1b[2J" in written
+        assert b"48;2;" not in written
+        assert b"\x1b]12;" not in written
+        screen.set_depth("truecolor")
+        screen.draw(frame, cursor=(1, 2))
+        assert b"\x1b]12;#000000" in pty.read()
+        with pytest.raises(ValueError, match="depth"):
+            screen.set_depth("24")
+
+
 def test_wide_characters_are_placed_by_column(pty):
     with Screen(pty.slave) as screen:
         frame = Frame(*screen.size())
