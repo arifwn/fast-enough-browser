@@ -147,6 +147,26 @@ def test_the_cursor_colour_follows_the_cell_under_it(pty):
     assert b"\x1b]112\x1b\\" in pty.data.rpartition(b"\x1b]12;")[2]
 
 
+def test_the_cell_under_the_cursor_in_a_plain_reversed_bar_is_unreversed(pty):
+    # Reversed in the terminal's own colours, the cell's background is the
+    # terminal's text colour, on which its cursor colour would vanish.
+    with Screen(pty.slave) as screen:
+        frame = Frame(*screen.size())
+        frame.put(0, 0, "URL: abc", Style(reverse=True))
+        frame.fill(1, 0, 1, 10, Style(bg=(0, 0, 0), reverse=True))
+        pty.read()
+        screen.draw(frame, cursor=(0, 6))
+        out = pty.read()
+        assert b"\x1b[0;7mURL: a\x1b[0mb\x1b[0;7mc" in out
+        assert b"\x1b]112" not in out
+        screen.draw(frame, cursor=(0, 7))  # the caret moves: both cells change
+        out = pty.read()
+        assert b"b" in out
+        assert b"c" in out
+        screen.draw(frame, cursor=(1, 2))  # coloured: its row is left as it is
+        assert b"\x1b[2;1H" not in pty.read()
+
+
 def test_no_cursor_colour_without_colours(pty):
     with Screen(pty.slave, depth="none") as screen:
         frame = Frame(*screen.size())

@@ -18,7 +18,7 @@ import select
 import signal
 import unicodedata
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Protocol, Self
 
@@ -75,6 +75,27 @@ def _luminance(rgb: tuple[int, int, int]) -> float:
         c = value / 255.0
         channels.append(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
     return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+
+def _plain_under_cursor(
+    rows: list[list[tuple[str, Style]]], cursor: tuple[int, int] | None
+) -> list[list[tuple[str, Style]]]:
+    """``rows``, with the cell under the cursor drawn unreversed when it is
+    reversed in the terminal's own colours (an address bar). Its background
+    would be the terminal's text colour, which is usually its cursor colour
+    too, and no colour can be chosen without knowing it."""
+    if cursor is None:
+        return rows
+    row, column = cursor
+    if not (0 <= row < len(rows) and 0 <= column < len(rows[row])):
+        return rows
+    cluster, style = rows[row][column]
+    if not style.reverse or style.fg is not None or style.bg is not None:
+        return rows
+    rows = list(rows)
+    rows[row] = list(rows[row])
+    rows[row][column] = (cluster, replace(style, reverse=False))
+    return rows
 
 
 def _cursor_rgb(frame: Frame, cursor: tuple[int, int]) -> tuple[int, int, int] | None:
@@ -603,7 +624,8 @@ class Screen:
         if previous is None:
             parts.append("\x1b[0m\x1b[2J")
         written: set[int] = set()
-        for number, row in enumerate(frame.cells):
+        rows = _plain_under_cursor(frame.cells, cursor)
+        for number, row in enumerate(rows):
             if previous is None or previous[number] != row:
                 parts.append(self._render_row(number, row))
                 written.add(number)
@@ -640,7 +662,7 @@ class Screen:
         except TimeoutError:
             self._stalled()
             return
-        self._previous = [list(row) for row in frame.cells]
+        self._previous = [list(row) for row in rows]
         self._cursor = cursor
 
     def _render_row(self, number: int, row: list[tuple[str, Style]]) -> str:
