@@ -45,6 +45,39 @@ _OPENED = ("https:", "http:", "file:", "about:", "data:")
 _PATH_STARTS = ("/", "./", "../", "~", ".\\")
 _PORT = re.compile(r"[0-9]+(?:[/?#]|$)")
 # A host, an optional port and whatever follows.
+# File name endings that are no top-level domain (``.md``, ``.py``, ``.sh`` and
+# ``.zip`` are, so they are not here): a missing ``page.htm`` is a missing
+# file, not the host ``page.htm``.
+_FILE_ENDINGS = frozenset(
+    [
+        "html",
+        "htm",
+        "xhtml",
+        "xht",
+        "shtml",
+        "txt",
+        "text",
+        "svg",
+        "svgz",
+        "png",
+        "apng",
+        "jpg",
+        "jpeg",
+        "gif",
+        "webp",
+        "bmp",
+        "ico",
+        "avif",
+        "css",
+        "js",
+        "mjs",
+        "json",
+        "xml",
+        "pdf",
+        "csv",
+        "gz",
+    ]
+)
 _ADDRESS = re.compile(
     r"(?P<host>\[[^\]]*\]|[^\[\]/?#:@\\]+)(?::(?P<port>[0-9]{1,5}))?(?:[/?#].*)?"
 )
@@ -152,6 +185,8 @@ def _web_address(source: str) -> str | None:
             return None
         return f"http://{source}"
     if len(labels) < 2 or not all(map(_is_label, labels)):
+        return None
+    if labels[-1].lower() in _FILE_ENDINGS and source == host:
         return None
     return f"https://{source}"
 

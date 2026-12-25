@@ -46,7 +46,6 @@ def test_a_scheme_is_used_as_written(source):
         "пример.рф",
         "xn--bcher-kva.de",
         "a_b.example.com",
-        "missing.html",  # no such file, so a host, as in browsers
     ],
 )
 def test_a_host_gets_https(source):
@@ -110,3 +109,23 @@ def test_an_existing_file_wins_over_a_host_name(empty_directory):
         assert _target(f"./{name}") == (empty_directory / name).as_uri()
     assert _target("~/example.com") == (empty_directory / "example.com").as_uri()
     assert _target(str(empty_directory)) == empty_directory.as_uri()
+
+
+@pytest.mark.parametrize("name", ["page.htm", "index.HTML", "notes.txt", "a.b.png"])
+def test_a_missing_file_name_is_a_missing_file(name):
+    # A file ending that is no top-level domain: a typo of a file, not a host.
+    with pytest.raises(ValueError, match=f"no such file: {name}"):
+        _target(name)
+
+
+@pytest.mark.parametrize(
+    ("source", "url"),
+    [
+        ("readme.md", "https://readme.md"),  # .md, .py, .sh, .zip are domains
+        ("example.py", "https://example.py"),
+        ("site.html/x", "https://site.html/x"),  # with a path it is an address
+        ("files.example.com", "https://files.example.com"),
+    ],
+)
+def test_domain_endings_and_paths_stay_addresses(source, url):
+    assert _target(source) == url

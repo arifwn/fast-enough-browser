@@ -337,7 +337,7 @@ The command line's `URL`, the terminal's address bar and the window's all go thr
 6. A URL with another scheme (`mailto:`) is passed on, and the navigator says what it cannot do with it.
 7. Anything else is an error that asks for a URL or a file path.
 
-So a mistyped file name such as `page.htm` is now taken for a host and tried over `https://`.
+A name that ends like a file and not like a domain (`page.htm`, `notes.txt`, `a.png`, with no path after it) is a missing file, not a host; endings that are also top-level domains (`.md`, `.py`, `.sh`, `.zip`) stay addresses.
 
 **The command line front end** (`ui/dump.py`) works:
 
