@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from ._cells import Rows
 from ._schema import (
     Bool,
     Bytes,
@@ -44,8 +45,6 @@ MAX_URL = 32 * 1024 * 1024
 MAX_TEXT = 4 * 1024 * 1024
 # The page session's own limit on the size of a frame.
 MAX_PIXELS = 100_000_000
-_MAX_CELLS = 16_000_000
-_MAX_CELL_TEXT = 100_000
 _MAX_LINKS = 1_000_000
 _MAX_ITEMS = 100_000
 _NOTHING = object()
@@ -179,40 +178,6 @@ FRAME_PIXELS = Obj(
 )
 
 
-class Rows(Check):
-    """The rows of a cell frame, checked in one tight loop (there are many)."""
-
-    def dec_plain(self, value: Any) -> Any:
-        if not isinstance(value, list):
-            raise MessageError("expected rows")
-        total = 0
-        for row in value:
-            if not isinstance(row, list):
-                raise MessageError("expected a row")
-            total += len(row)
-            if total > _MAX_CELLS:
-                raise MessageError("too many cells")
-            for cell in row:
-                if not isinstance(cell, list) or len(cell) != 5:
-                    raise MessageError("expected a cell")
-                char, fg, bg, flags, link = cell
-                if type(char) is not str or len(char) > _MAX_CELL_TEXT:
-                    raise MessageError("bad cell text")
-                for color in (fg, bg):
-                    if color is None:
-                        continue
-                    if not isinstance(color, list) or len(color) != 3:
-                        raise MessageError("bad colour")
-                    for channel in color:
-                        if type(channel) is not int or not 0 <= channel <= 255:
-                            raise MessageError("bad colour")
-                if type(flags) is not int or not 0 <= flags <= 31:
-                    raise MessageError("bad cell flags")
-                if type(link) is not int or not 0 <= link <= 2**53:
-                    raise MessageError("bad cell link")
-        return value
-
-
 def _check_cells(frame: dict[str, Any]) -> None:
     if ("images" in frame) != ("placements" in frame):
         raise MessageError("images without placements")
@@ -229,7 +194,6 @@ FRAME_CELLS = Obj(
         "columns": _CELL_COUNT,
         "width": _CELL_COUNT,
         "truncated": Bool(),
-        "rows": Rows(),
         "links": List(Tup(Int(0, 2**53), _URL), _MAX_LINKS),
         "scroll_row": _CELL_COUNT,
         "total_rows": _CELL_COUNT,
@@ -254,6 +218,9 @@ FRAME_CELLS = Obj(
             ),
             _MAX_ITEMS,
         ),
+        # Last, so that the rest of the frame is checked before the cells are
+        # built.
+        "rows": Rows(),
     },
     optional=frozenset({"images", "placements", "caret"}),
     also=_check_cells,

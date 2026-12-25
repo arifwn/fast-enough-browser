@@ -2,7 +2,8 @@
 
 A message is eight bytes of header (the length of the JSON and of the raw
 bytes, both big-endian), a UTF-8 JSON object with a ``type``, and the raw
-bytes its fields refer to. Never ``pickle``. Every type is in
+bytes its fields refer to (long strings and the cells of a frame among them).
+Never ``pickle``. Every type is in
 :data:`TO_ENGINE` or :data:`FROM_ENGINE` with the shape of its fields, and
 :class:`MessageReader` refuses anything else with a :class:`MessageError`,
 before it has allocated more than the limits in the header allow.
@@ -37,6 +38,8 @@ from ._schema import (
 __all__ = [
     "FROM_ENGINE",
     "MAX_BLOB",
+    "MAX_ENGINE_JSON",
+    "MAX_ENGINE_VALUES",
     "MAX_JSON",
     "TO_ENGINE",
     "MessageError",
@@ -45,7 +48,11 @@ __all__ = [
 ]
 
 HEADER = struct.Struct(">II")
-MAX_JSON = 128 * 1024 * 1024
+MAX_JSON = 128 * 1024 * 1024  # to the engine
+# From the engine, which is not trusted. JSON can take thirty times its size in
+# memory, so both its bytes and the values in it are bounded.
+MAX_ENGINE_JSON = 4 * 1024 * 1024
+MAX_ENGINE_VALUES = 300_000
 MAX_BLOB = MAX_PIXELS * 4 + 64 * 1024 * 1024
 
 # A font file, the same limit as the font code's own.
@@ -228,9 +235,18 @@ def encode(table: dict[str, Check], message: dict[str, Any]) -> bytes:
         ).encode("utf-8", "surrogatepass")
     except (ValueError, TypeError, RecursionError) as error:
         raise MessageError(str(error)) from None
-    if len(text) > MAX_JSON or blob.offset > MAX_BLOB:
+    if table is FROM_ENGINE:
+        too_large = len(text) > MAX_ENGINE_JSON or _values(text) > MAX_ENGINE_VALUES
+    else:
+        too_large = len(text) > MAX_JSON
+    if too_large or blob.offset > MAX_BLOB:
         raise MessageError("message too large")
     return b"".join((HEADER.pack(len(text), blob.offset), text, *blob.parts))
+
+
+def _values(text: bytes) -> int:
+    """At least the number of values in ``text``: each one follows one of these."""
+    return text.count(b",") + text.count(b"[") + text.count(b"{")
 
 
 def _refuse_constant(name: str) -> Any:
@@ -249,17 +265,22 @@ class MessageReader:
 
     ``max_json`` and ``max_blob`` bound the lengths a header may announce. A
     header over them is refused before any of the message is kept, so what is
-    buffered never exceeds them by more than one piece that was fed.
+    buffered never exceeds them by more than one piece that was fed. Messages
+    of the :data:`FROM_ENGINE` table have the engine's smaller limit on JSON
+    and a limit on the number of values in it.
     """
 
     def __init__(
         self,
         table: dict[str, Check],
         *,
-        max_json: int = MAX_JSON,
+        max_json: int | None = None,
         max_blob: int = MAX_BLOB,
     ) -> None:
         self.table = table
+        self.max_values = MAX_ENGINE_VALUES if table is FROM_ENGINE else None
+        if max_json is None:
+            max_json = MAX_ENGINE_JSON if table is FROM_ENGINE else MAX_JSON
         self.max_json = max_json
         self.max_blob = max_blob
         self._buffer = bytearray()
@@ -297,12 +318,18 @@ class MessageReader:
         start = HEADER.size + json_length
         with memoryview(buffer) as view:
             text = bytes(view[HEADER.size : start])
-            data = bytes(view[start:end])
-        del buffer[:end]
+        # The buffer itself becomes the message's bytes, so that a large one
+        # is not held twice; what follows it starts a new buffer.
+        self._buffer = buffer[end:]
+        del buffer[end:]
+        del buffer[:start]
+        data = buffer
         self._lengths = None
         return self._decode(text, data)
 
-    def _decode(self, text: bytes, data: bytes) -> dict[str, Any]:
+    def _decode(self, text: bytes, data: bytearray) -> dict[str, Any]:
+        if self.max_values is not None and _values(text) > self.max_values:
+            raise MessageError("too many values")
         try:
             body = json.loads(
                 text.decode("utf-8", "surrogatepass"),
@@ -320,6 +347,11 @@ class MessageReader:
         if check is None:
             raise MessageError("unknown message type")
         blob = Blob(data)
-        message = check.dec(body, blob)
-        blob.finish()
+        try:
+            message = check.dec(body, blob)
+            blob.finish()
+        except MessageError:
+            raise
+        except Exception as error:  # noqa: BLE001 - nothing else may pass
+            raise MessageError(f"bad message: {type(error).__name__}") from None
         return message

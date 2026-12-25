@@ -31,6 +31,7 @@ from fastenough.utils.resource import Resource
 from ._lock import LockReport
 from ._messages import (
     FROM_ENGINE,
+    MAX_BLOB,
     MAX_RESOURCE,
     TO_ENGINE,
     MessageError,
@@ -44,6 +45,12 @@ __all__ = ["DEFAULT_MEMORY_LIMIT", "CallError", "EngineError", "EngineProcess"]
 # very large page peaks under 300 MiB.
 DEFAULT_MEMORY_LIMIT = 2 * 1024**3
 _CHUNK = 256 * 1024
+# The raw bytes one message from the engine may hold: what most calls need, and
+# what a frame of cells needs (see _cells.py). A frame with pixels gets the size
+# that was asked for. Added is twice what was sent of the document, whose URL
+# and links come back in results.
+_BLOB = 16 * 1024 * 1024
+_CELLS_BLOB = 24 * 1024 * 1024
 _MAX_FETCHES = 20_000
 _MAX_LOG_LINES = 200
 _LOG_LINE = 2000
@@ -123,6 +130,17 @@ def _response(number: int, value: Any) -> dict[str, Any]:
     }
 
 
+def _pixel_bytes(args: dict[str, Any]) -> int:
+    """The most a frame of pixels asked for with ``args`` can take."""
+    height = args["height"]
+    if args.get("full_page"):
+        if args.get("max_height") is None:
+            return MAX_BLOB
+        height = max(height, args["max_height"])
+    scale = args.get("scale", 1.0)
+    return 4 * (int(args["width"] * scale) + 2) * (int(height * scale) + 2)
+
+
 class EngineProcess:
     """One engine process, started here and ended by :meth:`close`.
 
@@ -162,7 +180,8 @@ class EngineProcess:
         self._logged = 0
         self._failure: str | None = None
         self._closed = False
-        self._reader = MessageReader(FROM_ENGINE)
+        self._document = 0  # bytes of the page's URL and body that were sent
+        self._reader = MessageReader(FROM_ENGINE, max_blob=_BLOB)
         environment = {
             name: os.environ[name]
             for name in ("LANG", "LC_ALL", "LC_CTYPE")
@@ -219,7 +238,29 @@ class EngineProcess:
         """Queue ``message``; :meth:`handle` writes what does not fit now."""
         self._check_alive()
         self._output += encode(TO_ENGINE, message)
+        self._limit_answer(message)
         self._flush()
+
+    def _limit_answer(self, message: dict[str, Any]) -> None:
+        """How many raw bytes the engine's next messages may hold."""
+        kind = message["type"]
+        base = _BLOB
+        if kind == "open":
+            self._document = len(message["url"])
+        elif kind == "body":
+            self._document += len(message["data"])
+        elif kind == "call":
+            method, args = message["method"], message["args"]
+            if method == "go_to":
+                self._document += len(args["url"])
+            elif method == "frame_pixels":
+                base += _pixel_bytes(args)
+            elif method == "frame_cells":
+                # With graphics the pictures of the view come along.
+                base = MAX_BLOB if args.get("graphics") else _CELLS_BLOB
+        elif kind != "body_end":
+            return
+        self._reader.max_blob = min(base + 2 * self._document, MAX_BLOB)
 
     def _flush(self) -> None:
         try:

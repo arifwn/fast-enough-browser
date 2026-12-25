@@ -4,7 +4,8 @@ A schema is a :class:`Check`. ``enc`` turns a value into what JSON carries,
 ``dec`` turns it back, and both refuse anything the schema does not allow with a
 :class:`MessageError`. Byte strings do not travel in the JSON: each one is a
 ``{"$b": [offset, length]}`` reference into the raw bytes of the message, and
-the references must cover those bytes in order with nothing left over.
+the references must cover those bytes in order with nothing left over. A string
+longer than :data:`LONG_TEXT` travels the same way, as UTF-8.
 """
 
 from __future__ import annotations
@@ -31,6 +32,13 @@ __all__ = [
 ]
 
 
+# A longer string goes into the raw bytes, so that the JSON can be small.
+LONG_TEXT = 2048
+# A string that is not ASCII can take four bytes of memory per byte sent, so
+# one message may hold only this much of such text in its raw bytes.
+MAX_WIDE_TEXT = 16 * 1024 * 1024
+
+
 class MessageError(ValueError):
     """A message that does not have the shape it should."""
 
@@ -38,12 +46,13 @@ class MessageError(ValueError):
 class Blob:
     """The raw bytes of one message, written or read in order."""
 
-    __slots__ = ("data", "offset", "parts")
+    __slots__ = ("data", "offset", "parts", "wide")
 
-    def __init__(self, data: bytes = b"") -> None:
+    def __init__(self, data: bytes | bytearray = b"") -> None:
         self.data = data
         self.offset = 0
         self.parts: list[bytes] = []
+        self.wide = 0  # bytes of text that is not ASCII, so far
 
     def add(self, piece: bytes) -> dict[str, list[int]]:
         reference = {"$b": [self.offset, len(piece)]}
@@ -52,6 +61,22 @@ class Blob:
         return reference
 
     def take(self, value: Any, limit: int) -> bytes:
+        return bytes(self.view(value, limit))
+
+    def text(self, data: memoryview) -> str:
+        """``data`` as a string, held to the budget for text that is wide."""
+        raw = bytes(data)
+        if not raw.isascii():
+            self.wide += len(raw)
+            if self.wide > MAX_WIDE_TEXT:
+                raise MessageError("too much text")
+        try:
+            return raw.decode("utf-8", "surrogatepass")
+        except UnicodeDecodeError:
+            raise MessageError("text that is not UTF-8") from None
+
+    def view(self, value: Any, limit: int) -> memoryview:
+        """The bytes ``value`` refers to, without a copy."""
         if not isinstance(value, dict) or value.keys() != {"$b"}:
             raise MessageError("expected a reference to bytes")
         reference = value["$b"]
@@ -67,7 +92,7 @@ class Blob:
         if length > len(self.data) - offset:
             raise MessageError("bytes past the end of the message")
         self.offset += length
-        return self.data[offset : offset + length]
+        return memoryview(self.data)[offset : offset + length]
 
     def finish(self) -> None:
         if self.offset != len(self.data):
@@ -123,6 +148,17 @@ class Str(Check):
     def __init__(self, limit: int, *, forbidden: str = "") -> None:
         self.limit = limit
         self.forbidden = forbidden
+
+    def enc(self, value: Any, blob: Blob) -> Any:
+        self.dec_plain(value)
+        if len(value) <= LONG_TEXT:
+            return value
+        return blob.add(value.encode("utf-8", "surrogatepass"))
+
+    def dec(self, value: Any, blob: Blob) -> Any:
+        if type(value) is dict:
+            value = blob.text(blob.view(value, 4 * self.limit))
+        return self.dec_plain(value)
 
     def dec_plain(self, value: Any) -> Any:
         if type(value) is not str or len(value) > self.limit:

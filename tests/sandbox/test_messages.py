@@ -2,18 +2,26 @@
 
 import json
 import random
+import struct
 
 import pytest
 
+from fastenough.driver.page import PageSession
+from fastenough.renderer import TextGrid
+from fastenough.sandbox import _cells
 from fastenough.sandbox._api import METHODS
 from fastenough.sandbox._messages import (
     FROM_ENGINE,
     HEADER,
+    MAX_ENGINE_JSON,
+    MAX_ENGINE_VALUES,
     TO_ENGINE,
     MessageError,
     MessageReader,
     encode,
 )
+from fastenough.sandbox._schema import MAX_WIDE_TEXT
+from fastenough.sandbox.engine import _cut
 
 REACTION = {
     "changed": True,
@@ -397,3 +405,152 @@ def test_random_bytes_never_crash_the_reader():
         except MessageError:
             continue
         assert reader.buffered <= len(data)
+
+
+def answer(value, method="info", blob=b""):
+    """A ``result`` with ``value`` as its JSON text, as an engine could write."""
+    text = (
+        f'{{"type":"result","id":1,"method":"{method}","ok":true,"value":{value},'
+        '"error":null,"cancelled":false,"memory":false}'
+    )
+    return raw(text.encode(), blob)
+
+
+@pytest.mark.parametrize("item", ["0", "1.5", '"ab"', "{}", "[0]", '{"":0}'], ids=repr)
+def test_json_of_many_values_is_refused(item):
+    """JSON takes many times its size in memory: its bytes and values are few."""
+
+    def many(n):
+        return answer("[" + ",".join([item] * n) + "]")
+
+    with pytest.raises(MessageError, match="a message of"):
+        MessageReader(FROM_ENGINE).feed(
+            many(MAX_ENGINE_JSON // len(item))[: HEADER.size]
+        )
+    with pytest.raises(MessageError, match="too many values"):
+        MessageReader(FROM_ENGINE).feed(many(MAX_ENGINE_VALUES + 1))
+
+
+def test_the_engine_cannot_send_what_it_would_be_refused():
+    links = [[n, "u"] for n in range(MAX_ENGINE_VALUES // 2)]
+    with pytest.raises(MessageError, match="too large"):
+        encode(FROM_ENGINE, result("frame_cells", {**CELLS, "links": links}))
+
+
+def through(message):
+    (received,) = MessageReader(FROM_ENGINE).feed(encode(FROM_ENGINE, message))
+    return received
+
+
+def test_long_strings_travel_as_bytes():
+    url = "data:text/html," + "a" * (8 * 1024 * 1024) + "\udc80é"
+    info = result(
+        "info",
+        {
+            "url": url,
+            "title": "é" * 5000,
+            "status": 200,
+            "content_type": None,
+            "left": None,
+        },
+    )
+    data = encode(FROM_ENGINE, info)
+    assert HEADER.unpack_from(data)[0] < 1000
+    assert through(info) == info
+
+
+def test_wide_text_has_a_budget():
+    piece = "é".encode() * (MAX_WIDE_TEXT // 2 + 1)
+    value = f'{{"url":{{"$b":[0,{len(piece)}]}},"title":"","status":200,'
+    value += '"content_type":null,"left":null}'
+    with pytest.raises(MessageError, match="too much text"):
+        MessageReader(FROM_ENGINE).feed(answer(value, blob=piece))
+
+
+@pytest.mark.parametrize("piece", [b"\xff" * 3000, b"a" * 5000], ids=["utf8", "long"])
+def test_bad_long_strings_are_refused(piece):
+    text = '{"type":"progress","phase":"step","work":"w","work_id":1,"parent":null,'
+    text += f'"resource":{{"$b":[0,{len(piece)}]}},"done":null,"total":null,'
+    text += '"elapsed":0,"error":null,"cached":false}'
+    refused(raw(text.encode(), piece))
+
+
+def test_a_large_frame_of_cells_round_trips():
+    html = "".join(
+        f"<p><a href=/{n}><b>link {n}</b></a> <span style='color:#{n % 1000:03}'>"
+        f"wide 漢字 é text</span></p>"
+        for n in range(1500)
+    )
+    page = PageSession("http://h/", 200, [], [html.encode()])
+    frame = page.frame_cells(160, None)
+    received = through(result("frame_cells", frame))["value"]
+    assert received == frame
+    assert TextGrid.from_data(received).to_ansi(references=True) == (
+        TextGrid.from_data(frame).to_ansi(references=True)
+    )
+
+
+def cells(rows=1, count=1, distinct=1, size=1, *, lengths=(1,), indices=(0,), **cell):
+    """The bytes of a cell frame of one cell, with what is given changed."""
+    record = {"size": 1, "flags": 0, "mask": 0, "fg": b"\0" * 3, "link": 0, **cell}
+    return b"".join(
+        (
+            _cells.COUNTS.pack(rows, count, distinct, size),
+            struct.pack(f"={len(lengths)}I", *lengths),
+            struct.pack(f"={len(indices)}I", *indices),
+            _cells.RECORD.pack(
+                record["size"],
+                record["flags"],
+                record["mask"],
+                record["fg"],
+                b"\0" * 3,
+                record["link"],
+            ),
+            record.get("text", b"a"),
+        )
+    )
+
+
+def frame_of(piece):
+    value = '{"columns":1,"width":1,"truncated":false,"links":[],"scroll_row":0,'
+    value += f'"total_rows":1,"rows":{{"$b":[0,{len(piece)}]}}}}'
+    return answer(value, "frame_cells", piece)
+
+
+def test_cell_bytes_are_checked():
+    (message,) = MessageReader(FROM_ENGINE).feed(frame_of(cells()))
+    assert message["value"]["rows"] == [[["a", None, None, 0, 0]]]
+
+
+@pytest.mark.parametrize(
+    "piece",
+    [
+        b"",
+        cells()[:-1],
+        cells() + b"x",
+        cells(rows=2**32 - 1),
+        cells(count=2**32 - 1),
+        cells(distinct=2),
+        cells(size=2**32 - 1),
+        cells(lengths=(2,)),
+        cells(indices=(1,)),
+        cells(flags=32),
+        cells(mask=4),
+        cells(fg=b"abc"),
+        cells(link=2**54),
+        cells(size=2),
+        cells(text=b"\xff"),
+        cells(text=b"ab", size=2),
+    ],
+    ids=[f"piece{i}" for i in range(16)],
+)
+def test_wrong_cell_bytes_are_refused(piece):
+    refused(frame_of(piece))
+
+
+def test_a_frame_over_the_cell_limit_is_cut():
+    row = [["a", None, None, 0, 0]] * 1000
+    frame = {"rows": [row] * (_cells.MAX_CELLS // 1000 + 5), "truncated": False}
+    _cut(frame)
+    assert len(frame["rows"]) == _cells.MAX_CELLS // 1000
+    assert frame["truncated"]

@@ -116,6 +116,8 @@ if MODE == "garbage":
     write(b"\xff" * 100)
 elif MODE == "oversized":
     write(HEADER.pack(2**31, 2**31))
+elif MODE == "big-blob":
+    write(HEADER.pack(100, 40 * 1024 * 1024))
 elif MODE == "wrong-pixels":
     text = json.dumps(
         {

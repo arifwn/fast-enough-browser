@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from fastenough.sandbox import CallError, EngineError, EngineProcess, SandboxPages
+from fastenough.sandbox._messages import MAX_BLOB
 from fastenough.utils.progress import ProgressCancelled
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux only")
@@ -50,6 +51,7 @@ def hostile(mode, **options):
     [
         ("garbage", "invalid message"),
         ("oversized", "invalid message"),
+        ("big-blob", "a message of"),
         ("wrong-pixels", "pixels that do not match"),
         ("unknown-type", "unknown message type"),
         ("wrong-id", "a call that was not made"),
@@ -305,3 +307,35 @@ def test_the_interface_fits_a_selectors_loop():
         assert engine.report.sufficient
     finally:
         engine.close()
+
+
+@pytest.mark.parametrize(
+    ("args", "limit"),
+    [
+        ({"method": "info", "args": {}}, 16),
+        ({"method": "frame_cells", "args": {"columns": 80}}, 24),
+        ({"method": "frame_pixels", "args": {"width": 1024, "height": 768}}, 19),
+    ],
+)
+def test_the_raw_bytes_allowed_depend_on_the_call(args, limit):
+    engine = EngineProcess(command=[sys.executable, "-I", HOSTILE, "silent"])
+    try:
+        engine._limit_answer({"type": "call", **args})
+        assert engine._reader.max_blob // (1024 * 1024) == limit
+        full = {"width": 100, "height": 100, "full_page": True}
+        engine._limit_answer({"type": "call", "method": "frame_pixels", "args": full})
+        assert engine._reader.max_blob == MAX_BLOB
+    finally:
+        engine.close()
+
+
+@pytest.mark.slow
+def test_a_page_with_a_url_of_megabytes():
+    url = "data:text/html," + "a" * (6 * 1024 * 1024)
+    pages = SandboxPages()
+    try:
+        page = open_page(pages, b"<a href=''>here</a>", url=url)
+        assert page.info()["url"] == url
+        assert page.frame_cells(20)["links"][0][1] == url
+    finally:
+        pages.close()

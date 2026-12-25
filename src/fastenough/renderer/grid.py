@@ -294,13 +294,21 @@ class TextGrid:
         links = dict(data["links"])
         rows = []
         keys = []
+        # Equal cells are one object: they are immutable, and a page has far
+        # fewer kinds of cell than cells.
+        made: dict[tuple[Any, ...], Cell] = {}
         for row in data["rows"]:
-            rows.append(
-                [
-                    Cell(
+            cells = []
+            for char, fg, bg, flags, link in row:
+                fg = None if fg is None else tuple(fg)
+                bg = None if bg is None else tuple(bg)
+                key = (char, fg, bg, flags, link)
+                cell = made.get(key)
+                if cell is None:
+                    cell = made[key] = Cell(
                         char,
-                        None if fg is None else tuple(fg),
-                        None if bg is None else tuple(bg),
+                        fg,
+                        bg,
                         bool(flags & 1),
                         bool(flags & 2),
                         bool(flags & 4),
@@ -308,9 +316,8 @@ class TextGrid:
                         links.get(link),
                         bool(flags & 16),
                     )
-                    for char, fg, bg, flags, link in row
-                ]
-            )
+                cells.append(cell)
+            rows.append(cells)
             keys.append([cell[4] for cell in row])
         return cls(
             rows,
