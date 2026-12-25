@@ -5,6 +5,7 @@ import sys
 
 import pytest
 
+from fastenough.sandbox._client import _engine_command
 from fastenough.sandbox._messages import (
     FROM_ENGINE,
     TO_ENGINE,
@@ -21,7 +22,7 @@ pytestmark = [
 class Engine:
     def __init__(self):
         self.process = subprocess.Popen(
-            [sys.executable, "-I", "-m", "fastenough.sandbox.engine"],
+            _engine_command(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

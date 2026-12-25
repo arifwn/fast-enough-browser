@@ -56,6 +56,25 @@ _MAX_LOG_LINES = 200
 _LOG_LINE = 2000
 _CLOSE_WAIT = 2.0
 
+# The engine runs isolated (``-I``), which leaves out the user's site-packages,
+# where ``fastenough`` may be installed. It is loaded from the directory given
+# as the argument instead: only the package, so that nothing beside it becomes
+# importable.
+_BOOTSTRAP = """\
+import importlib.util, sys
+directory = sys.argv[1]
+spec = importlib.util.spec_from_file_location(
+    "fastenough",
+    directory + "/__init__.py",
+    submodule_search_locations=[directory],
+)
+package = sys.modules["fastenough"] = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(package)
+from fastenough.sandbox.engine import main
+main()
+"""
+_PACKAGE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 _LOG = logging.getLogger("fastenough.sandbox")
 _LOGGER_NAME = re.compile(r"fastenough(\.[a-z0-9_]{1,40}){1,5}")
 
@@ -71,6 +90,12 @@ class EngineError(Exception):
 
 class CallError(Exception):
     """A call failed in the engine, which lives on."""
+
+
+def _engine_command(package: str = _PACKAGE) -> list[str]:
+    """The command that starts an engine with the ``fastenough`` in ``package``,
+    by default the one this process runs."""
+    return [sys.executable, "-I", "-c", _BOOTSTRAP, package]
 
 
 def _end(process: subprocess.Popen) -> None:
@@ -188,7 +213,7 @@ class EngineProcess:
             if name in os.environ
         }
         if command is None:
-            command = [sys.executable, "-I", "-m", "fastenough.sandbox.engine"]
+            command = _engine_command()
         try:
             self._process = subprocess.Popen(
                 list(command),

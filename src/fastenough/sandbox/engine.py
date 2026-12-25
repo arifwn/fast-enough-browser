@@ -1,6 +1,6 @@
 """The engine host: the main program of a sandboxed engine process (ADR 0021).
 
-``python -I -m fastenough.sandbox.engine`` speaks the messages of
+The browser process starts it with ``python -I`` (see ``_client.py``). It speaks the messages of
 :mod:`fastenough.sandbox._messages` on its standard input and output, one page
 per process. It prepares the engine, takes the fonts, locks itself, says
 ``ready``, and then serves calls until ``quit`` or the end of its input.
