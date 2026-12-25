@@ -8,8 +8,9 @@ size it is drawn, by the same ``SvgImage`` (and its cache) that
 from __future__ import annotations
 
 import math
+from contextlib import AbstractContextManager, nullcontext
 
-from fastenough.utils.progress import _Work
+from fastenough.utils.progress import _reporter, _Work
 
 from ..geometry import Rect
 from ..images import Image
@@ -31,13 +32,22 @@ class PixelBudget:
         self.remaining = remaining
         self.truncated = False
 
-    def take(self, pixels: int) -> bool:
+    def take(self, pixels: int, *, flag: bool = True) -> bool:
+        """Spend ``pixels``; ``flag`` marks the frame truncated when it cannot."""
         if self.remaining is not None:
             if pixels > self.remaining:
-                self.truncated = True
+                self.truncated = self.truncated or flag
                 return False
             self.remaining -= pixels
         return True
+
+
+def work_of_its_own(work: _Work | None) -> AbstractContextManager[_Work | None]:
+    """A work to rasterize inside, so that the commands drawn there are not
+    counted as the paint's; each of its reports looks for a cancel."""
+    if work is None:
+        return nullcontext()
+    return _reporter(lambda _event: work.step()).start("paint", None)
 
 
 class SvgRasters:
@@ -75,7 +85,7 @@ class SvgRasters:
             if image is None:
                 if not self._budget.take(width * height):
                     return None
-                rgba = svg.rasterize(width, height, tick=tick, work=work)
+                rgba = svg.rasterize(width, height, tick=tick)
                 image = self._images[key] = Image(width, height, rgba)
             return image, full, (wc, wr)
         x0 = math.floor(wc * width / full_cols)
@@ -87,8 +97,6 @@ class SvgRasters:
         if image is None:
             if not self._budget.take(w * h):
                 return None
-            rgba = svg.rasterize_region(
-                width, height, x0, y0, w, h, tick=tick, work=work
-            )
+            rgba = svg.rasterize_region(width, height, x0, y0, w, h, tick=tick)
             image = self._images[key] = Image(w, h, rgba)
         return image, (cols, rows), (0, 0)

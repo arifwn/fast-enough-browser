@@ -1403,3 +1403,47 @@ def test_svg_text_cancel_at_every_report(make_events, every_report, error):
         events.finish()
         assert outcome(page) == expected, n
     assert ("step", "paint") in cancelled_at
+
+
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_text_images_cancel_at_every_report(make_events, every_report, error):
+    svg = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">'
+        b'<rect width="16" height="16" fill="red"/></svg>'
+    )
+    html = (
+        "<div style='height:32px;width:64px;"
+        "background:url(v.svg),linear-gradient(red,blue)'></div>"
+        "<img src=v.svg>"
+    )
+
+    def build(events=None):
+        return Page(
+            dom.parse(html),
+            url="https://ex/",
+            loader=lambda _url: svg,
+            progress=events,
+        )
+
+    def render(page):
+        grid = TextBackend(20).render(page)
+        return grid.to_ansi("truecolor"), [p.image.rgba for p in grid.images]
+
+    expected = render(build())
+    events = make_events()
+    render(build(events))
+    total = len(events.events)
+    painting = 0
+    for n in range(1, total + 1):
+        events = make_events(n, error)
+        page = build(events)
+        try:
+            render(page)
+        except error as caught:
+            assert caught is events.raised  # noqa: PT017
+            assert len(events.events) == n
+            painting += events.events[-1].work == "paint"
+            events.cancel_at = None
+        events.finish()
+        assert render(page) == expected, n
+    assert painting > 10

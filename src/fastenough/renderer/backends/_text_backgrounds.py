@@ -22,7 +22,7 @@ from fastenough.css import values
 from fastenough.utils.progress import _Work
 
 from .._gradient_geometry import GRADIENT_TYPES
-from ..boxes import BlockBox, Box, _AnonymousStyle
+from ..boxes import BlockBox, Box, _AnonymousStyle, _OverrideStyle
 from ..display_list import DisplayList, color_to_rgba
 from ..geometry import Rect
 from ..grid import Cell, ImagePlacement
@@ -34,7 +34,7 @@ from ..paint import (
     _ImageSource,
     _resolve_canvas_background,
 )
-from ._text_images import PixelBudget
+from ._text_images import PixelBudget, work_of_its_own
 from .cellart import render_image_cells
 from .raster import RasterBackend
 
@@ -69,22 +69,36 @@ def _readable(cell: Cell) -> Cell:
     return cell if fg == cell.fg else replace(cell, fg=fg)
 
 
+def _anonymous(style: Mapping[str, Any]) -> bool:
+    """Whether ``style`` takes its ``background-image`` from an anonymous box."""
+    while isinstance(style, _OverrideStyle):
+        if "background-image" in style._overrides:
+            return False
+        style = style._base
+    return isinstance(style, _AnonymousStyle)
+
+
 def _averages(
-    rgba: bytes | bytearray, columns: int, rows: int, cw: int, ch: int
+    rgba: bytes | bytearray,
+    columns: int,
+    rows: int,
+    cw: int,
+    ch: int,
+    work: _Work | None,
 ) -> list[tuple[int, int, int, int]]:
     """``(r, g, b, alpha)`` of each cell of a ``columns * cw`` wide canvas.
 
-    Every other pixel row is read. Colours are weighted by alpha.
+    Colours are weighted by alpha.
     """
     out: list[tuple[int, int, int, int]] = []
     stride = columns * cw * 4
     span = cw * 4
-    step = 2 if ch > 1 else 1
-    lines = range(step - 1, ch, step)
-    count = len(lines) * cw
+    count = ch * cw
     opaque = 255 * cw
     for row in range(rows):
-        starts = [(row * ch + y) * stride for y in lines]
+        if work is not None:
+            work.tick()
+        starts = [(row * ch + y) * stride for y in range(ch)]
         for column in range(columns):
             x = column * span
             r = g = b = a = 0
@@ -160,7 +174,7 @@ class Backgrounds:
         self._cache: dict[tuple, tuple[Image, list] | None] = {}
         self._layers: list[_Layer] = []
         #: The topmost placeholder of each cell an image shows in.
-        self._under: dict[tuple[int, int], Cell] = {}
+        self._under: dict[tuple[int, int], tuple[_Layer, Cell]] = {}
         self._cells: dict[tuple[int, int, int], Cell] = {}
         _, self.canvas_box = _resolve_canvas_background(root)
         if (
@@ -180,11 +194,7 @@ class Backgrounds:
         result = None
         # An anonymous box's style passes its parent's background-image on:
         # it has no background of its own (CSS 2.2 §9.2.1.1).
-        images = (
-            ()
-            if isinstance(style, _AnonymousStyle)
-            else style.get("background-image", ())
-        )
+        images = () if _anonymous(style) else style.get("background-image", ())
         if isinstance(images, tuple) and any(item != "none" for item in images):
             clips = style["background-clip"]
             kept = []
@@ -250,9 +260,8 @@ class Backgrounds:
         # The canvas is painted first and can be as large as the page: it may
         # not leave the other boxes without pixels.
         if canvas and self._pixel_limit is not None and pixels > self._pixel_limit // 2:
-            self._budget.truncated = True
             return None
-        if not self._budget.take(pixels):
+        if not self._budget.take(pixels, flag=False):
             return None
         commands: list[Any] = []
         if canvas:
@@ -276,8 +285,10 @@ class Backgrounds:
         if commands:
             backend = RasterBackend(width, height, (0, 0, 0, 0))
             display = DisplayList(commands)
-            backend.draw(display, offset)
-            averages = _averages(backend.rgba, columns, rows, self._cw, self._ch)
+            self._draw(backend, display, offset)
+            averages = _averages(
+                backend.rgba, columns, rows, self._cw, self._ch, self._work
+            )
             shown = [a for *_, a in averages if a >= _MIN_ALPHA]
             if shown:
                 # Where the image lets the box's own colour through, that
@@ -285,10 +296,22 @@ class Backgrounds:
                 color = color_to_rgba(box.style["background-color"])
                 if color is not None and color[3] == 255 and min(shown) < 255:
                     backend = RasterBackend(width, height, color)
-                    backend.draw(display, offset)
+                    self._draw(backend, display, offset)
                 result = backend.to_image(), averages
         self._cache[key] = result
         return result
+
+    def _draw(
+        self,
+        backend: RasterBackend,
+        display: DisplayList,
+        offset: tuple[float, float],
+    ) -> None:
+        with work_of_its_own(self._work) as work:
+            if work is None:
+                backend.draw(display, offset)
+            else:
+                backend._draw(display, offset, work)
 
     def paint(
         self,
@@ -375,7 +398,8 @@ class Backgrounds:
                     keys[c] = 0
                 else:
                     row[c] = replace(prev, bg=cell.bg)
-                layer.cells[r, c] = self._under[r, c] = cell
+                layer.cells[r, c] = cell
+                self._under[r, c] = layer, cell
         if layer.cells:
             self._layers.append(layer)
 
@@ -411,8 +435,8 @@ class Backgrounds:
         for r in range(r0, r1):
             row = rows[r]
             for c in range(c0, min(c1, len(row))):
-                cell = under.get((r, c))
-                if cell is not None and row[c].bg is cell.bg:
+                owned = under.get((r, c))
+                if owned is not None and row[c].bg is owned[1].bg:
                     row[c] = replace(row[c], bg=None)
 
     def finish(
@@ -426,11 +450,12 @@ class Backgrounds:
         backgrounds' before the images drawn as content."""
         if not self._layers:
             return placements
-        taken: set[tuple[int, int]] = set()
+        content: set[tuple[int, int]] = set()
         for placement in placements:
             for r in range(placement.row, placement.row + placement.rows):
                 for c in range(placement.column, placement.column + placement.columns):
-                    taken.add((r, c))
+                    content.add((r, c))
+        taken: set[tuple[int, int]] = set()
         # A text field is written again as it is typed in: no image there.
         for c0, r0, c1, r1, *_ in controls.values():
             for r in range(r0, r1):
@@ -440,22 +465,31 @@ class Backgrounds:
         for layer in self._layers:
             if self._work is not None:
                 self._work.tick()
-            self._settle(layer, rows, taken, result, art_budget)
+            self._settle(layer, rows, content, taken, result, art_budget)
         return result + placements
 
     def _settle(
         self,
         layer: _Layer,
         rows: list[list[Cell]],
+        content: set[tuple[int, int]],
         taken: set[tuple[int, int]],
         result: list[ImagePlacement],
         art_budget: Any,
     ) -> None:
         bare: list[tuple[int, int]] = []
         text: list[tuple[int, int]] = []
+        #: Under the clear parts of an image drawn as content.
+        under_image: list[tuple[int, int]] = []
         for (r, c), cell in layer.cells.items():
+            # A later layer may have taken the cell over.
+            if self._under[r, c][0] is not layer:
+                continue
             current = rows[r][c]
-            if current is cell:
+            if (r, c) in content:
+                if current.bg is cell.bg:
+                    under_image.append((r, c))
+            elif current is cell:
                 bare.append((r, c))
             elif current.bg is cell.bg:
                 text.append((r, c))
@@ -467,10 +501,12 @@ class Backgrounds:
             mostly_text = len(text) > len(bare)
         if mostly_text:
             # Mostly text: one calm colour, not a mosaic behind the words.
-            colors = [layer.cells[at].bg for at in (*bare, *text)]
+            colors = [layer.cells[at].bg for at in (*bare, *text, *under_image)]
             total = len(colors)
             mean = tuple(sum(color[i] for color in colors) // total for i in range(3))
             flat = Cell(bg=mean)
+            for r, c in under_image:
+                rows[r][c] = replace(rows[r][c], bg=mean)
             for r, c in bare:
                 rows[r][c] = flat
             for r, c in text:

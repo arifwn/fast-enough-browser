@@ -318,12 +318,11 @@ def test_past_the_pixel_budget_only_the_colour_shows() -> None:
         "background: url(blue.png) green; margin-top:16px"
     )
     grid = _grid(html, FILES, max_image_pixels=64 * 32)
-    assert grid.truncated
+    assert not grid.truncated  # a background's colour is no missing content
     assert len(grid.images) == 1
     assert grid.rows[3][0].bg == GREEN
     # Equal boxes share one raster.
     grid = _grid(_box("background: url(red.png)") * 3, FILES, max_image_pixels=64 * 32)
-    assert not grid.truncated
     assert len({id(p.image) for p in grid.images}) == 1
 
 
@@ -339,3 +338,67 @@ def test_many_background_boxes_stay_fast() -> None:
     start = time.perf_counter()
     _grid(plain, FILES, columns=80)
     assert elapsed < 4 * (time.perf_counter() - start) + 1.0
+
+
+FILES["clear.png"] = renderer.encode_png(
+    32, 32, (bytes((0, 0, 0, 0)) * 16 + bytes((0, 0, 0, 255)) * 16) * 32
+)
+FILES["gray.png"] = renderer.encode_png(1, 2, bytes((0, 0, 0, 255, 255, 255, 255, 255)))
+
+
+def test_a_transparent_image_over_a_background_is_not_text() -> None:
+    grid = _grid(
+        _box("background: url(dark.png)", "<img src=clear.png style='display:block'>"),
+        FILES,
+    )
+    # The background is still shown beside the image, and the image's clear
+    # half shows the colour under it.
+    assert len(grid.images) == 2
+    assert grid.rows[0][0].fg != WHITE
+    assert _colors(grid, 0, 0) == {(20, 20, 20)}
+    assert _colors(grid, 0, 3) == {BLACK}
+
+
+@pytest.mark.parametrize(("color", "expected"), [("blue", BLUE), ("white", None)])
+def test_body_colour_covers_the_image_of_the_html_element(
+    color: str, expected: tuple | None
+) -> None:
+    grid = _grid(
+        f"<style>html {{ background: url(red.png) }} body {{ background: {color};"
+        " height: 32px; width: 32px }</style>",
+        FILES,
+    )
+    assert _colors(grid, 0, 0) == {expected}
+    assert _colors(grid, 0, 8) == {RED}
+
+
+def test_a_covered_layer_of_an_equal_colour_is_not_shown() -> None:
+    files = {
+        "a.png": _png(2, 1, BLACK, WHITE),
+        "b.png": _png(2, 1, WHITE, BLACK),
+    }
+    style = "background: url({}); background-size: 8px 16px"
+    grid = _grid(
+        _box(style.format("a.png"))
+        + f"<div style='margin-top:-32px; width:64px; height:32px;"
+        f" {style.format('b.png')}'></div>",
+        files,
+    )
+    [placement] = grid.images
+    assert placement.image.rgba[:3] == bytes(WHITE)
+
+
+def test_every_pixel_row_counts_in_the_average() -> None:
+    grid = _grid(_box("background: url(gray.png)", "x"), FILES)
+    assert grid.rows[0][0].bg == (128, 128, 128)
+
+
+def test_a_control_with_a_gradient_is_painted_once() -> None:
+    grid = _grid(
+        "<button style='padding: 16px 32px; background: linear-gradient(red, blue)'>"
+        "</button><button style='padding: 16px 32px; width: 96px; height: 48px;"
+        " background: url(halves.png)'><b>a</b></button>",
+        FILES,
+        columns=40,
+    )
+    assert len({id(p.image) for p in grid.images}) == 2

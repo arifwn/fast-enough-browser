@@ -209,13 +209,18 @@ def _has_quote_keyword(content: Any) -> bool:
 
 
 def _resolve_canvas_background(
-    root: BlockBox,
+    root: BlockBox, *, images: bool = False
 ) -> tuple[tuple[int, int, int] | None, BlockBox | None]:
     """Resolve canvas background per CSS Backgrounds 3 §2.11.2."""
     # ``opacity: 0`` on the root hides the canvas too; on ``body`` it does not.
     if root.style["opacity"] == 0:
         return None, None
-    if color_to_rgba(root.style["background-color"]) is not None:
+    # With images drawn, an image on the root makes it the canvas's box too,
+    # so that the colour of ``body`` stays on ``body``.
+    image = images and any(
+        item != "none" for item in root.style.get("background-image") or ()
+    )
+    if image or color_to_rgba(root.style["background-color"]) is not None:
         return _bg_color(root.style), root
     for child in root.children:
         if isinstance(child, BlockBox) and child.element is not None:
@@ -1014,7 +1019,9 @@ class TextBackend:
             or raw_width > grid_width
             or (self.max_width is not None and self.columns > self.max_width)
         )
-        canvas_bg, skip_bg_box = _resolve_canvas_background(root)
+        canvas_bg, skip_bg_box = _resolve_canvas_background(
+            root, images=self.images not in ("alt", "none")
+        )
         if root.dark:
             canvas_bg = _dark_canvas_bg(skip_bg_box)
         default_cell = Cell(bg=canvas_bg) if canvas_bg is not None else DEFAULT_CELL
@@ -1709,7 +1716,10 @@ class TextBackend:
                 if cbg is not None:
                     cbb = cbox.border_box
                     _fill_rect_bg(cbb.x, cbb.y, cbb.right, cbb.bottom, cbg, inner_clip)
-                if backgrounds is not None:
+                # A cell that is a stacking context is painted again with it.
+                if backgrounds is not None and not (
+                    is_stacking_tree and is_stacking_participant(cbox)
+                ):
                     backgrounds.cover(cbox, inner_clip, (sdc, sdr), rows)
                     _paint_background(cbox, inner_clip)
 
