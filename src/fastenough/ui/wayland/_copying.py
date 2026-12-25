@@ -68,21 +68,21 @@ class Copying:
             serial = display.seat.input_serial
         text = clean_text(text)
         if not text:
-            browser.on_message("Nothing to copy")
+            browser.say("Nothing to copy")
             return False
         if serial is None or not display.clipboard.set_text(text, serial):
-            browser.on_message("There is no clipboard")
+            browser.say("There is no clipboard")
             return False
         if len(text.encode("utf-8", "replace")) > MAX_CLIPBOARD:
-            browser.on_message(f"Copied the first {MAX_CLIPBOARD // 1024} KiB")
+            browser.say(f"Copied the first {MAX_CLIPBOARD // 1024} KiB")
             return False
-        browser.on_message(message)
+        browser.say(message)
         return True
 
     def _job(self, target: str, job: Callable[[Any, Any], None]) -> None:
         """Run ``job(worker, page)`` on the thread of ``target``'s engine."""
         if target == "page":
-            worker = self.browser.page_worker
+            worker = self.browser.tab.worker
             worker.post(lambda: job(worker, worker.navigator.page))
         else:
             worker = self.browser.controls_worker
@@ -116,13 +116,13 @@ class Copying:
 
     def _paste(self) -> None:
         browser = self.browser
-        target, url = browser.focus, browser.url
+        target, url, tab = browser.focus, browser.url, browser.tab
 
         def pasted(text: str | None, cut: bool) -> None:
             # Dropped when the keys or the page went elsewhere meanwhile.
             if browser.closing or browser.focus != target:
                 return
-            if target == "page" and browser.url != url:
+            if target == "page" and (browser.tab is not tab or browser.url != url):
                 return
             text = clean_text(text or "")
             if not text:
@@ -135,7 +135,7 @@ class Copying:
             if text:
                 browser._field_key("", text, False)
                 if cut:
-                    browser.on_message(f"Pasted {len(text)} characters")
+                    browser.say(f"Pasted {len(text)} characters")
 
         browser.display.clipboard.request_text(pasted)
 
@@ -159,7 +159,7 @@ class Copying:
         if want.action == "copy" and focus is not None and focus["link"]:
             self.copy(focus["link"], "Copied link address", want.serial)
         elif focus is None or focus["value"] is None or focus["type"] == "password":
-            self.browser.on_message("Nothing to copy")
+            self.browser.say("Nothing to copy")
         else:
             self.copy(focus["value"], serial=want.serial)
 

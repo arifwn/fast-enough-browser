@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import weakref
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any
@@ -131,12 +132,16 @@ class SandboxPages:
             "start_timeout": start_timeout,
             "command": _command,
         }
+        # Navigators on several threads may share one factory: this guards the
+        # spare engine and the set of engines.
+        self._lock = threading.RLock()
         self._spare: EngineProcess | None = None
         self._engines: weakref.WeakSet[EngineProcess] = weakref.WeakSet()
 
     def _spawn(self) -> EngineProcess:
         engine = EngineProcess(**self._start)
-        self._engines.add(engine)
+        with self._lock:
+            self._engines.add(engine)
         return engine
 
     def report(self) -> LockReport:
@@ -144,15 +149,17 @@ class SandboxPages:
 
         Starts one, which the next page then uses.
         """
-        if self._spare is None or not self._spare.alive:
-            self._spare = self._spawn()
-        return self._spare.ready()
+        with self._lock:
+            if self._spare is None or not self._spare.alive:
+                self._spare = self._spawn()
+            return self._spare.ready()
 
     def prepare(self) -> None:
         """Start the engine of the next page now, without waiting for it."""
-        if self._spare is None or not self._spare.alive:
-            self._spare = self._spawn()
-            self._spare.flush()
+        with self._lock:
+            if self._spare is None or not self._spare.alive:
+                self._spare = self._spawn()
+                self._spare.flush()
 
     def __call__(
         self,
@@ -162,7 +169,8 @@ class SandboxPages:
         body: Iterable[bytes],
         loader: Callable[[str], Any],
     ) -> SandboxPage:
-        engine, self._spare = self._spare, None
+        with self._lock:
+            engine, self._spare = self._spare, None
         if engine is None or not engine.alive:
             engine = self._spawn()
         try:
@@ -200,6 +208,8 @@ class SandboxPages:
 
     def close(self) -> None:
         """End every engine process this made."""
-        self._spare = None
-        for engine in list(self._engines):
+        with self._lock:
+            self._spare = None
+            engines = list(self._engines)
+        for engine in engines:
             engine.close()

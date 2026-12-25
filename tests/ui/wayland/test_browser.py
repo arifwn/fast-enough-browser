@@ -19,6 +19,7 @@ from fastenough.ui.loop import EventLoop
 from fastenough.ui.shells.wayland import _factories
 from fastenough.ui.wayland import BTN_LEFT, Connection, Display, ResizeEdge, _clipboard
 from fastenough.ui.wayland._protocol import INTERFACES
+from fastenough.ui.wayland._seat import BTN_MIDDLE
 from fastenough.ui.wayland.browser import BAR_HEIGHT, MARGIN, WaylandBrowser
 from tests.ui.wayland.conftest import DEFAULT_GLOBALS, FakeCompositor
 
@@ -59,6 +60,10 @@ KEYS = {
     "i": 23,
     "n": 49,
     "e": 18,
+    "w": 17,
+    "1": 2,
+    "2": 3,
+    "9": 10,
     "x": 45,
     "v": 47,
     "insert": 110,
@@ -181,7 +186,7 @@ class Harness:
         self.serving.__enter__()
         self.display = Display(Connection(client))
         self.loop = EventLoop()
-        pages, controls = _factories(False, "light")
+        pages, controls = _factories(False, "light", options.get("fonts", "system"))
         self.browser = WaylandBrowser(
             self.display,
             self.loop,
@@ -669,6 +674,199 @@ def test_says_when_pages_run_unprotected(harness, site, unsandboxed):
         if (p := it.screen.pixel(x, y))[0] > 150 and p[1] < 90 and p[2] < 90
     ]
     assert bool(red) == unsandboxed
+
+
+# Tabs
+
+# Where things are with two tabs in a 600 px window: the strip is 30 px high.
+_STRIP = 30
+_PAGE = _STRIP + BAR_HEIGHT
+
+
+@pytest.fixture
+def linked(tmp_path, monkeypatch):
+    (tmp_path / "a.html").write_text(
+        "<!doctype html><title>Page A</title><body style='margin:0'>"
+        "<a href=b.html target=_blank style='display:block;height:100px;"
+        "background:#f00'>new</a>"
+        "<a href=c.html style='display:block;height:100px;background:#0f0'>c</a>"
+        "<div style='height:2000px'></div>"
+    )
+    (tmp_path / "b.html").write_text(
+        "<!doctype html><title>Page B</title><body style='margin:0;background:#00f'>"
+    )
+    (tmp_path / "c.html").write_text(
+        "<!doctype html><title>Page C</title><body style='margin:0;background:#ff0'>"
+    )
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def titles(it: Harness) -> list[str]:
+    return [tab.title for tab in it.browser.tabs]
+
+
+def test_a_target_link_opens_a_tab_that_switches_and_closes(harness, linked):
+    before = set(engines())
+    it = harness("a.html")
+    it.wait(lambda: it.browser.title == "Page A")
+    it.settle()
+    browser, screen = it.browser, it.screen
+    it.move(300, 200)
+    it.wheel(1)
+    it.settle()
+    assert scroll(it) == 53
+    it.key("home")
+    it.settle()
+
+    it.click(300, BAR_HEIGHT + 50)
+    it.wait(lambda: len(browser.tabs) == 2 and browser.title == "Page B")
+    it.settle()
+    assert browser.active == 1
+    assert screen.pixel(MARGIN + 300, MARGIN + _PAGE + 50) == (0, 0, 255, 255)
+    assert screen.titles[-1] == "Page B - fastenough"
+    # Two pages, one engine ahead of time and the controls.
+    it.wait(lambda: len(set(engines()) - before) == 4)
+
+    # Click the first tab: it is shown as it was left.
+    it.click(60, 15)
+    it.wait(lambda: browser.title == "Page A")
+    it.settle()
+    assert screen.pixel(MARGIN + 300, MARGIN + _PAGE + 50) == (255, 0, 0, 255)
+    assert screen.titles[-1] == "Page A - fastenough"
+    it.move(300, 200)
+    it.wheel(1)
+    it.settle()
+    it.key("2", ALT)
+    it.settle()
+    assert browser.title == "Page B"
+    it.key("tab", CONTROL)
+    it.settle()
+    assert browser.title == "Page A"
+    assert scroll(it) == 53
+    it.key("pagedown", CONTROL)
+    it.settle()
+    assert browser.title == "Page B"
+
+    it.key("w", CONTROL)
+    it.settle()
+    assert titles(it) == ["Page A"]
+    assert screen.pixel(MARGIN + 300, MARGIN + 3)[:3] == (0xEB, 0xEB, 0xED)
+    it.wait(lambda: len(set(engines()) - before) == 3)
+    it.key("w", CONTROL)
+    it.wait(lambda: browser.closing)
+    browser.close()
+    assert set(engines()) <= before
+
+
+def test_opens_links_in_background_tabs(harness, linked):
+    it = harness("a.html")
+    it.wait(lambda: it.browser.title == "Page A")
+    it.settle()
+    browser = it.browser
+
+    # Middle click, then Ctrl+click: the page shown is left alone.
+    it.move(300, BAR_HEIGHT + 150)
+    it.button(True, BTN_MIDDLE)
+    it.button(False, BTN_MIDDLE)
+    it.wait(lambda: titles(it) == ["Page A", "Page C"])
+    it.settle()
+    screen = it.screen
+    screen.send_event(screen.keyboard, "modifiers", 1, CONTROL, 0, 0, 0)
+    it.click(300, _PAGE + 50)
+    screen.send_event(screen.keyboard, "modifiers", 4, 0, 0, 0, 0)
+    it.wait(lambda: titles(it) == ["Page A", "Page C", "Page B"])
+    it.settle()
+    assert browser.active == 0
+    assert (browser.title, browser.url.rpartition("/")[2]) == ("Page A", "a.html")
+    assert screen.titles[-1] == "Page A - fastenough"
+    assert screen.pixel(MARGIN + 300, MARGIN + _PAGE + 50) == (255, 0, 0, 255)
+
+    # A middle click on a tab closes it.
+    it.move(250, 15)
+    it.button(True, BTN_MIDDLE)
+    it.button(False, BTN_MIDDLE)
+    it.wait(lambda: titles(it) == ["Page A", "Page B"])
+
+    # The + button: an empty tab with the address focused.
+    it.key("t", CONTROL)
+    it.settle()
+    assert (len(browser.tabs), browser.active, browser.focus) == (3, 2, "address")
+    for character in "c.html":
+        it.key(character)
+    it.key("return")
+    it.wait(lambda: browser.title == "Page C")
+
+
+def test_a_tab_keeps_its_address_and_find_bar(harness, linked):
+    it = harness("a.html")
+    it.wait(lambda: it.browser.title == "Page A")
+    it.settle()
+    browser = it.browser
+    it.key("f", CONTROL)
+    it.key("c")
+    it.wait(lambda: browser.tab.count == "1/1")
+    it.key("t", CONTROL)
+    it.settle()
+    assert not browser.finding
+    assert browser.focus == "address"
+    it.key("b")
+    it.wait(lambda: browser.tab.draft == "b")
+    it.key("1", ALT)
+    it.settle()
+    assert browser.finding
+    assert browser.focus == "find"
+    assert (browser.tab.query, browser.tab.count) == ("c", "1/1")
+    it.key("9", ALT)
+    it.settle()
+    assert (browser.focus, browser.tab.draft) == ("address", "b")
+    assert _address(it) == "b"
+
+
+def test_closing_a_tab_does_not_wait_for_its_render(harness, linked):
+    slow = Slow(0)
+    it = harness("a.html", pages=slow)
+    it.wait(lambda: it.browser.title == "Page A")
+    it.settle()
+    browser = it.browser
+    before = set(engines())
+    it.key("t", CONTROL)
+    it.settle()
+    slow.delay = 2.0
+    browser.open("b.html")
+    it.wait(lambda: browser.title == "Page B" and browser._page_busy)
+    start = time.monotonic()
+    it.key("w", CONTROL)
+    assert time.monotonic() - start < 1.0
+    assert titles(it) == ["Page A"]
+    it.wait(lambda: set(engines()) <= before)
+
+
+def test_a_web_page_may_not_open_a_local_file_in_a_tab(harness, server, linked):
+    server.reply(
+        "/",
+        f"<title>Web</title><body style='margin:0'><a target=_blank "
+        f"style='display:block;height:100px' href='{(linked / 'b.html').as_uri()}'>"
+        "x</a>".encode(),
+        headers=[("Content-Type", "text/html")],
+    )
+    it = harness(server.url + "/")
+    it.wait(lambda: it.browser.title == "Web")
+    it.settle()
+    it.click(300, BAR_HEIGHT + 50)
+    it.wait(lambda: len(it.browser.tabs) == 2)
+    it.settle()
+    assert "only a local file" in it.browser.message
+    assert it.browser.title != "Page B"
+
+
+def test_the_bitmap_font_choice_reaches_the_tabs_engines(harness, linked):
+    it = harness("a.html", fonts="bitmap")
+    it.wait(lambda: it.browser.title == "Page A")
+    it.settle()
+    factory, _, _ = it.browser._shared_pages.get()
+    assert factory.fonts == "bitmap"
+    assert factory._current()._fonts is None
 
 
 @pytest.fixture

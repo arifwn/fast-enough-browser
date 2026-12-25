@@ -16,35 +16,6 @@ def probe() -> str | None:
     return None
 
 
-class _PageFactory:
-    """The page factory, with the font choice as an attribute.
-
-    Engines get their fonts when they start, so there is one factory per
-    choice, made when a page first needs it. ``color_scheme`` is passed on to
-    the factory that makes a page.
-    """
-
-    def __init__(self, make, fonts: str, color_scheme: str, first) -> None:
-        self._make = make  # make(system, color_scheme) -> factory
-        self._made = {fonts == "system": first}
-        self.fonts = fonts
-        self.color_scheme = color_scheme
-
-    def __call__(self, *args):
-        system = self.fonts == "system"
-        factory = self._made.get(system)
-        if factory is None:
-            factory = self._made[system] = self._make(system, self.color_scheme)
-        factory.color_scheme = self.color_scheme
-        return factory(*args)
-
-    def close(self) -> None:
-        for factory in self._made.values():
-            close = getattr(factory, "close", None)
-            if close is not None:
-                close()
-
-
 def _pages(no_sandbox: bool, color_scheme: str, fonts: str = "system"):
     """The navigator's page factory, given the page's progress callback.
 
@@ -61,6 +32,8 @@ def _pages(no_sandbox: bool, color_scheme: str, fonts: str = "system"):
     def pages(progress):
         from fastenough.driver import InProcessPages
 
+        from .._factory import PageFactory
+
         def here(system, color_scheme):
             options = {"progress": progress, "color_scheme": color_scheme}
             if system:
@@ -70,7 +43,7 @@ def _pages(no_sandbox: bool, color_scheme: str, fonts: str = "system"):
             return InProcessPages(**options)
 
         def factory(make, first, why):
-            return _PageFactory(make, fonts, color_scheme, first), why
+            return PageFactory(make, fonts, color_scheme, first), why
 
         if no_sandbox:
             return factory(here, here(system, color_scheme), None)

@@ -34,19 +34,19 @@ def _factories(no_sandbox: bool, color_scheme: str, fonts: str = "system"):
     locked engine processes where the sandbox is sufficient. ``fonts`` of
     ``"bitmap"`` draws with the built-in bitmap font instead of the installed
     fonts."""
+    from .._factory import PageFactory
+
     system = fonts == "system"
 
-    def sandboxed(progress):
+    def sandboxed(progress, system=system, scheme=color_scheme):
         from ..dump import _sandbox_pages
 
-        return _sandbox_pages(
-            progress=progress, color_scheme=color_scheme, fonts=system
-        )
+        return _sandbox_pages(progress=progress, color_scheme=scheme, fonts=system)
 
-    def in_process(progress):
+    def in_process(progress, system=system, scheme=color_scheme):
         from fastenough.driver import InProcessPages
 
-        options = {"progress": progress, "color_scheme": color_scheme}
+        options = {"progress": progress, "color_scheme": scheme}
         if system:
             from fastenough.renderer import SystemFontSource
 
@@ -54,12 +54,24 @@ def _factories(no_sandbox: bool, color_scheme: str, fonts: str = "system"):
         return InProcessPages(**options)
 
     def pages(progress):
+        def factory(make, first, *, shared=False):
+            return PageFactory(make, fonts, color_scheme, first, shared=shared)
+
+        def here(system, scheme):
+            return in_process(progress, system, scheme)
+
         if no_sandbox:
-            return in_process(progress), None
-        factory, why = sandboxed(progress)
-        if factory is None:
-            return in_process(progress), why
-        return factory, None
+            return factory(here, in_process(progress)), None
+        sandbox, why = sandboxed(progress)
+        if sandbox is None:
+            return factory(here, in_process(progress)), why
+
+        def there(system, scheme):
+            from fastenough.sandbox import SandboxPages
+
+            return SandboxPages(progress=progress, color_scheme=scheme, fonts=system)
+
+        return factory(there, sandbox, shared=True), None
 
     def controls(progress):
         # The controls are the browser's own document, so running them in this
@@ -112,6 +124,7 @@ def run(
                 controls,
                 _refuse,
                 color_scheme=scheme,
+                fonts=fonts,
                 unsandboxed=no_sandbox,
             )
             for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):

@@ -15,13 +15,13 @@ from typing import Any
 from fastenough.renderer.images import Image
 from fastenough.renderer.terminal_safe import safe_text
 
+from .._factory import MAX_TABS
 from .graphics import Picture
 from .output import Frame, Style
 from .widgets import BAR, StatusLine, elide_end
 
 __all__ = ["MAX_TABS", "Tab", "Zone", "tab_strip"]
 
-MAX_TABS = 32
 # The cells of one tab in the strip, its separator included.
 _TAB_MIN = 10
 _TAB_MAX = 24

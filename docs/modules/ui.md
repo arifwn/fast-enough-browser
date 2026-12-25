@@ -229,7 +229,7 @@ Not done: bookmarks, iframes, file inputs, a settings file (the menu's settings 
 
 `fastenough --shell wayland [URL]` opens one window. It is `ui/shells/wayland.py`, which starts `ui.wayland.browser.WaylandBrowser` over `driver.Navigator`. It needs no dependency. `probe()` refuses, with the reason shown by `--list-shells`, outside Linux, without `WAYLAND_DISPLAY` (or `WAYLAND_SOCKET`) and when the compositor lacks a required global. It is not in the `linux` default order yet.
 
-The window has a controls bar (back, forward, reload or stop, the address, maximize, close) over the page, a status bubble in the bottom left corner of the page for loading progress, the hovered link and messages, a find bar and a list for `<select>`.
+The window has a tab strip when two or more tabs are open, a controls bar (back, forward, reload or stop, the address, maximize, close) over the page, a status bubble in the bottom left corner of the page for loading progress, the hovered link and messages, a find bar and a list for `<select>`.
 
 | Input | |
 | --- | --- |
@@ -242,12 +242,17 @@ The window has a controls bar (back, forward, reload or stop, the address, maxim
 | Tab, Shift+Tab | focus the next or previous link or control |
 | Enter, Space, a click | follow, press, check, open the list, submit |
 | Ctrl+F, then Enter, Shift+Enter; Escape | find in the page |
+| Ctrl+T, the strip's `+` | a new tab, with the address focused |
+| Ctrl+W, a tab's cross, a middle click on a tab | close the tab; closing the last one closes the window |
+| Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+Page Down, Ctrl+Page Up | the next and the previous tab |
+| Alt+1 to Alt+9, Ctrl+1 to Ctrl+9 | that tab, 9 being the last |
+| Middle click or Ctrl+click on a link | open it in a background tab |
 | Ctrl+C | copy the address or find text being edited, the focused link's address, or the focused field's text |
 | Ctrl+Shift+C | copy the page's address |
 | Ctrl+X | cut the address, the find text or the focused field |
 | Ctrl+V, Shift+Insert | paste into the address, the find bar or the focused field |
 | Ctrl+Q, the close button | quit |
-| Drag an empty part of the bar / double click it | move / maximize |
+| Drag an empty part of the bar or strip / double click it | move / maximize |
 | Drag an edge or corner | resize |
 
 The cursor is a hand over links, a text cursor over fields and the arrow elsewhere, with resize cursors at the edges.
@@ -256,7 +261,20 @@ The cursor is a hand over links, a text cursor over fields and the arrow elsewhe
 
 **Controls.** They are `data/controls.html`, the browser's own document, with a light and a dark style (`--color-scheme`; `terminal` means light here). They run in a `PageSession` of their own, in a locked engine process, so the browser process imports no engine module. URLs, titles and option labels are set with `PageSession.update_elements`, as text and attribute values, never parsed as markup. A button is a link to `fastenough:NAME`: the driver returns it as a navigation request, which the shell runs as a command. Only the controls' requests are read so; a page that links to `fastenough:close` goes to the navigator, which does not know the scheme.
 
-**Threads.** A call into an engine waits for it, for seconds on a long page. So the page (with its navigator) has one thread and the controls another, each with its own `EventLoop`, and the thread that talks to the compositor calls no engine: the window answers `xdg_wm_base.ping` and draws its controls while a page is laid out. There is never more than one page render under way; what is asked for meanwhile (resizes, scrolls) becomes one more. Until it arrives the old frame stays where it was, cut at the window's edge or padded with the background, not stretched. Stop, a new address and back or forward cancel a render through the progress callback. The next page's engine is started after a frame is shown (`SandboxPages.prepare`).
+**Tabs.** A link with a `target` opens a new tab in front (the navigator gets the opener's URL, so a web page cannot open a local file that way); a `POST` form with a `target` submits in its own tab. At most 32 tabs (`ui/_factory.MAX_TABS`, as in the terminal). The strip is one 30 px row above the bar, shown with two or more tabs: each tab has its title (its address while it loads, with a dot), cut with `text-overflow`, and a cross, and a `+` follows. Tabs are 100 to 220 px wide; when more would not fit, the strip shows those around the current one, with arrows to the rest (`ui/wayland/_tabs.py`). A tab keeps its page (so scroll position and page focus), where keys go, what was typed into the address, its find bar and count and its status message. Only the tab shown is rendered; switching shows its last frame at once and renders again if the window's size, scale or color scheme changed meanwhile. A hidden tab keeps loading and its title follows in the strip. A closed tab's engine is ended at once, without the window waiting for it.
+
+**Threads.** A call into an engine waits for it, for seconds on a long page. So each tab has a thread with its navigator and the controls have another, each with its own `EventLoop`, and the thread that talks to the compositor calls no engine: the window answers `xdg_wm_base.ping` and draws its controls while a page is laid out. One thread for all tabs' navigators would have let a hidden tab's long layout hold up the shown tab, and one Stop flag would have stopped the wrong tab. All tabs share one `net.Session` and one page factory (`SharedPages`), so there is one font index and one engine started ahead of time, not one per tab; `SandboxPages` guards its spare engine with a lock for this. Without a sandbox each tab has its own in-process factory. There is never more than one page render under way per tab; what is asked for meanwhile (resizes, scrolls) becomes one more. Until it arrives the old frame stays where it was, cut at the window's edge or padded with the background, not stretched. Stop, a new address and back or forward cancel a render through the progress callback. The next page's engine is started after a frame is shown (`SandboxPages.prepare`).
+
+**Memory and threads**, on a GNOME desktop with the sandbox (PSS from `smaps_rollup`):
+
+| | browser process | threads | engine processes | total |
+| --- | --- | --- | --- | --- |
+| 1 tab, a small page | 56 MiB | 4 | 3 of 47 to 51 MiB | 203 MiB |
+| 5 tabs | 75 MiB | 12 | 7 of 45 to 50 MiB | 417 MiB |
+| 1 tab, 1000 paragraphs | 95 MiB | 4 | 3 of 47 to 55 MiB | 246 MiB |
+| 5 tabs | 105 MiB | 12 | 7 of 46 to 55 MiB | 475 MiB |
+
+A tab costs one engine (the controls and the spare are the other two) and two threads (its own and a fetch thread).
 
 **Pixels.** Pages and controls are painted at the compositor's scale, fractional ones included, with the system's fonts. The window is composed from the frames into one buffer; only the changed rectangles are damaged, but the whole buffer is copied on each commit.
 
@@ -280,7 +298,7 @@ Not done:
 - The primary selection (middle click paste), drag and drop, and handing the clipboard to a clipboard manager on exit (GNOME keeps copied text itself; elsewhere it may be gone once the window closes).
 - A paste arrives when the clipboard's owner has written it (at most 2 s); a key pressed before that, a Tab too, is applied first.
 - A scroll bar or any sign of the scroll position.
-- Tabs, history and bookmark pages, settings.
+- History and bookmark pages, settings. A tab cannot be dragged to another place.
 - D-Bus portals: no file chooser for file inputs, no opening of other applications, and the desktop's colour scheme and accent are not read. Downloads go to the downloads folder and are named in the status bubble.
 - Server-side decorations: the shell always draws its own frame.
 - Animated images show their first frame.

@@ -4,8 +4,8 @@
 <!--
 The window's title bar, buttons and address field, drawn by fastenough in a
 process of its own. The shell composes parts of this document into the window:
-the bar (the top 46px), the status bubble, the find bar and the option list,
-each at a fixed place here. A link to "fastenough:NAME" is a command.
+the tab strip, the bar, the status bubble, the find bar and the option list,
+each at a fixed place here (the strip is left out of the window with one tab). A link to "fastenough:NAME" is a command.
 The page's background is a colour the shell looks for to measure the bubble.
 -->
 <style>
@@ -13,7 +13,7 @@ html { background: #010203; }
 body { margin: 0; color: #2e2e32; font: 14px/20px Cantarell, "Adwaita Sans", sans-serif; }
 [hidden] { display: none !important; }
 #bar {
-  position: absolute; top: 0; left: 0; right: 0; height: 46px;
+  position: absolute; top: 30px; left: 0; right: 0; height: 46px;
   box-sizing: border-box; display: flex; align-items: center; gap: 4px;
   padding: 0 6px; background: #ebebed; border-bottom: 1px solid #d5d5d8;
 }
@@ -32,21 +32,45 @@ input {
 }
 input[data-selected] { background: #bcd6f7; }
 #status {
-  position: absolute; top: 46px; left: 0; height: 22px; max-width: 70%;
+  position: absolute; top: 76px; left: 0; height: 22px; max-width: 70%;
   box-sizing: border-box; overflow: hidden; white-space: nowrap;
   text-overflow: ellipsis; padding: 0 8px; border: 1px solid #c0c0c4;
   background: #fafafb; font-size: 12px; line-height: 20px;
 }
 #find {
-  position: absolute; top: 68px; left: 0; width: 360px; height: 44px;
+  position: absolute; top: 98px; left: 0; width: 360px; height: 44px;
   box-sizing: border-box; display: flex; align-items: center; gap: 2px;
   padding: 0 6px; background: #ebebed; border: 1px solid #c0c0c4;
 }
 #find input { max-width: none; }
+#tabs {
+  position: absolute; top: 0; left: 0; right: 0; height: 30px;
+  box-sizing: border-box; display: flex; align-items: center; gap: 2px;
+  padding: 2px 4px 0; background: #dededf; font-size: 13px;
+}
+.tab {
+  display: flex; flex: 1 1 0; min-width: 0; max-width: 220px; height: 28px;
+  border-radius: 8px 8px 0 0; background: #d2d2d6; overflow: hidden;
+}
+.tab[data-active] { background: #ebebed; font-weight: bold; }
+.name {
+  display: flex; flex: 1; min-width: 0; align-items: center; gap: 6px;
+  padding: 0 0 0 10px; color: inherit; text-decoration: none;
+}
+.label {
+  display: block; flex: 1; min-width: 0; overflow: hidden;
+  white-space: nowrap; text-overflow: ellipsis;
+}
+.busy {
+  display: block; flex: none; width: 8px; height: 8px; border-radius: 4px;
+  background: #3584e4;
+}
+.tab .button, .step { flex: none; width: 24px; height: 28px; border-radius: 6px; }
+.plus { width: 30px; }
 #unsandboxed { flex: none; padding: 0 8px; font-weight: bold; color: #c01c28; }
 #count { flex: none; min-width: 40px; text-align: center; font-size: 12px; }
 #list {
-  position: absolute; top: 112px; left: 0; width: 320px;
+  position: absolute; top: 142px; left: 0; width: 320px;
   background: #fafafb; box-shadow: inset 0 0 0 1px #c0c0c4;
 }
 .item {
@@ -57,7 +81,9 @@ input[data-selected] { background: #bcd6f7; }
 .item[data-disabled] { opacity: 0.4; }
 @media (prefers-color-scheme: dark) {
   body { color: #fff; }
-  #bar, #find { background: #2e2e32; border-color: #1b1b1f; }
+  #bar, #find, .tab[data-active] { background: #2e2e32; border-color: #1b1b1f; }
+  #tabs { background: #1b1b1f; }
+  .tab { background: #242428; }
   input { background: #45454a; }
   input[data-selected] { background: #24508a; }
   .round svg { background: #47474c; }
@@ -65,6 +91,43 @@ input[data-selected] { background: #bcd6f7; }
   #status { border-color: #55555a; }
 }
 </style>
+<div id="tabs">
+  <a id="earlier" class="button step" title="Earlier tabs" hidden><svg width="12" height="12"><path d="M8 2 4 6l4 4"/></svg></a>
+  <span class="tab" id="tab0" hidden><a class="name" id="name0"><span class="busy" id="busy0" hidden></span><span class="label" id="label0"></span></a><a class="button" id="x0" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab1" hidden><a class="name" id="name1"><span class="busy" id="busy1" hidden></span><span class="label" id="label1"></span></a><a class="button" id="x1" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab2" hidden><a class="name" id="name2"><span class="busy" id="busy2" hidden></span><span class="label" id="label2"></span></a><a class="button" id="x2" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab3" hidden><a class="name" id="name3"><span class="busy" id="busy3" hidden></span><span class="label" id="label3"></span></a><a class="button" id="x3" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab4" hidden><a class="name" id="name4"><span class="busy" id="busy4" hidden></span><span class="label" id="label4"></span></a><a class="button" id="x4" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab5" hidden><a class="name" id="name5"><span class="busy" id="busy5" hidden></span><span class="label" id="label5"></span></a><a class="button" id="x5" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab6" hidden><a class="name" id="name6"><span class="busy" id="busy6" hidden></span><span class="label" id="label6"></span></a><a class="button" id="x6" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab7" hidden><a class="name" id="name7"><span class="busy" id="busy7" hidden></span><span class="label" id="label7"></span></a><a class="button" id="x7" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab8" hidden><a class="name" id="name8"><span class="busy" id="busy8" hidden></span><span class="label" id="label8"></span></a><a class="button" id="x8" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab9" hidden><a class="name" id="name9"><span class="busy" id="busy9" hidden></span><span class="label" id="label9"></span></a><a class="button" id="x9" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab10" hidden><a class="name" id="name10"><span class="busy" id="busy10" hidden></span><span class="label" id="label10"></span></a><a class="button" id="x10" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab11" hidden><a class="name" id="name11"><span class="busy" id="busy11" hidden></span><span class="label" id="label11"></span></a><a class="button" id="x11" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab12" hidden><a class="name" id="name12"><span class="busy" id="busy12" hidden></span><span class="label" id="label12"></span></a><a class="button" id="x12" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab13" hidden><a class="name" id="name13"><span class="busy" id="busy13" hidden></span><span class="label" id="label13"></span></a><a class="button" id="x13" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab14" hidden><a class="name" id="name14"><span class="busy" id="busy14" hidden></span><span class="label" id="label14"></span></a><a class="button" id="x14" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab15" hidden><a class="name" id="name15"><span class="busy" id="busy15" hidden></span><span class="label" id="label15"></span></a><a class="button" id="x15" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab16" hidden><a class="name" id="name16"><span class="busy" id="busy16" hidden></span><span class="label" id="label16"></span></a><a class="button" id="x16" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab17" hidden><a class="name" id="name17"><span class="busy" id="busy17" hidden></span><span class="label" id="label17"></span></a><a class="button" id="x17" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab18" hidden><a class="name" id="name18"><span class="busy" id="busy18" hidden></span><span class="label" id="label18"></span></a><a class="button" id="x18" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab19" hidden><a class="name" id="name19"><span class="busy" id="busy19" hidden></span><span class="label" id="label19"></span></a><a class="button" id="x19" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab20" hidden><a class="name" id="name20"><span class="busy" id="busy20" hidden></span><span class="label" id="label20"></span></a><a class="button" id="x20" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab21" hidden><a class="name" id="name21"><span class="busy" id="busy21" hidden></span><span class="label" id="label21"></span></a><a class="button" id="x21" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab22" hidden><a class="name" id="name22"><span class="busy" id="busy22" hidden></span><span class="label" id="label22"></span></a><a class="button" id="x22" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab23" hidden><a class="name" id="name23"><span class="busy" id="busy23" hidden></span><span class="label" id="label23"></span></a><a class="button" id="x23" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab24" hidden><a class="name" id="name24"><span class="busy" id="busy24" hidden></span><span class="label" id="label24"></span></a><a class="button" id="x24" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab25" hidden><a class="name" id="name25"><span class="busy" id="busy25" hidden></span><span class="label" id="label25"></span></a><a class="button" id="x25" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab26" hidden><a class="name" id="name26"><span class="busy" id="busy26" hidden></span><span class="label" id="label26"></span></a><a class="button" id="x26" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab27" hidden><a class="name" id="name27"><span class="busy" id="busy27" hidden></span><span class="label" id="label27"></span></a><a class="button" id="x27" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab28" hidden><a class="name" id="name28"><span class="busy" id="busy28" hidden></span><span class="label" id="label28"></span></a><a class="button" id="x28" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab29" hidden><a class="name" id="name29"><span class="busy" id="busy29" hidden></span><span class="label" id="label29"></span></a><a class="button" id="x29" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab30" hidden><a class="name" id="name30"><span class="busy" id="busy30" hidden></span><span class="label" id="label30"></span></a><a class="button" id="x30" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <span class="tab" id="tab31" hidden><a class="name" id="name31"><span class="busy" id="busy31" hidden></span><span class="label" id="label31"></span></a><a class="button" id="x31" title="Close tab"><svg width="12" height="12"><path d="M2 2l8 8M10 2l-8 8"/></svg></a></span>
+  <a id="later" class="button step" title="Later tabs" hidden><svg width="12" height="12"><path d="M4 2l4 4-4 4"/></svg></a>
+  <a class="button step plus" href="fastenough:new-tab" title="New tab"><svg width="12" height="12"><path d="M6 1v10M1 6h10"/></svg></a>
+</div>
 <div id="bar">
   <a id="back" class="button" title="Back"><svg width="16" height="16"><path d="M10 3 5 8l5 5"/></svg></a>
   <a id="forward" class="button" title="Forward"><svg width="16" height="16"><path d="M6 3l5 5-5 5"/></svg></a>

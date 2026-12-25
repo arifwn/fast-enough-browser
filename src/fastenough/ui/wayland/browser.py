@@ -16,12 +16,23 @@ from collections.abc import Callable
 from importlib import resources
 from typing import TYPE_CHECKING, Any
 
+from fastenough.net import Session
+
+from .._factory import MAX_TABS
 from ..loop import EventLoop, Timer
 from ._compose import Canvas
 from ._copying import Copying, Want
-from ._seat import AXIS_HORIZONTAL, AXIS_VERTICAL, BTN_LEFT, KeyEvent, PointerFrame
+from ._seat import (
+    AXIS_HORIZONTAL,
+    AXIS_VERTICAL,
+    BTN_LEFT,
+    BTN_MIDDLE,
+    KeyEvent,
+    PointerFrame,
+)
+from ._tabs import TABS_HEIGHT, Tab, shown_tabs, title_of
 from ._window import ResizeEdge
-from ._workers import ControlsWorker, PageWorker
+from ._workers import ControlsWorker, PageWorker, SharedPages
 from ._xkb import MOD_CONTROL, MOD_MOD1, MOD_SHIFT
 
 if TYPE_CHECKING:
@@ -36,10 +47,12 @@ _RADIUS = 10
 _BACKGROUND = {"light": (255, 255, 255), "dark": (30, 30, 30)}
 _RETRY = 0.02
 
-# The parts of the controls document below the bar: where each is in it.
-_STATUS_TOP, _STATUS_HEIGHT = 46, 22
-_FIND_TOP, _FIND_WIDTH, _FIND_HEIGHT = 68, 360, 44
-_LIST_TOP, _LIST_WIDTH, _ITEM_HEIGHT, _ITEMS = 112, 320, 26, 10
+# The parts of the controls document: where each is in it. The tab strip is at
+# the top, TABS_HEIGHT high, and the bar below it.
+_BAR_TOP = TABS_HEIGHT
+_STATUS_TOP, _STATUS_HEIGHT = 76, 22
+_FIND_TOP, _FIND_WIDTH, _FIND_HEIGHT = 98, 360, 44
+_LIST_TOP, _LIST_WIDTH, _ITEM_HEIGHT, _ITEMS = 142, 320, 26, 10
 _SENTINEL = bytes((1, 2, 3))  # the document's background, around the bubble
 
 # Scrolling, in CSS pixels.
@@ -81,6 +94,18 @@ _DRIVER_KEYS = {
 }
 
 
+def _of_tab(name: str) -> property:
+    """An attribute of the tab shown."""
+
+    def get(browser: WaylandBrowser) -> Any:
+        return getattr(browser.tab, name)
+
+    def put(browser: WaylandBrowser, value: Any) -> None:
+        setattr(browser.tab, name, value)
+
+    return property(get, put)
+
+
 class WaylandBrowser:
     """The browser in one window of ``display``, running on ``loop``.
 
@@ -88,6 +113,20 @@ class WaylandBrowser:
     refused, or ``None``; ``controls_pages(progress)`` returns the factory of
     the controls' page; ``refuse(why)`` the navigator's check for a reason.
     """
+
+    url = _of_tab("url")
+    title = _of_tab("title")
+    message = _of_tab("message")
+    loading = _of_tab("loading")
+    hover_link = _of_tab("hover_link")
+    page_frame = _of_tab("frame")
+    focus = _of_tab("focus")
+    finding = _of_tab("finding")
+    page_worker = _of_tab("worker")
+    _query = _of_tab("query")
+    _page_busy = _of_tab("busy")
+    _page_dirty = _of_tab("dirty")
+    _scroll = _of_tab("scroll")
 
     def __init__(
         self,
@@ -100,6 +139,7 @@ class WaylandBrowser:
         width: int = 1100,
         height: int = 750,
         color_scheme: str = "light",
+        fonts: str = "system",
         session: Any = None,
         downloads: Any = None,
         unsandboxed: bool = False,
@@ -109,11 +149,18 @@ class WaylandBrowser:
         self.color_scheme = color_scheme
         self.unsandboxed = unsandboxed  # web pages run in this process
         html = resources.files("fastenough.ui.wayland").joinpath("data/controls.html")
-        self.page_worker = PageWorker(
-            self._deliver, pages, refuse, session=session, downloads=downloads
-        )
+        self.fonts = fonts
+        self._shared_pages = SharedPages(pages)
+        self._refuse = refuse
+        self._session = Session() if session is None else session
+        self._downloads = downloads
+        self.tabs: list[Tab] = []
+        self.active = 0
+        self._numbers = 0
+        self._first = 0  # the first tab the strip shows
+        self._closing_workers: list[PageWorker] = []
         self.controls_worker = ControlsWorker(
-            self._deliver, controls_pages, html.read_bytes()
+            self._from_controls, controls_pages, html.read_bytes()
         )
         self.window = display.create_window(
             width=width,
@@ -125,25 +172,12 @@ class WaylandBrowser:
         )
         self.closing = False
 
-        # What the page is.
-        self.url = ""
-        self.title = ""
-        self.message = ""
-        self.loading = False
-        self._progress = ""
-        self._slow = False
-        self.hover_link: str | None = None
-
-        # The frames, and what is being rendered.
-        self.page_frame: dict[str, Any] | None = None
+        # The frame of the controls, and what is being rendered.
         self.bar_frame: dict[str, Any] | None = None
         self._canvas: Canvas | None = None
         self._canvas_key: Any = None
-        self._page_busy = False
         self._bar_busy = False
-        self._page_dirty = False
         self._bar_dirty = True
-        self._scroll = [0.0, 0.0]  # not yet given to the page
         self._draw_queued = False
         self._undrawn = False  # something changed since the last commit
         # What the next commit damages: rectangles, or None for everything.
@@ -152,9 +186,9 @@ class WaylandBrowser:
 
         # What was last told to the controls document.
         self._sent: dict[tuple[str, str], str | None] = {}
+        self._changes: list[tuple[str, str, str | None]] = []  # not yet sent
 
-        # Input. ``focus`` is where keys go: "page", "address" or "find".
-        self.focus = "page"
+        # Input.
         self._select_all = False  # the next text replaces the field's
         self._pointer = (0.0, 0.0)
         self._serial = 0  # of the last button press
@@ -165,9 +199,8 @@ class WaylandBrowser:
         self._hovering: set[str] = set()  # workers with a move under way
         self._hover_next: dict[str, tuple[float, float]] = {}
         self.popup: dict[str, Any] | None = None
-        self.finding = False
-        self._query = ""
         self.copying = Copying(self)
+        self.tab = self._add_tab()
 
     # Life
 
@@ -180,8 +213,9 @@ class WaylandBrowser:
         seat = self.display.seat
         seat.on_pointer_frame = self._pointer_frame
         seat.on_key = self._key
-        self.page_worker.start()
         self.controls_worker.start()
+        self.tab.worker.start()
+        self._strip()
         if self.unsandboxed:
             self._set("unsandboxed", "hidden", None)
         if url:
@@ -194,7 +228,12 @@ class WaylandBrowser:
         self.closing = True
         for timer in self._timers.values():
             timer.cancel()
-        self.page_worker.close()
+        workers = [tab.worker for tab in self.tabs] + self._closing_workers
+        for worker in workers:
+            worker.shutdown()
+        for worker in workers:
+            worker.close()
+        self._shared_pages.close()
         self.controls_worker.close()
         self.window.close()
 
@@ -202,9 +241,187 @@ class WaylandBrowser:
         self.closing = True
         self.loop.stop()
 
-    def _deliver(self, name: str, *args: Any) -> None:
-        """Called on a worker's thread."""
+    def _from_tab(self, tab: Tab, name: str, *args: Any) -> None:
+        """Called on a tab's thread."""
+        self.loop.call_soon_threadsafe(self._tell, tab, name, args)
+
+    def _tell(self, tab: Tab, name: str, args: tuple[Any, ...]) -> None:
+        if not tab.closed:
+            getattr(self, name)(tab, *args)
+
+    def _from_controls(self, name: str, *args: Any) -> None:
+        """Called on the controls' thread."""
+        if name == "on_message":
+            name = "say"
         self.loop.call_soon_threadsafe(getattr(self, name), *args)
+
+    # Tabs
+
+    def _add_tab(self) -> Tab:
+        self._numbers += 1
+        tab = Tab(self._numbers)
+        tab.worker = PageWorker(
+            lambda name, *args: self._from_tab(tab, name, *args),
+            self._shared_pages,
+            self._refuse,
+            session=self._session,
+            downloads=self._downloads,
+            color_scheme=self.color_scheme,
+            fonts=self.fonts,
+        )
+        self.tabs.append(tab)
+        return tab
+
+    def new_tab(
+        self,
+        request: dict[str, Any] | None = None,
+        opener: str | None = None,
+        *,
+        background: bool = False,
+    ) -> Tab | None:
+        """Open a tab: an empty one with the address focused, or one for the
+        navigation ``request`` of a page, judged by that page (``opener``)."""
+        if len(self.tabs) >= MAX_TABS:
+            self.say(f"no more than {MAX_TABS} tabs")
+            return None
+        before = self._page_top()
+        tab = self._add_tab()
+        tab.worker.start()
+        if request is not None:
+            tab.url, tab.loading = request["url"], True
+            tab.worker.post(tab.worker.load, request, opener)
+        if self._page_top() != before:
+            self._moved()
+        if background:
+            self.say("Opened in a new tab")
+            self._strip()
+        else:
+            self.show_tab(len(self.tabs) - 1)
+            if request is None:
+                self.focus_address()
+        self._pump()
+        return tab
+
+    def close_tab(self, tab: Tab | None = None) -> None:
+        """Close a tab; closing the last one quits, as browsers do."""
+        tab = self.tab if tab is None else tab
+        if tab.closed:
+            return
+        if len(self.tabs) == 1:
+            self.quit()
+            return
+        before = self._page_top()
+        index = self.tabs.index(tab)
+        shown = tab is self.tab
+        if shown:
+            self._leave_tab()
+        tab.closed = True
+        tab.worker.shutdown()
+        self._closing_workers.append(tab.worker)
+        self._closing_workers = [w for w in self._closing_workers if w.alive]
+        self._cancel_timer(f"message-{tab.number}")
+        del self.tabs[index]
+        if index < self.active or self.active >= len(self.tabs):
+            self.active -= 1
+        if self._page_top() != before:
+            self._moved()
+        if shown:
+            self.tab = self.tabs[self.active]
+            self._enter_tab()
+        else:
+            self._strip()
+        self._pump()
+
+    def show_tab(self, index: int) -> None:
+        if not 0 <= index < len(self.tabs) or self.tabs[index] is self.tab:
+            return
+        self._leave_tab()
+        self.active = index
+        self.tab = self.tabs[index]
+        self._enter_tab()
+
+    def step_tab(self, step: int) -> None:
+        self.show_tab((self.active + step) % len(self.tabs))
+
+    def _numbered(self, number: int) -> Tab | None:
+        return next((tab for tab in self.tabs if tab.number == number), None)
+
+    def _leave_tab(self) -> None:
+        """Forget what belongs to the window and not to the tab shown."""
+        self.close_popup()
+        self._cancel_timer("slow")
+        self.tab.slow = False
+        self.tab.hover_link = None
+        self._pressed = None
+        self._hover_next.pop("page", None)
+        self._hovering.discard("page")
+
+    def _enter_tab(self) -> None:
+        """Show the tab that became the shown one, as it was left."""
+        tab = self.tab
+        self.window.set_title(self._window_title())
+        address = tab.url if tab.draft is None else tab.draft
+        self._set("address", "#value", address, force=True)
+        self._set_buttons()
+        self._set("find", "hidden", None if tab.finding else "")
+        self._set("query", "#value", tab.query, force=True)
+        self._set("count", "#text", tab.count)
+        self._select("address", False)
+        self._select("query", False)
+        if tab.focus == "page":
+            self._set("address", "#blur", None, force=True)
+        else:
+            element = "query" if tab.focus == "find" else "address"
+            self._set(element, "#focus", None, force=True)
+            self._select(element, tab.focus == "address" and tab.draft is None)
+        if tab.frame_key != self._frame_key():
+            tab.dirty = True
+        self._strip()
+        self._update_status()
+        self._damage = None
+        self._schedule_draw()
+        self._pump()
+        if tab.busy:
+            self._after("slow", _SLOW, self._render_is_slow)
+
+    def _strip(self) -> None:
+        """Tell the controls which tabs the strip shows."""
+        first, shown = shown_tabs(
+            self.window.width, len(self.tabs), self.active, self._first
+        )
+        self._first = first
+        for slot in range(MAX_TABS):
+            element = f"tab{slot}"
+            if slot >= shown or len(self.tabs) < 2:
+                self._set(element, "hidden", "")
+                continue
+            tab = self.tabs[first + slot]
+            self._set(element, "hidden", None)
+            self._set(element, "data-active", "" if tab is self.tab else None)
+            self._set(f"busy{slot}", "hidden", None if tab.loading else "")
+            self._set(f"label{slot}", "#text", title_of(tab)[:200])
+            self._set(f"name{slot}", "href", f"fastenough:tab?{tab.number}")
+            self._set(f"x{slot}", "href", f"fastenough:tabclose?{tab.number}")
+        for element, index in (("earlier", first - 1), ("later", first + shown)):
+            there = 0 <= index < len(self.tabs)
+            href = f"fastenough:tab?{self.tabs[index].number}" if there else None
+            self._set(element, "href", href)
+            self._set(element, "hidden", None if there else "")
+
+    def _page_top(self) -> int:
+        """Where the page begins: below the strip, if there is one, and the bar."""
+        return (TABS_HEIGHT if len(self.tabs) > 1 else 0) + BAR_HEIGHT
+
+    def _moved(self) -> None:
+        """The strip appeared or went away."""
+        for tab in self.tabs:
+            tab.dirty = True
+        self._damage = None
+        self._schedule_draw()
+
+    def _window_title(self) -> str:
+        name = self.title or self.url
+        return f"{name} - fastenough" if name else "fastenough"
 
     def _after(self, name: str, delay: float, callback: Callable[[], None]) -> None:
         """A named timer, replacing the one of that name."""
@@ -218,7 +435,7 @@ class WaylandBrowser:
 
     # Navigation
 
-    def open(self, source: str) -> None:
+    def open(self, source: str, tab: Tab | None = None) -> None:
         """Go to what the user typed or gave: a URL or a file path."""
         from ..dump import _target
 
@@ -228,13 +445,17 @@ class WaylandBrowser:
         try:
             url = _target(source)
         except (OSError, ValueError) as error:
-            self.on_message(str(error))
+            self.say(str(error), tab)
             return
-        self.url = url
-        self.message = ""
-        self._set("address", "#value", url, force=True)
-        self._leave_page_render()
-        self.page_worker.post(self.page_worker.load, url)
+        tab = self.tab if tab is None else tab
+        tab.url = url
+        tab.message = ""
+        tab.draft = None
+        if tab is self.tab:
+            self._set("address", "#value", url, force=True)
+        if tab.busy:
+            tab.worker.cancelled.set()
+        tab.worker.post(tab.worker.load, url)
 
     def _leave_page_render(self) -> None:
         """Stop a frame of a page that is about to be left."""
@@ -258,6 +479,17 @@ class WaylandBrowser:
             else:
                 self._leave_page_render()
             self.page_worker.post(self.page_worker.command, name)
+        elif name == "new-tab":
+            self.new_tab()
+        elif name.startswith(("tab?", "tabclose?")):
+            kind, _, number = name.partition("?")
+            tab = self._numbered(int(number)) if number.isdigit() else None
+            if tab is None:
+                return
+            if kind == "tab":
+                self.show_tab(self.tabs.index(tab))
+            else:
+                self.close_tab(tab)
         elif name.startswith("find-"):
             if name == "find-close":
                 self.close_find()
@@ -270,63 +502,99 @@ class WaylandBrowser:
 
     # From the workers
 
-    def on_page(self, url: str, title: str, status: int, error: str | None) -> None:
-        self.url, self.title = url, title
-        self._progress = ""
-        self.hover_link = None
-        self._scroll = [0.0, 0.0]
-        self.close_popup()
-        self.close_find()
+    def on_page(
+        self, tab: Tab, url: str, title: str, status: int, error: str | None
+    ) -> None:
+        tab.url, tab.title = url, title
+        tab.progress = ""
+        tab.hover_link = None
+        tab.scroll = [0.0, 0.0]
+        tab.finding, tab.query, tab.count = False, "", ""
+        if tab.focus == "find":
+            tab.focus = "page"
+        tab.dirty = True
         if error or status >= 400:
-            self.on_message(error or f"HTTP status {status}")
-        self.window.set_title(f"{title or url} - fastenough")
-        if self.focus != "address":
-            self._set("address", "#value", url, force=True)
-        self._page_dirty = True
+            self.say(error or f"HTTP status {status}", tab)
+        if tab is self.tab:
+            self.close_popup()
+            self._set("find", "hidden", "")
+            self._set("query", "#value", "", force=True)
+            self._set("count", "#text", "")
+            self.window.set_title(self._window_title())
+            if self.focus != "address":
+                self._set("address", "#value", url, force=True)
+        self._strip()
         self._pump()
 
-    def on_url(self, url: str) -> None:
-        if url != self.url:
-            self.url = url
-            if self.focus != "address":
+    def on_url(self, tab: Tab, url: str) -> None:
+        if url != tab.url:
+            tab.url = url
+            if tab is self.tab and tab.focus != "address":
                 self._set("address", "#value", url, force=True)
                 self._pump()
 
-    def on_state(self, loading: bool, back: bool, forward: bool) -> None:
-        self.loading = loading
+    def on_state(self, tab: Tab, loading: bool, back: bool, forward: bool) -> None:
+        tab.loading, tab.back, tab.forward = loading, back, forward
         if not loading:
-            self._progress = ""
-        elif not self._progress:
-            self._progress = f"Loading {self.url}"
-        for name, possible in (("back", back), ("forward", forward)):
-            self._set(name, "href", f"fastenough:{name}" if possible else None)
-        self._set("stop", "hidden", None if loading else "")
-        self._set("reload", "hidden", "" if loading else None)
-        self._update_status()
-
-    def on_progress(self, url: str, done: int) -> None:
-        size = f" ({done // 1024} KiB)" if done else ""
-        self._progress = f"Loading {url}{size}"
-        self._update_status()
-
-    def on_message(self, message: str) -> None:
-        self.message = message
-        self._after("message", _MESSAGE_TIME, self._forget_message)
-        self._update_status()
-
-    def _forget_message(self) -> None:
-        self.message = ""
-        self._update_status()
-
-    def on_page_frame(self, frame: dict[str, Any] | None) -> None:
-        self._page_busy = False
-        self._cancel_timer("slow")
-        if self._slow:
-            self._slow = False
+            tab.progress = ""
+        elif not tab.progress:
+            tab.progress = f"Loading {tab.url}"
+        self._strip()
+        if tab is self.tab:
+            self._set_buttons()
             self._update_status()
+        else:
+            self._pump()
+
+    def _set_buttons(self) -> None:
+        tab = self.tab
+        for name, possible in (("back", tab.back), ("forward", tab.forward)):
+            self._set(name, "href", f"fastenough:{name}" if possible else None)
+        self._set("stop", "hidden", None if tab.loading else "")
+        self._set("reload", "hidden", "" if tab.loading else None)
+
+    def on_progress(self, tab: Tab, url: str, done: int) -> None:
+        size = f" ({done // 1024} KiB)" if done else ""
+        tab.progress = f"Loading {url}{size}"
+        if tab is self.tab:
+            self._update_status()
+
+    def on_message(self, tab: Tab, message: str) -> None:
+        tab.message = message
+        self._after(
+            f"message-{tab.number}", _MESSAGE_TIME, lambda: self._forget_message(tab)
+        )
+        if tab is self.tab:
+            self._update_status()
+
+    def say(self, message: str, tab: Tab | None = None) -> None:
+        """Show ``message`` in the status bubble of a tab, or the shown one."""
+        self.on_message(self.tab if tab is None else tab, message)
+
+    def _forget_message(self, tab: Tab) -> None:
+        tab.message = ""
+        if tab is self.tab:
+            self._update_status()
+
+    def on_open_tab(
+        self, tab: Tab, request: dict[str, Any], opener: str | None, background: bool
+    ) -> None:
+        """A link with a ``target``, or one opened in a background tab."""
+        # A tab that is not shown does not take the window away.
+        self.new_tab(request, opener, background=background or tab is not self.tab)
+
+    def on_page_frame(self, tab: Tab, frame: dict[str, Any] | None) -> None:
+        tab.busy = False
+        shown = tab is self.tab
+        if shown:
+            self._cancel_timer("slow")
+            if tab.slow:
+                tab.slow = False
+                self._update_status()
         if frame is not None:
-            previous, self.page_frame = self.page_frame, frame
-            self._damage_page(previous, frame)
+            previous, tab.frame = tab.frame, frame
+            if shown:
+                self._damage_page(previous, frame)
         self._pump()
 
     def on_controls_frame(self, frame: dict[str, Any] | None) -> None:
@@ -337,27 +605,34 @@ class WaylandBrowser:
             self._schedule_draw()
         self._pump()
 
-    def on_page_reaction(self, reaction: dict[str, Any] | None, tag: Any) -> None:
+    def on_page_reaction(
+        self, tab: Tab, reaction: dict[str, Any] | None, tag: Any
+    ) -> None:
         if isinstance(tag, Want):
             self.copying.answer(reaction, tag)
             return
+        shown = tab is self.tab
         if tag == "hover":
-            self._hovered("page", reaction)
+            if shown:
+                self._hovered("page", reaction)
             return
         if reaction is None:
             return
-        if reaction["options"] is not None:
+        if reaction["options"] is not None and shown:
             self._open_popup(reaction["options"])
         if reaction["message"]:
-            self.on_message(reaction["message"])
-        if isinstance(tag, tuple) and not reaction["handled"]:
+            self.say(reaction["message"], tab)
+        if isinstance(tag, tuple) and not reaction["handled"] and shown:
             self._scroll_key(*tag)
         if tag == "find":
             matches, match = reaction["matches"], reaction["match"]
-            count = f"{match + 1}/{matches}" if matches else "0" if self._query else ""
-            self._set("count", "#text", count)
+            tab.count = (
+                f"{match + 1}/{matches}" if matches else "0" if tab.query else ""
+            )
+            if shown:
+                self._set("count", "#text", tab.count)
         if reaction["changed"]:
-            self._page_dirty = True
+            tab.dirty = True
         self._pump()
 
     def on_controls_reaction(self, reaction: dict[str, Any] | None, tag: Any) -> None:
@@ -373,16 +648,34 @@ class WaylandBrowser:
             self._bar_dirty = True
         focus = reaction["focus"]
         value = None if focus is None else focus["value"]
-        if isinstance(tag, tuple) and tag[0] == "down":
+        kind = tag[0] if isinstance(tag, tuple) else tag
+        if kind == "down":
             self._bar_pressed(tag[1], focus)
-        elif tag == "submit":
-            if value is not None:
-                self.focus_page()
-                self.open(value)
-        elif tag == "edit" and self.focus == "find" and value is not None:
-            if value != self._query:
-                self._query = value
-                self._page("find", value, tag="find")
+        elif kind == "middle":
+            link = reaction["hover_link"] or ""
+            number = link.rpartition("?")[2]
+            if link.startswith("fastenough:tab") and number.isdigit():
+                tab = self._numbered(int(number))
+                if tab is not None:
+                    self.close_tab(tab)
+        elif kind == "submit":
+            # The tab whose address it was, even if another is shown by now.
+            tab = tag[1]
+            if value is not None and not tab.closed:
+                if tab is self.tab:
+                    self.focus_page()
+                tab.focus = "page"
+                self.open(value, tab)
+        elif kind == "edit":
+            tab, field = tag[1], tag[2]
+            if value is None or tab.closed:
+                pass
+            elif field == "address":
+                if tab.focus == "address":
+                    tab.draft = value
+            elif tab.finding and value != tab.query:
+                tab.query = value
+                tab.worker.post(tab.worker.input, "find", (value,), {}, "find")
         elif reaction["navigate"] is not None:
             url = reaction["navigate"]["url"]
             if url.startswith("fastenough:"):
@@ -399,16 +692,24 @@ class WaylandBrowser:
         if not force and key in self._sent and self._sent[key] == value:
             return
         self._sent[key] = value
-        worker = self.controls_worker
-        worker.post(worker.update, [(element, name, value)])
+        if not self._changes:
+            self.loop.call_soon(self._flush)
+        self._changes.append((element, name, value))
         self._bar_dirty = True
+
+    def _flush(self) -> None:
+        """Send the controls what changed, before they are drawn or used."""
+        if self._changes and not self.closing:
+            changes, self._changes = self._changes, []
+            worker = self.controls_worker
+            worker.post(worker.update, changes)
 
     def _status_text(self) -> str:
         if self.hover_link is not None:
             return self.hover_link
-        if self._progress:
-            return self._progress
-        if self._slow:
+        if self.tab.progress:
+            return self.tab.progress
+        if self.tab.slow:
             return "Rendering\u2026"
         return self.message
 
@@ -427,7 +728,7 @@ class WaylandBrowser:
             return _FIND_TOP + _FIND_HEIGHT
         if self._status_text():
             return _STATUS_TOP + _STATUS_HEIGHT
-        return BAR_HEIGHT
+        return _BAR_TOP + BAR_HEIGHT
 
     # Select lists
 
@@ -440,7 +741,8 @@ class WaylandBrowser:
         x, y = self._pointer
         x = max(0.0, min(x, self.window.width - _LIST_WIDTH))
         if y + height > self.window.height:
-            y = max(float(BAR_HEIGHT), min(y - height, self.window.height - height))
+            top = float(self._page_top())
+            y = max(top, min(y - height, self.window.height - height))
         self.popup = {
             "options": options,
             "current": current,
@@ -514,6 +816,7 @@ class WaylandBrowser:
         self.close_popup()
         self.finding = True
         self.focus = "find"
+        self.tab.draft = None
         self._set("find", "hidden", None)
         self._set("query", "#focus", None, force=True)
         self._select("query", bool(self._query))
@@ -525,6 +828,7 @@ class WaylandBrowser:
         self.finding = False
         self._select("query", False)
         self._set("find", "hidden", "")
+        self.tab.count = ""
         self._set("count", "#text", "")
         if self.focus == "find":
             self.focus = "page"
@@ -545,16 +849,22 @@ class WaylandBrowser:
 
     def resized(self) -> None:
         self.close_popup()
+        self._strip()
         self._page_dirty = self._bar_dirty = True
         self._damage = None
         self._schedule_draw()
         self._pump()
 
     def _page_size(self) -> tuple[int, int]:
-        return self.window.width, max(1, self.window.height - BAR_HEIGHT)
+        return self.window.width, max(1, self.window.height - self._page_top())
+
+    def _frame_key(self) -> tuple[Any, ...]:
+        """What a page frame has to have been made for to be up to date."""
+        return *self._page_size(), self.window.scale, self.color_scheme
 
     def _pump(self) -> None:
         """Start the renders that are due and not under way."""
+        self._flush()
         if self.closing or not self.window.configured:
             return
         scale = self.window.scale
@@ -568,13 +878,14 @@ class WaylandBrowser:
             self._page_dirty = False
             self._scroll = [0.0, 0.0]
             self._page_busy = True
+            self.tab.frame_key = self._frame_key()
             worker = self.page_worker
             worker.post(worker.render, *self._page_size(), scale, scroll)
             self._after("slow", _SLOW, self._render_is_slow)
 
     def _render_is_slow(self) -> None:
         if self._page_busy and self.url:
-            self._slow = True
+            self.tab.slow = True
             self._update_status()
 
     def _frame_done(self) -> None:
@@ -608,7 +919,7 @@ class WaylandBrowser:
                 return
             if self._damage is not None:
                 left = self._canvas.left
-                top = self._canvas.top + round(BAR_HEIGHT * frame["scale"])
+                top = self._canvas.top + round(self._page_top() * frame["scale"])
                 self._damage += [(left + x, top + y, w, h) for x, y, w, h in rects]
         self._schedule_draw()
 
@@ -640,23 +951,29 @@ class WaylandBrowser:
         canvas, scale = self._device()
         canvas.begin()
         left, top = canvas.left, canvas.top
-        bar_height = round(BAR_HEIGHT * scale)
+        strip = self._page_top() - BAR_HEIGHT
+        bar_top = round(strip * scale)
+        page_top = round(self._page_top() * scale)
         page = self.page_frame
         if page is not None:
             area = (0, 0, page["width"], page["height"])
-            canvas.blit(page["rgba"], page["width"], area, left, top + bar_height)
+            canvas.blit(page["rgba"], page["width"], area, left, top + page_top)
             if page["caret"] is not None and self.focus == "page":
                 x, y, width, height = page["caret"]
-                canvas.invert(left + x, top + bar_height + y, width, height)
+                canvas.invert(left + x, top + page_top + y, width, height)
         bar = self.bar_frame
         if bar is not None:
-            area = (0, 0, bar["width"], bar_height)
-            canvas.blit(bar["rgba"], bar["width"], area, left, top)
+            from_y = round(_BAR_TOP * scale)
+            area = (0, from_y, bar["width"], page_top - bar_top)
+            canvas.blit(bar["rgba"], bar["width"], area, left, top + bar_top)
+            if strip:
+                area = (0, 0, bar["width"], bar_top)
+                canvas.blit(bar["rgba"], bar["width"], area, left, top)
             self._blit_parts(canvas, bar, scale)
             if bar["caret"] is not None and self.focus != "page":
                 x, y, width, height = bar["caret"]
                 if self.focus == "address":
-                    canvas.invert(left + x, top + y, width, height)
+                    canvas.invert(left + x, top + bar_top + y - from_y, width, height)
                 elif self.finding:
                     at_x, at_y = self._find_place()
                     canvas.invert(
@@ -669,7 +986,7 @@ class WaylandBrowser:
         return canvas
 
     def _find_place(self) -> tuple[int, int]:
-        return max(0, self.window.width - _FIND_WIDTH - 8), BAR_HEIGHT
+        return max(0, self.window.width - _FIND_WIDTH - 8), self._page_top()
 
     def _blit_parts(self, canvas: Canvas, bar: dict[str, Any], scale: float) -> None:
         """The status bubble, the find bar and the option list, over the page."""
@@ -772,12 +1089,15 @@ class WaylandBrowser:
             left, top = self._find_place()
             if left <= x < left + _FIND_WIDTH and top <= y < top + _FIND_HEIGHT:
                 return "find", (x - left, y - top + _FIND_TOP)
-        if y < BAR_HEIGHT:
-            return "bar", (x, y)
+        top = self._page_top()
+        if y < top - BAR_HEIGHT:
+            return "tabs", (x, y)
+        if y < top:
+            return "bar", (x, y - (top - BAR_HEIGHT) + _BAR_TOP)
         frame = self.page_frame
         scroll_x = 0.0 if frame is None else frame["scroll_x"]
         scroll_y = 0.0 if frame is None else frame["scroll_y"]
-        return "page", (scroll_x + x, scroll_y + y - BAR_HEIGHT)
+        return "page", (scroll_x + x, scroll_y + y - top)
 
     def _set_cursor(self, shape: str, *, force: bool = False) -> None:
         if force or shape != self._cursor:
@@ -848,6 +1168,8 @@ class WaylandBrowser:
                     self._press()
                 else:
                     self._release()
+            elif button.pressed and button.button == BTN_MIDDLE:
+                self._middle_press()
             elif button.pressed and button.button in _BACK_BUTTONS:
                 self.command("back")
             elif button.pressed and button.button in _FORWARD_BUTTONS:
@@ -874,8 +1196,7 @@ class WaylandBrowser:
         if region == "list":
             self._scroll_popup(1 if delta[1] > 0 else -1)
         elif region == "page":
-            depressed, latched, locked, _ = self.display.seat.modifiers
-            if (depressed | latched | locked) & MOD_SHIFT and not delta[0]:
+            if self._modifiers() & MOD_SHIFT and not delta[0]:
                 delta = [delta[1], 0.0]
             self.scroll_by(*delta)
 
@@ -899,10 +1220,27 @@ class WaylandBrowser:
             self.close_popup()
         if region == "page":
             self.focus_page()
-            self._page("pointer_down", *point)
+            if self._modifiers() & MOD_CONTROL:
+                self._pressed = None  # the release follows nothing
+                worker = self.page_worker
+                worker.post(worker.open_link, *point, True)
+            else:
+                self._page("pointer_down", *point)
         elif region is not None:
             tag = ("down", region)
             self._controls("pointer_down", *point, tag=tag)
+
+    def _middle_press(self) -> None:
+        region, point = self._region()
+        if region == "page" and self.popup is None:
+            worker = self.page_worker
+            worker.post(worker.open_link, *point, False)
+        elif region == "tabs":
+            self._controls("pointer_move", *point, tag="middle")
+
+    def _modifiers(self) -> int:
+        depressed, latched, locked, _ = self.display.seat.modifiers
+        return depressed | latched | locked
 
     def _release(self) -> None:
         pressed, self._pressed = self._pressed, None
@@ -930,11 +1268,12 @@ class WaylandBrowser:
             else:
                 self._select("address" if wanted == "address" else "query", False)
             return
-        if self.focus == "address" and region == "bar":
+        if self.focus == "address" and region in ("bar", "tabs"):
             self.focus = "page"
+            self.tab.draft = None
             self._select("address", False)
             self._schedule_draw()
-        if region != "bar" or focus is not None:
+        if region not in ("bar", "tabs") or focus is not None:
             return
         now = self.loop.time()
         if now - self._empty_click < _DOUBLE_CLICK:
@@ -943,7 +1282,7 @@ class WaylandBrowser:
             self.command("maximize")
             return
         self._empty_click = now
-        if self._pressed == "bar":  # still held
+        if self._pressed == region:  # still held
             self.window.move(self._serial)
 
     # Keys
@@ -976,6 +1315,7 @@ class WaylandBrowser:
         self._set(element, "data-selected", "" if on else None)
 
     def _controls(self, method: str, *args: Any, tag: Any = None) -> None:
+        self._flush()
         worker = self.controls_worker
         worker.post(worker.input, method, args, {}, tag)
 
@@ -1010,7 +1350,27 @@ class WaylandBrowser:
         """Copy ``text`` to the clipboard and say so."""
         self.copying.copy(text)
 
+    def _tab_shortcut(self, name: str, control: bool, alt: bool) -> bool:
+        letter = name.lower()
+        shift = bool(self._modifiers() & MOD_SHIFT)
+        if control and letter == "t":
+            self.new_tab()
+        elif control and letter == "w":
+            self.close_tab()
+        elif control and name in ("Tab", "ISO_Left_Tab"):
+            self.step_tab(-1 if shift or name != "Tab" else 1)
+        elif control and name in ("Prior", "Next"):
+            self.step_tab(-1 if name == "Prior" else 1)
+        elif (alt or control) and len(name) == 1 and name in "123456789":
+            last = len(self.tabs) - 1
+            self.show_tab(last if name == "9" else int(name) - 1)
+        else:
+            return False
+        return True
+
     def _shortcut(self, name: str, control: bool, alt: bool) -> bool:
+        if self._tab_shortcut(name, control, alt):
+            return True
         letter = name.lower()
         if control and letter == "q":
             self.quit()
@@ -1033,6 +1393,7 @@ class WaylandBrowser:
         elif self.finding:
             self.close_find()
         elif self.focus == "address":
+            self.tab.draft = None
             self.focus_page()
             self._set("address", "#value", self.url, force=True)
             self._pump()
@@ -1041,7 +1402,7 @@ class WaylandBrowser:
         else:
             if self._page_busy:
                 self.page_worker.cancelled.set()
-                self.on_message("Stopped")
+                self.say("Stopped")
             self._page("key", "Escape")
 
     def _popup_key(self, name: str) -> None:
@@ -1061,7 +1422,7 @@ class WaylandBrowser:
             self.focus_page()
         elif key == "Enter":
             if self.focus == "address":
-                self._controls("update_elements", [], tag="submit")
+                self._controls("update_elements", [], tag=("submit", self.tab))
             else:
                 self._find_next(backwards=shift)
         elif key is not None:
@@ -1070,12 +1431,12 @@ class WaylandBrowser:
                 if key in ("Backspace", "Delete"):
                     self._set(element, "#value", "", force=True)
                     key = "End"
-            self._controls("key", key, tag="edit")
+            self._controls("key", key, tag=("edit", self.tab, element))
         elif text:
             if self._select_all:
                 self._select(element, False)
                 self._set(element, "#value", "", force=True)
-            self._controls("text", text, tag="edit")
+            self._controls("text", text, tag=("edit", self.tab, element))
         self._pump()
 
     def _page_key(self, name: str, text: str, shift: bool) -> None:
