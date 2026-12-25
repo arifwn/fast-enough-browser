@@ -101,6 +101,7 @@ class Copying:
             # The next letter is typed into the emptied field, not over it.
             browser._select("address" if target == "address" else "query", False)
         want = Want(action, serial or 0, clears)
+        tab = browser.tab
         answer = "on_page_reaction" if target == "page" else "on_controls_reaction"
 
         def take(worker: Any, page: Any) -> None:
@@ -108,8 +109,9 @@ class Copying:
             worker.deliver(answer, reaction, want)
             focus = None if reaction is None else reaction["focus"]
             if want.clears and _can_cut(focus):
-                # "edit" makes an emptied find bar search again.
-                tag = None if target == "page" else "edit"
+                # An "edit" makes an emptied find bar search again.
+                field = "address" if target == "address" else "query"
+                tag = None if target == "page" else ("edit", tab, field)
                 worker.input("clear_field", (), {}, tag)
 
         self._job(target, take)
@@ -120,9 +122,9 @@ class Copying:
 
         def pasted(text: str | None, cut: bool) -> None:
             # Dropped when the keys or the page went elsewhere meanwhile.
-            if browser.closing or browser.focus != target:
+            if browser.closing or browser.focus != target or browser.tab is not tab:
                 return
-            if target == "page" and (browser.tab is not tab or browser.url != url):
+            if target == "page" and browser.url != url:
                 return
             text = clean_text(text or "")
             if not text:
