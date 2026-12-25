@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A browser window on Wayland:** `fastenough --shell wayland [URL]` opens a window on GNOME and other Wayland desktops, written in pure Python: back, forward, reload, the address bar, links, forms, find, scrolling, resizing and fractional scaling, light and dark. No clipboard or input methods yet. `PageSession.update_elements` and `SandboxPages.prepare` came with it.
 - **Tabs and a menu in the Wayland window:** a tab strip with two or more tabs, Ctrl+T, Ctrl+W, Ctrl+Tab and Alt+1 to 9, background tabs with a middle click or Ctrl+click, links with a `target` in a new tab; a `⋮` menu (F10) with the actions, zoom, color scheme, fonts and help. Minimize, maximize and close stay in the top right corner, in the strip when there is one.
+- **Animated images play in the Wayland window:** GIF, WebP and APNG, stopped for hidden tabs and minimized windows, with Animations (Play or Pause) in the menu. The window buttons now keep one place with one tab or many; the tab strip is 38 px high for that.
 - **Copy and paste in the Wayland window:** Ctrl+C, Ctrl+X, Ctrl+V and Shift+Insert in the address bar, the find bar and page fields, Ctrl+C on a focused link, and Ctrl+Shift+C for the page's address. `PageSession.clear_field` came with it.
 
 ### Changed

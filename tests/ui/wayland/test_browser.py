@@ -1592,6 +1592,42 @@ def test_the_menu_pauses_animations_for_every_tab(harness, animated):
     it.wait(lambda: len(steps) > before + 2)
 
 
+def _window_buttons(it: Harness, side: str, scale: int) -> list[tuple[int, ...]]:
+    """The discs of the three window buttons as drawn: (left, top, right,
+    bottom) in the window's device pixels."""
+    screen, margin = it.screen, MARGIN * scale
+    start = 0 if side == "left" else 500 * scale
+    discs = {(220, 220, 223), (205, 205, 209)}  # on the bar and on the strip
+    columns: dict[int, list[int]] = {}
+    for x in range(start, start + 100 * scale):
+        for y in range(BAR_HEIGHT * scale):
+            if screen.pixel(margin + x, margin + y)[:3] in discs:
+                columns.setdefault(x, []).append(y)
+    found: list[list[int]] = []
+    for x, ys in sorted(columns.items()):
+        if not found or x > found[-1][2] + 1:
+            found.append([x, min(ys), x, max(ys)])
+        else:
+            box = found[-1]
+            box[1:] = [min(box[1], *ys), x, max(box[3], *ys)]
+    return [tuple(box) for box in found]
+
+
+@pytest.mark.parametrize("side", ["right", "left"])
+@pytest.mark.parametrize("scale", [1, 2])
+def test_the_window_buttons_do_not_move_with_the_strip(harness, linked, side, scale):
+    it = harness("a.html", controls_side=side)
+    it.wait(lambda: it.browser.title == "Page A")
+    if scale != 1:
+        it.screen.send_event(it.screen.fraction, "preferred_scale", 120 * scale)
+    it.settle()
+    alone = _window_buttons(it, side, scale)
+    assert len(alone) == 3
+    it.browser.new_tab()
+    it.settle()
+    assert _window_buttons(it, side, scale) == alone
+
+
 def test_composing_only_the_patches_gives_the_same_window(
     harness, tmp_path, monkeypatch, make_gif
 ):

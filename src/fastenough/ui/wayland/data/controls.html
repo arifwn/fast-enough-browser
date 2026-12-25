@@ -14,7 +14,7 @@ html { background: #010203; }
 body { margin: 0; color: #2e2e32; font: 14px/20px Cantarell, "Adwaita Sans", sans-serif; }
 [hidden] { display: none !important; }
 #bar {
-  position: absolute; top: 30px; left: 0; right: 0; height: 46px;
+  position: absolute; top: 38px; left: 0; right: 0; height: 46px;
   box-sizing: border-box; display: flex; align-items: center; gap: 4px;
   padding: 0 6px; background: #ebebed; border-bottom: 1px solid #d5d5d8;
 }
@@ -33,19 +33,19 @@ input {
 }
 input[data-selected] { background: #bcd6f7; }
 #status {
-  position: absolute; top: 76px; left: 0; height: 22px; max-width: 70%;
+  position: absolute; top: 84px; left: 0; height: 22px; max-width: 70%;
   box-sizing: border-box; overflow: hidden; white-space: nowrap;
   text-overflow: ellipsis; padding: 0 8px; border: 1px solid #c0c0c4;
   background: #fafafb; font-size: 12px; line-height: 20px;
 }
 #find {
-  position: absolute; top: 98px; left: 0; width: 360px; height: 44px;
+  position: absolute; top: 106px; left: 0; width: 360px; height: 44px;
   box-sizing: border-box; display: flex; align-items: center; gap: 2px;
   padding: 0 6px; background: #ebebed; border: 1px solid #c0c0c4;
 }
 #find input { max-width: none; }
 #tabs {
-  position: absolute; top: 0; left: 0; right: 0; height: 30px;
+  position: absolute; top: 0; left: 0; right: 0; height: 38px;
   box-sizing: border-box; display: flex; align-items: center; gap: 2px;
   padding: 0 6px; background: #dededf; font-size: 13px;
 }
@@ -68,9 +68,14 @@ input[data-selected] { background: #bcd6f7; }
 }
 .tab .button, .step { flex: none; width: 24px; height: 28px; border-radius: 6px; }
 .plus { width: 30px; }
+#tabs > .step { align-self: flex-end; }
 /* The window's buttons end the topmost row, or begin it with data-side="left"
-   in macOS's order. */
-.window { display: flex; flex: none; gap: 4px; margin-left: auto; }
+   in macOS's order. Both rows put them the same distance from their top, so
+   that they do not move when the strip appears. */
+.window {
+  display: flex; flex: none; gap: 4px; margin-left: auto;
+  align-self: flex-start; margin-top: 9px;
+}
 .window .button { flex: none; width: 28px; height: 28px; }
 .window[data-side=left] { order: -1; margin-left: 0; }
 .window[data-side=left] .close { order: -1; }
@@ -79,7 +84,7 @@ input[data-selected] { background: #bcd6f7; }
 #unsandboxed { flex: none; padding: 0 8px; font-weight: bold; color: #c01c28; }
 #count { flex: none; min-width: 40px; text-align: center; font-size: 12px; }
 #list {
-  position: absolute; top: 142px; left: 0; width: 320px;
+  position: absolute; top: 150px; left: 0; width: 320px;
   background: #fafafb; box-shadow: inset 0 0 0 1px #c0c0c4;
 }
 .item {
@@ -89,7 +94,7 @@ input[data-selected] { background: #bcd6f7; }
 .what { display: block; flex: 1; min-width: 0; overflow: hidden; }
 .hint { flex: none; opacity: 0.7; }
 #help {
-  position: absolute; top: 428px; left: 0; width: 600px; height: 300px;
+  position: absolute; top: 436px; left: 0; width: 600px; height: 300px;
   box-sizing: border-box; padding: 8px 20px; background: #fafafb;
   border: 1px solid #c0c0c4; line-height: 21px; overflow: hidden;
 }

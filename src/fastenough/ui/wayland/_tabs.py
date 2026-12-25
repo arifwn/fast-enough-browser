@@ -16,7 +16,7 @@ from ._workers import PageWorker
 __all__ = ["TABS_HEIGHT", "Tab", "shown_tabs", "title_of"]
 
 # CSS pixels, as in data/controls.html.
-TABS_HEIGHT = 30
+TABS_HEIGHT = 38
 _PLUS = 34
 _WINDOW_BUTTONS = 100  # minimize, maximize and close
 _ARROW = 24

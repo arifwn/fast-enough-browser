@@ -52,10 +52,10 @@ _RETRY = 0.02
 # The parts of the controls document: where each is in it. The tab strip is at
 # the top, TABS_HEIGHT high, and the bar below it.
 _BAR_TOP = TABS_HEIGHT
-_STATUS_TOP, _STATUS_HEIGHT = 76, 22
-_FIND_TOP, _FIND_WIDTH, _FIND_HEIGHT = 98, 360, 44
-_LIST_TOP, _LIST_WIDTH, _ITEM_HEIGHT, _ITEMS = 142, 320, 26, 11
-_HELP_TOP, _HELP_WIDTH, _HELP_HEIGHT = 428, 600, 300
+_STATUS_TOP, _STATUS_HEIGHT = 84, 22
+_FIND_TOP, _FIND_WIDTH, _FIND_HEIGHT = 106, 360, 44
+_LIST_TOP, _LIST_WIDTH, _ITEM_HEIGHT, _ITEMS = 150, 320, 26, 11
+_HELP_TOP, _HELP_WIDTH, _HELP_HEIGHT = 436, 600, 300
 _ZOOM_IN = frozenset({"plus", "equal", "KP_Add"})
 _ZOOM_OUT = frozenset({"minus", "underscore", "KP_Subtract"})
 _SENTINEL = bytes((1, 2, 3))  # the document's background, around the bubble
