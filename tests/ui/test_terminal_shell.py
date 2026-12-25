@@ -622,3 +622,191 @@ def test_a_key_does_not_wait_for_a_long_decode(terminal, tmp_path, make_gif):
     shell.wait(gone=["Top"], timeout=5)
     assert time.monotonic() - started < 1.0
     shell.quit()
+
+
+# Tabs
+
+CTRL_T, CTRL_W = "\x14", "\x17"
+NEXT, PREVIOUS = "\x1b[6;5~", "\x1b[5;5~"
+CTRL_ENTER = "\x1b[13;5u"
+
+
+def _alt(digit):
+    return f"\x1b{digit}"
+
+
+def _engines(pid):
+    """The living engine processes under ``pid``."""
+    found = []
+    for task in os.listdir(f"/proc/{pid}/task"):
+        with open(f"/proc/{pid}/task/{task}/children") as file:
+            for child in map(int, file.read().split()):
+                if _alive(child):
+                    found.append(child)
+    return found
+
+
+def _alive(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as file:
+            return file.read().rpartition(")")[2].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def _wait_for(shell, condition, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        shell.pty.read()
+        assert time.monotonic() < deadline, shell.text()
+
+
+def _click(shell, text, *, row=None, button=0, offset=0):
+    """Press and release on the first ``text`` shown."""
+    lines = shell.text().split("\n")
+    if row is None:
+        row = next(n for n, line in enumerate(lines) if text in line)
+    column = lines[row].index(text) + offset
+    at = f"{button};{column + 1};{row + 1}"
+    shell.keys(f"\x1b[<{at}M", f"\x1b[<{at}m")
+
+
+def test_two_pages_in_two_tabs(terminal, pages):
+    shell = terminal(str(pages / "a.html"), columns=80)
+    shell.wait("Go onward")
+    assert "1 First page" not in shell.text()  # one tab takes no row
+    shell.keys(CTRL_T)
+    shell.wait("2 New tab")
+    shell.keys(str(pages / "b.html"), ENTER)
+    screen = shell.wait("Arrived at two", "2 Second page")
+    assert "1 First page" in screen.split("\n")[1]
+    for key, wanted in (
+        (_alt(1), "Go onward"),
+        (_alt(9), "Arrived"),
+        ("[", "Go onward"),
+        ("]", "Arrived"),
+        (PREVIOUS, "Go onward"),
+        (NEXT, "Arrived"),
+    ):
+        shell.keys(key)
+        shell.wait(wanted)
+    # Scrolled where it was left.
+    shell.keys(_alt(1), PAGE_DOWN)
+    shell.wait("line 3", gone=["Go onward"])
+    shell.keys(_alt(2), _alt(1))
+    shell.wait("line 3", gone=["Go onward", "Arrived"])
+    _click(shell, "2 Second", row=1)
+    shell.wait("Arrived at two")
+    _click(shell, "✕", row=1)  # the first tab's
+    shell.wait("Arrived at two", gone=["1 First page", "2 Second"])
+    shell.keys(CTRL_T)
+    shell.wait("2 New tab")
+    _click(shell, "+", row=1)
+    shell.wait("3 New tab")
+    shell.keys(CTRL_W)  # nothing is typed yet: the tab closes
+    shell.wait("2 New tab", gone=["3 New tab"])
+    _click(shell, "2 New", row=1, button=1)
+    shell.wait("Arrived at two", gone=["2 New tab"])
+    shell.keys(CTRL_W)  # the last tab: quits
+    _wait_for(shell, lambda: shell.child.poll() is not None)
+    assert shell.child.returncode == 0
+    assert shell.pty.attributes() == shell.before
+
+
+def test_links_that_open_tabs(terminal, tmp_path):
+    (tmp_path / "a.html").write_text(
+        "<title>Links</title><p><a href=b.html target=_blank>blank</a>"
+        "<p><a href=c.html>plain</a>"
+    )
+    (tmp_path / "b.html").write_text("<title>Bee</title><p>the bee page")
+    (tmp_path / "c.html").write_text("<title>Sea</title><p>the sea page")
+    shell = terminal(str(tmp_path / "a.html"), columns=80)
+    shell.wait("blank", "plain")
+    _click(shell, "blank", offset=1)
+    shell.wait("the bee page", "1 Links", "2 Bee")
+    shell.keys(_alt(1))
+    shell.wait("plain")
+    _click(shell, "plain", button=1, offset=1)  # in the background
+    shell.wait("opened in a new tab", "3 Sea", "plain")
+    shell.keys(TAB, CTRL_ENTER)
+    shell.wait("4 Sea", "plain")
+    shell.keys(_alt(3))
+    shell.wait("the sea page")
+    shell.quit()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="no sandbox here")
+def test_closing_tabs_leaves_no_engine(terminal, pages):
+    shell = terminal(str(pages / "a.html"), columns=80)
+    shell.wait("Go onward")
+    first = _engines(shell.child.pid)
+    assert len(first) == 1
+    shell.keys(CTRL_T, str(pages / "b.html"), ENTER)
+    shell.wait("Arrived at two")
+    two = _engines(shell.child.pid)
+    assert len(two) == 2
+    shell.keys(CTRL_W)
+    shell.wait("Go onward", gone=["2 Second"])
+    _wait_for(shell, lambda: len(_engines(shell.child.pid)) == 1)
+    shell.keys(CTRL_T, str(pages / "b.html"), ENTER)
+    shell.wait("Arrived at two")
+    last = _engines(shell.child.pid)
+    shell.quit()
+    _wait_for(shell, lambda: not any(map(_alive, [*two, *last])))
+
+
+def test_a_background_tab_finishes_loading(terminal, server, pages):
+    release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"<title>Fine</title><p>it came at last"
+            if self.path == "/":
+                body = b"<title>Start</title><p><a href=slow>slow one</a>"
+            else:
+                release.wait(30)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *arguments):
+            pass
+
+    web = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=web.serve_forever)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{web.server_port}/"
+        shell = terminal("--no-sandbox", url, columns=80)
+        shell.wait("slow one")
+        shell.keys(TAB, CTRL_ENTER)
+        shell.wait("2 ↻ slow", "slow one")
+        release.set()
+        shell.wait("2 Fine", "slow one")  # still the first tab's page
+        assert "it came at last" not in shell.text()
+        shell.keys("]")
+        shell.wait("it came at last")
+        shell.quit()
+    finally:
+        release.set()
+        web.shutdown()
+        web.server_close()
+        thread.join()
+
+
+def test_there_are_at_most_32_tabs(terminal):
+    shell = terminal(columns=80)
+    shell.wait("Press g")
+    shell.keys(*[CTRL_T] * 31)
+    shell.wait("32 Ne")
+    shell.keys(CTRL_T)
+    shell.wait("no more than 32 tabs")
+    assert "33" not in shell.text()
+    if sys.platform == "linux":  # empty tabs have no engine but the spare
+        assert len(_engines(shell.child.pid)) <= 1
+    shell.keys(ESCAPE)
+    time.sleep(0.2)
+    shell.pty.read()
+    shell.quit()

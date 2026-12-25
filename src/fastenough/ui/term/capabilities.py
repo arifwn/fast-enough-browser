@@ -111,6 +111,7 @@ class Capabilities:
     name: str = ""
     background: tuple[int, int, int] | None = None
     dark: bool | None = None
+    unicode: bool = True
 
 
 @dataclass(frozen=True, slots=True)

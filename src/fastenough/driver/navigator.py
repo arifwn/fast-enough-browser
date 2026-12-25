@@ -300,12 +300,24 @@ class Navigator:
         """Whether a navigation is in progress."""
         return self._load is not None
 
-    def load(self, target: str | dict[str, Any]) -> list[dict[str, Any]]:
+    @property
+    def shown_url(self) -> str | None:
+        """The URL the current page's response came from, or ``None``."""
+        shown = self._shown
+        if shown is None or shown.response is None:
+            return None
+        return shown.response.url
+
+    def load(
+        self, target: str | dict[str, Any], *, opener: str | None = None
+    ) -> list[dict[str, Any]]:
         """Go to a URL, or a page's navigation request.
 
         A string is the user's own choice. A request dictionary comes from the
         page, and like a refresh it may reach local files only from a local
-        file.
+        file. ``opener`` is the :attr:`shown_url` of the page that made the
+        request when another navigator shows it (a link opened in a new tab);
+        it is judged by that page instead of this one's.
 
         Returns the events that happened at once (a fragment of the current
         document, a refusal); the rest come from :meth:`handle`.
@@ -318,9 +330,10 @@ class Navigator:
                 "body": None,
                 "content_type": None,
                 "referrer": None,
+                "target": None,
             }
         events: list[dict[str, Any]] = []
-        self._start(target, "new", events=events, from_page=from_page)
+        self._start(target, "new", events=events, from_page=from_page, opener=opener)
         return events
 
     def back(self) -> list[dict[str, Any]]:
@@ -443,16 +456,13 @@ class Navigator:
         )
         return events
 
-    def _refuse_local(self, url: str) -> str | None:
-        """Why the current page may not send the browser to ``url``."""
+    def _refuse_local(self, url: str, opener: str | None = None) -> str | None:
+        """Why the current page, or that at ``opener``, may not send the
+        browser to ``url``."""
         if urlsplit(url).scheme.lower() in _FROM_THE_WEB:
             return None
-        shown = self._shown
-        if (
-            shown is not None
-            and shown.response is not None
-            and urlsplit(shown.response.url).scheme.lower() == "file"
-        ):
+        source = self.shown_url if opener is None else opener
+        if source is not None and urlsplit(source).scheme.lower() == "file":
             return None
         return "only a local file may open this"
 
@@ -475,9 +485,10 @@ class Navigator:
         events: list[dict[str, Any]],
         reload: bool = False,
         from_page: bool = False,
+        opener: str | None = None,
     ) -> None:
         url = request["url"]
-        reason = self._refuse_local(url) if from_page else None
+        reason = self._refuse_local(url, opener) if from_page else None
         if reason is None and self._check is not None:
             reason = self._check(url)
         if reason is not None:

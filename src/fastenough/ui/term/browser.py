@@ -19,6 +19,7 @@ import time
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
+from urllib.parse import urldefrag
 
 from fastenough.driver import Navigator
 from fastenough.net import Session
@@ -29,12 +30,13 @@ from fastenough.renderer.terminal_safe import safe_text, safe_url
 from fastenough.utils.progress import ProgressCancelled, ProgressEvent
 
 from ..dump import _refuse, _target
-from ..loop import EventLoop, Timer
+from ..loop import EventLoop
 from .capabilities import Capabilities
 from .colors import TerminalColors
 from .graphics import PROTOCOLS, Picture, invert, pixel_page
 from .input import Event, KeyEvent, Modifiers, MouseEvent, PasteEvent, ResizeEvent
 from .output import MAX_COPY, Frame, Screen, Style, clean_text
+from .tabs import MAX_TABS, Tab, Zone, tab_strip
 from .widgets import (
     BAR,
     PAGE_BACKGROUND,
@@ -89,6 +91,14 @@ HELP = (
     "  ?, F1           this help",
     "  Ctrl+Z          stop; fg comes back",
     "  q               quit",
+    "",
+    "Tabs",
+    "  Ctrl+T          a new tab",
+    "  Ctrl+W          close the tab; the last one quits",
+    "  Alt+1 to Alt+9  go to a tab, 9 being the last",
+    "  ], [, Ctrl+PageDown/PageUp    the next and the previous tab",
+    "  Ctrl+Enter, middle click      open the link in a background tab",
+    "  click a tab, its cross or +; middle click closes",
 )
 
 _ADDRESS = BAR
@@ -125,7 +135,7 @@ class _StatusHandler(logging.Handler):
         # A page whose images or fonts fail is ordinary: say nothing of it.
         if record.name.startswith("fastenough.renderer"):
             return
-        self.browser.message = record.getMessage()[:500]
+        self.browser.tab.message = record.getMessage()[:500]
 
 
 def _one_line(text: str) -> str:
@@ -165,89 +175,52 @@ class TerminalBrowser:
         self.color_scheme = color_scheme
         self.colors = colors
         self._pages, self.refusal = pages(self._engine_progress)
-        self.navigator = Navigator(
-            Session() if session is None else session,
-            self._pages,
-            check=None if self.refusal is None else _refuse(self.refusal),
-            downloads=downloads,
-        )
+        self._session = Session() if session is None else session
+        self._downloads = downloads
         self.source: Any = None
         self.protocol = abilities.images if abilities.images in PROTOCOLS else None
         self.pixels = self.protocol is not None and abilities.render == "pixels"
         self.rows, self.columns = screen.size()
-        self.message = ""
-        self.status = StatusLine()
         self.address = LineEditor()
         self.finder = LineEditor()
         self.editing: str | None = None  # "address" or "find"
         self.popup: PopupList | None = None
         self.help: HelpScreen | None = None
-        self.location = ""
-        self.title = ""
-        self._notice: tuple[str, ...] = (
-            "Press g and type a URL or a file path, or ? for help.",
-        )
-        self._focus: dict[str, Any] | None = None
-        self._hover: str | None = None
+        self.paused = False
+        self.tabs: list[Tab] = []
+        self.active = 0
+        self._strip_first = 0
+        self._strip_zones: list[Zone] = []
         self._pointer: tuple[int, int] = (-1, -1)
-        self._query = ""
         self._anchor = (2, 4)
-        # What the page looked like last: cells data or the pixel picture.
-        self._data: dict[str, Any] | None = None
-        self._grid: list[list[tuple[str, Style]]] = []
-        self._canvas = Style(bg=None if colors == "terminal" else PAGE_BACKGROUND)
-        self._pictures: list[Picture] = []
-        self._images: dict[int, Image] = {}
-        self._caret: list[int] | None = None
-        self._pixel_key: Any = None
-        self._stale = False
-        self._left = 0
-        self._top = 0
-        self._total = 0
         self._dragging = False
+        # A press on a bar was used: its release is not the page's.
+        self._swallow = False
         self._frame: Frame | None = None
-        # Long engine work: how deep, and what the user did meanwhile.
+        self._shown_pictures: list[Picture] = []
+        # Long engine work: how deep, for which tab, and what the user did
+        # meanwhile.
         self._busy = 0
+        self._running: Tab | None = None
         self._polled = 0.0
         self._queued: list[Event] = []
         self._draw_queued = False
-        self._refresh_timer: Timer | None = None
         self._quitting = False
-        # Animated images: the next step, whether the page may have one, when
-        # time was last given to the engine and what the last step cost.
-        self._animation_timer: Timer | None = None
-        self._animation_due = 0.0
-        self._animating = False
-        self._animation_clock: float | None = None
-        self._animation_cost = 0.0
-        self._last_cost = 0.0
-        # A step is running; input stopped it; how often in a row, and until
-        # when the next one waits because of that.
+        # A step is running; input stopped it.
         self._stepping = False
         self._interrupted = False
-        self._interruptions = 0
-        self._animation_hold = 0.0
-        self.paused = False
-        # What animation steps change: the pictures of a cell frame by their
-        # number, the pixels of a pixel frame and the patches over it.
-        self._view_images: list[Image] = []
-        self._frame_rgba: bytearray | None = None
-        self._patches: dict[tuple[int, int, int, int], Picture] = {}
+        self._add_tab(("Press g and type a URL or a file path, or ? for help.",))
 
     # Life
 
     def start(self, source: str | None) -> None:
-        self.loop.add_reader(self.navigator.fileno(), self._navigator_ready)
         if source:
             self.open(source)
         self._redraw()
 
     def close(self) -> None:
-        self.loop.remove_reader(self.navigator.fileno())
-        if self._refresh_timer is not None:
-            self._refresh_timer.cancel()
-        self._stop_animation()
-        self.navigator.close()
+        for tab in self.tabs:
+            self._dispose(tab)
         close = getattr(self._pages, "close", None)
         if close is not None:
             close()
@@ -259,6 +232,108 @@ class TerminalBrowser:
     def log_handler(self) -> logging.Handler:
         return _StatusHandler(self)
 
+    # Tabs
+
+    @property
+    def tab(self) -> Tab:
+        return self.tabs[self.active]
+
+    @property
+    def navigator(self) -> Any:
+        return self.tab.navigator
+
+    def _add_tab(self, notice: tuple[str, ...]) -> Tab:
+        navigator = Navigator(
+            self._session,
+            self._pages,
+            check=None if self.refusal is None else _refuse(self.refusal),
+            downloads=self._downloads,
+        )
+        canvas = None if self.colors == "terminal" else PAGE_BACKGROUND
+        tab = Tab(navigator, Style(bg=canvas), notice)
+        self.tabs.append(tab)
+        self.loop.add_reader(tab.fd, self._navigator_ready, tab)
+        return tab
+
+    def _dispose(self, tab: Tab) -> None:
+        """End a tab's timers, its navigator and so its engine."""
+        tab.closed = True
+        self._stop_animation(tab)
+        if tab.refresh_timer is not None:
+            tab.refresh_timer.cancel()
+        self.loop.remove_reader(tab.fd)
+        tab.navigator.close()
+
+    def new_tab(
+        self, request: dict[str, Any] | None = None, *, background: bool = False
+    ) -> None:
+        """Open a tab: an empty one editing the address, or one for the
+        navigation ``request`` of the page shown."""
+        if len(self.tabs) >= MAX_TABS:
+            self.tab.message = f"no more than {MAX_TABS} tabs"
+            return
+        opener = self.navigator.shown_url
+        tab = self._add_tab(())
+        if request is None:
+            self._select_tab(len(self.tabs) - 1)
+            self.editing = "address"
+            self.address.set_text("")
+            return
+        tab.location = request["url"]
+        if background:
+            self.tab.message = "opened in a new tab"
+        else:
+            self._select_tab(len(self.tabs) - 1)
+        self._navigate(tab, lambda: tab.navigator.load(request, opener=opener))
+
+    def _open_link(self, link: str) -> None:
+        """Open a link of the page in a background tab."""
+        if link.lower().startswith("javascript:"):
+            self.tab.message = "JavaScript is not supported yet."
+            return
+        info = self._work(self.tab, self.page.info)
+        if info is None:
+            return
+        request = {
+            "method": "GET",
+            "url": link,
+            "body": None,
+            "content_type": None,
+            "referrer": urldefrag(info["url"]).url,
+            "target": "_blank",
+        }
+        self.new_tab(request, background=True)
+
+    def close_tab(self, index: int) -> None:
+        """Close a tab; closing the last one quits, as browsers do."""
+        if not 0 <= index < len(self.tabs):
+            return
+        if len(self.tabs) == 1:
+            self.quit()
+            return
+        active = index == self.active
+        if active:
+            self._leave_tab()
+        self._dispose(self.tabs.pop(index))
+        if index < self.active or self.active == len(self.tabs):
+            self.active -= 1
+
+    def _select_tab(self, index: int) -> None:
+        if 0 <= index < len(self.tabs) and index != self.active:
+            self._leave_tab()
+            self.active = index
+
+    def _leave_tab(self) -> None:
+        """Stop what only the tab shown does, and drop what belongs to it."""
+        tab = self.tab
+        self._stop_animation(tab)
+        tab.animation_clock = None
+        tab.hover = None
+        self.popup = None
+        self.editing = None
+        self._dragging = False
+        self._pointer = (-1, -1)
+
     # Navigation
 
     @property
@@ -269,119 +344,130 @@ class TerminalBrowser:
         """Go to what the user typed: a URL or a file path."""
         source = source.strip()
         if not source or source == "-":
-            self.message = "type a URL or a file path"
+            self.tab.message = "type a URL or a file path"
             return
         try:
             url = _target(source)
         except (OSError, ValueError) as error:
-            self.message = str(error)
+            self.tab.message = str(error)
             return
-        self.location = url
+        self.tab.location = url
         if self.page is None:
-            self._notice = ()
-        self._navigate(lambda: self.navigator.load(url))
+            self.tab.notice = ()
+        tab = self.tab
+        self._navigate(tab, lambda: tab.navigator.load(url))
 
-    def _navigate(self, command: Callable[[], list[dict[str, Any]]]) -> None:
+    def _navigate(self, tab: Tab, command: Callable[[], list[dict[str, Any]]]) -> None:
         """Run a navigator command and act on what it says."""
-        self.message = ""
-        events = self._work(command)
+        tab.message = ""
+        events = self._work(tab, command)
         if events is None:  # stopped while the page was being made
-            events = self.navigator.stop()
+            events = tab.navigator.stop()
         for event in events:
-            self._navigated(event)
-        if self.navigator.loading and not self.status.progress:
+            self._navigated(tab, event)
+        if tab.navigator.loading and not tab.status.progress:
             # Before the first report, as during a slow name lookup.
-            self.status.progress, self.status.url = "loading", self.location
-        self._arm_refresh()
+            tab.status.progress, tab.status.url = "loading", tab.location
+        self._arm_refresh(tab)
         self._redraw()
 
-    def _navigator_ready(self) -> None:
-        events = self._work(self.navigator.handle)
+    def _navigator_ready(self, tab: Tab) -> None:
+        if tab.closed:
+            return
+        events = self._work(tab, tab.navigator.handle)
         if events is None:
-            events = self.navigator.stop()
+            events = tab.navigator.stop()
         for event in events:
-            self._navigated(event)
-        self._arm_refresh()
+            self._navigated(tab, event)
+        self._arm_refresh(tab)
         self._redraw()
 
-    def _arm_refresh(self) -> None:
-        if self._refresh_timer is not None:
-            self._refresh_timer.cancel()
-            self._refresh_timer = None
-        wait = self.navigator.timeout()
+    def _arm_refresh(self, tab: Tab) -> None:
+        if tab.refresh_timer is not None:
+            tab.refresh_timer.cancel()
+            tab.refresh_timer = None
+        wait = tab.navigator.timeout()
         if wait is not None:
-            self._refresh_timer = self.loop.call_later(wait, self._navigator_ready)
+            tab.refresh_timer = self.loop.call_later(wait, self._navigator_ready, tab)
 
-    def _navigated(self, event: dict[str, Any]) -> None:
+    def _navigated(self, tab: Tab, event: dict[str, Any]) -> None:
         kind = event["type"]
         if kind == "progress":
             size = f" {event['done'] // 1024} KiB" if event["done"] else ""
-            self.status.progress = f"loading{size}"
-            self.status.url = event["url"]
+            tab.status.progress = f"loading{size}"
+            tab.status.url = event["url"]
         elif kind == "page":
             # The page may have been made before the scheme was switched.
-            self._work(self.page.set_color_scheme, self.color_scheme)
-            info = self.page.info()
-            self.location = info["url"]
-            self.title = info["title"]
-            self._focus = self._hover = None
-            self._query = ""
-            self._data = None
-            self._pictures = []
-            self._images = {}
-            self._pixel_key = None
-            self._stop_animation()
-            self._animating = False
-            self._animation_clock = None
-            self._animation_cost = self._last_cost = 0.0
-            self._interruptions = 0
-            self._animation_hold = 0.0
-            self._view_images = []
-            self._patches = {}
-            self._frame_rgba = None
-            self._left = self._top = 0
-            self._notice = ()
-            self.popup = None
-            self._stale = True
+            self._work(tab, tab.page.set_color_scheme, self.color_scheme)
+            tab.scheme = self.color_scheme
+            tab.view_key = None
+            info = tab.page.info()
+            tab.location = info["url"]
+            tab.title = info["title"]
+            tab.focus = tab.hover = None
+            tab.query = ""
+            tab.data = None
+            tab.pictures = []
+            tab.images = {}
+            tab.pixel_key = None
+            self._stop_animation(tab)
+            tab.animating = False
+            tab.animation_clock = None
+            tab.animation_cost = tab.last_cost = 0.0
+            tab.interruptions = 0
+            tab.animation_hold = 0.0
+            tab.view_images = []
+            tab.patches = {}
+            tab.frame_rgba = None
+            tab.left = tab.top = 0
+            tab.notice = ()
+            if tab is self.tab:
+                self.popup = None
+            tab.stale = True
             if event["error"]:
-                self.message = event["error"]
+                tab.message = event["error"]
             elif event["status"] >= 400:
-                self.message = f"HTTP status {event['status']}"
+                tab.message = f"HTTP status {event['status']}"
         elif kind == "download":
-            self.message = f"saved to {event['path']}"
+            tab.message = f"saved to {event['path']}"
         elif kind == "stopped":
-            self.message = "stopped"
+            tab.message = "stopped"
         elif kind in ("failed", "refused"):
             refused = kind == "refused" and self.refusal is not None
             text = event["message"]
-            self.message = text
-            if refused and self.page is None:
-                self._notice = _REFUSED
-            elif self.page is None:
-                self._notice = (f"Cannot open the page: {text}",)
-        if kind != "progress" and not self.navigator.loading:
-            self.status.progress = self.status.url = ""
-            if self.page is not None and kind != "page":
-                self.location = self.page.info()["url"]
+            tab.message = text
+            if refused and tab.page is None:
+                tab.notice = _REFUSED
+            elif tab.page is None:
+                tab.notice = (f"Cannot open the page: {text}",)
+        if kind != "progress" and not tab.navigator.loading:
+            tab.status.progress = tab.status.url = ""
+            if tab.page is not None and kind != "page":
+                tab.location = tab.page.info()["url"]
 
     # The engine
 
-    def _work(self, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    def _work(
+        self, tab: Tab, function: Callable[..., Any], *args: Any, **kwargs: Any
+    ) -> Any:
         """Call into the engine, which Stop may cut short; ``None`` if it did."""
         self._busy += 1
+        self._running = tab
         self._polled = time.monotonic()
         try:
             return function(*args, **kwargs)
         except ProgressCancelled:
-            self.message = "stopped"
+            tab.message = "stopped"
             return None
         except Exception as error:  # noqa: BLE001 - a page must not end the browser
-            self.message = f"error: {type(error).__name__}: {error}"[:500]
+            tab.message = f"error: {type(error).__name__}: {error}"[:500]
             return None
         finally:
             self._busy -= 1
-            if not self._busy and not self.navigator.loading:
-                self.status.progress = self.status.url = ""
+            if not self._busy:
+                self._running = None
+            if not self._busy and not tab.navigator.loading:
+                tab.status.progress = tab.status.url = ""
 
     def _engine_progress(self, event: ProgressEvent) -> None:
         if not self._busy:
@@ -390,8 +476,9 @@ class TerminalBrowser:
         if now - self._polled < _POLL:
             return
         self._polled = now
-        self.status.progress = _WORKS.get(event.work, event.work)
-        self.status.url = event.resource or ""
+        assert self._running is not None
+        self._running.status.progress = _WORKS.get(event.work, event.work)
+        self._running.status.url = event.resource or ""
         self._paint_status()
         stop = False
         signals = self.loop.poll_signals()
@@ -434,34 +521,39 @@ class TerminalBrowser:
         if frame is None or self.help is not None:
             return
         self._draw_status(frame)
-        self.screen.draw(frame, None, self._pictures_shown())
+        self._draw_strip(frame)
+        self.screen.draw(frame, None, self._shown_pictures)
 
     def _react(self, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """Give the page an input and act on its reaction."""
         if self.page is None:
             return None
-        if self._data is None:
+        if self.tab.data is None:
             # A page that has not drawn a frame yet still has its default
             # viewport, and would scroll to a match or focus for that size.
             self._render()
-        reaction = self._work(function, *args, **kwargs)
+        reaction = self._work(self.tab, function, *args, **kwargs)
         if reaction is None:
             return None
-        self._focus = reaction["focus"]
+        self.tab.focus = reaction["focus"]
         if not self.pixels:
-            self._left = round(reaction["scroll_x"] / 8.0)
+            self.tab.left = round(reaction["scroll_x"] / 8.0)
         if reaction["changed"]:
-            self._stale = True
+            self.tab.stale = True
             self.navigator.note_url()
-            self.location = self.page.info()["url"]
+            self.tab.location = self.page.info()["url"]
         if reaction["message"]:
-            self.message = reaction["message"]
+            self.tab.message = reaction["message"]
         if reaction["options"] is not None:
             self._open_list(reaction["options"])
         if reaction["navigate"] is not None:
             request = reaction["navigate"]
-            self.location = request["url"]
-            self._navigate(lambda: self.navigator.load(request))
+            if request["target"] is not None and request["method"] == "GET":
+                self.new_tab(request)
+            else:
+                tab = self.tab
+                tab.location = request["url"]
+                self._navigate(tab, lambda: tab.navigator.load(request))
         return reaction
 
     def _open_list(self, options: list[dict[str, Any]]) -> None:
@@ -473,9 +565,14 @@ class TerminalBrowser:
 
     # Frames of the page
 
+    @property
+    def page_top(self) -> int:
+        """The first row of the page: below the address and the tab strip."""
+        return 2 if len(self.tabs) > 1 else 1
+
     def _area(self) -> tuple[int, int]:
         """The page's rows and columns (without the scroll bar)."""
-        rows = max(1, self.rows - 2)
+        rows = max(1, self.rows - 1 - self.page_top)
         return rows, max(1, self.columns - (0 if self.pixels else 1))
 
     def _scale(self) -> float:
@@ -483,23 +580,37 @@ class TerminalBrowser:
 
     def _render(self) -> None:
         """Ask the page for a new frame."""
-        if self.page is None or not self._stale:
+        tab = self.tab
+        if self.page is None:
+            return
+        if tab.scheme != self.color_scheme:
+            self._work(tab, self.page.set_color_scheme, self.color_scheme)
+            tab.scheme = self.color_scheme
+            tab.stale, tab.pixel_key = True, None
+        rows, columns = self._area()
+        key = (rows, columns, self.page_top, self.pixels)
+        if tab.view_key is not None and tab.view_key != key:
+            # Another size or mode than the last frame of this tab was for.
+            if tab.view_key[3] != self.pixels:
+                tab.data, tab.pictures = None, []
+            tab.stale, tab.pixel_key = True, None
+        if not tab.stale:
             return
         # Once: a frame that was stopped is not tried again until asked for.
-        self._stale = False
-        rows, columns = self._area()
+        tab.stale = False
+        tab.view_key = key
         if self.pixels:
             self._render_pixels(rows, columns)
         else:
             self._render_cells(rows, columns)
-        if self._data is None:
-            if not self._notice:
-                self._notice = ("This page was not drawn. r loads it again.",)
+        if self.tab.data is None:
+            if not self.tab.notice:
+                self.tab.notice = ("This page was not drawn. r loads it again.",)
             return
         # The page may animate: the first step says.
-        self._animating = True
-        if self._animation_clock is None:
-            self._animation_clock = time.monotonic()
+        self.tab.animating = True
+        if self.tab.animation_clock is None:
+            self.tab.animation_clock = time.monotonic()
         self._arm_animation(0.0)
 
     def _render_cells(self, rows: int, columns: int) -> None:
@@ -507,6 +618,7 @@ class TerminalBrowser:
         if self.protocol is not None:
             images = "ascii" if self.screen.depth == "none" else "halfblocks"
         data = self._work(
+            self.tab,
             self.page.frame_cells,
             columns,
             rows,
@@ -516,8 +628,8 @@ class TerminalBrowser:
         )
         if data is None:
             return
-        self._data = data
-        self._notice = ()
+        self.tab.data = data
+        self.tab.notice = ()
         grid = TextGrid.from_data(data)
         rows = grid.rows
         # Below the page's last row the canvas goes on.
@@ -528,32 +640,32 @@ class TerminalBrowser:
             terminal = TerminalColors(
                 (0, 0, 0) if background is None else background, canvas
             )
-        self._grid = [grid_cells(row, terminal=terminal) for row in rows]
-        self._canvas = Style(bg=None if terminal is not None else canvas)
-        self._top = data["scroll_row"]
-        self._total = data["total_rows"]
-        self._left = round(self.page.scroll_position()["scroll_x"] / 8.0)
-        self._caret = data["caret"]
-        self._pictures = []
+        self.tab.grid = [grid_cells(row, terminal=terminal) for row in rows]
+        self.tab.canvas = Style(bg=None if terminal is not None else canvas)
+        self.tab.top = data["scroll_row"]
+        self.tab.total = data["total_rows"]
+        self.tab.left = round(self.page.scroll_position()["scroll_x"] / 8.0)
+        self.tab.caret = data["caret"]
+        self.tab.pictures = []
         if self.protocol is None:
             return
         images_by_data = {}
         pictures = []
         for image in data["images"]:
             key = id(image["rgba"])
-            found = self._images.get(key)
+            found = self.tab.images.get(key)
             if found is None:
                 found = Image(image["width"], image["height"], bytes(image["rgba"]))
             images_by_data[key] = found
             pictures.append(found)
-        self._images = images_by_data
-        self._view_images = pictures
+        self.tab.images = images_by_data
+        self.tab.view_images = pictures
         for placement in data["placements"]:
             x, y, width, height = placement["source"]
-            self._pictures.append(
+            self.tab.pictures.append(
                 Picture(
-                    placement["row"] + 1,
-                    placement["column"] - self._left,
+                    placement["row"] + self.page_top,
+                    placement["column"] - self.tab.left,
                     placement["rows"],
                     placement["columns"],
                     pictures[placement["image"]],
@@ -565,6 +677,7 @@ class TerminalBrowser:
         cell_width, cell_height = self.abilities.cell_size
         scale = self._scale()
         frame = self._work(
+            self.tab,
             self.page.frame_pixels,
             max(1, int(columns * cell_width / scale)),
             max(1, int(rows * cell_height / scale)),
@@ -572,22 +685,22 @@ class TerminalBrowser:
         )
         if frame is None:
             return
-        self._data = frame
-        self._notice = ()
-        self._top = round(frame["scroll_y"] * scale / cell_height)
-        self._total = round(frame["content_height"] * scale / cell_height)
+        self.tab.data = frame
+        self.tab.notice = ()
+        self.tab.top = round(frame["scroll_y"] * scale / cell_height)
+        self.tab.total = round(frame["content_height"] * scale / cell_height)
         key = (frame["width"], frame["height"], frame["caret"])
         # Patches are cut from the newest frame's pixels.
-        self._frame_rgba = None
-        if frame["damage"] == [] and key == self._pixel_key and self._pictures:
+        self.tab.frame_rgba = None
+        if frame["damage"] == [] and key == self.tab.pixel_key and self.tab.pictures:
             return
-        self._pixel_key = key
-        self._patches = {}
-        self._pictures = [
+        self.tab.pixel_key = key
+        self.tab.patches = {}
+        self.tab.pictures = [
             pixel_page(
                 frame["rgba"],
                 (frame["width"], frame["height"]),
-                1,
+                self.page_top,
                 0,
                 self.abilities.cell_size,
                 frame["caret"],
@@ -602,57 +715,62 @@ class TerminalBrowser:
         if self.paused or self._quitting:
             return
         now = self.loop.time()
-        delay = max(delay, _STEP, 4 * self._animation_cost, self._animation_hold - now)
+        delay = max(
+            delay, _STEP, 4 * self.tab.animation_cost, self.tab.animation_hold - now
+        )
         due = now + delay
-        if self._animation_timer is not None:
-            if self._animation_due <= due:
+        if self.tab.animation_timer is not None:
+            if self.tab.animation_due <= due:
                 return
-            self._animation_timer.cancel()
-        self._animation_due = due
-        self._animation_timer = self.loop.call_later(delay, self._animate)
+            self.tab.animation_timer.cancel()
+        self.tab.animation_due = due
+        self.tab.animation_timer = self.loop.call_later(delay, self._animate)
 
-    def _stop_animation(self) -> None:
-        if self._animation_timer is not None:
-            self._animation_timer.cancel()
-            self._animation_timer = None
+    def _stop_animation(self, tab: Tab | None = None) -> None:
+        tab = self.tab if tab is None else tab
+        if tab.animation_timer is not None:
+            tab.animation_timer.cancel()
+            tab.animation_timer = None
 
     def _animate(self) -> None:
         """Let the engine know the time passed, and show what changed."""
-        self._animation_timer = None
+        self.tab.animation_timer = None
         if self.paused or self._quitting or self.page is None:
             return
         if self.help is not None or self.popup is not None:
             return  # drawing without them starts the clock again
-        if self._stale or self._data is None:
+        if self.tab.stale or self.tab.data is None:
             self._redraw()  # the new frame arms the next step
             return
         if self._busy or self._queued:
             self._arm_animation(0.0)
             return
         started = time.monotonic()
-        clock = started if self._animation_clock is None else self._animation_clock
+        clock = (
+            started if self.tab.animation_clock is None else self.tab.animation_clock
+        )
         elapsed = max(0, int((started - clock) * 1000))
-        self._animation_clock = clock + elapsed / 1000
-        message = self.message
+        self.tab.animation_clock = clock + elapsed / 1000
+        message = self.tab.message
         self._stepping, self._interrupted = True, False
         try:
-            step = self._work(self.page.advance_animations, elapsed)
+            step = self._work(self.tab, self.page.advance_animations, elapsed)
         finally:
             self._stepping = False
         if step is None and self._interrupted:
-            self.message = message
-            self._interruptions += 1
-            wait = min(8.0, 2.0 ** (self._interruptions - 1))
-            self._animation_hold = self.loop.time() + wait
+            self.tab.message = message
+            self.tab.interruptions += 1
+            wait = min(8.0, 2.0 ** (self.tab.interruptions - 1))
+            self.tab.animation_hold = self.loop.time() + wait
             self._arm_animation(wait)
             self._redraw()
             return
         if step is None:
             # Stopped, as by Escape while a long GIF was decoded: leave it be.
-            self._animating = False
-            if self.message == "stopped":
+            self.tab.animating = False
+            if self.tab.message == "stopped":
                 self.paused = True
-                self.message = "stopped; animations paused (a resumes them)"
+                self.tab.message = "stopped; animations paused (a resumes them)"
             self._redraw()
             return
         if step["changed"]:
@@ -664,56 +782,56 @@ class TerminalBrowser:
         # What two steps in a row cost: one slow step, such as the one that
         # decodes the frames, does not slow those after it.
         cost = time.monotonic() - started
-        self._animation_cost = min(cost, self._last_cost)
-        self._last_cost = cost
-        self._interruptions = 0
+        self.tab.animation_cost = min(cost, self.tab.last_cost)
+        self.tab.last_cost = cost
+        self.tab.interruptions = 0
         if step["next_ms"] is None:
-            self._animating = False  # until something else is drawn
+            self.tab.animating = False  # until something else is drawn
         else:
             self._arm_animation(step["next_ms"] / 1000)
 
     def _apply_cells(self, step: dict[str, Any]) -> None:
-        data = self._data
+        data = self.tab.data
         made = TextGrid.from_data(
             {**data, "rows": step["rows"], "columns": 0, "width": 0}
         ).rows
         for (row, column), runs, cells in zip(
             step["segments"], step["rows"], made, strict=True
         ):
-            if not (0 <= row < len(self._grid) and 0 <= column):
+            if not (0 <= row < len(self.tab.grid) and 0 <= column):
                 continue
             stop = column + len(cells)
-            if stop > len(self._grid[row]):
+            if stop > len(self.tab.grid[row]):
                 continue
             data["rows"][row][column:stop] = runs
-            self._grid[row][column:stop] = grid_cells(cells)
+            self.tab.grid[row][column:stop] = grid_cells(cells)
         for changed in step["images"]:
             number = changed["image"]
-            if number >= len(self._view_images):
+            if number >= len(self.tab.view_images):
                 continue
-            old = self._view_images[number]
+            old = self.tab.view_images[number]
             new = Image(changed["width"], changed["height"], bytes(changed["rgba"]))
-            self._view_images[number] = new
+            self.tab.view_images[number] = new
             data["images"][number] = changed
             alpha = new.rgba[3::4]
             erase = alpha.count(255) != len(alpha)
-            self._pictures = [
+            self.tab.pictures = [
                 replace(picture, image=new, animated=True, erase=erase)
                 if picture.image is old
                 else picture
-                for picture in self._pictures
+                for picture in self.tab.pictures
             ]
 
     def _apply_patches(self, patches: list[dict[str, Any]]) -> None:
         """Pixel mode: put the cells the patches touch over the page's picture,
         which stays as it is in the terminal."""
-        if not self._pictures:
+        if not self.tab.pictures:
             return
-        base = self._pictures[0]
-        width, height = self._data["width"], self._data["height"]
-        if self._frame_rgba is None:
-            self._frame_rgba = bytearray(self._data["rgba"])
-        rgba = self._frame_rgba
+        base = self.tab.pictures[0]
+        width, height = self.tab.data["width"], self.tab.data["height"]
+        if self.tab.frame_rgba is None:
+            self.tab.frame_rgba = bytearray(self.tab.data["rgba"])
+        rgba = self.tab.frame_rgba
         places = []
         for patch in patches:
             x, y = patch["x"], patch["y"]
@@ -741,7 +859,7 @@ class TerminalBrowser:
                 for line in range(y0, y1)
             )
             size = (x1 - x0, y1 - y0)
-            caret = self._data["caret"]
+            caret = self.tab.data["caret"]
             if caret is not None:
                 crop = invert(crop, size, (caret[0] - x0, caret[1] - y0, *caret[2:]))
             picture = Picture(
@@ -754,18 +872,18 @@ class TerminalBrowser:
                 animated=True,
             )
             # The newest goes last, on top.
-            self._patches.pop(picture.place, None)
-            self._patches[picture.place] = picture
-        self._pictures = [base, *self._patches.values()]
+            self.tab.patches.pop(picture.place, None)
+            self.tab.patches[picture.place] = picture
+        self.tab.pictures = [base, *self.tab.patches.values()]
 
     def _toggle_animations(self) -> None:
         self.paused = not self.paused
         if self.paused:
             self._stop_animation()
-            self.message = "animations paused (a resumes them)"
+            self.tab.message = "animations paused (a resumes them)"
         else:
-            self.message = "animations resumed"
-            self._animation_clock = time.monotonic()
+            self.tab.message = "animations resumed"
+            self.tab.animation_clock = time.monotonic()
             self._arm_animation(0.0)
 
     # Drawing
@@ -787,23 +905,25 @@ class TerminalBrowser:
             return
         cursor = self._draw_page(frame)
         cursor = self._draw_address(frame) or cursor
+        self._draw_strip(frame)
         cursor = self._draw_status(frame) or cursor
         if self.popup is not None:
             self.popup.draw(frame)
             cursor = None
-        elif self._animating and self._animation_timer is None:
+        elif self.tab.animating and self.tab.animation_timer is None:
             self._arm_animation(0.0)
-        self.screen.draw(frame, cursor, self._pictures_shown())
+        self._shown_pictures = self._pictures_shown()
+        self.screen.draw(frame, cursor, self._shown_pictures)
 
     def _pictures_shown(self) -> list[Picture]:
-        if self.help is not None or self._data is None:
+        if self.help is not None or self.tab.data is None:
             return []
         if self.popup is None:
-            return self._pictures
+            return self.tab.pictures
         top, left, height, width = self.popup._box
         return [
             p
-            for p in self._pictures
+            for p in self.tab.pictures
             if p.row + p.rows <= top
             or p.row >= top + height
             or p.column + p.columns <= left
@@ -820,9 +940,26 @@ class TerminalBrowser:
         width = max(0, width)
         if self.editing == "address":
             return self.address.draw(frame, 0, len(_LABEL), width, _ADDRESS)
-        url = elide_middle(safe_url(self.location), width)
+        url = elide_middle(safe_url(self.tab.location), width)
         frame.put(0, len(_LABEL), url, _ADDRESS)
         return None
+
+    def _draw_strip(self, frame: Frame) -> None:
+        self._strip_zones = []
+        if len(self.tabs) < 2:
+            return
+        labels = [
+            (tab.label(), tab.navigator.loading or tab is self._running)
+            for tab in self.tabs
+        ]
+        self._strip_first, self._strip_zones = tab_strip(
+            frame,
+            1,
+            labels,
+            self.active,
+            self._strip_first,
+            unicode=self.abilities.unicode,
+        )
 
     def _draw_status(self, frame: Frame) -> tuple[int, int] | None:
         row = frame.rows - 1
@@ -830,47 +967,53 @@ class TerminalBrowser:
             frame.fill(row, 0, 1, frame.columns)
             frame.put(row, 0, "/")
             return self.finder.draw(frame, row, 1, frame.columns - 1)
-        status = self.status
+        status = self.tab.status
         line = StatusLine()
         link = self._link()
         line.progress = status.progress
         line.url = status.url if status.progress else (link or "")
-        line.message = self.message or ("" if line.url else self.title)
+        running = self._running
+        if running is not None and running is not self.tab:
+            number = self.tabs.index(running) + 1
+            line.progress = f"tab {number}: {running.status.progress}"
+            line.url = running.status.url
+        line.message = self.tab.message or ("" if line.url else self.tab.title)
         line.draw(frame, row, 0, frame.columns)
         return None
 
     def _link(self) -> str | None:
         """The hovered or else the focused link's URL."""
-        if self._hover is None and self._focus is not None:
-            return self._focus["link"]
-        return self._hover
+        if self.tab.hover is None and self.tab.focus is not None:
+            return self.tab.focus["link"]
+        return self.tab.hover
 
     def _draw_page(self, frame: Frame) -> tuple[int, int] | None:
         rows, columns = self._area()
-        if self._data is None or self.page is None:
-            for number, text in enumerate(self._notice[:rows]):
-                frame.put(number + 2, 2, safe_text(text))
+        if self.tab.data is None or self.page is None:
+            for number, text in enumerate(self.tab.notice[:rows]):
+                frame.put(number + self.page_top + 1, 2, safe_text(text))
             return None
         if not self.pixels:
-            frame.fill(1, 0, rows, columns, self._canvas)
-            for number, cells in enumerate(self._grid[:rows]):
-                frame.blit(number + 1, 0, cells, columns, self._left)
+            top = self.page_top
+            frame.fill(top, 0, rows, columns, self.tab.canvas)
+            for number, cells in enumerate(self.tab.grid[:rows]):
+                frame.blit(number + top, 0, cells, columns, self.tab.left)
             self._draw_bar(frame, rows)
-            caret = self._caret
-            if caret is not None and 0 <= caret[1] - self._left < columns:
-                return (caret[0] + 1, caret[1] - self._left)
+            caret = self.tab.caret
+            if caret is not None and 0 <= caret[1] - self.tab.left < columns:
+                return (caret[0] + top, caret[1] - self.tab.left)
         return None
 
     def _draw_bar(self, frame: Frame, rows: int) -> None:
-        total = self._total
+        total = self.tab.total
         start = length = 0
         if total > rows:
             length = max(1, rows * rows // total)
             hidden = total - rows
-            start = (self._top * (rows - length) + hidden // 2) // hidden
+            start = (self.tab.top * (rows - length) + hidden // 2) // hidden
         for y in range(rows):
             thumb = start <= y < start + length
-            frame.put(y + 1, frame.columns - 1, "█" if thumb else "│")
+            frame.put(y + self.page_top, frame.columns - 1, "█" if thumb else "│")
 
     # Input
 
@@ -879,14 +1022,14 @@ class TerminalBrowser:
 
     def repaint(self) -> None:
         # After a suspend: the time away does not count.
-        self._animation_clock = None
+        self.tab.animation_clock = None
         self.screen.invalidate()
         self._redraw()
 
     def _typing(self) -> bool:
         """Whether keys type into something."""
         return self.editing is not None or (
-            self._focus is not None and self._focus["value"] is not None
+            self.tab.focus is not None and self.tab.focus["value"] is not None
         )
 
     def handle(self, event: Event) -> None:
@@ -894,13 +1037,15 @@ class TerminalBrowser:
             return
         if isinstance(event, ResizeEvent):
             self.rows, self.columns = event.rows, event.columns
-            self._pixel_key = None
-            self._stale = True
+            self.tab.pixel_key = None
+            self.tab.stale = True
         elif self.help is not None:
             if self.help.handle(event) == "close":
                 self.help = None
         elif self.popup is not None:
             self._in_popup(event)
+        elif isinstance(event, KeyEvent) and self._tab_key(event):
+            pass
         elif isinstance(event, MouseEvent):
             self._mouse(event)
         elif self.editing is not None:
@@ -910,6 +1055,32 @@ class TerminalBrowser:
         elif isinstance(event, KeyEvent):
             self._key(event)
         self._redraw()
+
+    def _tab_key(self, event: KeyEvent) -> bool:
+        """The keys for tabs that work whatever has the focus."""
+        name, modifiers = event.name.lower(), event.modifiers
+        if modifiers == Modifiers.CTRL:
+            if name == "t":
+                self.new_tab()
+            elif name == "w":
+                # In a line being edited it deletes a word, while there is one.
+                editor = self.address if self.editing == "address" else self.finder
+                if self.editing is not None and editor.text:
+                    return False
+                self.close_tab(self.active)
+            elif name in ("pageup", "pagedown"):
+                self._next_tab(-1 if name == "pageup" else 1)
+            else:
+                return False
+        elif modifiers == Modifiers.ALT and len(name) == 1 and name in "123456789":
+            number = int(name)
+            self._select_tab(len(self.tabs) - 1 if number == 9 else number - 1)
+        else:
+            return False
+        return True
+
+    def _next_tab(self, step: int) -> None:
+        self._select_tab((self.active + step) % len(self.tabs))
 
     def _in_popup(self, event: Event) -> None:
         assert self.popup is not None
@@ -923,10 +1094,10 @@ class TerminalBrowser:
 
     def _paste(self, text: str) -> None:
         """A paste into the page: only a focused text field takes it."""
-        if self._focus is None or self._focus["value"] is None:
+        if self.tab.focus is None or self.tab.focus["value"] is None:
             return
         text = clean_text(text)
-        if self._focus["tag"] != "textarea":
+        if self.tab.focus["tag"] != "textarea":
             text = _one_line(text)
         if text:
             self._react(self.page.text, text)
@@ -948,22 +1119,22 @@ class TerminalBrowser:
 
     def _edit_address(self) -> None:
         self.editing = "address"
-        self.message = ""
-        self.address.set_text(self.location)
+        self.tab.message = ""
+        self.address.set_text(self.tab.location)
 
     def _find(self, query: str) -> None:
         if self.page is None:
             return
-        self._query = query
+        self.tab.query = query
         reaction = self._react(self.page.find, query)
         if reaction is not None and query:
             self._matched(reaction)
 
     def _matched(self, reaction: dict[str, Any]) -> None:
         if reaction["matches"]:
-            self.message = f"match {reaction['match'] + 1} of {reaction['matches']}"
+            self.tab.message = f"match {reaction['match'] + 1} of {reaction['matches']}"
         else:
-            self.message = "not found"
+            self.tab.message = "not found"
 
     def _key(self, event: KeyEvent) -> None:
         name, modifiers = event.name, event.modifiers
@@ -976,29 +1147,33 @@ class TerminalBrowser:
                 self._edit_address()
             elif name == "c":
                 if self.navigator.loading:
-                    self._navigate(self.navigator.stop)
+                    self._navigate(self.tab, self.navigator.stop)
                 else:
-                    self.message = "press q to quit"
+                    self.tab.message = "press q to quit"
             elif name == "y":
                 self._copy_field()
+            elif name == "enter":
+                focus = self.tab.focus
+                if focus is not None and focus["link"] is not None:
+                    self._open_link(focus["link"])
             elif name == "z":
                 self.screen.suspend()
-                self._animation_clock = None
+                self.tab.animation_clock = None
             return
         if alt:
             if name == "left":
-                self._navigate(self.navigator.back)
+                self._navigate(self.tab, self.navigator.back)
             elif name == "right":
-                self._navigate(self.navigator.forward)
+                self._navigate(self.tab, self.navigator.forward)
             return
         if name == "f1":
             self.help = HelpScreen(HELP)
             return
         if name == "escape" and self.navigator.loading:
-            self._navigate(self.navigator.stop)
+            self._navigate(self.tab, self.navigator.stop)
             return
         if name == "tab":
-            self.message = ""
+            self.tab.message = ""
             shift = bool(modifiers & Modifiers.SHIFT)
             if self.page is not None:
                 self._react(self.page.key, "Tab", shift=shift)
@@ -1023,7 +1198,7 @@ class TerminalBrowser:
             "right": "ArrowRight",
         }
         if name in keys:
-            self.message = ""
+            self.tab.message = ""
             self._react(self.page.key, keys[name])
         elif name == "pageup":
             self._scroll_rows(-self._page_step())
@@ -1048,13 +1223,15 @@ class TerminalBrowser:
         elif name == "d":
             self._switch_color_scheme()
         elif name == "r":
-            self._navigate(self.navigator.reload)
+            self._navigate(self.tab, self.navigator.reload)
         elif name == "backspace":
-            self._navigate(self.navigator.back)
+            self._navigate(self.tab, self.navigator.back)
+        elif name in ("]", "["):
+            self._next_tab(1 if name == "]" else -1)
         elif name in ("y", "Y"):
             link = None if name == "Y" or shift else self._link()
             if link is None:
-                self._copy(self.location, "the page's address")
+                self._copy(self.tab.location, "the page's address")
             else:
                 self._copy(link, "the link's address")
         elif self.page is None:
@@ -1062,7 +1239,7 @@ class TerminalBrowser:
         elif name in ("n", "N"):
             back = name == "N" or shift
             reaction = self._react(self.page.find_next, backwards=back)
-            if reaction is not None and self._query:
+            if reaction is not None and self.tab.query:
                 self._matched(reaction)
         elif name == "p":
             self._toggle_pixels()
@@ -1093,37 +1270,37 @@ class TerminalBrowser:
         elif name == "end":
             self._react(self.page.scroll_to, 0.0, 1e12)
         elif name == "escape":
-            self.message = ""
-            if self._query:
+            self.tab.message = ""
+            if self.tab.query:
                 self._find("")
-            elif self._focus is not None:
+            elif self.tab.focus is not None:
                 self._react(self.page.key, "Escape")
 
     def _copy_field(self) -> None:
-        focus = self._focus
+        focus = self.tab.focus
         if focus is None or focus["value"] is None:
-            self.message = "no text field has the focus"
+            self.tab.message = "no text field has the focus"
         elif focus["type"] == "password":
-            self.message = "a password is not copied"
+            self.tab.message = "a password is not copied"
         else:
             self._copy(focus["value"], "the field's text")
 
     def _copy(self, text: str, what: str) -> None:
         text = clean_text(text)
         if not text:
-            self.message = "nothing to copy"
+            self.tab.message = "nothing to copy"
         elif not self.screen.copy(text):
-            self.message = "this terminal has no clipboard"
+            self.tab.message = "this terminal has no clipboard"
         elif len(text.encode("utf-8")) > MAX_COPY:
-            self.message = f"copied the first {MAX_COPY // 1000} KB of {what}"
+            self.tab.message = f"copied the first {MAX_COPY // 1000} KB of {what}"
         else:
-            self.message = f"copied {what}"
+            self.tab.message = f"copied {what}"
 
     def _activate_key(self, key: str) -> bool:
         """Give the focused element ``key``; whether it used it."""
-        if self._focus is None:
+        if self.tab.focus is None:
             return False
-        self.message = ""
+        self.tab.message = ""
         reaction = self._react(self.page.key, key)
         return reaction is None or reaction["handled"]
 
@@ -1144,20 +1321,22 @@ class TerminalBrowser:
         """Change the preference of this page and of those that follow."""
         scheme = "light" if self.color_scheme == "dark" else "dark"
         self.color_scheme = self._pages.color_scheme = scheme
-        self.message = f"{scheme} color scheme"
+        # This page is told here, the other tabs' when they are shown.
+        self.tab.scheme = scheme
+        self.tab.message = f"{scheme} color scheme"
         if self.page is not None:
-            self._pixel_key = None
+            self.tab.pixel_key = None
             self._react(self.page.set_color_scheme, scheme)
 
     def _toggle_pixels(self) -> None:
         if self.protocol is None:
-            self.message = "this terminal shows no images"
+            self.tab.message = "this terminal shows no images"
             return
         self.pixels = not self.pixels
-        self._data = None
-        self._pictures = []
-        self._pixel_key = None
-        self._stale = True
+        self.tab.data = None
+        self.tab.pictures = []
+        self.tab.pixel_key = None
+        self.tab.stale = True
 
     # The pointer
 
@@ -1166,12 +1345,14 @@ class TerminalBrowser:
         assert self.page is not None
         position = self.page.scroll_position()
         if not self.pixels:
-            return (event.column + self._left, event.row - 1 + self._top, True)
+            row = event.row - self.page_top
+            return (event.column + self.tab.left, row + self.tab.top, True)
         cell_width, cell_height = self.abilities.cell_size
         scale = self._scale()
         return (
             position["scroll_x"] + (event.column + 0.5) * cell_width / scale,
-            position["scroll_y"] + (event.row - 0.5) * cell_height / scale,
+            position["scroll_y"]
+            + (event.row - self.page_top + 0.5) * cell_height / scale,
             False,
         )
 
@@ -1179,13 +1360,24 @@ class TerminalBrowser:
         rows, columns = self._area()
         if event.action == "press" and event.button in ("back", "forward"):
             back = event.button == "back"
-            self._navigate(self.navigator.back if back else self.navigator.forward)
+            self._navigate(
+                self.tab, self.navigator.back if back else self.navigator.forward
+            )
             return
         if self._dragging:
             if event.action == "release":
                 self._dragging = False
             else:
-                self._drag(event.row - 1, rows)
+                self._drag(event.row - self.page_top, rows)
+            return
+        if self._swallow and event.action == "release":
+            self._swallow = False
+            return
+        if event.action == "press":
+            self._swallow = event.row < self.page_top
+        if 0 < event.row < self.page_top:
+            if event.action == "press":
+                self._click_strip(event)
             return
         if event.row == 0:
             if event.action == "press" and event.button == "left":
@@ -1195,7 +1387,11 @@ class TerminalBrowser:
                 else:
                     self.address.click(offset)
             return
-        if self.page is None or self._data is None or not 0 < event.row <= rows:
+        if (
+            self.page is None
+            or self.tab.data is None
+            or not 0 <= event.row - self.page_top < rows
+        ):
             return
         if event.action == "wheel":
             if event.button in ("wheelup", "wheeldown"):
@@ -1206,12 +1402,17 @@ class TerminalBrowser:
                 self._react(self.page.scroll_by, sign * 32.0, 0.0)
             return
         on_bar = not self.pixels and event.column >= columns
-        if event.action == "press" and event.button == "left":
+        if event.action == "press" and event.button == "middle" and not on_bar:
+            x, y, cells = self._point(event)
+            reaction = self._work(self.tab, self.page.pointer_move, x, y, cells=cells)
+            if reaction is not None and reaction["hover_link"] is not None:
+                self._open_link(reaction["hover_link"])
+        elif event.action == "press" and event.button == "left":
             self.editing = None
-            self.message = ""
+            self.tab.message = ""
             if on_bar:
                 self._dragging = True
-                self._drag(event.row - 1, rows)
+                self._drag(event.row - self.page_top, rows)
                 return
             self._anchor = (event.row, event.column)
             x, y, cells = self._point(event)
@@ -1222,12 +1423,28 @@ class TerminalBrowser:
         elif event.action == "move" and (event.row, event.column) != self._pointer:
             self._pointer = (event.row, event.column)
             x, y, cells = self._point(event)
-            reaction = self._work(self.page.pointer_move, x, y, cells=cells)
-            self._hover = None if reaction is None else reaction["hover_link"]
+            reaction = self._work(self.tab, self.page.pointer_move, x, y, cells=cells)
+            self.tab.hover = None if reaction is None else reaction["hover_link"]
+
+    def _click_strip(self, event: MouseEvent) -> None:
+        for zone in self._strip_zones:
+            if not zone.start <= event.column < zone.end:
+                continue
+            if event.button == "middle" and zone.action in ("tab", "close"):
+                self.close_tab(zone.index)
+            elif event.button != "left":
+                pass
+            elif zone.action == "tab":
+                self._select_tab(zone.index)
+            elif zone.action == "close":
+                self.close_tab(zone.index)
+            else:
+                self.new_tab()
+            return
 
     def _drag(self, offset: int, rows: int) -> None:
         span = max(1, rows - 1)
-        hidden = max(0, self._total - rows)
+        hidden = max(0, self.tab.total - rows)
         row = round(hidden * min(span, max(0, offset)) / span)
         position = self.page.scroll_position()
         self._react(self.page.scroll_to, position["scroll_x"], row * self._row_height())

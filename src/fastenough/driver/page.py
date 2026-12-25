@@ -7,7 +7,7 @@ following a link, submitting a form and ``<meta http-equiv=refresh>`` come back
 as a *navigation request*::
 
     {"method": "GET", "url": str, "body": bytes | None,
-     "content_type": str | None, "referrer": str}
+     "content_type": str | None, "referrer": str, "target": str | None}
 
 Coordinates are CSS pixels of the page (``cells=True`` takes columns and rows of
 the text grid). Every input method returns a *reaction*, see
@@ -71,6 +71,7 @@ _TEXT_INPUTS = frozenset(
     ]
 )
 # The types ``maxlength`` applies to.
+_MAX_TARGET = 256
 _LIMITED = frozenset(["text", "search", "url", "tel", "email", "password"])
 _BUTTONS = frozenset({"submit", "reset", "button", "image"})
 _ACTIVATABLE = frozenset(
@@ -1226,6 +1227,7 @@ class PageSession:
         url: str,
         body: bytes | None = None,
         content_type: str | None = None,
+        target: str | None = None,
     ) -> dict[str, Any]:
         return {
             "method": method,
@@ -1233,6 +1235,7 @@ class PageSession:
             "body": body,
             "content_type": content_type,
             "referrer": urldefrag(self.url).url,
+            "target": target,
         }
 
     def _focusable(self, element: Any) -> bool:
@@ -1406,7 +1409,7 @@ class PageSession:
         if element.namespace_uri != _HTML:
             return self._reaction(handled=False)
         if local in ("a", "area") and element.has_attribute("href"):
-            return self._follow(self._link_url(element))
+            return self._follow(self._link_url(element), self._link_target(element))
         if local == "label":
             control = self._labelled(element)
             if control is None or forms.is_disabled(control):
@@ -1512,9 +1515,22 @@ class PageSession:
             )
         )
 
-    def _follow(self, url: str) -> dict[str, Any]:
+    def _link_target(self, element: Any) -> str | None:
+        """The name of the browsing context a link opens in, ``None`` for
+        this one: its ``target`` or else that of ``<base target>``."""
+        value = element.get_attribute("target")
+        if value is None:
+            base = self.document.query_selector("base[target]")
+            value = None if base is None else base.get_attribute("target")
+        if not value or value.lower() in ("_self", "_top", "_parent"):
+            return None
+        return value[:_MAX_TARGET].encode("utf-8", "replace").decode("utf-8")
+
+    def _follow(self, url: str, target: str | None = None) -> dict[str, Any]:
         if url.lower().startswith("javascript:"):
             return self._reaction(message="JavaScript is not supported yet.")
+        if target is not None:
+            return self._reaction(navigate=self._request("GET", url, target=target))
         parts = urldefrag(url)
         if "#" in url and parts.url == urldefrag(self.url).url:
             self._left = self.scroll_position()

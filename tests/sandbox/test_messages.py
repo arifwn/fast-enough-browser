@@ -30,6 +30,7 @@ REACTION = {
         "body": b"a=1",
         "content_type": "text/plain",
         "referrer": None,
+        "target": "_blank",
     },
     "handled": True,
     "hover_link": None,

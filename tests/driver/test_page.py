@@ -141,6 +141,7 @@ def test_link_click_and_fragment():
         "body": None,
         "content_type": None,
         "referrer": URL,
+        "target": None,
     }
     reaction = click(page, "jump", rows=10)
     assert reaction["navigate"] is None
@@ -448,3 +449,34 @@ def test_color_scheme_is_checked():
         session("x").set_color_scheme("terminal")
     with pytest.raises(ValueError, match="color_scheme"):
         SandboxPages(color_scheme="blue")
+
+
+@pytest.mark.parametrize(
+    ("head", "attribute", "target"),
+    [
+        ("", "", None),
+        ("", "target=_blank", "_blank"),
+        ("", "target=_BLANK", "_BLANK"),
+        ("", "target=other", "other"),
+        ("", "target=''", None),
+        ("", "target=_self", None),
+        ("", "target=_Top", None),
+        ("", "target=_parent", None),
+        ("<base target=_blank>", "", "_blank"),
+        ("<base target=_blank>", "target=_self", None),
+        ("", f"target={'t' * 5000}", "t" * 256),
+    ],
+)
+def test_the_request_names_the_target(head, attribute, target):
+    page = session(f"{head}<p><a href='#here' {attribute}>go</a><p id=here>x")
+    navigate = checked(click(page, "go"))["navigate"]
+    # A fragment of this document opens in the other context too.
+    if target is None:
+        assert navigate is None
+    else:
+        assert (navigate["target"], navigate["url"]) == (target, URL + "#here")
+
+
+def test_a_form_with_a_target_submits_here():
+    page = session("<form action=/s target=_blank><button>Send</button></form>")
+    assert click(page, "Send")["navigate"]["target"] is None

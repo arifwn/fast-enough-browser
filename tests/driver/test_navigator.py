@@ -437,3 +437,35 @@ def test_stop_from_the_page_factory(server):
     finally:
         navigator.close()
         pages.close()
+
+
+@pytest.mark.parametrize("source", ["web", "file"])
+def test_the_opener_decides_about_local_files_in_a_new_navigator(
+    server, navigator, tmp_path, source
+):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("the secret")
+    server.reply("/a", b"page", headers=HTML)
+    local = tmp_path / "a.html"
+    local.write_text("page")
+    visit(navigator, server.url + "/a" if source == "web" else local.as_uri())
+    request = {
+        "method": "GET",
+        "url": secret.as_uri(),
+        "body": None,
+        "content_type": None,
+        "referrer": None,
+        "target": "_blank",
+    }
+    other = Navigator(Session(), InProcessPages())
+    try:
+        # With no opener a navigator showing nothing refuses.
+        assert [e["type"] for e in other.load(request)] == ["refused"]
+        events = other.load(request, opener=navigator.shown_url)
+        if source == "web":
+            assert [e["type"] for e in events] == ["refused"]
+        else:
+            pump(other, events)
+            assert "the secret" in text_of(other)
+    finally:
+        other.close()
