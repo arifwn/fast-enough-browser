@@ -153,6 +153,9 @@ Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `fasteno
 | Tab, Shift+Tab | focus the next or previous link or control |
 | Enter, Space, a click | follow, press, check, open the list, submit |
 | `/`, then `n`, `N`; Escape ends it | find in the page |
+| `y` / `Y` | copy the hovered or focused link's address, or else the page's / the page's address |
+| Ctrl+Y | copy the text of the focused field |
+| Shift+drag | select text with the terminal |
 | `p` | text or pixels, where the terminal shows images |
 | `?`, F1 | the list of keys |
 | Ctrl+Z / `q` | stop (`fg` comes back) / quit |
@@ -165,7 +168,15 @@ While a text field has the focus, keys type into it, with the terminal's cursor 
 - Downloads are saved as the navigator saves them and named in the status bar.
 - `_pages()` in `ui/shells/terminal.py` is the one place that chooses where pages run; `TerminalBrowser` takes the factory with the reason pages are refused, or `None`.
 
-Not done: clipboard, tabs, bookmarks, iframes, file inputs, a settings file (colour, image and render overrides have no command line flags), and Windows has not been tried.
+**Copying** writes `OSC 52` (`Screen.copy`), so it also works over ssh. The text is at most 100 KB of UTF-8 and has no control characters but newlines and tabs. A password field is not copied. The terminal does not answer, so the status bar says "copied" even where the terminal does not obey: some terminals ignore the sequence, ask first or need it enabled (xterm: `disallowedWindowOps`). On the Linux console, with `TERM=dumb` or without a terminal nothing is written and the status bar says so.
+
+**tmux** (checked with 3.8) drops a program's `OSC 52` by default: `set-clipboard` is `external`, and only `on` accepts it. Its passthrough wrapper is dropped too unless `allow-passthrough` is `on`. With `TMUX` set both forms are written, so either option is enough (`set -s set-clipboard on`, the better one, or `set -g allow-passthrough on`). GNU screen is not handled.
+
+**Pasting** uses bracketed paste, so pasted text is never taken for keys. It goes to the address bar, the find bar or the focused text field, and is ignored otherwise. Control characters are dropped. A textarea keeps line ends and tabs; other fields and the find bar turn them into spaces, leaving out line ends at the end; the address bar drops line ends, so a wrapped URL joins up.
+
+**Selecting** text with the mouse is the terminal's: since the shell asks for mouse reports, hold Shift while dragging (some terminals use another modifier, such as Option in iTerm2).
+
+Not done: tabs, bookmarks, iframes, file inputs, a settings file (colour, image and render overrides have no command line flags), and Windows has not been tried.
 
 **The command line front end** (`ui/dump.py`) works:
 

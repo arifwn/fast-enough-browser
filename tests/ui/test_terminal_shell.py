@@ -290,6 +290,51 @@ def test_sigterm_restores_the_terminal(terminal, pages):
     assert shell.pty.attributes() == shell.before
 
 
+def _paste(text):
+    return f"\x1b[200~{text}\x1b[201~"
+
+
+def test_paste_into_fields(terminal, tmp_path):
+    (tmp_path / "f.html").write_text(
+        "<title>Fields</title><p><input><p><textarea></textarea><p><a href=x>end</a>"
+    )
+    shell = terminal(str(tmp_path / "f.html"), rows=20)
+    shell.wait("Fields")
+    shell.keys(TAB, _paste("a\r\nb\tc\x1b\x07\nd\n"))
+    shell.wait("a b c d")
+    assert shell.copied(CTRL_Y) == "a b c d"
+    shell.keys(TAB, _paste("one\r\ntwo\rthree\tfour\x1b[31m\x00"))
+    shell.wait("three")
+    assert shell.copied(CTRL_Y) == "one\ntwo\nthree\tfour[31m"
+    shell.keys(TAB)  # to the link, where q quits again
+    shell.quit()
+
+
+def test_paste_with_no_field_focused(terminal, pages):
+    shell = terminal(str(pages / "a.html"))
+    shell.wait("onward")
+    # None of it is a command: not q to quit, not g, not Enter.
+    shell.keys(_paste("q\ng\n/"))
+    shell.keys(TAB, _paste("q\n"))
+    shell.wait("b.html", "onward", gone=["Arrived"])
+    shell.keys("?", _paste("q"))
+    shell.wait("Help (q to close)", "edit the address")
+    shell.keys("q")
+    shell.quit()
+
+
+def test_paste_into_the_address_and_find_bars(terminal, pages):
+    shell = terminal(str(pages / "a.html"), columns=120)
+    shell.wait("onward")
+    shell.keys("/", _paste("line\r\n30\n"), ENTER)
+    shell.wait("line 30", "match 1 of 1")
+    path = str(pages / "b.html")
+    # A wrapped address is joined again.
+    shell.keys("g", "\x15", _paste(f"{path[:5]}\r\n{path[5:]}\n\x07"), ENTER)
+    shell.wait("Arrived at two")
+    shell.quit()
+
+
 def test_copy_the_link_and_the_page(terminal, pages):
     shell = terminal(str(pages / "a.html"))
     shell.wait("onward")

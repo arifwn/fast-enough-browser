@@ -122,6 +122,11 @@ class _StatusHandler(logging.Handler):
         self.browser.message = record.getMessage()[:500]
 
 
+def _one_line(text: str) -> str:
+    """Pasted lines for a one-line field, as browsers join them."""
+    return text.rstrip("\n").replace("\n", " ").replace("\t", " ")
+
+
 class TerminalBrowser:
     """The browser on a :class:`~.output.Screen`.
 
@@ -659,8 +664,7 @@ class TerminalBrowser:
         elif self.editing is not None:
             self._in_editor(event)
         elif isinstance(event, PasteEvent):
-            if self._typing():
-                self._react(self.page.text, event.text)
+            self._paste(event.text)
         elif isinstance(event, KeyEvent):
             self._key(event)
         self._redraw()
@@ -675,7 +679,20 @@ class TerminalBrowser:
         elif action == "cancel":
             self.popup = None
 
+    def _paste(self, text: str) -> None:
+        """A paste into the page: only a focused text field takes it."""
+        if self._focus is None or self._focus["value"] is None:
+            return
+        text = clean_text(text)
+        if self._focus["tag"] != "textarea":
+            text = _one_line(text)
+        if text:
+            self._react(self.page.text, text)
+
     def _in_editor(self, event: Event) -> None:
+        # The address bar drops line ends itself: a long URL may be wrapped.
+        if self.editing == "find" and isinstance(event, PasteEvent):
+            event = PasteEvent(_one_line(clean_text(event.text)))
         editor = self.address if self.editing == "address" else self.finder
         action = editor.handle(event)
         if action == "cancel":

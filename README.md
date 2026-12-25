@@ -323,7 +323,7 @@ fastenough page.html
 fastenough --no-sandbox https://news.ycombinator.com/
 ```
 
-`fastenough` (or the shorter `fbrowse`) opens a browser without JavaScript in the terminal: links, forms, history, find, colours and images (real ones with the kitty, iTerm2 or sixel protocols). `g` edits the address, Tab moves between links, Enter follows, Backspace goes back, `q` quits and `?` lists every key. On Linux pages run in a locked engine process, as with `--dump` below; elsewhere web pages need `--no-sandbox` and then run unprotected. It is slow on large pages.
+`fastenough` (or the shorter `fbrowse`) opens a browser without JavaScript in the terminal: links, forms, history, find, colours and images (real ones with the kitty, iTerm2 or sixel protocols). `g` edits the address, Tab moves between links, Enter follows, Backspace goes back, `q` quits and `?` lists every key. `y` copies a link's address through the terminal (`OSC 52`), text can be pasted into the bars and fields, and Shift+drag selects with the mouse. On Linux pages run in a locked engine process, as with `--dump` below; elsewhere web pages need `--no-sandbox` and then run unprotected. It is slow on large pages.
 
 ### Print or capture a page from the command line
 
