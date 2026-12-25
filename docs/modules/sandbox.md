@@ -212,6 +212,10 @@ way as `stopped`. The default memory limit is 2 GiB of address space (a
 sandboxed full-page screenshot of the Wikipedia article on Python, 1024 by
 16384, takes 8 s and peaks at 273 MiB).
 
+`SandboxPages.prepare()` starts the engine of the next page without waiting for
+it, so that a later load does not pay for the start. A second call does nothing
+while that engine lives.
+
 ### Fonts
 
 `utils.fontfiles.FontIndex` (in the browser process) indexes the system fonts:

@@ -38,7 +38,7 @@ Each shell module provides:
 - `probe() -> str | None`: `None` if the shell can run here, otherwise the reason it cannot. A missing toolkit's reason names the extra to install.
 - `run(url) -> int`: start the browser. It raises `ui.ShellStartupError` if it fails before entering its event loop. With `--no-sandbox` it is called as `run(url, no_sandbox=True)`.
 
-`ui.launch(url, name=None, no_sandbox=False)` tries the shells for `sys.platform` in this order (today `linux` tries only `terminal`; the `wayland` and `x11` shells of the table do not exist yet):
+`ui.launch(url, name=None, no_sandbox=False)` tries the shells for `sys.platform` in this order (today `linux` tries only `terminal`: the `wayland` shell runs only with `--shell wayland`, and the `x11` shell does not exist yet):
 
 | `sys.platform` | Shells tried |
 | --- | --- |
@@ -128,6 +128,10 @@ fastenough/ui/
     _xkb.py         XKB text keymap parser and keysym/text lookup
     data/keysyms.tsv.gz  keysym names and Unicode table (tools/update_keysyms.py)
     demo.py         python -m fastenough.ui.wayland.demo
+    browser.py      the window browser
+    _workers.py     the page thread and the controls thread
+    _compose.py     window frame, shadow and parts into one buffer
+    data/controls.html  the browser's controls
   x11/              X11 client: wire protocol, MIT-SHM, XKB, selections
   dbus.py           a small D-Bus client for desktop portals
 ```
@@ -136,7 +140,7 @@ The page driver lives in `fastenough.driver`, outside `ui`, so `fastenough --dum
 
 ## Current state
 
-Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `fastenough --list-shells`. The `terminal` shell works ("The terminal shell" below) on the event loop (`ui/loop.py`) and the terminal layer (`ui/term/`). The Wayland protocol layer (`ui/wayland/`, "The Wayland layer" below) exists; no shell uses it yet. The other shells are placeholders: `macos`, `windows` and `android` print that they are not implemented and return 1. The `gnome` shell and its `fastenough[gnome]` extra were removed before 0.6.0, as ADR 0043 decided; the `wayland` shell takes their place.
+Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `fastenough --list-shells`. The `terminal` shell works ("The terminal shell" below) on the event loop (`ui/loop.py`) and the terminal layer (`ui/term/`). The `wayland` shell works ("The Wayland shell" below) on the Wayland protocol layer (`ui/wayland/`, "The Wayland layer" below). The other shells are placeholders: `macos`, `windows` and `android` print that they are not implemented and return 1. The `gnome` shell and its `fastenough[gnome]` extra were removed before 0.6.0, as ADR 0043 decided; the `wayland` shell takes their place.
 
 ## The terminal shell
 
@@ -203,6 +207,61 @@ While a text field has the focus, keys type into it, with the terminal's cursor 
 
 Not done: bookmarks, iframes, file inputs, a settings file (colour, image and render overrides have no command line flags), and Windows has not been tried.
 
+## The Wayland shell
+
+`fastenough --shell wayland [URL]` opens one window. It is `ui/shells/wayland.py`, which starts `ui.wayland.browser.WaylandBrowser` over `driver.Navigator`. It needs no dependency. `probe()` refuses, with the reason shown by `--list-shells`, outside Linux, without `WAYLAND_DISPLAY` (or `WAYLAND_SOCKET`) and when the compositor lacks a required global. It is not in the `linux` default order yet.
+
+The window has a controls bar (back, forward, reload or stop, the address, maximize, close) over the page, a status bubble in the bottom left corner of the page for loading progress, the hovered link and messages, a find bar and a list for `<select>`.
+
+| Input | |
+| --- | --- |
+| Ctrl+L, a click in the address | edit the address: a URL or a file path (`example.com` needs its `https://`) |
+| Alt+Left / Alt+Right, the mouse's side buttons | back / forward |
+| F5, Ctrl+R | reload |
+| Escape | close the list or find bar, restore the address, or stop loading |
+| Wheel, touchpad | scroll; with Shift sideways |
+| Up, Down, Left, Right / Page Up, Page Down, Space, Shift+Space / Home, End | scroll |
+| Tab, Shift+Tab | focus the next or previous link or control |
+| Enter, Space, a click | follow, press, check, open the list, submit |
+| Ctrl+F, then Enter, Shift+Enter; Escape | find in the page |
+| Ctrl+Q, the close button | quit |
+| Drag an empty part of the bar / double click it | move / maximize |
+| Drag an edge or corner | resize |
+
+The cursor is a hand over links, a text cursor over fields and the arrow elsewhere, with resize cursors at the edges.
+
+**Controls.** They are `data/controls.html`, the browser's own document, with a light and a dark style (`--color-scheme`; `terminal` means light here). They run in a `PageSession` of their own, in a locked engine process, so the browser process imports no engine module. URLs, titles and option labels are set with `PageSession.update_elements`, as text and attribute values, never parsed as markup. A button is a link to `fastenough:NAME`: the driver returns it as a navigation request, which the shell runs as a command. Only the controls' requests are read so; a page that links to `fastenough:close` goes to the navigator, which does not know the scheme.
+
+**Threads.** A call into an engine waits for it, for seconds on a long page. So the page (with its navigator) has one thread and the controls another, each with its own `EventLoop`, and the thread that talks to the compositor calls no engine: the window answers `xdg_wm_base.ping` and draws its controls while a page is laid out. There is never more than one page render under way; what is asked for meanwhile (resizes, scrolls) becomes one more. Until it arrives the old frame stays where it was, cut at the window's edge or padded with the background, not stretched. Stop, a new address and back or forward cancel a render through the progress callback. The next page's engine is started after a frame is shown (`SandboxPages.prepare`).
+
+**Pixels.** Pages and controls are painted at the compositor's scale, fractional ones included, with the system's fonts. The window is composed from the frames into one buffer; only the changed rectangles are damaged, but the whole buffer is copied on each commit.
+
+**Sandbox.** As in the terminal shell: without a sufficient lock only `about:` pages open unless `--no-sandbox` is given. Then web pages run in the browser process and the bar says `unsandboxed`. The controls stay in a locked process where one is possible, and run in the browser process where not.
+
+**Measured** through the tests' compositor at 1100x750, from the input event to the changed pixels, on a loaded machine (load average about 8; runs differed by up to 2x):
+
+| | scale 1 | scale 2 |
+| --- | --- | --- |
+| simple page: type in a field | 17 to 27 ms | 54 to 56 ms |
+| simple page: type in the address | 9 to 160 ms | 22 to 53 ms |
+| simple page: click a link | 0.6 to 0.9 s | 1.0 to 1.3 s |
+| simple page: change the width | 70 to 290 ms | 0.9 s |
+| saved Wikipedia article (1 MB): Page Down | 0.16 to 0.55 s | 0.68 s |
+| saved Wikipedia article: Tab | 1.5 to 3.2 s | 1.8 to 1.9 s |
+| saved Wikipedia article: change the width | 5.7 to 9.9 s | 6.2 to 6.3 s |
+
+Not done:
+
+- Selection, clipboard, input methods, dead keys and compose.
+- A scroll bar or any sign of the scroll position.
+- Tabs, history and bookmark pages, settings.
+- D-Bus portals: no file chooser for file inputs, no opening of other applications, and the desktop's colour scheme and accent are not read. Downloads go to the downloads folder and are named in the status bubble.
+- Server-side decorations: the shell always draws its own frame.
+- Animated images show their first frame.
+- A click in a field does not place the caret, which goes to the end.
+- A change of height alone lays the page out again.
+- Ctrl shortcuts need a keyboard layout with Latin letters.
+
 ## Color schemes and colours
 
 These apply to the terminal shell and to `--dump`; `--color-scheme` also to `--screenshot`. The launcher passes them to a shell's `run(url, color_scheme=, colors=)` only when they are not the defaults.
@@ -251,7 +310,6 @@ Known gaps in the Wayland layer:
 - Text input / IME (`zwp_text_input_v3`).
 - Dead keys and compose sequences (dead-key keysyms return their keysym with empty text).
 - Server-side decorations negotiation (`zxdg_decoration_manager_v1` is probed/bound, not yet used on `Window`).
-- The `wayland` browser shell itself (`ui/shells/wayland.py` and HTML controls).
 
 ## Roadmap
 
@@ -260,7 +318,7 @@ The first version is a browser without JavaScript ([ADR 0043](../adr/0043-page-d
 1. Below `ui`: `sandbox.lock` for Linux, `fastenough.driver` with hit testing in `renderer`, and the engine process with its messages (ADR 0021). Nothing opens a web page before the engine process exists.
 2. `fastenough --dump`: text with link references, colours and character-cell images on terminals, and PNG screenshots.
 3. ~~Terminal shell: address bar, status bar with loading progress, links, scrolling, history, forms, find, images through kitty, iTerm2 and sixel, and pixel mode.~~ Done.
-4. Wayland shell: the Wayland client, the XKB keymap, the HTML browser controls with GNOME's look, scaling, cursors, the clipboard, desktop portals over D-Bus; then dead keys, compose and input methods.
+4. Wayland shell: ~~the Wayland client, the XKB keymap, the HTML browser controls with GNOME's look, scaling, cursors~~ (done), the clipboard, desktop portals over D-Bus; then dead keys, compose and input methods.
 5. X11 shell, sharing everything but the protocol layer with the Wayland shell.
 6. Tabs, history and bookmarks pages, settings, JS engine selection.
 7. macOS shell, then Windows shell (toolkit decided then).

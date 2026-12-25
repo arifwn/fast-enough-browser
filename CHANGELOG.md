@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **A browser window on Wayland:** `fastenough --shell wayland [URL]` opens a window on GNOME and other Wayland desktops, written in pure Python: back, forward, reload, the address bar, links, forms, find, scrolling, resizing and fractional scaling, light and dark. No tabs, clipboard or input methods yet. `PageSession.update_elements` and `SandboxPages.prepare` came with it.
+
 ## [0.7.0] - 2026-12-25
 
 ### Added

@@ -390,12 +390,12 @@ Or from a checkout: `python tools/render.py https://example.com/ --png page.png 
 - Text shaping (Arabic joining, Indic reordering), bidirectional text, variable CFF2 fonts, WOFF2 and colour emoji
 - Painting of `filter` and `mask` (icons drawn with `mask-image` show as plain boxes), and 3D transforms
 - Grid `subgrid`, vertical writing modes, fragmentation (paged output)
-- A desktop window: the browser runs in terminals only, without bookmarks
+- A full desktop browser: the Wayland window (`--shell wayland`) has no tabs, bookmarks or clipboard, and there is no X11, macOS or Windows window
 - JavaScript engine (`js`). The parser already has the hooks one needs: `dom.Parser(host=...)` stops at scripts, and `Document.write` works from them. DOM events and `MutationObserver` are there too.
 - Keeping cookies or the cache on disk
 - A sandbox on macOS and Windows, and one engine process per site (today it is one per page). Calling the library directly runs the engine inside your process, so treat pages you do not trust with care, or use `fastenough.sandbox.SandboxPages`. Text output is safe to print to a terminal since 0.4.0
 
-The other UI shells (`macos`, `windows`, `android`) are placeholders. On Linux `fastenough` runs the terminal shell; a pure Python Wayland shell comes next.
+The other UI shells (`macos`, `windows`, `android`) are placeholders. On Linux `fastenough` runs the terminal shell by default; `fastenough --shell wayland [URL]` opens a window, a pure Python Wayland client ([keys and limits](https://github.com/arifwn/fast-enough-browser/blob/master/docs/modules/ui.md#the-wayland-shell)).
 
 ## Documentation
 

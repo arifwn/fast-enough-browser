@@ -59,6 +59,13 @@ pixels, or grid columns and rows with `cells=True`), `key`, `text`,
 `caret`), `matches` and `match`. `info()`, `subresources()` and `refresh()`
 describe the document.
 
+**Changing a document from outside.** `update_elements(changes)` is for a front
+end's own document, such as the window shell's controls. Each change is
+`(id, name, value)`: `#text` sets the text, `#value` a field's value (caret at
+the end), `#focus` and `#blur` move the focus, and any other name sets or, with
+`None`, removes an attribute. Nothing is parsed as markup, and an unknown id is
+skipped. It returns a reaction; with no changes it just reports the focus.
+
 **The page never navigates.** A link, a form submission and
 `<meta http-equiv=refresh>` give a request: `method`, `url`, `body`,
 `content_type`, `referrer`, `target`. `target` names the browsing context a link
