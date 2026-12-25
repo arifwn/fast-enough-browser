@@ -8,6 +8,7 @@ import os
 import random
 import socket
 import struct
+import sys
 from collections import deque
 from pathlib import Path
 
@@ -45,7 +46,12 @@ def _load_scanner():
     assert spec is not None
     assert spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    # Python 3.11 to 3.13 dataclasses look the module up in sys.modules.
+    sys.modules[spec.name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        del sys.modules[spec.name]
     return mod
 
 

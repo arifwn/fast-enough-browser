@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import gzip
 import importlib.util
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -38,7 +40,12 @@ def _load_keysym_tool():
     assert spec is not None
     assert spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    # Python 3.11 to 3.13 dataclasses look the module up in sys.modules.
+    sys.modules[spec.name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        del sys.modules[spec.name]
     return mod
 
 
@@ -49,7 +56,8 @@ def test_keysyms_data_matches_generator() -> None:
     tool = _load_keysym_tool()
     expected = tool.build(_XKB_HEADER.read_text(encoding="utf-8"))
     actual = (_ROOT / "src/fastenough/ui/wayland/data/keysyms.tsv.gz").read_bytes()
-    assert actual == expected
+    # The gzip header's OS byte differs between Python versions.
+    assert gzip.decompress(actual) == gzip.decompress(expected)
 
 
 def test_unicode_keysym_range_and_dead_keys() -> None:
