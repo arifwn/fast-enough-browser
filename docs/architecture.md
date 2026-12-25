@@ -22,7 +22,7 @@ The browser is assembled from modules that are useful on their own. Another proj
 
 ## Security
 
-The engine (`dom`, `css`, `renderer`, `js`, `webapi`) will run in a sandboxed process without files, network or other programs, one per tab at first, while the browser process keeps those and never parses page content. Without a sandbox the browser refuses web pages unless a setting allows them ([ADR 0021](adr/0021-sandboxed-engine-process.md)). The Linux lock and the engine process exist, and `feb --dump` and `--screenshot` use them; macOS, Windows and one process per site do not yet, so the browser should not be treated as safe for untrusted sites that share a process.
+The engine (`dom`, `css`, `renderer`, `js`, `webapi`) will run in a sandboxed process without files, network or other programs, one per tab at first, while the browser process keeps those and never parses page content. Without a sandbox the browser refuses web pages unless a setting allows them ([ADR 0021](adr/0021-sandboxed-engine-process.md)). The Linux lock and the engine process exist, and `fastenough --dump` and `--screenshot` use them; macOS, Windows and one process per site do not yet, so the browser should not be treated as safe for untrusted sites that share a process.
 
 ## Modules
 
@@ -40,7 +40,7 @@ All modules live under the single `fastenough` package (see [ADR 0004](adr/0004-
 | `fastenough.driver` | The page driver: `driver.page` holds a page's document, layout, scrolling, focus, forms and frames (engine process), `driver.navigator` holds navigation, history and downloads (browser process), with a plain-data API that the sandbox turns into messages. See [ADR 0043](adr/0043-page-driver-and-front-ends.md). | `driver.page`: stdlib, `utils`, `css`, `dom`, `renderer`; `driver.navigator`: stdlib, `utils`, `net` |
 | `fastenough.sandbox` | Process isolation: `sandbox.lock` and `prepare_engine` (Linux Landlock + `no_new_privs` + seccomp allow list + `resource` limits), and the engine process with its host, its messages and its client (`SandboxPages`, `EngineProcess`). The browser-process half loads no engine module. See [ADR 0021](adr/0021-sandboxed-engine-process.md) and [modules/sandbox.md](modules/sandbox.md). | stdlib, `utils`, `dom`, `css`, `renderer`, `js`, `webapi`, `driver` |
 | `fastenough.ui` | The standalone browser: windows, tabs, chrome, input, event loop, page lifecycle, platform shells and shell selection. | everything above, plus platform toolkits behind extras |
-| `fastenough.browser` | Launcher (`python -m fastenough.browser`, `feb`): parses the command line and runs the shell `ui` selects for the platform. See [ADR 0008](adr/0008-browser-launcher-module.md) and [ADR 0009](adr/0009-platform-shells-extras-and-discovery.md). | `ui` |
+| `fastenough.browser` | Launcher (`python -m fastenough.browser`, `fastenough`): parses the command line and runs the shell `ui` selects for the platform. See [ADR 0008](adr/0008-browser-launcher-module.md) and [ADR 0009](adr/0009-platform-shells-extras-and-discovery.md). | `ui` |
 
 `webapi` is a proposed module. It exists so that `dom` stays usable without any JavaScript engine, `js` stays usable without a DOM, and the DOM bindings are written once and work with every engine.
 
@@ -117,7 +117,7 @@ Key rules:
                  ui Surface         RGBA buffer          PNG file        text grid
 ```
 
-The component that runs this loop (the *page driver*) owns the event loop. It feeds the response to a `dom.Parser` in chunks and is its `ScriptHost`: it loads what `fetch` asks for, runs scripts in `execute` (where they call `document.write`), and, once everything that delays `load` has loaded, calls `finish_loading()` and fires `load` ([ADR 0033](adr/0033-incremental-parsing-and-script-hooks.md)). It also schedules script execution and re-layout, and routes input events into the DOM (with `dom.fire_event`). It also runs the microtask checkpoint that delivers mutation records, through `dom.set_mutation_microtask_hook` ([ADR 0031](adr/0031-events-and-mutation-observers.md)). It lives in `fastenough.driver` ([ADR 0043](adr/0043-page-driver-and-front-ends.md)), split into the page (engine process) and the navigator (browser process), and serves `ui`, `feb --dump`, screenshots and tests alike.
+The component that runs this loop (the *page driver*) owns the event loop. It feeds the response to a `dom.Parser` in chunks and is its `ScriptHost`: it loads what `fetch` asks for, runs scripts in `execute` (where they call `document.write`), and, once everything that delays `load` has loaded, calls `finish_loading()` and fires `load` ([ADR 0033](adr/0033-incremental-parsing-and-script-hooks.md)). It also schedules script execution and re-layout, and routes input events into the DOM (with `dom.fire_event`). It also runs the microtask checkpoint that delivers mutation records, through `dom.set_mutation_microtask_hook` ([ADR 0031](adr/0031-events-and-mutation-observers.md)). It lives in `fastenough.driver` ([ADR 0043](adr/0043-page-driver-and-front-ends.md)), split into the page (engine process) and the navigator (browser process), and serves `ui`, `fastenough --dump`, screenshots and tests alike.
 
 ## Runtime modes
 
@@ -129,7 +129,7 @@ The component that runs this loop (the *page driver*) owns the event loop. It fe
 | Headless rendering | `net`, `dom`, `css`, `renderer` (+ `js`) | Generating a PNG screenshot of a page. |
 | Text-mode browser | all, with the terminal shell | A lynx-like browser in a console, with colors and images drawn as block or braille characters when the terminal allows. |
 | Terminal pixel mode | all, with the terminal shell | The page rasterized and shown as an image in kitty, Ghostty, iTerm2, WezTerm or sixel terminals ([ADR 0012](adr/0012-terminal-color-images-and-pixel-mode.md)). |
-| Standalone GUI browser | all, with a platform shell | `python -m fastenough.browser https://example.com` (or `feb`) |
+| Standalone GUI browser | all, with a platform shell | `python -m fastenough.browser https://example.com` (or `fastenough`) |
 
 ## Planned sibling projects
 

@@ -1,4 +1,4 @@
-"""``feb --dump`` and ``feb --screenshot``."""
+"""``fastenough --dump`` and ``fastenough --screenshot``."""
 
 import io
 import sys
@@ -18,7 +18,7 @@ PAGE = (
 )
 
 
-def feb(capsys, *argv):
+def browse(capsys, *argv):
     status = browser.main(list(argv))
     captured = capsys.readouterr()
     return status, captured.out, captured.err
@@ -32,7 +32,7 @@ def page(tmp_path):
 
 
 def test_dump_prints_text_and_references(capsys, page):
-    status, out, err = feb(capsys, "--dump", str(page))
+    status, out, err = browse(capsys, "--dump", str(page))
     assert (status, err) == (0, "")
     assert "Hello wide world[1]" in out
     assert out.endswith(
@@ -44,7 +44,7 @@ def test_dump_prints_text_and_references(capsys, page):
 
 
 def test_dump_with_color_keeps_the_references(capsys, page):
-    status, out, _ = feb(capsys, "--dump", "--color", "16", str(page))
+    status, out, _ = browse(capsys, "--dump", "--color", "16", str(page))
     assert status == 0
     assert "\x1b[" in out
     assert "[1]" in out
@@ -54,7 +54,7 @@ def test_dump_with_color_keeps_the_references(capsys, page):
 def test_dump_columns(capsys, tmp_path):
     path = tmp_path / "a.html"
     path.write_text("<p>" + "word " * 30)
-    _, out, _ = feb(capsys, "--dump", "--columns", "20", str(path))
+    _, out, _ = browse(capsys, "--dump", "--columns", "20", str(path))
     assert max(map(len, out.splitlines())) <= 20
 
 
@@ -62,18 +62,18 @@ def test_dump_columns(capsys, tmp_path):
 def test_dump_standard_input_and_data_urls(capsys, monkeypatch):
     stdin = io.TextIOWrapper(io.BytesIO(b"<p>from \x1b]0;x\x07 a pipe"))
     monkeypatch.setattr(sys, "stdin", stdin)
-    status, out, _ = feb(capsys, "--dump", "-")
+    status, out, _ = browse(capsys, "--dump", "-")
     assert status == 0
     assert "a pipe" in out
     assert "\x1b" not in out
     assert "\x07" not in out
-    status, out, _ = feb(capsys, "--dump", "data:text/plain,<i>plain")
+    status, out, _ = browse(capsys, "--dump", "data:text/plain,<i>plain")
     assert status == 0
     assert "<i>plain" in out
 
 
 def test_missing_file(capsys, tmp_path):
-    status, out, err = feb(capsys, "--dump", str(tmp_path / "no.html"))
+    status, out, err = browse(capsys, "--dump", str(tmp_path / "no.html"))
     assert (status, out) == (1, "")
     assert "no such file" in err
 
@@ -81,10 +81,10 @@ def test_missing_file(capsys, tmp_path):
 @linux
 def test_web_content_runs_in_the_sandbox(capsys, server):
     server.reply("/", b"<p>from the web", headers=HTML)
-    status, out, err = feb(capsys, "--dump", server.url + "/")
+    status, out, err = browse(capsys, "--dump", server.url + "/")
     assert (status, err) == (0, "")
     assert "from the web" in out
-    status, out, err = feb(capsys, "--dump", "--no-sandbox", server.url + "/")
+    status, out, err = browse(capsys, "--dump", "--no-sandbox", server.url + "/")
     assert status == 0
     assert "from the web" in out
     assert "unprotected" in err
@@ -103,8 +103,8 @@ def test_the_sandbox_output_is_the_same_as_without(capsys, server, tmp_path):
     results = []
     for extra in ((), ("--no-sandbox",)):
         png = tmp_path / f"{len(extra)}.png"
-        dump = feb(capsys, "--dump", "--color", "256", *extra, server.url + "/")
-        shot = feb(capsys, "--screenshot", str(png), *extra, server.url + "/")
+        dump = browse(capsys, "--dump", "--color", "256", *extra, server.url + "/")
+        shot = browse(capsys, "--screenshot", str(png), *extra, server.url + "/")
         results.append((dump[:2], shot[:2], png.read_bytes()))
     assert results[0] == results[1]
 
@@ -113,9 +113,9 @@ def test_the_sandbox_output_is_the_same_as_without(capsys, server, tmp_path):
 def test_engine_warnings_are_printed_clean(capsys, tmp_path):
     path = tmp_path / "a.html"
     path.write_text("<img src='data:image/png,&#27;]0;x&#7;'><p>text")
-    status, _, err = feb(capsys, "--screenshot", str(tmp_path / "a.png"), str(path))
+    status, _, err = browse(capsys, "--screenshot", str(tmp_path / "a.png"), str(path))
     assert status == 0
-    assert "feb: image " in err
+    assert "fastenough: image " in err
     assert "\x1b" not in err
     assert "\x07" not in err
 
@@ -130,7 +130,7 @@ def test_an_engine_that_dies_is_a_failed_load(capsys, page, monkeypatch):
 
     monkeypatch.setattr(SandboxPages, "real_report", SandboxPages.report, raising=False)
     monkeypatch.setattr(SandboxPages, "report", report_then_die)
-    status, out, err = feb(capsys, "--dump", str(page))
+    status, out, err = browse(capsys, "--dump", str(page))
     assert (status, out) == (1, "")
     assert "EngineError" in err
 
@@ -140,15 +140,15 @@ def test_without_a_sufficient_lock_only_about_opens(capsys, monkeypatch, server,
     monkeypatch.setattr(SandboxPages, "report", lambda self: weak)
     server.reply("/", b"<p>from the web", headers=HTML)
     for target in (server.url + "/", str(page), "data:text/plain,x"):
-        status, out, err = feb(capsys, "--dump", target)
+        status, out, err = browse(capsys, "--dump", target)
         assert (status, out) == (1, "")
         assert "--no-sandbox" in err
         if sys.platform == "linux":
             assert "not in this kernel" in err
     assert server.requests == []
-    status, out, err = feb(capsys, "--dump", "about:blank")
+    status, out, err = browse(capsys, "--dump", "about:blank")
     assert status == 0
-    status, out, err = feb(capsys, "--dump", "--no-sandbox", server.url + "/")
+    status, out, err = browse(capsys, "--dump", "--no-sandbox", server.url + "/")
     assert status == 0
     assert "from the web" in out
     assert "unprotected" in err
@@ -156,11 +156,11 @@ def test_without_a_sufficient_lock_only_about_opens(capsys, monkeypatch, server,
 
 def test_status_follows_the_page(capsys, server):
     server.reply("/gone", b"<p>our 404", status=404, headers=HTML)
-    status, out, err = feb(capsys, "--dump", "--no-sandbox", server.url + "/gone")
+    status, out, err = browse(capsys, "--dump", "--no-sandbox", server.url + "/gone")
     assert status == 1
     assert "our 404" in out
     assert "HTTP status 404" in err
-    status, out, err = feb(capsys, "--dump", "--no-sandbox", "http://localhost:1/")
+    status, out, err = browse(capsys, "--dump", "--no-sandbox", "http://localhost:1/")
     assert status == 1
     assert "Cannot open the page" in out
 
@@ -171,17 +171,17 @@ def test_quick_refreshes_are_followed_but_not_for_ever(capsys, server):
     )
     server.reply("/b", b"<p>second", headers=HTML)
     server.reply("/loop", b"<meta http-equiv=refresh content=0>again", headers=HTML)
-    _, out, _ = feb(capsys, "--dump", "--no-sandbox", server.url + "/a")
+    _, out, _ = browse(capsys, "--dump", "--no-sandbox", server.url + "/a")
     assert "second" in out
     assert "first" not in out
-    status, out, _ = feb(capsys, "--dump", "--no-sandbox", server.url + "/loop")
+    status, out, _ = browse(capsys, "--dump", "--no-sandbox", server.url + "/loop")
     assert status == 0
     assert "again" in out
     assert [r[1] for r in server.requests].count("/loop") == 6
 
 
 def test_what_cannot_be_shown_is_not_saved(capsys):
-    status, out, err = feb(capsys, "--dump", "data:application/zip,x")
+    status, out, err = browse(capsys, "--dump", "data:application/zip,x")
     assert (status, out) == (1, "")
     assert "cannot show" in err
 
@@ -189,14 +189,14 @@ def test_what_cannot_be_shown_is_not_saved(capsys):
 @pytest.mark.slow
 def test_screenshot(capsys, page, tmp_path):
     png = tmp_path / "shot.png"
-    status, out, err = feb(
+    status, out, err = browse(
         capsys, "--screenshot", str(png), "--width", "200", "--height", "50", str(page)
     )
     assert (status, out, err) == (0, "", "")
     image = decode_png(png.read_bytes())
     assert (image.width, image.height) == (200, 50)
     page.write_text("<p style='height: 300px'>x")
-    status, _, _ = feb(
+    status, _, _ = browse(
         capsys,
         "--screenshot",
         str(png),
@@ -212,7 +212,7 @@ def test_screenshot(capsys, page, tmp_path):
 
 
 def test_screenshot_that_cannot_be_written(capsys, page, tmp_path):
-    status, _, err = feb(capsys, "--screenshot", str(tmp_path), str(page))
+    status, _, err = browse(capsys, "--screenshot", str(tmp_path), str(page))
     assert status == 1
     assert "cannot render" in err
 

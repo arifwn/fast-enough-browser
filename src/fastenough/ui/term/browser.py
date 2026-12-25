@@ -96,7 +96,7 @@ _WHEEL_ROWS = 3
 _POLL = 0.1
 _REFUSED = (
     "Web pages are refused: there is no sufficient sandbox here.",
-    "Start feb with --no-sandbox to open them unprotected.",
+    "Start fastenough with --no-sandbox to open them unprotected.",
 )
 
 

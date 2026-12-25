@@ -36,7 +36,8 @@ gnome = ["PyGObject>=3.50"]
 macos = ["pyobjc-framework-Cocoa>=10.3"]
 
 [project.scripts]
-feb = "fastenough:execute_from_command_line"
+fastenough = "fastenough:execute_from_command_line"
+fbrowse = "fastenough:execute_from_command_line"
 
 # Shell name -> module. Other distributions can register shells here too.
 [project.entry-points."fastenough.shells"]

@@ -33,7 +33,7 @@ python -m pip install -e . --group dev
 The first command upgrades pip, because installing dependency groups (`--group`) needs pip 25.1 or newer. The second installs:
 
 - the `fastenough` package itself in editable mode, so code changes take effect without reinstalling,
-- the `feb` command,
+- the `fastenough` command,
 - the dev tools from the `dev` group in `pyproject.toml` (pytest, pytest-xdist, ruff).
 
 ### 5. Run the tests
@@ -57,7 +57,7 @@ Tests import the installed package, so if you see `ModuleNotFoundError: No modul
 ### 6. Run the app
 
 ```sh
-python -m fastenough.browser [URL]   # or: feb [URL], python -m fastenough [URL]
+python -m fastenough.browser [URL]   # or: fastenough [URL], python -m fastenough [URL]
 ```
 
 The launcher picks the best user interface that can run: a native shell for the platform if one can, otherwise the terminal shell, which needs nothing beyond `pip install fastenough`. Only the terminal shell is implemented so far. Choose one explicitly with `--shell`, for example `--shell terminal`, and run `--list-shells` to see each shell and why it can or cannot run. `python -m fastenough.ui.term.demo` shows the terminal layer without loading a page.

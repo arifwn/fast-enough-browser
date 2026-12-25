@@ -132,7 +132,7 @@ A network error, or an HTTP error status without a body, becomes an error page.
   `http:`, `https:`, `data:` and `about:` only. A URL given as a string is the
   user's own choice.
 
-## `feb --dump` and `feb --screenshot`
+## `fastenough --dump` and `fastenough --screenshot`
 
 `ui.dump` drives the navigator for one page and writes it (see
 [ui.md](ui.md)). It uses `sandbox.SandboxPages`, the sandboxed page factory,

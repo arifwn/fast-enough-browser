@@ -40,13 +40,13 @@ Four things in the earlier design get in the way:
 
 5. **Selection.** `ui.launch(url, name=None)` tries the default shells for `sys.platform` in order (`gnome`, `terminal` on Linux; `macos`, `terminal` on macOS; `windows`, `terminal` on Windows; `android` on Android; `terminal` elsewhere). It skips shells whose probe fails and falls back, with a logged warning, when one raises `ShellStartupError`. A shell named with `--shell` is tried alone, with no fallback. If nothing can run, `ShellUnavailableError` lists every shell tried with its reason. Shells outside the platform list (third-party ones) are used only when named, until settings let users choose a default.
 
-6. **Diagnostics.** `feb --list-shells` probes every shell, the platform defaults first in the order they are tried, and prints each one's reason or `ok`.
+6. **Diagnostics.** `fastenough --list-shells` probes every shell, the platform defaults first in the order they are tried, and prints each one's reason or `ok`.
 
 7. **Windows is deferred.** The `windows` shell keeps a platform-only probe and no extra until its toolkit is chosen. Options include plain `ctypes` Win32 (no dependency, so possibly an empty extra) or WinUI through the `winrt` packages. Windows is expected to be the last desktop platform implemented.
 
 ## Consequences
 
-- `pip install fastenough[gnome]` followed by `feb` uses the GNOME shell on a desktop session and the terminal over SSH, with no configuration.
+- `pip install fastenough[gnome]` followed by `fastenough` uses the GNOME shell on a desktop session and the terminal over SSH, with no configuration.
 - Users see why a shell was skipped and what to install, both on failure and through `--list-shells`.
 - pip cannot install GTK itself, and PyGObject often builds from source against system headers (`gobject-introspection`, `cairo`). The `gnome` extra can fail to install, or install and then report "GTK 4 is not installed". The probe makes the second case readable; the first needs documentation.
 - Entry points are only visible once the package is installed. After changing them in `pyproject.toml`, re-run `pip install -e .`.

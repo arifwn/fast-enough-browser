@@ -25,3 +25,17 @@ def test_module_is_runnable(module):
     )
 
     assert result.stdout.strip().endswith(fastenough.__version__)
+
+
+def test_the_console_scripts_are_fastenough_and_fbrowse():
+    from importlib.metadata import distribution
+
+    scripts = {
+        e.name: e.value
+        for e in distribution("fastenough").entry_points
+        if e.group == "console_scripts"
+    }
+    assert scripts == {
+        "fastenough": "fastenough:execute_from_command_line",
+        "fbrowse": "fastenough:execute_from_command_line",
+    }

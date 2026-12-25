@@ -186,7 +186,7 @@ JSON for the Wikipedia article).
 
 Steps 1 to 3 of ADR 0021 are done: the Linux lock (`sandbox 1`), and the
 messages, host, client and `SandboxPages`, with fonts over the pipe
-(`sandbox 2`). `feb --dump` and `--screenshot` use them.
+(`sandbox 2`). `fastenough --dump` and `--screenshot` use them.
 
 ### Measured system calls (`strace -f -c` / `strace -f`)
 
@@ -218,7 +218,7 @@ Locked renders produce byte-for-byte identical pixels to unlocked renders for bo
 - A local document may still ask for other local files as subresources, and a
   taken-over engine showing one could send them out in a later fetch.
 - The engine is started with `python -I`, which leaves out user site-packages:
-  after `pip install --user` it cannot start, and `feb` then refuses all but
+  after `pip install --user` it cannot start, and `fastenough` then refuses all but
   `about:`.
 - The 128 MiB JSON limit bounds what is read, not the objects it decodes into: a
   taken-over engine can make the browser process use several GB before the

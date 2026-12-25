@@ -42,7 +42,7 @@ Tests run against the **installed** package (`pip install -e . --group dev`), no
 ```
 tests/
   test_package.py             packaging checks: version, bundled data files
-  test_cli.py                 the feb entry point
+  test_cli.py                 the fastenough entry point
   test_dependencies.py        stdlib-only and dependency-direction checks
   data/                       shared input files, conformance suites (each with its LICENSE)
     html5lib-tests/           vendored html5lib-tests (LICENSE, SOURCE, tree-construction/, tokenizer/)

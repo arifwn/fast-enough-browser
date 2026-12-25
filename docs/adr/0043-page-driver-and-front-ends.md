@@ -36,7 +36,7 @@ So the first version cannot rebuild the page on every key press or focus move, a
 
 The sandbox comes first. `sandbox.lock` for Linux and the engine process with its messages (ADR 0021, steps 2 and 3) are built before any front end opens a web page. The pieces below are built alongside it, but the first front end ships only with the engine process.
 
-On systems whose lock is not written yet (macOS, Windows), `feb --dump` and every shell refuse web pages and local files unless the unprotected setting of ADR 0021 is on (`--no-sandbox` on the command line), and then keep saying that pages run unprotected.
+On systems whose lock is not written yet (macOS, Windows), `fastenough --dump` and every shell refuse web pages and local files unless the unprotected setting of ADR 0021 is on (`--no-sandbox` on the command line), and then keep saying that pages run unprotected.
 
 ### `fastenough.driver`, in two halves
 
@@ -99,15 +99,15 @@ The browser process runs one `selectors` loop that waits on everything it has: t
 
 The `browser` launcher parses the options and `ui` runs the command, through the same navigator and engine process as the interactive front ends:
 
-- `feb --dump URL` (or a file, or `-` for standard input) prints the page as text at the terminal's width (or `--columns N`), with a numbered list of the links at the end, as lynx does. When standard output is a terminal, colours and character-cell images follow its capabilities ([ADR 0012](0012-terminal-color-images-and-pixel-mode.md)); `--color` and `--images` override them.
-- `feb --screenshot FILE URL` writes a PNG of `--width` by `--height` CSS pixels, or of the whole page with `--full-page`.
+- `fastenough --dump URL` (or a file, or `-` for standard input) prints the page as text at the terminal's width (or `--columns N`), with a numbered list of the links at the end, as lynx does. When standard output is a terminal, colours and character-cell images follow its capabilities ([ADR 0012](0012-terminal-color-images-and-pixel-mode.md)); `--color` and `--images` override them.
+- `fastenough --screenshot FILE URL` writes a PNG of `--width` by `--height` CSS pixels, or of the whole page with `--full-page`.
 - The exit status says whether the page loaded, so scripts can use it.
 
 `driver` itself needs no `ui`, so other projects can render pages headlessly without it. `tools/render.py` stays the developer's tool, running everything in one process.
 
 ### The terminal front end
 
-The `terminal` shell of [ADRs 0010](0010-stdlib-terminal-shell.md), [0012](0012-terminal-color-images-and-pixel-mode.md) and [0017](0017-terminal-output-in-renderer.md): an address bar, the page in text mode with colours and images (or the whole page as pixels where the terminal can show images), the status bar, and the first version's features. Its controls are drawn with the terminal layer's widgets. The keys follow common terminal browsers and are listed in `feb --help` and on a help screen: arrows and `j`/`k` scroll, Tab moves focus, Enter follows or activates, `g` or Ctrl+L edits the address, Backspace or Alt+Left goes back, `r` reloads, `/` finds, `q` quits.
+The `terminal` shell of [ADRs 0010](0010-stdlib-terminal-shell.md), [0012](0012-terminal-color-images-and-pixel-mode.md) and [0017](0017-terminal-output-in-renderer.md): an address bar, the page in text mode with colours and images (or the whole page as pixels where the terminal can show images), the status bar, and the first version's features. Its controls are drawn with the terminal layer's widgets. The keys follow common terminal browsers and are listed in `fastenough --help` and on a help screen: arrows and `j`/`k` scroll, Tab moves focus, Enter follows or activates, `g` or Ctrl+L edits the address, Backspace or Alt+Left goes back, `r` reloads, `/` finds, `q` quits.
 
 ### The desktop front end: a pure Python Wayland client
 

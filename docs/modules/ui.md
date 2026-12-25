@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The standalone browser application. It wires every other module together into a usable browser and provides the platform-specific shell: windows, tabs, address bar, navigation, input handling and the event loop. It is started by the `fastenough.browser` launcher: `python -m fastenough.browser`, `python -m fastenough` or `feb` ([ADR 0008](../adr/0008-browser-launcher-module.md)).
+The standalone browser application. It wires every other module together into a usable browser and provides the platform-specific shell: windows, tabs, address bar, navigation, input handling and the event loop. It is started by the `fastenough.browser` launcher: `python -m fastenough.browser`, `python -m fastenough` or `fastenough` ([ADR 0008](../adr/0008-browser-launcher-module.md)).
 
 Unlike the other modules, `ui` is allowed third-party and platform dependencies. To keep the core project dependency-free, it is expected to move into its own project eventually (see [ADR 0004](../adr/0004-single-distribution-with-extras.md)).
 
@@ -12,7 +12,7 @@ In scope:
 
 - Browser chrome: windows, tabs, address bar, back/forward/reload, status, basic settings.
 - Using the page driver (`fastenough.driver`, ADR 0043) and the sandboxed engine process (`fastenough.sandbox`, ADR 0021) for interactive use: turning toolkit input into driver calls and driver frames into pixels or cells. The driver itself, navigation and history included, is not part of `ui`.
-- The command line front end, `feb --dump`, which prints a page and exits (ADR 0043).
+- The command line front end, `fastenough --dump`, which prints a page and exits (ADR 0043).
 - Platform shells, each a thin adapter that implements a small shell interface:
   - Desktop shells named after the desktop or toolkit they target: `wayland` (a pure Python Wayland client for GNOME, KDE and other Wayland desktops, [ADR 0043](../adr/0043-page-driver-and-front-ends.md)), `macos` (AppKit), `windows` (toolkit not decided).
   - Android shell.
@@ -21,7 +21,7 @@ In scope:
     - **Character-cell images** in text mode: half blocks, quadrants, sextants, braille or ASCII, for terminals without a graphics protocol.
     - **Real images and pixel mode** on terminals with the kitty graphics protocol (kitty, Ghostty, WezTerm, Konsole), iTerm2 inline images (iTerm2, WezTerm) or sixel (foot, Windows Terminal, xterm): either real images inside the text layout, or the whole page rasterized by `RasterBackend` and shown as an image, so it looks as it would in a GUI shell, like viu does for single images. The encoders are our own, standard library only, and live in `renderer.terminal` ([ADR 0017](../adr/0017-terminal-output-in-renderer.md)).
 - Settings, such as the JavaScript engine choice (`python`, `spidermonkey`, `v8`, when installed), the default page, and the shell to use.
-- Shell discovery and selection: finding installed shells through entry points, which ones to try on each platform, and falling back when one cannot run ([ADR 0009](../adr/0009-platform-shells-extras-and-discovery.md)). The command line itself (`feb [URL]`, `--shell`, `--list-shells`, later `--js-engine` and headless commands such as `screenshot`) is parsed by `fastenough.browser`, which then calls into `ui`.
+- Shell discovery and selection: finding installed shells through entry points, which ones to try on each platform, and falling back when one cannot run ([ADR 0009](../adr/0009-platform-shells-extras-and-discovery.md)). The command line itself (`fastenough [URL]`, `--shell`, `--list-shells`, later `--js-engine` and headless commands such as `screenshot`) is parsed by `fastenough.browser`, which then calls into `ui`.
 
 Out of scope: anything another module owns. `ui` must not re-implement parsing, styling, layout or fetching.
 
@@ -48,7 +48,7 @@ Each shell module provides:
 | `android` | `android` |
 | anything else | `terminal` (needs a TTY) |
 
-It skips a shell whose probe fails and falls back, logging a warning, when `run` raises `ShellStartupError`. A shell named with `--shell` is tried alone. When nothing can run it raises `ShellUnavailableError` listing each shell with its reason. `ui.probe_shells()` backs `feb --list-shells`. Shells outside the platform list (for example a third-party KDE shell) are only used when named, until settings can choose a default.
+It skips a shell whose probe fails and falls back, logging a warning, when `run` raises `ShellStartupError`. A shell named with `--shell` is tried alone. When nothing can run it raises `ShellUnavailableError` listing each shell with its reason. `ui.probe_shells()` backs `fastenough --list-shells`. Shells outside the platform list (for example a third-party KDE shell) are only used when named, until settings can choose a default.
 
 ## Loading progress
 
@@ -132,15 +132,15 @@ fastenough/ui/
   dbus.py           a small D-Bus client for desktop portals
 ```
 
-The page driver lives in `fastenough.driver`, outside `ui`, so `feb --dump`, screenshots and other projects can use it without `ui` (ADR 0043).
+The page driver lives in `fastenough.driver`, outside `ui`, so `fastenough --dump`, screenshots and other projects can use it without `ui` (ADR 0043).
 
 ## Current state
 
-Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `feb --list-shells`. The `terminal` shell works ("The terminal shell" below) on the event loop (`ui/loop.py`) and the terminal layer (`ui/term/`). The Wayland protocol layer (`ui/wayland/`, "The Wayland layer" below) exists; no shell uses it yet. The other shells are placeholders: `gnome` raises `ShellStartupError`, so that `feb` goes on to the terminal, until the `wayland` shell replaces it and its extra (ADR 0043); `macos`, `windows` and `android` print that they are not implemented and return 1.
+Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `fastenough --list-shells`. The `terminal` shell works ("The terminal shell" below) on the event loop (`ui/loop.py`) and the terminal layer (`ui/term/`). The Wayland protocol layer (`ui/wayland/`, "The Wayland layer" below) exists; no shell uses it yet. The other shells are placeholders: `gnome` raises `ShellStartupError`, so that `fastenough` goes on to the terminal, until the `wayland` shell replaces it and its extra (ADR 0043); `macos`, `windows` and `android` print that they are not implemented and return 1.
 
 ## The terminal shell
 
-`feb [URL]` or `feb --shell terminal`, where `URL` is a URL or a file path. It is `ui/shells/terminal.py`, which starts `ui.term.browser.TerminalBrowser` over `driver.Navigator`. The screen has an address bar, the page with a scroll bar, and a status bar. The status bar shows loading progress, the URL of the hovered or focused link, messages, and otherwise the page's title.
+`fastenough [URL]` or `fastenough --shell terminal`, where `URL` is a URL or a file path. It is `ui/shells/terminal.py`, which starts `ui.term.browser.TerminalBrowser` over `driver.Navigator`. The screen has an address bar, the page with a scroll bar, and a status bar. The status bar shows loading progress, the URL of the hovered or focused link, messages, and otherwise the page's title.
 
 | Keys | |
 | --- | --- |
@@ -169,8 +169,8 @@ Not done: clipboard, tabs, bookmarks, iframes, file inputs, a settings file (col
 
 **The command line front end** (`ui/dump.py`) works:
 
-- `feb --dump URL` prints the page as text, `URL` being a URL, a file path or `-` for standard input, at the terminal's width or `--columns N`, with the links numbered and listed at the end. When standard output is a terminal it uses its colours (`NO_COLOR`, `COLORTERM`, `TERM`) and draws images in cells; `--color` (`truecolor`, `256`, `16`, `none`) and `--images` (the choices of `tools/render.py`) override that. In a pipe the output is plain text with images as their `alt`.
-- `feb --screenshot FILE URL` writes a PNG of `--width` by `--height` CSS pixels (1024 by 768), or of the whole page with `--full-page`, cut at 16384 pixels.
+- `fastenough --dump URL` prints the page as text, `URL` being a URL, a file path or `-` for standard input, at the terminal's width or `--columns N`, with the links numbered and listed at the end. When standard output is a terminal it uses its colours (`NO_COLOR`, `COLORTERM`, `TERM`) and draws images in cells; `--color` (`truecolor`, `256`, `16`, `none`) and `--images` (the choices of `tools/render.py`) override that. In a pipe the output is plain text with images as their `alt`.
+- `fastenough --screenshot FILE URL` writes a PNG of `--width` by `--height` CSS pixels (1024 by 768), or of the whole page with `--full-page`, cut at 16384 pixels.
 - The page runs in a locked engine process (`sandbox.SandboxPages`, one per page), so web content needs no option. The browser process reads files and standard input itself and sends the bytes. Whether the lock is sufficient is decided once per run from the engine's ready report; where it is not (macOS, Windows, a kernel without Landlock), everything but `about:` is refused unless `--no-sandbox` is given. `--no-sandbox` runs the page in this process on any system and warns that it runs unprotected.
 - The exit status is 0 when the page loaded, 1 when it did not (also for an HTTP error status, whose page is still written) and 2 for usage errors.
 - A `<meta>` refresh of up to 5 seconds is followed, at most 5 times. What cannot be shown is reported, not saved.
@@ -213,7 +213,7 @@ Known gaps in the Wayland layer:
 The first version is a browser without JavaScript ([ADR 0043](../adr/0043-page-driver-and-front-ends.md)); scripts come with `webapi` after the JavaScript engine.
 
 1. Below `ui`: `sandbox.lock` for Linux, `fastenough.driver` with hit testing in `renderer`, and the engine process with its messages (ADR 0021). Nothing opens a web page before the engine process exists.
-2. `feb --dump`: text with link references, colours and character-cell images on terminals, and PNG screenshots.
+2. `fastenough --dump`: text with link references, colours and character-cell images on terminals, and PNG screenshots.
 3. ~~Terminal shell: address bar, status bar with loading progress, links, scrolling, history, forms, find, images through kitty, iTerm2 and sixel, and pixel mode.~~ Done.
 4. Wayland shell: the Wayland client, the XKB keymap, the HTML browser controls with GNOME's look, scaling, cursors, the clipboard, desktop portals over D-Bus; then dead keys, compose and input methods.
 5. X11 shell, sharing everything but the protocol layer with the Wayland shell.

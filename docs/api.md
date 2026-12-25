@@ -12,7 +12,7 @@ This document lists every public name in `fastenough` 0.4.0.
 | Name | Description | Stability |
 | --- | --- | --- |
 | `__version__` | Package version string (`"0.4.0"`). | 0.x |
-| `execute_from_command_line` | Entry point for the `feb` CLI and `python -m fastenough`. | 0.x |
+| `execute_from_command_line` | Entry point for the `fastenough` and `fbrowse` CLI and `python -m fastenough`. | 0.x |
 
 ## `fastenough.driver`
 

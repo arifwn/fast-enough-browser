@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The command is now `fastenough`, with `fbrowse` as a short alias; `feb` is gone.
 - `data:` URLs follow the Fetch Standard: `data:base64,...` is no longer read as base64.
 
 ## [0.5.0] - 2026-12-24

@@ -1,4 +1,4 @@
-"""Browser launcher: ``python -m fastenough.browser [URL]`` (or ``feb``).
+"""Browser launcher: ``python -m fastenough.browser [URL]`` (or ``fastenough`` and ``fbrowse``).
 
 Parses the command line and asks ``fastenough.ui`` to run the best shell for
 this platform. See docs/adr/0008 and docs/adr/0009.

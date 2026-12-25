@@ -1,4 +1,4 @@
-"""``feb --dump`` and ``feb --screenshot``: load one page, write it, exit.
+"""``fastenough --dump`` and ``fastenough --screenshot``: load one page, write it, exit.
 
 The page is loaded through :class:`~fastenough.driver.Navigator` and runs in a
 locked engine process (:class:`~fastenough.sandbox.SandboxPages`, ADR 0021).
@@ -124,7 +124,7 @@ class _Terminal(logging.Handler):
 
     def say(self, message: str) -> None:
         self.clear()
-        self.stream.write(f"feb: {_clean(message[:500])}\n")
+        self.stream.write(f"fastenough: {_clean(message[:500])}\n")
         self.stream.flush()
 
     def emit(self, record: logging.LogRecord) -> None:

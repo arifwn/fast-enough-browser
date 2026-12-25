@@ -284,7 +284,7 @@ assert b"\x1b_G" in data  # kitty graphics escape sequences
 print(len(grid.images), "image placed at row", grid.images[0].row)
 ```
 
-To show it, write the bytes to the terminal. `fastenough` does not detect what your terminal supports; pick the protocol yourself (the `feb` terminal shell does it for itself). For sixel, pass the terminal's cell size in pixels as `cell_size=`.
+To show it, write the bytes to the terminal. `fastenough` does not detect what your terminal supports; pick the protocol yourself (the `fastenough` terminal shell does it for itself). For sixel, pass the terminal's cell size in pixels as `cell_size=`.
 
 ```py
 import sys
@@ -319,22 +319,22 @@ Or from a checkout: `python tools/render.py https://example.com/ --png page.png 
 ### Browse in a terminal
 
 ```sh
-feb page.html
-feb --no-sandbox https://news.ycombinator.com/
+fastenough page.html
+fastenough --no-sandbox https://news.ycombinator.com/
 ```
 
-`feb` opens a browser without JavaScript in the terminal: links, forms, history, find, colours and images (real ones with the kitty, iTerm2 or sixel protocols). `g` edits the address, Tab moves between links, Enter follows, Backspace goes back, `q` quits and `?` lists every key. On Linux pages run in a locked engine process, as with `--dump` below; elsewhere web pages need `--no-sandbox` and then run unprotected. It is slow on large pages.
+`fastenough` (or the shorter `fbrowse`) opens a browser without JavaScript in the terminal: links, forms, history, find, colours and images (real ones with the kitty, iTerm2 or sixel protocols). `g` edits the address, Tab moves between links, Enter follows, Backspace goes back, `q` quits and `?` lists every key. On Linux pages run in a locked engine process, as with `--dump` below; elsewhere web pages need `--no-sandbox` and then run unprotected. It is slow on large pages.
 
 ### Print or capture a page from the command line
 
 ```sh
-feb --dump page.html                      # text, with numbered links
-echo "<p>Hello</p>" | feb --dump -
-feb --screenshot page.png --full-page page.html
-feb --dump https://example.com/
+fastenough --dump page.html                      # text, with numbered links
+echo "<p>Hello</p>" | fastenough --dump -
+fastenough --screenshot page.png --full-page page.html
+fastenough --dump https://example.com/
 ```
 
-In a terminal `--dump` uses colours and draws images in character cells (`--color`, `--images`, `--columns`). On Linux (x86-64 and ARM64, with Landlock) the page runs in a locked engine process that cannot open files, use the network or start programs. Where there is no such lock (macOS, Windows, older kernels) `feb` refuses everything but `about:` unless you add `--no-sandbox`, which runs the page unprotected. The exit status is 0 when the page loaded. `fastenough.driver` offers the same from Python: pages, forms, clicking and history, without a user interface.
+In a terminal `--dump` uses colours and draws images in character cells (`--color`, `--images`, `--columns`). On Linux (x86-64 and ARM64, with Landlock) the page runs in a locked engine process that cannot open files, use the network or start programs. Where there is no such lock (macOS, Windows, older kernels) `fastenough` refuses everything but `about:` unless you add `--no-sandbox`, which runs the page unprotected. The exit status is 0 when the page loaded. `fastenough.driver` offers the same from Python: pages, forms, clicking and history, without a user interface.
 
 ## What is not there yet
 
@@ -347,7 +347,7 @@ In a terminal `--dump` uses colours and draws images in character cells (`--colo
 - Keeping cookies or the cache on disk
 - A sandbox on macOS and Windows, and one engine process per site (today it is one per page). Calling the library directly runs the engine inside your process, so treat pages you do not trust with care, or use `fastenough.sandbox.SandboxPages`. Text output is safe to print to a terminal since 0.4.0
 
-The other UI shells (`gnome`, `macos`, `windows`, `android`) are placeholders; on Linux `feb` goes on to the terminal shell.
+The other UI shells (`gnome`, `macos`, `windows`, `android`) are placeholders; on Linux `fastenough` goes on to the terminal shell.
 
 ## Documentation
 
