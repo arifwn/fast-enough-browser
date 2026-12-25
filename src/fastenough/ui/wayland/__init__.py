@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ._clipboard import MAX_CLIPBOARD, Clipboard
 from ._connection import (
     CLIENT_ID_MAX,
     CLIENT_ID_MIN,
@@ -84,6 +85,7 @@ __all__ = [
     "FORMAT_ARGB8888",
     "FORMAT_XRGB8888",
     "INTERFACES",
+    "MAX_CLIPBOARD",
     "MOD_CONTROL",
     "MOD_LOCK",
     "MOD_MOD1",
@@ -97,6 +99,7 @@ __all__ = [
     "SERVER_ID_MIN",
     "Arg",
     "BufferChain",
+    "Clipboard",
     "Connection",
     "ConnectionClosedError",
     "CursorImage",

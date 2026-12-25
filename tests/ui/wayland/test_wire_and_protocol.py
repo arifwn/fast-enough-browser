@@ -482,3 +482,17 @@ def test_clean_eof_raises_connection_closed(compositor_pair) -> None:
     with pytest.raises(ConnectionClosedError):
         conn.handle()
     assert conn.closed
+
+
+def test_a_server_uses_a_destroyed_id_again(compositor_pair):
+    conn, comp = compositor_pair
+    device = conn.allocate_id("wl_data_device", version=3)
+    seen: list[int] = []
+    conn.set_handler(device, lambda event, args: seen.append(args[0]))
+    comp.objects[device] = (INTERFACES["wl_data_device"], 3)
+    offer = comp.allocate_server_id("wl_data_offer", 3)
+    for _ in range(3):
+        comp.send_event(device, "data_offer", offer)
+        conn.handle()
+        conn.send(offer, "destroy")  # no delete_id follows for a server's id
+    assert seen == [offer] * 3

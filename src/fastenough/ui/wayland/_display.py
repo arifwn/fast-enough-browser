@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from ._clipboard import Clipboard
 from ._connection import DISPLAY_ID, Connection
 from ._protocol import INTERFACES
 from ._seat import Seat
@@ -36,6 +37,7 @@ _DESIRED_VERSIONS: dict[str, int] = {
     "wp_fractional_scale_manager_v1": 1,
     "wp_cursor_shape_manager_v1": 2,
     "zxdg_decoration_manager_v1": 1,
+    "wl_data_device_manager": 3,
 }
 
 
@@ -106,6 +108,8 @@ class Display:
         )
         self.seat = Seat(self)
         conn.set_handler(self.seat_oid, self.seat._on_seat_event)
+        manager, _ = self._bind_optional("wl_data_device_manager")
+        self.clipboard = Clipboard(self, manager)
 
         # Roundtrip to collect wl_shm.format, wl_seat.capabilities and wl_output.scale.
         conn.roundtrip()
@@ -296,6 +300,7 @@ class Display:
     ) -> None:
         self.connection.attach(loop, on_error=on_error)
         self.seat.set_loop(loop)
+        self.clipboard.set_loop(loop)
 
     def handle(self) -> int:
         return self.connection.handle()
@@ -309,6 +314,7 @@ class Display:
         self._closed = True
         for win in list(self._windows):
             win.close()
+        self.clipboard.close()
         self.seat.close()
         if not self.connection.closed:
             if self.cursor_shape_manager_oid is not None:

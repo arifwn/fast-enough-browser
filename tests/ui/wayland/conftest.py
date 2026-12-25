@@ -50,6 +50,7 @@ DEFAULT_GLOBALS: tuple[GlobalSpec, ...] = (
     GlobalSpec(6, "wp_viewporter", 1),
     GlobalSpec(7, "wp_fractional_scale_manager_v1", 1),
     GlobalSpec(8, "wp_cursor_shape_manager_v1", 2),
+    GlobalSpec(9, "wl_data_device_manager", 3),
 )
 
 
@@ -72,6 +73,14 @@ class FakeCompositor:
         self._buf = bytearray()
         self._fds: deque[int] = deque()
         self._next_server_id = 0xFF000000
+        self._free_server_ids: list[int] = []
+        # The clipboard: the seat's data device, what each source offers, who
+        # answers for each offer, and the source that is the selection.
+        self.data_device = 0
+        self.sources: dict[int, list[str]] = {}
+        self.offers: dict[int, Any] = {}
+        self.selection_source = 0
+        self.serials: list[int] = []  # of each set_selection
         self._lock = threading.Lock()
         self._stop = False
         self._thread: threading.Thread | None = None
@@ -86,8 +95,11 @@ class FakeCompositor:
         self._opened_fds: list[int] = []
 
     def allocate_server_id(self, interface_name: str, version: int = 1) -> int:
-        oid = self._next_server_id
-        self._next_server_id += 1
+        if self._free_server_ids:  # as libwayland does, at once
+            oid = self._free_server_ids.pop()
+        else:
+            oid = self._next_server_id
+            self._next_server_id += 1
         self.objects[oid] = (INTERFACES[interface_name], version)
         return oid
 
@@ -160,9 +172,12 @@ class FakeCompositor:
             req = RecordedRequest(oid, iface.name, msg.name, args, raw_fds)
             self.requests.append(req)
             self._handle_builtin(oid, iface, version, msg.name, args)
+            if self.auto_reply:
+                self._handle_data(req)
             if msg.is_destructor:
                 self.objects.pop(oid, None)
-                if self.auto_reply:
+                # libwayland sends delete_id for the client's ids only.
+                if self.auto_reply and oid < 0xFF000000:
                     self.send_event(1, "delete_id", oid)
             if self.on_request is not None:
                 self.on_request(self, req)
@@ -209,6 +224,48 @@ class FakeCompositor:
             for arg, val in zip(msg.args, args, strict=True):
                 if arg.type == "new_id" and arg.interface is not None:
                     self.objects[val] = (INTERFACES[arg.interface], version)
+
+    def offer_selection(self, mime_types: Sequence[str], owner: Any) -> int:
+        """Announce a selection. ``owner`` is a source of the client, or a
+        callable ``(mime_type, fd)`` that stands for another client."""
+        offer = self.allocate_server_id("wl_data_offer", 3)
+        self.offers[offer] = owner
+        self.send_event(self.data_device, "data_offer", offer)
+        for mime_type in mime_types:
+            self.send_event(offer, "offer", mime_type)
+        self.send_event(self.data_device, "selection", offer)
+        return offer
+
+    def _handle_data(self, request: RecordedRequest) -> None:
+        name, args = request.name, request.args
+        if name == "get_data_device":
+            self.data_device = args[0]
+        elif name == "create_data_source":
+            self.sources[args[0]] = []
+        elif request.interface == "wl_data_source" and name == "offer":
+            self.sources[request.oid].append(args[0])
+        elif request.interface == "wl_data_source" and name == "destroy":
+            self.sources.pop(request.oid, None)
+        elif name == "set_selection":
+            source, serial = args
+            self.serials.append(serial)
+            old, self.selection_source = self.selection_source, source
+            if old in self.sources:
+                self.send_event(old, "cancelled")
+            self.offer_selection(self.sources[source], source)
+        elif request.interface == "wl_data_offer" and name == "destroy":
+            self.offers.pop(request.oid, None)
+            self._free_server_ids.append(request.oid)
+        elif request.interface == "wl_data_offer" and name == "receive":
+            mime_type, fd = args[0], request.fds[0]
+            self._opened_fds.remove(fd)  # passed on or closed here
+            owner = self.offers.get(request.oid)
+            if callable(owner):
+                owner(mime_type, fd)
+                return
+            if owner in self.sources:
+                self.send_event(owner, "send", mime_type, fd, fds=(fd,))
+            os.close(fd)
 
     @contextlib.contextmanager
     def serving(self):

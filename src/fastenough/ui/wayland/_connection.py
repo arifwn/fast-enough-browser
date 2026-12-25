@@ -511,9 +511,13 @@ class Connection:
                         raise ProtocolError(
                             f"server-created new_id {val:#x} out of server range"
                         )
-                    if val in self._objects or val in self._zombies:
+                    if val in self._objects:
                         self.close()
                         raise ProtocolError(f"duplicate server object id {val:#x}")
+                    # A server gets no delete_id from us: once it has seen our
+                    # destructor it uses the id again, so a new object takes
+                    # the place of the zombie.
+                    self._zombies.pop(val, None)
                     self._objects[val] = _ObjectEntry(
                         val, INTERFACES[arg.interface], entry.version
                     )

@@ -142,6 +142,9 @@ class Seat:
 
         self._kb_focus_surface_oid: int | None = None
         self._last_kb_enter_serial: int | None = None
+        # The serial of the latest keyboard or pointer input: what a request
+        # like ``wl_data_device.set_selection`` has to name.
+        self.input_serial: int | None = None
         self._mods_depressed = 0
         self._mods_latched = 0
         self._mods_locked = 0
@@ -296,6 +299,7 @@ class Seat:
             self._pending_motion_time = time_ms
         elif event == "button":
             serial, time_ms, button, state = args
+            self.input_serial = serial
             self._pending_buttons.append(
                 PointerButton(serial, time_ms, button, state == 1)
             )
@@ -475,6 +479,7 @@ class Seat:
             self._cancel_repeat()
             self._kb_focus_surface_oid = surface_oid
             self._last_kb_enter_serial = serial
+            self.input_serial = serial
             count = len(keys_bytes) // 4
             keys = struct.unpack(f"={count}I", keys_bytes) if count else ()
             if self.on_keyboard_enter is not None:
@@ -492,6 +497,8 @@ class Seat:
                 self.on_keyboard_leave(surface_oid)
         elif event == "key":
             serial, time_ms, key, state = args
+            if state != 2:  # a compositor's repeat is not a new event
+                self.input_serial = serial
             if state == 1:
                 self._emit_key_event(serial, time_ms, key, 1)
                 self._schedule_repeat(key, serial, time_ms)
