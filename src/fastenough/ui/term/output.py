@@ -12,6 +12,7 @@ terminal.
 from __future__ import annotations
 
 import atexit
+import base64
 import contextlib
 import os
 import select
@@ -31,11 +32,13 @@ from .graphics import Graphics, Picture
 
 __all__ = [
     "DEPTHS",
+    "MAX_COPY",
     "PLAIN",
     "Frame",
     "PosixMode",
     "Screen",
     "Style",
+    "clean_text",
     "graphemes",
     "sgr",
 ]
@@ -45,6 +48,8 @@ MAX_ROWS = 1000
 MAX_COLUMNS = 2000
 # A terminal that takes nothing for this long is given up on.
 WRITE_TIMEOUT = 5.0
+# The most bytes of text that are copied to the clipboard.
+MAX_COPY = 100_000
 # Code points kept in one cell: a page can stack combining marks without end.
 _MAX_CLUSTER = 32
 
@@ -380,6 +385,17 @@ def write_all(fd: int, data: bytes, timeout: float = WRITE_TIMEOUT) -> None:
         os.set_blocking(fd, blocking)
 
 
+def clean_text(text: str) -> str:
+    """``text`` to be copied or pasted: line ends as ``"\\n"``, and no control
+    characters but those and tabs."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return "".join(
+        ch
+        for ch in text
+        if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Cs")
+    )
+
+
 class Screen:
     """The alternate screen of a terminal in raw mode.
 
@@ -438,6 +454,9 @@ class Screen:
         self.cursor_color = cursor_color
         # What the cursor's colour was set to; None is the terminal's own.
         self._cursor_rgb: tuple[int, int, int] | None = None
+        # The Linux console and dumb terminals have no OSC 52.
+        self._clipboard = os.environ.get("TERM") not in ("linux", "dumb")
+        self._tmux = bool(os.environ.get("TMUX"))
 
     def size(self) -> tuple[int, int]:
         """The terminal's ``(rows, columns)``; 24 by 80 when it does not say."""
@@ -590,6 +609,36 @@ class Screen:
         self.invalidate()
         if self.on_repaint is not None:
             self.on_repaint()
+
+    # The clipboard.
+
+    def copy(self, text: str) -> bool:
+        """Ask the terminal to put ``text`` on the clipboard (``OSC 52``).
+
+        The text is cleaned with :func:`clean_text` and cut to
+        :data:`MAX_COPY` bytes. ``False`` when nothing was written: there is
+        no text, no terminal, or one without a clipboard. A terminal does not
+        answer, so ``True`` does not say that it obeyed.
+        """
+        if not (self.active and self._clipboard and os.isatty(self.out_fd)):
+            return False
+        data = clean_text(text).encode("utf-8")[:MAX_COPY]
+        # The cut may leave part of a character.
+        data = data.decode("utf-8", "ignore").encode("utf-8")
+        if not data:
+            return False
+        sequence = b"\x1b]52;c;" + base64.b64encode(data) + b"\x1b\\"
+        if self._tmux:
+            # tmux takes the plain form only with "set-clipboard on", and
+            # passes the wrapped one on only with "allow-passthrough on".
+            doubled = sequence.replace(b"\x1b", b"\x1b\x1b")
+            sequence += b"\x1bPtmux;" + doubled + b"\x1b\\"
+        try:
+            self._write_bytes(sequence)
+        except TimeoutError:
+            self._stalled()
+            return False
+        return True
 
     # Drawing.
 

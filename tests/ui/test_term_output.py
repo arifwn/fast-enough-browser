@@ -1,14 +1,26 @@
 """Frames and the screen, checked through a pseudo-terminal."""
 
+import base64
 import os
+import re
 import signal
 import subprocess
 import sys
 import textwrap
+import threading
 
 import pytest
 
-from fastenough.ui.term.output import PLAIN, Frame, Screen, Style, graphemes, sgr
+from fastenough.ui.term.output import (
+    MAX_COPY,
+    PLAIN,
+    Frame,
+    PosixMode,
+    Screen,
+    Style,
+    graphemes,
+    sgr,
+)
 
 
 def test_graphemes():
@@ -247,3 +259,76 @@ def test_signals(pty, child):
     pty.read_until(b"\x1b[?1049l", start=end)
     assert child.wait(timeout=10) == 0
     assert pty.attributes() == before
+
+
+def _copied(data):
+    payloads = re.findall(rb"\x1b\]52;c;([A-Za-z0-9+/=]*)\x1b\\", data)
+    return [base64.b64decode(p).decode() for p in payloads]
+
+
+def test_copy_writes_osc_52_of_cleaned_text(pty, monkeypatch):
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.delenv("TMUX", raising=False)
+    with Screen(pty.slave) as screen:
+        pty.read()
+        assert screen.copy("a\r\nb\tc\x1b]0;x\x07\x9b\udcff d")
+        out = pty.read()
+        assert _copied(out) == ["a\nb\tc]0;x d"]
+        assert out.startswith(b"\x1b]52;c;")
+        assert b"Ptmux" not in out
+        mark = len(pty.data)
+        assert not screen.copy("\x00\x1b")
+        pty.read()
+        assert len(pty.data) == mark
+
+
+def test_copy_is_limited_to_whole_characters(pty, monkeypatch):
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.delenv("TMUX", raising=False)
+    with Screen(pty.slave) as screen:
+        pty.read()
+        start = len(pty.data)
+        # More than the terminal's buffer holds: it has to be read meanwhile.
+        reader = threading.Thread(target=pty.read_until, args=(b"\x1b\\", 10, start))
+        reader.start()
+        assert screen.copy("x" + "é" * MAX_COPY)
+        reader.join()
+        (text,) = _copied(pty.data[start:])
+        assert text == "x" + "é" * ((MAX_COPY - 1) // 2)
+
+
+def test_copy_behind_tmux_is_also_wrapped(pty, monkeypatch):
+    monkeypatch.setenv("TERM", "screen")
+    monkeypatch.setenv("TMUX", "/tmp/sock,1,0")
+    with Screen(pty.slave) as screen:
+        pty.read()
+        assert screen.copy("hi")
+        assert pty.read() == (
+            b"\x1b]52;c;aGk=\x1b\\\x1bPtmux;\x1b\x1b]52;c;aGk=\x1b\x1b\\\x1b\\"
+        )
+
+
+@pytest.mark.parametrize("term", ["linux", "dumb"])
+def test_no_copy_without_a_clipboard(pty, monkeypatch, term):
+    monkeypatch.setenv("TERM", term)
+    with Screen(pty.slave) as screen:
+        pty.read()
+        assert not screen.copy("hi")
+    pty.read()
+    assert b"\x1b]52" not in pty.data
+
+
+def test_no_copy_outside_a_terminal(monkeypatch):
+    monkeypatch.setenv("TERM", "xterm")
+    read, write = os.pipe()
+    try:
+        screen = Screen(write, mode=PosixMode(write))
+        assert not screen.copy("hi")  # not entered
+        screen.active = True
+        assert not screen.copy("hi")  # not a terminal
+        os.set_blocking(read, False)
+        with pytest.raises(BlockingIOError):
+            os.read(read, 1)
+    finally:
+        os.close(read)
+        os.close(write)

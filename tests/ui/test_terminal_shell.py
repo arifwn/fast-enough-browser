@@ -1,5 +1,6 @@
 """The terminal shell, run on a pseudo-terminal against local pages."""
 
+import base64
 import os
 import re
 import signal
@@ -17,6 +18,7 @@ _SEQUENCE = re.compile(
     r"\x1b(?:\[([0-9;?<>=]*)[ $]?([@-~])|[_P\]].*?(?:\x1b\\|\x07))|([^\x1b]+)",
     re.DOTALL,
 )
+_COPIED = re.compile(rb"\x1b\]52;c;([A-Za-z0-9+/=]*)\x1b\\")
 
 
 class Terminal:
@@ -88,6 +90,17 @@ class Terminal:
             time.sleep(0.05)
             self.pty.read()
 
+    def copied(self, key):
+        """The text ``key`` copies."""
+        mark = len(self.pty.data)
+        self.keys(key)
+        self.pty.read_until(b"\x1b]52;c;", start=mark)
+        deadline = time.monotonic() + 5
+        while not (found := _COPIED.search(self.pty.data, mark)):
+            self.pty.read()
+            assert time.monotonic() < deadline
+        return base64.b64decode(found[1]).decode()
+
     def resize(self, rows, columns):
         self.pty.resize(rows, columns)
         self.child.send_signal(signal.SIGWINCH)
@@ -105,6 +118,7 @@ class Terminal:
 
 
 ENTER, TAB, ESCAPE, BACKSPACE = "\r", "\t", "\x1b", "\x7f"
+CTRL_Y = "\x19"
 PAGE_DOWN, END, HOME, FORWARD = "\x1b[6~", "\x1b[F", "\x1b[H", "\x1b[1;3C"
 
 
@@ -274,3 +288,50 @@ def test_sigterm_restores_the_terminal(terminal, pages):
         shell.pty.read()
         assert time.monotonic() < deadline
     assert shell.pty.attributes() == shell.before
+
+
+def test_copy_the_link_and_the_page(terminal, pages):
+    shell = terminal(str(pages / "a.html"))
+    shell.wait("onward")
+    page, link = (pages / "a.html").as_uri(), (pages / "b.html").as_uri()
+    assert shell.copied("y") == page
+    shell.wait("copied the page's address")
+    shell.keys(TAB)
+    assert shell.copied("y") == link
+    shell.wait("copied the link's address")
+    assert shell.copied("Y") == page
+    shell.keys(CTRL_Y)
+    shell.wait("no text field")
+    shell.keys(ESCAPE)
+    screen = shell.wait("onward").split("\n")
+    row = next(n for n, line in enumerate(screen) if "onward" in line)
+    column = screen[row].index("onward") + 1
+    shell.keys(f"\x1b[<35;{column + 1};{row + 1}M")
+    shell.wait("b.html")
+    assert shell.copied("y") == link
+    shell.quit()
+
+
+def test_copy_a_field_and_type_the_keys_in_it(terminal, tmp_path):
+    (tmp_path / "f.html").write_text(
+        "<title>Fields</title><p><input><p><input type=password>"
+    )
+    shell = terminal(str(tmp_path / "f.html"))
+    shell.wait("Fields")
+    shell.keys(TAB, CTRL_Y)
+    shell.wait("nothing to copy")
+    shell.keys("yY", "\x0c", "yY", ESCAPE)
+    time.sleep(0.2)  # a lone Escape is told from a sequence by waiting
+    shell.pty.read()
+    assert b"\x1b]52;" not in shell.pty.data
+    assert shell.copied(CTRL_Y) == "yY"
+    shell.wait("copied the field's text")
+    shell.keys(TAB, "secret", CTRL_Y)
+    shell.wait("a password is not copied")
+    shell.keys(TAB, ESCAPE)
+    time.sleep(0.2)
+    mark = len(shell.pty.data)
+    shell.keys("/", "yY", ENTER)
+    shell.wait("not found")
+    assert b"\x1b]52;" not in shell.pty.data[mark:]
+    shell.quit()

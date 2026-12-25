@@ -32,7 +32,7 @@ from ..loop import EventLoop, Timer
 from .capabilities import Capabilities
 from .graphics import PROTOCOLS, Picture, pixel_page
 from .input import Event, KeyEvent, Modifiers, MouseEvent, PasteEvent, ResizeEvent
-from .output import Frame, Screen, Style
+from .output import MAX_COPY, Frame, Screen, Style, clean_text
 from .widgets import (
     BAR,
     PAGE_BACKGROUND,
@@ -73,6 +73,12 @@ HELP = (
     "  /               find in the page",
     "  n, N            the next and the previous match",
     "  Escape          end the search",
+    "",
+    "Copy and paste",
+    "  y               copy the link's address, or else the page's",
+    "  Y               copy the page's address",
+    "  Ctrl+Y          copy the text of the focused field",
+    "  Shift+drag      select text with the terminal",
     "",
     "Other",
     "  p               show the page as pixels (terminals with images)",
@@ -580,15 +586,19 @@ class TerminalBrowser:
             frame.put(row, 0, "/")
             return self.finder.draw(frame, row, 1, frame.columns - 1)
         status = self.status
-        link = self._hover
-        if link is None and self._focus is not None:
-            link = self._focus["link"]
         line = StatusLine()
+        link = self._link()
         line.progress = status.progress
         line.url = status.url if status.progress else (link or "")
         line.message = self.message or ("" if line.url else self.title)
         line.draw(frame, row, 0, frame.columns)
         return None
+
+    def _link(self) -> str | None:
+        """The hovered or else the focused link's URL."""
+        if self._hover is None and self._focus is not None:
+            return self._focus["link"]
+        return self._hover
 
     def _draw_page(self, frame: Frame) -> tuple[int, int] | None:
         rows, columns = self._area()
@@ -710,6 +720,8 @@ class TerminalBrowser:
                     self._navigate(self.navigator.stop)
                 else:
                     self.message = "press q to quit"
+            elif name == "y":
+                self._copy_field()
             elif name == "z":
                 self.screen.suspend()
             return
@@ -777,6 +789,12 @@ class TerminalBrowser:
             self._navigate(self.navigator.reload)
         elif name == "backspace":
             self._navigate(self.navigator.back)
+        elif name in ("y", "Y"):
+            link = None if name == "Y" or shift else self._link()
+            if link is None:
+                self._copy(self.location, "the page's address")
+            else:
+                self._copy(link, "the link's address")
         elif self.page is None:
             return
         elif name in ("n", "N"):
@@ -816,6 +834,26 @@ class TerminalBrowser:
                 self._find("")
             elif self._focus is not None:
                 self._react(self.page.key, "Escape")
+
+    def _copy_field(self) -> None:
+        focus = self._focus
+        if focus is None or focus["value"] is None:
+            self.message = "no text field has the focus"
+        elif focus["type"] == "password":
+            self.message = "a password is not copied"
+        else:
+            self._copy(focus["value"], "the field's text")
+
+    def _copy(self, text: str, what: str) -> None:
+        text = clean_text(text)
+        if not text:
+            self.message = "nothing to copy"
+        elif not self.screen.copy(text):
+            self.message = "this terminal has no clipboard"
+        elif len(text.encode("utf-8")) > MAX_COPY:
+            self.message = f"copied the first {MAX_COPY // 1000} KB of {what}"
+        else:
+            self.message = f"copied {what}"
 
     def _activate_key(self, key: str) -> bool:
         """Give the focused element ``key``; whether it used it."""
