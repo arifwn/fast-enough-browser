@@ -16,25 +16,47 @@ def probe() -> str | None:
     return None
 
 
-def _pages(no_sandbox: bool, color_scheme: str):
+def _pages(no_sandbox: bool, color_scheme: str, fonts: str = "system"):
     """The navigator's page factory, given the page's progress callback.
 
     The one place that chooses where pages run. ``pages(progress)`` returns
     the factory and, when web pages must be refused, the reason: pages run in
     a locked engine process when the sandbox is sufficient here, in this
     process otherwise, where only local pages open unless ``--no-sandbox``.
+    With ``fonts="system"`` pixel frames use the installed fonts; text mode
+    measures in cells either way.
     """
+    system = fonts == "system"
 
     def pages(progress):
         from fastenough.driver import InProcessPages
 
+        def here():
+            options = {"progress": progress, "color_scheme": color_scheme}
+            if system:
+                from fastenough.renderer import SystemFontSource
+
+                options["fonts"] = SystemFontSource()
+            return InProcessPages(**options)
+
         if no_sandbox:
-            return InProcessPages(progress=progress, color_scheme=color_scheme), None
+            return here(), None
         from ..dump import _sandbox_pages
 
-        sandbox, why = _sandbox_pages(progress=progress, color_scheme=color_scheme)
+        # Indexing the fonts reports progress while the browser that asked
+        # is still being made: pass reports on only once the factory exists.
+        ready = False
+
+        def relay(event):
+            if ready:
+                progress(event)
+
+        sandbox, why = _sandbox_pages(
+            progress=relay, color_scheme=color_scheme, fonts=system
+        )
+        ready = True
         if sandbox is None:
-            return InProcessPages(progress=progress, color_scheme=color_scheme), why
+            return here(), why
         return sandbox, None
 
     return pages
@@ -46,11 +68,13 @@ def run(
     no_sandbox: bool = False,
     color_scheme: str = "light",
     colors: str = "page",
+    fonts: str = "system",
 ) -> int:
     """Browse in this terminal until the user quits.
 
     ``color_scheme`` is ``"light"``, ``"dark"`` or ``"terminal"`` (dark when
-    the terminal's background is), ``colors`` ``"page"`` or ``"terminal"``.
+    the terminal's background is), ``colors`` ``"page"`` or ``"terminal"``,
+    ``fonts`` ``"system"`` or ``"bitmap"`` (for pixel mode).
     """
     from .. import ShellStartupError
     from ..loop import EventLoop
@@ -83,7 +107,7 @@ def run(
             screen,
             loop,
             abilities,
-            _pages(no_sandbox, color_scheme),
+            _pages(no_sandbox, color_scheme, fonts),
             no_sandbox=no_sandbox,
             color_scheme=color_scheme,
             colors=colors,

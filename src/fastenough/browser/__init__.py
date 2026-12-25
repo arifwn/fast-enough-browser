@@ -104,7 +104,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--fonts",
         choices=("system", "bitmap"),
-        help="--screenshot: the installed fonts (default) or the built-in bitmap font",
+        help="--screenshot and the terminal browser's pixel mode: the installed "
+        "fonts (default) or the built-in bitmap font",
     )
     parser.add_argument(
         "--no-sandbox",
@@ -126,11 +127,13 @@ def main(argv: list[str] | None = None) -> int:
     headless = args.dump or args.screenshot is not None
     for flags, wanted, applies in (
         (("columns", "color", "images"), "--dump", args.dump),
-        (("width", "height", "full_page", "fonts"), "--screenshot", args.screenshot),
+        (("width", "height", "full_page"), "--screenshot", args.screenshot),
     ):
         for flag in flags:
             if not applies and getattr(args, flag) not in (None, False):
                 parser.error(f"--{flag.replace('_', '-')} needs {wanted}")
+    if args.dump and args.fonts is not None:
+        parser.error("--fonts is for --screenshot and the terminal browser")
     if headless:
         if args.url is None:
             parser.error("--dump and --screenshot need a URL")
@@ -167,6 +170,8 @@ def main(argv: list[str] | None = None) -> int:
             options["color_scheme"] = args.color_scheme
         if args.colors == "terminal":
             options["colors"] = args.colors
+        if args.fonts == "bitmap":
+            options["fonts"] = args.fonts
         return ui.launch(args.url, args.shell, **options)
     except ui.ShellUnavailableError as exc:
         parser.exit(2, f"{parser.prog}: error: {exc}\n")

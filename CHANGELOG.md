@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `fastenough --screenshot` draws text with the installed TrueType and OpenType fonts by default; `--fonts bitmap` gives the built-in bitmap font as before.
+- `fastenough --screenshot` and the terminal browser's pixel mode (`p`) draw text with the installed TrueType and OpenType fonts by default; `--fonts bitmap` gives the built-in bitmap font as before.
 
 ## [0.6.0] - 2026-12-25
 

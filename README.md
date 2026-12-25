@@ -37,6 +37,19 @@ fbrowse --dump https://example.com/                     # the page as text, with
 fbrowse --screenshot wiki.png --width 1280 https://en.wikipedia.org/
 ```
 
+### Pixel mode
+
+Press `p` in the browser to switch between text and pixels. In pixel mode the page is drawn as a picture, the way a desktop browser draws it, with the installed fonts, and sent to the terminal as an image; the address and status bars stay text. Press `p` again to go back to text.
+
+It needs a terminal that shows images: the kitty graphics protocol (kitty, Ghostty, WezTerm, Konsole), iTerm2's (iTerm2, WezTerm) or sixel (foot, Windows Terminal, mlterm, xterm started as `xterm -ti vt340`). `fbrowse` asks the terminal what it supports when it starts; where it finds none, or inside tmux and GNU screen, `p` says "this terminal shows no images", and images are drawn with coloured block characters instead.
+
+```sh
+fbrowse https://en.wikipedia.org/            # then press p
+fbrowse --fonts bitmap https://example.com/  # pixel mode with the built-in bitmap font
+```
+
+The picture is scaled so that 16 pixels of the page fill one row of text, so a terminal with a larger font shows a larger page. In text mode those terminals already show the page's images as real images, between the text.
+
 ### More on the terminal browser
 
 ```sh

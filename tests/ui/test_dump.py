@@ -253,7 +253,6 @@ def test_screenshot_that_cannot_be_written(capsys, page, tmp_path):
         ["--dump", "--shell", "terminal", "x"],
         ["--dump", "--columns", "0", "x"],
         ["--dump", "--fonts", "system", "x"],
-        ["--fonts", "bitmap", "x"],
         ["--screenshot", "f", "--fonts", "truetype", "x"],
     ],
 )
@@ -389,3 +388,29 @@ def test_dump_a_coloured_footer_is_not_the_canvas(capsys, tmp_path, colors):
     _, out, _ = browse(capsys, *arguments, str(path))
     assert "48;2;192;0;0" in out
     assert ("48;2;18;18;18" in out) == (colors == "page")
+
+
+def test_the_terminal_shell_pages_get_the_fonts(monkeypatch):
+    from fastenough.ui.shells import terminal
+
+    def options(fonts, no_sandbox):
+        made = {}
+        if no_sandbox:
+            from fastenough import driver
+
+            monkeypatch.setattr(
+                driver, "InProcessPages", lambda **kw: made.update(kw) or "here"
+            )
+        else:
+            from fastenough.ui import dump
+
+            monkeypatch.setattr(
+                dump, "_sandbox_pages", lambda **kw: (made.update(kw) or "sb", "")
+            )
+        terminal._pages(no_sandbox, "light", fonts)(None)
+        return made
+
+    assert options("system", False)["fonts"] is True
+    assert options("bitmap", False)["fonts"] is False
+    assert "fonts" in options("system", True)
+    assert "fonts" not in options("bitmap", True)

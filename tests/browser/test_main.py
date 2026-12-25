@@ -96,3 +96,14 @@ def test_color_options_are_passed_only_when_set(monkeypatch):
         {"color_scheme": "terminal", "colors": "terminal"},
         {"color_scheme": "dark"},
     ]
+
+
+def test_the_bitmap_font_is_passed_only_when_asked(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        ui, "launch", lambda url=None, name=None, **options: calls.append(options) or 0
+    )
+    monkeypatch.delenv("FASTENOUGH_COLOR_SCHEME", raising=False)
+    browser.main(["--fonts", "system"])
+    browser.main(["--fonts", "bitmap"])
+    assert calls == [{}, {"fonts": "bitmap"}]
