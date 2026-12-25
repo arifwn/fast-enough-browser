@@ -18,6 +18,8 @@ from .input import Event, KeyEvent, Modifiers, MouseEvent, PasteEvent
 from .output import PLAIN, Frame, Style, graphemes
 
 __all__ = [
+    "PAGE_BACKGROUND",
+    "PAGE_TEXT",
     "HelpScreen",
     "LineEditor",
     "PopupList",
@@ -84,14 +86,33 @@ def text_cells(text: str, style: Style = PLAIN) -> list[tuple[str, Style]]:
     return cells
 
 
-def grid_cells(row: Iterable[Cell]) -> list[tuple[str, Style]]:
-    """A row of the renderer's ``TextGrid`` as cells for a :class:`ScrollView`."""
+# What a page shows where it sets no colour, as in a browser: the renderer's
+# text mode leaves white backgrounds and black text unset (``None``).
+PAGE_BACKGROUND = (255, 255, 255)
+PAGE_TEXT = (0, 0, 0)
+
+
+def grid_cells(
+    row: Iterable[Cell], *, page_colors: bool = True
+) -> list[tuple[str, Style]]:
+    """A row of the renderer's ``TextGrid`` as cells for a :class:`ScrollView`.
+
+    With ``page_colors`` an unset background is white and unset text black,
+    as the page would be drawn in a browser, whatever the terminal's own
+    colours; without it they stay the terminal's.
+    """
     styles: dict[tuple, Style] = {}
     cells = []
     for cell in row:
+        fg, bg = cell.fg, cell.bg
+        if page_colors:
+            if fg is None:
+                fg = PAGE_TEXT
+            if bg is None:
+                bg = PAGE_BACKGROUND
         key = (
-            cell.fg,
-            cell.bg,
+            fg,
+            bg,
             cell.bold,
             cell.italic,
             cell.underline,
@@ -101,8 +122,8 @@ def grid_cells(row: Iterable[Cell]) -> list[tuple[str, Style]]:
         style = styles.get(key)
         if style is None:
             style = styles[key] = Style(
-                fg=cell.fg,
-                bg=cell.bg,
+                fg=fg,
+                bg=bg,
                 bold=cell.bold,
                 italic=cell.italic,
                 underline=cell.underline,

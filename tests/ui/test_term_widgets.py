@@ -233,12 +233,22 @@ def test_scroll_view_sideways_cuts_wide_characters():
 
 def test_grid_cells_from_the_renderer():
     row = [Cell("a", fg=(1, 2, 3), bold=True), Cell("\x1b"), Cell(""), Cell("z")]
-    cells = grid_cells(row)
+    cells = grid_cells(row, page_colors=False)
     assert cells[0] == ("a", Style(fg=(1, 2, 3), bold=True))
     frame = Frame(1, 4)
     frame.blit(0, 0, cells, 4)
     assert frame.text(0) == "a\ufffd z"
     assert cells[3] == ("z", PLAIN)
+
+
+def test_grid_cells_draw_unset_colours_as_a_browser_does():
+    # Text mode leaves white backgrounds and black text unset; on a dark
+    # terminal they must not become the terminal's colours.
+    row = [Cell("a"), Cell("b", fg=(200, 0, 0)), Cell("c", bg=(0, 0, 80))]
+    cells = grid_cells(row)
+    assert cells[0] == ("a", Style(fg=(0, 0, 0), bg=(255, 255, 255)))
+    assert cells[1] == ("b", Style(fg=(200, 0, 0), bg=(255, 255, 255)))
+    assert cells[2] == ("c", Style(fg=(0, 0, 0), bg=(0, 0, 80)))
 
 
 def test_popup_list():

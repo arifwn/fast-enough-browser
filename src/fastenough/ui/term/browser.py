@@ -34,6 +34,7 @@ from .graphics import PROTOCOLS, Picture, pixel_page
 from .input import Event, KeyEvent, Modifiers, MouseEvent, PasteEvent, ResizeEvent
 from .output import Frame, Screen, Style
 from .widgets import (
+    PAGE_BACKGROUND,
     HelpScreen,
     LineEditor,
     PopupList,
@@ -170,6 +171,7 @@ class TerminalBrowser:
         # What the page looked like last: cells data or the pixel picture.
         self._data: dict[str, Any] | None = None
         self._grid: list[list[tuple[str, Style]]] = []
+        self._canvas = Style(bg=PAGE_BACKGROUND)
         self._pictures: list[Picture] = []
         self._images: dict[int, Image] = {}
         self._caret: list[int] | None = None
@@ -450,7 +452,12 @@ class TerminalBrowser:
             return
         self._data = data
         self._notice = ()
-        self._grid = [grid_cells(row) for row in TextGrid.from_data(data).rows]
+        rows = TextGrid.from_data(data).rows
+        self._grid = [grid_cells(row) for row in rows]
+        # Below the page's last row the canvas goes on: the renderer pads every
+        # row with it, so the last row's last cell has its colour.
+        canvas = rows[-1][-1].bg if rows and rows[-1] else None
+        self._canvas = Style(bg=PAGE_BACKGROUND if canvas is None else canvas)
         self._top = data["scroll_row"]
         self._total = data["total_rows"]
         self._left = round(self.page.scroll_position()["scroll_x"] / 8.0)
@@ -589,6 +596,7 @@ class TerminalBrowser:
                 frame.put(number + 2, 2, safe_text(text))
             return None
         if not self.pixels:
+            frame.fill(1, 0, rows, columns, self._canvas)
             for number, cells in enumerate(self._grid[:rows]):
                 frame.blit(number + 1, 0, cells, columns, self._left)
             self._draw_bar(frame, rows)

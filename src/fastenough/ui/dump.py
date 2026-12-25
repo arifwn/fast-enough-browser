@@ -19,6 +19,7 @@ import shutil
 import sys
 import unicodedata
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, TextIO
 from urllib.parse import urlsplit
@@ -301,6 +302,8 @@ def _dump(
     if data["truncated"]:
         terminal.say("warning: the page is too large; the output is cut short")
     grid = TextGrid.from_data(data)
+    if depth != "none":
+        _page_colors(grid)
     if depth == "none":
         text = grid.to_string(references=True)
     else:
@@ -310,6 +313,22 @@ def _dump(
     # A terminal that cannot write a character gets a question mark.
     sys.stdout.write(text.encode(encoding, "replace").decode(encoding) + "\n")
     sys.stdout.flush()
+
+
+def _page_colors(grid: TextGrid) -> None:
+    """Draw unset colours as a browser would: white background, black text.
+
+    The renderer's text mode leaves those two unset, which on a dark terminal
+    would put the page's dark text on the terminal's dark background.
+    """
+    for row in grid.rows:
+        for index, cell in enumerate(row):
+            if cell.fg is None or cell.bg is None:
+                row[index] = replace(
+                    cell,
+                    fg=(0, 0, 0) if cell.fg is None else cell.fg,
+                    bg=(255, 255, 255) if cell.bg is None else cell.bg,
+                )
 
 
 def _screenshot(

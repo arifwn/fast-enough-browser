@@ -292,7 +292,9 @@ def main() -> NoReturn:
     host = _Host(0, 1)
     # Nothing but messages may be written to the pipe.
     sys.stdout = sys.stderr
-    logging.basicConfig(level=logging.WARNING, format="%(message)s")
+    # The logger's name goes first, so that the browser process can tell the
+    # page's ordinary failures (an image that did not load) from the rest.
+    logging.basicConfig(level=logging.WARNING, format="%(name)s\x1f%(message)s")
     try:
         message = host.receive()
         if message["type"] != "init":

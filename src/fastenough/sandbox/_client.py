@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import selectors
 import signal
 import subprocess
@@ -49,6 +50,7 @@ _LOG_LINE = 2000
 _CLOSE_WAIT = 2.0
 
 _LOG = logging.getLogger("fastenough.sandbox")
+_LOGGER_NAME = re.compile(r"fastenough(\.[a-z0-9_]{1,40}){1,5}")
 
 
 class EngineError(Exception):
@@ -329,7 +331,15 @@ class EngineProcess:
             self._log = bytearray(rest)
             self._logged += 1
             if self._logged <= _MAX_LOG_LINES:
-                _LOG.warning("%s", line[:_LOG_LINE].decode("utf-8", "replace"))
+                text = line[:_LOG_LINE].decode("utf-8", "replace")
+                name, mark, message = text.partition("\x1f")
+                # Logged again under the engine's own logger, so that a front
+                # end can tell a page's failed images (``fastenough.renderer``)
+                # from the rest; only ``fastenough.`` names are taken.
+                logger = _LOG
+                if mark and _LOGGER_NAME.fullmatch(name):
+                    logger = logging.getLogger(name)
+                logger.warning("%s", message if mark else text)
         del self._log[_LOG_LINE:]
 
     def _ended(self) -> None:
