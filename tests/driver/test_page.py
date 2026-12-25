@@ -401,6 +401,7 @@ def test_every_public_result_is_plain_data():
         "scroll_position": (),
         "restore_scroll": (0, 0),
         "go_to": (URL + "#a",),
+        "set_color_scheme": ("dark",),
     }
     public = {
         name
@@ -410,3 +411,39 @@ def test_every_public_result_is_plain_data():
     assert public == set(calls) == set(METHODS)
     for name, arguments in calls.items():
         checked(getattr(page, name)(*arguments))
+
+
+DARK_PAGE = (
+    "<style>:root{color-scheme: light dark}"
+    "@media (prefers-color-scheme: dark) {p::after {content: ' night'}}</style>"
+    "<p>day</p><input value=a>"
+)
+
+
+def _corner(page):
+    return page.frame_pixels(40, 200)["rgba"][-4:-1]
+
+
+def test_color_scheme_and_its_change():
+    page = session(DARK_PAGE)
+    assert _corner(page) == b"\xff\xff\xff"
+    assert "night" not in text_of(page)
+    page.focus_next()
+    page.text("bc")
+    assert page.set_color_scheme("light")["changed"] is False
+    reaction = checked(page.set_color_scheme("dark"))
+    assert reaction["changed"] is True
+    assert reaction["focus"]["value"] == "abc"
+    assert _corner(page) == b"\x12\x12\x12"
+    assert "day night" in text_of(page)
+    page.set_color_scheme("light")
+    assert _corner(page) == b"\xff\xff\xff"
+
+
+def test_color_scheme_is_checked():
+    with pytest.raises(ValueError, match="color_scheme"):
+        PageSession(URL, color_scheme="terminal")
+    with pytest.raises(ValueError, match=r"color_scheme|allowed"):
+        session("x").set_color_scheme("terminal")
+    with pytest.raises(ValueError, match="color_scheme"):
+        SandboxPages(color_scheme="blue")

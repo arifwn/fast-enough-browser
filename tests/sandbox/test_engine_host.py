@@ -73,6 +73,7 @@ def test_a_page_in_a_locked_process(engine):
         headers=[["Content-Type", "text/html"]],
         width=800.0,
         height=600.0,
+        color_scheme="light",
     )
     engine.send(type="body", data=b"<link rel=stylesheet href=a.css><p>he")
     engine.send(type="body", data=b"llo")
@@ -108,6 +109,7 @@ def test_cancel_ends_the_call_and_not_the_engine(engine):
         headers=[],
         width=800.0,
         height=600.0,
+        color_scheme="light",
     )
     engine.send(type="body", data=b"<p>x</p>" * 20000)
     engine.send(type="body_end")

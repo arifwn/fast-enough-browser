@@ -331,7 +331,7 @@ class SystemColor(Color):
 
     dark: Color | None = None
 
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         if other.__class__ is Color:
             return (self.r, self.g, self.b, self.alpha) == (
                 other.r,

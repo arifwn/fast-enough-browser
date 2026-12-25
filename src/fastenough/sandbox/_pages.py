@@ -83,6 +83,8 @@ for _name, _spec in METHODS.items():
 class SandboxPages:
     """Make :class:`SandboxPage` objects, the sandboxed ``InProcessPages``.
 
+    ``color_scheme`` (``"light"`` or ``"dark"``) is the user's preference for
+    the pages made from now on; the attribute may be changed.
     ``fonts`` turns on system fonts: ``True`` for the system's directories, or
     the directories to index. The index is built once, in this process.
     ``progress`` hears of the engine's work during every call and may raise
@@ -102,8 +104,14 @@ class SandboxPages:
         start_timeout: float = 30.0,
         cancel_grace: float = 5.0,
         memory_limit: int | None = DEFAULT_MEMORY_LIMIT,
+        color_scheme: str = "light",
         _command: Sequence[str] | None = None,
     ) -> None:
+        if color_scheme not in ("light", "dark"):
+            raise ValueError(
+                f'color_scheme must be "light" or "dark", got {color_scheme!r}'
+            )
+        self.color_scheme = color_scheme
         self._size = (float(width), float(height))
         if fonts:
             from fastenough.utils.fontfiles import FontIndex
@@ -169,6 +177,7 @@ class SandboxPages:
                     "headers": [[str(k), str(v)] for k, v in headers],
                     "width": self._size[0],
                     "height": self._size[1],
+                    "color_scheme": self.color_scheme,
                 }
             )
             chunks = (body,) if isinstance(body, (bytes, bytearray)) else body

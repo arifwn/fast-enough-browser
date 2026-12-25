@@ -212,6 +212,7 @@ class _Host:
             loader=self.load,
             width=message["width"],
             height=message["height"],
+            color_scheme=message["color_scheme"],
             fonts=self.fonts,
             progress=self.progress,
         )

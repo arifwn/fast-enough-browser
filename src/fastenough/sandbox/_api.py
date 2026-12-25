@@ -279,6 +279,7 @@ METHODS: dict[str, Method] = {
         ),
         FRAME_CELLS,
     ),
+    "set_color_scheme": Method((_p("scheme", Choice("light", "dark")),), REACTION),
     "scroll_position": Method((), _SCROLL),
     "restore_scroll": Method(_POINT, Null()),
     "go_to": Method((_p("url", _URL),), Null()),

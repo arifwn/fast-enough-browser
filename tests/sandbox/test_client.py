@@ -339,3 +339,27 @@ def test_a_page_with_a_url_of_megabytes():
         assert page.frame_cells(20)["links"][0][1] == url
     finally:
         pages.close()
+
+
+def test_the_color_scheme_reaches_the_engine():
+    html = (
+        b"<style>:root{color-scheme: light dark}</style>"
+        b"<picture><source media='(prefers-color-scheme: dark)' srcset=night.png>"
+        b"<img src=day.png></picture>"
+    )
+    pages = SandboxPages(color_scheme="dark")
+    try:
+        if not pages.report().sufficient:
+            pytest.skip("no sufficient lock here")
+        page = open_page(pages, html)
+        assert [r["url"] for r in page.subresources()] == ["http://h/night.png"]
+        frame = page.frame_pixels(40, 200)
+        assert frame["rgba"][-4:-1] == b"\x12\x12\x12"
+        assert page.set_color_scheme("light")["changed"]
+        assert page.frame_pixels(40, 200)["rgba"][-4:-1] == b"\xff\xff\xff"
+        # Pages made from now on take the factory's preference.
+        pages.color_scheme = "light"
+        second = open_page(pages, html)
+        assert [r["url"] for r in second.subresources()] == ["http://h/day.png"]
+    finally:
+        pages.close()

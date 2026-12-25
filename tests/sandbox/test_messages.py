@@ -161,6 +161,7 @@ FROM_EXAMPLES = [
 
 ARGUMENTS = {
     "frame_pixels": {"width": 1, "height": 1, "full_page": True},
+    "set_color_scheme": {"scheme": "dark"},
     "frame_cells": {"columns": 80, "rows": None, "graphics": True},
     "restore_scroll": {"x": 0, "y": 1.5},
     "go_to": {"url": "http://h/#a"},
@@ -187,6 +188,7 @@ TO_EXAMPLES = [
         "headers": [["Content-Type", "text/html"]],
         "width": 800.0,
         "height": 600.0,
+        "color_scheme": "dark",
     },
     {"type": "body", "data": b"<p>x"},
     {"type": "body_end"},

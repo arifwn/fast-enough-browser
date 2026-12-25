@@ -180,6 +180,7 @@ TO_ENGINE: dict[str, Check] = {
         headers=_HEADERS,
         width=Float(1.0, 1e6),
         height=Float(1.0, 1e6),
+        color_scheme=Choice("light", "dark"),
     ),
     "body": _message("body", data=Bytes(MAX_RESOURCE)),
     "body_end": _message("body_end"),

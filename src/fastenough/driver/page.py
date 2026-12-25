@@ -110,6 +110,12 @@ def _text_field(element: Any) -> bool:
     return _is_html(element, "input") and forms.control_type(element) in _TEXT_INPUTS
 
 
+def _check_scheme(scheme: str) -> str:
+    if scheme not in ("light", "dark"):
+        raise ValueError(f'color_scheme must be "light" or "dark", got {scheme!r}')
+    return scheme
+
+
 class PageSession:
     """A response, parsed and ready to be shown and used.
 
@@ -119,7 +125,8 @@ class PageSession:
     off, so ``<noscript>`` content shows; other text is shown as plain text and
     images as a page with one image. ``fonts`` turns on matched fonts.
     ``width`` and ``height`` are the viewport in CSS pixels until a frame sets
-    another.
+    another. ``color_scheme`` is the user's preference, ``"light"`` or
+    ``"dark"`` (``renderer.Page(color_scheme=)``).
     """
 
     def __init__(
@@ -134,7 +141,9 @@ class PageSession:
         height: float = 720.0,
         fonts: FontMatcher | FontSource | None = None,
         progress: Callable[[ProgressEvent], object] | None = None,
+        color_scheme: str = "light",
     ) -> None:
+        self._color_scheme = _check_scheme(color_scheme)
         self.url = url
         self.status = status
         self.headers = [(str(name), str(value)) for name, value in headers]
@@ -270,6 +279,7 @@ class PageSession:
                     loader=self._load,
                     fonts=self._fonts,
                     progress=self._progress,
+                    color_scheme=self._color_scheme,
                 )
             self._page = page
             self._grid = None
@@ -664,7 +674,11 @@ class PageSession:
             elif name == "video":
                 found.append((element.get_attribute("poster") or "", "image"))
         types = frozenset(t for d in BUILTIN_DECODERS for t in d.mime_types)
-        media = MediaContext(width=self._width, height=self._height)
+        media = MediaContext(
+            width=self._width,
+            height=self._height,
+            prefers_color_scheme=self._color_scheme,
+        )
         found += [(url, "image") for url in image_urls(self.document, media, types)]
         result: dict[str, str] = {}
         for href, kind in found:
@@ -674,6 +688,17 @@ class PageSession:
                 if not url.startswith("data:"):
                     result.setdefault(url, kind)
         return [{"url": url, "kind": kind} for url, kind in result.items()]
+
+    def set_color_scheme(self, scheme: str) -> dict[str, Any]:
+        """Change the user's preference, ``"light"`` or ``"dark"``, as when
+        the system switches. The next frame is laid out again from the same
+        document, so what was typed, focused and scrolled stays."""
+        scheme = _check_scheme(scheme)
+        changed = scheme != self._color_scheme
+        if changed:
+            self._color_scheme = scheme
+            self._dirty()
+        return self._reaction(changed=changed)
 
     def refresh(self) -> dict[str, Any] | None:
         """``<meta http-equiv=refresh>``: ``{"delay", "request"}``, or ``None``."""
