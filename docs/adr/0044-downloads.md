@@ -37,3 +37,13 @@ For a streamed body:
 ### Resuming
 
 `Session.open(request, offset=N, validator=V)` sends `Range: bytes=N-`, `If-Range: V` and `Accept-Encoding: identity`. A `206` whose `Content-Range` starts at N and reaches the end gives a stream with `offset == N`; a `200` gives `offset == 0` and the whole resource; anything else is a `NetworkError`. `stream.validator` is the strong `ETag`, else `Last-Modified`, and `None` when the body is decoded or the server says `Accept-Ranges: none`.
+
+### The download manager
+
+`driver.Downloads` is one object for the browser, in the browser process, importing `utils` and `net`. Each running download has its own thread (at most 4; more wait), and events reach the caller's `selectors` loop through a wake-up pipe, as the navigator's do. A separate object, not part of the navigator, because a download outlives the page and the tab that started it.
+
+- The navigator opens every document with `Session.open`, decides from the headers (the types it shows, `Content-Disposition: attachment`, a `download` request) and hands the stream over. No second request. `Navigator(downloads=)` still means the directory of its own saving, which remains for callers without a manager (`--dump`): read whole, then saved.
+- Files are written to `NAME.part` and given their name with `link`, which never replaces (where hard links are not possible, an exclusively made empty file is renamed over). No execute bit.
+- `retry` resumes with the range request above when the partial file and a validator are there; a `416` or a `200` starts over. A download answering a `POST` is not retried, as a form is not sent twice.
+- `<a download>` counts only for `data:` URLs and the document's origin, as in browsers. The page says so in its navigation request (`download`, optional in the sandbox's `REQUEST`), and the navigator checks the origin again after redirects.
+- A download not asked for by the user (a refresh, or `load(user=False)`) counts against 3 in a row for each tab. Chrome asks before "multiple downloads"; we refuse, as a prompt per tab is more interface than a backstop is worth while there are no scripts.

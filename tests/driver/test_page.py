@@ -526,3 +526,27 @@ def test_clear_field_empties_only_a_field_that_takes_input():
     assert reaction["focus"]["value"] == "old"
     page.update_elements([["l", "#focus", None]])
     assert not page.clear_field()["handled"]
+
+
+@pytest.mark.parametrize(
+    ("anchor", "download"),
+    [
+        ("<a href=f.zip download>go</a>", ""),
+        ("<a href=f.zip download='a.zip' target=_blank>go</a>", "a.zip"),
+        ("<a href=#here download>go</a>", ""),
+        ("<a href=HTTP://H:80/f download=x>go</a>", "x"),
+        ("<a href='data:,x' download>go</a>", ""),
+        ("<a href=https://h/f download>go</a>", None),  # another scheme,
+        ("<a href=http://h:8080/f download>go</a>", None),  # port
+        ("<a href=//other/f download>go</a>", None),  # and host
+        ("<a href=f.zip>go</a>", None),
+    ],
+)
+def test_the_download_attribute(factory, anchor, download):
+    page = session(anchor)
+    page.frame_cells(40, 5)
+    request = click(page, "go")["navigate"]
+    assert request.get("download") == download
+    if download is not None:
+        assert request["target"] is None
+        assert page.info()["url"] == URL

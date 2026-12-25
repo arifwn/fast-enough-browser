@@ -9,6 +9,8 @@ as a *navigation request*::
     {"method": "GET", "url": str, "body": bytes | None,
      "content_type": str | None, "referrer": str, "target": str | None}
 
+with ``"download": str`` too for a link with the ``download`` attribute.
+
 Coordinates are CSS pixels of the page (``cells=True`` takes columns and rows of
 the text grid). Every input method returns a *reaction*, see
 :meth:`PageSession._reaction`.
@@ -22,7 +24,7 @@ import re
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from typing import Any
-from urllib.parse import unquote, urldefrag
+from urllib.parse import unquote, urldefrag, urlsplit
 
 from fastenough import dom
 from fastenough.css.media import MediaContext
@@ -71,6 +73,7 @@ _TEXT_INPUTS = frozenset(
     ]
 )
 # The types ``maxlength`` applies to.
+_MAX_DOWNLOAD_NAME = 255
 _MAX_TARGET = 256
 _LIMITED = frozenset(["text", "search", "url", "tel", "email", "password"])
 _BUTTONS = frozenset({"submit", "reset", "button", "image"})
@@ -1281,6 +1284,24 @@ class PageSession:
         href = (element.get_attribute("href") or "").strip(_ASCII_WHITESPACE)
         return resolve_url(self.base_url, href)
 
+    def _may_download(self, url: str) -> bool:
+        """Whether the ``download`` attribute of a link to ``url`` counts: only
+        for a ``data:`` URL or one of the document's own origin."""
+        target, own = urlsplit(url), urlsplit(self.url)
+        scheme = target.scheme.lower()
+        if scheme == "data":
+            return True
+        default = {"http": 80, "https": 443}.get(scheme)
+        if default is None or own.scheme.lower() != scheme:
+            return False
+        try:
+            return (target.hostname, target.port or default) == (
+                own.hostname,
+                own.port or default,
+            )
+        except ValueError:  # a port that is not a number
+            return False
+
     def _request(
         self,
         method: str,
@@ -1469,7 +1490,13 @@ class PageSession:
         if element.namespace_uri != _HTML:
             return self._reaction(handled=False)
         if local in ("a", "area") and element.has_attribute("href"):
-            return self._follow(self._link_url(element), self._link_target(element))
+            url = self._link_url(element)
+            if element.has_attribute("download") and self._may_download(url):
+                request = self._request("GET", url)
+                name = element.get_attribute("download")[:_MAX_DOWNLOAD_NAME]
+                request["download"] = name.encode("utf-8", "replace").decode("utf-8")
+                return self._reaction(navigate=request)
+            return self._follow(url, self._link_target(element))
         if local == "label":
             control = self._labelled(element)
             if control is None or forms.is_disabled(control):

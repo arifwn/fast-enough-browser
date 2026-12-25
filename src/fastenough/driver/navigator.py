@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import html
 import os
-import re
 import threading
 import time
 from collections import deque
@@ -22,7 +21,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urldefrag, urlsplit
+from urllib.parse import urldefrag, urlsplit
 
 from fastenough.net import (
     Headers,
@@ -30,91 +29,33 @@ from fastenough.net import (
     RefusedError,
     Request,
     Response,
+    ResponseStream,
     Session,
 )
 from fastenough.utils.progress import ProgressCancelled, ProgressEvent
 from fastenough.utils.resource import mime_essence
 
+from .downloads import (
+    Downloads,
+    _numbered,
+    _referrer,
+    download_directory,
+    safe_filename,
+)
+
 __all__ = ["Navigator", "download_directory", "safe_filename"]
 
 _SHOWN = frozenset({"text/html", "application/xhtml+xml", "text/plain"})
-_MAX_NAME_BYTES = 200
+#: Downloads a tab may start without the user doing anything in between.
+MAX_AUTOMATIC_DOWNLOADS = 3
 # Where a page that is not a local file may send the browser.
 _FROM_THE_WEB = frozenset({"http", "https", "data", "about"})
-_DISPOSITION_NAME = re.compile(
-    r"""(?:^|;)\s*filename\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;]*))""", re.IGNORECASE
-)
-_DISPOSITION_NAME_STAR = re.compile(
-    r"(?:^|;)\s*filename\*\s*=\s*([\w-]+)'[\w-]*'([^;\s]*)", re.IGNORECASE
-)
-
-
-def download_directory(
-    environ: dict[str, str] | None = None, home: Path | None = None
-) -> Path:
-    """The user's downloads folder: ``XDG_DOWNLOAD_DIR`` of
-    ``user-dirs.dirs``, else ``~/Downloads``."""
-    environ = dict(os.environ) if environ is None else environ
-    home = Path.home() if home is None else home
-    config = environ.get("XDG_CONFIG_HOME") or str(home / ".config")
-    try:
-        text = (Path(config) / "user-dirs.dirs").read_text("utf-8", "replace")
-    except OSError:
-        text = ""
-    found = re.findall(
-        r'^\s*XDG_DOWNLOAD_DIR\s*=\s*"((?:\\.|[^"\\])*)"', text, re.MULTILINE
-    )
-    if found:
-        value = re.sub(r"\\(.)", r"\1", found[-1])
-        if value == "$HOME" or value.startswith("$HOME/"):
-            value = str(home) + value[len("$HOME") :]
-        # Only absolute paths count, and $HOME itself means "none".
-        if os.path.isabs(value) and Path(value) != home:
-            return Path(value)
-    return home / "Downloads"
-
-
-def safe_filename(disposition: str | None, url: str) -> str:
-    """A file name from ``Content-Disposition``, else from the URL, that cannot
-    name a path, hide itself or smuggle control characters."""
-    name = ""
-    if disposition:
-        starred = _DISPOSITION_NAME_STAR.search(disposition)
-        if starred:
-            try:
-                name = unquote(starred[2], starred[1], "replace")
-            except (LookupError, ValueError):
-                name = ""
-        if not name:
-            plain = _DISPOSITION_NAME.search(disposition)
-            if plain:
-                name = (
-                    re.sub(r"\\(.)", r"\1", plain[1])
-                    if plain[1] is not None
-                    else plain[2].strip()
-                )
-    if not name and not url.startswith("data:"):
-        name = unquote(urlsplit(url).path.rsplit("/", 1)[-1], errors="replace")
-    name = name.replace("\\", "/").rsplit("/", 1)[-1]
-    name = "".join(c for c in name if c.isprintable()).strip().lstrip(". ")
-    name = name.rstrip(". ")
-    while len(name.encode("utf-8", "replace")) > _MAX_NAME_BYTES:
-        stem, dot, ext = name.rpartition(".")
-        if dot and stem and len(ext) < 20:
-            name = stem[:-1] + dot + ext
-        else:
-            name = name[:-1]
-    return name or "download"
 
 
 def _save(directory: Path, name: str, data: bytes) -> Path:
     """Write ``data`` to a new file, never over an old one."""
     directory.mkdir(parents=True, exist_ok=True)
-    stem, dot, ext = name.rpartition(".")
-    if not stem:
-        stem, dot, ext = name, "", ""
-    for number in range(1000):
-        candidate = name if not number else f"{stem} ({number}){dot}{ext}"
+    for candidate in _numbered(name):
         path = directory / candidate
         try:
             with open(path, "xb") as file:
@@ -125,28 +66,37 @@ def _save(directory: Path, name: str, data: bytes) -> Path:
     raise FileExistsError(f"too many files named {name!r}")
 
 
+def _origin(url: str) -> tuple[str, str]:
+    parts = urlsplit(url)
+    netloc = parts.netloc.rpartition("@")[2].lower()
+    default = {"http": ":80", "https": ":443"}.get(parts.scheme.lower(), "")
+    return parts.scheme.lower(), netloc.removesuffix(default) if default else netloc
+
+
+def _is_download(request: dict[str, Any], response: Response) -> bool:
+    """Whether the headers, or the link clicked, make a response a file to
+    save rather than a page to show."""
+    disposition = response.headers.get("content-disposition")
+    if (
+        disposition is not None
+        and disposition.partition(";")[0].strip().lower() == "attachment"
+    ):
+        return True
+    if request.get("download") is not None and (
+        response.url.startswith("data:")
+        # As in browsers, the attribute does not follow to another origin.
+        or _origin(response.url) == _origin(request["url"])
+    ):
+        return True
+    essence = mime_essence(response.content_type)
+    return not (essence is None or essence in _SHOWN or essence.startswith("image/"))
+
+
 def _discard(page: Any) -> None:
     """End a page that holds more than memory (a page in an engine process)."""
     close = getattr(page, "close", None)
     if close is not None:
         close()
-
-
-def _referrer(source: str | None, target: str) -> str | None:
-    """``strict-origin-when-cross-origin``, the default referrer policy."""
-    if not source:
-        return None
-    old, new = urlsplit(source), urlsplit(target)
-    if old.scheme not in ("http", "https") or new.scheme not in ("http", "https"):
-        return None
-    if old.scheme == "https" and new.scheme == "http":
-        return None
-    netloc = old.netloc.rpartition("@")[2]
-    if (old.scheme, netloc) == (new.scheme, new.netloc.rpartition("@")[2]):
-        return f"{old.scheme}://{netloc}{old.path or '/'}" + (
-            f"?{old.query}" if old.query else ""
-        )
-    return f"{old.scheme}://{netloc}/"
 
 
 def _error_page(url: str, message: str) -> Response:
@@ -167,7 +117,10 @@ def _error_page(url: str, message: str) -> Response:
 class _Load:
     """One navigation, and the fetches of the page it made."""
 
-    def __init__(self, request: dict[str, Any], how: str, index: int) -> None:
+    def __init__(
+        self, request: dict[str, Any], how: str, index: int, user: bool
+    ) -> None:
+        self.user = user  # whether something the user did started it
         self.request = request
         self.how = how  # "new", "replace" or "history"
         self.index = index  # the history entry, for "history"
@@ -188,8 +141,10 @@ class Navigator:
     ``page_factory(url, status, headers, chunks, loader)`` makes a page.
     ``check(url)`` may refuse a URL, document or subresource, by returning the
     reason. ``downloads`` is where what cannot be shown is saved (by default the
-    user's downloads folder), and ``None`` for ``save`` refuses it. Call
-    :meth:`close` when done.
+    user's downloads folder), and ``save=False`` refuses it. With a
+    ``manager`` (:class:`~fastenough.driver.downloads.Downloads`, which has its
+    own directory) a download is handed over as soon as the headers decide it;
+    without one it is read whole, then saved. Call :meth:`close` when done.
     """
 
     def __init__(
@@ -200,6 +155,7 @@ class Navigator:
         check: Callable[[str], str | None] | None = None,
         downloads: Path | None = None,
         save: bool = True,
+        manager: Downloads | None = None,
         workers: int = 6,
     ) -> None:
         self._session = session
@@ -207,6 +163,8 @@ class Navigator:
         self._check = check
         self._downloads = downloads
         self._save = save
+        self._manager = manager
+        self._automatic = 0  # downloads since the user last did something
         self._read, self._write = os.pipe()
         os.set_blocking(self._read, False)
         os.set_blocking(self._write, False)
@@ -239,7 +197,8 @@ class Navigator:
         Events are dictionaries with a ``type``: ``progress`` (``url``,
         ``done``, ``total``), ``page`` (``url``, ``status``, ``error``: a new
         :attr:`page` is current; ``error`` is why it is an error page),
-        ``download`` (``url``, ``path``), ``stopped``, ``refused`` and
+        ``download`` (``url``, ``path``; without a ``manager``),
+        ``download_started`` (``url``, ``id``, ``name``; with one), ``stopped``, ``refused`` and
         ``failed`` (``url``, ``message``: nothing changed).
         """
         try:
@@ -253,7 +212,7 @@ class Navigator:
         if self._refresh is not None and time.monotonic() >= self._refresh[0]:
             _, request, how = self._refresh
             self._refresh = None
-            self._start(request, how, events=events, from_page=True)
+            self._start(request, how, events=events, from_page=True, user=False)
         while True:
             with self._lock:
                 if not self._messages:
@@ -274,6 +233,8 @@ class Navigator:
     def _receive(self, message: tuple[Any, ...], events: list[dict[str, Any]]) -> None:
         kind, load = message[0], message[1]
         if load is not self._load:
+            if kind == "stream":
+                message[2].close()
             return  # stopped or replaced
         if kind == "progress":
             events.append(
@@ -286,6 +247,8 @@ class Navigator:
             )
         elif kind == "response":
             self._respond(load, message[2], None, events)
+        elif kind == "stream":
+            self._hand_over(load, message[2], events)
         elif kind == "failed":
             self._respond(
                 load, _error_page(load.request["url"], message[2]), message[2], events
@@ -309,7 +272,11 @@ class Navigator:
         return shown.response.url
 
     def load(
-        self, target: str | dict[str, Any], *, opener: str | None = None
+        self,
+        target: str | dict[str, Any],
+        *,
+        opener: str | None = None,
+        user: bool = True,
     ) -> list[dict[str, Any]]:
         """Go to a URL, or a page's navigation request.
 
@@ -318,6 +285,12 @@ class Navigator:
         file. ``opener`` is the :attr:`shown_url` of the page that made the
         request when another navigator shows it (a link opened in a new tab);
         it is judged by that page instead of this one's.
+
+        ``user`` says that something the user just did asks for this: an
+        address typed, a link clicked, a form sent. Pass ``False`` otherwise,
+        so that the limit on downloads the user did not ask for applies.
+        A request with ``download`` (a suggested name, maybe empty) saves the
+        response, if it is of the same origin as its URL.
 
         Returns the events that happened at once (a fragment of the current
         document, a refusal); the rest come from :meth:`handle`.
@@ -333,7 +306,16 @@ class Navigator:
                 "target": None,
             }
         events: list[dict[str, Any]] = []
-        self._start(target, "new", events=events, from_page=from_page, opener=opener)
+        if user:
+            self._automatic = 0
+        self._start(
+            target,
+            "new",
+            events=events,
+            from_page=from_page,
+            opener=opener,
+            user=user,
+        )
         return events
 
     def back(self) -> list[dict[str, Any]]:
@@ -413,6 +395,10 @@ class Navigator:
         self._load = None
         _discard(self.page)
         self._pool.shutdown(wait=True, cancel_futures=True)
+        for message in self._messages:
+            if message[0] == "stream":
+                message[2].close()
+        self._messages.clear()
         self._closed = True
         os.close(self._read)
         os.close(self._write)
@@ -428,6 +414,7 @@ class Navigator:
 
     def _go(self, index: int, *, reload: bool = False) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
+        self._automatic = 0  # back, forward and reload are the user's
         if not 0 <= index < len(self._entries):
             return events
         self._remember_scroll()
@@ -486,6 +473,7 @@ class Navigator:
         reload: bool = False,
         from_page: bool = False,
         opener: str | None = None,
+        user: bool = True,
     ) -> None:
         url = request["url"]
         reason = self._refuse_local(url, opener) if from_page else None
@@ -494,12 +482,17 @@ class Navigator:
         if reason is not None:
             events.append({"type": "refused", "url": url, "message": reason})
             return
+        downloading = request.get("download") is not None
+        refresh = self._refresh
         self._cancel()
+        if downloading:
+            self._refresh = refresh  # the page is not being left
         if how != "history":
             self._remember_scroll()
             current = self._entries[self._index] if self._entries else None
             if (
                 how == "new"
+                and not downloading
                 and self.page is not None
                 and current is not None
                 and request["method"] == "GET"
@@ -513,7 +506,7 @@ class Navigator:
                     return
                 except Exception:  # noqa: BLE001, S110 - load it again
                     pass
-        load = self._load = _Load(request, how, index)
+        load = self._load = _Load(request, how, index, user)
         if how == "history":
             stored = self._entries[index]["response"]
             if stored is not None:
@@ -551,7 +544,7 @@ class Navigator:
                 if source.scheme in ("http", "https"):
                     origin = f"{source.scheme}://{source.netloc.rpartition('@')[2]}"
                 headers.append(("Origin", origin))
-            response = self._session.fetch(
+            stream = self._session.open(
                 Request(
                     url,
                     method=request["method"],
@@ -562,6 +555,15 @@ class Navigator:
                 ),
                 progress=self._progress(load, url),
             )
+            if (
+                self._manager is not None
+                and self._save
+                and _is_download(request, stream.response)
+            ):
+                self._post("stream", load, stream)
+                return
+            with stream:
+                response = stream.read(progress=self._progress(load, url))
         except ProgressCancelled:
             return
         except (NetworkError, ValueError) as error:
@@ -580,15 +582,8 @@ class Navigator:
     ) -> None:
         load.response = response
         load.failed = error is not None
-        essence = mime_essence(response.content_type)
-        disposition = response.headers.get("content-disposition")
-        attached = (
-            disposition is not None
-            and disposition.partition(";")[0].strip().lower() == "attachment"
-        )
-        shown = essence is None or essence in _SHOWN or essence.startswith("image/")
-        if attached or not shown:
-            self._download(load, response, disposition, events)
+        if error is None and _is_download(load.request, response):
+            self._download(load, response, events)
             return
         if response.status >= 400 and not response.body:
             error = f"HTTP status {response.status} {response.status_text}".strip()
@@ -634,11 +629,56 @@ class Navigator:
         if not load.resources:
             self._commit(load, events)
 
+    def _refuse_download(
+        self, load: _Load, url: str, events: list[dict[str, Any]]
+    ) -> bool:
+        if load.user:
+            return False
+        if self._automatic >= MAX_AUTOMATIC_DOWNLOADS:
+            message = "too many downloads that you did not ask for"
+            events.append({"type": "failed", "url": url, "message": message})
+            return True
+        self._automatic += 1
+        return False
+
+    def _hand_over(
+        self,
+        load: _Load,
+        stream: ResponseStream,
+        events: list[dict[str, Any]],
+    ) -> None:
+        assert self._manager is not None
+        self._load = None
+        url = stream.response.url
+        if self._refuse_download(load, url, events):
+            stream.close()
+            return
+        request = load.request
+        try:
+            number = self._manager.start(
+                request["url"],
+                referrer=request.get("referrer"),
+                filename=request.get("download") or None,
+                stream=stream,
+                method=request["method"],
+            )
+        except RuntimeError as error:  # the manager is closed
+            stream.close()
+            events.append({"type": "failed", "url": url, "message": str(error)})
+            return
+        name = safe_filename(
+            stream.response.headers.get("content-disposition"),
+            url,
+            request.get("download") or None,
+        )
+        events.append(
+            {"type": "download_started", "url": url, "id": number, "name": name}
+        )
+
     def _download(
         self,
         load: _Load,
         response: Response,
-        disposition: str | None,
         events: list[dict[str, Any]],
     ) -> None:
         self._load = None
@@ -652,9 +692,16 @@ class Navigator:
                 }
             )
             return
+        if self._refuse_download(load, url, events):
+            return
         directory = self._downloads or download_directory()
+        name = safe_filename(
+            response.headers.get("content-disposition"),
+            url,
+            load.request.get("download") or None,
+        )
         try:
-            path = _save(directory, safe_filename(disposition, url), response.body)
+            path = _save(directory, name, response.body)
         except OSError as error:
             events.append({"type": "failed", "url": url, "message": str(error)})
             return

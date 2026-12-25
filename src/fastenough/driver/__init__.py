@@ -3,7 +3,8 @@
 The two halves import different things and will live in different processes,
 so this package loads neither until it is asked for: :mod:`.page` holds the
 engine side (:class:`~fastenough.driver.page.PageSession`), :mod:`.navigator`
-the browser side (:class:`~fastenough.driver.navigator.Navigator`), and
+the browser side (:class:`~fastenough.driver.navigator.Navigator` and
+:class:`~fastenough.driver.downloads.Downloads`), and
 :mod:`.pages` the page factory that runs both in one process.
 """
 
@@ -12,12 +13,13 @@ from __future__ import annotations
 import importlib
 
 _EXPORTS = {
+    "Downloads": "downloads",
     "InProcessPages": "pages",
     "Navigator": "navigator",
     "PageSession": "page",
 }
 
-__all__ = ["InProcessPages", "Navigator", "PageSession"]
+__all__ = ["Downloads", "InProcessPages", "Navigator", "PageSession"]
 
 
 def __getattr__(name: str) -> object:

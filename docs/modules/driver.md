@@ -11,6 +11,7 @@ will live in different processes and do not import each other's dependencies
 | --- | --- | --- |
 | `driver.page` | the engine process (today: the same process) | `utils`, `css`, `dom`, `renderer` |
 | `driver.navigator` | the browser process | `utils`, `net` |
+| `driver.downloads` | the browser process | `utils`, `net` |
 | `driver.pages` | the same process | `driver.page` |
 
 `driver/__init__.py` imports nothing until a name is asked for, so importing the
@@ -68,7 +69,8 @@ skipped. It returns a reaction; with no changes it just reports the focus.
 
 **The page never navigates.** A link, a form submission and
 `<meta http-equiv=refresh>` give a request: `method`, `url`, `body`,
-`content_type`, `referrer`, `target`. `target` names the browsing context a link
+`content_type`, `referrer`, `target`, and `download` for a link with the
+`download` attribute (below). `target` names the browsing context a link
 opens in, `None` for this one: the `target` attribute of the `a` or `area`, or
 else of `<base target>`, cut at 256 characters, where empty, `_self`, `_top` and
 `_parent` (ASCII case-insensitive) are `None`. A front end with tabs opens a new
@@ -113,7 +115,7 @@ images across a rebuild is later work.
 ## The navigator: `driver.navigator.Navigator`
 
 `Navigator(session, page_factory, check=None, downloads=None, save=True,
-workers=6)` turns requests into pages. The session is a `net.Session`, which
+manager=None, workers=6)` turns requests into pages. The session is a `net.Session`, which
 follows redirects and keeps cookies and the cache.
 `driver.InProcessPages(**options)` is the factory that makes `PageSession`s
 here; a later one runs them in engine processes, and the navigator cannot tell
@@ -123,8 +125,9 @@ the difference.
 `selectors` loop for reading, and call `handle()` when it is readable or when
 `timeout()` seconds have passed. `load`, `back`, `forward`, `reload`, `stop` and
 `handle` return events: `progress` (`url`, `done`, `total`), `page` (`url`,
-`status`, `error`: `navigator.page` is new or has moved), `download` (`url`,
-`path`), `stopped`, `refused` and `failed` (`url`, `message`).
+`status`, `error`: `navigator.page` is new or has moved), `download_started`
+(`url`, `id`, `name`; `download` with `url` and `path` without a manager),
+`stopped`, `refused` and `failed` (`url`, `message`).
 `history()` gives the entries with their scroll positions, `note_url()` records
 a fragment the page followed itself, and `close()` joins the threads.
 
@@ -136,11 +139,64 @@ What only a style sheet names (backgrounds, fonts, imports) is fetched when the
 page asks, on the loop's thread.
 
 **Responses.** HTML, `text/plain`, `image/*` and responses without a type are
-shown. Anything else, and `Content-Disposition: attachment`, is saved to
-`downloads` (else `XDG_DOWNLOAD_DIR` from `user-dirs.dirs`, else `~/Downloads`),
-never over an existing file, with path separators, control characters and
-leading dots taken out of the name. With `save=False` it is a `failed` event.
+shown. Anything else, and `Content-Disposition: attachment`, is a download. The
+document is fetched with `Session.open`, so this is decided from the headers,
+before the body. With `manager=` (a `Downloads`, below) the open response is
+handed to it, nothing is asked twice, the tab is free at once and the event is
+`download_started`. Without a manager (`--dump`) the body is read whole, under
+`max_body`, and saved to `downloads` (else `XDG_DOWNLOAD_DIR` from
+`user-dirs.dirs`, else `~/Downloads`). With `save=False` it is a `failed` event.
 A network error, or an HTTP error status without a body, becomes an error page.
+
+**`<a download>`.** A link with the attribute gives a request with `download`
+(the attribute's value, maybe empty, cut at 255 characters) if it goes to a
+`data:` URL or to the document's own scheme, host and port; a `target` is then
+ignored. The navigator saves the response whatever its type, unless redirects
+ended at another origin, which is an ordinary navigation. `file:` documents
+have no origin, so the attribute does nothing there.
+
+**Downloads the user did not ask for.** `load(target)`, `back`, `forward` and
+`reload` are the user's doing: the shells call `load` for typed addresses and
+for the requests a page returns from a click or a key. A `<meta>` refresh, and
+`load(..., user=False)`, are not. A tab may start 3 downloads
+(`MAX_AUTOMATIC_DOWNLOADS`) of the second kind in a row; the next is a `failed`
+event, and anything the user does resets the count. Without scripts a page has
+only the refresh, once per committed page, so the limit is a backstop for now.
+An HTTP redirect is part of the navigation that the user started.
+
+## Downloads: `driver.downloads.Downloads`
+
+`Downloads(session, directory=None, max_active=4)` is shared by every tab
+([ADR 0044](../adr/0044-downloads.md)). It has the navigator's loop interface
+(`fileno()`, `handle()`, `timeout()`, `close()`) and these commands:
+
+- `start(url, referrer=None, filename=None, stream=None, method="GET")`
+  returns an id. `stream` is an open `net.ResponseStream`, else it fetches.
+- `cancel(id)` stops and deletes the partial file.
+- `retry(id)` tries a failed or cancelled `GET` again, with a `Range` request if
+  the partial file is there and the server gave a validator.
+- `remove(id)` takes one off the list; a complete file stays.
+- `list()` gives every download as plain data: `id`, `url`, `name`, `path`,
+  `state` (`queued`, `in_progress`, `done`, `failed`, `cancelled`), `received`,
+  `total` (or `None`), `speed` (bytes a second) and `error`. `active` counts the
+  queued and running ones.
+
+`handle()` returns `download_started`, `download_progress` (at most four a
+second for each), `download_done`, `download_failed` and `download_cancelled`,
+each with those fields.
+
+**Files.** A download is written to `NAME.part` and linked to `NAME` when
+complete, so no existing file is replaced, not even one made meanwhile; a taken
+name becomes `NAME (1)`, `archive (1).tar.gz`. The name comes from
+`Content-Disposition` (`filename*` first), else the `download` attribute, else
+the URL, without path separators, control characters or leading dots, at most
+200 bytes. Files are made with mode `0666` less the umask: never executable.
+
+**Gaps.** The list is kept in memory only, so there is no resuming after the
+browser ends, and `close()` deletes partial files. There is no pause. `close()`
+waits for a connection attempt under way (at most 30 s for each address). A
+queued download that a navigator opened holds its connection until its turn.
+Nothing marks a downloaded file as coming from the web, and nothing checks it.
 
 **Decisions.**
 

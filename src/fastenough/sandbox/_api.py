@@ -105,7 +105,9 @@ REQUEST = Obj(
         "content_type": Opt(Str(1000, forbidden="\r\n\0")),
         "referrer": Opt(_URL),
         "target": Opt(Str(1000)),
-    }
+        "download": Str(1000),
+    },
+    optional=frozenset({"download"}),
 )
 
 _OPTION = Obj(
