@@ -124,6 +124,39 @@ def test_only_changed_lines_are_written(pty):
         assert b"first" in pty.read()
 
 
+def test_the_cursor_colour_follows_the_cell_under_it(pty):
+    with Screen(pty.slave, cursor_color=True) as screen:
+        frame = Frame(*screen.size())
+        frame.fill(1, 0, 1, 10, Style(bg=(255, 255, 255)))
+        frame.fill(2, 0, 1, 10, Style(bg=(20, 20, 40)))
+        frame.fill(3, 0, 1, 10, Style(fg=(250, 250, 250), reverse=True))
+        pty.read()
+        screen.draw(frame, cursor=(1, 2))
+        assert b"\x1b]12;#000000\x1b\\" in pty.read()
+        screen.draw(frame, cursor=(1, 3))  # the same colour is not sent again
+        assert b"\x1b]12;" not in pty.read()
+        screen.draw(frame, cursor=(2, 2))
+        assert b"\x1b]12;#ffffff\x1b\\" in pty.read()
+        screen.draw(frame, cursor=(3, 2))  # reversed: the text colour is behind
+        assert b"\x1b]12;#000000\x1b\\" in pty.read()
+        screen.draw(frame, cursor=(5, 2))  # the terminal's own background
+        assert b"\x1b]112\x1b\\" in pty.read()
+        screen.draw(frame, cursor=(1, 2))
+        pty.read()
+    pty.read()
+    assert b"\x1b]112\x1b\\" in pty.data.rpartition(b"\x1b]12;")[2]
+
+
+def test_no_cursor_colour_without_colours(pty):
+    with Screen(pty.slave, depth="none") as screen:
+        frame = Frame(*screen.size())
+        frame.fill(1, 0, 1, 10, Style(bg=(255, 255, 255)))
+        screen.draw(frame, cursor=(1, 2))
+    pty.read()
+    assert b"\x1b]12" not in pty.data
+    assert b"\x1b]112" not in pty.data
+
+
 def test_wide_characters_are_placed_by_column(pty):
     with Screen(pty.slave) as screen:
         frame = Frame(*screen.size())

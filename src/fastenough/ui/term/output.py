@@ -65,6 +65,33 @@ class Style:
 PLAIN = Style()
 
 
+_CURSOR_RESET = "\x1b]112\x1b\\"
+
+
+def _luminance(rgb: tuple[int, int, int]) -> float:
+    """WCAG relative luminance."""
+    channels = []
+    for value in rgb:
+        c = value / 255.0
+        channels.append(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+
+def _cursor_rgb(frame: Frame, cursor: tuple[int, int]) -> tuple[int, int, int] | None:
+    """The cursor colour that shows on the cell at ``cursor``: black on a
+    light background, white on a dark one, the terminal's own (``None``) on
+    the terminal's own background."""
+    row, column = cursor
+    if not (0 <= row < frame.rows and 0 <= column < frame.columns):
+        return None
+    style = frame.cells[row][column][1]
+    background = style.fg if style.reverse else style.bg
+    if background is None:
+        return None
+    # 0.179 is where black and white contrast equally with the background.
+    return (0, 0, 0) if _luminance(background) > 0.179 else (255, 255, 255)
+
+
 @lru_cache(maxsize=4096)
 def sgr(style: Style, depth: str) -> str:
     """The SGR sequence that sets exactly ``style``, starting from any state."""
@@ -356,6 +383,7 @@ class Screen:
         cell_size: tuple[int, int] = (8, 16),
         mode: Mode | None = None,
         write_timeout: float = WRITE_TIMEOUT,
+        cursor_color: bool | None = None,
     ) -> None:
         if depth not in DEPTHS:
             raise ValueError(f"unknown color depth: {depth!r}")
@@ -378,6 +406,17 @@ class Screen:
         self.on_repaint: Callable[[], object] | None = None
         self._previous: list[list[tuple[str, Style]]] | None = None
         self._cursor: tuple[int, int] | None = None
+        # The cursor's colour follows the cell under it (OSC 12), so that it
+        # shows on a page's light background in a dark terminal. Not without
+        # colours, and not on the Linux console, which does not know OSC 12.
+        if cursor_color is None:
+            cursor_color = depth != "none" and os.environ.get("TERM") not in (
+                "linux",
+                "dumb",
+            )
+        self.cursor_color = cursor_color
+        # What the cursor's colour was set to; None is the terminal's own.
+        self._cursor_rgb: tuple[int, int, int] | None = None
 
     def size(self) -> tuple[int, int]:
         """The terminal's ``(rows, columns)``; 24 by 80 when it does not say."""
@@ -457,6 +496,9 @@ class Screen:
             parts.append("\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l")
         if self.kitty_keyboard:
             parts.append("\x1b[<u")
+        if self._cursor_rgb is not None:
+            parts.append(_CURSOR_RESET)
+            self._cursor_rgb = None
         parts.append("\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l")
         return "".join(parts)
 
@@ -568,13 +610,22 @@ class Screen:
         images = []
         if graphics is not None:
             images = graphics.draw(shown, written, previous is None)
-        if not parts and not images and cursor == self._cursor:
+        color = ""
+        if cursor is not None and self.cursor_color:
+            wanted = _cursor_rgb(frame, cursor)
+            if wanted != self._cursor_rgb:
+                if wanted is None:
+                    color = _CURSOR_RESET
+                else:
+                    color = "\x1b]12;#{:02x}{:02x}{:02x}\x1b\\".format(*wanted)
+                self._cursor_rgb = wanted
+        if not parts and not images and not color and cursor == self._cursor:
             return
         head = "\x1b[?25l"
         if cursor is None:
             tail = ""
         else:
-            tail = f"\x1b[{cursor[0] + 1};{cursor[1] + 1}H\x1b[?25h"
+            tail = f"{color}\x1b[{cursor[0] + 1};{cursor[1] + 1}H\x1b[?25h"
         data = b"".join(
             [
                 (head + "".join(parts)).encode("utf-8", "replace"),
