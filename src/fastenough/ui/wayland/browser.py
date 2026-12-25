@@ -101,10 +101,12 @@ class WaylandBrowser:
         color_scheme: str = "light",
         session: Any = None,
         downloads: Any = None,
+        unsandboxed: bool = False,
     ) -> None:
         self.display = display
         self.loop = loop
         self.color_scheme = color_scheme
+        self.unsandboxed = unsandboxed  # web pages run in this process
         html = resources.files("fastenough.ui.wayland").joinpath("data/controls.html")
         self.page_worker = PageWorker(
             self._deliver, pages, refuse, session=session, downloads=downloads
@@ -178,6 +180,8 @@ class WaylandBrowser:
         seat.on_key = self._key
         self.page_worker.start()
         self.controls_worker.start()
+        if self.unsandboxed:
+            self._set("unsandboxed", "hidden", None)
         if url:
             self.open(url)
         else:

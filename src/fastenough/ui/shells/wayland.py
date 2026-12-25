@@ -94,7 +94,13 @@ def run(
     try:
         with EventLoop() as loop:
             browser = WaylandBrowser(
-                display, loop, pages, controls, _refuse, color_scheme=scheme
+                display,
+                loop,
+                pages,
+                controls,
+                _refuse,
+                color_scheme=scheme,
+                unsandboxed=no_sandbox,
             )
             for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                 loop.add_signal(number, browser.quit)

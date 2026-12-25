@@ -649,3 +649,18 @@ def test_starting_up_is_not_cancelled_by_an_early_address(harness, site):
     it.browser.page_worker.cancelled.set()
     it.browser.open("a.html")
     it.wait(lambda: it.browser.title == "Page A")
+
+
+@pytest.mark.parametrize("unsandboxed", [False, True])
+def test_says_when_pages_run_unprotected(harness, site, unsandboxed):
+    it = harness("a.html", unsandboxed=unsandboxed)
+    it.wait(lambda: it.browser.title == "Page A")
+    it.settle()
+    assert ("unsandboxed", "hidden") in it.browser._sent or not unsandboxed
+    red = [
+        (x, y)
+        for y in range(MARGIN, MARGIN + BAR_HEIGHT)
+        for x in range(MARGIN, 600 + MARGIN)
+        if (p := it.screen.pixel(x, y))[0] > 150 and p[1] < 90 and p[2] < 90
+    ]
+    assert bool(red) == unsandboxed
