@@ -15,6 +15,7 @@ DATA = Path(__file__).parent / "data" / "apng"
 RED = bytes((255, 0, 0, 255))
 GREEN = bytes((0, 255, 0, 255))
 BLUE = bytes((0, 0, 255, 255))
+CLEAR = bytes(4)
 W, H = 4, 2
 
 
@@ -133,16 +134,16 @@ def test_no_animation_is_the_still_image(chunks):
             (fctl(1), fctl(2), fdat(3, BLUE)), [RED, BLUE], id="no data between"
         ),
         pytest.param(
-            (*TWO, fctl(3), fdat(9, BLUE)), [RED, GREEN, GREEN], id="fdAT number"
+            (*TWO, fctl(3), fdat(9, BLUE)), [RED, GREEN, CLEAR], id="fdAT number"
         ),
         pytest.param(
             (fctl(1), chunk(b"fdAT", struct.pack(">I", 2) + b"junk"), *THREE),
-            [RED, RED, BLUE],
+            [RED, CLEAR, CLEAR],
             id="bad stream",
         ),
         pytest.param(
             (fctl(1), fdat(2, GREEN, height=1), *THREE),
-            [RED, RED, BLUE],
+            [RED, CLEAR, CLEAR],
             id="short frame",
         ),
         pytest.param((fctl(1), fdat(2, GREEN, height=4)), [RED, GREEN], id="long"),
@@ -158,6 +159,13 @@ def test_broken_animations(chunks, expected):
     assert (timing is None) == (len(expected) == 1)
     if timing is not None:
         assert len(timing[0]) == len(expected)
+
+
+def test_a_frames_checksum_is_not_checked():
+    good = stream(GREEN)
+    body = struct.pack(">I", 2) + good[:-1] + bytes([good[-1] ^ 1])
+    data = png(actl(2), *ONE, fctl(1), chunk(b"fdAT", body))
+    assert colours(data) == [RED, GREEN]
 
 
 def test_frames_past_the_count_are_left_out():
@@ -222,3 +230,10 @@ def test_fixtures(name):
     durations, loop_count = apng_timing(data, 10**6)
     assert durations == [f.duration_ms for f in result.frames]
     assert loop_count == result.loop_count
+
+
+def test_a_still_png_keeps_its_progress_total():
+    calls = []
+    decode_image(png(idat()), progress=lambda *args: calls.append(args))
+    assert calls
+    assert calls[-1] == (2 * H, 2 * H)

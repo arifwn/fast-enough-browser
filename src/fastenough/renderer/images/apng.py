@@ -2,8 +2,8 @@
 
 What a broken animation does follows Chrome 158. A bad ``fcTL`` (CRC,
 sequence number, size, place or operation) or a misplaced ``fdAT`` ends the
-animation before that frame. A frame whose data does not decode leaves the
-canvas as it was. Without a usable first frame the file is the still ``IDAT``
+animation before that frame. A frame whose data does not decode is blank, and
+so are the frames after it. Without a usable first frame the file is the still ``IDAT``
 image. An ``IDAT`` image that no ``fcTL`` precedes is not part of the
 animation and is not shown.
 """
@@ -18,7 +18,7 @@ from fastenough.utils.progress import _Counter
 
 from . import Image, ImageDecodeError
 from .frames import DecodedImage, ImageFrame
-from .png import _PNG_SIGNATURE, _pixels, _Png, _read
+from .png import _PNG_SIGNATURE, _passes, _pixels, _Png, _read
 
 __all__ = ["apng_timing", "decode_apng"]
 
@@ -70,7 +70,12 @@ def decode_apng(
         raise ValueError(f"max_frames must be >= 1 or None, got {max_frames}")
     png = _read(data, max_pixels)
     frames, loop_count = _animation(png)
-    report = None if progress is None else _Counter(progress)
+    report = None
+    if progress is not None:
+        # Rows, twice each, as ``decode_png`` counts them. An animation has
+        # no total: a broken frame may stop short of it.
+        total = None if frames else _rows(png)
+        report = _Counter(progress, total)
     wanted = frames[:max_frames]
     if png.width * png.height * len(wanted) > max_pixels:
         raise ImageDecodeError(
@@ -82,6 +87,12 @@ def decode_apng(
         return DecodedImage(composited, loop_count)
     still = _pixels(png, png.width, png.height, png.idat, report)
     return DecodedImage((ImageFrame(Image(png.width, png.height, bytes(still))),))
+
+
+def _rows(png: _Png) -> int:
+    """What decoding the ``IDAT`` image reports in all."""
+    passes = _passes(png.width, png.height, png.interlace)
+    return 2 * sum(rows for *_, rows in passes)
 
 
 def apng_timing(data: bytes, max_pixels: int) -> tuple[list[int], int] | None:
@@ -205,8 +216,9 @@ def _composite(
         if rgba is None:
             if not result:
                 return ()
-            result.append(ImageFrame(result[-1].image, frame.duration))
-            continue
+            blank = Image(png.width, png.height, bytes(stride * png.height))
+            result += [ImageFrame(blank, later.duration) for later in frames[number:]]
+            break
         row = 4 * frame.width
         starts = [
             (frame.top + y) * stride + 4 * frame.left for y in range(frame.height)
@@ -234,7 +246,7 @@ def _composite(
             for at in starts:
                 canvas[at : at + row] = blank
         if report is not None:
-            report(png.width * png.height)
+            report(frame.height)
     return tuple(result)
 
 

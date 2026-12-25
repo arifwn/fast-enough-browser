@@ -782,7 +782,16 @@ def _pixels(
 
     # Bomb-safe streaming decompression bounded by exact expected_size.
     # Always pass max_length >= 1 because 0 means unlimited in stdlib zlib.
-    decomp = zlib.decompressobj()
+    if strict:
+        decomp = zlib.decompressobj()
+    else:
+        # Chrome does not check the checksum of an animation frame, so only
+        # the zlib header is read, and the deflate stream after it.
+        stream = b"".join(chunks)
+        if len(stream) < 2 or stream[0] & 15 != 8 or (stream[0] * 256 + stream[1]) % 31:
+            raise ImageDecodeError("Invalid PNG zlib header")
+        decomp = zlib.decompressobj(-15)
+        chunks = [stream[2:]]
     out_chunks: list[bytes] = []
     remaining = expected_size
     try:
