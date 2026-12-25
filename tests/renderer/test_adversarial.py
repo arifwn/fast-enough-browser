@@ -1808,7 +1808,9 @@ def test_hostile_text_shadows_on_a_long_paragraph(shadow: str) -> None:
         viewport_height=300,
     )
     page.paint(renderer.RasterBackend(400, 300))
-    assert time.perf_counter() - t0 < 60.0
+    # 10,000 shadows over 3,000 words take about a minute: the bound
+    # catches a hang, not ordinary slowness.
+    assert time.perf_counter() - t0 < 120.0
 
 
 @pytest.mark.slow

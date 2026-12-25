@@ -57,7 +57,15 @@ def engine():
         yield engine
     finally:
         engine.process.kill()
-        engine.process.communicate()
+        engine.process.wait()
+        # Not communicate(): before 3.14 it flushes stdin, which raises
+        # when a test has closed it, and the pipes then stay open.
+        for pipe in (
+            engine.process.stdin,
+            engine.process.stdout,
+            engine.process.stderr,
+        ):
+            pipe.close()
 
 
 def test_a_page_in_a_locked_process(engine):
