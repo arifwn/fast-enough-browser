@@ -29,22 +29,29 @@ def probe() -> str | None:
     return None
 
 
-def _factories(no_sandbox: bool, color_scheme: str):
+def _factories(no_sandbox: bool, color_scheme: str, fonts: str = "system"):
     """Where pages and the controls run, as the terminal shell chooses it: in
-    locked engine processes where the sandbox is sufficient."""
+    locked engine processes where the sandbox is sufficient. ``fonts`` of
+    ``"bitmap"`` draws with the built-in bitmap font instead of the installed
+    fonts."""
+    system = fonts == "system"
 
     def sandboxed(progress):
         from ..dump import _sandbox_pages
 
-        return _sandbox_pages(progress=progress, color_scheme=color_scheme, fonts=True)
+        return _sandbox_pages(
+            progress=progress, color_scheme=color_scheme, fonts=system
+        )
 
     def in_process(progress):
         from fastenough.driver import InProcessPages
-        from fastenough.renderer import SystemFontSource
 
-        return InProcessPages(
-            progress=progress, color_scheme=color_scheme, fonts=SystemFontSource()
-        )
+        options = {"progress": progress, "color_scheme": color_scheme}
+        if system:
+            from fastenough.renderer import SystemFontSource
+
+            options["fonts"] = SystemFontSource()
+        return InProcessPages(**options)
 
     def pages(progress):
         if no_sandbox:
@@ -69,11 +76,16 @@ def run(
     no_sandbox: bool = False,
     color_scheme: str = "light",
     colors: str = "page",
+    fonts: str = "system",
+    images: str = "auto",
+    render: str = "auto",
 ) -> int:
     """Browse in a window until the user closes it.
 
     ``color_scheme`` is ``"light"`` or ``"dark"`` (``"terminal"`` means light
-    here) for pages and for the controls. ``colors`` is the terminal's.
+    here) for pages and for the controls. ``fonts`` is ``"system"`` or
+    ``"bitmap"``. ``colors``, ``images`` and ``render`` are the terminal's: a
+    window always draws pixels, so they change nothing here.
     """
     from .. import ShellStartupError
     from ..dump import _refuse
@@ -90,7 +102,7 @@ def run(
     renderer_log = logging.getLogger("fastenough.renderer")
     level = renderer_log.level
     renderer_log.setLevel(logging.ERROR)
-    pages, controls = _factories(no_sandbox, scheme)
+    pages, controls = _factories(no_sandbox, scheme, fonts)
     try:
         with EventLoop() as loop:
             browser = WaylandBrowser(

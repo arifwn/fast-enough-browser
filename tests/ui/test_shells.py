@@ -1,3 +1,4 @@
+import inspect
 import logging
 import sys
 import types
@@ -160,3 +161,14 @@ def test_terminal_needs_a_tty(monkeypatch):
     monkeypatch.setattr("sys.stdin", types.SimpleNamespace(isatty=lambda: False))
 
     assert ui.load_shell("terminal").probe() is not None
+
+
+@pytest.mark.parametrize("name", sorted(ui.installed_shells()))
+def test_every_shell_takes_every_option_of_launch(name):
+    # ui.launch passes these when the command line gives them, to whichever
+    # shell it starts; a shell written before an option came would crash.
+    parameters = inspect.signature(ui.load_shell(name).run).parameters
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+        return
+    options = ("no_sandbox", "color_scheme", "colors", "fonts", "images", "render")
+    assert [o for o in options if o not in parameters] == []
