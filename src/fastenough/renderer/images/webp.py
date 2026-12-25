@@ -2,7 +2,9 @@
 
 The chunks are walked first, so that both pixel limits are checked before any
 picture is decoded. ``_vp8`` decodes lossy pictures into Y, U and V planes and
-``_vp8l`` lossless ones, which also carry compressed alpha.
+``_vp8l`` lossless ones, which also carry compressed alpha. The frames of an
+animation are composited as libwebp's ``anim_decode.c`` does it, which is what
+``anim_dump`` shows.
 
 The pixels are those of ``dwebp -nofancy -nodither``: chroma samples are
 repeated, not interpolated. Where files are unusual, what is accepted and what
@@ -11,6 +13,7 @@ is shown follows Chrome.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from itertools import accumulate
 from operator import add
@@ -23,7 +26,7 @@ from ._vp8 import decode_vp8, vp8_header
 from ._vp8l import _add_bytes, decode_alpha_stream, decode_vp8l, vp8l_header
 from .frames import DecodedImage, ImageFrame
 
-__all__ = ["decode_webp"]
+__all__ = ["decode_webp", "webp_timing"]
 
 _DEFAULT_MAX_PIXELS = 50_000_000
 _ANIMATION_FLAG = 0x02
@@ -32,6 +35,9 @@ _IMAGE_TAGS = (b"VP8 ", b"VP8L")
 # The chunks whose place matters; all others are skipped.
 _STRUCTURE_TAGS = (b"VP8 ", b"VP8L", b"ALPH", b"VP8X", b"ANIM", b"ANMF")
 _REPORT_PIXELS = 4096
+# Runs of fully transparent and of partly transparent pixels in an alpha row.
+_CLEAR = re.compile(rb"\x00+")
+_NOT_OPAQUE = re.compile(rb"[^\xff]+")
 
 # The colour conversion of libwebp, in 1/64 steps. The sums are indices into
 # ``_CLIP``, whose upper end holds the zeros for negative ones.
@@ -53,54 +59,80 @@ class _Picture(NamedTuple):
     height: int
 
 
+class _Frame(NamedTuple):
+    """One picture and how it goes on the canvas."""
+
+    picture: _Picture
+    left: int = 0
+    top: int = 0
+    duration: int = 0
+    # Clear the frame's rectangle before the next frame.
+    dispose: bool = False
+    # Blend with what is there, instead of replacing it.
+    blend: bool = False
+
+
 class _File(NamedTuple):
     canvas_width: int
     canvas_height: int
-    left: int
-    top: int
-    picture: _Picture
-    duration: int
+    frames: list[_Frame]
     loop_count: int
+    animated: bool
 
 
 def decode_webp(
     data: bytes,
     *,
     max_pixels: int = _DEFAULT_MAX_PIXELS,
+    max_frames: int | None = None,
     progress: Callable[[int, int | None], object] | None = None,
 ) -> DecodedImage:
     """Decode a WebP file: lossy or lossless, with or without alpha.
 
-    The result always has **one frame**. Of an animated file that is the first
-    one, placed on a transparent canvas, with the duration and loop count the
-    file states; the later frames are not decoded, and damage in them goes
-    unnoticed. A still picture has duration 0 and loop count 1.
+    A still picture is one frame, with duration 0 and loop count 1. The frames
+    of an animated file are full canvases, composited as browsers do it: the
+    canvas starts transparent (the file's background colour is ignored) and
+    fully transparent pixels are all zero. At most ``max_frames`` frames are
+    decoded (``None`` means all of them), and nothing after the last of them
+    is read.
 
     Colours are not premultiplied by alpha. ICC profiles and EXIF orientation
     are not applied.
 
     Raises :class:`ImageDecodeError` for a malformed or truncated file and when
-    the canvas or the stored picture has more than ``max_pixels`` pixels.
+    the canvas times the number of frames is more than ``max_pixels``.
 
     ``progress(done, total)`` is called now and then while decoding, with a
     count that only goes up and ``None`` as total. An exception it raises
     leaves this function.
     """
+    if max_frames is not None and max_frames < 1:
+        raise ValueError(f"max_frames must be >= 1 or None, got {max_frames}")
     data = bytes(data)
-    parsed = _parse(data, max_pixels)
+    parsed = _parse(data, max_pixels, max_frames)
     report = None if progress is None else _Counter(progress)
-    rgba = _decode_picture(parsed.picture, max_pixels, report)
     width, height = parsed.canvas_width, parsed.canvas_height
-    picture = parsed.picture
-    if (picture.width, picture.height) != (width, height):
-        canvas = bytearray(4 * width * height)
-        row = 4 * picture.width
-        for y in range(picture.height):
-            at = 4 * ((parsed.top + y) * width + parsed.left)
-            canvas[at : at + row] = rgba[y * row : (y + 1) * row]
-        rgba = canvas
-    image = Image(width, height, bytes(rgba))
-    return DecodedImage((ImageFrame(image, parsed.duration),), parsed.loop_count)
+    if parsed.animated:
+        frames = _composite(parsed, max_pixels, report)
+    else:
+        rgba = _decode_picture(parsed.frames[0].picture, max_pixels, report)
+        frames = (ImageFrame(Image(width, height, bytes(rgba))),)
+    return DecodedImage(frames, parsed.loop_count)
+
+
+def webp_timing(data: bytes, max_pixels: int) -> tuple[list[int], int] | None:
+    """The delays of an animated WebP in milliseconds and its play count, from
+    the chunks alone: no picture is decoded. ``None`` for a still or broken
+    file, or one over ``max_pixels``."""
+    if data[12:16] != b"VP8X" or len(data) < 21 or not data[20] & _ANIMATION_FLAG:
+        return None
+    try:
+        parsed = _parse(data, max_pixels, None)
+    except ImageDecodeError:
+        return None
+    if len(parsed.frames) < 2:
+        return None
+    return [frame.duration for frame in parsed.frames], parsed.loop_count
 
 
 # -- the container ----------------------------------------------------------------
@@ -139,8 +171,8 @@ def _picture(tag: bytes, payload: bytes, alpha: bytes | None) -> _Picture:
     return _Picture(False, payload, alpha, width, height)
 
 
-def _parse(data: bytes, max_pixels: int) -> _File:
-    """Check the chunks and find the picture to show."""
+def _parse(data: bytes, max_pixels: int, max_frames: int | None) -> _File:
+    """Check the chunks and find the pictures to show."""
     if len(data) < 20 or data[:4] != b"RIFF" or data[8:12] != b"WEBP":
         raise ImageDecodeError("not a WebP file")
     end = 8 + int.from_bytes(data[4:8], "little")
@@ -153,7 +185,7 @@ def _parse(data: bytes, max_pixels: int) -> _File:
         # Like Chrome, look at the header of one more chunk and no further.
         if at < end:
             _chunk(data, at, end)
-        return _File(picture.width, picture.height, 0, 0, picture, 0, 1)
+        return _File(picture.width, picture.height, [_Frame(picture)], 1, False)
     if tag != b"VP8X" or size != 10:
         raise ImageDecodeError("WebP file does not start with a picture or VP8X")
     flags = data[start]
@@ -161,7 +193,7 @@ def _parse(data: bytes, max_pixels: int) -> _File:
     height = _uint24(data, start + 7) + 1
     _check_area(width, height, max_pixels)
     if flags & _ANIMATION_FLAG:
-        return _parse_animation(data, at, end, width, height)
+        return _parse_animation(data, at, end, width, height, max_pixels, max_frames)
 
     with_alpha = bool(flags & _ALPHA_FLAG)
     picture = None
@@ -176,7 +208,7 @@ def _parse(data: bytes, max_pixels: int) -> _File:
         raise ImageDecodeError("truncated WebP: no picture")
     if (picture.width, picture.height) != (width, height):
         raise ImageDecodeError("WebP picture and canvas sizes differ")
-    return _File(width, height, 0, 0, picture, 0, 1)
+    return _File(width, height, [_Frame(picture)], 1, False)
 
 
 def _name(tag: bytes) -> str:
@@ -206,10 +238,19 @@ def _read_picture(
     return _picture(tag, payload, alpha if with_alpha else None), at
 
 
-def _parse_animation(data: bytes, at: int, end: int, width: int, height: int) -> _File:
-    """The chunks up to the first frame; nothing after it is read."""
+def _parse_animation(
+    data: bytes,
+    at: int,
+    end: int,
+    width: int,
+    height: int,
+    max_pixels: int,
+    max_frames: int | None,
+) -> _File:
+    """``ANIM`` and the ``ANMF`` chunks, up to the ``max_frames``-th of them."""
     loop_count = None
-    while True:
+    frames: list[_Frame] = []
+    while not frames or (at < end and len(frames) != max_frames):
         tag, start, size, at = _chunk(data, at, end)
         if tag == b"ANIM":
             if size < 6:
@@ -219,25 +260,29 @@ def _parse_animation(data: bytes, at: int, end: int, width: int, height: int) ->
         elif tag == b"ANMF":
             if loop_count is None:
                 raise ImageDecodeError("WebP animation frame before ANIM")
-            return _frame(data, start, start + size, width, height, loop_count)
+            count = len(frames) + 1
+            if width * height * count > max_pixels:
+                raise ImageDecodeError(
+                    f"WebP image of {width}x{height} with {count} or more frames "
+                    f"exceeds max_pixels={max_pixels}"
+                )
+            frames.append(_frame(data, start, start + size, width, height))
         elif tag in _STRUCTURE_TAGS:
             raise ImageDecodeError(f"unexpected WebP {_name(tag)} chunk")
+    assert loop_count is not None
+    return _File(width, height, frames, loop_count, True)
 
 
 def _frame(
-    data: bytes,
-    start: int,
-    end: int,
-    canvas_width: int,
-    canvas_height: int,
-    loop_count: int,
-) -> _File:
+    data: bytes, start: int, end: int, canvas_width: int, canvas_height: int
+) -> _Frame:
     """An ``ANMF`` chunk, from ``start`` to ``end``."""
     if end - start < 16:
         raise ImageDecodeError("truncated WebP ANMF chunk")
     left = 2 * _uint24(data, start)
     top = 2 * _uint24(data, start + 3)
     duration = _uint24(data, start + 12)
+    flags = data[start + 15]
     tag, begin, size, at = _chunk(data, start + 16, end)
     if tag not in (b"ALPH", *_IMAGE_TAGS):
         raise ImageDecodeError("WebP frame does not start with its picture")
@@ -249,7 +294,128 @@ def _frame(
             raise ImageDecodeError(f"unexpected WebP {_name(tag)} chunk")
     if left + picture.width > canvas_width or top + picture.height > canvas_height:
         raise ImageDecodeError("WebP frame does not fit the canvas")
-    return _File(canvas_width, canvas_height, left, top, picture, duration, loop_count)
+    return _Frame(picture, left, top, duration, bool(flags & 1), not flags & 2)
+
+
+# -- animation --------------------------------------------------------------------
+
+
+def _composite(
+    parsed: _File, max_pixels: int, report: _Counter | None
+) -> tuple[ImageFrame, ...]:
+    """The canvas after each frame, as ``WebPAnimDecoderGetNext`` builds it."""
+    width, height = parsed.canvas_width, parsed.canvas_height
+    full = (width, height)
+    # The canvas after the previous frame and its disposal.
+    disposed = bytearray(4 * width * height)
+    before: _Frame | None = None
+    before_key = False
+    result: list[ImageFrame] = []
+    for frame in parsed.frames:
+        picture = frame.picture
+        size = (picture.width, picture.height)
+        rgba = _decode_picture(picture, max_pixels, report)
+        key = (
+            before is None
+            or (size == full and (not frame.blend or not _has_alpha(picture)))
+            or (
+                before.dispose
+                and (
+                    (before.picture.width, before.picture.height) == full or before_key
+                )
+            )
+        )
+        canvas = bytearray(4 * width * height) if key else bytearray(disposed)
+        row = 4 * picture.width
+        for y in range(picture.height):
+            at = 4 * ((frame.top + y) * width + frame.left)
+            canvas[at : at + row] = rgba[y * row : (y + 1) * row]
+        if frame.blend and not key:
+            assert before is not None
+            _blend(canvas, disposed, width, frame, before if before.dispose else None)
+        shown = bytearray(canvas)
+        _clear_transparent(shown)
+        result.append(
+            ImageFrame(Image(width, height, bytes(shown)), duration_ms=frame.duration)
+        )
+        disposed = canvas
+        if frame.dispose:
+            blank = bytes(row)
+            for y in range(picture.height):
+                at = 4 * ((frame.top + y) * width + frame.left)
+                disposed[at : at + row] = blank
+        before = frame
+        before_key = key
+        if report is not None:
+            report(width * height)
+    return tuple(result)
+
+
+def _has_alpha(picture: _Picture) -> bool:
+    if picture.lossless:
+        return vp8l_header(picture.data)[2]
+    return picture.alpha is not None
+
+
+def _blend(
+    canvas: bytearray,
+    under: bytearray,
+    width: int,
+    frame: _Frame,
+    cleared: _Frame | None,
+) -> None:
+    """Blend the pixels of ``frame``, just written to ``canvas``, over ``under``.
+
+    The rectangle of ``cleared``, the previous frame when it was disposed of,
+    is left as the frame wrote it.
+    """
+    for y in range(frame.top, frame.top + frame.picture.height):
+        left, right = frame.left, frame.left + frame.picture.width
+        spans = [(left, right)]
+        if cleared is not None:
+            c_left = cleared.left
+            c_right = c_left + cleared.picture.width
+            if (
+                cleared.top <= y < cleared.top + cleared.picture.height
+                and left < c_right
+                and c_left < right
+            ):
+                spans = [(left, c_left), (c_right, right)]
+        for start, stop in spans:
+            if start < stop:
+                _blend_span(
+                    canvas, under, 4 * (y * width + start), 4 * (y * width + stop)
+                )
+
+
+def _blend_span(canvas: bytearray, under: bytearray, start: int, stop: int) -> None:
+    """libwebp's ``BlendPixelRowNonPremult``, with its rounding."""
+    alpha = canvas[start + 3 : stop : 4]
+    for match in _NOT_OPAQUE.finditer(alpha):
+        first, last = match.span()
+        if not any(match[0]):
+            s, e = start + 4 * first, start + 4 * last
+            canvas[s:e] = under[s:e]
+            continue
+        for i in range(start + 4 * first, start + 4 * last, 4):
+            a = canvas[i + 3]
+            if not a:
+                canvas[i : i + 4] = under[i : i + 4]
+                continue
+            below = (under[i + 3] * (256 - a)) >> 8
+            total = a + below
+            scale = (1 << 24) // total
+            canvas[i] = (canvas[i] * a + under[i] * below) * scale >> 24
+            canvas[i + 1] = (canvas[i + 1] * a + under[i + 1] * below) * scale >> 24
+            canvas[i + 2] = (canvas[i + 2] * a + under[i + 2] * below) * scale >> 24
+            canvas[i + 3] = total
+
+
+def _clear_transparent(rgba: bytearray) -> None:
+    """Set fully transparent pixels to zero, as ``anim_dump`` writes them."""
+    for match in _CLEAR.finditer(rgba[3::4]):
+        s, e = match.span()
+        rgba[4 * s : 4 * e] = bytes(4 * (e - s))
 
 
 # -- pixels -----------------------------------------------------------------------

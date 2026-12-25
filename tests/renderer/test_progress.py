@@ -459,13 +459,13 @@ def test_the_request_progress_is_not_part_of_the_request():
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("name", ["png", "jpeg", "gif", "bmp"])
+@pytest.mark.parametrize("name", ["png", "jpeg", "gif", "bmp", "webp"])
 def test_builtin_decoders_report_and_give_the_same_pixels(name, every_report):
     from pathlib import Path
 
     directory = Path(__file__).parent / "data" / name
     pattern = "*.jpg" if name == "jpeg" else f"*.{name}"
-    files = sorted(directory.glob(pattern)) if directory.is_dir() else []
+    files = sorted(directory.rglob(pattern)) if directory.is_dir() else []
     samples = [f.read_bytes() for f in files] or [
         encode_png(40, 40, bytes(40 * 40 * 4))
     ]

@@ -27,6 +27,7 @@ from fastenough.renderer import (
 )
 from fastenough.renderer.images._vp8 import decode_vp8, vp8_header
 from fastenough.renderer.images._vp8l import decode_vp8l, vp8l_header
+from fastenough.renderer.images.webp import webp_timing
 
 DATA = Path(__file__).parent / "data" / "webp"
 FIXTURES = sorted(DATA.glob("*.webp"))
@@ -94,6 +95,12 @@ UNKNOWN = chunk(b"zzzz", b"abc")
 OPAQUE = decode_webp(riff(V)).image
 TRANSLUCENT = decode_webp(riff(vp8x(29, 19, ALPHA), A, V)).image
 EXACT = decode_webp(riff(L)).image
+
+
+def vp8_of(width, height):
+    """A lossy picture with a good header and nothing decodable after it."""
+    size = width.to_bytes(2, "little") + height.to_bytes(2, "little")
+    return b"\x10\x00\x00\x9d\x01\x2a" + size + bytes(8)
 
 
 def test_the_fixtures_are_all_there():
@@ -362,6 +369,10 @@ def _placed(picture, x, y, width=40, height=30):
     for line in range(picture.height):
         at = ((y + line) * width + x) * 4
         canvas[at : at + row] = picture.rgba[line * row : (line + 1) * row]
+    # In an animation a fully transparent pixel is all zero.
+    for at in range(0, len(canvas), 4):
+        if not canvas[at + 3]:
+            canvas[at : at + 4] = bytes(4)
     return bytes(canvas)
 
 
@@ -406,13 +417,54 @@ def test_a_frame_that_fills_the_canvas():
 )
 def test_damage_after_the_first_frame_goes_unnoticed(later):
     first = anmf(10, 6, 29, 19, V)
-    assert decode_webp(_animation(first, later)).image.rgba == _placed(OPAQUE, 10, 6)
+    result = decode_webp(_animation(first, later), max_frames=1)
+    assert result.image.rgba == _placed(OPAQUE, 10, 6)
 
 
-def test_max_frames_none_still_gives_one_frame():
-    data = _animation(anmf(0, 0, 29, 19, V), anmf(0, 0, 29, 19, V))
-    for max_frames in (None, 1, 5):
-        assert len(decode_image(data, max_frames=max_frames).frames) == 1
+def test_max_frames():
+    data = _animation(*[anmf(0, 0, 29, 19, V, duration=d) for d in (7, 80, 90)])
+    for max_frames, count in ((None, 3), (1, 1), (2, 2), (5, 3)):
+        assert len(decode_image(data, max_frames=max_frames).frames) == count
+    assert [f.duration_ms for f in decode_webp(data).frames] == [7, 80, 90]
+    with pytest.raises(ValueError, match="max_frames"):
+        decode_webp(data, max_frames=0)
+
+
+def test_the_limit_counts_every_frame_before_anything_is_decoded():
+    junk = anmf(0, 0, 29, 19, chunk(b"VP8 ", vp8_of(29, 19)))
+    data = _animation(*[junk] * 3)
+    with pytest.raises(ImageDecodeError, match="3 or more frames"):
+        decode_webp(data, max_pixels=40 * 30 * 2)
+    assert webp_timing(data, 40 * 30 * 2) is None
+    assert webp_timing(data, 40 * 30 * 3) == ([100] * 3, 3)
+
+
+def test_timing_of_still_and_broken_files():
+    frame = anmf(0, 0, 29, 19, V)
+    assert webp_timing(riff(V), 10**6) is None
+    assert webp_timing(_animation(frame), 10**6) is None
+    assert webp_timing(_animation(frame, frame[:-4]), 10**6) is None
+    assert webp_timing(b"RIFF", 10**6) is None
+
+
+ANIMATIONS = sorted((DATA / "anim").glob("*.webp"))
+
+
+def test_the_animation_fixtures_are_all_there():
+    assert len(ANIMATIONS) == 9
+
+
+@pytest.mark.parametrize("path", ANIMATIONS, ids=lambda path: path.stem)
+def test_animations_match_libwebp(path):
+    expected = decode_png(path.with_suffix(".png").read_bytes())
+    data = path.read_bytes()
+    result = decode_webp(data)
+    assert b"".join(f.image.rgba for f in result.frames) == expected.rgba
+    durations, loop_count = webp_timing(data, 10**6)
+    assert durations == [f.duration_ms for f in result.frames]
+    assert loop_count == result.loop_count
+    first = decode_webp(data, max_frames=1)
+    assert first.image.rgba == result.image.rgba
 
 
 @pytest.mark.parametrize(

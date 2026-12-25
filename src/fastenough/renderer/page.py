@@ -47,9 +47,8 @@ from .images import (
     UnsupportedImageError,
     decode_image,
 )
-from .images.animation import AnimatedImage, Animations
+from .images.animation import AnimatedImage, Animations, animation_timing
 from .images.decoder import _DEFAULT_MAX_PIXELS, BUILTIN_MIME_TYPES
-from .images.gif import gif_timing
 from .layout.block import layout_block_tree
 from .paint import paint_box_tree, paint_control_lines
 from .svg import SvgImage, is_svg_bytes, parse_svg_document
@@ -664,7 +663,7 @@ class Page:
                 if reporter is not None:
                     reporter.check(error)
                 failure = error
-            if type(image) is Image and raw is not None and raw[:3] == b"GIF":
+            if type(image) is Image and raw is not None:
                 image = self._animate(resolved, image, raw, mime_type)
             self._finish_image(resolved, image, failure, work)
             return image
@@ -673,7 +672,7 @@ class Page:
         self, url: str, first: Image, data: bytes, mime_type: str | None
     ) -> Image:
         """``first``, or the image that can play the frames of ``data``."""
-        timing = gif_timing(data, _DEFAULT_MAX_PIXELS)
+        timing = animation_timing(data, _DEFAULT_MAX_PIXELS)
         if timing is None:
             return first
         durations, loop_count = timing

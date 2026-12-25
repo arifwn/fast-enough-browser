@@ -8,8 +8,8 @@ the first frame, and stays on it until something advances it.
 
 Frames are decoded when a frame after the first is first wanted, so a page
 that is only drawn once (a screenshot) pays nothing for them. The frame list
-is that of :class:`~.frames.DecodedImage`, whatever the format; only GIF is
-recognized today (:func:`probe`).
+is that of :class:`~.frames.DecodedImage`, whatever the format;
+:func:`animation_timing` recognizes the animated GIF and WebP files.
 """
 
 from __future__ import annotations
@@ -20,11 +20,14 @@ from itertools import accumulate
 
 from . import Image
 from .frames import DecodedImage
+from .gif import gif_timing
+from .webp import webp_timing
 
 __all__ = [
     "DEFAULT_ANIMATION_BUDGET",
     "AnimatedImage",
     "Animations",
+    "animation_timing",
     "frame_duration",
 ]
 
@@ -41,6 +44,17 @@ _DEFAULT_DELAY = 100
 def frame_duration(duration_ms: int) -> int:
     """How long a frame with the file's delay ``duration_ms`` is shown."""
     return _DEFAULT_DELAY if duration_ms <= _SHORT_DELAY else duration_ms
+
+
+def animation_timing(data: bytes, max_pixels: int) -> tuple[list[int], int] | None:
+    """The frame delays of an animated file in milliseconds and its play
+    count, read without decompressing anything. ``None`` for a still or broken
+    file, or one over ``max_pixels``."""
+    if data[:3] == b"GIF":
+        return gif_timing(data, max_pixels)
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return webp_timing(data, max_pixels)
+    return None
 
 
 class AnimatedImage(Image):
