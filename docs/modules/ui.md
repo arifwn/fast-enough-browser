@@ -148,7 +148,7 @@ Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `fasteno
 
 | Keys | |
 | --- | --- |
-| `g`, Ctrl+L, a click in the address | edit the address: a URL or a file path, anything else is an error |
+| `g`, Ctrl+L, a click in the address | edit the address: a URL, a short address or a file path ("What typed text becomes" below); no search |
 | `m`, F10, a click on `⋮` | the menu, with every display setting |
 | Ctrl+T / Ctrl+W | new tab / close tab (closing the last one quits) |
 | Alt+1 to Alt+9 | that tab, 9 being the last |
@@ -233,7 +233,7 @@ The window has a tab strip when two or more tabs are open, a controls bar (back,
 
 | Input | |
 | --- | --- |
-| Ctrl+L, a click in the address | edit the address: a URL or a file path (`example.com` needs its `https://`) |
+| Ctrl+L, a click in the address | edit the address: a URL, a short address or a file path ("What typed text becomes") |
 | Alt+Left / Alt+Right, the mouse's side buttons | back / forward |
 | F5, Ctrl+R | reload |
 | Escape | close the list or find bar, restore the address, or stop loading |
@@ -322,6 +322,20 @@ These apply to the terminal shell and to `--dump`; `--color-scheme` also to `--s
 - `--colors {page,terminal}` is how text mode draws. `page` (default) draws what the page says, an unset colour being white background or black text. With `terminal` (`ui/term/colors.py`), a cell whose background is unset or within 16 per channel of the canvas colour keeps the terminal's own background, and unset text on it the terminal's own text colour; unset text on a kept (coloured) background is black, as the page has it. A text colour with a WCAG contrast below 3:1 against what it is drawn on (the cell's background, or the terminal's, taken as black when unknown) has its HSL lightness flipped, keeping the hue, and becomes the terminal's text colour if that is still not enough. Cells with block, quadrant, sextant or Braille characters (`renderer/backends/cellart.py`) are never changed. It does not change pixel mode.
 
 Limits of `--colors terminal`: `ascii` character art is treated as text; a blank cell of one colour inside an image is treated as background.
+
+### What typed text becomes
+
+The command line's `URL`, the terminal's address bar and the window's all go through `ui/dump._target`, which decides as browsers do, without a search engine. In this order:
+
+1. `-` is standard input (not in an address bar).
+2. An existing file or directory (absolute, relative, `~`, or a bare name) is a `file:` URL. An existing file wins over a host of the same name.
+3. `https:`, `http:`, `file:`, `about:` and `data:` URLs are used as written.
+4. A path that begins with `/`, `./`, `../` or `~` and does not exist is an error.
+5. A host with an optional port and path (`example.com`, `example.com/a?b`, an internationalized name) goes to `https://`; `localhost`, `*.localhost` and IP addresses (`127.0.0.1`, `[::1]:8080`) go to `http://`. A host has no spaces, and a name other than `localhost` needs a dot.
+6. A URL with another scheme (`mailto:`) is passed on, and the navigator says what it cannot do with it.
+7. Anything else is an error that asks for a URL or a file path.
+
+So a mistyped file name such as `page.htm` is now taken for a host and tried over `https://`.
 
 **The command line front end** (`ui/dump.py`) works:
 

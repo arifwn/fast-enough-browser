@@ -1018,3 +1018,14 @@ def test_closing_a_tab_that_is_loading(terminal, pages):
         web.shutdown()
         web.server_close()
         thread.join()
+
+
+def test_a_short_address_in_the_address_bar(terminal, server, pages):
+    server.reply(
+        "/", b"<p>Reached without a scheme", headers=[("Content-Type", "text/html")]
+    )
+    shell = terminal(str(pages / "a.html"))
+    shell.wait("onward")
+    shell.keys("g", "\x15", server.url.removeprefix("http://"), ENTER)
+    shell.wait("Reached without a scheme")
+    shell.quit()

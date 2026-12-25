@@ -390,7 +390,7 @@ Or from a checkout: `python tools/render.py https://example.com/ --png page.png 
 - Text shaping (Arabic joining, Indic reordering), bidirectional text, variable CFF2 fonts, WOFF2 and colour emoji
 - Painting of `filter` and `mask` (icons drawn with `mask-image` show as plain boxes), and 3D transforms
 - Grid `subgrid`, vertical writing modes, fragmentation (paged output)
-- A full desktop browser: the Wayland window (`--shell wayland`) has no tabs, bookmarks or text selection, and there is no X11, macOS or Windows window
+- A full desktop browser: the Wayland window (`--shell wayland`) has no bookmarks or text selection, and there is no X11, macOS or Windows window
 - JavaScript engine (`js`). The parser already has the hooks one needs: `dom.Parser(host=...)` stops at scripts, and `Document.write` works from them. DOM events and `MutationObserver` are there too.
 - Keeping cookies or the cache on disk
 - A sandbox on macOS and Windows, and one engine process per site (today it is one per page). Calling the library directly runs the engine inside your process, so treat pages you do not trust with care, or use `fastenough.sandbox.SandboxPages`. Text output is safe to print to a terminal since 0.4.0

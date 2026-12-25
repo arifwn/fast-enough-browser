@@ -69,6 +69,14 @@ KEYS = {
     "insert": 110,
     "0": 11,
     "equal": 13,
+    "3": 4,
+    "4": 5,
+    "5": 6,
+    "6": 7,
+    "7": 8,
+    "8": 9,
+    ";": 39,
+    "s": 31,
     "f10": 68,
 }
 SHIFT, CONTROL, ALT = 1, 4, 8
@@ -1220,3 +1228,53 @@ def test_fonts_are_for_pages_loaded_from_then_on(harness, linked):
     it.wait(lambda: browser.tab.fonts == "bitmap")
     browser.open_menu("fonts")
     assert "Reload to apply" not in rows(it)
+
+
+def test_a_short_address_in_the_window(harness, server, linked):
+    server.reply(
+        "/",
+        b"<title>Reached</title>",
+        headers=[("Content-Type", "text/html")],
+    )
+    it = harness("a.html")
+    it.wait(lambda: it.browser.title == "Page A")
+    it.settle()
+    it.key("l", CONTROL)
+    host, _, port = server.url.removeprefix("http://").partition(":")
+    for character in host:
+        it.key(character)
+    it.key(";", SHIFT)
+    for character in port:
+        it.key(character)
+    it.key("return")
+    it.wait(lambda: it.browser.title == "Reached")
+    assert it.browser.url.startswith(server.url)
+
+
+def test_the_color_scheme_reaches_hidden_tabs_and_the_strip_overflows(harness, linked):
+    (linked / "d.html").write_text(
+        "<!doctype html><title>Dark aware</title><body style='margin:0'>"
+        "<style>body{height:900px;background:#fff}"
+        "@media (prefers-color-scheme:dark){body{background:#000}}</style>"
+    )
+    it = harness("d.html")
+    it.wait(lambda: it.browser.title == "Dark aware")
+    it.settle()
+    browser, screen = it.browser, it.screen
+    inside = (MARGIN + 300, MARGIN + BAR_HEIGHT + 80)
+    assert screen.pixel(*inside)[:3] == (255, 255, 255)
+    for _ in range(6):
+        browser.new_tab()
+    it.settle()
+    # Seven tabs in 600 px: five are shown, with an arrow to the earlier ones.
+    assert browser._sent["earlier", "hidden"] is None
+    assert browser._sent["later", "hidden"] == ""
+    assert browser._sent["tab4", "hidden"] is None
+    assert browser._sent["tab5", "hidden"] == ""
+    browser.set_color_scheme("dark")
+    it.click(10, 15)  # the arrow: the tab before those shown
+    it.settle()
+    assert browser.active == 1
+    it.key("1", ALT)
+    it.settle()
+    assert screen.pixel(*inside)[:3] == (0, 0, 0)

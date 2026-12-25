@@ -11,6 +11,7 @@ server has its control characters replaced.
 from __future__ import annotations
 
 import base64
+import ipaddress
 import logging
 import os
 import re
@@ -39,6 +40,13 @@ _MAX_PAGE_HEIGHT = 16_384
 _MAX_REFRESH_DELAY = 5.0
 _MAX_REFRESHES = 5
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+:")
+# What is typed with one of these is a URL.
+_OPENED = ("https:", "http:", "file:", "about:", "data:")
+_PATH_STARTS = ("/", "./", "../", "~", ".\\")
+# A host, an optional port and whatever follows.
+_ADDRESS = re.compile(
+    r"(?P<host>\[[^\]]*\]|[^\[\]/?#:@\\]+)(?::(?P<port>[0-9]{1,5}))?(?:[/?#].*)?"
+)
 
 
 def _clean(text: str) -> str:
@@ -85,21 +93,76 @@ def _refuse(why: str) -> Callable[[str], str | None]:
 
 
 def _target(source: str) -> str:
-    """The URL for what was typed: ``-``, a file path or a URL."""
+    """The URL for what was typed: ``-``, a file path or a URL.
+
+    As browsers decide it, but without a search engine. In this order: an
+    existing file or directory; a URL with a scheme this browser opens; a
+    host, with an optional port and path, which gets ``https://`` (``http://``
+    for ``localhost`` and IP addresses); a URL with another scheme, as
+    written. Anything else raises ``ValueError``.
+    """
     if source == "-":
         data = base64.b64encode(sys.stdin.buffer.read()).decode("ascii")
         return f"data:text/html;base64,{data}"
-    path = Path(source)
     try:
+        path = Path(source)
+        if source.startswith("~"):
+            path = path.expanduser()
         exists = path.exists()
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         exists = False
     if exists:
         return path.resolve().as_uri()
-    if _SCHEME.match(source):
+    if source.lower().startswith(_OPENED):
         return source
-    raise ValueError(
-        f"no such file: {source} (write the scheme, as in https://, for a web address)"
+    if not source.startswith(_PATH_STARTS):
+        url = _web_address(source)
+        if url is not None:
+            return url
+        other = _SCHEME.match(source)
+        # "example.com:99999" is a bad address, not a URL of a scheme.
+        if other and "." not in other[0]:
+            return source
+    raise ValueError(f"no such file: {source} (type a URL or a file path)")
+
+
+def _web_address(source: str) -> str | None:
+    """``source`` as an ``http`` or ``https`` URL if it begins with a host."""
+    if any(c.isspace() or unicodedata.category(c) == "Cc" for c in source):
+        return None
+    match = _ADDRESS.fullmatch(source)
+    if match is None or int(match["port"] or 0) > 65535:
+        return None
+    host = match["host"]
+    if host.startswith("["):
+        try:
+            ipaddress.IPv6Address(host[1:-1])
+        except ValueError:
+            return None
+        return f"http://{source}"
+    labels = host.removesuffix(".").split(".")
+    name = ".".join(labels).lower()
+    if name == "localhost" or name.endswith(".localhost"):
+        return f"http://{source}"
+    if labels[-1].isdigit():  # an IPv4 address or nothing
+        try:
+            ipaddress.IPv4Address(name)
+        except ValueError:
+            return None
+        return f"http://{source}"
+    if len(labels) < 2 or not all(map(_is_label, labels)):
+        return None
+    return f"https://{source}"
+
+
+def _is_label(label: str) -> bool:
+    """Whether ``label`` may be a part of a host name, internationalized ones
+    included (letters, marks and digits of any script)."""
+    return (
+        bool(label)
+        and not label.startswith("-")
+        and not label.endswith("-")
+        and all(c in "-_" or unicodedata.category(c)[0] in "LMN" for c in label)
     )
 
 
