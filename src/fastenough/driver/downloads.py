@@ -493,8 +493,9 @@ class Downloads:
                 self._receive(download, cancel, stream, progress)
                 return
             except NetworkError:
-                # One that waited its turn may have been dropped meanwhile.
-                if download.method != "GET":
+                # A connection that waited its turn may have been dropped
+                # meanwhile. Once bytes have come, a failure is a failure.
+                if download.method != "GET" or self._resume_size(download):
                     raise
         offset = self._resume_offset(download)
         try:
@@ -513,7 +514,11 @@ class Downloads:
         self._receive(download, cancel, stream, progress)
 
     def _resume_offset(self, download: _Download) -> int:
-        if download.part is None or download.validator is None:
+        return 0 if download.validator is None else self._resume_size(download)
+
+    def _resume_size(self, download: _Download) -> int:
+        """The bytes in the partial file, if there is one."""
+        if download.part is None:
             return 0
         try:
             info = os.lstat(download.part)

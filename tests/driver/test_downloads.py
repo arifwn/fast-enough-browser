@@ -395,3 +395,13 @@ def test_an_adopted_response_that_died_is_asked_again(server, session, downloads
     server.reply("/f", b"whole")
     downloads.start(server.url + "/f", stream=stream)
     assert wait(downloads, "done")["received"] == 5
+
+
+def test_an_adopted_response_that_breaks_later_fails(server, session, downloads):
+    ranged(server, "/f", b"x" * 1000, cut=400)
+    stream = session.open(server.url + "/f")
+    number = downloads.start(server.url + "/f", stream=stream)
+    assert "closed before the end" in wait(downloads, "failed")["error"]
+    assert downloads.retry(number)
+    assert wait(downloads, "done")["received"] == 1000
+    assert [r[2]["Range"] for r in server.requests] == [None, "bytes=400-"]
