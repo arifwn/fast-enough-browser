@@ -140,7 +140,7 @@ Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `feb --l
 
 - `feb --dump URL` prints the page as text, `URL` being a URL, a file path or `-` for standard input, at the terminal's width or `--columns N`, with the links numbered and listed at the end. When standard output is a terminal it uses its colours (`NO_COLOR`, `COLORTERM`, `TERM`) and draws images in cells; `--color` (`truecolor`, `256`, `16`, `none`) and `--images` (the choices of `tools/render.py`) override that. In a pipe the output is plain text with images as their `alt`.
 - `feb --screenshot FILE URL` writes a PNG of `--width` by `--height` CSS pixels (1024 by 768), or of the whole page with `--full-page`, cut at 16384 pixels.
-- Web content is refused without `--no-sandbox`, which warns that the page runs unprotected.
+- The page runs in a locked engine process (`sandbox.SandboxPages`, one per page), so web content needs no option. The browser process reads files and standard input itself and sends the bytes. Whether the lock is sufficient is decided once per run from the engine's ready report; where it is not (macOS, Windows, a kernel without Landlock), everything but `about:` is refused unless `--no-sandbox` is given. `--no-sandbox` runs the page in this process on any system and warns that it runs unprotected.
 - The exit status is 0 when the page loaded, 1 when it did not (also for an HTTP error status, whose page is still written) and 2 for usage errors.
 - A `<meta>` refresh of up to 5 seconds is followed, at most 5 times. What cannot be shown is reported, not saved.
 - While loading, a status line on standard error names the resource, when that is a terminal. Messages have their control characters replaced.

@@ -126,10 +126,25 @@ A network error, or an HTTP error status without a body, becomes an error page.
 ## `feb --dump` and `feb --screenshot`
 
 `ui.dump` drives the navigator for one page and writes it (see
-[ui.md](ui.md)). There is no sandbox yet, so it refuses everything but
-`about:`, `data:` and local files unless `--no-sandbox` is given. ADR 0043 would
-refuse local files too on a system without a lock; until any lock exists they
-are allowed, as `tools/render.py` allows them.
+[ui.md](ui.md)). It uses `sandbox.SandboxPages`, the sandboxed page factory,
+where the lock is sufficient, and otherwise refuses everything but `about:`
+unless `--no-sandbox` is given (ADR 0043).
+
+## `SandboxPages`
+
+`sandbox.SandboxPages` is a page factory with the same call as
+`InProcessPages`; its pages have the methods of `PageSession`, run in a locked
+engine process each, and have `close()`. The method table they are generated from
+(`sandbox/_api.py`) is shared with the engine host, and a test fails when a
+public `PageSession` method is missing from it. The navigator closes a page when
+it is replaced, discarded or the navigator closes, and a page whose engine is
+gone becomes a `failed` event; going back or loading again starts a new engine.
+
+Each call is synchronous for the caller: while it waits it answers the engine's
+fetch and font requests and passes progress events to the factory's
+`progress=` callback, which may raise `ProgressCancelled` to stop the call. A
+front end with a status bar and a Stop key works that way until the navigator
+drives `sandbox.EngineProcess` asynchronously, which is later work.
 
 ## Gaps
 
@@ -145,7 +160,8 @@ are allowed, as `tools/render.py` allows them.
 - A half-typed number is an empty value, not `badInput`.
 - `javascript:` links say that JavaScript is not supported; `mailto:` links and
   form actions go nowhere.
-- No engine process or sandbox yet: everything runs in one process.
+- The navigator calls pages synchronously, so it does not yet run engine
+  processes from its loop (`EngineProcess` has the interface for it).
 - The renderer's output helpers still import the engine, so the browser side
   of `ui.dump` loads it too; ADR 0043 wants them free of parsing and layout.
 - A refresh to another fragment of the same page loads it again.

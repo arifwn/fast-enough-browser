@@ -158,7 +158,7 @@ class _Host:
         answer = self._answer("response", number)
         kind, data = answer["kind"], answer["data"]
         if kind == "error":
-            raise OSError(answer["error"] or "the fetch failed")
+            raise _failure(answer["error"])
         if kind == "none":
             return None
         assert data is not None
@@ -261,6 +261,14 @@ class _Host:
             answer.update(ok=False, value=None, error=f"result: {error}"[:_MAX_ERROR])
             data = encode(FROM_ENGINE, answer)
         self._write(data)
+
+
+def _failure(text: str | None) -> OSError:
+    """The loader's exception, under its own name, so that it reads the same."""
+    name, separator, message = (text or "the fetch failed").partition(": ")
+    if not separator or not name.isidentifier() or len(name) > 100:
+        return OSError(text or "the fetch failed")
+    return type(name, (OSError,), {})(message)
 
 
 def _report(report: LockReport) -> dict[str, Any]:

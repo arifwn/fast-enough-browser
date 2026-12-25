@@ -592,6 +592,13 @@ class Navigator:
                 self._loader(load, response.url),
             )
             resources = load.page.subresources()
+        except ProgressCancelled:
+            # Stop, from a page factory that reports its progress.
+            _discard(load.page)
+            load.page = None
+            self._load = None
+            events.append({"type": "stopped", "url": load.request["url"]})
+            return
         except Exception as exception:  # noqa: BLE001 - hostile input
             _discard(load.page)
             load.page = None

@@ -322,10 +322,10 @@ Or from a checkout: `python tools/render.py https://example.com/ --png page.png 
 feb --dump page.html                      # text, with numbered links
 echo "<p>Hello</p>" | feb --dump -
 feb --screenshot page.png --full-page page.html
-feb --dump --no-sandbox https://example.com/
+feb --dump https://example.com/
 ```
 
-In a terminal `--dump` uses colours and draws images in character cells (`--color`, `--images`, `--columns`). There is no sandbox yet, so web pages need `--no-sandbox` and then run unprotected; local files and `data:` URLs do not. The exit status is 0 when the page loaded. `fastenough.driver` offers the same from Python: pages, forms, clicking and history, without a user interface.
+In a terminal `--dump` uses colours and draws images in character cells (`--color`, `--images`, `--columns`). On Linux (x86-64 and ARM64, with Landlock) the page runs in a locked engine process that cannot open files, use the network or start programs. Where there is no such lock (macOS, Windows, older kernels) `feb` refuses everything but `about:` unless you add `--no-sandbox`, which runs the page unprotected. The exit status is 0 when the page loaded. `fastenough.driver` offers the same from Python: pages, forms, clicking and history, without a user interface.
 
 ## What is not there yet
 
@@ -336,7 +336,7 @@ In a terminal `--dump` uses colours and draws images in character cells (`--colo
 - An interactive browser: `fastenough.driver` handles typing, clicking and forms, but no shell draws it yet
 - JavaScript engine (`js`). The parser already has the hooks one needs: `dom.Parser(host=...)` stops at scripts, and `Document.write` works from them. DOM events and `MutationObserver` are there too.
 - Keeping cookies or the cache on disk
-- A sandbox. The engine runs inside your process, so treat pages you do not trust with care. Text output is safe to print to a terminal since 0.4.0
+- A sandbox on macOS and Windows, and one engine process per site (today it is one per page). Calling the library directly runs the engine inside your process, so treat pages you do not trust with care, or use `fastenough.sandbox.SandboxPages`. Text output is safe to print to a terminal since 0.4.0
 
 Apart from `--dump` and `--screenshot`, the `feb` command and its UI shells (`terminal`, `gnome`, `macos`, `windows`, `android`) are placeholders that print `"not implemented yet"`.
 

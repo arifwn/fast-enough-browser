@@ -22,7 +22,7 @@ The page driver ([ADR 0043](adr/0043-page-driver-and-front-ends.md), [modules/dr
 | --- | --- | --- |
 | `PageSession` | One loaded document: frames as pixels or cells, pointer and keyboard input, forms, find, scrolling. | 0.x |
 | `Navigator` | History, fetching, downloads, error pages and Stop, driven by a `selectors` loop. | 0.x |
-| `InProcessPages` | The page factory that runs pages in this process, without a sandbox. | 0.x |
+| `InProcessPages` | The page factory that runs pages in this process, without a sandbox. `sandbox.SandboxPages` is the sandboxed one. | 0.x |
 
 ## `fastenough.dom`
 
@@ -244,6 +244,10 @@ Fetching documents and subresources ([ADR 0035](adr/0035-fetching-with-net.md)),
 
 `dom.forms` reads and changes the state of form controls and builds a submission (`value`, `set_value`, `set_checked`, `options`, `reset`, `implicit_submission`, `entry_list`, `invalid_controls`, `submission`, `FormSubmission`). `utils.forms` has the three form encodings (`encode_urlencoded`, `encode_multipart`, `encode_text_plain`, `FileEntry`). `dom.set_focused_element` and `dom.set_target_element` record the focused element and `:target`. 0.x.
 
+## `fastenough.utils.fontfiles`
+
+`FontIndex(directories=None, *, progress=None)` indexes the system's fonts as plain data (`data()`) and reads a file by its number (`read(n)`); the sandbox sends it to the engine. `scan_fonts` and `default_directories` are what `renderer.SystemFontSource` uses. `FontError` is the renderer's. 0.x.
+
 ## `fastenough.utils.data_url`
 
 | Name | Description | Stability |
@@ -333,4 +337,8 @@ The keyword `progress=None` is taken by `dom.parse`, `dom.parse_bytes`, `dom.Par
 | --- | --- | --- |
 | `lock` | `lock(*, keep_fds=(), memory_limit=None) -> LockReport`: irreversibly locks the calling process (Linux: closes unkept fds >= 3, applies `resource` limits, sets `PR_SET_NO_NEW_PRIVS`, enforces an empty Landlock ruleset, and installs a seccomp-BPF allow list on x86-64/ARM64). | 0.x |
 | `LockReport` | Frozen summary dataclass of applied restrictions, Landlock ABI/rights, seccomp status/arch, limits, `not_applied` reasons, and `sufficient` (true only when files, network, and program execution are all blocked). | 0.x |
-| `prepare_engine` | Lazily imports and warms `dom`, `css`, `renderer.Page`, `RasterBackend`, inline SVG, and all bundled Spleen bitmap fonts before locking. | 0.x |
+| `prepare_engine` | Lazily imports and warms the engine (`dom`, `css`, `renderer`, `driver.page`, every text codec) and the bundled Spleen bitmap fonts before locking. | 0.x |
+| `SandboxPages` | `SandboxPages(*, width=1024, height=720, fonts=False, progress=None, call_timeout=300, start_timeout=30, cancel_grace=5, memory_limit=2 GiB)`: a page factory like `driver.InProcessPages` whose pages run in locked engine processes. `report()` gives the engine's `LockReport`; `close()` ends every process. | 0.x |
+| `EngineProcess` | One engine process with a non-blocking interface for a `selectors` loop (`fileno()`, `handle()`, `send()`, `ready()`, `close()`). | 0.x |
+| `EngineError` | The engine is gone: it died, hung, broke the protocol, ran out of memory or could not start. | 0.x |
+| `CallError` | A call failed in the engine, which lives on. | 0.x |

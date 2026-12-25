@@ -82,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--no-sandbox",
         action="store_true",
-        help="--dump/--screenshot: open web pages although there is no sandbox yet",
+        help="--dump/--screenshot: render in this process, unprotected",
     )
     args = parser.parse_args(argv)
 

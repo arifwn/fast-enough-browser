@@ -162,6 +162,12 @@ elif MODE == "font-twice":
     send(type="font", id=1, file=0)
     receive()
     send(type="font", id=2, file=0)
+elif MODE == "closes-stderr":
+    os.close(2)
+    time.sleep(0.2)  # its end is read before the answer
+    result(number, method, None, ok=False)
+    time.sleep(0.2)
+    result(number + 1, method, None, ok=False)
 elif MODE == "nothing":
     pass
 elif MODE == "dies":

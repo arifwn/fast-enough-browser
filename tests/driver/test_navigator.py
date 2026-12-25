@@ -12,6 +12,7 @@ from fastenough.driver import InProcessPages, Navigator
 from fastenough.driver.navigator import download_directory, safe_filename
 from fastenough.net import Session
 from fastenough.sandbox import SandboxPages
+from fastenough.utils.progress import ProgressCancelled
 
 HTML = [("Content-Type", "text/html; charset=utf-8")]
 
@@ -412,4 +413,27 @@ def test_navigation_through_engine_processes(server):
     finally:
         navigator.close()
         assert not any(e.alive for e in pages._engines)
+        pages.close()
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(sys.platform != "linux", reason="no sandbox on this system")
+def test_stop_from_the_page_factory(server):
+    server.reply("/a", b"<div><p>word word</p></div>" * 20000, headers=HTML)
+    stopping = [True]
+
+    def stop(event):
+        if stopping:
+            raise ProgressCancelled
+
+    pages = SandboxPages(progress=stop)
+    navigator = Navigator(Session(), pages)
+    try:
+        visit(navigator, server.url + "/a", "stopped")
+        assert not navigator.loading
+        assert navigator.page is None
+        stopping.clear()
+        visit(navigator, server.url + "/a")
+    finally:
+        navigator.close()
         pages.close()

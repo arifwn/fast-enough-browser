@@ -39,8 +39,8 @@ from ._messages import (
 
 __all__ = ["DEFAULT_MEMORY_LIMIT", "CallError", "EngineError", "EngineProcess"]
 
-# The virtual memory of an engine: its peak for a full-page screenshot of a
-# very large page is under 400 MiB.
+# The virtual memory of an engine. A full-page screenshot (1024 by 16384) of a
+# very large page peaks under 300 MiB.
 DEFAULT_MEMORY_LIMIT = 2 * 1024**3
 _CHUNK = 256 * 1024
 _MAX_FETCHES = 20_000
@@ -156,6 +156,7 @@ class EngineProcess:
         self._paused = 0.0  # seconds spent answering the engine
         self._output = bytearray()
         self._log = bytearray()
+        self._log_open = True
         self._logged = 0
         self._failure: str | None = None
         self._closed = False
@@ -310,11 +311,14 @@ class EngineProcess:
         return events
 
     def _drain_log(self, fd: int) -> None:
+        if not self._log_open:
+            return
         try:
             data = os.read(fd, _CHUNK)
-        except BlockingIOError:
+        except (BlockingIOError, ValueError):
             return
         if not data:
+            self._log_open = False
             self._selector.unregister(fd)
             return
         self._log += data
@@ -370,6 +374,9 @@ class EngineProcess:
             if message["id"] != self._call or message["method"] != self._method:
                 self.fail("the engine answered a call that was not made")
             self._call = 0
+            # What the engine logged during the call is in the pipe by now.
+            assert self._process.stderr is not None
+            self._drain_log(self._process.stderr.fileno())
             if message["memory"]:
                 self.fail("the engine ran out of memory")
             return message
@@ -396,6 +403,9 @@ class EngineProcess:
                 reply = _response(number, None)
             else:
                 reply = _response(number, self.loader(message["url"]))
+        except ProgressCancelled:
+            self._stop()
+            return
         except Exception as error:  # noqa: BLE001 - the engine hears of it
             reply = {
                 "type": "response",
@@ -412,6 +422,12 @@ class EngineProcess:
         except MessageError as error:
             reply.update(kind="error", data=None, content_type=None, error=str(error))
             self.send(reply)
+
+    def _stop(self) -> None:
+        """Ask the engine to stop the outstanding call."""
+        if not self._cancelled:
+            self._cancelled = True
+            self.send({"type": "cancel", "id": self._call})
 
     def _answer_font(self, message: dict[str, Any]) -> None:
         if self._cancelled:
@@ -484,7 +500,10 @@ class EngineProcess:
                         self._shut()
                         raise ProgressCancelled
                     self.fail(f"the engine did not answer in {timeout:g} s")
-                for event in self.handle(remaining):
+                events = self.handle(remaining)
+                if self._cancelled and stop_at is None:
+                    stop_at = time.monotonic() + cancel_grace
+                for event in events:
                     if event["type"] == "result":
                         return self._value(event)
                     if (
@@ -496,9 +515,10 @@ class EngineProcess:
                             progress(_progress_event(event))
                         except ProgressCancelled:
                             stop_at = time.monotonic() + cancel_grace
-                            self._cancelled = True
                             if self._call:
-                                self.send({"type": "cancel", "id": self._call})
+                                self._stop()
+                            else:
+                                self._cancelled = True
         except (EngineError, CallError, ProgressCancelled):
             raise
         except BaseException:

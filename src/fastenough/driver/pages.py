@@ -14,8 +14,8 @@ class InProcessPages:
     """Make :class:`~fastenough.driver.page.PageSession` objects here.
 
     ``options`` are passed to every page (``fonts``, ``width``, ``height``).
-    Until the engine process exists, a page made this way is not protected:
-    the front ends refuse web content without ``--no-sandbox``.
+    A page made this way is not protected: the front ends use
+    :class:`~fastenough.sandbox.SandboxPages` instead, unless ``--no-sandbox``.
     """
 
     __slots__ = ("_options",)

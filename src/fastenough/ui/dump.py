@@ -1,10 +1,11 @@
 """``feb --dump`` and ``feb --screenshot``: load one page, write it, exit.
 
-The page is loaded through :class:`~fastenough.driver.Navigator` and made by
-:class:`~fastenough.driver.InProcessPages`, so it runs in this process. There is
-no sandbox yet, so web content is refused unless the caller asks for it
-(ADR 0021, ADR 0043). Everything written to the terminal that came from a page
-or a server has its control characters replaced.
+The page is loaded through :class:`~fastenough.driver.Navigator` and runs in a
+locked engine process (:class:`~fastenough.sandbox.SandboxPages`, ADR 0021).
+Where the lock is not sufficient, everything but ``about:`` is refused unless the
+caller asks for ``--no-sandbox``, which runs the page in this process and says
+so (ADR 0043). Everything written to the terminal that came from a page or a
+server has its control characters replaced.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import selectors
 import shutil
 import sys
 import unicodedata
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
 from urllib.parse import urlsplit
@@ -24,6 +26,7 @@ from urllib.parse import urlsplit
 from fastenough.driver import InProcessPages, Navigator
 from fastenough.net import Session
 from fastenough.renderer import TextGrid, write_png
+from fastenough.sandbox import EngineError, SandboxPages
 
 __all__ = ["run"]
 
@@ -31,7 +34,6 @@ _MAX_PAGE_HEIGHT = 16_384
 # A page may refresh itself; only quick ones are followed, and not for ever.
 _MAX_REFRESH_DELAY = 5.0
 _MAX_REFRESHES = 5
-_UNSANDBOXED = frozenset({"about", "data", "file"})
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+:")
 
 
@@ -47,13 +49,35 @@ def _short(url: str) -> str:
     return _clean(url if len(url) <= 70 else f"{url[:44]}...{url[-23:]}")
 
 
-def _refuse(url: str) -> str | None:
-    if urlsplit(url).scheme.lower() in _UNSANDBOXED:
-        return None
-    return (
-        "there is no sandbox yet, so web content is refused; "
-        "--no-sandbox opens it unprotected"
-    )
+def _sandbox_pages(**options: Any) -> tuple[SandboxPages | None, str]:
+    """The sandboxed page factory, or ``None`` and why there is none here."""
+    if sys.platform != "linux":
+        return None, f"process sandboxing is not implemented for {sys.platform}"
+    pages = SandboxPages(**options)
+    try:
+        report = pages.report()
+    except EngineError as error:
+        pages.close()
+        return None, str(error)
+    if not report.sufficient:
+        pages.close()
+        reasons = "; ".join(f"{k}: {v}" for k, v in report.not_applied.items())
+        return None, reasons
+    return pages, ""
+
+
+def _refuse(why: str) -> Callable[[str], str | None]:
+    """The navigator's check when pages would run in this process."""
+
+    def check(url: str) -> str | None:
+        if urlsplit(url).scheme.lower() == "about":
+            return None
+        return (
+            f"there is no sufficient sandbox here ({why}), so this is refused; "
+            "--no-sandbox opens it unprotected"
+        )
+
+    return check
 
 
 def _target(source: str) -> str:
@@ -212,16 +236,22 @@ def _run(
     except (OSError, ValueError) as error:
         terminal.say(str(error))
         return 1
-    if no_sandbox:
-        terminal.say("warning: --no-sandbox: the page runs unprotected")
     if screenshot is None:
         columns = columns or shutil.get_terminal_size().columns or 80
-        pages = InProcessPages(width=columns * 8, height=720)
+        size = {"width": columns * 8, "height": 720}
     else:
-        pages = InProcessPages(width=width, height=height)
-    navigator = Navigator(
-        Session(), pages, check=None if no_sandbox else _refuse, save=False
-    )
+        size = {"width": width, "height": height}
+    check = None
+    sandbox = None
+    if no_sandbox:
+        terminal.say("warning: --no-sandbox: the page runs unprotected")
+    else:
+        terminal.status("starting the engine")
+        sandbox, why = _sandbox_pages(**size)
+        if sandbox is None:
+            check = _refuse(why)
+    pages = InProcessPages(**size) if sandbox is None else sandbox
+    navigator = Navigator(Session(), pages, check=check, save=False)
     try:
         event = _load(navigator, url, terminal)
         if event is None:
@@ -249,6 +279,8 @@ def _run(
         return 0 if ok else 1
     finally:
         navigator.close()
+        if sandbox is not None:
+            sandbox.close()
 
 
 def _dump(

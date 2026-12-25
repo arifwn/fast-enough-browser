@@ -58,9 +58,9 @@ def hostile(mode, **options):
         ("font-index", "not in the index"),
         ("font-path", "invalid message"),
         ("dies", "killed by SIGKILL"),
-        ("nothing", "did not answer in"),
-        ("partial", "did not answer in"),
-        ("chatter", "did not answer in"),
+        pytest.param("nothing", "did not answer in", marks=pytest.mark.slow),
+        pytest.param("partial", "did not answer in", marks=pytest.mark.slow),
+        pytest.param("chatter", "did not answer in", marks=pytest.mark.slow),
     ],
 )
 def test_a_hostile_engine_is_ended_and_reported(mode, message):
@@ -105,7 +105,7 @@ def test_an_engine_that_speaks_out_of_turn_is_ended():
         ("dies-at-start", "exit status 3"),
         ("garbage-at-start", "invalid message"),
         ("early", "before it was ready"),
-        ("silent", "did not start in"),
+        pytest.param("silent", "did not start in", marks=pytest.mark.slow),
     ],
 )
 def test_a_start_that_goes_wrong(mode, message):
@@ -140,6 +140,58 @@ def test_a_noisy_engine_is_drained_and_logged_within_limits(caplog):
         with pytest.raises(CallError):
             open_page(pages).info()
         assert 0 < len(caplog.records) <= 200
+    finally:
+        pages.close()
+
+
+def test_an_engine_that_closes_its_stderr():
+    pages = hostile("closes-stderr", call_timeout=5.0)
+    try:
+        page = open_page(pages)
+        # The second reads the log's end again, which was once a KeyError.
+        for _ in range(2):
+            with pytest.raises(CallError):
+                page.info()
+    finally:
+        pages.close()
+
+
+@pytest.mark.slow
+def test_an_engine_that_does_not_stop_is_killed():
+    def stop(event):
+        # "open" reports nothing; the call that follows reports for ever.
+        raise ProgressCancelled
+
+    pages = hostile("chatter", progress=stop, cancel_grace=0.5)
+    try:
+        page = open_page(pages)
+        pid = page._engine.pid
+        start = time.monotonic()
+        with pytest.raises(ProgressCancelled):
+            page.info()
+        assert time.monotonic() - start < 5
+        assert not Path(f"/proc/{pid}").exists()
+    finally:
+        pages.close()
+
+
+@pytest.mark.slow
+def test_a_loader_that_stops_leaves_the_page_usable():
+    stopping = [True]
+
+    def loader(url):
+        if stopping:
+            stopping.clear()
+            raise ProgressCancelled
+        return "p::after { content: ' there' }"
+
+    pages = SandboxPages()
+    try:
+        page = open_page(pages, b"<link rel=stylesheet href=a.css><p>hi", loader=loader)
+        with pytest.raises(ProgressCancelled):
+            page.frame_cells(20)
+        frame = page.frame_cells(20)
+        assert "hi there" in "".join(c[0] for row in frame["rows"] for c in row)
     finally:
         pages.close()
 
