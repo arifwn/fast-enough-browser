@@ -7,17 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-26
+
 ### Added
 
 - **Downloads in the terminal browser and the Wayland window:** files stream to disk while you keep browsing, with progress in the terminal's status line or a button in the window's bar, a list (`D`; Ctrl+J or Ctrl+Shift+Y in the window) to cancel, retry (resuming where the server allows), remove and copy the path, and `<a download>` links. No size limit, nothing overwritten, made executable or opened. `driver.Downloads` and `net.Session.open` (a response's head first, then its body in memory or to a file) came with it (ADR 0044).
-- **A browser window on Wayland:** `fastenough --shell wayland [URL]` opens a window on GNOME and other Wayland desktops, written in pure Python: back, forward, reload, the address bar, links, forms, find, scrolling, resizing and fractional scaling, light and dark. No clipboard or input methods yet. `PageSession.update_elements` and `SandboxPages.prepare` came with it.
+- **A browser window on Wayland:** `fastenough --shell wayland [URL]` opens a window on GNOME and other Wayland desktops, written in pure Python: back, forward, reload, the address bar, links, forms, find, scrolling, resizing and fractional scaling, light and dark. No input methods yet. `PageSession.update_elements` and `SandboxPages.prepare` came with it.
 - **Tabs and a menu in the Wayland window:** a tab strip with two or more tabs, Ctrl+T, Ctrl+W, Ctrl+Tab and Alt+1 to 9, background tabs with a middle click or Ctrl+click, links with a `target` in a new tab; a `⋮` menu (F10) with the actions, zoom, color scheme, fonts and help. Minimize, maximize and close stay in the top right corner, in the strip when there is one.
 - **Animated images play in the Wayland window:** GIF, WebP and APNG, stopped for hidden tabs and minimized windows, with Animations (Play or Pause) in the menu. The window buttons now keep one place with one tab or many; the tab strip is 38 px high for that.
 - **Copy and paste in the Wayland window:** Ctrl+C, Ctrl+X, Ctrl+V and Shift+Insert in the address bar, the find bar and page fields, Ctrl+C on a focused link, and Ctrl+Shift+C for the page's address. `PageSession.clear_field` came with it.
 
 ### Changed
 
-- **Short addresses:** `example.com` now means `https://example.com` and `localhost:8000` means `http://localhost:8000`, on the command line and in both address bars. An existing file still wins, so a mistyped file name such as `page.htm` is now tried as a web address.
+- **Short addresses:** `example.com` now means `https://example.com` and `localhost:8000` means `http://localhost:8000`, on the command line and in both address bars. An existing file still wins, and a missing name with a file ending, such as `page.htm`, is reported as a missing file rather than tried as a host.
 - **Every display setting is in the terminal browser's menu** (`m`): how images are drawn, text or pixels, fonts, color scheme, the page's or the terminal's colors, color depth and animations, each with its current value, without restarting. `--images` with a character method no longer turns the terminal's image protocol off: real images and pixel mode can still be chosen, and `--pixels` works with it.
 
 ## [0.7.0] - 2026-12-25
