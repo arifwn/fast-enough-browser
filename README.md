@@ -8,9 +8,9 @@ Its parts are a library too: an HTML parser and DOM, a CSS engine and a page ren
 
 *`https://en.wikipedia.com/` at 1280 by 900: left, fastenough with the installed fonts (`fastenough --screenshot URL`; in 0.6.0, `tools/render.py URL --fonts system`); right, Google Chrome. fastenough runs no JavaScript yet, and Wikipedia shows its "Appearance" sidebar only when JavaScript runs (Firefox with JavaScript off shows none either). The grey squares are icons drawn with CSS `mask-image`, which fastenough does not paint yet.*
 
-![The Wikipedia main page in the fastenough terminal browser: text mode with Braille images, text mode with real images in Ghostty, and pixel mode](https://raw.githubusercontent.com/arifwn/fast-enough-browser/master/docs/images/wikipedia-terminal-modes.jpg)
+![The Wikipedia main page in the fastenough terminal browser: text mode with images in block characters, text mode with real images in Ghostty, and pixel mode](https://raw.githubusercontent.com/arifwn/fast-enough-browser/master/docs/images/wikipedia-terminal-modes.jpg)
 
-*The same page in the terminal browser (`fbrowse`, Ghostty at 140 by 42 cells): text mode with images drawn in Braille dots (`--images braille`, for any terminal), text mode with real images (terminals with the kitty, iTerm2 or sixel protocols), and pixel mode (`--pixels`, or the `p` key).*
+*The same page in the terminal browser (`fbrowse`, Ghostty at 140 by 42 cells): text mode with images drawn in block characters (`--images sextants`; any terminal with colour gets half blocks by default), text mode with real images (terminals with the kitty, iTerm2 or sixel protocols), and pixel mode (`--pixels`, or the `p` key).*
 
 ## Browse
 
@@ -53,7 +53,7 @@ It needs a terminal that shows images: the kitty graphics protocol (kitty, Ghost
 fbrowse https://en.wikipedia.org/            # then press p
 fbrowse --pixels https://en.wikipedia.org/   # start in pixel mode
 fbrowse --fonts bitmap https://example.com/  # pixel mode with the built-in bitmap font
-fbrowse --images braille https://en.wikipedia.org/  # text mode, images in Braille dots
+fbrowse --images sextants https://en.wikipedia.org/  # text mode, images in finer block characters
 ```
 
 The picture is scaled so that 16 pixels of the page fill one row of text, so a terminal with a larger font shows a larger page. In text mode those terminals already show the page's images as real images, between the text.
