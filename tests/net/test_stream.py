@@ -9,6 +9,7 @@ import zlib
 import pytest
 
 from fastenough import net
+from fastenough.net.schemes import http as http_scheme
 from fastenough.utils.progress import ProgressCancelled
 
 PIECE = bytes(range(256)) * 256  # 64 KiB
@@ -159,6 +160,25 @@ def test_cancel_in_the_middle(server, session, every_report):
     with session.open(server.url + "/big") as stream, pytest.raises(ProgressCancelled):
         stream.save(sink, progress=progress)
     assert sink.size < 1000 * len(PIECE)
+
+
+def test_a_stop_as_the_head_arrives_closes_the_connection(server, session, monkeypatch):
+    """The end of the open's work is reported too: a callback that stops
+    there leaves no connection open."""
+    generated(server, "/big", 10)
+    closed = []
+    close = http_scheme._Body.close
+    monkeypatch.setattr(
+        http_scheme._Body, "close", lambda body: closed.append(close(body))
+    )
+
+    def progress(event):
+        if event.phase == "end":
+            raise ProgressCancelled
+
+    with pytest.raises(ProgressCancelled):
+        session.open(server.url + "/big", progress=progress)
+    assert len(closed) == 1
 
 
 def test_the_sink_stops_at_any_chunk_and_its_error_is_its_own(server, session):

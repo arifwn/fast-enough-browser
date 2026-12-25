@@ -179,6 +179,15 @@ def _finish(part: Path, path: Path) -> Path:
     raise FileExistsError(f"too many files named {path.name!r}")
 
 
+def _check_status(download: _Download, stream: ResponseStream) -> None:
+    """An error status fails the download, as in browsers: its body is the
+    server's page about the error, not the file."""
+    status = stream.response.status
+    if status >= 400:
+        stream.close()
+        raise HTTPStatusError(f"HTTP status {status}", download.url, status)
+
+
 class _Download:
     def __init__(
         self,
@@ -489,6 +498,7 @@ class Downloads:
             stream, download.stream = download.stream, None
         progress = self._progress(download, cancel)
         if stream is not None:
+            _check_status(download, stream)
             try:
                 self._receive(download, cancel, stream, progress)
                 return
@@ -504,13 +514,7 @@ class Downloads:
             if not offset or error.status != 416:
                 raise
             stream = self._open(download, 0, progress)
-        if not offset and stream.response.status >= 400:
-            stream.close()
-            raise HTTPStatusError(
-                f"HTTP status {stream.response.status}",
-                download.url,
-                stream.response.status,
-            )
+        _check_status(download, stream)
         self._receive(download, cancel, stream, progress)
 
     def _resume_offset(self, download: _Download) -> int:

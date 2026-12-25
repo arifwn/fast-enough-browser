@@ -190,7 +190,9 @@ complete, so no existing file is replaced, not even one made meanwhile; a taken
 name becomes `NAME (1)`, `archive (1).tar.gz`. The name comes from
 `Content-Disposition` (`filename*` first), else the `download` attribute, else
 the URL, without path separators, control characters or leading dots, at most
-200 bytes. Files are made with mode `0666` less the umask: never executable.
+200 bytes. Files are made with mode `0666` less the umask: never executable. An
+error status (400 and up) fails the download, as in browsers, also for a
+response the navigator handed over: its body is the server's error page.
 
 **Gaps.** The list is kept in memory only, so there is no resuming after the
 browser ends, and `close()` deletes partial files. There is no pause. `close()`

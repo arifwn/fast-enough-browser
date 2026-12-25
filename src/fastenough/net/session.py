@@ -216,17 +216,21 @@ class Session:
             ]
             request = replace(request, headers=headers)
         reporter = _reporter(progress)
-        if reporter is None:
-            stream = self._open(request, None)
-        else:
-            with reporter.start("fetch", request.url) as work:
-                stream = self._open(request, work)
-        if offset:
-            try:
+        stream: ResponseStream | None = None
+        try:
+            if reporter is None:
+                stream = self._open(request, None)
+            else:
+                # The end of the work reports too, and the callback may stop
+                # there, after the stream is open.
+                with reporter.start("fetch", request.url) as work:
+                    stream = self._open(request, work)
+            if offset:
                 stream._resume(offset)
-            except BaseException:
+        except BaseException:
+            if stream is not None:
                 stream.close()
-                raise
+            raise
         return stream
 
     def loader(

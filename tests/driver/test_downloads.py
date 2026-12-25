@@ -405,3 +405,11 @@ def test_an_adopted_response_that_breaks_later_fails(server, session, downloads)
     assert downloads.retry(number)
     assert wait(downloads, "done")["received"] == 1000
     assert [r[2]["Range"] for r in server.requests] == [None, "bytes=400-"]
+
+
+def test_a_handed_over_error_status_fails(server, navigator, downloads, folder):
+    """A 404 sent as a file is the server's error page, not the file."""
+    server.reply("/gone.bin", b"no such file", status=404, headers=FILE)
+    visit(navigator, server.url + "/gone.bin", "download_started")
+    assert "404" in wait(downloads, "failed")["error"]
+    assert not folder.exists() or os.listdir(folder) == []
