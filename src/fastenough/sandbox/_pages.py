@@ -148,6 +148,12 @@ class SandboxPages:
             self._spare = self._spawn()
         return self._spare.ready()
 
+    def prepare(self) -> None:
+        """Start the engine of the next page now, without waiting for it."""
+        if self._spare is None or not self._spare.alive:
+            self._spare = self._spawn()
+            self._spare.flush()
+
     def __call__(
         self,
         url: str,

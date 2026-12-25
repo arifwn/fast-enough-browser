@@ -38,6 +38,7 @@ class Worker:
         self.deliver = deliver
         # Set to stop the job that runs now, through the progress callback.
         self.cancelled = threading.Event()
+        self._started = False  # setup runs to its end, whatever is cancelled
         self._loop: EventLoop | None = None
         self._ready = threading.Event()
         self._thread = threading.Thread(target=self._main, name=name, daemon=True)
@@ -45,7 +46,11 @@ class Worker:
     def start(self) -> None:
         self._thread.start()
         self._ready.wait()
-        self.post(self.setup)
+        self.post(self._setup)
+
+    def _setup(self) -> None:
+        self.setup()
+        self._started = True
 
     def _main(self) -> None:
         with EventLoop() as loop:
@@ -61,13 +66,13 @@ class Worker:
         try:
             job(*args)
         except ProgressCancelled:
-            self.deliver("on_message", "stopped")
+            pass  # whoever stopped it says so
         except Exception as error:
             log.debug("a job failed", exc_info=True)
             self.deliver("on_message", f"error: {type(error).__name__}: {error}"[:500])
 
     def progress(self, event: ProgressEvent) -> None:
-        if self.cancelled.is_set():
+        if self._started and self.cancelled.is_set():
             raise ProgressCancelled
 
     def setup(self) -> None:
@@ -137,6 +142,11 @@ class PageWorker(Worker):
         if close is not None:
             close()
 
+    def _prepare_next(self) -> None:
+        prepare = getattr(self._pages, "prepare", None)
+        if prepare is not None:
+            prepare()
+
     # Navigation
 
     def load(self, target: str | dict[str, Any]) -> None:
@@ -186,13 +196,15 @@ class PageWorker(Worker):
 
     # The page
 
-    def input(self, method: str, args: tuple[Any, ...], tag: Any) -> None:
+    def input(
+        self, method: str, args: tuple[Any, ...], kwargs: dict[str, Any], tag: Any
+    ) -> None:
         """Give the page an input; its reaction comes back with ``tag``."""
         page = self.navigator.page
         reaction = None
         try:
             if page is not None:
-                reaction = getattr(page, method)(*args)
+                reaction = getattr(page, method)(*args, **kwargs)
         finally:
             self.deliver("on_page_reaction", reaction, tag)
         if reaction is None:
@@ -208,6 +220,7 @@ class PageWorker(Worker):
     ) -> None:
         """A frame of the page, after scrolling by ``scroll``. Always answers."""
         frame = None
+        self.cancelled.clear()
         try:
             page = self.navigator.page
             if page is not None:
@@ -216,6 +229,8 @@ class PageWorker(Worker):
                 frame = page.frame_pixels(width, height, scale=scale)
         finally:
             self.deliver("on_page_frame", frame)
+        # With this page on screen, the next one's engine can warm up.
+        self.post(self._prepare_next)
 
 
 class ControlsWorker(Worker):
@@ -251,24 +266,22 @@ class ControlsWorker(Worker):
         if close is not None:
             close()
 
-    def input(self, method: str, args: tuple[Any, ...], tag: Any) -> None:
+    def input(
+        self, method: str, args: tuple[Any, ...], kwargs: dict[str, Any], tag: Any
+    ) -> None:
         reaction = None
         try:
-            reaction = getattr(self.page, method)(*args)
+            reaction = getattr(self.page, method)(*args, **kwargs)
         finally:
             self.deliver("on_controls_reaction", reaction, tag)
 
-    def render(
-        self,
-        width: int,
-        height: int,
-        scale: float,
-        changes: list[tuple[str, str, str | None]],
-    ) -> None:
+    def update(self, changes: list[tuple[str, str, str | None]]) -> None:
+        self.page.update_elements(changes)
+
+    def render(self, width: int, height: int, scale: float) -> None:
+        """A frame of the controls, unscrolled. Always answers."""
         frame = None
         try:
-            if changes:
-                self.page.update_elements(changes)
-            frame = self.page.frame_pixels(width, height, scale=scale)
+            frame = self.page.frame_pixels(width, height, 0.0, 0.0, scale)
         finally:
             self.deliver("on_controls_frame", frame)

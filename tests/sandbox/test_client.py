@@ -363,3 +363,19 @@ def test_the_color_scheme_reaches_the_engine():
         assert [r["url"] for r in second.subresources()] == ["http://h/day.png"]
     finally:
         pages.close()
+
+
+def test_an_engine_prepared_ahead_serves_the_next_page():
+    pages = SandboxPages(start_timeout=2.0)
+    try:
+        pages.prepare()
+        spare = pages._spare
+        pages.prepare()  # once is enough
+        assert pages._spare is spare
+        # Idle for longer than a start may take: it has said it is ready.
+        time.sleep(3.0)
+        page = open_page(pages)
+        assert page._engine is spare
+        assert page.info()["title"] == ""
+    finally:
+        pages.close()

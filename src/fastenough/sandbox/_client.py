@@ -536,10 +536,17 @@ class EngineProcess:
         deadline = self._started + self.start_timeout
         while self.report is None:
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            # An engine that was started ahead may have said so long ago.
+            self.handle(max(0.0, remaining))
+            if self.report is None and remaining <= 0:
                 self.fail(f"the engine did not start in {self.start_timeout:g} s")
-            self.handle(remaining)
         return self.report
+
+    def flush(self, timeout: float = 1.0) -> None:
+        """Write what is queued, so that the engine can go on by itself."""
+        deadline = time.monotonic() + timeout
+        while self._output and time.monotonic() < deadline:
+            self.handle(0.01)
 
     def begin(self, method: str) -> int:
         """The id for a new call of ``method``, which the caller then sends."""

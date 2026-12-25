@@ -15,7 +15,8 @@ import pytest
 from fastenough.ui.dump import _refuse
 from fastenough.ui.loop import EventLoop
 from fastenough.ui.shells.wayland import _factories
-from fastenough.ui.wayland import BTN_LEFT, Connection, Display
+from fastenough.ui.wayland import BTN_LEFT, Connection, Display, ResizeEdge
+from fastenough.ui.wayland._protocol import INTERFACES
 from fastenough.ui.wayland.browser import BAR_HEIGHT, MARGIN, WaylandBrowser
 from tests.ui.wayland.conftest import DEFAULT_GLOBALS, FakeCompositor
 
@@ -50,6 +51,12 @@ KEYS = {
     "f5": 63,
     "f": 33,
     "r": 19,
+    "o": 24,
+    "right": 106,
+    "up": 103,
+    "i": 23,
+    "n": 49,
+    "e": 18,
 }
 SHIFT, CONTROL, ALT = 1, 4, 8
 
@@ -73,6 +80,12 @@ class Screen(FakeCompositor):
         self.pointer = self.keyboard = 0
         self.surface = self.toplevel = self.xdg_surface = 0
         self.titles: list[str] = []
+        self.shapes: list[int] = []
+        self.pings: list[int] = []
+        self.moves = 0
+        self.resizes: list[int] = []
+        self.maximized = 0
+        self.fraction = 0
         self.serial = 100
 
     def _follow(self, request) -> None:
@@ -95,6 +108,18 @@ class Screen(FakeCompositor):
             self.toplevel = args[0]
         elif name == "set_title":
             self.titles.append(args[0])
+        elif name == "get_fractional_scale":
+            self.fraction = args[0]
+        elif name == "set_shape":
+            self.shapes.append(args[1])
+        elif name == "pong":
+            self.pings.append(args[0])
+        elif request.oid == self.toplevel and name == "move":
+            self.moves += 1
+        elif request.oid == self.toplevel and name == "resize":
+            self.resizes.append(args[2])
+        elif request.oid == self.toplevel and name == "set_maximized":
+            self.maximized += 1
         elif request.oid == self.surface and name == "attach":
             self.attached = args[0]
         elif request.oid == self.surface and name == "damage_buffer":
@@ -193,6 +218,7 @@ class Harness:
                 or browser._page_dirty
                 or browser._bar_dirty
                 or browser._draw_queued
+                or browser._scroll != [0.0, 0.0]
                 or browser.loading
             )
 
@@ -230,6 +256,18 @@ class Harness:
         self.button(True)
         self.button(False)
 
+    def wheel(self, notches: int, axis: int = 0) -> None:
+        screen = self.screen
+        screen.send_event(screen.pointer, "axis_source", 0)
+        screen.send_event(screen.pointer, "axis_value120", axis, 120 * notches)
+        screen.send_event(screen.pointer, "axis", 1, axis, 15.0 * notches)
+        screen.send_event(screen.pointer, "frame")
+        self.run(0.05)
+
+    def keys(self, text: str) -> None:
+        for character in text:
+            self.key(character)
+
     def key(self, name: str, mods: int = 0) -> None:
         screen = self.screen
         screen.send_event(screen.keyboard, "modifiers", 1, mods, 0, 0, 0)
@@ -237,6 +275,57 @@ class Harness:
         screen.send_event(screen.keyboard, "key", 3, 2, KEYS[name], 0)
         screen.send_event(screen.keyboard, "modifiers", 4, 0, 0, 0, 0)
         self.run(0.05)
+
+
+def scroll(it: Harness) -> float:
+    return it.browser.page_frame["scroll_y"]
+
+
+def focused(it: Harness) -> dict:
+    """The page's focused element, asked of the engine."""
+    answer: list = []
+    worker = it.browser.page_worker
+
+    def ask() -> None:
+        reaction = worker.navigator.page.update_elements([])
+        it.loop.call_soon_threadsafe(answer.append, reaction["focus"])
+
+    worker.post(ask)
+    it.wait(lambda: answer)
+    return answer[0]
+
+
+class Slow:
+    """A page factory whose frames take ``delay`` seconds more."""
+
+    def __init__(self, delay: float) -> None:
+        self.delay = delay
+        self.frames: list[tuple[int, int]] = []
+
+    def __call__(self, progress):
+        factory, why = _factories(False, "light")[0](progress)
+
+        def make(*args):
+            page = factory(*args)
+            draw = page.frame_pixels
+
+            def frame_pixels(width, height, *rest, **options):
+                self.frames.append((width, height))
+                time.sleep(self.delay)
+                return draw(width, height, *rest, **options)
+
+            return Page(page, frame_pixels)
+
+        return make, why
+
+
+class Page:
+    def __init__(self, page, frame_pixels) -> None:
+        self._page = page
+        self.frame_pixels = frame_pixels
+
+    def __getattr__(self, name):
+        return getattr(self._page, name)
 
 
 def engines() -> list[int]:
@@ -293,7 +382,12 @@ def test_shows_a_page_follows_a_link_and_an_address_and_quits(harness, site):
     assert screen.pixel(MARGIN + 300, MARGIN + BAR_HEIGHT + 50) == (255, 0, 0, 255)
     assert screen.pixel(0, 0)[3] == 0
     assert screen.titles[-1] == "Page A - fastenough"
-    assert len(set(engines()) - before) == 2  # the page and the controls
+    # The page, the next page ahead of time, and the controls.
+    it.wait(lambda: len(set(engines()) - before) == 3)
+    # A window with nothing to say is left alone.
+    commits = screen.commits
+    it.run(0.3)
+    assert screen.commits == commits
 
     it.click(300, BAR_HEIGHT + 50)
     it.wait(lambda: it.browser.title == "Page B")
@@ -335,3 +429,223 @@ def _address(it: Harness) -> str:
     worker.post(ask)
     it.wait(lambda: answer)
     return answer[0]
+
+
+@pytest.fixture
+def form_site(tmp_path, monkeypatch):
+    lines = "".join(f"<p>line {n}" for n in range(100))
+    (tmp_path / "form.html").write_text(
+        "<!doctype html><title>Form</title><body style='margin:0'>"
+        "<form action=done.html style='margin:0'>"
+        "<input name=q style='display:block;width:200px;height:30px'>"
+        "<select name=s style='display:block;width:200px;height:30px'>"
+        "<option value=one>one<option value=two>two<option value=three>three"
+        "</select></form>"
+        "<a href=done.html style='display:block;height:30px'>a link</a>"
+        "<p>needle<p>hay<p>needle" + lines
+    )
+    (tmp_path / "done.html").write_text("<!doctype html><title>Done</title>ok")
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def test_scrolls_with_the_wheel_and_keys(harness, form_site):
+    it = harness("form.html")
+    it.wait(lambda: it.browser.title == "Form")
+    it.settle()
+    it.move(400, 200)
+    it.wheel(2)
+    it.settle()
+    assert scroll(it) == 106
+    it.wheel(-1)
+    it.settle()
+    assert scroll(it) == 53
+    it.key("pagedown")
+    it.settle()
+    assert scroll(it) == pytest.approx(53 + 354 * 0.9, abs=1)
+    it.key("home")
+    it.settle()
+    assert scroll(it) == 0
+    it.key("space")
+    it.settle()
+    assert scroll(it) == pytest.approx(354 * 0.9, abs=1)
+    it.key("space", SHIFT)
+    it.settle()
+    assert scroll(it) == 0
+    it.key("end")
+    it.settle()
+    bottom = scroll(it)
+    assert bottom > 2000
+    it.key("up")
+    it.settle()
+    assert scroll(it) == bottom - 40
+
+
+def test_types_into_a_form_and_tabs(harness, form_site):
+    it = harness("form.html")
+    it.wait(lambda: it.browser.title == "Form")
+    it.settle()
+    it.click(50, BAR_HEIGHT + 15)
+    it.settle()
+    it.keys("cat")
+    it.settle()
+    assert focused(it)["value"] == "cat"
+    assert it.browser.page_frame["caret"] is not None
+    it.key("backspace")
+    it.key("left")
+    it.keys("o")
+    it.settle()
+    assert focused(it)["value"] == "coa"
+    assert scroll(it) == 0  # the arrow and the letters went to the field
+    it.key("tab")
+    it.settle()
+    assert focused(it)["tag"] == "select"
+    it.key("tab")
+    it.settle()
+    assert focused(it)["tag"] == "a"
+    it.key("tab", SHIFT)
+    it.key("tab", SHIFT)
+    it.key("return")
+    it.wait(lambda: it.browser.title == "Done")
+    assert it.browser.url.endswith("done.html?q=coa&s=one")
+    # Alt+Left goes back.
+    it.key("left", ALT)
+    it.wait(lambda: it.browser.title == "Form")
+
+
+def test_chooses_from_a_select_list(harness, form_site):
+    it = harness("form.html")
+    it.wait(lambda: it.browser.title == "Form")
+    it.settle()
+    it.click(50, BAR_HEIGHT + 45)
+    it.wait(lambda: it.browser.popup is not None)
+    it.settle()
+    popup = it.browser.popup
+    assert [o["label"] for o in popup["options"]] == ["one", "two", "three"]
+    # The list is drawn over the page, the chosen row highlighted.
+    at = MARGIN + popup["x"] + 2, MARGIN + popup["y"] + 13
+    assert it.screen.pixel(*at) == (0x35, 0x84, 0xE4, 255)
+    it.click(popup["x"] + 20, popup["y"] + 2 * 26 + 10)
+    it.wait(lambda: it.browser.popup is None)
+    it.settle()
+    it.key("tab", SHIFT)
+    it.key("return")
+    it.wait(lambda: it.browser.title == "Done")
+    assert it.browser.url.endswith("s=three")
+
+
+def test_finds_in_the_page(harness, form_site):
+    it = harness("form.html")
+    it.wait(lambda: it.browser.title == "Form")
+    it.settle()
+    it.key("f", CONTROL)
+    it.settle()
+    it.keys("line")
+    it.wait(lambda: it.browser._sent.get(("count", "#text")) == "1/100")
+    it.key("return")
+    it.wait(lambda: it.browser._sent.get(("count", "#text")) == "2/100")
+    it.key("return", SHIFT)
+    it.wait(lambda: it.browser._sent.get(("count", "#text")) == "1/100")
+    it.key("esc")
+    it.settle()
+    assert not it.browser.finding
+    assert it.browser.focus == "page"
+
+
+def test_shows_the_link_under_the_pointer_and_its_cursor(harness, form_site):
+    it = harness("form.html")
+    it.wait(lambda: it.browser.title == "Form")
+    it.settle()
+    shapes = INTERFACES["wp_cursor_shape_device_v1"].enum("shape")
+    before = it.screen.pixel(MARGIN + 2, MARGIN + 399 - 10)
+    it.move(20, BAR_HEIGHT + 75)
+    it.wait(lambda: it.browser.hover_link)
+    assert it.browser.hover_link.endswith("done.html")
+    it.settle()
+    assert it.screen.shapes[-1] == shapes["pointer"]
+    assert it.screen.pixel(MARGIN + 2, MARGIN + 399 - 10) != before  # the bubble
+    it.move(50, BAR_HEIGHT + 15)
+    it.wait(lambda: it.screen.shapes[-1] == shapes["text"])
+    it.wait(lambda: it.browser.hover_link is None)
+    it.move(400, BAR_HEIGHT + 200)
+    it.wait(lambda: it.screen.shapes[-1] == shapes["default"])
+
+
+def test_moves_resizes_maximizes_and_quits(harness, form_site):
+    it = harness("form.html")
+    it.wait(lambda: it.browser.title == "Form")
+    it.settle()
+    # An empty part of the bar moves the window.
+    it.move(155, 23)  # between the buttons and the address
+    it.button(True)
+    it.wait(lambda: it.screen.moves == 1)
+    it.button(False)
+    # A double click there maximizes it.
+    it.button(True)
+    it.button(False)
+    it.wait(lambda: it.screen.maximized == 1)
+    # The edges resize: bottom right, then the left.
+    it.move(601, 401)
+    it.button(True)
+    it.button(False)
+    it.move(-3, 200)
+    it.button(True)
+    it.button(False)
+    assert it.screen.resizes == [ResizeEdge.BOTTOM_RIGHT, ResizeEdge.LEFT]
+    it.key("q", CONTROL)
+    it.wait(lambda: it.browser.closing)
+
+
+def test_configures_are_coalesced_and_pings_answered(harness, form_site):
+    slow = Slow(0.4)
+    it = harness("form.html", pages=slow)
+    it.wait(lambda: it.browser.title == "Form")
+    it.settle()
+    count = len(slow.frames)
+    commits = it.screen.commits
+    it.screen.configure(610, 400)
+    it.wait(lambda: it.browser._page_busy)
+    it.screen.send_event(it.display.wm_base_oid, "ping", 77)
+    it.run(0.1)
+    assert it.screen.pings == [77]
+    assert it.browser._page_busy  # answered while the page was being drawn
+    for width in range(620, 700, 10):
+        it.screen.configure(width, 420)
+        it.run(0.01)
+    it.settle()
+    assert it.screen.size == (690 + 2 * MARGIN, 420 + 2 * MARGIN)
+    assert it.screen.commits > commits
+    # One render was under way; the others became one more.
+    assert slow.frames[count:] == [(610, 354), (690, 374)]
+
+
+def test_paints_at_the_compositors_scale(harness, form_site):
+    it = harness("form.html")
+    it.wait(lambda: it.browser.title == "Form")
+    it.settle()
+    it.screen.send_event(it.screen.fraction, "preferred_scale", 180)
+    it.wait(lambda: it.browser.page_frame["width"] == 900)
+    it.settle()
+    assert it.screen.size == (972, 672)
+    assert it.browser.bar_frame["width"] == 900
+    # The pointer's place is in surface pixels whatever the scale.
+    it.click(20, BAR_HEIGHT + 75)
+    it.wait(lambda: it.browser.title == "Done")
+
+
+def test_a_maximized_window_has_no_margin(harness, site):
+    it = harness("a.html")
+    it.wait(lambda: it.browser.title == "Page A")
+    it.settle()
+    maximized = INTERFACES["xdg_toplevel"].enum("state")["maximized"]
+    it.screen.configure(800, 600, (maximized,))
+    it.wait(lambda: it.screen.size == (800, 600))
+    assert it.screen.pixel(0, 0)[3] == 255
+
+
+def test_starting_up_is_not_cancelled_by_an_early_address(harness, site):
+    it = harness(None)
+    # Stop, or another address, while the page's thread is still starting.
+    it.browser.page_worker.cancelled.set()
+    it.browser.open("a.html")
+    it.wait(lambda: it.browser.title == "Page A")

@@ -6,7 +6,7 @@ import pytest
 
 from fastenough import ui
 
-BUILTIN_SHELLS = ["android", "macos", "terminal", "windows"]
+BUILTIN_SHELLS = ["android", "macos", "terminal", "wayland", "windows"]
 
 
 @pytest.fixture
