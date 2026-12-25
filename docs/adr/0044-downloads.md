@@ -1,0 +1,39 @@
+# 0044. Downloads: streaming bodies and a download manager
+
+- Status: Accepted
+- Date: 2026-12-26
+
+## Context
+
+`net.Session.fetch` returns a body complete in memory, at most 64 MiB (`DEFAULT_MAX_BODY`), under a deadline of 300 s for the whole fetch ([ADR 0035](0035-fetching-with-net.md)). The navigator saved what it could not show from that body, inside the navigation: a larger file failed, nothing showed progress, nothing could cancel it, and the tab was busy until it was done. `<a download>` was not read.
+
+Pages run in locked engine processes that cannot write files ([ADR 0021](0021-sandboxed-engine-process.md)), so downloading is the browser process's work, in `net` and `driver`.
+
+## Decision
+
+### `Session.open`: the head first, then the body
+
+`Session.open(request)` does everything `fetch` does up to the final response's headers (redirects, cookies, cache) and returns a `ResponseStream`. The caller reads `stream.response` (status, headers, final URL) and then takes the body once:
+
+- `stream.read()` returns the `Response` that `fetch` would have returned, under the same limits and time limits, and stored by the cache. `fetch` is `open` and `read`.
+- `stream.save(sink)` writes the decoded body to `sink.write` a piece at a time.
+
+A `sink=` argument to `fetch` was the other choice. It would have made the caller decide where a body goes before it has seen the headers, or take a callback from inside `net` to choose, and the decision to download is taken on another thread from the one that does the writing. A stream is an object that can be handed over.
+
+For a streamed body:
+
+- **No total deadline.** `connect` and `total` still bound the way to the headers; after them only `idle` (60 s without a byte) applies, so a slow but alive transfer of any length finishes. A server that sends a byte a minute holds a connection until the user cancels.
+- **No size limit**, unless `save(limit=)` gives one.
+- **Never cached**, and what the cache held for the URL is dropped. A body that came from the cache can be saved from memory.
+- Progress is one `fetch` work of its own, with `done` in bytes as sent, from the start of the resource, and `total` from `Content-Length`. The callback stops it, at most 0.1 s after the last report; the sink may also raise at any piece, and its exception is passed on unchanged.
+- Cookies are stored when the headers arrive, as for any response.
+
+`data:` and `file:` URLs, and the schemes a program registers, are read whole under the normal limit and then saved from memory. Copying a local file over 64 MiB therefore fails.
+
+### `Content-Encoding`
+
+`save` decodes `gzip` and `deflate`, with one exception: a body whose only coding is `gzip` or `x-gzip` and whose type is `application/gzip` or `application/x-gzip` is kept as sent, since that is the file (a server that sets both headers for a `.tar.gz` on disk). Chrome 158 has no such rule: measured on 2026-12-26 with headless Chrome against a local server, it decodes every gzip-coded download, with these types and `.gz` or `.tgz` names too, and leaves a file named `.tar.gz` that is a tar. We depart from it because the bytes that match the name and the published checksum are the more useful ones. `read` is unchanged and decodes.
+
+### Resuming
+
+`Session.open(request, offset=N, validator=V)` sends `Range: bytes=N-`, `If-Range: V` and `Accept-Encoding: identity`. A `206` whose `Content-Range` starts at N and reaches the end gives a stream with `offset == N`; a `200` gives `offset == 0` and the whole resource; anything else is a `NetworkError`. `stream.validator` is the strong `ETag`, else `Last-Modified`, and `None` when the body is decoded or the server says `Accept-Ranges: none`.

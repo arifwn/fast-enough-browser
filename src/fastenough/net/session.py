@@ -46,7 +46,8 @@ from .response import Response
 from .schemes.about import fetch_about, is_about_blank
 from .schemes.data import fetch_data
 from .schemes.file import fetch_file
-from .schemes.http import REDIRECT_STATUSES, HTTPScheme
+from .schemes.http import REDIRECT_STATUSES, HTTPScheme, _Body
+from .stream import ResponseStream
 
 __all__ = [
     "DEFAULT_ACCEPT",
@@ -85,6 +86,8 @@ _CREDENTIAL_HEADERS = frozenset({"authorization", "cookie", "proxy-authorization
 
 #: A scheme handler: it answers one request, with no redirects.
 SchemeHandler = Callable[[Request, FetchContext], Response]
+# Keeps a body that has been read, or forgets the entry when given ``None``.
+_Store = Callable[[bytes | None], None]
 
 _SCHEME_NAME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*")
 # What any document may load besides its own scheme and about:blank.
@@ -172,6 +175,60 @@ class Session:
         with reporter.start("fetch", request.url) as work:
             return self._fetch(request, work)
 
+    def open(
+        self,
+        request: Request | str,
+        *,
+        offset: int = 0,
+        validator: str | None = None,
+        progress: Callable[[ProgressEvent], object] | None = None,
+    ) -> ResponseStream:
+        """Fetch a URL as far as the response's headers.
+
+        The :class:`~fastenough.net.ResponseStream` then reads the body into
+        memory (:meth:`~fastenough.net.ResponseStream.read`) or writes it to a
+        file (:meth:`~fastenough.net.ResponseStream.save`), and must be closed.
+
+        With ``offset`` the body is asked from that byte on, if the resource
+        still has the ``validator`` (a
+        :attr:`~fastenough.net.ResponseStream.validator` of an earlier try).
+        The stream's ``offset`` is then ``offset`` for a ``206`` and 0 for a
+        ``200``, which starts over; any other status is an
+        :class:`~fastenough.net.HTTPStatusError`.
+        """
+        if isinstance(request, str):
+            request = Request(request)
+        if offset < 0:
+            raise ValueError("offset must not be negative")
+        if offset:
+            if not validator:
+                raise ValueError("a resumed fetch needs a validator")
+            headers = [
+                (name, value)
+                for name, value in request.headers.multi_items()
+                if name.lower() not in ("range", "if-range", "accept-encoding")
+            ]
+            headers += [
+                ("Range", f"bytes={offset}-"),
+                ("If-Range", validator),
+                # Ranges count the bytes as sent, so they must not be coded.
+                ("Accept-Encoding", "identity"),
+            ]
+            request = replace(request, headers=headers)
+        reporter = _reporter(progress)
+        if reporter is None:
+            stream = self._open(request, None)
+        else:
+            with reporter.start("fetch", request.url) as work:
+                stream = self._open(request, work)
+        if offset:
+            try:
+                stream._resume(offset)
+            except BaseException:
+                stream.close()
+                raise
+        return stream
+
     def loader(
         self,
         document_url: str | None,
@@ -234,6 +291,15 @@ class Session:
         work: _Work | None,
         check: Callable[[str], None] | None = None,
     ) -> Response:
+        with self._open(request, work, check) as stream:
+            return stream._read(work)
+
+    def _open(
+        self,
+        request: Request,
+        work: _Work | None,
+        check: Callable[[str], None] | None = None,
+    ) -> ResponseStream:
         context = FetchContext(
             request.timeouts or self.timeouts,
             self.max_body if request.max_body is None else request.max_body,
@@ -241,6 +307,7 @@ class Session:
         )
         url = request.url
         urls: list[str] = []
+        body: _Body | None = None
         try:
             url = normalize_url(url)
             if check is not None:
@@ -253,39 +320,53 @@ class Session:
                 if handler is None:
                     raise NetworkError(f"no handler for {scheme}: URLs")
                 if scheme in _HTTP_SCHEMES:
-                    response = self._exchange(handler, request, context)
+                    response, body, store = self._exchange(handler, request, context)
                 else:
-                    response = handler(request, context)
+                    response, store = handler(request, context), None
                 context.check_size(len(response.body))
                 following = None
                 if scheme in _HTTP_SCHEMES:
                     following = _redirect(request, response, len(urls) - 1)
                 if following is None:
                     break
+                if body is not None:  # not followed by the handler's own rule
+                    body.close()
+                    body = None
                 request = following
                 url = request.url
             if work is not None and response.from_cache:
                 work.cached = True
-            if work is not None and response.body:
-                work.flush()
-            return replace(response, url=url, url_list=tuple(urls))
+            response = replace(response, url=url, url_list=tuple(urls))
+            return ResponseStream(response, context, body, store)
         except NetworkError as error:
+            if body is not None:
+                body.close()
             context.check_callback(error)
             if error.url is None:
                 error.url = url
             raise
         except Exception as error:
+            if body is not None:
+                body.close()
             # A replaced handler may fail in any way, and net must say so.
             context.check_callback(error)
             raise NetworkError(f"{type(error).__name__}: {error}", url) from error
+        except BaseException:
+            if body is not None:
+                body.close()
+            raise
 
     def _exchange(
         self, handler: SchemeHandler, request: Request, context: FetchContext
-    ) -> Response:
+    ) -> tuple[Response, _Body | None, _Store | None]:
         """One hop over HTTP, with the cookies and the cache.
 
         ``request`` itself is not changed: what is added for this hop, the
         ``Cookie`` header and the conditions, must not go to the next one.
+
+        Returns the response, its unread body if the handler leaves that to
+        the caller, and what to do with the body once it is read (given
+        ``None`` when it is not kept).
         """
         jar, cache = self.cookies, self.cache
         cookie_context = self._cookie_context(request)
@@ -312,7 +393,7 @@ class Session:
             if cache is not None and unsafe and status < 400:
                 _invalidate(cache, url, headers)
 
-        def network(outgoing: Request) -> Response:
+        def network(outgoing: Request) -> tuple[Response, _Body | None]:
             told = False
 
             def once(status: int, headers: Headers) -> None:
@@ -321,16 +402,21 @@ class Session:
                 arrived(status, headers)
 
             context._on_headers = once
+            body = None
             try:
-                response = handler(outgoing, context)
+                opener = getattr(handler, "open", None)
+                if opener is None:
+                    response = handler(outgoing, context)
+                else:
+                    response, body = opener(outgoing, context)
             finally:
                 context._on_headers = None
             if not told:  # a replaced handler need not say
                 arrived(response.status, response.headers)
-            return response
+            return response, body
 
         if cache is None or request.method not in _SAFE_METHODS:
-            return network(sent)
+            return (*network(sent), None)
         control = _cache_control(request.headers)
         if (
             request.method != "GET"
@@ -339,7 +425,7 @@ class Session:
             or "no-store" in control
             or not _UNCACHED_HEADERS.isdisjoint(request.headers)
         ):
-            return network(sent)
+            return (*network(sent), None)
 
         key = (cookie_context.top_level_site or "", url)
         # What the server saw, or would see: ``Vary`` speaks of these.
@@ -362,7 +448,7 @@ class Session:
                 and _request_allows(entry, request.headers, now)
                 and (request.cache != "no-cache" or _is_immutable(entry))
             ):
-                return _from_cache(request.url, entry)
+                return _from_cache(request.url, entry), None, None
             conditions = _validators(entry)
             if conditions:
                 sent = _with_headers(sent, conditions)
@@ -370,9 +456,11 @@ class Session:
                 entry = None
 
         request_time = time.time()
-        response = network(sent)
+        response, body = network(sent)
         response_time = time.time()
         if entry is not None and response.status == 304:
+            if body is not None:
+                body.close()
             entry = _refreshed(
                 entry,
                 _without_cookies(response.headers),
@@ -384,28 +472,37 @@ class Session:
                 cache.put(key, entry)
             else:
                 cache.remove(key)
-            return _from_cache(request.url, entry)
+            return _from_cache(request.url, entry), None, None
         headers = _without_cookies(response.headers)
-        stored = StoredResponse(
-            response.status,
-            response.status_text,
-            headers,
-            response.body,
-            request_time,
-            response_time,
-            vary=_vary_values(headers, effective),
-            body_read=not (
-                response.status in REDIRECT_STATUSES
-                and "location" in headers
-                and request.redirect != "manual"
-            ),
-        )
-        # A body over the request's limit fails the fetch, so it is not kept.
-        if len(response.body) <= context.max_body and _storable(stored):
-            cache.put(key, stored)
-        else:
-            cache.remove(key)
-        return response
+
+        def store(data: bytes | None) -> None:
+            if data is None:
+                cache.remove(key)
+                return
+            stored = StoredResponse(
+                response.status,
+                response.status_text,
+                headers,
+                data,
+                request_time,
+                response_time,
+                vary=_vary_values(headers, effective),
+                body_read=not (
+                    response.status in REDIRECT_STATUSES
+                    and "location" in headers
+                    and request.redirect != "manual"
+                ),
+            )
+            # A body over the request's limit fails the fetch, so it is not kept.
+            if len(data) <= context.max_body and _storable(stored):
+                cache.put(key, stored)
+            else:
+                cache.remove(key)
+
+        if body is None:
+            store(response.body)
+            return response, None, None
+        return response, body, store
 
     def _cookie_context(self, request: Request) -> CookieContext:
         target = site_of(request.url)

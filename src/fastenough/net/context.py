@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import sys
 import time
 from collections.abc import Callable
 
@@ -57,6 +59,18 @@ class FetchContext:
         """
         if self._on_headers is not None:
             self._on_headers(status, headers)
+
+    def unbounded(self, limit: int | None) -> None:
+        """Turn to streaming a body: no overall time limit (each wait is
+        still bounded by ``idle``) and ``limit`` in place of the body limit."""
+        self._deadline = math.inf
+        self.max_body = sys.maxsize if limit is None else limit
+
+    def report_to(self, work: _Work | None) -> None:
+        """Report to ``work`` from here on."""
+        self._work = work
+        if work is not None:
+            work.every(1)
 
     def expect(self, total: int) -> None:
         """Say how many bytes will be received."""

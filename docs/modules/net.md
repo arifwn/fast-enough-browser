@@ -60,6 +60,24 @@ jar.document_cookie(url)  # what document.cookie may read: no HttpOnly
 session.cache.clear()
 ```
 
+### Streaming a body
+
+`session.open` stops at the headers ([ADR 0044](../adr/0044-downloads.md)); the stream then reads the body as `fetch` does, or writes it to a file piece by piece, with no total deadline, no size limit and no caching.
+
+```py
+with session.open(url) as stream:
+    stream.response.status, stream.response.headers  # the body is not read yet
+    stream.total, stream.validator  # Content-Length; ETag or Last-Modified
+    with open("out", "xb") as file:
+        stream.save(file, progress=None)  # or stream.read() for a Response
+
+# Later, from where it stopped: 206 appends (stream.offset == 1000),
+# 200 starts over (stream.offset == 0), anything else raises.
+session.open(url, offset=1000, validator=validator)
+```
+
+`save` decodes `gzip` and `deflate`, but keeps a body that is only `gzip`-coded and typed `application/gzip` or `application/x-gzip` as sent. Chrome 158 decodes that too.
+
 `NetworkError` is the base of every failure. `renderer` and `css` never import `net`: they take the loader.
 
 ## Internal structure
@@ -70,6 +88,7 @@ fastenough/net/
   errors.py, headers.py, request.py, response.py
   context.py         limits and progress of one fetch, given to handlers
   session.py         scheme dispatch, redirects, the loader and its policy
+  stream.py          ResponseStream: a body not taken yet
   _url.py            cleaning up URLs
   cookies.py         Cookie, CookieContext, CookieStore, CookieJar
   cache.py           StoredResponse, CacheStore, MemoryCache and the RFC 9111 rules
@@ -111,7 +130,7 @@ The public suffix list is updated with `.venv/bin/python tools/update_public_suf
 - Third-party cookies are blocked by default, unlike Chrome.
 - `http://localhost` is not treated as secure, so it gets and sets no `Secure` cookies.
 - Cookies: `Priority` is ignored, `Partitioned` cookies have no cross-site ancestor bit and no limits of their own, and `document.cookie` can only be read (`CookieJar.document_cookie`).
-- Cache: one response per URL and partition; no `stale-while-revalidate` or `stale-if-error`; no `Range` requests or 206; a `Vary` mismatch asks again without the validators.
+- Cache: one response per URL and partition; no `stale-while-revalidate` or `stale-if-error`; no `Range` requests of its own and no stored 206 (a caller's `Range` bypasses it); a `Vary` mismatch asks again without the validators.
 - `tools/render.py` makes one session per run, so cookies and the cache do not outlive it, and nothing sets `Request.cache`.
 
 ## Open questions

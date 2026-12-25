@@ -29,6 +29,7 @@ from .session import (
     SchemeHandler,
     Session,
 )
+from .stream import ResponseStream
 
 __all__ = [
     "DEFAULT_ACCEPT",
@@ -51,6 +52,7 @@ __all__ = [
     "RefusedError",
     "Request",
     "Response",
+    "ResponseStream",
     "SchemeHandler",
     "Session",
     "StoredResponse",

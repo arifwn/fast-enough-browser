@@ -16,6 +16,7 @@ import socket
 import ssl
 import time
 from collections.abc import Iterator
+from dataclasses import replace
 
 from .._url import HTTPURL, parse_http_url
 from ..context import FetchContext
@@ -218,8 +219,12 @@ def _decode(data: bytes, decoders: list[Decoder]) -> Iterator[bytes]:
         yield from _decode(piece, decoders[1:])
 
 
-def _read_body(fp: io.BufferedReader, headers: Headers, context: FetchContext) -> bytes:
-    decoders = decoders_for(headers.get_all("content-encoding"), context)
+def _body_pieces(
+    fp: io.BufferedReader, headers: Headers, context: FetchContext, decode: bool
+) -> Iterator[bytes]:
+    """The body, decoded (unless ``decode`` is false), a piece at a time."""
+    encodings = headers.get_all("content-encoding") if decode else []
+    decoders = decoders_for(encodings, context)
     if _chunked(headers):
         pieces = _chunks(fp, context)
     else:
@@ -229,7 +234,6 @@ def _read_body(fp: io.BufferedReader, headers: Headers, context: FetchContext) -
         else:
             context.expect(length)
             pieces = _exactly(fp, length)
-    body: list[bytes] = []
     wire = size = 0
     for piece in pieces:
         wire += len(piece)
@@ -239,11 +243,42 @@ def _read_body(fp: io.BufferedReader, headers: Headers, context: FetchContext) -
         for data in _decode(piece, decoders):
             size += len(data)
             context.check_size(size)
-            body.append(data)
+            yield data
     if wire:
         for decoder in decoders:
             decoder.finish()
-    return b"".join(body)
+
+
+class _Body:
+    """The unread body of a response, which holds its connection open."""
+
+    def __init__(
+        self,
+        sock: socket.socket,
+        response: http.client.HTTPResponse,
+        headers: Headers,
+        context: FetchContext,
+    ) -> None:
+        self._sock = sock
+        self._response = response
+        self._headers = headers
+        self._context = context
+
+    def pieces(self, decode: bool = True) -> Iterator[bytes]:
+        """The body, once. Raises :class:`~fastenough.net.NetworkError`."""
+        try:
+            yield from _body_pieces(
+                self._response.fp, self._headers, self._context, decode
+            )
+        except NetworkError:
+            raise
+        except (OSError, http.client.HTTPException, ValueError) as error:
+            self._context.check_callback(error)
+            raise _translate(error) from error
+
+    def close(self) -> None:
+        self._response.close()
+        self._sock.close()
 
 
 class HTTPScheme:
@@ -275,6 +310,19 @@ class HTTPScheme:
         return self._ssl_context
 
     def __call__(self, request: Request, context: FetchContext) -> Response:
+        response, body = self.open(request, context)
+        if body is None:
+            return response
+        try:
+            data = b"".join(body.pieces())
+        finally:
+            body.close()
+        return replace(response, body=data)
+
+    def open(
+        self, request: Request, context: FetchContext
+    ) -> tuple[Response, _Body | None]:
+        """The response head and, if it has one to read, its body."""
         try:
             return self._exchange(request, context)
         except NetworkError:
@@ -283,7 +331,9 @@ class HTTPScheme:
             context.check_callback(error)
             raise _translate(error) from error
 
-    def _exchange(self, request: Request, context: FetchContext) -> Response:
+    def _exchange(
+        self, request: Request, context: FetchContext
+    ) -> tuple[Response, _Body | None]:
         url = parse_http_url(request.url)
         if url.port in _BAD_PORTS:
             raise RefusedError(f"port {url.port} is blocked")
@@ -300,6 +350,7 @@ class HTTPScheme:
         tls = self._tls() if url.scheme == "https" else None
         sock = _connect(url, context, tls)
         response = None
+        keep = False
         try:
             connection = http.client.HTTPConnection(url.host, url.port)
             connection.sock = _Stream(sock, context)  # type: ignore[assignment]
@@ -310,18 +361,29 @@ class HTTPScheme:
                 connection.putheader(name, value)
             connection.endheaders(body)
             response = connection.getresponse()
-            return self._response(request, context, response)
+            head, headers = self._head(request, context, response)
+            # The body of a redirect that is followed is never read.
+            redirect = (
+                head.status in REDIRECT_STATUSES
+                and "location" in headers
+                and request.redirect != "manual"
+            )
+            if redirect or request.method == "HEAD" or head.status in (204, 304):
+                return head, None
+            keep = True
+            return head, _Body(sock, response, headers, context)
         finally:
-            if response is not None:
-                response.close()
-            sock.close()
+            if not keep:
+                if response is not None:
+                    response.close()
+                sock.close()
 
-    def _response(
+    def _head(
         self,
         request: Request,
         context: FetchContext,
         response: http.client.HTTPResponse,
-    ) -> Response:
+    ) -> tuple[Response, Headers]:
         status = response.status
         if status == 101:
             raise NetworkError("the server switched protocols, which was not asked")
@@ -335,22 +397,10 @@ class HTTPScheme:
             for name, value in response.msg.items()
         )
         context.headers_received(status, headers)
-        redirect = (
-            status in REDIRECT_STATUSES
-            and "location" in headers
-            and request.redirect != "manual"
+        head = Response(
+            request.url, status=status, status_text=response.reason, headers=headers
         )
-        body = b""
-        # The body of a redirect that is followed is never read.
-        if not (redirect or request.method == "HEAD" or status in (204, 304)):
-            body = _read_body(response.fp, headers, context)
-        return Response(
-            request.url,
-            status=status,
-            status_text=response.reason,
-            headers=headers,
-            body=body,
-        )
+        return head, headers
 
 
 def _translate(error: Exception) -> NetworkError:
