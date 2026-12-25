@@ -138,6 +138,7 @@ __all__ = [
     "ScrollSnapType",
     "ScrollbarColor",
     "Steps",
+    "SystemColor",
     "Time",
     "TrackFitContent",
     "TrackMinMax",
@@ -318,6 +319,37 @@ class Color:
         return f"Color({self.r}, {self.g}, {self.b}, alpha={self.alpha})"
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class SystemColor(Color):
+    """The specified value of a system color keyword (CSS Color 4).
+
+    As a :class:`Color` it is the light-scheme value, so specified values and
+    their serialization do not depend on any color scheme. ``dark`` is the
+    value under a dark used color scheme. :func:`resolve_color` turns it into
+    a plain :class:`Color`, so a computed value is never a ``SystemColor``.
+    """
+
+    dark: Color | None = None
+
+    def __eq__(self, other):
+        if other.__class__ is Color:
+            return (self.r, self.g, self.b, self.alpha) == (
+                other.r,
+                other.g,
+                other.b,
+                other.alpha,
+            )
+        if other.__class__ is SystemColor:
+            return self == other.light and self.dark == other.dark
+        return NotImplemented
+
+    __hash__ = Color.__hash__
+
+    @property
+    def light(self) -> Color:
+        return Color(self.r, self.g, self.b, self.alpha)
+
+
 @dataclass(frozen=True, slots=True)
 class ColorFunction:
     """A color kept in a non-legacy color space (step 9c).
@@ -424,7 +456,7 @@ class LightDark:
 
 # The specified colors resolved at computed-value time, and every specified
 # color type that is not a plain ``Color``.
-DEFERRED_COLOR_TYPES = (ColorMix, LightDark, RelativeColor)
+DEFERRED_COLOR_TYPES = (ColorMix, LightDark, RelativeColor, SystemColor)
 MODERN_COLOR_TYPES = (ColorFunction, *DEFERRED_COLOR_TYPES)
 
 
@@ -1269,31 +1301,32 @@ NAMED_COLORS = {
     "yellowgreen": Color(154, 205, 50),
 }
 
-# Fixed light-scheme values for the CSS Color 4 system colors. There is no
-# theme or OS palette support yet, so these are our choice, matching common
-# browser light-mode defaults. The deprecated ThreeDFace is included because
-# the user-agent stylesheet uses it (fieldset borders).
+# The CSS Color 4 system colors, light and dark. There is no theme or OS
+# palette support. The light values are our choice, matching common browser
+# defaults; the dark ones are Chrome 158's on Linux (docs/modules/css.md,
+# "Dark system colors"). The deprecated ThreeDFace is included because the
+# user-agent stylesheet uses it (fieldset borders).
 SYSTEM_COLORS = {
-    "canvas": Color(255, 255, 255),
-    "canvastext": Color(0, 0, 0),
-    "linktext": Color(0, 0, 238),
-    "visitedtext": Color(85, 26, 139),
-    "activetext": Color(238, 0, 0),
-    "buttonface": Color(240, 240, 240),
-    "buttontext": Color(0, 0, 0),
-    "buttonborder": Color(118, 118, 118),
-    "field": Color(255, 255, 255),
-    "fieldtext": Color(0, 0, 0),
-    "graytext": Color(118, 118, 118),
-    "highlight": Color(0, 120, 215),
-    "highlighttext": Color(255, 255, 255),
-    "mark": Color(255, 255, 0),
-    "marktext": Color(0, 0, 0),
-    "selecteditem": Color(0, 120, 215),
-    "selecteditemtext": Color(255, 255, 255),
-    "accentcolor": Color(0, 120, 215),
-    "accentcolortext": Color(255, 255, 255),
-    "threedface": Color(240, 240, 240),
+    "canvas": SystemColor(255, 255, 255, dark=Color(18, 18, 18)),
+    "canvastext": SystemColor(0, 0, 0, dark=Color(255, 255, 255)),
+    "linktext": SystemColor(0, 0, 238, dark=Color(158, 158, 255)),
+    "visitedtext": SystemColor(85, 26, 139, dark=Color(208, 173, 240)),
+    "activetext": SystemColor(238, 0, 0, dark=Color(255, 0, 0)),
+    "buttonface": SystemColor(240, 240, 240, dark=Color(107, 107, 107)),
+    "buttontext": SystemColor(0, 0, 0, dark=Color(255, 255, 255)),
+    "buttonborder": SystemColor(118, 118, 118, dark=Color(255, 255, 255)),
+    "field": SystemColor(255, 255, 255, dark=Color(59, 59, 59)),
+    "fieldtext": SystemColor(0, 0, 0, dark=Color(255, 255, 255)),
+    "graytext": SystemColor(118, 118, 118, dark=Color(128, 128, 128)),
+    "highlight": SystemColor(0, 120, 215, dark=Color(0, 65, 198, 0.8)),
+    "highlighttext": SystemColor(255, 255, 255, dark=Color(255, 255, 255)),
+    "mark": SystemColor(255, 255, 0, dark=Color(255, 255, 0)),
+    "marktext": SystemColor(0, 0, 0, dark=Color(0, 0, 0)),
+    "selecteditem": SystemColor(0, 120, 215, dark=Color(153, 200, 255)),
+    "selecteditemtext": SystemColor(255, 255, 255, dark=Color(59, 59, 59)),
+    "accentcolor": SystemColor(0, 120, 215, dark=Color(0, 117, 255)),
+    "accentcolortext": SystemColor(255, 255, 255, dark=Color(255, 255, 255)),
+    "threedface": SystemColor(240, 240, 240, dark=Color(107, 107, 107)),
 }
 
 
@@ -2591,6 +2624,8 @@ def resolve_color(
     """
     while isinstance(color, LightDark):
         color = color.dark if dark else color.light
+    if color.__class__ is SystemColor:
+        return color.dark if dark else color.light
     if color == "currentcolor":
         return currentcolor
     if isinstance(color, ColorMix):

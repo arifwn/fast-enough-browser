@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastenough import css, dom
 from fastenough.css import values
+from fastenough.css.properties import used_scheme_is_dark
 from fastenough.utils.microsyntax import parse_integer, parse_non_negative_integer
 from fastenough.utils.progress import _Work
 from fastenough.utils.url import resolve_url
@@ -581,6 +582,7 @@ class BlockBox(Box):
 
     __slots__ = (
         "clip_paths",
+        "dark",
         "fieldset",
         "flex_items",
         "grid_geometry",
@@ -637,6 +639,9 @@ class BlockBox(Box):
         self.fieldset: FieldsetInfo | None = None
         self.clip_paths: Mapping[str, Any] | None = None
         self.is_legend = False
+        # The used color scheme is dark; set on the root box, whose canvas
+        # it colours, and on form controls, whose widgets it colours.
+        self.dark = False
 
     @property
     def padding_box(self) -> Rect:
@@ -979,6 +984,7 @@ def _fill_control(box: ControlBox, resolver: css.StyleResolver) -> None:
     element = box.element
     kind = box.kind
     single_line = control_part_style(box.style, _PREFORMATTED)
+    box.dark = _used_dark(box.style, resolver)
 
     def placeholder_style(overrides: Mapping[str, Any]) -> Mapping[str, Any]:
         return _OverrideStyle(
@@ -1053,6 +1059,7 @@ def _fill_file(box: ControlBox, resolver: css.StyleResolver) -> None:
             cells=box.cells,
             is_inline_block=True,
         )
+        button.dark = box.dark
         _control_text(button, control_part_style(button.style, {}), button_text)
         box.children.append(button)
     box.state = (button, button_text, label)
@@ -1097,6 +1104,7 @@ def _fill_list_box(box: ControlBox) -> None:
             cells=box.cells,
             is_anonymous=True,
         )
+        row.dark = box.dark
         if option is not None:
             _control_text(row, control_part_style(row.style, {}), option.label)
         box.children.append(row)
@@ -3554,6 +3562,13 @@ def _run_build_loop(
         )
 
 
+def _used_dark(style: Mapping[str, Any], resolver: css.StyleResolver) -> bool:
+    """Whether ``style``'s used color scheme is dark."""
+    return used_scheme_is_dark(
+        style["color-scheme"], resolver.media.prefers_color_scheme == "dark"
+    )
+
+
 def build_box_tree(
     document: Any,
     resolver: css.StyleResolver,
@@ -3585,7 +3600,9 @@ def build_box_tree(
 
     root_style = resolver.computed_style(doc_el)
     if root_style["display"] == "none":
-        return BlockBox(doc_el, root_style)
+        hidden = BlockBox(doc_el, root_style)
+        hidden.dark = _used_dark(root_style, resolver)
+        return hidden
 
     dummy_parent = BlockBox(None, root_style, is_anonymous=True)
     load_url_image = _make_url_loader(image_loader, url_image_loader)
@@ -3625,6 +3642,7 @@ def build_box_tree(
         root.clip_paths = svg_context.clip_cache
     if transparent:
         _hide_transparent(root, transparent)
+    root.dark = _used_dark(root_style, resolver)
     return root
 
 

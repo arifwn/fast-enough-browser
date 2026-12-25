@@ -1457,7 +1457,7 @@ class _RegisteredCustoms:
                 size = properties.component_size(value)
             self._set(name, value, size)
             return False
-        flags = _registered.dependencies(value)
+        flags = _registered.dependencies(value, system_colors=True)
         if flags & forbidden:
             return True
         if substituted:

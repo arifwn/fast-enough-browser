@@ -32,6 +32,11 @@ _BORDER: RGBA = (118, 118, 118, 255)
 _DISABLED_BORDER: RGBA = (118, 118, 118, 77)
 _DISABLED_FILL: RGBA = (239, 239, 239, 77)
 _DISABLED_MARK: RGBA = (118, 118, 118, 128)
+# The same under a dark used color scheme, sampled from Chrome 158.
+_DARK_BORDER: RGBA = (133, 133, 133, 255)
+_DARK_FILL: RGBA = (59, 59, 59, 255)
+_DARK_DISABLED_BORDER: RGBA = (98, 98, 98, 255)
+_DARK_DISABLED_MARK: RGBA = (117, 117, 117, 255)
 
 
 def _render(width: int, height: int, sample: Callable[[int, int], RGBA]) -> Image:
@@ -71,17 +76,33 @@ def _near(
     return ex * ex + ey * ey <= r * r
 
 
+def _palette(dark: bool) -> tuple[RGBA, RGBA, RGBA, RGBA, RGBA]:
+    """``(disabled mark, disabled border, border, fill, check mark)``."""
+    if dark:
+        return (
+            _DARK_DISABLED_MARK,
+            _DARK_DISABLED_BORDER,
+            _DARK_BORDER,
+            _DARK_FILL,
+            _DARK_FILL,
+        )
+    return (_DISABLED_MARK, _DISABLED_BORDER, _BORDER, _WHITE, _WHITE)
+
+
 @functools.lru_cache(maxsize=128)
-def check_box_image(size: int, checked: bool, disabled: bool, accent: RGBA) -> Image:
+def check_box_image(
+    size: int, checked: bool, disabled: bool, accent: RGBA, dark: bool = False
+) -> Image:
     """A square check box of ``size`` pixels."""
     size = max(1, min(size, _MAX_SIZE))
     full = size * 2 * _SUB
     border = full / 13.0
+    disabled_mark, disabled_border, border_color, fill_color, check = _palette(dark)
     if checked:
-        edge = fill = _DISABLED_MARK if disabled else accent
+        edge = fill = disabled_mark if disabled else accent
     else:
-        edge = _DISABLED_BORDER if disabled else _BORDER
-        fill = _DISABLED_FILL if disabled else _WHITE
+        edge = disabled_border if disabled else border_color
+        fill = (_DARK_FILL if dark else _DISABLED_FILL) if disabled else fill_color
 
     def sample(x: int, y: int) -> RGBA:
         if checked:
@@ -89,7 +110,7 @@ def check_box_image(size: int, checked: bool, disabled: bool, accent: RGBA) -> I
             if _near(u, v, 0.20, 0.52, 0.42, 0.72, 0.075) or _near(
                 u, v, 0.42, 0.72, 0.80, 0.28, 0.075
             ):
-                return _WHITE
+                return check
         if x < border or y < border or x > full - border or y > full - border:
             return edge
         return fill
@@ -98,7 +119,9 @@ def check_box_image(size: int, checked: bool, disabled: bool, accent: RGBA) -> I
 
 
 @functools.lru_cache(maxsize=128)
-def radio_image(size: int, checked: bool, disabled: bool, accent: RGBA) -> Image:
+def radio_image(
+    size: int, checked: bool, disabled: bool, accent: RGBA, dark: bool = False
+) -> Image:
     """A round radio button ``size`` pixels across."""
     size = max(1, min(size, _MAX_SIZE))
     full = size * 2 * _SUB
@@ -106,9 +129,10 @@ def radio_image(size: int, checked: bool, disabled: bool, accent: RGBA) -> Image
     outer = center * center
     inner = (center - full / 13.0) ** 2
     dot = (center * 0.54) ** 2
-    mark = _DISABLED_MARK if disabled else accent
-    edge = mark if checked else (_DISABLED_BORDER if disabled else _BORDER)
-    fill = _DISABLED_FILL if disabled else _WHITE
+    disabled_mark, disabled_border, border_color, fill_color, _ = _palette(dark)
+    mark = disabled_mark if disabled else accent
+    edge = mark if checked else (disabled_border if disabled else border_color)
+    fill = (_DARK_FILL if dark else _DISABLED_FILL) if disabled else fill_color
 
     def sample(x: int, y: int) -> RGBA:
         d = (x - center) ** 2 + (y - center) ** 2

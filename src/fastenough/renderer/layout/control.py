@@ -72,8 +72,16 @@ _DISABLED_TRACK = (250, 250, 250, 255)
 _DISABLED_TRACK_EDGE = (217, 217, 217, 255)
 _DISABLED_BAR = (203, 203, 203, 255)
 _NO_APPEARANCE_TRACK = (128, 128, 128, 255)
+# Under a dark used color scheme, sampled from Chrome 158 (docs/modules/css.md).
+_DARK_ACCENT = (153, 200, 255, 255)
+_DARK_TRACK_FILL = (59, 59, 59, 255)
+_DARK_TRACK_EDGE = (133, 133, 133, 255)
+_DARK_DISABLED_TRACK = (54, 54, 54, 255)
+_DARK_DISABLED_TRACK_EDGE = (98, 98, 98, 255)
+_DARK_DISABLED_BAR = (117, 117, 117, 255)
 # Optimum, suboptimal, even less good.
 _METER_COLORS = ((16, 124, 16, 255), (255, 185, 0, 255), (216, 59, 1, 255))
+_DARK_METER_COLORS = ((116, 179, 116, 255), (242, 200, 18, 255), (233, 143, 109, 255))
 # The most dashes of an indeterminate progress bar.
 _MAX_DASHES = 100
 # Cells inside the brackets of a text-mode gauge.
@@ -327,10 +335,10 @@ def _image_fragment(
     return InlineFragment("", rect, style, part, (), baseline=baseline)
 
 
-def _accent(style: Mapping[str, Any]) -> widgets.RGBA:
+def _accent(style: Mapping[str, Any], dark: bool) -> widgets.RGBA:
     rgba = color_to_rgba(style["accent-color"])
     if rgba is None:  # ``auto``, or fully transparent
-        return (0, 120, 215, 255)
+        return _DARK_ACCENT if dark else (0, 120, 215, 255)
     return (*rgba[:3], 255)
 
 
@@ -344,7 +352,13 @@ def _add_toggle(
     if side <= 0.0:
         return
     draw = widgets.check_box_image if box.kind == "checkbox" else widgets.radio_image
-    image = draw(max(1, round(side)), box.checked, box.disabled, _accent(box.style))
+    image = draw(
+        max(1, round(side)),
+        box.checked,
+        box.disabled,
+        _accent(box.style, box.dark),
+        box.dark,
+    )
     rect = Rect((width - side) / 2.0, (height - side) / 2.0, side, side)
     line = LineBox(Rect(0.0, 0.0, width, height), [], baseline=rect.bottom)
     line.fragments.append(_image_fragment(box, image, rect, line.baseline))
@@ -399,11 +413,17 @@ def _add_gauge(
         x = width - start - length if rtl else start
         fill(x, y, length, h, color)
 
-    accent = _accent(style)
+    dark = box.dark
+    accent = _accent(style, dark)
     track, edge = _TRACK_FILL, _TRACK_EDGE
+    if dark:
+        track, edge = _DARK_TRACK_FILL, _DARK_TRACK_EDGE
     if box.disabled:
         track, edge = _DISABLED_TRACK, _DISABLED_TRACK_EDGE
         accent = _DISABLED_BAR
+        if dark:
+            track, edge = _DARK_DISABLED_TRACK, _DARK_DISABLED_TRACK_EDGE
+            accent = _DARK_DISABLED_BAR
     if kind == "range":
         thumb = min(_THUMB, width)
         if thumb <= 0.0:
@@ -422,9 +442,9 @@ def _add_gauge(
     bar_h = height / 2.0
     y = (height - bar_h) / 2.0
     if kind == "meter":
-        edge = _METER_EDGE
+        edge = _DARK_TRACK_EDGE if dark else _METER_EDGE
         position, region = box.state
-        accent = _METER_COLORS[region]
+        accent = (_DARK_METER_COLORS if dark else _METER_COLORS)[region]
     else:
         position = box.state
     if plain and kind == "progress":

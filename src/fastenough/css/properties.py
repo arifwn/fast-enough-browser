@@ -2649,16 +2649,12 @@ class ComputeContext:
             scheme = (
                 self.parent["color-scheme"] if self.parent is not None else "normal"
             )
-        if not isinstance(scheme, tuple):
-            return False
-        supported = [item for item in scheme if item in ("light", "dark")]
-        if not supported:
-            return False
-        if self.prefers_dark and "dark" in supported:
-            return True
-        if not self.prefers_dark and "light" in supported:
-            return False
-        return supported[0] == "dark"
+        return used_scheme_is_dark(scheme, self.prefers_dark)
+
+    @property
+    def _canvas_text(self) -> values.Color:
+        color = values.SYSTEM_COLORS["canvastext"]
+        return values.resolve_color(color, dark=self.dark)
 
     @property
     def font_size(self) -> float:
@@ -2670,13 +2666,27 @@ class ComputeContext:
             return self.computed["color"]
         if self.parent is not None:
             return self.parent["color"]
-        return values.SYSTEM_COLORS["canvastext"]
+        return self._canvas_text
 
     @property
     def parent_color(self) -> values.Color:
         if self.parent is not None:
             return self.parent["color"]
-        return values.SYSTEM_COLORS["canvastext"]
+        return self._canvas_text
+
+
+def used_scheme_is_dark(scheme: Any, prefers_dark: bool) -> bool:
+    """Whether a computed ``color-scheme`` gives a dark used color scheme."""
+    if not isinstance(scheme, tuple):
+        return False
+    supported = [item for item in scheme if item in ("light", "dark")]
+    if not supported:
+        return False
+    if prefers_dark and "dark" in supported:
+        return True
+    if not prefers_dark and "light" in supported:
+        return False
+    return supported[0] == "dark"
 
 
 # ``css`` has no font metrics, so the font-relative units use the fallbacks of

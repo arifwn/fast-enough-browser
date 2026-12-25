@@ -273,14 +273,21 @@ def match(definition: tuple, tokens) -> tuple | None:
     return None
 
 
-def dependencies(tokens) -> int:
-    """The flags of what computing ``tokens`` needs to know."""
+def dependencies(tokens, *, system_colors: bool = False) -> int:
+    """The flags of what computing ``tokens`` needs to know.
+
+    With ``system_colors`` a system color keyword counts as depending on the
+    color scheme; an ``initial-value`` may still be one.
+    """
     flags = 0
     stack = [tokens]
     while stack:
         for item in stack.pop():
             if isinstance(item, tokenizer.DimensionToken):
                 flags |= _UNIT_FLAGS.get(item.unit.lower(), 0)
+            elif system_colors and isinstance(item, tokenizer.IdentToken):
+                if item.value.lower() in values.SYSTEM_COLORS:
+                    flags |= SCHEME
             elif _is_function(item):
                 if item.name.lower() == "light-dark":
                     flags |= SCHEME

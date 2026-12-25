@@ -276,6 +276,20 @@ def _has_bg_image(style: Mapping[str, Any]) -> bool:
     return isinstance(bg_imgs, tuple) and any(item != "none" for item in bg_imgs)
 
 
+def _dark_canvas(color: RGBA | None) -> RGBA:
+    """``color`` (or nothing) over the canvas of a dark used color scheme."""
+    base = values.SYSTEM_COLORS["canvas"].dark
+    under = (int(base.r), int(base.g), int(base.b))
+    if color is None:
+        return (*under, 255)
+    alpha = color[3]
+    r, g, b = (
+        (top * alpha + bottom * (255 - alpha) + 127) // 255
+        for top, bottom in zip(color[:3], under, strict=True)
+    )
+    return (r, g, b, 255)
+
+
 def _resolve_canvas_background(
     root: BlockBox,
 ) -> tuple[RGBA | None, BlockBox | None]:
@@ -2332,6 +2346,9 @@ def _paint_box_tree(
 
     # 1. Canvas background (CSS Backgrounds 3 §2.11.2).
     canvas_bg, skip_bg_box = _resolve_canvas_background(root)
+    if root.dark:
+        # One opaque fill: a page canvas is white wherever nothing is drawn.
+        canvas_bg = _dark_canvas(canvas_bg)
     if canvas_bg is not None:
         commands.append(FillCanvas(canvas_bg))
     if skip_bg_box is not None and images is not None:

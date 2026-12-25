@@ -226,6 +226,24 @@ def _resolve_canvas_background(
     return None, None
 
 
+def _dark_canvas_bg(box: BlockBox | None) -> tuple[int, int, int] | None:
+    """The canvas of a dark used color scheme, under ``box``'s background.
+
+    ``None`` is white here as everywhere: an author's white canvas stays it.
+    """
+    base = values.SYSTEM_COLORS["canvas"].dark
+    under = (int(base.r), int(base.g), int(base.b))
+    rgba = None if box is None else color_to_rgba(box.style["background-color"])
+    if rgba is None:
+        return under
+    alpha = rgba[3]
+    r, g, b = (
+        (top * alpha + bottom * (255 - alpha) + 127) // 255
+        for top, bottom in zip(rgba[:3], under, strict=True)
+    )
+    return None if (r, g, b) == (255, 255, 255) else (r, g, b)
+
+
 def _is_blank_overflow(cell: Cell, fill: Cell) -> bool:
     """Whether ``cell`` past the requested width shows nothing but ``fill``."""
     return cell == fill or (
@@ -985,6 +1003,8 @@ class TextBackend:
             or (self.max_width is not None and self.columns > self.max_width)
         )
         canvas_bg, skip_bg_box = _resolve_canvas_background(root)
+        if root.dark:
+            canvas_bg = _dark_canvas_bg(skip_bg_box)
         default_cell = Cell(bg=canvas_bg) if canvas_bg is not None else DEFAULT_CELL
         # Rows start at the requested width and grow only where content
         # overflows (``_extend_row``), so one wide line does not make every
@@ -1102,7 +1122,7 @@ class TextBackend:
                 full_cols,
                 full_rows,
                 method=art_method,
-                background=None,
+                background=canvas_bg if root.dark else None,
                 color=True,
                 link=lurl,
                 window=(c0 - fc0, r0 - fr0, vis_cols, art_rows_n),

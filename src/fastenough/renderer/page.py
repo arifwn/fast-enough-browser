@@ -390,6 +390,11 @@ class Page:
     ``fastenough.css.media.MediaContext(width=width, height=viewport_height)``.
     If a caller supplies ``resolver``, that resolver is used as is for every width.
 
+    ``color_scheme`` is the user's preference, ``"light"`` or ``"dark"``, that
+    ``prefers-color-scheme``, ``light-dark()`` and ``color-scheme`` see. A page
+    that does not support dark stays white. It does not apply to a caller's
+    ``resolver``, whose own media context counts.
+
     ``fonts`` opts into matched fonts with a :class:`FontMatcher` or
     :class:`FontSource`, including the document's ``@font-face`` rules. It
     cannot be combined with ``measurer``; without either, the bundled bitmap
@@ -438,6 +443,7 @@ class Page:
         "_web_loaded",
         "_web_measurers",
         "base_url",
+        "color_scheme",
         "document",
         "measurer",
         "url",
@@ -461,7 +467,13 @@ class Page:
         max_font_fetches: int = DEFAULT_MAX_FONT_FETCHES,
         image_decoders: Sequence[ImageDecoder] = (),
         progress: Callable[[ProgressEvent], object] | None = None,
+        color_scheme: str = "light",
     ) -> None:
+        if color_scheme not in ("light", "dark"):
+            raise ValueError(
+                f'color_scheme must be "light" or "dark", got {color_scheme!r}'
+            )
+        self.color_scheme = color_scheme
         self.document = document
         self.viewport_width = float(viewport_width)
         self.viewport_height = float(viewport_height)
@@ -690,7 +702,11 @@ class Page:
             resolver = css.StyleResolver(
                 user_agent=css.default_stylesheet(),
                 author=self._author_sheets,
-                media=MediaContext(width=w, height=self.viewport_height),
+                media=MediaContext(
+                    width=w,
+                    height=self.viewport_height,
+                    prefers_color_scheme=self.color_scheme,
+                ),
                 document_mode=getattr(self.document, "mode", "no-quirks"),
                 container_sizes=sizes.get,
             )
