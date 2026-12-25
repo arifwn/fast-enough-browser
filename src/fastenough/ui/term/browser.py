@@ -21,7 +21,7 @@ from dataclasses import replace
 from typing import Any
 from urllib.parse import urldefrag
 
-from fastenough.driver import Navigator
+from fastenough.driver import Downloads, Navigator
 from fastenough.net import Session
 from fastenough.renderer.cellwidth import text_cell_width
 from fastenough.renderer.geometry import Rect
@@ -30,11 +30,13 @@ from fastenough.renderer.images import Image
 from fastenough.renderer.terminal_safe import safe_text, safe_url
 from fastenough.utils.progress import ProgressCancelled, ProgressEvent
 
+from .._downloads import RUNNING, summary
 from .._text import one_line
 from ..dump import _refuse, _target
 from ..loop import EventLoop
 from .capabilities import Capabilities
 from .colors import TerminalColors
+from .downloadlist import DownloadList
 from .graphics import PROTOCOLS, Picture, invert, pixel_page
 from .input import Event, KeyEvent, Modifiers, MouseEvent, PasteEvent, ResizeEvent
 from .navbar import NavBar, nav_bar
@@ -106,6 +108,11 @@ HELP = (
     "  Ctrl+Enter, middle click      open the link in a background tab",
     "  click a tab, its cross or +; middle click closes",
     "",
+    "Downloads",
+    "  D               the downloads: cancel, retry, remove, copy the path",
+    "  A file that is not shown is saved to the downloads folder, never",
+    "  over another, and never opened.",
+    "",
     "Settings, in the menu",
     "  Images          real images, half blocks, quadrants, sextants,",
     "                  Braille, ASCII, alt text or hidden (text mode)",
@@ -133,6 +140,8 @@ _WHEEL_ROWS = 3
 _POLL = 0.1
 # The shortest time between two steps of the animations.
 _STEP = 0.1
+# How long "downloaded NAME" and its like stay in the status line.
+_NOTICE = 6.0
 # The ways text mode draws images, as the user knows them.
 _IMAGE_NAMES = {
     "real": "Real images",
@@ -220,7 +229,12 @@ class TerminalBrowser:
         self.fonts = fonts
         self._pages, self.refusal = pages(self._engine_progress)
         self._session = Session() if session is None else session
-        self._downloads = downloads
+        # Shared by the tabs; ``downloads`` is the folder, if not the user's.
+        self.downloads = Downloads(self._session, downloads)
+        self._downloads_fd = self.downloads.fileno()
+        loop.add_reader(self._downloads_fd, self._downloads_ready)
+        self.download_list: DownloadList | None = None
+        self._confirm_until = 0.0  # a second quit before this one quits
         self.source: Any = None
         self.protocol = abilities.protocol
         if abilities.images in PROTOCOLS:
@@ -277,6 +291,20 @@ class TerminalBrowser:
         close = getattr(self._pages, "close", None)
         if close is not None:
             close()
+        self.loop.remove_reader(self._downloads_fd)
+        self.downloads.close()
+
+    def request_quit(self) -> None:
+        """The user asked to quit: with downloads running, ask again first,
+        as quitting cancels them and deletes their partial files."""
+        running = self.downloads.active
+        if running and time.monotonic() >= self._confirm_until:
+            self._confirm_until = time.monotonic() + _NOTICE
+            what = "a download is" if running == 1 else f"{running} downloads are"
+            self._notice(f"{what} running: quit again to cancel and quit")
+            self.download_list = None
+            return
+        self.quit()
 
     def quit(self) -> None:
         self._quitting = True
@@ -300,7 +328,7 @@ class TerminalBrowser:
             self._session,
             self._pages,
             check=None if self.refusal is None else _refuse(self.refusal),
-            downloads=self._downloads,
+            manager=self.downloads,
         )
         canvas = None if self.colors == "terminal" else PAGE_BACKGROUND
         tab = Tab(navigator, Style(bg=canvas), notice)
@@ -362,7 +390,7 @@ class TerminalBrowser:
         if not 0 <= index < len(self.tabs):
             return
         if len(self.tabs) == 1:
-            self.quit()
+            self.request_quit()
             return
         active = index == self.active
         if active:
@@ -482,8 +510,11 @@ class TerminalBrowser:
                 tab.message = event["error"]
             elif event["status"] >= 400:
                 tab.message = f"HTTP status {event['status']}"
-        elif kind == "download":
-            tab.message = f"saved to {event['path']}"
+        elif kind == "download_started":
+            # The status line shows its progress from here on.
+            tab.message = ""
+            if tab.page is None:
+                tab.notice = (f"Downloading {event['name']}.", "D lists downloads.")
         elif kind == "stopped":
             tab.message = "stopped"
         elif kind in ("failed", "refused"):
@@ -498,6 +529,66 @@ class TerminalBrowser:
             tab.status.progress = tab.status.url = ""
             if tab.page is not None and kind != "page":
                 tab.location = tab.page.info()["url"]
+
+    # Downloads
+
+    def _downloads_ready(self) -> None:
+        for event in self.downloads.handle():
+            kind = event["type"]
+            if kind == "download_done":
+                self._notice(f"downloaded {event['name']}")
+            elif kind == "download_failed":
+                self._notice(f"download failed: {event['name']}: {event['error']}")
+        self._redraw()
+
+    def _notice(self, text: str) -> None:
+        """Say ``text`` in the status line, for a while."""
+        tab = self.tab
+        tab.message = text = safe_text(text)
+
+        def expire() -> None:
+            if tab.message == text and not tab.closed:
+                tab.message = ""
+                self._redraw()
+
+        self.loop.call_later(_NOTICE, expire)
+
+    def _show_downloads(self) -> None:
+        self.editing = None
+        self.tab.message = ""
+        self.download_list = DownloadList()
+
+    def _in_downloads(self, event: Event) -> None:
+        screen = self.download_list
+        assert screen is not None
+        action = screen.handle(event)
+        if action is None:
+            return
+        self.tab.message = ""
+        if action == "close":
+            self.download_list = None
+            return
+        number = screen.selected
+        assert number is not None
+        found = next((d for d in self.downloads.list() if d["id"] == number), None)
+        if found is None:
+            return
+        running = found["state"] in RUNNING
+        if action == "cancel":
+            if not self.downloads.cancel(number):
+                self.tab.message = "it is not running"
+        elif action == "retry":
+            if not self.downloads.retry(number):
+                self.tab.message = "only a failed or cancelled download is retried"
+        elif action == "remove":
+            if running:
+                self.tab.message = "cancel it first"
+            else:
+                self.downloads.remove(number)
+        elif found["path"] is None or found["state"] == "cancelled":
+            self.tab.message = "there is no file"
+        else:
+            self._copy(found["path"], "the path")
 
     # The engine
 
@@ -586,7 +677,7 @@ class TerminalBrowser:
     def _paint_status(self) -> None:
         """Show the progress on the frame last drawn, without the engine."""
         frame = self._frame
-        if frame is None or self.help is not None:
+        if frame is None or self.help is not None or self.download_list:
             return
         cursor = self._draw_address(frame)
         # A tab opened or closed since this frame: its rows are elsewhere.
@@ -1041,6 +1132,11 @@ class TerminalBrowser:
             self.help.draw(frame)
             self.screen.draw(frame)
             return
+        if self.download_list is not None:
+            self.download_list.draw(frame, self.downloads.list(), self.tab.message)
+            self._shown_pictures = []
+            self.screen.draw(frame)
+            return
         cursor = self._draw_page(frame)
         cursor = self._draw_address(frame) or cursor
         self._draw_strip(frame)
@@ -1057,7 +1153,7 @@ class TerminalBrowser:
         self.screen.draw(frame, cursor, self._shown_pictures)
 
     def _pictures_shown(self) -> list[Picture]:
-        if self.help is not None or self.tab.data is None:
+        if self.help is not None or self.download_list or self.tab.data is None:
             return []
         if self.menu is not None:
             top, left, height, width = self.menu.box
@@ -1129,6 +1225,9 @@ class TerminalBrowser:
             line.progress = f"tab {number}: {running.status.progress}"
             line.url = running.status.url
         line.message = self.tab.message or ("" if line.url else self.tab.title)
+        if not line.progress:
+            # While no page loads, the left side shows the downloads.
+            line.progress = summary(self.downloads.list())
         line.draw(frame, row, 0, frame.columns)
         return None
 
@@ -1193,6 +1292,10 @@ class TerminalBrowser:
         elif self.help is not None:
             if self.help.handle(event) == "close":
                 self.help = None
+        elif self.download_list is not None:
+            if isinstance(event, MouseEvent) and event.action == "press":
+                self._swallow = True
+            self._in_downloads(event)
         elif self.popup is not None:
             if isinstance(event, MouseEvent) and event.action == "press":
                 self._swallow = True
@@ -1249,6 +1352,7 @@ class TerminalBrowser:
             MenuItem("Reload", "r", "reload", history),
             MenuItem("Find in page", "/", "find", page),
             MenuItem("Copy page address", "Y", "copy", bool(tab.location)),
+            MenuItem("Downloads", "D", "downloads"),
             MenuItem("Help", "?", "help"),
             MenuItem("Quit", "q", "quit"),
             MenuItem(enabled=False),
@@ -1400,8 +1504,10 @@ class TerminalBrowser:
             self._copy(self.tab.location, "the page's address")
         elif action == "help":
             self.help = HelpScreen(HELP)
+        elif action == "downloads":
+            self._show_downloads()
         elif action == "quit":
-            self.quit()
+            self.request_quit()
 
     def _edit_find(self) -> None:
         self.editing = "find"
@@ -1540,7 +1646,9 @@ class TerminalBrowser:
         name, modifiers = event.name, event.modifiers
         shift = bool(modifiers & Modifiers.SHIFT)
         if name == "q":
-            self.quit()
+            self.request_quit()
+        elif name == "D":
+            self._show_downloads()
         elif name == "?":
             self.help = HelpScreen(HELP)
         elif name == "g":

@@ -33,6 +33,7 @@ It needs Python 3.11 or newer (every CPython version the Python Software Foundat
 | `/`, `n` | find in the page |
 | `p` | show the page as real pixels (kitty, iTerm2, WezTerm, foot, other sixel terminals) |
 | `d` | light or dark |
+| `D` | downloads: progress, cancel, retry, copy the path |
 | `?` | every key |
 | `q` | quit |
 
@@ -65,7 +66,7 @@ fastenough page.html
 fastenough --no-sandbox https://news.ycombinator.com/
 ```
 
-`fastenough` (or the shorter `fbrowse`) opens a browser without JavaScript in the terminal: links, forms, history, find, colours and images (real ones with the kitty, iTerm2 or sixel protocols). `g` edits the address, Tab moves between links, Enter follows, Backspace goes back, `q` quits and `?` lists every key. `y` copies a link's address through the terminal (`OSC 52`), text can be pasted into the bars and fields, and Shift+drag selects with the mouse. On Linux pages run in a locked engine process, as with `--dump` below; elsewhere web pages need `--no-sandbox` and then run unprotected. It is slow on large pages.
+`fastenough` (or the shorter `fbrowse`) opens a browser without JavaScript in the terminal: links, forms, history, find, colours and images (real ones with the kitty, iTerm2 or sixel protocols). `g` edits the address, Tab moves between links, Enter follows, Backspace goes back, `q` quits and `?` lists every key. `y` copies a link's address through the terminal (`OSC 52`), text can be pasted into the bars and fields, and Shift+drag selects with the mouse. On Linux pages run in a locked engine process, as with `--dump` below; elsewhere web pages need `--no-sandbox` and then run unprotected. It is slow on large pages. A file it cannot show, or a `download` link, goes to your downloads folder while you keep browsing; nothing is overwritten or opened.
 
 ### More on `--dump` and `--screenshot`
 

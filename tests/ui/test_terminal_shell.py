@@ -1029,3 +1029,56 @@ def test_a_short_address_in_the_address_bar(terminal, server, pages):
     shell.keys("g", "\x15", server.url.removeprefix("http://"), ENTER)
     shell.wait("Reached without a scheme")
     shell.quit()
+
+
+def test_downloads(terminal, server, tmp_path):
+    folder = tmp_path / "Downloads"
+    html = ("Content-Type", "text/html")
+    server.reply(
+        "/",
+        b"<title>Files</title><p><a href=notes.html download=notes.txt>Take notes</a>"
+        b"<p><a href=/slow.zip>Slow one</a><p><a href=/next>Elsewhere</a>",
+        headers=[html],
+    )
+    server.reply("/notes.html", b"some notes", headers=[html])
+    server.reply("/next", b"<p>Still browsing", headers=[html])
+    head = b"HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\n"
+    server.raw(
+        "/slow.zip", head + b"Content-Length: 4096\r\n\r\n" + b"x" * 1024, hang=True
+    )
+    shell = terminal(
+        "--no-sandbox",
+        server.url + "/",
+        rows=16,
+        columns=100,
+        env_extra={"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path)},
+    )
+    shell.wait("Take notes")
+    shell.keys(TAB, ENTER)
+    shell.wait("downloaded notes.txt")
+    assert (folder / "notes.txt").read_bytes() == b"some notes"
+    shell.keys(TAB, ENTER)
+    shell.wait("downloading slow.zip: 25% of 4.0 KiB")
+    shell.keys(TAB, ENTER)  # the tab goes on while the file comes
+    shell.wait("Still browsing", "downloading slow.zip")
+    shell.keys("D")
+    shell.wait("Downloads", "> slow.zip", "25% of 4.0 KiB", "notes.txt  done, 10 B")
+    shell.keys("x")
+    shell.wait("cancel it first")
+    shell.keys("c")
+    shell.wait("cancelled")
+    assert not (folder / "slow.zip.part").exists()
+    shell.keys("r")
+    shell.wait("25% of 4.0 KiB")
+    shell.keys("j")
+    assert shell.copied("y") == str(folder / "notes.txt")
+    shell.keys("x")
+    shell.wait("Downloads", gone=["notes.txt  done"])
+    assert (folder / "notes.txt").exists()
+    shell.keys(ESCAPE)
+    shell.wait("Still browsing")
+    shell.keys("q")
+    shell.wait("a download is running: quit again")
+    assert shell.child.poll() is None
+    shell.quit()
+    assert sorted(p.name for p in folder.iterdir()) == ["notes.txt"]
