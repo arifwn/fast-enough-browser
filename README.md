@@ -8,6 +8,10 @@ Its parts are a library too: an HTML parser and DOM, a CSS engine and a page ren
 
 *`https://en.wikipedia.com/` at 1280 by 900: left, fastenough with the installed fonts (`fastenough --screenshot URL`; in 0.6.0, `tools/render.py URL --fonts system`); right, Google Chrome. fastenough runs no JavaScript yet, and Wikipedia shows its "Appearance" sidebar only when JavaScript runs (Firefox with JavaScript off shows none either). The grey squares are icons drawn with CSS `mask-image`, which fastenough does not paint yet.*
 
+![The Wikipedia main page in the fastenough terminal browser: text mode with Braille images, text mode with real images in Ghostty, and pixel mode](https://raw.githubusercontent.com/arifwn/fast-enough-browser/master/docs/images/wikipedia-terminal-modes.jpg)
+
+*The same page in the terminal browser (`fbrowse`, Ghostty at 140 by 42 cells): text mode with images drawn in Braille dots (`--images braille`, for any terminal), text mode with real images (terminals with the kitty, iTerm2 or sixel protocols), and pixel mode (`--pixels`, or the `p` key).*
+
 ## Browse
 
 ```sh
