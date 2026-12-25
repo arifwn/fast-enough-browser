@@ -7,7 +7,9 @@ import pytest
 
 from fastenough.driver.page import PageSession
 from fastenough.renderer import TextGrid
+from fastenough.renderer import page as page_module
 from fastenough.sandbox import SandboxPages
+from fastenough.utils.progress import ProgressCancelled
 
 URL = "http://h/page"
 RED, GREEN, BLUE = range(3)
@@ -189,3 +191,23 @@ def test_a_dump_shows_the_first_frame(session, img):
     pixels = page.frame_pixels(300, 200, full_page=True)["rgba"]
     assert b"\xff\x00\x00\xff" in pixels
     assert b"\x00\xff\x00\xff" not in pixels
+
+
+def test_only_a_step_decodes_and_a_stopped_decode_is_not_retried(img, monkeypatch):
+    calls = []
+
+    def stopped(*args, **kwargs):
+        calls.append(kwargs.get("max_frames"))
+        raise ProgressCancelled
+
+    page = PageSession(URL, 200, [("Content-Type", "text/html")], img().encode())
+    page.frame_cells(40, 10)
+    page.frame_pixels(300, 200)
+    page.advance_animations(0)
+    monkeypatch.setattr(page_module, "decode_image", stopped)
+    with pytest.raises(ProgressCancelled):
+        page.advance_animations(100)
+    page.frame_pixels(300, 200)
+    page.frame_cells(40, 10)
+    page.frame_cells(40, 10, scroll_row=1)
+    assert len(calls) == 1

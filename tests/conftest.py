@@ -89,8 +89,18 @@ def _gif_pixels(indices: list[int]) -> bytes:
             codes.append(4)
         codes.append(index)
     codes.append(5)
-    bits = sum(code << (3 * n) for n, code in enumerate(codes))
-    data = bits.to_bytes((3 * len(codes) + 7) // 8, "little")
+    packed = bytearray()
+    bits = count = 0
+    for code in codes:
+        bits |= code << count
+        count += 3
+        while count >= 8:
+            packed.append(bits & 0xFF)
+            bits >>= 8
+            count -= 8
+    if count:
+        packed.append(bits)
+    data = bytes(packed)
     blocks = b"".join(
         bytes((len(data[i : i + 255]),)) + data[i : i + 255]
         for i in range(0, len(data), 255)

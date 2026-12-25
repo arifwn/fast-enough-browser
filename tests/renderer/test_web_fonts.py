@@ -7,9 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from fastenough import css
-from fastenough.renderer import FontMatcher, SystemFontSource
+from fastenough import css, dom
+from fastenough.renderer import FontMatcher, Page, RasterBackend, SystemFontSource
 from fastenough.renderer.fonts.web import WebFontSource
+from fastenough.renderer.geometry import Rect
 from fastenough.utils.progress import ProgressCancelled
 
 _spec = importlib.util.spec_from_file_location(
@@ -317,3 +318,25 @@ def test_external_stylesheet_font_url_uses_sheet_base(tmp_path):
         "https://example.test/css/fonts/web.ttf",
     ]
     assert not page.font_errors
+
+
+def test_a_culled_paint_of_a_web_font_equals_a_full_one(tmp_path):
+    """Culling measures text with the fonts the page painted it with."""
+    data = _make.make_sample_font()
+    (tmp_path / "font.ttf").write_bytes(data)
+    html = (
+        "<style>@font-face {font-family: Web; src: url(web.ttf)}"
+        "p {font-family: Web; font-size: 32px}</style><p>AB AB<p>AB"
+    )
+    page = Page(
+        dom.parse(html),
+        url="https://example.com/",
+        loader=lambda url: data,
+        fonts=SystemFontSource([tmp_path]),
+    )
+    full = RasterBackend(200, 200)
+    page.paint(full)
+    again = RasterBackend(200, 200)
+    page.paint(again)
+    page.paint(again, clip=Rect(0, 0, 100, 100), cull=True)
+    assert again.rgba == full.rgba

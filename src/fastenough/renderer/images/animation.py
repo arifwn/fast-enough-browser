@@ -91,6 +91,11 @@ class AnimatedImage(Image):
         return len(self._ends)
 
     @property
+    def decoded(self) -> bool:
+        """Whether the frames are decoded, so that :meth:`sync` is cheap."""
+        return self._frames is not None
+
+    @property
     def finished(self) -> bool:
         """Whether the last play is over, so that no more frames are due."""
         if self.failed is not None:

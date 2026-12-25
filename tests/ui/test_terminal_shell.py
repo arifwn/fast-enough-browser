@@ -604,3 +604,21 @@ def test_animation_frames_replace_each_other_in_kitty(terminal, tmp_path, make_g
     assert b"a=d,d=a," not in written
     assert len(written) < 20_000
     shell.quit()
+
+
+def test_a_key_does_not_wait_for_a_long_decode(terminal, tmp_path, make_gif):
+    # About two seconds of pure Python decoding.
+    frames = [n % 2 for n in range(24)]
+    (tmp_path / "big.gif").write_bytes(make_gif(300, 300, frames, delays=10))
+    lines = "".join(f"<p>line {n}</p>" for n in range(40))
+    (tmp_path / "a.html").write_text(
+        f"<p>Top</p><img src=big.gif width=64 height=32>{lines}"
+    )
+    shell = terminal(str(tmp_path / "a.html"), rows=12)
+    shell.wait("Top")
+    shell.wait("decoding")
+    started = time.monotonic()
+    shell.keys("j", "j", "j")
+    shell.wait(gone=["Top"], timeout=5)
+    assert time.monotonic() - started < 1.0
+    shell.quit()

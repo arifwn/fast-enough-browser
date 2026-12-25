@@ -498,7 +498,7 @@ class PageSession:
             raise ValueError(f"a frame of {pixel_width}x{pixel_height} is too large")
         focus, others, current = self._overlays()
         page = self._ensure_page()
-        self._sync_animations(self._animations)
+        self._sync_decoded()
         overlay = overlay_commands(focus, others, current)
         key = (pixel_width, pixel_height, scale, x, y, tuple(overlay))
         damage = self._damage
@@ -584,7 +584,7 @@ class PageSession:
         self._update_fields()
         if scroll_row is None or (following and self._caret is not None):
             scroll_row = round(self._scroll_y / 16.0)
-        self._sync_animations(self._animations)
+        self._sync_decoded()
         total = len(self._render_grid().rows)
         start = max(0, min(scroll_row, total - rows)) if rows else 0
         stop = start + rows if rows else total
@@ -701,6 +701,12 @@ class PageSession:
         for image in images:
             page.sync_animation(image)
 
+    def _sync_decoded(self) -> None:
+        """For a frame: show what is due of the images already decoded. Only
+        :meth:`advance_animations` starts a decode, which may take seconds and
+        be stopped, and must not be tried again by every frame."""
+        self._sync_animations([i for i in self._animations if i.decoded])
+
     def _visible_records(self) -> list[Any]:
         """The animated cells in the view of the last cell frame."""
         if self._cell_view is None or self._cell_view[0] is not self._grid:
@@ -732,7 +738,7 @@ class PageSession:
             overlays = [
                 (
                     max(0, round(rect.x / 8.0)),
-                    max(1, round(rect.right / 8.0)),
+                    max(max(0, round(rect.x / 8.0)) + 1, round(rect.right / 8.0)),
                     round(rect.y / 16.0),
                     max(round(rect.y / 16.0) + 1, round(rect.bottom / 16.0)),
                 )

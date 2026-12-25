@@ -220,6 +220,13 @@ class TerminalBrowser:
         self._animating = False
         self._animation_clock: float | None = None
         self._animation_cost = 0.0
+        self._last_cost = 0.0
+        # A step is running; input stopped it; how often in a row, and until
+        # when the next one waits because of that.
+        self._stepping = False
+        self._interrupted = False
+        self._interruptions = 0
+        self._animation_hold = 0.0
         self.paused = False
         # What animation steps change: the pictures of a cell frame by their
         # number, the pixels of a pixel frame and the patches over it.
@@ -326,7 +333,9 @@ class TerminalBrowser:
             self._stop_animation()
             self._animating = False
             self._animation_clock = None
-            self._animation_cost = 0.0
+            self._animation_cost = self._last_cost = 0.0
+            self._interruptions = 0
+            self._animation_hold = 0.0
             self._view_images = []
             self._patches = {}
             self._frame_rgba = None
@@ -403,6 +412,9 @@ class TerminalBrowser:
                     stop = True
                     continue
             self._later(typed)
+        if self._stepping and self._queued and not stop:
+            # An animation never keeps a key waiting: the step is tried later.
+            self._interrupted = stop = True
         if stop:
             raise ProgressCancelled
 
@@ -589,8 +601,9 @@ class TerminalBrowser:
         less often when a step is slow, unless one is due sooner."""
         if self.paused or self._quitting:
             return
-        delay = max(delay, _STEP, 4 * self._animation_cost)
-        due = self.loop.time() + delay
+        now = self.loop.time()
+        delay = max(delay, _STEP, 4 * self._animation_cost, self._animation_hold - now)
+        due = now + delay
         if self._animation_timer is not None:
             if self._animation_due <= due:
                 return
@@ -620,7 +633,20 @@ class TerminalBrowser:
         clock = started if self._animation_clock is None else self._animation_clock
         elapsed = max(0, int((started - clock) * 1000))
         self._animation_clock = clock + elapsed / 1000
-        step = self._work(self.page.advance_animations, elapsed)
+        message = self.message
+        self._stepping, self._interrupted = True, False
+        try:
+            step = self._work(self.page.advance_animations, elapsed)
+        finally:
+            self._stepping = False
+        if step is None and self._interrupted:
+            self.message = message
+            self._interruptions += 1
+            wait = min(8.0, 2.0 ** (self._interruptions - 1))
+            self._animation_hold = self.loop.time() + wait
+            self._arm_animation(wait)
+            self._redraw()
+            return
         if step is None:
             # Stopped, as by Escape while a long GIF was decoded: leave it be.
             self._animating = False
@@ -635,7 +661,12 @@ class TerminalBrowser:
             else:
                 self._apply_cells(step)
             self.draw()
-        self._animation_cost = time.monotonic() - started
+        # What two steps in a row cost: one slow step, such as the one that
+        # decodes the frames, does not slow those after it.
+        cost = time.monotonic() - started
+        self._animation_cost = min(cost, self._last_cost)
+        self._last_cost = cost
+        self._interruptions = 0
         if step["next_ms"] is None:
             self._animating = False  # until something else is drawn
         else:

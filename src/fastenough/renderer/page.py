@@ -725,7 +725,9 @@ class Page:
             self._animation_cache[key] = found
         return found[1]
 
-    def _culled(self, display_list: DisplayList, clip: Rect) -> DisplayList:
+    def _culled(
+        self, display_list: DisplayList, clip: Rect, width: float
+    ) -> DisplayList:
         """The commands of ``display_list`` that can draw inside ``clip``."""
         from .backends._animation import commands_in
 
@@ -734,7 +736,8 @@ class Page:
         if found is None or found[0] is not display_list:
             if len(self._animation_cache) >= 256:
                 self._animation_cache.clear()
-            measurer = self.measurer
+            # With web fonts it is not ``self.measurer``.
+            measurer = self._effective_measurer(width, self.measurer)
             fonts = (
                 measurer.font_mapping
                 if isinstance(measurer, MatchingMeasurer)
@@ -1143,7 +1146,7 @@ class Page:
         width = target.width / scale
         dl = self.display_list(width=width)
         if cull and clip is not None:
-            dl = self._culled(dl, clip)
+            dl = self._culled(dl, clip, width)
         offset = (scroll_x, scroll_y)
         if overlay or scale != 1.0:
             commands = [*dl, *overlay]
