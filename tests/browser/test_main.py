@@ -55,12 +55,12 @@ def test_list_shells(monkeypatch, capsys, fake_launch):
     monkeypatch.setattr(
         ui,
         "probe_shells",
-        lambda: [("gnome", "PyGObject is not installed"), ("terminal", None)],
+        lambda: [("macos", "PyObjC is not installed"), ("terminal", None)],
     )
 
     assert browser.main(["--list-shells"]) == 0
     assert capsys.readouterr().out == (
-        "gnome     PyGObject is not installed\nterminal  ok\n"
+        "macos     PyObjC is not installed\nterminal  ok\n"
     )
     assert fake_launch == []
 

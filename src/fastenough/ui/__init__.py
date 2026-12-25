@@ -43,7 +43,7 @@ ENTRY_POINT_GROUP = "fastenough.shells"
 
 # sys.platform -> shells to try, best first. Unlisted platforms get the terminal.
 _PLATFORM_SHELLS = {
-    "linux": ("gnome", "terminal"),
+    "linux": ("terminal",),
     "darwin": ("macos", "terminal"),
     "win32": ("windows", "terminal"),
     "cygwin": ("windows", "terminal"),

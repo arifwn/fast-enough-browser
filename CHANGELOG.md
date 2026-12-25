@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The command is now `fastenough`, with `fbrowse` as a short alias; `feb` is gone.
+
+### Removed
+
+- The `gnome` shell placeholder and the `fastenough[gnome]` extra (PyGObject). A pure Python Wayland shell replaces them (ADR 0043); on Linux `fastenough` runs the terminal shell until then.
 - `data:` URLs follow the Fetch Standard: `data:base64,...` is no longer read as base64.
 
 ## [0.5.0] - 2026-12-24

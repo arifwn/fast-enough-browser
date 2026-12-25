@@ -38,7 +38,7 @@ Each shell module provides:
 - `probe() -> str | None`: `None` if the shell can run here, otherwise the reason it cannot. A missing toolkit's reason names the extra to install.
 - `run(url) -> int`: start the browser. It raises `ui.ShellStartupError` if it fails before entering its event loop. With `--no-sandbox` it is called as `run(url, no_sandbox=True)`.
 
-`ui.launch(url, name=None, no_sandbox=False)` tries the shells for `sys.platform` in this order (today `linux` tries `gnome`, then `terminal`; the `wayland` and `x11` shells of the table do not exist yet):
+`ui.launch(url, name=None, no_sandbox=False)` tries the shells for `sys.platform` in this order (today `linux` tries only `terminal`; the `wayland` and `x11` shells of the table do not exist yet):
 
 | `sys.platform` | Shells tried |
 | --- | --- |
@@ -136,7 +136,7 @@ The page driver lives in `fastenough.driver`, outside `ui`, so `fastenough --dum
 
 ## Current state
 
-Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `fastenough --list-shells`. The `terminal` shell works ("The terminal shell" below) on the event loop (`ui/loop.py`) and the terminal layer (`ui/term/`). The Wayland protocol layer (`ui/wayland/`, "The Wayland layer" below) exists; no shell uses it yet. The other shells are placeholders: `gnome` raises `ShellStartupError`, so that `fastenough` goes on to the terminal, until the `wayland` shell replaces it and its extra (ADR 0043); `macos`, `windows` and `android` print that they are not implemented and return 1.
+Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `fastenough --list-shells`. The `terminal` shell works ("The terminal shell" below) on the event loop (`ui/loop.py`) and the terminal layer (`ui/term/`). The Wayland protocol layer (`ui/wayland/`, "The Wayland layer" below) exists; no shell uses it yet. The other shells are placeholders: `macos`, `windows` and `android` print that they are not implemented and return 1. The `gnome` shell and its `fastenough[gnome]` extra were removed before 0.6.0, as ADR 0043 decided; the `wayland` shell takes their place.
 
 ## The terminal shell
 

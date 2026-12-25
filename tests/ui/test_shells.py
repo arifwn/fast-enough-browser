@@ -6,14 +6,14 @@ import pytest
 
 from fastenough import ui
 
-BUILTIN_SHELLS = ["android", "gnome", "macos", "terminal", "windows"]
+BUILTIN_SHELLS = ["android", "macos", "terminal", "windows"]
 
 
 @pytest.fixture
 def install(monkeypatch):
     """Replace the installed shells with fakes.
 
-    ``install({"gnome": "no display", "terminal": None}, failing={"gnome"})``
+    ``install({"macos": "no display", "terminal": None}, failing={"macos"})``
     maps each shell to its probe result. Shells in ``failing`` raise
     ``ShellStartupError`` from ``run``. Returns the list of ``(shell, url)``
     runs.
@@ -56,7 +56,7 @@ def test_every_shell_implements_the_interface(name):
 @pytest.mark.parametrize(
     ("platform", "expected"),
     [
-        ("linux", ("gnome", "terminal")),
+        ("linux", ("terminal",)),
         ("darwin", ("macos", "terminal")),
         ("win32", ("windows", "terminal")),
         ("cygwin", ("windows", "terminal")),
@@ -79,43 +79,43 @@ def test_probe_reports_missing_and_broken_shells(monkeypatch):
         ui, "installed_shells", lambda: {"kde": "fastenough_kde_missing"}
     )
 
-    assert ui.probe("gnome") == "not installed"
+    assert ui.probe("qt") == "not installed"
     assert ui.probe("kde").startswith("cannot be imported: ")
 
 
 def test_probe_shells_lists_defaults_first(install):
-    install({"terminal": None, "gnome": "no display", "kde": None})
+    install({"terminal": None, "macos": "no display", "kde": None})
 
-    assert ui.probe_shells("linux") == [
-        ("gnome", "no display"),
+    assert ui.probe_shells("darwin") == [
+        ("macos", "no display"),
         ("terminal", None),
         ("kde", None),
     ]
 
 
 def test_launch_prefers_the_platform_shell(install):
-    runs = install({"gnome": None, "terminal": None})
+    runs = install({"macos": None, "terminal": None})
 
-    assert ui.launch("https://example.com", platform="linux") == 0
-    assert runs == [("gnome", "https://example.com")]
+    assert ui.launch("https://example.com", platform="darwin") == 0
+    assert runs == [("macos", "https://example.com")]
 
 
 def test_launch_skips_shells_that_cannot_run(install):
-    runs = install({"gnome": "no display", "terminal": None})  # e.g. over SSH
+    runs = install({"macos": "no display", "terminal": None})  # e.g. over SSH
 
-    ui.launch(platform="linux")
+    ui.launch(platform="darwin")
 
     assert runs == [("terminal", None)]
 
 
 def test_launch_falls_back_when_a_shell_fails_to_start(install, caplog):
-    runs = install({"gnome": None, "terminal": None}, failing={"gnome"})
+    runs = install({"macos": None, "terminal": None}, failing={"macos"})
 
     with caplog.at_level(logging.WARNING, logger="fastenough.ui"):
-        ui.launch(platform="linux")
+        ui.launch(platform="darwin")
 
     assert runs == [("terminal", None)]
-    assert "the gnome shell failed to start: cannot connect to display" in caplog.text
+    assert "the macos shell failed to start: cannot connect to display" in caplog.text
 
 
 def test_launch_raises_when_nothing_can_run(install):
@@ -131,64 +131,22 @@ def test_launch_raises_when_nothing_can_run(install):
 
 
 def test_launch_named_shell(install):
-    runs = install({"gnome": None, "terminal": None})
+    runs = install({"macos": None, "terminal": None})
 
-    ui.launch(name="terminal", platform="linux")
+    ui.launch(name="terminal", platform="darwin")
 
     assert runs == [("terminal", None)]
 
 
 def test_launch_named_shell_does_not_fall_back(install):
-    runs = install({"gnome": None, "terminal": None}, failing={"gnome"})
+    runs = install({"macos": None, "terminal": None}, failing={"macos"})
 
     with pytest.raises(
         ui.ShellUnavailableError,
-        match=r"the gnome shell cannot run here \(failed to start: cannot connect",
+        match=r"the macos shell cannot run here \(failed to start: cannot connect",
     ):
-        ui.launch(name="gnome", platform="linux")
+        ui.launch(name="macos", platform="darwin")
     assert runs == []
-
-
-@pytest.fixture
-def display(monkeypatch):
-    monkeypatch.delenv("DISPLAY", raising=False)
-    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
-
-
-def fake_gi(missing):
-    def require_version(namespace, version):
-        if (namespace, version) in missing:
-            raise ValueError(f"Namespace {namespace} not available")
-
-    return types.SimpleNamespace(require_version=require_version)
-
-
-def test_gnome_needs_a_display(monkeypatch):
-    monkeypatch.delenv("DISPLAY", raising=False)
-    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
-
-    assert ui.load_shell("gnome").probe().startswith("no display")
-
-
-@pytest.mark.usefixtures("display")
-def test_gnome_needs_pygobject(monkeypatch):
-    monkeypatch.setitem(sys.modules, "gi", None)  # makes `import gi` fail
-
-    assert "pip install fastenough[gnome]" in ui.load_shell("gnome").probe()
-
-
-@pytest.mark.usefixtures("display")
-def test_gnome_needs_gtk4(monkeypatch):
-    monkeypatch.setitem(sys.modules, "gi", fake_gi(missing={("Gtk", "4.0")}))
-
-    assert ui.load_shell("gnome").probe().startswith("GTK 4 is not installed")
-
-
-@pytest.mark.usefixtures("display")
-def test_gnome_runs_with_gtk4(monkeypatch):
-    monkeypatch.setitem(sys.modules, "gi", fake_gi(missing=()))
-
-    assert ui.load_shell("gnome").probe() is None
 
 
 def test_macos_needs_pyobjc(monkeypatch):

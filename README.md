@@ -349,7 +349,7 @@ In a terminal `--dump` uses colours and draws images in character cells (`--colo
 - Keeping cookies or the cache on disk
 - A sandbox on macOS and Windows, and one engine process per site (today it is one per page). Calling the library directly runs the engine inside your process, so treat pages you do not trust with care, or use `fastenough.sandbox.SandboxPages`. Text output is safe to print to a terminal since 0.4.0
 
-The other UI shells (`gnome`, `macos`, `windows`, `android`) are placeholders; on Linux `fastenough` goes on to the terminal shell.
+The other UI shells (`macos`, `windows`, `android`) are placeholders. On Linux `fastenough` runs the terminal shell; a pure Python Wayland shell comes next.
 
 ## Documentation
 
