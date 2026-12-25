@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A pure Python Wayland client layer** (`fastenough.ui.wayland`): the protocol, shared-memory buffers, windows, fractional scaling, the pointer and cursors, and the keyboard with an XKB keymap parser. No shell uses it yet; `python -m fastenough.ui.wayland.demo` shows a window.
 - `renderer`: `Page.hit_test`, focus rings and find highlights, `TextGrid.to_data`/`from_data`, and terminal output helpers that import no engine.
 - `tools/render.py` renders web URLs.
+- Text mode (the terminal shell, `--dump`) draws SVG images and CSS background images, which used to show as `[alt]` or nothing.
 - `utils.data_url`, the Fetch Standard's `data:` URL processor.
 
 ### Changed
