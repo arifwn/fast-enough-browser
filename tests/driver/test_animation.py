@@ -2,6 +2,7 @@
 
 import base64
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -60,6 +61,34 @@ def img(make_gif):
         )
 
     return tag
+
+
+DATA = Path(__file__).parent.parent / "renderer" / "data"
+
+
+def pixels_of(rgba):
+    return {bytes(rgba[at : at + 4]) for at in range(0, len(rgba), 4)}
+
+
+@pytest.mark.parametrize(
+    ("name", "mime"),
+    [("webp/anim/rgb.webp", "image/webp"), ("apng/rgb.apng", "image/png")],
+    ids=["webp", "apng"],
+)
+def test_animated_webp_and_apng_play(session, name, mime):
+    source = base64.b64encode((DATA / name).read_bytes()).decode()
+    page = session(f'<img src="data:{mime};base64,{source}" width=64 height=64>')
+    colours = [b"\xff\x00\x00\xff", b"\x00\xff\x00\xff", b"\x00\x00\xff\xff"]
+    dumped = page.frame_pixels(100, 100, full_page=True)["rgba"]
+    assert [c in pixels_of(dumped) for c in colours] == [True, False, False]
+    frame = page.frame_pixels(100, 100)
+    page.advance_animations(0)
+    for number in (1, 2, 0):
+        step = page.advance_animations(100)
+        assert step["next_ms"] == 100
+        frame["rgba"] = patched(frame, step)
+        present = pixels_of(frame["rgba"])
+        assert [c in present for c in colours] == [i == number for i in range(3)]
 
 
 def apply(grid, step, start=0):

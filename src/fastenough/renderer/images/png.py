@@ -10,7 +10,7 @@ import struct
 import zlib
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, NamedTuple
 
 from fastenough.utils.progress import _Counter, _stride
 
@@ -257,6 +257,25 @@ def write_png(
         Path(file).write_bytes(data)
     else:
         file.write(data)
+
+
+_ANIMATION_CHUNKS = (b"acTL", b"fcTL", b"fdAT")
+
+
+class _Png(NamedTuple):
+    """The checked chunks of a PNG file."""
+
+    width: int
+    height: int
+    bit_depth: int
+    color_type: int
+    interlace: int
+    plte: bytes | None
+    trns: bytes | None
+    idat: list[bytes]
+    #: ``(type, body, CRC is right)`` of the animation chunks, in file order,
+    #: with one ``IDAT`` entry where the image data starts.
+    animation: list[tuple[bytes, bytes, bool]]
 
 
 def _unpack_subbyte(
@@ -582,23 +601,8 @@ def _converted(
     return out
 
 
-def decode_png(
-    data: bytes,
-    *,
-    max_pixels: int = 50_000_000,
-    progress: Callable[[int, int | None], object] | None = None,
-) -> Image:
-    """Decode PNG ``data`` into an :class:`Image` (8-bit straight-alpha RGBA).
-
-    Supports all PNG color types (0, 2, 3, 4, 6), bit depths (1, 2, 4, 8, 16;
-    16-bit channels keep the high byte), all five filter types, ``PLTE`` and
-    ``tRNS``, and Adam7 interlacing. Rejects malformed, truncated, or
-    oversized images with :class:`ImageDecodeError`.
-
-    ``progress(done, total)`` is called now and then with rows: each is
-    counted once when it is unfiltered and once when it is converted. An
-    exception it raises leaves this function.
-    """
+def _read(data: bytes, max_pixels: int) -> _Png:
+    """Check the chunks of ``data`` and collect them; nothing is decompressed."""
     mv = memoryview(data)
     if len(mv) < 8 or bytes(mv[:8]) != _PNG_SIGNATURE:
         raise ImageDecodeError("Invalid PNG signature")
@@ -612,6 +616,7 @@ def decode_png(
     idat_seen = False
     idat_ended = False
     iend_seen = False
+    animation: list[tuple[bytes, bytes, bool]] = []
 
     width = 0
     height = 0
@@ -631,6 +636,12 @@ def decode_png(
         expected_crc = struct.unpack_from(">I", mv, pos)[0]
         pos += 4
         actual_crc = zlib.crc32(chunk_body, zlib.crc32(chunk_type)) & 0xFFFFFFFF
+        if ihdr_seen and chunk_type in _ANIMATION_CHUNKS:
+            # A bad one spoils the animation, never the still image.
+            animation.append((chunk_type, chunk_body, actual_crc == expected_crc))
+            if idat_seen:
+                idat_ended = True
+            continue
         if actual_crc != expected_crc:
             raise ImageDecodeError(f"PNG CRC mismatch in chunk {chunk_type!r}")
 
@@ -665,6 +676,8 @@ def decode_png(
         if chunk_type == b"IDAT":
             if idat_ended:
                 raise ImageDecodeError("Non-contiguous IDAT chunks")
+            if not idat_seen:
+                animation.append((b"IDAT", b"", True))
             idat_seen = True
             idat_chunks.append(chunk_body)
             continue
@@ -714,19 +727,54 @@ def decode_png(
     if color_type == 3 and plte_data is None:
         raise ImageDecodeError("Missing PLTE chunk for indexed PNG")
 
+    return _Png(
+        width,
+        height,
+        bit_depth,
+        color_type,
+        interlace,
+        plte_data,
+        trns_data,
+        idat_chunks,
+        animation,
+    )
+
+
+def _passes(
+    width: int, height: int, interlace: int
+) -> tuple[tuple[int, int, int, int, int, int], ...]:
+    """``(x0, y0, dx, dy, width, height)`` of each pass that holds pixels."""
+    if interlace == 0:
+        return ((0, 0, 1, 1, width, height),)
+    passes = []
+    for x0, y0, dx, dy in _ADAM7_PASSES:
+        pw = (width - x0 + dx - 1) // dx if width > x0 else 0
+        ph = (height - y0 + dy - 1) // dy if height > y0 else 0
+        if pw > 0 and ph > 0:
+            passes.append((x0, y0, dx, dy, pw, ph))
+    return tuple(passes)
+
+
+def _pixels(
+    png: _Png,
+    width: int,
+    height: int,
+    chunks: list[bytes],
+    report: _Counter | None,
+    *,
+    strict: bool = True,
+) -> bytearray:
+    """The RGBA pixels of one ``width`` by ``height`` zlib stream of ``png``.
+
+    ``report`` is given each row twice. Unless ``strict``, data past the last
+    row is ignored.
+    """
+    bit_depth, color_type, interlace = png.bit_depth, png.color_type, png.interlace
+    plte_data, trns_data = png.plte, png.trns
     channels = _CHANNELS[color_type]
     bpp = max(1, (channels * bit_depth + 7) // 8)
 
-    if interlace == 0:
-        passes = ((0, 0, 1, 1, width, height),)
-    else:
-        pass_list: list[tuple[int, int, int, int, int, int]] = []
-        for x0, y0, dx, dy in _ADAM7_PASSES:
-            pw = (width - x0 + dx - 1) // dx if width > x0 else 0
-            ph = (height - y0 + dy - 1) // dy if height > y0 else 0
-            if pw > 0 and ph > 0:
-                pass_list.append((x0, y0, dx, dy, pw, ph))
-        passes = tuple(pass_list)
+    passes = _passes(width, height, interlace)
 
     expected_size = sum(
         ph * (1 + (pw * channels * bit_depth + 7) // 8) for _, _, _, _, pw, ph in passes
@@ -738,21 +786,27 @@ def decode_png(
     out_chunks: list[bytes] = []
     remaining = expected_size
     try:
-        for chunk in idat_chunks:
+        for chunk in chunks:
             if not chunk:
                 continue
-            piece = decomp.decompress(chunk, remaining + 1)
-            if len(piece) > remaining or decomp.unconsumed_tail:
+            if not strict and not remaining:
+                break
+            # An animation frame may hold more than it needs.
+            piece = decomp.decompress(chunk, remaining + (1 if strict else 0))
+            if len(piece) > remaining or (strict and decomp.unconsumed_tail):
                 raise ImageDecodeError("Decompressed PNG data exceeds expected size")
             remaining -= len(piece)
             if piece:
                 out_chunks.append(piece)
-        tail = decomp.flush(remaining + 1)
-        if len(tail) > remaining or not decomp.eof:
-            raise ImageDecodeError("Decompressed PNG data is truncated or oversized")
-        remaining -= len(tail)
-        if tail:
-            out_chunks.append(tail)
+        if strict:
+            tail = decomp.flush(remaining + 1)
+            if len(tail) > remaining or not decomp.eof:
+                raise ImageDecodeError(
+                    "Decompressed PNG data is truncated or oversized"
+                )
+            remaining -= len(tail)
+            if tail:
+                out_chunks.append(tail)
     except zlib.error as exc:
         raise ImageDecodeError(f"Invalid PNG zlib stream: {exc}") from exc
 
@@ -789,11 +843,6 @@ def decode_png(
             inv[pal_len:] = b"\x01" * (256 - pal_len)
             pal_invalid = bytes(inv)
 
-    report = None
-    if progress is not None:
-        report = _Counter(
-            progress, 2 * sum(rows_in_pass for *_, rows_in_pass in passes)
-        )
     raw_pos = 0
     if interlace == 0:
         stride = (width * channels * bit_depth + 7) // 8
@@ -811,7 +860,7 @@ def decode_png(
             pal_invalid,
             trns_data,
         )
-        return Image(width, height, bytes(rgba))
+        return rgba
 
     full = bytearray(width * height * 4)
     full_stride = width * 4
@@ -844,4 +893,32 @@ def decode_png(
                     src_off + c : src_end : 4
                 ]
 
-    return Image(width, height, bytes(full))
+    return full
+
+
+def decode_png(
+    data: bytes,
+    *,
+    max_pixels: int = 50_000_000,
+    progress: Callable[[int, int | None], object] | None = None,
+) -> Image:
+    """Decode PNG ``data`` into an :class:`Image` (8-bit straight-alpha RGBA).
+
+    Supports all PNG color types (0, 2, 3, 4, 6), bit depths (1, 2, 4, 8, 16;
+    16-bit channels keep the high byte), all five filter types, ``PLTE`` and
+    ``tRNS``, and Adam7 interlacing. Rejects malformed, truncated, or
+    oversized images with :class:`ImageDecodeError`.
+
+    ``progress(done, total)`` is called now and then with rows: each is
+    counted once when it is unfiltered and once when it is converted. An
+    exception it raises leaves this function.
+    """
+    png = _read(data, max_pixels)
+    report = None
+    if progress is not None:
+        passes = _passes(png.width, png.height, png.interlace)
+        report = _Counter(
+            progress, 2 * sum(rows_in_pass for *_, rows_in_pass in passes)
+        )
+    rgba = _pixels(png, png.width, png.height, png.idat, report)
+    return Image(png.width, png.height, bytes(rgba))

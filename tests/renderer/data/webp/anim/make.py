@@ -165,6 +165,17 @@ def encoders():
     expect("gif2webp-lossless")
 
 
+def rgb():
+    """Red, green and blue, 100 ms each: for the tests that play it."""
+    command = ["img2webp", "-loop", "0", "-lossless"]
+    for number, colour in enumerate(("ff0000", "00ff00", "0000ff")):
+        path = WORK / f"rgb-{number}.png"
+        path.write_bytes(encode_png(8, 8, bytes.fromhex(colour + "ff") * 64))
+        command += ["-d", 100, path]
+    run(*command, "-o", HERE / "rgb.webp")
+    expect("rgb")
+
+
 def main():
     lossless = ["-lossless", "-exact"]
     lossy = ["-q", "70"]
@@ -174,6 +185,7 @@ def main():
     blends("blend-opaque-first", lossless, grey=False, first_alpha="opaque")
     colour_lossy()
     encoders()
+    rgb()
 
 
 if __name__ == "__main__":

@@ -451,7 +451,7 @@ ANIMATIONS = sorted((DATA / "anim").glob("*.webp"))
 
 
 def test_the_animation_fixtures_are_all_there():
-    assert len(ANIMATIONS) == 9
+    assert len(ANIMATIONS) == 10
 
 
 @pytest.mark.parametrize("path", ANIMATIONS, ids=lambda path: path.stem)

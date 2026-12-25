@@ -1447,3 +1447,49 @@ def test_text_images_cancel_at_every_report(make_events, every_report, error):
         events.finish()
         assert render(page) == expected, n
     assert painting > 10
+
+
+@pytest.mark.parametrize("name", ["webp/anim/blend-mixed.webp", "apng/matrix.apng"])
+def test_animation_decoding_cancels_at_every_report(name):
+    data = (Path(__file__).parent / "data" / name).read_bytes()
+    reports = []
+    expected = decode_image(data, progress=lambda *args: reports.append(args))
+    pixels = [f.image.rgba for f in expected.frames]
+    # Every frame reports.
+    assert len(reports) >= len(pixels) > 5
+    for wanted in range(1, len(reports) + 1):
+        seen = []
+
+        def cancel(*args, wanted=wanted, seen=seen):
+            seen.append(args)
+            if len(seen) == wanted:
+                raise ProgressCancelled("cancel")
+
+        with pytest.raises(ProgressCancelled):
+            decode_image(data, progress=cancel)
+        assert len(seen) == wanted
+    assert [f.image.rgba for f in decode_image(data).frames] == pixels
+
+
+@pytest.mark.parametrize("name", ["webp/anim/rgb.webp", "apng/rgb.apng"])
+def test_a_cancelled_frame_decode_leaves_the_animation_playable(name):
+    data = (Path(__file__).parent / "data" / name).read_bytes()
+    cancel = []
+
+    def progress(event):
+        if cancel and event.work == "decode-image":
+            raise ProgressCancelled("cancel")
+
+    page = make_page("<img src=a.img>", progress, loader=lambda url: data)
+    page.display_list(100)
+    (image,) = page.animations
+    image.start()
+    image.advance(0)
+    image.advance(100)
+    cancel.append(True)
+    with pytest.raises(ProgressCancelled):
+        page.sync_animation(image)
+    assert image.failed is None
+    cancel.clear()
+    assert page.sync_animation(image)
+    assert image.rgba[:4] == b"\x00\xff\x00\xff"

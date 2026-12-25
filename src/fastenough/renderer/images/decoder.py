@@ -15,11 +15,11 @@ from fastenough.utils.progress import _Guard
 from fastenough.utils.resource import mime_essence
 
 from . import ImageDecodeError
+from .apng import decode_apng
 from .bmp import decode_bmp
 from .frames import DecodedImage, ImageFrame
 from .gif import decode_gif
 from .jpeg import decode_jpeg
-from .png import decode_png
 from .webp import decode_webp
 
 __all__ = [
@@ -88,7 +88,7 @@ class ImageDecoder(Protocol):
 
 
 class PngDecoder:
-    """The built-in PNG decoder, over :func:`decode_png`."""
+    """The built-in PNG and APNG decoder, over :func:`.apng.decode_apng`."""
 
     mime_types: Collection[str] = ("image/png",)
 
@@ -97,11 +97,13 @@ class PngDecoder:
         return header.startswith(b"\x89PNG\r\n\x1a\n")
 
     def decode(self, data: bytes, request: DecodeRequest) -> DecodedImage:
-        """Decode ``data`` as a single still frame."""
-        image = decode_png(
-            data, max_pixels=request.max_pixels, progress=request.progress
+        """Decode ``data``, up to ``request.max_frames`` composited frames."""
+        return decode_apng(
+            data,
+            max_pixels=request.max_pixels,
+            max_frames=request.max_frames,
+            progress=request.progress,
         )
-        return DecodedImage((ImageFrame(image),))
 
 
 class JpegDecoder:

@@ -9,7 +9,7 @@ the first frame, and stays on it until something advances it.
 Frames are decoded when a frame after the first is first wanted, so a page
 that is only drawn once (a screenshot) pays nothing for them. The frame list
 is that of :class:`~.frames.DecodedImage`, whatever the format;
-:func:`animation_timing` recognizes the animated GIF and WebP files.
+:func:`animation_timing` recognizes the animated GIF, WebP and PNG files.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterator, Sequence
 from itertools import accumulate
 
 from . import Image
+from .apng import apng_timing
 from .frames import DecodedImage
 from .gif import gif_timing
 from .webp import webp_timing
@@ -54,7 +55,7 @@ def animation_timing(data: bytes, max_pixels: int) -> tuple[list[int], int] | No
         return gif_timing(data, max_pixels)
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return webp_timing(data, max_pixels)
-    return None
+    return apng_timing(data, max_pixels)
 
 
 class AnimatedImage(Image):
