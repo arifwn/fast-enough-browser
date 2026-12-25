@@ -218,7 +218,7 @@ class PageWorker(Worker):
             self._session,
             self._pages,
             check=None if refusal is None else self._refuse(refusal),
-            downloads=self._downloads,
+            manager=self._downloads,
         )
         assert self._loop is not None
         self._loop.add_reader(self.navigator.fileno(), self._run, self._ready_read, ())
@@ -330,8 +330,8 @@ class PageWorker(Worker):
                 )
             elif kind == "progress":
                 self.deliver("on_progress", event["url"], event["done"])
-            elif kind == "download":
-                self.deliver("on_message", f"Saved to {event['path']}")
+            elif kind == "download_started":
+                self.deliver("on_message", f"Downloading {event['name']}")
             elif kind == "stopped":
                 self.deliver("on_message", "Stopped")
             else:

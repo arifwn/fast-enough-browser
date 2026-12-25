@@ -17,8 +17,10 @@ from collections.abc import Callable
 from importlib import resources
 from typing import TYPE_CHECKING, Any
 
+from fastenough.driver.downloads import Downloads
 from fastenough.net import Session
 
+from .._downloads import RUNNING
 from .._factory import MAX_TABS
 from ..loop import EventLoop, Timer
 from ._compose import Canvas
@@ -70,6 +72,7 @@ _DOUBLE_CLICK = 0.4
 # A render that takes longer says so in the status bubble.
 _SLOW = 0.5
 _MESSAGE_TIME = 6.0
+_PROGRESS_WIDTH = 22  # the bar under the downloads button, in px
 
 # Linux input-event-codes.h: the side buttons of a mouse.
 _BACK_BUTTONS = frozenset({0x113, 0x116})  # BTN_SIDE, BTN_BACK
@@ -161,7 +164,10 @@ class WaylandBrowser:
         self._shared_pages = SharedPages(pages)
         self._refuse = refuse
         self._session = Session() if session is None else session
-        self._downloads = downloads
+        # Shared by the tabs; ``downloads`` is the folder, if not the user's.
+        self.downloads = Downloads(self._session, downloads)
+        self._downloads_fd = self.downloads.fileno()
+        self._confirm_until = 0.0  # a second quit before this one quits
         self.paused = False  # animations
         self._paint_cost = 0.0  # of the last compose and commit
         self.tabs: list[Tab] = []
@@ -223,7 +229,8 @@ class WaylandBrowser:
         self.window.on_configure = lambda configure: self.resized()
         self.window.on_scale_change = lambda scale: self.resized()
         self.window.on_frame = self._frame_done
-        self.window.on_close = self.quit
+        self.window.on_close = self.request_quit
+        self.loop.add_reader(self._downloads_fd, self._downloads_ready)
         seat = self.display.seat
         seat.on_pointer_frame = self._pointer_frame
         seat.on_key = self._key
@@ -251,8 +258,21 @@ class WaylandBrowser:
         for worker in workers:
             worker.close()
         self._shared_pages.close()
+        self.loop.remove_reader(self._downloads_fd)
+        self.downloads.close()
         self.controls_worker.close()
         self.window.close()
+
+    def request_quit(self) -> None:
+        """The user asked to quit: with downloads running, ask again first,
+        as quitting cancels them and deletes their partial files."""
+        running = self.downloads.active
+        if running and self.loop.time() >= self._confirm_until:
+            self._confirm_until = self.loop.time() + _MESSAGE_TIME
+            what = "A download is" if running == 1 else f"{running} downloads are"
+            self.say(f"{what} running: quit again to cancel and quit")
+            return
+        self.quit()
 
     def quit(self) -> None:
         self.closing = True
@@ -282,7 +302,7 @@ class WaylandBrowser:
             self._shared_pages,
             self._refuse,
             session=self._session,
-            downloads=self._downloads,
+            downloads=self.downloads,
             color_scheme=self.color_scheme,
             fonts=self.fonts,
         )
@@ -325,7 +345,7 @@ class WaylandBrowser:
         if tab.closed:
             return
         if len(self.tabs) == 1:
-            self.quit()
+            self.request_quit()
             return
         before = self._page_top()
         index = self.tabs.index(tab)
@@ -485,7 +505,7 @@ class WaylandBrowser:
     def command(self, name: str) -> None:
         """A button of the controls, or its key."""
         if name == "close":
-            self.quit()
+            self.request_quit()
         elif name == "minimize":
             self.window.set_minimized()
         elif name == "maximize":
@@ -504,6 +524,9 @@ class WaylandBrowser:
         elif name == "menu":
             if not self._menu_dismissed:
                 self.open_menu()
+        elif name == "downloads":
+            if not self._menu_dismissed:
+                self.open_menu("downloads")
         elif name == "new-tab":
             self.new_tab()
         elif name.startswith(("tab?", "tabclose?")):
@@ -717,6 +740,40 @@ class WaylandBrowser:
                 self.command(url.removeprefix("fastenough:"))
         self._pump()
 
+    # Downloads
+
+    def _downloads_ready(self) -> None:
+        for event in self.downloads.handle():
+            if event["type"] == "download_done":
+                self.say(f"Downloaded {event['name']}")
+            elif event["type"] == "download_failed":
+                self.say(f"Download failed: {event['name']}: {event['error']}")
+        self.show_downloads()
+
+    def show_downloads(self) -> None:
+        """Bring the bar's button and an open downloads list up to date."""
+        downloads = self.downloads.list()
+        self._set("downloads", "hidden", None if downloads else "")
+        running = [d for d in downloads if d["state"] in RUNNING]
+        self._set("dltrack", "hidden", None if running else "")
+        total = sum(d["total"] or 0 for d in running)
+        if running and all(d["total"] for d in running):
+            done = sum(d["received"] for d in running) / total
+        else:
+            done = 0.5  # nobody knows
+        width = round(_PROGRESS_WIDTH * min(1.0, done))
+        self._set("dlbar", "style", f"width: {width}px")
+        popup = self.popup
+        if popup is not None and (popup["menu"] or "").startswith("download"):
+            rows = self._rows()
+            popup["options"] = items(self, popup["menu"])
+            popup["current"] = min(popup["current"], len(popup["options"]) - 1)
+            popup["top"] = min(popup["top"], len(popup["options"]) - self._rows())
+            if rows != self._rows():
+                self._damage = None
+            self._show_popup()
+        self._pump()
+
     # The controls document
 
     def _set(
@@ -788,6 +845,9 @@ class WaylandBrowser:
         options = items(self, name)
         if current is None:
             current = 0 if name == "main" else 1
+            if name.startswith("download:"):
+                enabled = (i for i, o in enumerate(options) if i and not o["disabled"])
+                current = next(enabled, 0)
         x = max(0, self.window.width - _LIST_WIDTH - 4)
         self._place_popup(options, x, self._page_top(), current, name)
 
@@ -901,6 +961,9 @@ class WaylandBrowser:
     def _menu_back(self) -> None:
         assert self.popup is not None
         name = self.popup["menu"]
+        if name.startswith("download:"):
+            self.open_menu("downloads")
+            return
         options = items(self, "main")
         at = next((i for i, o in enumerate(options) if o["submenu"] == name), 0)
         self.open_menu("main", at)
@@ -1690,8 +1753,14 @@ class WaylandBrowser:
         if self._tab_shortcut(name, control, alt):
             return True
         letter = name.lower()
+        shift = bool(self._modifiers() & MOD_SHIFT)
         if control and letter == "q":
-            self.quit()
+            self.request_quit()
+        elif control and letter == ("y" if shift else "j"):
+            if self.popup is not None and self.popup["menu"] == "downloads":
+                self.close_popup()
+            else:
+                self.open_menu("downloads")
         elif control and letter == "l":
             self.focus_address()
         elif control and letter == "f":
@@ -1706,7 +1775,11 @@ class WaylandBrowser:
         return True
 
     def _escape(self) -> None:
-        if self.popup is not None and self.popup["menu"] not in (None, "main"):
+        if self.popup is not None and self.popup["menu"] not in (
+            None,
+            "main",
+            "downloads",
+        ):
             self._menu_back()
         elif self.popup is not None or self.help_open:
             self.close_popup()

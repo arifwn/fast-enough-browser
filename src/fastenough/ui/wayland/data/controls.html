@@ -26,6 +26,9 @@ body { margin: 0; color: #2e2e32; font: 14px/20px Cantarell, "Adwaita Sans", san
 .button svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.6; }
 .round svg { border-radius: 12px; background: #dcdcdf; }
 .space { flex: 1; min-width: 16px; }
+#downloads { flex-direction: column; }
+#dltrack { display: block; width: 22px; height: 3px; margin-top: 2px; background: #c0c0c4; }
+#dlbar { display: block; width: 0; height: 3px; background: #3584e4; }
 input {
   flex: 8; min-width: 0; max-width: 760px; height: 32px; box-sizing: border-box; margin: 0;
   border: 0; border-radius: 8px; padding: 0 10px; font: inherit;
@@ -162,6 +165,7 @@ input[data-selected] { background: #bcd6f7; }
   <span id="unsandboxed" hidden>unsandboxed</span>
   <input id="address" type="text" aria-label="Address" placeholder="Enter an address">
   <span class="space"></span>
+  <a id="downloads" class="button" href="fastenough:downloads" title="Downloads" hidden><svg width="16" height="16"><path d="M8 2v9M4 7l4 4 4-4M3 14h10"/></svg><span id="dltrack" hidden><span id="dlbar"></span></span></a>
   <a id="menu" class="button" href="fastenough:menu" title="Menu"><svg width="16" height="16"><path d="M8 3v1M8 7.5v1M8 12v1"/></svg></a>
   <span class="window" id="barwindow"><a class="button round minimize" href="fastenough:minimize" title="Minimize"><svg width="24" height="24"><path d="M8 16h8"/></svg></a><a class="button round maximize" href="fastenough:maximize" title="Maximize"><svg width="24" height="24"><path d="M8 8h8v8H8z"/></svg></a><a class="button round close" href="fastenough:close" title="Close"><svg width="24" height="24"><path d="M8 8l8 8M16 8l-8 8"/></svg></a></span>
 </div>
@@ -196,7 +200,7 @@ input[data-selected] { background: #bcd6f7; }
   <div class="row"><span class="keys">Escape</span><span>close, or stop loading</span></div>
   <div class="row"><span class="keys">Arrows, Page Up/Down, Space</span><span>scroll</span></div>
   <div class="row"><span class="keys">Tab, Shift+Tab, Enter</span><span>move to a link, follow it</span></div>
-  <div class="row"><span class="keys">Ctrl+F</span><span>find in the page</span></div>
+  <div class="row"><span class="keys">Ctrl+F, Ctrl+J</span><span>find in the page, downloads</span></div>
   <div class="row"><span class="keys">Ctrl+plus, minus, 0</span><span>zoom</span></div>
   <div class="row"><span class="keys">F10, Alt+F</span><span>the menu</span></div>
   <div class="row"><span class="keys">Ctrl+Q</span><span>quit</span></div>

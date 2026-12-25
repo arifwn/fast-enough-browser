@@ -10,6 +10,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from .._downloads import RUNNING, state_text
+
 __all__ = ["ZOOMS", "items", "zoom_step"]
 
 ZOOMS = (0.5, 0.67, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
@@ -42,7 +44,10 @@ def _item(label: str, hint: str = "", **action: Any) -> dict[str, Any]:
 
 def items(browser: Any, name: str) -> list[dict[str, Any]]:
     """The items of list ``name``: ``"main"``, ``"zoom"``, ``"scheme"``,
-    ``"fonts"`` or ``"animations"``. ``browser`` is the :class:`WaylandBrowser`."""
+    ``"fonts"``, ``"animations"``, ``"downloads"`` or ``"download:ID"``.
+    ``browser`` is the :class:`WaylandBrowser`."""
+    if name.startswith("download"):
+        return _download_items(browser, name)
     tab = browser.tab
     zoom = f"{round(tab.zoom * 100)}%"
     if name == "main":
@@ -75,7 +80,7 @@ def items(browser: Any, name: str) -> list[dict[str, Any]]:
                 submenu="animations",
             ),
             _item("Help", do=browser.open_help),
-            _item("Quit", "Ctrl+Q", do=browser.quit),
+            _item("Quit", "Ctrl+Q", do=browser.request_quit),
         ]
     found: list[dict[str, Any]]
     if name == "zoom":
@@ -120,6 +125,63 @@ def items(browser: Any, name: str) -> list[dict[str, Any]]:
         if tab.fonts is not None and tab.fonts != browser.fonts:
             found.append(_item("Reload to apply", do=lambda: browser.command("reload")))
     return found
+
+
+def _download_items(browser: Any, name: str) -> list[dict[str, Any]]:
+    """The downloads, the newest first, or what can be done with one."""
+    downloads = browser.downloads.list()
+    if name == "downloads":
+        found = [_item("Downloads", disabled=True)]
+        for download in reversed(downloads):
+            number = download["id"]
+            found.append(
+                _item(
+                    download["name"],
+                    state_text(download),
+                    submenu=f"download:{number}",
+                )
+            )
+        if not downloads:
+            found.append(_item("Nothing downloaded yet", disabled=True))
+        return found
+    number = int(name.partition(":")[2])
+    chosen = next((d for d in downloads if d["id"] == number), None)
+    if chosen is None:
+        return [_item(f"{_BACK} Downloads", back=True)]
+    state = chosen["state"]
+    path = chosen["path"]
+
+    def act(command: Callable[[int], bool]) -> Callable[[], None]:
+        def run() -> None:
+            command(number)
+            browser.show_downloads()
+            browser.open_menu("downloads")
+
+        return run
+
+    return [
+        _item(f"{_BACK} {chosen['name']}", state_text(chosen), back=True),
+        _item(
+            "Cancel",
+            do=act(browser.downloads.cancel),
+            disabled=state not in (*RUNNING, "failed"),
+        ),
+        _item(
+            "Retry",
+            do=act(browser.downloads.retry),
+            disabled=state not in ("failed", "cancelled"),
+        ),
+        _item(
+            "Remove from list",
+            do=act(browser.downloads.remove),
+            disabled=state in RUNNING,
+        ),
+        _item(
+            "Copy path",
+            do=lambda: browser.copy_text(path),
+            disabled=path is None or state == "cancelled",
+        ),
+    ]
 
 
 _FONTS = {"system": "Installed", "bitmap": "Built-in bitmap"}

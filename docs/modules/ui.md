@@ -262,12 +262,15 @@ The window has a tab strip when two or more tabs are open, a controls bar (back,
 | F10, Alt+F, the `⋮` button | the menu |
 | Ctrl+plus, Ctrl+minus, Ctrl+0 | zoom the tab in, out, back to 100% |
 | Ctrl+Q, the close button | quit |
+| Ctrl+J, Ctrl+Shift+Y, the downloads button | the list of downloads |
 | Drag an empty part of the bar or strip / double click it | move / maximize |
 | Drag an edge or corner | resize |
 
 The cursor is a hand over links, a text cursor over fields and the arrow elsewhere, with resize cursors at the edges.
 
 **The menu** is drawn by the controls page over the top of the page, under the `⋮` button: new tab, close tab, reload, find, copy address, zoom, color scheme, fonts, animations, help and quit (`ui/wayland/_menu.py`; it uses the same list widget as a `<select>`, so it scrolls where the window is low). Up and Down move, Enter or a click chooses, Right opens a list, Left goes back, Escape goes back and then closes; the pointer highlights a row; a press outside closes the menu and, on the page, does nothing else. A new window size or switching tabs closes it. **Copy address** calls `WaylandBrowser.copy_text`, which only says "Copied" until there is a clipboard. **Help** is a fixed panel of the keys in the controls document, 600 by 300 px, cut in a smaller window; any key or a click closes it.
+
+**Downloads** ([ADR 0044](../adr/0044-downloads.md)). One `driver.Downloads` serves every tab, its pipe on the compositor's loop. Once there is a download, a button with a bar under it appears beside the menu's; the bar shows how much of the running ones has arrived (half where a size is unknown). The button, Ctrl+J (Chrome's key on Linux) or Ctrl+Shift+Y (Firefox's) open the list, newest first, in the menu's list widget; choosing one gives cancel, retry, remove from the list and copy path. Nothing opens files or folders. The status bubble says when a download starts, ends or fails. Quitting or closing the window with downloads running (Ctrl+Q, the close button, the compositor's close, closing the last tab) only says so; a second time within 6 s quits and deletes the partial files, for the same reason as in the terminal shell. Signals and a lost display quit at once.
 
 **Zoom** (50% to 300%, per tab, not remembered per site) lays the page out in a viewport that much smaller and paints it that much larger; the controls are not zoomed.
 
@@ -329,7 +332,7 @@ Not done:
 - A paste arrives when the clipboard's owner has written it (at most 2 s); a key pressed before that, a Tab too, is applied first.
 - A scroll bar or any sign of the scroll position.
 - History and bookmark pages, settings. A tab cannot be dragged to another place.
-- D-Bus portals: no file chooser for file inputs, no opening of other applications, and the desktop's colour scheme and accent are not read. Downloads go to the downloads folder and are named in the status bubble.
+- D-Bus portals: no file chooser for file inputs, no opening of other applications, and the desktop's colour scheme and accent are not read. Nothing opens downloaded files.
 - Server-side decorations: the shell always draws its own frame.
 - A click in a field does not place the caret, which goes to the end.
 - A change of height alone lays the page out again.

@@ -36,6 +36,8 @@ _KEYMAP = Path(__file__).parent / "data" / "gnome-keymap.txt"
 KEYS = {
     "a": 30,
     "b": 48,
+    "j": 36,
+    "y": 21,
     "c": 46,
     "h": 35,
     "l": 38,
@@ -1687,3 +1689,72 @@ def test_a_new_page_starts_without_the_old_hold(harness, animated):
     it.browser.open("a.html")
     it.wait(lambda: len(steps) > 2, timeout=20)
     assert worker._interruptions == 0
+
+
+def test_downloads_in_the_window(harness, server, tmp_path):
+    folder = tmp_path / "dl"
+    html = [("Content-Type", "text/html")]
+    server.reply(
+        "/",
+        b"<title>Files</title><a href=/slow.zip>Slow</a> <a href=/a download>a</a>",
+        headers=html,
+    )
+    server.reply("/a", b"<p>a page", headers=html)
+    head = b"HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\n"
+    server.raw(
+        "/slow.zip", head + b"Content-Length: 4096\r\n\r\n" + b"x" * 1024, hang=True
+    )
+    pages = _factories(True, "light", "bitmap")[0]
+    it = harness(server.url + "/", pages=pages, downloads=folder)
+    browser = it.browser
+    it.wait(lambda: browser.title == "Files")
+    it.settle()
+    assert ("downloads", "hidden") not in browser._sent  # as the document has it
+
+    it.key("tab")
+    it.key("return")
+    it.wait(lambda: (folder / "slow.zip.part").exists())
+    it.wait(lambda: browser._sent.get(("dlbar", "style")) == "width: 6px")
+    assert browser._sent["downloads", "hidden"] is None
+    assert not browser.loading
+    it.settle()
+
+    # The first quit only asks.
+    it.key("q", CONTROL)
+    assert not browser.closing
+    assert "quit again" in browser.message
+
+    it.key("y", CONTROL | SHIFT)
+    assert rows(it) == ["Downloads", "slow.zip"]
+    assert browser.popup["options"][1]["hint"].startswith("25% of 4.0 KiB")
+    it.key("return")
+    assert rows(it)[1:] == ["Cancel", "Retry", "Remove from list", "Copy path"]
+    it.key("return")  # cancel, and back to the list
+    assert browser.popup["options"][1]["hint"] == "cancelled"
+    assert not (folder / "slow.zip.part").exists()
+    it.key("return")
+    assert browser.popup["current"] == 2  # retry, as cancel is disabled now
+    it.key("return")
+    it.wait(lambda: browser.popup["options"][1]["hint"].startswith("25%"))
+    it.key("esc")
+    assert browser.popup is None
+
+    # A click on the button opens the list, and copy path is in it.
+    it.key("tab")  # on from the first link
+    it.key("return")
+    it.wait(lambda: (folder / "a").exists())
+    it.key("j", CONTROL)
+    assert rows(it) == ["Downloads", "a", "slow.zip"]
+    it.key("return")
+    assert browser.popup["current"] == 3  # remove
+    it.key("down")
+    it.key("return")
+    assert browser.message == "Copied"
+    clipboard = it.display.clipboard
+    it.wait(lambda: it.screen.selection_source in clipboard._sources)
+    copied = clipboard._sources[it.screen.selection_source].decode()
+    assert copied == str(folder / "a")
+
+    it.key("q", CONTROL)
+    it.key("q", CONTROL)
+    assert browser.closing
