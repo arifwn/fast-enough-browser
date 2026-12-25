@@ -18,6 +18,7 @@ from . import capabilities
 from .input import Event, KeyEvent, Modifiers, MouseEvent, ResizeEvent
 from .output import Frame, Screen, Style
 from .widgets import (
+    BAR,
     HelpScreen,
     LineEditor,
     PopupList,
@@ -29,7 +30,7 @@ from .widgets import (
 __all__ = ["Demo", "main"]
 
 _LABEL = " URL: "
-_ADDRESS = Style(reverse=True)
+_ADDRESS = BAR
 _HEADING = Style(fg=(80, 160, 255), bold=True)
 _HELP = (
     "g, Ctrl+L     edit the address (Enter accepts, Escape leaves it)",

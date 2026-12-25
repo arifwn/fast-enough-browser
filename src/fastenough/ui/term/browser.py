@@ -34,6 +34,7 @@ from .graphics import PROTOCOLS, Picture, pixel_page
 from .input import Event, KeyEvent, Modifiers, MouseEvent, PasteEvent, ResizeEvent
 from .output import Frame, Screen, Style
 from .widgets import (
+    BAR,
     PAGE_BACKGROUND,
     HelpScreen,
     LineEditor,
@@ -80,7 +81,7 @@ HELP = (
     "  q               quit",
 )
 
-_ADDRESS = Style(reverse=True)
+_ADDRESS = BAR
 _LABEL = " URL: "
 _UNSAFE = " unsandboxed "
 _WORKS = {

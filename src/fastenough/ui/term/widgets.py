@@ -18,6 +18,7 @@ from .input import Event, KeyEvent, Modifiers, MouseEvent, PasteEvent
 from .output import PLAIN, Frame, Style, graphemes
 
 __all__ = [
+    "BAR",
     "PAGE_BACKGROUND",
     "PAGE_TEXT",
     "HelpScreen",
@@ -33,7 +34,12 @@ __all__ = [
 
 Row = Sequence[tuple[str, Style]]
 
-_BAR = Style(reverse=True)
+# The bars: black on light grey. Reversed, so that a terminal without colours
+# still shows a bar; with colours they are known, so the cursor's colour can
+# be chosen to show on them (a reversed bar in the terminal's own colours
+# would have its text colour as background, usually its cursor colour too).
+BAR = Style(fg=(225, 225, 225), bg=(0, 0, 0), reverse=True)
+_BAR = BAR
 _WHEEL_LINES = 3
 _COLUMN_STEP = 8
 
