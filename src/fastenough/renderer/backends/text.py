@@ -46,6 +46,7 @@ from ..layout.replaced import compute_image_draw_rect
 from ..layout.text import split_clusters, text_spacing
 from ..page import Page, _work
 from ..vector.transform import Transform
+from ._text_backgrounds import Backgrounds
 from ._text_images import PixelBudget, SvgRasters
 
 __all__ = [
@@ -555,7 +556,8 @@ class TextBackend:
     ``max_cells`` are not allocated, their content is dropped, and
     ``TextGrid.truncated`` is set. ``None`` lifts a limit.
     ``max_image_pixels`` bounds the pixels one render rasterizes (SVG
-    images); an image past it stays blank and ``truncated`` is set.
+    images and background images); an SVG image past it stays blank, a
+    background shows its colour only, and ``truncated`` is set.
     ``max_image_cells`` bounds the cells drawn as image art in one render
     (art costs far more per cell than text): image cells past it stay
     blank, still covered by their ``ImagePlacement``, and ``truncated`` is
@@ -586,7 +588,7 @@ class TextBackend:
         max_width: int | None = 10_000,
         max_cells: int | None = 10_000_000,
         max_image_cells: int | None = 100_000,
-        max_image_pixels: int | None = 16_000_000,
+        max_image_pixels: int | None = 8_000_000,
     ) -> None:
         if overflow not in _VALID_OVERFLOWS:
             raise ValueError(
@@ -1050,6 +1052,38 @@ class TextBackend:
         # What transforms move the box being painted by, in cells.
         sdc = sdr = 0
 
+        backgrounds = None
+        if self.images not in ("alt", "none"):
+            backgrounds = Backgrounds(
+                page, root, cols, (cw, ch), art_method, pixel_budget, work
+            )
+
+        def _paint_background(
+            box: BlockBox,
+            clip: tuple[int, int, int, int],
+            *,
+            opaque_over: bool = False,
+            canvas: bool = False,
+        ) -> None:
+            assert backgrounds is not None
+            backgrounds.paint(
+                box,
+                clip,
+                (sdc, sdr),
+                rows,
+                link_keys,
+                lambda r, end: _extend_row(
+                    rows[r], link_keys[r], end, default_cell, budget
+                ),
+                opaque_over=opaque_over,
+                canvas=canvas,
+            )
+
+        if backgrounds is not None and backgrounds.canvas_box is not None:
+            _paint_background(
+                backgrounds.canvas_box, (0, 0, cols, num_rows), canvas=True
+            )
+
         def _link_for_element(
             el: Any,
             inherited_key: int,
@@ -1476,8 +1510,19 @@ class TextBackend:
             *,
             overlap_opaque: bool = False,
         ) -> None:
-            if box is skip_bg_box:
-                return
+            if box is not skip_bg_box:
+                _fill_block_color(box, clip, overlap_opaque=overlap_opaque)
+                if backgrounds is not None:
+                    backgrounds.cover(box, clip, (sdc, sdr), rows)
+            if backgrounds is not None:
+                _paint_background(box, clip, opaque_over=overlap_opaque)
+
+        def _fill_block_color(
+            box: BlockBox,
+            clip: tuple[int, int, int, int],
+            *,
+            overlap_opaque: bool = False,
+        ) -> None:
             if overlap_opaque:
                 rgba = color_to_rgba(box.style["background-color"])
                 if rgba is None or box.style["background-clip"][-1] == "text":
@@ -1664,6 +1709,9 @@ class TextBackend:
                 if cbg is not None:
                     cbb = cbox.border_box
                     _fill_rect_bg(cbb.x, cbb.y, cbb.right, cbb.bottom, cbg, inner_clip)
+                if backgrounds is not None:
+                    backgrounds.cover(cbox, inner_clip, (sdc, sdr), rows)
+                    _paint_background(cbox, inner_clip)
 
             # Box-drawing borders (collapsed or outer table border).
             if tdata.collapsed_borders and any_table_part_visible(table_box, tdata):
@@ -2322,6 +2370,10 @@ class TextBackend:
                     skip_stacking=is_stacking_tree,
                 )
 
+        if backgrounds is not None:
+            placements = backgrounds.finish(
+                rows, placements, control_areas, image_budget
+            )
         # Spaces that hang past the requested width (preserved trailing
         # spaces of a pre-wrap line, CSS Text 3 section 4.1.3) are invisible
         # unless styled, so they do not widen a row.
