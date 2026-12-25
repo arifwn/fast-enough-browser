@@ -30,7 +30,7 @@ from fastenough.renderer.grid import TextGrid
 from fastenough.renderer.images.png import write_png
 from fastenough.sandbox import EngineError, SandboxPages
 from fastenough.ui.term.capabilities import Capabilities, detect
-from fastenough.ui.term.colors import TerminalColors, canvas_color
+from fastenough.ui.term.colors import TerminalColors
 
 __all__ = ["run"]
 
@@ -354,7 +354,8 @@ def _ask_terminal() -> Capabilities | None:
 
 def _terminal_colors(grid: TextGrid, background: tuple[int, int, int]) -> None:
     """Draw with the terminal's own colours."""
-    colors = TerminalColors(background, canvas_color(grid.rows))
+    canvas = (255, 255, 255) if grid.canvas is None else grid.canvas
+    colors = TerminalColors(background, canvas)
     for row in grid.rows:
         for index, cell in enumerate(row):
             fg, bg = colors.adapt(cell.char, cell.fg, cell.bg)

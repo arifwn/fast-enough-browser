@@ -28,13 +28,23 @@ so a rebuild fetches nothing.
 Every argument and result is plain data: numbers, strings, lists, dictionaries
 and bytes. A test sends every public method's result through `json.dumps`.
 
+**Color scheme.** `color_scheme` (`"light"`, the default, or `"dark"`) is the
+user's preference (`renderer.Page(color_scheme=)`), also used to choose the
+resources `subresources()` lists. `set_color_scheme(scheme)` changes it without
+loading again, as a browser does when the system switches: the `renderer.Page`
+is rebuilt from the same document on the next frame, so typed text, focus and
+scroll stay, and only resources not loaded before are asked for. Its reaction
+has `changed`. `InProcessPages` and `sandbox.SandboxPages` take `color_scheme=`
+and keep it in an attribute of that name, for the pages made from then on.
+
 **Frames.**
 
 - `frame_pixels(width, height, scroll_x, scroll_y, scale, full_page=)` gives
   RGBA bytes with their size, scale, the clamped scroll position and the content
   size.
 - `frame_cells(columns, rows, scroll_row, ascii=, images=, overflow=, graphics=)`
-  gives rows of `[char, fg, bg, flags, link]` cells, the link table, the scroll
+  gives rows of `[char, fg, bg, flags, link]` cells, the page's `canvas` colour
+  (`None` is white), the link table, the scroll
   row and the total rows, and with `graphics` the images (RGBA) and where each
   one goes. `renderer.TextGrid.from_data` rebuilds a grid from it, so the other
   side writes text, ANSI, the reference list and images with the renderer's own
@@ -143,7 +153,9 @@ unless `--no-sandbox` is given (ADR 0043).
 
 `sandbox.SandboxPages` is a page factory with the same call as
 `InProcessPages`; its pages have the methods of `PageSession`, run in a locked
-engine process each, and have `close()`. The method table they are generated from
+engine process each, and have `close()`. Its `color_scheme=` (and attribute)
+goes to every new page in the `open` message, and `set_color_scheme` is one of
+the methods. The method table they are generated from
 (`sandbox/_api.py`) is shared with the engine host, and a test fails when a
 public `PageSession` method is missing from it. The navigator closes a page when
 it is replaced, discarded or the navigator closes, and a page whose engine is

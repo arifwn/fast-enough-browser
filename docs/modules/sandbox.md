@@ -89,7 +89,7 @@ length]}` references that must cover the raw bytes in order. Never `pickle`.
 | To the engine | Fields | From the engine | Fields |
 | --- | --- | --- | --- |
 | `init` | font index, memory limit | `ready` | the `LockReport` |
-| `open` | id, URL, status, headers, viewport | `result` | id, method, ok, value, error, cancelled, memory |
+| `open` | id, URL, status, headers, viewport, `color_scheme` (`light` or `dark`) | `result` | id, method, ok, value, error, cancelled, memory |
 | `body`, `body_end` | document bytes in chunks | `fetch` | id, URL |
 | `call` | id, method, arguments | `font` | id, file number |
 | `response` | id, kind (a `Resource`, bytes, text, tuple, none or error), bytes, content type | `progress` | a `ProgressEvent` |

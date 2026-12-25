@@ -57,6 +57,7 @@ CELLS = {
     "columns": 1,
     "width": 1,
     "truncated": False,
+    "canvas": [18, 18, 18],
     "rows": [[["a", [1, 2, 3], None, 1, 1]]],
     "links": [[1, "http://h/"]],
     "scroll_row": 0,
@@ -513,7 +514,10 @@ def cells(rows=1, count=1, distinct=1, size=1, *, lengths=(1,), indices=(0,), **
 
 
 def frame_of(piece):
-    value = '{"columns":1,"width":1,"truncated":false,"links":[],"scroll_row":0,'
+    value = (
+        '{"columns":1,"width":1,"truncated":false,"canvas":null,"links":[],'
+        '"scroll_row":0,'
+    )
     value += f'"total_rows":1,"rows":{{"$b":[0,{len(piece)}]}}}}'
     return answer(value, "frame_cells", piece)
 

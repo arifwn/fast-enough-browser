@@ -10,13 +10,11 @@ colour if that is still not enough. Character-cell images are left as drawn.
 from __future__ import annotations
 
 import colorsys
-from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
 
 from .capabilities import luminance
 
-__all__ = ["MIN_CONTRAST", "TerminalColors", "canvas_color", "contrast"]
+__all__ = ["MIN_CONTRAST", "TerminalColors", "contrast"]
 
 MIN_CONTRAST = 3.0
 # How far a background may be from the canvas, per channel, and still be it.
@@ -36,13 +34,6 @@ def contrast(first: RGB, second: RGB) -> float:
     return (high + 0.05) / (low + 0.05)
 
 
-def canvas_color(rows: Sequence[Sequence[Any]]) -> RGB:
-    """The canvas colour of a page's cells: every row is padded with it, so
-    the last row's last cell has it (``None`` is white)."""
-    color = rows[-1][-1].bg if rows and rows[-1] else None
-    return _WHITE if color is None else color
-
-
 def _is_image(char: str) -> bool:
     if len(char) != 1:
         return False
@@ -59,7 +50,7 @@ def _flipped(color: RGB) -> RGB:
 @dataclass(frozen=True, slots=True)
 class TerminalColors:
     """``background`` is the terminal's, black when unknown; ``canvas`` the
-    page's, as :func:`canvas_color` finds it."""
+    page's (``TextGrid.canvas``, white for ``None``)."""
 
     background: RGB = _BLACK
     canvas: RGB = _WHITE
@@ -73,7 +64,7 @@ class TerminalColors:
         a white background.
         """
         if _is_image(char):
-            return (_BLACK if fg is None else fg), (_WHITE if bg is None else bg)
+            return fg, bg
         if bg is None or all(
             abs(a - b) <= _NEAR for a, b in zip(bg, self.canvas, strict=True)
         ):

@@ -351,3 +351,16 @@ def test_dump_asks_the_terminal(pty_factory, scheme_page):
         if child.poll() is None:
             child.kill()
             child.wait()
+
+
+@pytest.mark.parametrize("colors", ["page", "terminal"])
+def test_dump_a_coloured_footer_is_not_the_canvas(capsys, tmp_path, colors):
+    path = tmp_path / "footer.html"
+    path.write_text(
+        "<style>:root{color-scheme: dark} body{margin:0}</style><p>text</p>"
+        "<div style='background:#c00000'>footer</div>"
+    )
+    arguments = ("--dump", "--color", "truecolor", "--colors", colors)
+    _, out, _ = browse(capsys, *arguments, str(path))
+    assert "48;2;192;0;0" in out
+    assert ("48;2;18;18;18" in out) == (colors == "page")

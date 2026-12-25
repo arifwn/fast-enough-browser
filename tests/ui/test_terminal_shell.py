@@ -6,7 +6,9 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -455,3 +457,68 @@ def test_colors_terminal_keeps_the_terminals_background(terminal, scheme_page):
     shell.wait("It is night")
     assert b"48;2;18;18;18" not in shell.pty.data
     shell.quit()
+
+
+def test_a_coloured_box_at_the_bottom_is_not_the_canvas(terminal, tmp_path):
+    path = tmp_path / "long.html"
+    path.write_text(
+        "<body style='margin:0'><p>top</p>"
+        "<div style='background:#c00000;height:800px'>red</div>"
+    )
+    shell = terminal(
+        "--colors",
+        "terminal",
+        str(path),
+        env_extra={"NO_COLOR": "", "COLORTERM": "truecolor"},
+        replies=DARK_TERMINAL,
+    )
+    shell.wait("top", "red")
+    assert b"48;2;192;0;0" in shell.pty.data
+    # Now the box covers the whole view, the last row included.
+    shell.keys(PAGE_DOWN)
+    shell.wait(gone=["top"])
+    mark = len(shell.pty.data)
+    shell.resize(14, 60)  # draws every line again
+    deadline = time.monotonic() + 20
+    while b"48;2;192;0;0" not in shell.pty.data[mark:]:
+        shell.pty.read()
+        assert time.monotonic() < deadline, "the box lost its colour"
+    shell.quit()
+
+
+def test_the_key_during_a_load_reaches_the_new_page(terminal):
+    release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/slow.css":
+                release.wait(30)
+                body, kind = b"p { margin: 0 }", "text/css"
+            else:
+                body = b"<link rel=stylesheet href=slow.css>" + SCHEME_PAGE.encode()
+                kind = "text/html"
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *arguments):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        shell = terminal(f"http://127.0.0.1:{server.server_port}/")
+        shell.wait("loading")
+        shell.keys("d")
+        shell.wait("dark color scheme")
+        release.set()
+        shell.wait("It is night")
+        shell.quit()
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join()

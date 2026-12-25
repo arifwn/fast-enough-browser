@@ -30,7 +30,7 @@ from fastenough.utils.progress import ProgressCancelled, ProgressEvent
 from ..dump import _refuse, _target
 from ..loop import EventLoop, Timer
 from .capabilities import Capabilities
-from .colors import TerminalColors, canvas_color
+from .colors import TerminalColors
 from .graphics import PROTOCOLS, Picture, pixel_page
 from .input import Event, KeyEvent, Modifiers, MouseEvent, PasteEvent, ResizeEvent
 from .output import MAX_COPY, Frame, Screen, Style, clean_text
@@ -294,6 +294,8 @@ class TerminalBrowser:
             self.status.progress = f"loading{size}"
             self.status.url = event["url"]
         elif kind == "page":
+            # The page may have been made before the scheme was switched.
+            self._work(self.page.set_color_scheme, self.color_scheme)
             info = self.page.info()
             self.location = info["url"]
             self.title = info["title"]
@@ -472,9 +474,10 @@ class TerminalBrowser:
             return
         self._data = data
         self._notice = ()
-        rows = TextGrid.from_data(data).rows
+        grid = TextGrid.from_data(data)
+        rows = grid.rows
         # Below the page's last row the canvas goes on.
-        canvas = canvas_color(rows)
+        canvas = PAGE_BACKGROUND if grid.canvas is None else grid.canvas
         terminal = None
         if self.colors == "terminal":
             background = self.abilities.background

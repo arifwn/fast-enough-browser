@@ -194,6 +194,7 @@ FRAME_CELLS = Obj(
         "columns": _CELL_COUNT,
         "width": _CELL_COUNT,
         "truncated": Bool(),
+        "canvas": Opt(Tup(Int(0, 255), Int(0, 255), Int(0, 255))),
         "links": List(Tup(Int(0, 2**53), _URL), _MAX_LINKS),
         "scroll_row": _CELL_COUNT,
         "total_rows": _CELL_COUNT,

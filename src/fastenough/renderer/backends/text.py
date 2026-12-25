@@ -2319,6 +2319,7 @@ class TextBackend:
             link_urls,
             width=width,
             truncated=truncated or budget.truncated or image_budget.truncated,
+            canvas=canvas_bg,
             images=placements,
         )
         grid.control_areas = control_areas

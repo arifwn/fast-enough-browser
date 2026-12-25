@@ -24,6 +24,8 @@ The page driver ([ADR 0043](adr/0043-page-driver-and-front-ends.md), [modules/dr
 | `Navigator` | History, fetching, downloads, error pages and Stop, driven by a `selectors` loop. | 0.x |
 | `InProcessPages` | The page factory that runs pages in this process, without a sandbox. `sandbox.SandboxPages` is the sandboxed one. | 0.x |
 
+`PageSession(color_scheme=)`, both factories' `color_scheme=` and `PageSession.set_color_scheme("light" | "dark")` set the user's color scheme preference; `renderer.Page(color_scheme=)` is the same for the renderer.
+
 ## `fastenough.dom`
 
 | Name | Description | Stability |
@@ -137,6 +139,7 @@ Additional submodule exports: `fastenough.css.cascade.MatchedRule` (matched rule
 | `parse_angle`, `parse_angle_percentage`, `parse_color`, `parse_easing_function`, `parse_image`, `parse_length`, `parse_length_percentage`, `parse_number`, `parse_position`, `parse_time`, `parse_transform_function`, `parse_transform_list`, `parse_transform_origin` | Parse component values into typed CSS value objects (or `None`); `parse_length`, `parse_length_percentage`, `parse_color` and `parse_position` take `quirks=False`. | 0.x |
 | `angle_to_degrees`, `time_to_seconds` | Convert `Angle` / `Time` values to canonical degrees / seconds. | 0.x |
 | `select_image_option` | Choose an `image-set()` option (also exported from `fastenough.css`). | 0.x |
+| `SystemColor` | A system color keyword's specified value: a `Color` (the light value) with `dark`; computed values are plain `Color`s. | 0.x |
 | `IMAGE_TYPES` | The classes `parse_image` returns, for `isinstance` tests. | 0.x |
 | `is_color`, `convert_color`, `mix_colors`, `resolve_color`, `serialize_color` | Inspect, convert, mix, resolve (`dark=` picks `light-dark()`'s second color), and serialize CSS color values. | 0.x |
 
@@ -306,7 +309,7 @@ The keyword `progress=None` is taken by `dom.parse`, `dom.parse_bytes`, `dom.Par
 | `UnsupportedImageError`, `ImageLoadError` | No decoder handles an image; an image's data could not be obtained. | 0.x |
 | `Resource` | See `fastenough.utils.resource`. | 0.x |
 | `TextBackend` | Render a `Page` into a `TextGrid` of styled character cells (`overflow="grow"` or `"wrap"`, `images=`, `max_rows`, `max_width`, `max_cells`, `max_image_cells`). | 0.x |
-| `TextGrid`, `ImagePlacement` | 2D grid of `Cell`s with `.to_string(references=...)`, `.to_ansi(depth=...)`, `.images` (each placement's cells and the `source` part of the image they show), and `.truncated`. | 0.x |
+| `TextGrid`, `ImagePlacement` | 2D grid of `Cell`s with `.to_string(references=...)`, `.to_ansi(depth=...)`, `.images` (each placement's cells and the `source` part of the image they show), `.truncated` and `.canvas` (the root's background colour, `None` for white). | 0.x |
 | `Cell` | Immutable character cell with `fg`, `bg`, `bold`, `italic`, `underline`, `strike`, `link`, `reverse`. | 0.x |
 | `HitIndex`, `HitResult`, `TextMatch`, `overlay_commands`, `reverse_cells` | What is at a point, where an element was drawn, find in page, and the focus ring and highlights over a frame. From `Page.hit_index()`. | 0.x |
 | `image_urls` | The image URLs a document asks for, without laying it out. | 0.x |

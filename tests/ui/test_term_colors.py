@@ -3,7 +3,7 @@
 import pytest
 
 from fastenough.renderer.grid import Cell
-from fastenough.ui.term.colors import TerminalColors, canvas_color, contrast
+from fastenough.ui.term.colors import TerminalColors, contrast
 from fastenough.ui.term.widgets import grid_cells
 
 BLACK, WHITE, DARK_CANVAS = (0, 0, 0), (255, 255, 255), (18, 18, 18)
@@ -51,13 +51,9 @@ def test_image_cells_are_left_as_drawn(char):
         (10, 10, 10),
         (20, 20, 20),
     )
-    assert DARK.adapt(char, None, None) == (BLACK, WHITE)
-
-
-def test_canvas_color():
-    assert canvas_color([]) == WHITE
-    assert canvas_color([[Cell("a")]]) == WHITE
-    assert canvas_color([[Cell("a"), Cell(" ", bg=DARK_CANVAS)]]) == DARK_CANVAS
+    # A transparent part keeps the terminal's background, as the blank cells
+    # of the same image do.
+    assert DARK.adapt(char, (10, 10, 10), None) == ((10, 10, 10), None)
 
 
 def test_grid_cells_with_terminal_colors():
@@ -66,5 +62,5 @@ def test_grid_cells_with_terminal_colors():
     assert [(s.fg, s.bg) for s in styles] == [
         (None, None),
         ((235, 235, 235), None),
-        ((9, 9, 9), WHITE),
+        ((9, 9, 9), None),
     ]

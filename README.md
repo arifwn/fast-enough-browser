@@ -334,6 +334,8 @@ fastenough --screenshot page.png --full-page page.html
 fastenough --dump https://example.com/
 ```
 
+Pages are shown light by default. `--color-scheme dark` (or `terminal`, to follow the terminal's background; `FASTENOUGH_COLOR_SCHEME` sets the default) asks pages for their dark style, as a browser does under a dark system, and `d` switches in the terminal browser; a page without one stays white. For text mode, `--colors terminal` keeps the terminal's own background and fixes the contrast.
+
 In a terminal `--dump` uses colours and draws images in character cells (`--color`, `--images`, `--columns`). On Linux (x86-64 and ARM64, with Landlock) the page runs in a locked engine process that cannot open files, use the network or start programs. Where there is no such lock (macOS, Windows, older kernels) `fastenough` refuses everything but `about:` unless you add `--no-sandbox`, which runs the page unprotected. The exit status is 0 when the page loaded. `fastenough.driver` offers the same from Python: pages, forms, clicking and history, without a user interface.
 
 ## What is not there yet

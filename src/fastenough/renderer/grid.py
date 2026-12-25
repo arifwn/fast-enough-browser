@@ -213,6 +213,7 @@ class TextGrid:
     __slots__ = (
         "_cell_link_keys",
         "_link_urls",
+        "canvas",
         "columns",
         "control_areas",
         "images",
@@ -230,7 +231,11 @@ class TextGrid:
         width: int | None = None,
         truncated: bool = False,
         images: list[ImagePlacement] | None = None,
+        canvas: tuple[int, int, int] | None = None,
     ) -> None:
+        # The background of the whole page, also below its last row; ``None``
+        # is white, as in a cell.
+        self.canvas = canvas
         self.rows = rows
         self.columns = columns
         self.width = width if width is not None else (len(rows[0]) if rows else columns)
@@ -280,6 +285,7 @@ class TextGrid:
             "columns": self.columns,
             "width": self.width,
             "truncated": self.truncated,
+            "canvas": None if self.canvas is None else list(self.canvas),
             "rows": rows,
             "links": [
                 [key, url]
@@ -326,6 +332,7 @@ class TextGrid:
             link_urls=links,
             width=data["width"],
             truncated=data["truncated"],
+            canvas=None if data["canvas"] is None else tuple(data["canvas"]),
         )
 
     def _references(
