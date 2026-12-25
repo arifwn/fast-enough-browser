@@ -41,8 +41,8 @@ def _item(label: str, hint: str = "", **action: Any) -> dict[str, Any]:
 
 
 def items(browser: Any, name: str) -> list[dict[str, Any]]:
-    """The items of list ``name``: ``"main"``, ``"zoom"``, ``"scheme"`` or
-    ``"fonts"``. ``browser`` is the :class:`WaylandBrowser`."""
+    """The items of list ``name``: ``"main"``, ``"zoom"``, ``"scheme"``,
+    ``"fonts"`` or ``"animations"``. ``browser`` is the :class:`WaylandBrowser`."""
     tab = browser.tab
     zoom = f"{round(tab.zoom * 100)}%"
     if name == "main":
@@ -69,6 +69,11 @@ def items(browser: Any, name: str) -> list[dict[str, Any]]:
                 submenu="scheme",
             ),
             _item("Fonts", f"{_FONTS[browser.fonts]}  {_MORE}", submenu="fonts"),
+            _item(
+                "Animations",
+                f"{'Pause' if browser.paused else 'Play'}  {_MORE}",
+                submenu="animations",
+            ),
             _item("Help", do=browser.open_help),
             _item("Quit", "Ctrl+Q", do=browser.quit),
         ]
@@ -90,6 +95,16 @@ def items(browser: Any, name: str) -> list[dict[str, Any]]:
                     value.title(),
                     _CHOSEN if value == browser.color_scheme else "",
                     do=_setter(browser.set_color_scheme, value),
+                )
+            )
+    elif name == "animations":
+        found = [_item(f"{_BACK} Animations", back=True)]
+        for value in ("play", "pause"):
+            found.append(
+                _item(
+                    value.title(),
+                    _CHOSEN if (value == "pause") == browser.paused else "",
+                    do=_setter(browser.set_animations, value),
                 )
             )
     else:

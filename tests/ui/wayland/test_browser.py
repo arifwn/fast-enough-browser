@@ -1217,7 +1217,7 @@ def test_the_menu_by_mouse_and_help(harness, linked):
     it.click(*button)
     it.wait(lambda: browser.popup is not None)
     it.settle()
-    it.click(400, BAR_HEIGHT + 26 * 8 + 5)  # Help
+    it.click(400, BAR_HEIGHT + 26 * 9 + 5)  # Help
     it.wait(lambda: browser.help_open)
     it.settle()
     assert it.screen.pixel(MARGIN + 5, MARGIN + BAR_HEIGHT + 150)[:3] == (
@@ -1550,3 +1550,43 @@ def test_a_slow_step_gives_way_to_input(monkeypatch):
         assert delivered == ["on_step_interrupted"]
         assert worker._hold > time.monotonic()
         worker._disarm()
+
+
+def _choose_animations(it: Harness, value: str) -> None:
+    it.key("f10")
+    index = rows(it).index("Animations")
+    for _ in range(index):
+        it.key("down")
+    it.key("return")
+    assert rows(it) == ["\u2039 Animations", "Play", "Pause"]
+    if value == "pause":
+        it.key("down")
+    it.key("return")
+
+
+def test_the_menu_pauses_animations_for_every_tab(harness, animated):
+    it = harness("a.html")
+    steps = _counted(it)
+    it.wait(lambda: len(steps) > 2)
+    browser = it.browser
+    it.key("f10")
+    assert rows(it)[-1] == "Quit"
+    assert browser._rows() == len(rows(it))  # all of them show
+    it.key("esc")
+    _choose_animations(it, "pause")
+    it.settle()
+    assert browser.paused
+    assert browser.message == "Animations paused"
+    _quiet(it, steps)
+    kept = it.screen.pixel(MARGIN + 2, MARGIN + BAR_HEIGHT + 2)
+    it.run(0.3)
+    assert it.screen.pixel(MARGIN + 2, MARGIN + BAR_HEIGHT + 2) == kept
+    # Other tabs too, and one that is opened now.
+    browser.new_tab()
+    it.settle()
+    browser.show_tab(0)
+    it.settle()
+    _quiet(it, steps)
+    _choose_animations(it, "play")
+    before = len(steps)
+    it.wait(lambda: len(steps) > before + 2)
