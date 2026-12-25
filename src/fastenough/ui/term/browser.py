@@ -23,6 +23,7 @@ from urllib.parse import urldefrag
 
 from fastenough.driver import Navigator
 from fastenough.net import Session
+from fastenough.renderer.cellwidth import text_cell_width
 from fastenough.renderer.geometry import Rect
 from fastenough.renderer.grid import TextGrid
 from fastenough.renderer.images import Image
@@ -35,6 +36,7 @@ from .capabilities import Capabilities
 from .colors import TerminalColors
 from .graphics import PROTOCOLS, Picture, invert, pixel_page
 from .input import Event, KeyEvent, Modifiers, MouseEvent, PasteEvent, ResizeEvent
+from .navbar import NavBar, nav_bar
 from .output import MAX_COPY, Frame, Screen, Style, clean_text
 from .tabs import MAX_TABS, Tab, Zone, tab_strip
 from .widgets import (
@@ -42,6 +44,7 @@ from .widgets import (
     PAGE_BACKGROUND,
     HelpScreen,
     LineEditor,
+    Menu,
     PopupList,
     StatusLine,
     elide_middle,
@@ -53,6 +56,7 @@ __all__ = ["HELP", "TerminalBrowser"]
 HELP = (
     "Addresses",
     "  g, Ctrl+L       edit the address: a URL or a file path",
+    "  m, F10          the menu; the bar's buttons take a click",
     "  Backspace, Alt+Left    back",
     "  Alt+Right       forward",
     "  r               reload",
@@ -102,8 +106,6 @@ HELP = (
 )
 
 _ADDRESS = BAR
-_LABEL = " URL: "
-_UNSAFE = " unsandboxed "
 _WORKS = {
     "parse-document": "reading the page",
     "parse-stylesheet": "reading a style sheet",
@@ -186,6 +188,10 @@ class TerminalBrowser:
         self.editing: str | None = None  # "address" or "find"
         self.popup: PopupList | None = None
         self.help: HelpScreen | None = None
+        self.menu: Menu | None = None
+        # The bar as last drawn, and the button under the pointer.
+        self._bar: NavBar | None = None
+        self._bar_hover: str | None = None
         self.paused = False
         self.tabs: list[Tab] = []
         self.active = 0
@@ -329,7 +335,7 @@ class TerminalBrowser:
         self._stop_animation(tab)
         tab.animation_clock = None
         tab.hover = None
-        self.popup = None
+        self.popup = self.menu = None
         self.editing = None
         self._dragging = False
         self._pointer = (-1, -1)
@@ -498,6 +504,16 @@ class TerminalBrowser:
                     self.quit()
                     stop = True
                     continue
+            elif (
+                isinstance(typed, MouseEvent)
+                and typed.action == "press"
+                and typed.button == "left"
+                and typed.row == 0
+                and self._bar is not None
+                and self._bar.at(typed.column) == "reload"
+            ):
+                stop = self._swallow = True
+                continue
             self._later(typed)
         if self._stepping and self._queued and not stop:
             # An animation never keeps a key waiting: the step is tried later.
@@ -520,9 +536,10 @@ class TerminalBrowser:
         frame = self._frame
         if frame is None or self.help is not None:
             return
-        self._draw_status(frame)
+        cursor = self._draw_address(frame)
         self._draw_strip(frame)
-        self.screen.draw(frame, None, self._shown_pictures)
+        cursor = self._draw_status(frame) or cursor
+        self.screen.draw(frame, cursor, self._shown_pictures)
 
     def _react(self, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """Give the page an input and act on its reaction."""
@@ -737,7 +754,7 @@ class TerminalBrowser:
         self.tab.animation_timer = None
         if self.paused or self._quitting or self.page is None:
             return
-        if self.help is not None or self.popup is not None:
+        if self.help is not None or self.popup is not None or self.menu is not None:
             return  # drawing without them starts the clock again
         if self.tab.stale or self.tab.data is None:
             self._redraw()  # the new frame arms the next step
@@ -910,6 +927,9 @@ class TerminalBrowser:
         if self.popup is not None:
             self.popup.draw(frame)
             cursor = None
+        elif self.menu is not None:
+            self.menu.draw(frame)
+            cursor = None
         elif self.tab.animating and self.tab.animation_timer is None:
             self._arm_animation(0.0)
         self._shown_pictures = self._pictures_shown()
@@ -918,9 +938,12 @@ class TerminalBrowser:
     def _pictures_shown(self) -> list[Picture]:
         if self.help is not None or self.tab.data is None:
             return []
-        if self.popup is None:
+        if self.menu is not None:
+            top, left, height, width = self.menu.box
+        elif self.popup is not None:
+            top, left, height, width = self.popup._box
+        else:
             return self.tab.pictures
-        top, left, height, width = self.popup._box
         return [
             p
             for p in self.tab.pictures
@@ -931,17 +954,24 @@ class TerminalBrowser:
         ]
 
     def _draw_address(self, frame: Frame) -> tuple[int, int] | None:
-        frame.fill(0, 0, 1, frame.columns, _ADDRESS)
-        frame.put(0, 0, _LABEL, _ADDRESS)
-        width = frame.columns - len(_LABEL)
-        if self.no_sandbox:
-            width -= len(_UNSAFE)
-            frame.put(0, len(_LABEL) + max(0, width), _UNSAFE, Style(fg=(255, 80, 80)))
-        width = max(0, width)
+        """The navigation bar."""
+        tab = self.tab
+        history = tab.navigator.history()
+        index, entries = history["index"], len(history["entries"])
+        bar = self._bar = nav_bar(
+            frame,
+            back=index > 0,
+            forward=index < entries - 1,
+            reload=index >= 0,
+            loading=tab.navigator.loading or tab is self._running,
+            unsafe=self.no_sandbox,
+            hover="menu" if self.menu is not None else self._bar_hover,
+            unicode=self.abilities.unicode,
+        )
         if self.editing == "address":
-            return self.address.draw(frame, 0, len(_LABEL), width, _ADDRESS)
-        url = elide_middle(safe_url(self.tab.location), width)
-        frame.put(0, len(_LABEL), url, _ADDRESS)
+            return self.address.draw(frame, 0, bar.start, bar.width, _ADDRESS)
+        url = elide_middle(safe_url(tab.location), bar.width)
+        frame.put(0, bar.start, url, _ADDRESS)
         return None
 
     def _draw_strip(self, frame: Frame) -> None:
@@ -1043,7 +1073,13 @@ class TerminalBrowser:
             if self.help.handle(event) == "close":
                 self.help = None
         elif self.popup is not None:
+            if isinstance(event, MouseEvent) and event.action == "press":
+                self._swallow = True
             self._in_popup(event)
+        elif self.menu is not None:
+            if isinstance(event, MouseEvent) and event.action == "press":
+                self._swallow = True
+            self._in_menu(event)
         elif isinstance(event, KeyEvent) and self._tab_key(event):
             pass
         elif isinstance(event, MouseEvent):
@@ -1072,12 +1108,73 @@ class TerminalBrowser:
                 self._next_tab(-1 if name == "pageup" else 1)
             else:
                 return False
+        elif name == "f10" and not modifiers:
+            self._open_menu()
         elif modifiers == Modifiers.ALT and len(name) == 1 and name in "123456789":
             number = int(name)
             self._select_tab(len(self.tabs) - 1 if number == 9 else number - 1)
         else:
             return False
         return True
+
+    def _open_menu(self) -> None:
+        tab = self.tab
+        self.editing = None
+        page = tab.page is not None
+        items = [
+            ("New tab", "Ctrl+T", "new", len(self.tabs) < MAX_TABS),
+            ("Close tab", "Ctrl+W", "close", True),
+            ("Reload", "r", "reload", tab.navigator.history()["index"] >= 0),
+            ("Find in page", "/", "find", page),
+            ("Copy page address", "Y", "copy", bool(tab.location)),
+            ("Light/dark scheme", "d", "scheme", True),
+        ]
+        if self.protocol is not None:
+            label = "Show as text" if self.pixels else "Show as pixels"
+            items.append((label, "p", "pixels", page))
+        label = "Resume animations" if self.paused else "Pause animations"
+        items += [
+            (label, "a", "pause", page),
+            ("Help", "?", "help", True),
+            ("Quit", "q", "quit", True),
+        ]
+        self.menu = Menu(items)
+
+    def _in_menu(self, event: Event) -> None:
+        assert self.menu is not None
+        action = self.menu.handle(event)
+        if action == "cancel":
+            self.menu = None
+        elif action == "select":
+            chosen, self.menu = self.menu.action, None
+            self._run(chosen)
+
+    def _run(self, action: str) -> None:
+        """What an item of the menu does, as its key does."""
+        if action == "new":
+            self.new_tab()
+        elif action == "close":
+            self.close_tab(self.active)
+        elif action == "reload":
+            self._navigate(self.tab, self.tab.navigator.reload)
+        elif action == "find":
+            self._edit_find()
+        elif action == "copy":
+            self._copy(self.tab.location, "the page's address")
+        elif action == "scheme":
+            self._switch_color_scheme()
+        elif action == "pixels":
+            self._toggle_pixels()
+        elif action == "pause":
+            self._toggle_animations()
+        elif action == "help":
+            self.help = HelpScreen(HELP)
+        elif action == "quit":
+            self.quit()
+
+    def _edit_find(self) -> None:
+        self.editing = "find"
+        self.finder.set_text("")
 
     def _next_tab(self, step: int) -> None:
         self._select_tab((self.active + step) % len(self.tabs))
@@ -1218,8 +1315,9 @@ class TerminalBrowser:
         elif name == "g":
             self._edit_address()
         elif name == "/":
-            self.editing = "find"
-            self.finder.set_text("")
+            self._edit_find()
+        elif name == "m":
+            self._open_menu()
         elif name == "d":
             self._switch_color_scheme()
         elif name == "r":
@@ -1380,13 +1478,14 @@ class TerminalBrowser:
                 self._click_strip(event)
             return
         if event.row == 0:
-            if event.action == "press" and event.button == "left":
-                offset = event.column - len(_LABEL)
-                if self.editing != "address":
-                    self._edit_address()
-                else:
-                    self.address.click(offset)
+            if event.action == "move":
+                self._bar_hover = self.tab.hover = None
+                if self._bar is not None:
+                    self._bar_hover = self._bar.at(event.column)
+            elif event.action == "press" and event.button == "left":
+                self._click_bar(event.column)
             return
+        self._bar_hover = None
         if (
             self.page is None
             or self.tab.data is None
@@ -1425,6 +1524,42 @@ class TerminalBrowser:
             x, y, cells = self._point(event)
             reaction = self._work(self.tab, self.page.pointer_move, x, y, cells=cells)
             self.tab.hover = None if reaction is None else reaction["hover_link"]
+
+    def _click_bar(self, column: int) -> None:
+        bar = self._bar
+        action = None if bar is None else bar.at(column)
+        if bar is None or action is None:
+            return
+        if action == "address":
+            self._click_address(column - bar.start, bar.width)
+            return
+        self.editing = None
+        tab = self.tab
+        if action == "back":
+            self._navigate(tab, tab.navigator.back)
+        elif action == "forward":
+            self._navigate(tab, tab.navigator.forward)
+        elif action == "reload":
+            loading = tab.navigator.loading
+            command = tab.navigator.stop if loading else tab.navigator.reload
+            self._navigate(tab, command)
+        else:
+            self._open_menu()
+
+    def _click_address(self, offset: int, width: int) -> None:
+        """Edit the address, with the caret where it was clicked."""
+        if self.editing == "address":
+            self.address.click(offset)
+            return
+        url = safe_url(self.tab.location)
+        shown = elide_middle(url, width)
+        self._edit_address()
+        head = shown.partition("…")[0]
+        if shown != url and offset > text_cell_width(head):
+            # Past the cut: counted from the end.
+            self.address.place(max(0, text_cell_width(shown) - offset), from_end=True)
+        else:
+            self.address.place(offset)
 
     def _click_strip(self, event: MouseEvent) -> None:
         for zone in self._strip_zones:

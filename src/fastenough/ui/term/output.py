@@ -65,6 +65,7 @@ class Style:
     underline: bool = False
     reverse: bool = False
     strike: bool = False
+    dim: bool = False
 
 
 PLAIN = Style()
@@ -124,6 +125,7 @@ def sgr(style: Style, depth: str) -> str:
     codes = ["0"]
     for flag, code in (
         (style.bold, "1"),
+        (style.dim, "2"),
         (style.italic, "3"),
         (style.underline, "4"),
         (style.reverse, "7"),

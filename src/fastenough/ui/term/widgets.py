@@ -24,6 +24,7 @@ __all__ = [
     "PAGE_TEXT",
     "HelpScreen",
     "LineEditor",
+    "Menu",
     "PopupList",
     "ScrollView",
     "StatusLine",
@@ -317,6 +318,21 @@ class LineEditor:
         x = column + sum(map(text_cell_width, before))
         return (row, min(x, column + max(0, width - 1)))
 
+    def place(self, column: int, *, from_end: bool = False) -> None:
+        """Put the cursor ``column`` cells into the text, or that many before
+        its end, and scroll from its start."""
+        self._offset = 0
+        if from_end:
+            index = len(self._clusters)
+            while index and column > 0:
+                index -= 1
+                column -= text_cell_width(self._clusters[index])
+            self.cursor = index
+            # The line shows its end, as the address did.
+            self._offset = len(self._clusters)
+        else:
+            self.click(column)
+
     def click(self, offset: int) -> None:
         """Put the cursor where ``offset`` cells from the line's start show."""
         index = self._offset
@@ -587,6 +603,117 @@ class PopupList:
             frame.fill(row + 1 + y, column + 1, 1, width - 2, style)
             label = elide_end(safe_text(self.items[index]), width - 4)
             frame.put(row + 1 + y, column + 2, label, style)
+        if self._top > 0:
+            frame.put(row, column + width - 2, "↑")
+        if self._top + inner < len(self.items):
+            frame.put(row + height - 1, column + width - 2, "↓")
+
+
+class Menu:
+    """A menu below a button at the top right.
+
+    ``items`` are ``(label, key, action, enabled)``; those not enabled are dim
+    and skipped. ``handle`` returns ``"select"`` (``action`` says which),
+    ``"cancel"`` or ``"move"``.
+    """
+
+    def __init__(self, items: Sequence[tuple[str, str, str, bool]]) -> None:
+        self.items = list(items)
+        self.selected = next((i for i, item in enumerate(items) if item[3]), 0)
+        self._top = 0
+        self.box = (0, 0, 0, 0)
+
+    @property
+    def action(self) -> str:
+        return self.items[self.selected][2]
+
+    def _move(self, step: int, start: int | None = None) -> str:
+        """To the next enabled item from ``start`` on, going ``step``."""
+        index = self.selected + step if start is None else start
+        while 0 <= index < len(self.items):
+            if self.items[index][3]:
+                self.selected = index
+                break
+            index += step
+        return "move"
+
+    def handle(self, event: Event) -> str | None:
+        row, column, height, width = self.box
+        if isinstance(event, MouseEvent):
+            if event.action == "wheel":
+                return self._move(-1 if event.button == "wheelup" else 1)
+            inside = (
+                row <= event.row < row + height
+                and column <= event.column < column + width
+            )
+            index = self._top + event.row - row - 1
+            on_item = (
+                inside
+                and row < event.row < row + height - 1
+                and index < len(self.items)
+                and self.items[index][3]
+            )
+            if event.action == "move":
+                if on_item:
+                    self.selected = index
+                return "move"
+            if event.action != "press":
+                return None
+            if not inside:
+                return "cancel"
+            if on_item and event.button == "left":
+                self.selected = index
+                return "select"
+            return "move"
+        if not isinstance(event, KeyEvent):
+            return None
+        name = event.name
+        if event.modifiers & (Modifiers.CTRL | Modifiers.ALT):
+            return "cancel" if name.lower() in ("c", "g") else None
+        if name in ("escape", "q", "m", "f10"):
+            return "cancel"
+        if name in ("down", "j", "tab"):
+            return self._move(-1 if event.modifiers & Modifiers.SHIFT else 1)
+        if name in ("up", "k"):
+            return self._move(-1)
+        if name == "home":
+            return self._move(1, 0)
+        if name == "end":
+            return self._move(-1, len(self.items) - 1)
+        if name in ("enter", "space"):
+            return "select" if self.items[self.selected][3] else "move"
+        return None
+
+    def draw(self, frame: Frame) -> None:
+        labels = max(text_cell_width(item[0]) for item in self.items)
+        keys = max(text_cell_width(item[1]) for item in self.items)
+        width = min(frame.columns, labels + keys + 6)
+        height = min(len(self.items) + 2, max(3, frame.rows - 1))
+        row, column = 1, frame.columns - width
+        self.box = (row, column, height, width)
+        inner = height - 2
+        self._top = min(self._top, self.selected)
+        self._top = max(self._top, self.selected - inner + 1)
+        self._top = max(0, min(self._top, len(self.items) - inner))
+        frame.fill(row, column, height, width)
+        horizontal = "─" * max(0, width - 2)
+        frame.put(row, column, f"┌{horizontal}┐")
+        frame.put(row + height - 1, column, f"└{horizontal}┘")
+        for y in range(inner):
+            frame.put(row + 1 + y, column, "│")
+            frame.put(row + 1 + y, column + width - 1, "│")
+            index = self._top + y
+            if index >= len(self.items):
+                continue
+            label, key, _, enabled = self.items[index]
+            style = PLAIN if enabled else Style(dim=True)
+            if index == self.selected and enabled:
+                style = _BAR
+            frame.fill(row + 1 + y, column + 1, 1, width - 2, style)
+            frame.put(row + 1 + y, column + 2, label, style, width - 4)
+            used = text_cell_width(key)
+            if used + text_cell_width(label) + 5 <= width:
+                frame.put(row + 1 + y, column + width - 2 - used, key, style)
         if self._top > 0:
             frame.put(row, column + width - 2, "↑")
         if self._top + inner < len(self.items):

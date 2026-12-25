@@ -1,5 +1,7 @@
 """The terminal shell, run on a pseudo-terminal against local pages."""
 
+# ruff: noqa: RUF001 - the angle quotes are the buttons
+
 import base64
 import os
 import re
@@ -32,6 +34,7 @@ class Terminal:
         for name in ("TMUX", "TERM_PROGRAM", "COLORTERM"):
             env.pop(name, None)
         env.pop("FASTENOUGH_COLOR_SCHEME", None)
+        env["LC_ALL"] = "C.UTF-8"  # the glyphs of the bar
         env.update(env_extra or {})
         self.before = pty.attributes()
         self.child = subprocess.Popen(
@@ -809,4 +812,126 @@ def test_there_are_at_most_32_tabs(terminal):
     shell.keys(ESCAPE)
     time.sleep(0.2)
     shell.pty.read()
+    shell.quit()
+
+
+# The navigation bar and the menu
+
+F10 = "\x1b[21~"
+
+
+def _bar(shell):
+    return shell.text().split("\n")[0]
+
+
+def test_the_bar_by_keys_and_clicks(terminal, pages):
+    shell = terminal(str(pages / "a.html"), columns=80)
+    shell.wait("Go onward")
+    assert _bar(shell).startswith(" ‹ › ↻  file://")
+    assert _bar(shell).endswith("⋮")
+    shell.keys(TAB, ENTER)
+    shell.wait("Arrived at two")
+    _click(shell, "‹", row=0)
+    shell.wait("Go onward", gone=["Arrived"])
+    _click(shell, "›", row=0)
+    shell.wait("Arrived at two")
+    shell.keys(BACKSPACE)
+    shell.wait("Go onward")
+    (pages / "a.html").write_text("<p>Changed once")
+    _click(shell, "↻", row=0)
+    shell.wait("Changed once")
+    (pages / "a.html").write_text("<p>Changed twice")
+    shell.keys("r")
+    shell.wait("Changed twice")
+    shell.quit()
+
+
+@pytest.mark.parametrize("where", ["head", "tail"])
+def test_a_click_in_the_address_puts_the_caret_there(terminal, pages, where):
+    shell = terminal(str(pages / "a.html"), columns=40)
+    shell.wait("Go onward")
+    shown = _bar(shell)
+    assert "…" in shown
+    column = shown.index("file") if where == "head" else shown.index("a.html")
+    at = f"0;{column + 1};1"
+    shell.keys(f"\x1b[<{at}M", f"\x1b[<{at}m")
+    shell.keys("Z")
+    wanted = "Zfile://" if where == "head" else "Za.html"
+    shell.wait(wanted)
+    shell.keys(ESCAPE)
+    time.sleep(0.2)
+    shell.pty.read()
+    shell.quit()
+
+
+def test_the_menu_by_keys_and_mouse(terminal, pages):
+    shell = terminal(str(pages / "a.html"), columns=80, rows=24)
+    shell.wait("Go onward")
+    shell.keys("m")
+    shell.wait("New tab", "Ctrl+T", "Close tab", "Find in page", "Quit")
+    assert "pixels" not in shell.text()  # this terminal has no images
+    shell.keys(ESCAPE)
+    shell.wait(gone=["New tab"])
+    shell.keys(F10, ENTER)  # the first item
+    shell.wait("2 New tab")
+    shell.keys(ESCAPE)
+    time.sleep(0.2)
+    shell.keys(CTRL_W)
+    shell.wait("Go onward", gone=["2 New tab"])
+    _click(shell, "⋮", row=0)
+    shell.wait("Find in page")
+    _click(shell, "Find in page")
+    shell.wait(gone=["Find in page"])
+    shell.keys("line 30", ENTER)
+    shell.wait("match 1 of 1")
+    _click(shell, "⋮", row=0)
+    shell.wait("Help")
+    _click(shell, "⋮", row=0)  # a second click closes it
+    shell.wait(gone=["Find in page"])
+    shell.keys("m", "j", "j", "j", "j", ENTER)  # copy the address
+    shell.wait("copied the page's address")
+    shell.keys("m")
+    shell.wait("Quit")
+    _click(shell, "Quit")
+    _wait_for(shell, lambda: shell.child.poll() is not None)
+    assert shell.child.returncode == 0
+
+
+def test_a_locale_without_utf8_has_ascii_buttons(terminal, pages):
+    shell = terminal(
+        str(pages / "a.html"), columns=80, env_extra={"LC_ALL": "", "LANG": "C"}
+    )
+    shell.wait("Go onward")
+    assert _bar(shell).startswith(" < > R  file://")
+    assert _bar(shell).endswith("=")
+    shell.quit()
+
+
+def test_a_click_on_stop_while_the_page_is_laid_out(terminal, tmp_path):
+    big = tmp_path / "big.html"
+    big.write_text("<div><p>some <b>bold</b> words</p></div>" * 20_000)
+    shell = terminal(str(big))
+    shell.wait("reading the page", "✕")
+    _click(shell, "✕", row=0)
+    shell.wait("stopped", timeout=10)
+    shell.quit()
+
+
+def test_a_web_page_opens_no_local_file_in_a_new_tab(terminal, server, tmp_path):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("the secret")
+    server.reply(
+        "/",
+        f"<p><a href='{secret.as_uri()}' target=_blank>steal</a>".encode(),
+        headers=[("Content-Type", "text/html")],
+    )
+    shell = terminal("--no-sandbox", server.url + "/", columns=80)
+    shell.wait("steal")
+    shell.keys(TAB, CTRL_ENTER)
+    shell.wait("2 ")
+    shell.keys("]")
+    shell.wait("only a local file may open this")
+    shell.keys("[", ENTER)
+    shell.wait("3 ", "only a local file may open this")
+    assert "the secret" not in shell.text()
     shell.quit()

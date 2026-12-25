@@ -42,6 +42,7 @@ __all__ = [
     "color_depth",
     "detect",
     "luminance",
+    "utf8_locale",
 ]
 
 QUERY_TIMEOUT = 0.5
@@ -319,6 +320,25 @@ def _query(
         mode.leave()
 
 
+def utf8_locale(env: Mapping[str, str], platform: str = sys.platform) -> bool:
+    """Whether the locale says the terminal reads UTF-8.
+
+    ``LC_ALL``, else ``LC_CTYPE``, else ``LANG``. CPython sets ``LC_CTYPE``
+    itself when it starts in the C locale (PEP 538), which says nothing of
+    the terminal, so ``LANG=C`` counts over such a value. Windows consoles
+    are taken as able.
+    """
+    if platform == "win32":
+        return True
+    value = env.get("LC_ALL") or ""
+    if not value:
+        value = env.get("LC_CTYPE") or ""
+        lang = env.get("LANG") or ""
+        if not value or (lang in ("C", "POSIX") and value.startswith(("C.", "UTF"))):
+            value = lang
+    return value.lower().replace("-", "").endswith("utf8")
+
+
 def detect(
     in_fd: int = 0,
     out_fd: int = 1,
@@ -384,5 +404,6 @@ def detect(
         name=name,
         background=background,
         dark=dark,
+        unicode=utf8_locale(env),
     )
     return Detection(capabilities, decoder, tuple(typed))
