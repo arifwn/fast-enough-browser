@@ -49,6 +49,9 @@ class Tab:
     frame_key: Any = None  # the size, scale and scheme it was asked for
     busy: bool = False
     dirty: bool = False
+    playing: bool = False  # what the worker was last told about animations
+    unshown: bool = False  # patches applied and not yet on screen
+    lost: bool = False  # a render was stopped: the engine may be ahead of frame
     scroll: list[float] = field(default_factory=lambda: [0.0, 0.0])
 
     # Where keys go ("page", "address" or "find"), and the two fields.

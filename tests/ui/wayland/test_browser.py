@@ -20,6 +20,9 @@ from fastenough.ui.shells.wayland import _factories
 from fastenough.ui.wayland import BTN_LEFT, Connection, Display, ResizeEdge, _clipboard
 from fastenough.ui.wayland._protocol import INTERFACES
 from fastenough.ui.wayland._seat import BTN_MIDDLE
+from fastenough.ui.wayland._tabs import TABS_HEIGHT
+from fastenough.ui.wayland._window import ToplevelState
+from fastenough.ui.wayland._workers import PageWorker
 from fastenough.ui.wayland.browser import BAR_HEIGHT, MARGIN, WaylandBrowser
 from tests.ui.wayland.conftest import DEFAULT_GLOBALS, FakeCompositor
 
@@ -109,6 +112,8 @@ class Screen(FakeCompositor):
         self.minimized = 0
         self.fraction = 0
         self.serial = 100
+        self.withheld = False  # no frame callbacks, as for a hidden window
+        self.waiting: list[int] = []
 
     def _follow(self, request) -> None:
         name, args = request.name, request.args
@@ -165,10 +170,17 @@ class Screen(FakeCompositor):
         self.send_event(self.attached, "release")
         callback, self.callback = self.callback, 0
         if callback:
+            self.waiting.append(callback)
+        if not self.withheld:
+            self.frame_done()
+        self.attached = 0
+
+    def frame_done(self) -> None:
+        while self.waiting:
+            callback = self.waiting.pop(0)
             self.send_event(callback, "done", 0)
             self.objects.pop(callback, None)
             self.send_event(1, "delete_id", callback)
-        self.attached = 0
 
     def configure(self, width: int, height: int, states: tuple[int, ...] = ()) -> None:
         self.serial += 1
@@ -1339,3 +1351,202 @@ def test_an_address_left_behind_does_not_come_back(harness, linked):
     it.key("1", ALT)
     it.settle()
     assert browser._sent["address", "#value"].endswith("/c.html")
+
+
+# Animations
+
+_IMAGE = (40, 30)
+_COLORS = {(255, 0, 0), (0, 255, 0), (0, 0, 255)}
+
+
+@pytest.fixture
+def animated(tmp_path, monkeypatch, make_gif):
+    (tmp_path / "a.gif").write_bytes(make_gif(*_IMAGE, [0, 1, 2], delays=5))
+    style = "<!doctype html><body style='margin:0'><title>"
+    (tmp_path / "a.html").write_text(
+        f"{style}Moving</title><a href=still.html style='display:block'>"
+        "<img src=a.gif style='display:block'></a>"
+    )
+    (tmp_path / "tall.html").write_text(
+        f"{style}Tall</title><div style='height:100px'></div>"
+        "<img src=a.gif style='display:block'><div style='height:2000px'></div>"
+    )
+    (tmp_path / "still.html").write_text(f"{style}Still</title><p>nothing moves")
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _counted(it: Harness) -> list[list[tuple[int, int]]]:
+    """The places of the patches of every step that changed something."""
+    steps: list = []
+    browser = it.browser
+    apply = browser.on_page_patches
+
+    def on_page_patches(tab, patches):
+        steps.append([(p["x"], p["y"]) for p in patches])
+        apply(tab, patches)
+
+    browser.on_page_patches = on_page_patches
+    return steps
+
+
+def _moving(it: Harness, x: int, y: int) -> None:
+    """The pixel at ``(x, y)`` of the buffer goes through the image's colours."""
+    seen: set = set()
+    end = time.monotonic() + 30
+    while len(seen & _COLORS) < 3:
+        assert time.monotonic() < end, seen
+        it.run(0.01)
+        seen.add(it.screen.pixel(x, y)[:3])
+
+
+def _quiet(it: Harness, steps: list) -> None:
+    """No step arrives for a while."""
+    it.run(0.3)
+    before = len(steps)
+    it.run(0.5)
+    assert len(steps) == before
+
+
+@pytest.mark.parametrize("scale", [1, 2])
+def test_an_animated_image_plays_and_damages_only_itself(harness, animated, scale):
+    it = harness("a.html")
+    screen = it.screen
+    it.wait(lambda: it.browser.title == "Moving")
+    if scale != 1:
+        screen.send_event(screen.fraction, "preferred_scale", 120 * scale)
+    it.settle()
+    margin, top = MARGIN * scale, (MARGIN + BAR_HEIGHT) * scale
+    width, height = _IMAGE[0] * scale, _IMAGE[1] * scale
+    screen.damage.clear()
+    _moving(it, margin + 2, top + 2)
+    _moving(it, margin + width - 3, top + height - 3)
+    assert screen.pixel(margin + width + 3, top + 2)[:3] == (255, 255, 255)
+    assert screen.pixel(margin + 2, top + height + 3)[:3] == (255, 255, 255)
+    assert screen.damage
+    for x, y, w, h in screen.damage:
+        assert x >= margin
+        assert y >= top
+        assert x + w <= margin + width + 1
+        assert y + h <= top + height + 1
+
+
+def test_an_animated_image_plays_where_it_was_scrolled_to(harness, animated):
+    it = harness("tall.html")
+    it.wait(lambda: it.browser.title == "Tall")
+    it.settle()
+    it.move(300, BAR_HEIGHT + 200)
+    it.wheel(1)
+    it.settle()
+    moved = scroll(it)
+    assert 0 < moved < 100
+    top = MARGIN + BAR_HEIGHT + round(100 - moved)
+    it.screen.damage.clear()
+    _moving(it, MARGIN + 2, top + 2)
+    for _x, y, _w, h in it.screen.damage:
+        assert y >= top - 1
+        assert y + h <= top + _IMAGE[1] + 1
+    # Scrolled under the bar, only what shows is drawn.
+    it.wheel(1)
+    it.settle()
+    assert 100 < scroll(it) < 100 + _IMAGE[1]
+    it.screen.damage.clear()
+    _moving(it, MARGIN + 2, MARGIN + BAR_HEIGHT + 2)
+    for _x, y, _w, _h in it.screen.damage:
+        assert y >= MARGIN + BAR_HEIGHT
+
+
+def test_a_still_page_runs_no_clock(harness, animated):
+    it = harness("still.html")
+    steps = _counted(it)
+    it.wait(lambda: it.browser.title == "Still")
+    it.settle()
+    it.run(0.3)
+    assert steps == []
+    assert it.browser.page_worker._step_timer is None
+
+
+def test_a_hidden_tab_stops_and_resumes(harness, animated):
+    it = harness("a.html")
+    steps = _counted(it)
+    it.wait(lambda: len(steps) > 2)
+    browser = it.browser
+    first = browser.tab
+    browser.new_tab()
+    it.settle()
+    assert not first.playing
+    assert first.worker._step_timer is None
+    _quiet(it, steps)
+    browser.show_tab(0)
+    it.settle()
+    before = len(steps)
+    top = MARGIN + TABS_HEIGHT + BAR_HEIGHT
+    _moving(it, MARGIN + 2, top + 2)
+    assert len(steps) > before
+
+
+def test_a_window_that_is_not_shown_stops_the_clock(harness, animated):
+    it = harness("a.html")
+    steps = _counted(it)
+    it.wait(lambda: len(steps) > 2)
+    screen = it.screen
+    # No frame callback: one step may be under way, then none.
+    screen.withheld = True
+    _quiet(it, steps)
+    screen.withheld = False
+    screen.frame_done()
+    before = len(steps)
+    it.wait(lambda: len(steps) > before + 2)
+    # xdg_toplevel says so.
+    screen.configure(600, 400, (ToplevelState.SUSPENDED.value,))
+    it.wait(lambda: ToplevelState.SUSPENDED in it.browser.window.states)
+    it.settle()
+    assert not it.browser.tab.playing
+    _quiet(it, steps)
+    screen.configure(600, 400)
+    before = len(steps)
+    it.wait(lambda: len(steps) > before + 2)
+
+
+def test_leaving_the_page_stops_the_clock(harness, animated):
+    it = harness("a.html")
+    steps = _counted(it)
+    it.wait(lambda: len(steps) > 2)
+    it.click(10, BAR_HEIGHT + 10)
+    it.wait(lambda: it.browser.title == "Still")
+    it.settle()
+    _quiet(it, steps)
+    assert it.browser.page_worker._step_timer is None
+
+
+def test_a_slow_step_gives_way_to_input(monkeypatch):
+    """A step that decodes for long is stopped for a waiting job; a quick one
+    and a hover move are not."""
+    delivered: list = []
+    worker = PageWorker(
+        lambda name, *args: delivered.append(name), None, None, session=None
+    )
+    calls = []
+
+    class Slow:
+        def advance_animations(self, elapsed):
+            calls.append(elapsed)
+            end = time.monotonic() + 5
+            while time.monotonic() < end:
+                time.sleep(0.01)
+                worker.progress(None)
+            raise AssertionError("not stopped")
+
+    worker.navigator = type("Navigator", (), {"page": Slow()})()
+    worker._playing = True
+    with EventLoop() as loop:
+        worker._loop = loop
+        worker.post(worker.input, "pointer_move", (0, 0), {}, "hover")
+        assert worker._urgent == 0
+        threading.Timer(0.1, worker.post, (worker.command, "stop")).start()
+        started = time.monotonic()
+        worker._step()
+        assert time.monotonic() - started < 2
+        assert delivered == ["on_step_interrupted"]
+        assert worker._hold > time.monotonic()
+        worker._disarm()

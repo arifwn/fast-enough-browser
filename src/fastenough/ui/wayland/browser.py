@@ -12,6 +12,7 @@ window shows the last frames, cut or padded to its size.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from importlib import resources
 from typing import TYPE_CHECKING, Any
@@ -32,7 +33,7 @@ from ._seat import (
     PointerFrame,
 )
 from ._tabs import TABS_HEIGHT, Tab, shown_tabs, title_of
-from ._window import ResizeEdge
+from ._window import ResizeEdge, ToplevelState
 from ._workers import ControlsWorker, PageWorker, SharedPages
 from ._xkb import MOD_CONTROL, MOD_MOD1, MOD_SHIFT
 
@@ -161,6 +162,8 @@ class WaylandBrowser:
         self._refuse = refuse
         self._session = Session() if session is None else session
         self._downloads = downloads
+        self.paused = False  # animations
+        self._paint_cost = 0.0  # of the last compose and commit
         self.tabs: list[Tab] = []
         self.active = 0
         self._numbers = 0
@@ -361,6 +364,7 @@ class WaylandBrowser:
     def _leave_tab(self) -> None:
         """Forget what belongs to the window and not to the tab shown."""
         self.close_popup()
+        self._tell_clock(self.tab, False)
         self._cancel_timer("slow")
         self.tab.slow = False
         self.tab.hover_link = None
@@ -615,6 +619,7 @@ class WaylandBrowser:
             if tab.slow:
                 tab.slow = False
                 self._update_status()
+        tab.lost = frame is None
         if frame is not None:
             previous, tab.frame = tab.frame, frame
             if shown:
@@ -1029,6 +1034,93 @@ class WaylandBrowser:
             zoomed = scale * self.tab.zoom
             worker.post(worker.render, *self._page_size(), zoomed, scroll)
             self._after("slow", _SLOW, self._render_is_slow)
+        self._tell_clock(self.tab, self._may_play(self.tab))
+
+    # Animations
+
+    def _may_play(self, tab: Tab) -> bool:
+        """Whether the page's animated images are on screen and up to date."""
+        return not (
+            self.paused
+            or self.closing
+            or ToplevelState.SUSPENDED in self.window.states
+            or tab.closed
+            or tab.loading
+            or tab.busy
+            or tab.dirty
+            or tab.scroll != [0.0, 0.0]
+            or tab.frame is None
+            or tab.lost
+        )
+
+    def _tell_clock(self, tab: Tab, play: bool) -> None:
+        if play != tab.playing:
+            tab.playing, tab.unshown = play, False
+            tab.worker.post(tab.worker.animate, play)
+
+    def set_animations(self, value: str) -> None:
+        """``"play"`` or ``"pause"``, for every tab; pausing keeps the frame
+        shown, and the time spent paused is not caught up."""
+        paused = value == "pause"
+        if paused == self.paused:
+            return
+        self.paused = paused
+        if not paused:
+            for tab in self.tabs:
+                tab.worker.post(tab.worker.restart_clock)
+        self._pump()
+        self.say("Animations paused" if paused else "Animations playing")
+
+    def on_step_interrupted(self, tab: Tab) -> None:
+        tab.dirty = True
+        self._pump()
+
+    def on_page_patches(self, tab: Tab, patches: list[dict[str, Any]]) -> None:
+        """Copy the rectangles an animation step drew into the tab's frame."""
+        frame = tab.frame
+        if frame is None:
+            return
+        if not isinstance(frame["rgba"], bytearray):
+            frame["rgba"] = bytearray(frame["rgba"])
+        pixels, stride = frame["rgba"], frame["width"] * 4
+        for patch in patches:
+            row = patch["width"] * 4
+            for y in range(patch["height"]):
+                at = (patch["y"] + y) * stride + patch["x"] * 4
+                pixels[at : at + row] = patch["rgba"][y * row : (y + 1) * row]
+        if tab is not self.tab or not tab.playing:
+            return
+        tab.unshown = True
+        rects = [(p["x"], p["y"], p["width"], p["height"]) for p in patches]
+        if not self._damage_rects(rects):
+            self._patches_shown()
+
+    def _damage_rects(self, rects: list[tuple[int, int, int, int]]) -> bool:
+        """Damage rectangles of the page, given in its frame's pixels, and
+        draw. Returns ``False`` when none of them is in the window."""
+        canvas = self._canvas
+        if canvas is None or self._damage is None:
+            self._schedule_draw()
+            return True
+        left = canvas.left
+        top = canvas.top + round(self._page_top() * self.window.scale)
+        found = False
+        for x, y, width, height in rects:
+            width = min(width, canvas.right - left - x)
+            height = min(height, canvas.bottom - top - y)
+            if width > 0 and height > 0:
+                self._damage.append((left + x, top + y, width, height))
+                found = True
+        if found:
+            self._schedule_draw()
+        return found
+
+    def _patches_shown(self) -> None:
+        """Let the tab's worker take its next step."""
+        tab = self.tab
+        if tab.unshown:
+            tab.unshown = False
+            tab.worker.post(tab.worker.shown, self._paint_cost)
 
     def _render_is_slow(self) -> None:
         if self._page_busy and self.url:
@@ -1039,6 +1131,8 @@ class WaylandBrowser:
         """The compositor is ready for another frame: draw one if due."""
         if self._undrawn:
             self._schedule_draw()
+        else:
+            self._patches_shown()
 
     def _schedule_draw(self) -> None:
         self._undrawn = True
@@ -1190,11 +1284,13 @@ class WaylandBrowser:
             return
         if self.window.frame_pending:
             return  # on_frame calls again
+        started = time.monotonic()
         canvas = self.compose()
         presented = self.window.present(
             canvas.pixels, canvas.width, canvas.height, damage=self._damage
         )
         if presented:
+            self._paint_cost = time.monotonic() - started
             self._damage = []
             self._undrawn = False
         else:

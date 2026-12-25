@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urldefrag
@@ -31,6 +32,13 @@ __all__ = ["CONTROLS_URL", "ControlsWorker", "PageWorker", "SharedPages", "Worke
 CONTROLS_URL = "about:controls"
 
 log = logging.getLogger("fastenough.ui")
+
+# Animations: the shortest time between two steps (about one refresh), how many
+# times what a step costs there is at least between two, and how long a step may
+# run before a waiting job stops it.
+_STEP_FLOOR = 0.016
+_STEP_SHARE = 2
+_PATIENCE = 0.03
 
 # The worker whose thread is running, for progress reports.
 _current = threading.local()
@@ -182,6 +190,22 @@ class PageWorker(Worker):
         self._owns_pages = False
         self._timer: Timer | None = None
         self._painted: tuple[Any, str] | None = None  # the page and its scheme
+        # Animations: see animate().
+        self._playing = False
+        self._step_timer: Timer | None = None
+        self._clock: float | None = None  # the time the engine has been told of
+        self._clock_page: Any = None
+        self._awaiting = False  # patches delivered and not yet on screen
+        self._due: float | None = None  # when the next frame is
+        self._started_step = 0.0
+        self._stepping = False
+        self._step_cost = 0.0
+        self._interrupted = False
+        self._interruptions = 0
+        self._hold = 0.0
+        self._cost = self._last_cost = 0.0
+        self._urgent = 0  # jobs posted that must not wait behind a step
+        self._urgent_lock = threading.Lock()
 
     def setup(self) -> None:
         self._pages, refusal, self._owns_pages = self._shared.get()
@@ -195,7 +219,35 @@ class PageWorker(Worker):
         assert self._loop is not None
         self._loop.add_reader(self.navigator.fileno(), self._run, self._ready_read, ())
 
+    def post(self, job: Callable[..., object], *args: Any) -> None:
+        # What the user waits for stops a slow step; a moving mouse does not.
+        name = getattr(job, "__name__", "")
+        if name in ("load", "command", "render", "open_link") or (
+            name == "input" and args[0] != "pointer_move"
+        ):
+            with self._urgent_lock:
+                self._urgent += 1
+            super().post(self._urgent_job, job, args)
+        else:
+            super().post(job, *args)
+
+    def _urgent_job(self, job: Callable[..., object], args: tuple[Any, ...]) -> None:
+        with self._urgent_lock:
+            self._urgent -= 1
+        job(*args)
+
+    def progress(self, event: ProgressEvent) -> None:
+        if (
+            self._stepping
+            and self._urgent
+            and time.monotonic() - self._started_step >= _PATIENCE
+        ):
+            self._interrupted = True
+            raise ProgressCancelled
+        super().progress(event)
+
     def teardown(self) -> None:
+        self._disarm()
         if self.navigator is not None:
             assert self._loop is not None
             self._loop.remove_reader(self.navigator.fileno())
@@ -287,6 +339,99 @@ class PageWorker(Worker):
         if wait is not None:
             assert self._loop is not None
             self._timer = self._loop.call_later(wait, self._run, self._ready_read, ())
+
+    # Animations
+
+    def animate(self, playing: bool) -> None:
+        """Run the clock of the page's animated images, or stop it.
+
+        The browser stops it while the page is not on screen or a frame of it
+        is on the way; starting takes a step at once, with the time that
+        passed since the last.
+        """
+        self._playing = playing
+        self._awaiting = False
+        self._disarm()
+        if playing:
+            self._arm(time.monotonic())
+
+    def restart_clock(self) -> None:
+        """Forget the time that passed: animations were paused."""
+        self._clock = None
+
+    def shown(self, cost: float) -> None:
+        """The last patches are on screen, which took the browser ``cost``
+        seconds: the next step may be taken."""
+        if not self._awaiting:
+            return
+        self._awaiting = False
+        self._measure(self._step_cost + cost)
+        self._next_step()
+
+    def _measure(self, cost: float) -> None:
+        # What two steps in a row cost: one slow step, such as the one that
+        # decodes the frames, does not slow those after it.
+        self._cost = min(cost, self._last_cost)
+        self._last_cost = cost
+
+    def _next_step(self) -> None:
+        if self._playing and self._due is not None:
+            interval = max(_STEP_FLOOR, _STEP_SHARE * self._cost)
+            self._arm(max(self._due, self._started_step + interval))
+
+    def _arm(self, when: float) -> None:
+        self._disarm()
+        assert self._loop is not None
+        delay = max(when, self._hold) - time.monotonic()
+        self._step_timer = self._loop.call_later(
+            max(0.0, delay), self._run, self._step, ()
+        )
+
+    def _disarm(self) -> None:
+        if self._step_timer is not None:
+            self._step_timer.cancel()
+            self._step_timer = None
+
+    def _step(self) -> None:
+        """Let the engine know the time passed; deliver what changed."""
+        self._step_timer = None
+        page = None if self.navigator is None else self.navigator.page
+        if not self._playing or page is None:
+            return
+        if self._urgent:
+            self._arm(time.monotonic() + _STEP_FLOOR)  # they go first
+            return
+        started = self._started_step = time.monotonic()
+        if page is not self._clock_page:
+            self._clock_page, self._clock = page, None
+        clock = started if self._clock is None else self._clock
+        elapsed = max(0, int((started - clock) * 1000))
+        self._clock = clock + elapsed / 1000
+        self.cancelled.clear()
+        self._stepping, self._interrupted = True, False
+        try:
+            step = page.advance_animations(elapsed)
+        except ProgressCancelled:
+            if self._interrupted:
+                self._interruptions += 1
+                wait = min(8.0, 2.0 ** (self._interruptions - 1))
+                self._hold = time.monotonic() + wait
+                # The engine may have painted patches that never came.
+                self.deliver("on_step_interrupted")
+                self._arm(self._hold)
+            return
+        finally:
+            self._stepping = False
+        self._interruptions = 0
+        self._step_cost = time.monotonic() - started
+        next_ms = step["next_ms"]
+        self._due = None if next_ms is None else self._clock + next_ms / 1000
+        if step["changed"]:
+            self._awaiting = True
+            self.deliver("on_page_patches", step["patches"])
+        else:
+            self._measure(self._step_cost)
+            self._next_step()
 
     # The page
 
