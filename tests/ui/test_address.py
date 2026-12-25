@@ -89,6 +89,8 @@ def test_localhost_and_ip_addresses_get_http(source):
         "example.com:99999",
         "[::g]",
         "user@example.com",
+        "devbox:8000",
+        "devbox:8000/x",
         "/nowhere/at/all",
         "./example.com",
         "../example.com",

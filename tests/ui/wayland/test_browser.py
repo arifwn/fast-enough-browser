@@ -1321,3 +1321,21 @@ def test_the_window_buttons_stay_in_the_top_corner(harness, linked, tabs, side):
     assert not browser.closing
     it.click(close, 19)
     it.wait(lambda: browser.closing)
+
+
+def test_an_address_left_behind_does_not_come_back(harness, linked):
+    it = harness("a.html")
+    it.wait(lambda: it.browser.title == "Page A")
+    it.settle()
+    browser = it.browser
+    it.key("l", CONTROL)
+    it.key("b")
+    it.wait(lambda: browser.tab.draft == "b")
+    it.click(300, BAR_HEIGHT + 150)  # into the page, on the link to c.html
+    it.wait(lambda: browser.title == "Page C")
+    it.settle()
+    it.key("t", CONTROL)
+    it.settle()
+    it.key("1", ALT)
+    it.settle()
+    assert browser._sent["address", "#value"].endswith("/c.html")

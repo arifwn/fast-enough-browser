@@ -525,6 +525,8 @@ class WaylandBrowser:
         self, tab: Tab, url: str, title: str, status: int, error: str | None
     ) -> None:
         tab.url, tab.title = url, title
+        if tab.focus != "address":
+            tab.draft = None  # typed there and left behind
         tab.fonts = self.fonts
         tab.progress = ""
         tab.hover_link = None
@@ -549,6 +551,8 @@ class WaylandBrowser:
     def on_url(self, tab: Tab, url: str) -> None:
         if url != tab.url:
             tab.url = url
+            if tab.focus != "address":
+                tab.draft = None
             if tab is self.tab and tab.focus != "address":
                 self._set("address", "#value", url, force=True)
                 self._pump()

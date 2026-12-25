@@ -43,6 +43,7 @@ _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+:")
 # What is typed with one of these is a URL.
 _OPENED = ("https:", "http:", "file:", "about:", "data:")
 _PATH_STARTS = ("/", "./", "../", "~", ".\\")
+_PORT = re.compile(r"[0-9]+(?:[/?#]|$)")
 # A host, an optional port and whatever follows.
 _ADDRESS = re.compile(
     r"(?P<host>\[[^\]]*\]|[^\[\]/?#:@\\]+)(?::(?P<port>[0-9]{1,5}))?(?:[/?#].*)?"
@@ -120,8 +121,8 @@ def _target(source: str) -> str:
         if url is not None:
             return url
         other = _SCHEME.match(source)
-        # "example.com:99999" is a bad address, not a URL of a scheme.
-        if other and "." not in other[0]:
+        # "example.com:99999" and "devbox:8000" are bad addresses, not URLs.
+        if other and "." not in other[0] and not _PORT.match(source, other.end()):
             return source
     raise ValueError(f"no such file: {source} (type a URL or a file path)")
 
