@@ -202,11 +202,26 @@ def test_fill_in_a_form_and_submit_it(terminal, server):
     shell.quit()
 
 
+@pytest.mark.skipif(sys.platform == "linux", reason="Linux has a sandbox")
 def test_web_pages_are_refused_without_the_flag(terminal, server):
     server.reply("/", b"<p>secret", headers=[("Content-Type", "text/html")])
     shell = terminal(server.url + "/", columns=80)
     shell.wait("Web pages are refused", "--no-sandbox")
     assert not server.requests
+    shell.quit()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="no sandbox here")
+def test_web_pages_open_in_the_sandbox(terminal, server):
+    server.reply(
+        "/", b"<p>secret <input value=ab>", headers=[("Content-Type", "text/html")]
+    )
+    shell = terminal(server.url + "/", columns=80)
+    shell.wait("secret")
+    shell.keys(TAB, "cd")
+    shell.wait("abcd")
+    assert "unsandboxed" not in shell.text()
+    shell.keys(ESCAPE)
     shell.quit()
 
 

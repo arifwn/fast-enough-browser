@@ -323,7 +323,7 @@ feb page.html
 feb --no-sandbox https://news.ycombinator.com/
 ```
 
-`feb` opens a browser without JavaScript in the terminal: links, forms, history, find, colours and images (real ones with the kitty, iTerm2 or sixel protocols). `g` edits the address, Tab moves between links, Enter follows, Backspace goes back, `q` quits and `?` lists every key. There is no sandbox yet, so web pages need `--no-sandbox` and then run unprotected. It is slow on large pages.
+`feb` opens a browser without JavaScript in the terminal: links, forms, history, find, colours and images (real ones with the kitty, iTerm2 or sixel protocols). `g` edits the address, Tab moves between links, Enter follows, Backspace goes back, `q` quits and `?` lists every key. On Linux pages run in a locked engine process, as with `--dump` below; elsewhere web pages need `--no-sandbox` and then run unprotected. It is slow on large pages.
 
 ### Print or capture a page from the command line
 

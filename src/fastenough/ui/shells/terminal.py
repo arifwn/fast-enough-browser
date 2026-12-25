@@ -19,11 +19,25 @@ def probe() -> str | None:
 def _pages(no_sandbox: bool):
     """The navigator's page factory, given the page's progress callback.
 
-    The one place that chooses where pages run.
+    The one place that chooses where pages run. ``pages(progress)`` returns
+    the factory and, when web pages must be refused, the reason: pages run in
+    a locked engine process when the sandbox is sufficient here, in this
+    process otherwise, where only local pages open unless ``--no-sandbox``.
     """
-    from fastenough.driver import InProcessPages
 
-    return lambda progress: InProcessPages(progress=progress)
+    def pages(progress):
+        from fastenough.driver import InProcessPages
+
+        if no_sandbox:
+            return InProcessPages(progress=progress), None
+        from ..dump import _sandbox_pages
+
+        sandbox, why = _sandbox_pages(progress=progress)
+        if sandbox is None:
+            return InProcessPages(progress=progress), why
+        return sandbox, None
+
+    return pages
 
 
 def run(url: str | None, *, no_sandbox: bool = False) -> int:

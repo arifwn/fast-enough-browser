@@ -156,6 +156,9 @@ def _check_pixels(frame: dict[str, Any]) -> None:
 _SIZE = Int(1, 1_000_000)
 _PIXEL_BYTES = Bytes(MAX_PIXELS * 4)
 
+# A caret or a damaged rectangle in a frame, in pixels or cells.
+_CARET_INT = Int(-(2**40), 2**40)
+
 FRAME_PIXELS = Obj(
     {
         "width": _SIZE,
@@ -166,7 +169,12 @@ FRAME_PIXELS = Obj(
         "scroll_y": _NUMBER,
         "content_width": _NUMBER,
         "content_height": _NUMBER,
+        "caret": Opt(Tup(_CARET_INT, _CARET_INT, _CARET_INT, _CARET_INT)),
+        "damage": Opt(
+            List(Tup(_CARET_INT, _CARET_INT, _CARET_INT, _CARET_INT), _MAX_ITEMS)
+        ),
     },
+    optional=frozenset({"caret", "damage"}),
     also=_check_pixels,
 )
 
@@ -225,6 +233,7 @@ FRAME_CELLS = Obj(
         "links": List(Tup(Int(0, 2**53), _URL), _MAX_LINKS),
         "scroll_row": _CELL_COUNT,
         "total_rows": _CELL_COUNT,
+        "caret": Opt(Tup(_CARET_INT, _CARET_INT)),
         "images": List(
             Obj(
                 {"width": _SIZE, "height": _SIZE, "rgba": _PIXEL_BYTES},
@@ -246,7 +255,7 @@ FRAME_CELLS = Obj(
             _MAX_ITEMS,
         ),
     },
-    optional=frozenset({"images", "placements"}),
+    optional=frozenset({"images", "placements", "caret"}),
     also=_check_cells,
 )
 

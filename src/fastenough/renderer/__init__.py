@@ -124,10 +124,10 @@ if TYPE_CHECKING:
 
 __all__ = [
     "BUILTIN_DECODERS",
-    "BmpDecoder",
     "DEFAULT_GENERIC_FAMILIES",
     "BitmapFontMeasurer",
     "BlockBox",
+    "BmpDecoder",
     "Box",
     "BuiltinPathRasterizer",
     "Cell",

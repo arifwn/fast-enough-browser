@@ -95,7 +95,7 @@ _WHEEL_ROWS = 3
 # How often long engine work repaints the status line and looks for Stop.
 _POLL = 0.1
 _REFUSED = (
-    "Web pages are refused: there is no sandbox yet.",
+    "Web pages are refused: there is no sufficient sandbox here.",
     "Start feb with --no-sandbox to open them unprotected.",
 )
 
@@ -117,7 +117,8 @@ class _StatusHandler(logging.Handler):
 class TerminalBrowser:
     """The browser on a :class:`~.output.Screen`.
 
-    ``pages(progress)`` returns the navigator's page factory. ``source`` is
+    ``pages(progress)`` returns the navigator's page factory and the reason
+    web pages are refused, or ``None`` when they may open. ``source`` is
     the terminal's input, of which ``poll()`` is used while the engine works.
     """
 
@@ -126,7 +127,9 @@ class TerminalBrowser:
         screen: Screen,
         loop: EventLoop,
         abilities: Capabilities,
-        pages: Callable[[Callable[[ProgressEvent], object]], Callable[..., Any]],
+        pages: Callable[
+            [Callable[[ProgressEvent], object]], tuple[Callable[..., Any], str | None]
+        ],
         *,
         no_sandbox: bool = False,
         session: Session | None = None,
@@ -136,10 +139,11 @@ class TerminalBrowser:
         self.loop = loop
         self.abilities = abilities
         self.no_sandbox = no_sandbox
+        self._pages, self.refusal = pages(self._engine_progress)
         self.navigator = Navigator(
             Session() if session is None else session,
-            pages(self._engine_progress),
-            check=None if no_sandbox else _refuse,
+            self._pages,
+            check=None if self.refusal is None else _refuse(self.refusal),
             downloads=downloads,
         )
         self.source: Any = None
@@ -197,6 +201,9 @@ class TerminalBrowser:
         if self._refresh_timer is not None:
             self._refresh_timer.cancel()
         self.navigator.close()
+        close = getattr(self._pages, "close", None)
+        if close is not None:
+            close()
 
     def quit(self) -> None:
         self._quitting = True
@@ -287,7 +294,7 @@ class TerminalBrowser:
         elif kind == "stopped":
             self.message = "stopped"
         elif kind in ("failed", "refused"):
-            refused = kind == "refused" and not self.no_sandbox
+            refused = kind == "refused" and self.refusal is not None
             text = event["message"]
             self.message = text
             if refused and self.page is None:
@@ -372,6 +379,10 @@ class TerminalBrowser:
         """Give the page an input and act on its reaction."""
         if self.page is None:
             return None
+        if self._data is None:
+            # A page that has not drawn a frame yet still has its default
+            # viewport, and would scroll to a match or focus for that size.
+            self._render()
         reaction = self._work(function, *args, **kwargs)
         if reaction is None:
             return None
