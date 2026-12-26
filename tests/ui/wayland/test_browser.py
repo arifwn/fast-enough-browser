@@ -1888,7 +1888,10 @@ def test_an_animation_that_arrives_plays(harness, server, held, monkeypatch):
     monkeypatch.setattr(
         WaylandBrowser,
         "on_page_patches",
-        lambda self, tab, patches: (steps.append(1), taken(self, tab, patches)),
+        lambda self, tab, patches, *rest: (
+            steps.append(1),
+            taken(self, tab, patches, *rest),
+        ),
     )
     it = harness(server.url + "/a")
     it.wait(lambda: it.browser.title == "Moving" and it.browser.page_frame)

@@ -616,10 +616,11 @@ class PageSession:
         self._sync_decoded()
         marks = overlay_commands(focus, others, current)
         overlay = self._selection_overlay(Rect(x, y, width, rows)) + marks
-        # The selection's commands are cut to the view, so the key names what
-        # is selected instead: a frame with a selection can still be moved.
-        key = (pixel_width, pixel_height, scale, x, y, tuple(marks))
-        key += (self._selection_key(),)
+        # What the frame was drawn with, then what a moved frame must share:
+        # the selection's commands are cut to the view, so it is compared by
+        # what is selected, and a frame with a selection can still be moved.
+        key = (pixel_width, pixel_height, scale, x, y, tuple(overlay))
+        key += (tuple(marks), self._selection_key())
         damage = self._damage
         holds = base is not None and base == self._frame_id
         # What was done to the last frame's pixels: how far they were moved and
@@ -992,7 +993,7 @@ class PageSession:
         coordinates, inside the view)."""
         if self._drawn is None or not len(self._animations):
             return {}
-        (width, height, scale, x, y, _), _ = self._drawn
+        (width, height, scale, x, y, _), _ = self._drawn[0][:6], None
         right, bottom = x + width / scale, y + height / scale
         found: dict[Any, list[Rect]] = {}
         with self._unfocused():
@@ -1011,7 +1012,7 @@ class PageSession:
     def _repaint_animated(self) -> list[Rect]:
         """Draw again, on the last pixel frame, the images in view whose frame
         is not the one painted. Returns the rectangles drawn."""
-        (_, _, scale, x, y, overlay), backend = self._drawn
+        (_, _, scale, x, y, overlay), backend = self._drawn[0][:6], self._drawn[1]
         rects = [
             rect
             for image, found in self._visible_regions().items()
@@ -1039,7 +1040,7 @@ class PageSession:
         if not visible:
             return visible
         self._sync_animations(visible)
-        (width, height, scale, x, y, _), backend = self._drawn
+        (width, height, scale, x, y, _), backend = self._drawn[0][:6], self._drawn[1]
         stride = width * 4
         for rect in self._repaint_animated():
             left = max(0, math.floor((rect.x - x) * scale) - 1)
@@ -2353,7 +2354,7 @@ def _movement(before: tuple, after: tuple) -> tuple[int, int] | None:
     """How far, in device pixels, the frame drawn for ``before`` moves to be
     that for ``after``; ``None`` when only painting all of it will do."""
     width, height, scale, x, y = after[:5]
-    if before[:3] != (width, height, scale) or before[5:] != after[5:]:
+    if before[:3] != (width, height, scale) or before[6:] != after[6:]:
         return None
     dx = round(x * scale) - round(before[3] * scale)
     dy = round(y * scale) - round(before[4] * scale)
