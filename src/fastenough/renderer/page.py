@@ -985,6 +985,7 @@ class Page:
         self._display_lists.clear()
         self._hit_indexes.clear()
         self._text_maps.clear()
+        self._scaled_list = None
         self._control_spans.clear()
         self._animation_cache.clear()
 
