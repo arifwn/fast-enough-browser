@@ -366,10 +366,11 @@ class Effects:
             font = fonts.get(bundled_h)
             if font is None:
                 font = fonts[bundled_h] = load_spleen_font(bundled_h)
-            pad = 8 * scale
-            top = -(font.ascent + 2) * scale - math.ceil(3.0 * sigma)
-            bottom = (font.descent + 2) * scale + math.ceil(3.0 * sigma)
-            run_w = _run_width(cmd, font, scale)
+            zoomed = scale * cmd.font.zoom
+            pad = math.ceil(8 * zoomed)
+            top = -math.ceil((font.ascent + 2) * zoomed) - math.ceil(3.0 * sigma)
+            bottom = math.ceil((font.descent + 2) * zoomed) + math.ceil(3.0 * sigma)
+            run_w = _run_width(cmd, font, zoomed)
         else:
             tt_font = self.backend._resolve_tt_font(cmd.font.key)
             size = max(0.0, cmd.font.size)
@@ -412,6 +413,7 @@ class Effects:
             cmd.font.key,
             cmd.font.weight,
             cmd.font.style,
+            cmd.font.zoom,
             cmd.text,
             cmd.letter_spacing,
             sigma,
@@ -561,7 +563,7 @@ def _content_bounds(cmd: DrawTextClip, ox: float, oy: float, clip: Clip) -> Clip
     return _intersect(union, clip)
 
 
-def _run_width(cmd: DrawText, font: BitmapFont, scale: int) -> float:
+def _run_width(cmd: DrawText, font: BitmapFont, scale: float) -> float:
     total = 0.0
     spacing = cmd.letter_spacing
     for ch in _characters(cmd.text):

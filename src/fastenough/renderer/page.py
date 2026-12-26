@@ -17,11 +17,11 @@ from fastenough.utils.url import document_base_url, resolve_url
 from ._data_url import parse_data_url
 from ._edit import control_boxes, edit_control, field_index_at, field_rects
 from ._sources import corrected_size
+from .backends._page_scale import scale_commands
 from .boxes import BlockBox, Box, InlineBox, ReplacedBox, build_box_tree
 from .display_list import (
     DisplayCommand,
     DisplayList,
-    FillCanvas,
     FillRect,
     PopClip,
     PopTransform,
@@ -56,7 +56,6 @@ from .paint import paint_box_tree, paint_control_lines
 from .selection import TextMap
 from .svg import SvgImage, is_svg_bytes, parse_svg_document
 from .terminal_safe import safe_text
-from .vector import Transform
 
 if TYPE_CHECKING:
     from .backends.raster import RasterBackend
@@ -509,6 +508,7 @@ class Page:
         "_pending_uses",
         "_reporter",
         "_resolvers",
+        "_scaled_list",
         "_text_maps",
         "_web_budget",
         "_web_enabled",
@@ -581,6 +581,7 @@ class Page:
         self._layout_size_key: dict[object, Any] = {}
         self._layouts: dict[tuple[Any, float, bool, bool], BlockBox] = {}
         self._display_lists: dict[tuple[Any, float, bool], DisplayList] = {}
+        self._scaled_list: tuple[DisplayList, float, list] | None = None
         self._hit_indexes: dict[tuple[Any, float, bool, bool], HitIndex] = {}
         self._text_maps: dict[int, TextMap] = {}
         self._control_boxes: dict[int, dict[int, Any]] = {}
@@ -800,6 +801,16 @@ class Page:
             found = (display_list, image_regions(display_list))
             self._animation_cache[key] = found
         return found[1]
+
+    def _scaled(self, display_list: DisplayList, scale: float, *, keep: bool) -> list:
+        """``display_list`` in device pixels; the last whole one is kept."""
+        found = self._scaled_list
+        if found is not None and found[0] is display_list and found[1] == scale:
+            return found[2]
+        commands = scale_commands(display_list, scale)
+        if keep:
+            self._scaled_list = display_list, scale, commands
+        return commands
 
     def _culled(
         self, display_list: DisplayList, clip: Rect, width: float
@@ -1440,29 +1451,21 @@ class Page:
         if cull and clip is not None:
             dl = self._culled(dl, clip, width)
         offset = (scroll_x, scroll_y)
-        if overlay or scale != 1.0:
-            commands = [*dl, *overlay]
-            if scale != 1.0:
-                # The canvas background fills the target whatever the scale.
-                first = 1 if commands and type(commands[0]) is FillCanvas else 0
-                matrix = Transform.translate(
-                    -round(scroll_x * scale), -round(scroll_y * scale)
-                ) @ Transform.scale(scale)
-                commands[first:] = [
-                    PushTransform(matrix),
-                    *commands[first:],
-                    PopTransform(),
-                ]
-                offset = (0.0, 0.0)
-            dl = DisplayList(commands)
-        if clip is not None:
-            if scale != 1.0:
+        if scale != 1.0:
+            # Drawn in device pixels, from a whole one.
+            offset = (round(scroll_x * scale), round(scroll_y * scale))
+            commands = self._scaled(dl, scale, keep=not (cull and clip))
+            dl = DisplayList([*commands, *scale_commands(overlay, scale)])
+            if clip is not None:
                 clip = Rect(
-                    (clip.x - scroll_x) * scale,
-                    (clip.y - scroll_y) * scale,
+                    (clip.x - scroll_x) * scale + offset[0],
+                    (clip.y - scroll_y) * scale + offset[1],
                     clip.width * scale,
                     clip.height * scale,
                 )
+        elif overlay:
+            dl = DisplayList([*dl, *overlay])
+        if clip is not None:
             white = (255, 255, 255, 255)
             dl = DisplayList([PushClip(clip), FillRect(clip, white), *dl, PopClip()])
         own_backend = getattr(type(target), "draw", None) is _raster_draw()

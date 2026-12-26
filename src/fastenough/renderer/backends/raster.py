@@ -661,7 +661,8 @@ def _command_bounds(
             )
         # A font under the smallest bitmap one is drawn at that one's size.
         bundled_h, scale = parse_font_key(key)
-        size = max(cmd.font.size, float(bundled_h * scale))  # type: ignore[attr-defined]
+        zoom = cmd.font.zoom  # type: ignore[attr-defined]
+        size = max(cmd.font.size, bundled_h * scale * zoom)  # type: ignore[attr-defined]
         advance = 1.2 * size + abs(cmd.letter_spacing or 0.0)  # type: ignore[attr-defined]
         width = len(cmd.text) * advance + size  # type: ignore[attr-defined]
         o = cmd.origin  # type: ignore[attr-defined]
@@ -791,7 +792,7 @@ def _text_ink(cmd: DrawText, ox: float, oy: float) -> list | None:
     if not cmd.font.key.startswith("spleen-"):
         return None
     spacing = cmd.letter_spacing or 0
-    if spacing < 0:
+    if spacing < 0 or cmd.font.zoom != 1.0:
         return None
     bundled_h, scale = parse_font_key(cmd.font.key)
     bold = cmd.font.weight >= 600
@@ -1207,6 +1208,10 @@ class RasterBackend:
         if cx1 <= cx0 or cy1 <= cy0:
             return
 
+        if cmd.font.zoom != 1.0:
+            self._draw_zoomed_text(cmd, ox, oy, clip, font, bundled_h, scale)
+            return
+
         bx = _snap(cmd.origin.x - ox)
         by = _snap(cmd.origin.y - oy)
         if (
@@ -1266,6 +1271,72 @@ class RasterBackend:
                         rx_base + sx0, ry0, rx_base + sx1, ry1, color, clip
                     )
             cursor_x += adv + spacing
+
+    def _draw_zoomed_text(
+        self,
+        cmd: DrawText,
+        ox: float,
+        oy: float,
+        clip: tuple[int, int, int, int],
+        font: BitmapFont,
+        bundled_h: int,
+        scale: int,
+    ) -> None:
+        """Bitmap text whose pixels are ``cmd.font.zoom`` device pixels wide.
+
+        Every edge is snapped to a device pixel from the run's own origin, so
+        runs of one bit stay together and hard edged.
+        """
+        cx0, cy0, cx1, cy1 = clip
+        zoom = cmd.font.zoom
+        bx = _snap(cmd.origin.x - ox)
+        by = _snap(cmd.origin.y - oy)
+        if (
+            by - (font.ascent + 2) * scale * zoom >= cy1
+            or by + (font.descent + 2) * scale * zoom <= cy0
+        ):
+            return
+        bold = cmd.font.weight >= 600
+        italic = cmd.font.style in ("italic", "oblique")
+        spacing = cmd.letter_spacing
+        pen = 0.0
+        for ch in cmd.text:
+            code = ord(ch)
+            is_wide = False
+            if code >= 0x7F or code < 0x20:
+                if unicodedata.category(ch) in _ZERO_WIDTH_CATEGORIES:
+                    continue
+                is_wide = unicodedata.east_asian_width(ch) in _WIDE_EAST_ASIAN
+            glyph = font.glyphs.get(code, font.replacement_glyph)
+            advance = (2 * font.cell_width if is_wide else glyph.dwidth) * scale * zoom
+            left = pen + glyph.x_offset * scale * zoom
+            top_rel = glyph.y_offset + glyph.height
+            shear_max = (max(0, top_rel) // 4) * scale * zoom if italic else 0.0
+            pen += advance + spacing
+            if bx + left + (glyph.width + 1) * scale * zoom + shear_max + 1 <= cx0:
+                continue
+            if bx + left - shear_max - 1 >= cx1:
+                if spacing >= 0.0:
+                    break
+                continue
+            for r, spans in enumerate(_glyph_spans(bundled_h, glyph, scale, bold)):
+                if not spans:
+                    continue
+                ry0 = by + _snap((r - top_rel) * scale * zoom)
+                ry1 = by + _snap((r + 1 - top_rel) * scale * zoom)
+                if ry1 <= cy0 or ry0 >= cy1:
+                    continue
+                shear = ((top_rel - r) // 4) * scale if italic else 0
+                base = left + shear * zoom
+                for sx0, sx1 in spans:
+                    self._fill_rect_clipped(
+                        bx + _snap(base + sx0 * zoom),
+                        ry0,
+                        bx + _snap(base + sx1 * zoom),
+                        ry1,
+                        cmd.color,
+                        clip,
+                    )
 
     def _draw_image(
         self,

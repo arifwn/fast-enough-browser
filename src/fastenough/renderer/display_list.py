@@ -158,6 +158,10 @@ class FontSpec:
     key: str
     synthetic_oblique: float = 0.0
     synthetic_bold: bool = False
+    #: Device pixels per pixel of the bitmap font named by ``key``, for a page
+    #: scale that no bundled size matches. Outline fonts ignore it: they are
+    #: drawn at ``size``.
+    zoom: float = 1.0
 
 
 @dataclass(frozen=True, slots=True)
