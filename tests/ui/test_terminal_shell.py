@@ -54,7 +54,9 @@ class Terminal:
             env=env,
         )
         pty.read_until(b"\x1b[c", timeout=30)
-        pty.send(replies + b"\x1b[?62c")
+        # The device attributes end the answers; a test may give its own.
+        end = b"" if replies.endswith(b"c") else b"\x1b[?62c"
+        pty.send(replies + end)
 
     def lines(self):
         rows, columns = 60, 200
@@ -188,6 +190,25 @@ def test_scroll_follow_history_find_and_resize(terminal, pages):
     shell.wait("Arrived at two")
     shell.keys("g", "\x15", "not a file", ENTER)
     shell.wait("no such file")
+    shell.quit()
+
+
+@pytest.mark.parametrize(
+    ("replies", "picture"),
+    [(b"\x1b_Gi=31;OK\x1b\\", b"\x1b_G"), (b"\x1b[6;16;8t\x1b[?62;4c", b"\x1bP")],
+    ids=["kitty", "sixel"],
+)
+@pytest.mark.slow
+def test_scrolling_in_pixel_mode(terminal, pages, replies, picture):
+    shell = terminal("--pixels", str(pages / "a.html"), replies=replies)
+    shell.wait("a.html", "First page")
+    shell.pty.read_until(picture)
+    time.sleep(1.0)
+    shell.pty.read()
+    mark = len(shell.pty.data)
+    shell.keys(PAGE_DOWN)
+    # The view is sent again, as another picture.
+    shell.pty.read_until(picture, start=mark, timeout=30)
     shell.quit()
 
 

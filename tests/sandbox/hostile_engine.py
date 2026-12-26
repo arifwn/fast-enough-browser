@@ -132,6 +132,23 @@ elif MODE == "wrong-pixels":
         }
     ).encode()
     write(HEADER.pack(len(text), 4) + text + b"\0\0\0\0")
+elif MODE == "unasked-move":
+    # A moved frame, valid in itself, to a call that gave no frame it holds.
+    value = {"id": 1, "width": 10, "height": 10, "rgba": {"$b": [0, 4]}, **FRAME}
+    value |= {"moved": [0, 0], "rects": [[0, 0, 1, 1]]}
+    raw(
+        {
+            "type": "result",
+            "id": number,
+            "method": method,
+            "ok": True,
+            "value": value,
+            "error": None,
+            "cancelled": False,
+            "memory": False,
+        },
+        bytes(4),
+    )
 elif MODE == "unknown-type":
     raw({"type": "exec", "code": "import os"})
 elif MODE == "wrong-id":

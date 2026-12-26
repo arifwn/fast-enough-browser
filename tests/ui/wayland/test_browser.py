@@ -1386,9 +1386,9 @@ def _counted(it: Harness) -> list[list[tuple[int, int]]]:
     browser = it.browser
     apply = browser.on_page_patches
 
-    def on_page_patches(tab, patches):
+    def on_page_patches(tab, patches, *rest):
         steps.append([(p["x"], p["y"]) for p in patches])
-        apply(tab, patches)
+        apply(tab, patches, *rest)
 
     browser.on_page_patches = on_page_patches
     return steps
@@ -2051,3 +2051,105 @@ def test_drags_over_part_of_the_address(harness, text_site):
     assert copied
     assert copied != url
     assert copied in url
+
+
+def _engine_frame(it: Harness) -> bytes:
+    """A whole paint of the page as the window shows it, by the same engine."""
+    answer: list[bytes] = []
+    worker = it.browser.page_worker
+    size = it.browser._page_size()
+    scale = it.browser.window.scale * it.browser.tab.zoom
+
+    def ask() -> None:
+        page = worker.navigator.page
+        frame = page.frame_pixels(*size, scale=scale)
+        it.loop.call_soon_threadsafe(answer.append, frame["rgba"])
+
+    worker.post(ask)
+    it.wait(lambda: answer)
+    return answer[0]
+
+
+def test_a_scrolled_frame_is_completed_from_the_one_before(harness, form_site):
+    it = harness("form.html")
+    it.wait(lambda: it.browser.title == "Form")
+    it.settle()
+    moved = []
+    apply = it.browser.on_page_frame
+
+    def on_page_frame(tab, frame):
+        if frame is not None and "moved" in frame:
+            moved.append((frame["moved"], len(frame["rgba"])))
+        apply(tab, frame)
+
+    it.browser.on_page_frame = on_page_frame
+    it.move(400, 200)
+    it.screen.damage.clear()
+    it.wheel(1)
+    it.settle()
+    assert moved == [([0, 53], 600 * 53 * 4)]
+    # The page's area is damaged, and nothing above it.
+    top = MARGIN + it.browser._page_top()
+    assert it.screen.damage
+    assert min(y for _, y, _, _ in it.screen.damage) >= top
+    assert bytes(it.browser.page_frame["rgba"]) == _engine_frame(it)
+    # What the screen shows of it, left of the scroll bar.
+    held, width = it.browser.page_frame["rgba"], it.browser.page_frame["width"]
+    for y in (0, 100, 300):
+        shown = it.screen.pixel(MARGIN + 20, top + y)
+        assert shown == tuple(held[(y * width + 20) * 4 :][:4])
+
+
+def test_wheel_events_during_a_render_are_summed(harness, form_site):
+    slow = Slow(0.5)
+    it = harness("form.html", pages=slow)
+    it.wait(lambda: it.browser.title == "Form")
+    it.settle()
+    it.move(400, 200)
+    count = len(slow.frames)
+    for _ in range(5):
+        it.wheel(1)
+    it.settle()
+    assert scroll(it) == 5 * 53
+    assert len(slow.frames) - count == 2
+
+
+def test_the_scroll_bar_is_drawn_and_dragged(harness, form_site):
+    it = harness("form.html")
+    it.wait(lambda: it.browser.title == "Form")
+    it.settle()
+    top = MARGIN + it.browser._page_top()
+    bar_x = MARGIN + 600 - 5
+    background = it.screen.pixel(MARGIN + 500, top + 5)
+    assert it.screen.pixel(bar_x, top + 5) != background
+    assert it.screen.pixel(bar_x, top + 200) == background
+    page_top = it.browser._page_top()
+    it.move(595, page_top + 5)
+    it.button(True)
+    it.move(595, page_top + 105)
+    it.settle()
+    first = scroll(it)
+    assert first > 500
+    it.move(595, page_top + 55)
+    it.settle()
+    assert 0 < scroll(it) < first
+    it.button(False)
+    at = scroll(it)
+    it.move(595, page_top + 200)
+    it.settle()
+    assert scroll(it) == at
+    # A press below the thumb brings it there.
+    it.button(True)
+    it.button(False)
+    it.settle()
+    assert scroll(it) > first
+    it.key("home")
+    it.settle()
+    assert scroll(it) == 0
+
+
+def test_a_page_that_fits_has_no_scroll_bar(harness, form_site):
+    it = harness("done.html")
+    it.wait(lambda: it.browser.title == "Done")
+    it.settle()
+    assert it.browser._scroll_bars() == []

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import math
+import random
 import re
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
@@ -227,7 +228,8 @@ class PageSession:
         self._drawn: tuple[Any, Any] | None = None
         # Its number: a caller that holds the pixels of this one can be sent
         # only what changed since.
-        self._frame_id = 0
+        # Another page's numbers are unlikely to be taken for this one's.
+        self._frame_id = random.randrange(2**48)
         # The animated images: their frames outlive a rebuild of the page.
         self._animations = Animations()
         # What the last frames showed of them: the pixels drawn (image to
@@ -622,6 +624,9 @@ class PageSession:
         moved: tuple[int, int] | None = None
         rects: list[tuple[int, int, int, int]] = []
         previous, self._drawn = self._drawn, None  # until it is drawn whole
+        # Numbered before the pixels change: a caller of a frame that fails
+        # half way must not be taken to hold it.
+        self._frame_id += 1
         with self._unfocused():
             if previous is not None and damage is not None:
                 moved = _movement(previous[0], key)
@@ -664,7 +669,6 @@ class PageSession:
         for image in self._visible_regions():
             image.start()
         self._damage = []
-        self._frame_id += 1
         caret = None
         if self._caret is not None:
             rect = self._caret[0]

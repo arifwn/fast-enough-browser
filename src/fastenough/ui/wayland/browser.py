@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastenough.driver.downloads import Downloads
 from fastenough.net import Session
+from fastenough.utils.frames import apply_moved
 
 from .._downloads import RUNNING, quit_warning
 from .._factory import MAX_TABS
@@ -26,6 +27,7 @@ from ..loop import EventLoop, Timer
 from ._compose import Canvas
 from ._copying import Copying, Want
 from ._menu import items, zoom_step
+from ._scrollbar import Bar, bars
 from ._seat import (
     AXIS_HORIZONTAL,
     AXIS_VERTICAL,
@@ -213,6 +215,9 @@ class WaylandBrowser:
         # Input.
         self._select_all = False  # the next text replaces the field's
         self._pointer = (0.0, 0.0)
+        # A scroll bar's thumb held: vertical, where it was taken, the scroll
+        # position last asked for.
+        self._drag: tuple[bool, float, float] | None = None
         self._serial = 0  # of the last button press
         self._pressed: str | None = None
         self._empty_click = 0.0
@@ -665,7 +670,13 @@ class WaylandBrowser:
                 self._update_status()
         lost, tab.lost = tab.lost, frame is None
         if frame is not None:
-            previous, tab.frame = tab.frame, frame
+            previous = tab.frame
+            if not self._move_frame(tab, previous, frame):
+                # Its pixels are not what the engine moved: ask for all.
+                tab.lost = tab.dirty = True
+                self._pump()
+                return
+            tab.frame = frame
             if shown:
                 self._damage_page(previous, frame)
                 if lost:
@@ -673,6 +684,30 @@ class WaylandBrowser:
                     self._damage = None
                     self._schedule_draw()
         self._pump()
+
+    def _move_frame(
+        self, tab: Tab, previous: dict[str, Any] | None, frame: dict[str, Any]
+    ) -> bool:
+        """Complete a moved frame with the pixels of the one before it.
+
+        ``False`` when that is not the frame the engine moved.
+        """
+        if "moved" not in frame:
+            return True
+        if (
+            previous is None
+            or previous.get("id") != frame["base"]
+            or (previous["width"], previous["height"])
+            != (frame["width"], frame["height"])
+        ):
+            return False
+        pixels = previous["rgba"]
+        if not isinstance(pixels, bytearray):
+            pixels = bytearray(pixels)
+        apply_moved(pixels, frame)
+        frame["rgba"] = pixels
+        del frame["rects"]
+        return True
 
     def on_controls_frame(self, frame: dict[str, Any] | None) -> None:
         self._bar_busy = False
@@ -1128,7 +1163,9 @@ class WaylandBrowser:
             self.tab.frame_key = self._frame_key()
             worker = self.page_worker
             zoomed = scale * self.tab.zoom
-            worker.post(worker.render, *self._page_size(), zoomed, scroll)
+            frame = self.tab.frame
+            base = None if frame is None or self.tab.lost else frame.get("id")
+            worker.post(worker.render, *self._page_size(), zoomed, scroll, base)
             self._after("slow", _SLOW, self._render_is_slow)
         self._tell_clock(self.tab, self._may_play(self.tab))
 
@@ -1171,7 +1208,9 @@ class WaylandBrowser:
         tab.dirty = tab.lost = True
         self._pump()
 
-    def on_page_patches(self, tab: Tab, patches: list[dict[str, Any]]) -> None:
+    def on_page_patches(
+        self, tab: Tab, patches: list[dict[str, Any]], frame_id: int | None = None
+    ) -> None:
         """Copy the rectangles an animation step drew into the tab's frame."""
         frame = tab.frame
         if frame is None:
@@ -1184,6 +1223,8 @@ class WaylandBrowser:
             for y in range(patch["height"]):
                 at = (patch["y"] + y) * stride + patch["x"] * 4
                 pixels[at : at + row] = patch["rgba"][y * row : (y + 1) * row]
+        if frame_id is not None:
+            frame["id"] = frame_id
         if tab is not self.tab:
             return
         # Drawn even where the clock has just stopped, as for typed input:
@@ -1250,6 +1291,14 @@ class WaylandBrowser:
         """Damage what ``frame`` changes of the window after ``previous``."""
         rects = frame["damage"]
         if (
+            frame.get("moved", [0, 0]) != [0, 0]
+            and previous is not None
+            and self._canvas is not None
+        ):
+            # All of the page has moved, and nothing around it.
+            self._damage_rects([(0, 0, frame["width"], frame["height"])])
+            return
+        if (
             rects is None
             or previous is None
             or self._canvas is None
@@ -1306,6 +1355,9 @@ class WaylandBrowser:
             if page["caret"] is not None and self.focus == "page":
                 x, y, width, height = page["caret"]
                 canvas.invert(left + x, top + page_top + y, width, height)
+            for bar_of_page in self._scroll_bars():
+                x, y, width, height = (round(v * scale) for v in bar_of_page.thumb())
+                canvas.shade(left + x, top + page_top + y, width, height)
         bar = self.bar_frame
         if bar is not None:
             from_y = round(_BAR_TOP * scale)
@@ -1329,6 +1381,52 @@ class WaylandBrowser:
                     )
         canvas.finish()
         return canvas
+
+    def _scroll_bars(self) -> list[Bar]:
+        """The page's scroll bars, placed as its newest frame has it."""
+        frame = self.page_frame
+        if frame is None:
+            return []
+        width, height = self.window.width, self.window.height - self._page_top()
+        return bars(
+            width,
+            height,
+            self.tab.zoom,
+            (frame["content_width"], frame["content_height"]),
+            (frame["scroll_x"], frame["scroll_y"]),
+        )
+
+    def _drag_scroll(self) -> None:
+        """Scroll as the thumb being dragged says."""
+        vertical, grab, at = self._drag
+        for bar in self._scroll_bars():
+            if bar.vertical != vertical:
+                continue
+            x, y = self._pointer
+            along = y - self._page_top() if vertical else x
+            wanted = bar.scroll_at(along - grab)
+            self._drag = vertical, grab, wanted
+            # From what was last asked for, as frames still on the way lag.
+            step = wanted - at
+            self.scroll_by(*((0.0, step) if vertical else (step, 0.0)))
+
+    def _press_bar(self) -> None:
+        """A press on a scroll bar: take its thumb, moving it under the
+        pointer first if the press missed it."""
+        x, y = self._pointer
+        y -= self._page_top()
+        for bar in self._scroll_bars():
+            if not bar.hit(x, y):
+                continue
+            along = y if bar.vertical else x
+            grab = along - bar.start
+            if not 0 <= grab < bar.length:
+                grab = bar.length / 2
+            # Where the page will be once what was asked for is done.
+            pending = self._scroll[1 if bar.vertical else 0]
+            self._drag = bar.vertical, grab, bar.scroll + pending
+            self._drag_scroll()
+            return
 
     def _find_place(self) -> tuple[int, int]:
         return max(0, self.window.width - _FIND_WIDTH - 8), self._page_top()
@@ -1445,7 +1543,17 @@ class WaylandBrowser:
     def _region(self) -> tuple[str | None, tuple[float, float]]:
         """What the pointer is over, and where in that document."""
         x, y = self._pointer
-        if self._edge(x, y) is not None:
+        edge = self._edge(x, y)
+        below = y - self._page_top()
+        on_bar = (
+            0 <= x < self.window.width
+            and y < self.window.height
+            and any(bar.hit(x, below) for bar in self._scroll_bars())
+        )
+        # Inside the window a scroll bar is not an edge; its shadow still is.
+        if edge is not None and not (
+            on_bar and edge in (ResizeEdge.RIGHT, ResizeEdge.BOTTOM)
+        ):
             return "edge", (x, y)
         if not (0 <= x < self.window.width and 0 <= y < self.window.height):
             return None, (x, y)
@@ -1470,6 +1578,8 @@ class WaylandBrowser:
             return "tabs", (x, y)
         if y < top:
             return "bar", (x, y - (top - BAR_HEIGHT) + _BAR_TOP)
+        if on_bar:
+            return "scrollbar", (x, below)
         frame = self.page_frame
         scroll_x = 0.0 if frame is None else frame["scroll_x"]
         scroll_y = 0.0 if frame is None else frame["scroll_y"]
@@ -1503,6 +1613,9 @@ class WaylandBrowser:
             self.display.seat.set_cursor(shape, scale=self.window.scale)
 
     def _move(self, *, entered: bool) -> None:
+        if self._drag is not None:
+            self._drag_scroll()
+            return
         pressed = self._pressed
         if pressed in ("page", "bar", "find"):
             # A drag: it goes on wherever the pointer is.
@@ -1521,7 +1634,7 @@ class WaylandBrowser:
         if region != "page" and self.hover_link is not None:
             self.hover_link = None
             self._update_status()
-        if region is None:
+        if region in (None, "scrollbar"):
             self._set_cursor("default", force=entered)
             return
         self._set_cursor(self._cursors[side], force=entered)
@@ -1557,6 +1670,7 @@ class WaylandBrowser:
 
     def _pointer_frame(self, frame: PointerFrame) -> None:
         if frame.left:
+            self._drag = None  # a held button keeps the pointer: it is gone
             self._hover_next.clear()
             if self.hover_link is not None:
                 self.hover_link = None
@@ -1601,7 +1715,7 @@ class WaylandBrowser:
         region, _ = self._region()
         if region == "list":
             self._scroll_popup(1 if delta[1] > 0 else -1)
-        elif region == "page":
+        elif region in ("page", "scrollbar"):
             if self._modifiers() & MOD_SHIFT and not delta[0]:
                 delta = [delta[1], 0.0]
             zoom = self.tab.zoom
@@ -1633,6 +1747,8 @@ class WaylandBrowser:
                 return
         if region == "help":
             self.close_popup()
+        elif region == "scrollbar":
+            self._press_bar()
         elif region == "page":
             self.focus_page()
             if self._modifiers() & MOD_CONTROL:
@@ -1680,6 +1796,9 @@ class WaylandBrowser:
 
     def _release(self) -> None:
         pressed, self._pressed = self._pressed, None
+        if self._drag is not None:
+            self._drag = None
+            return
         if pressed is None:
             return
         # Also when let go elsewhere, or a drag would not end. The page does

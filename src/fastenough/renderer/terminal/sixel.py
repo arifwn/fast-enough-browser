@@ -10,6 +10,8 @@ Terminal 1.22+, Konsole and mlterm.
 from __future__ import annotations
 
 import re
+import sys
+from collections import Counter
 
 from ..geometry import Rect
 from ..images import Image, scale_image
@@ -192,6 +194,47 @@ def _median_cut_palette(
     return sorted(palette_set)
 
 
+def _rgb(word: int) -> int:
+    """``0xRRGGBB`` of a pixel read as a native 32 bit word."""
+    r, g, b, _ = word.to_bytes(4, sys.byteorder)
+    return (r << 16) | (g << 8) | b
+
+
+def _dithered(plane: bytes, width: int, height: int, spread: int) -> bytes:
+    """``plane`` with the Bayer offset of each pixel added, clamped."""
+    out = bytearray(plane)
+    for y, row in enumerate(_BAYER_4X4):
+        for x, value in enumerate(row):
+            offset = round(((value + 0.5) / 16.0 - 0.5) * spread)
+            table = bytes(max(0, min(255, v + offset)) for v in range(256))
+            for start in range(y * width + x, height * width, 4 * width):
+                stop = start - x + width
+                out[start:stop:4] = plane[start:stop:4].translate(table)
+    return bytes(out)
+
+
+# Parts of a 15 bit key: the high byte holds red and the top of green.
+_HIGH_R = bytes((v >> 3) << 2 for v in range(256))
+_HIGH_G = bytes(v >> 6 for v in range(256))
+_LOW_G = bytes(((v >> 3) & 7) << 5 for v in range(256))
+_LOW_B = bytes(v >> 3 for v in range(256))
+
+
+def _keys(r: bytes, g: bytes, b: bytes) -> memoryview:
+    """``(r >> 3) << 10 | (g >> 3) << 5 | b >> 3`` of each pixel."""
+    count = len(r)
+
+    def joined(first: bytes, second: bytes) -> bytes:
+        both = int.from_bytes(first, "big") | int.from_bytes(second, "big")
+        return both.to_bytes(count, "big")
+
+    out = bytearray(2 * count)
+    low = 0 if sys.byteorder == "little" else 1
+    out[low::2] = joined(g.translate(_LOW_G), b.translate(_LOW_B))
+    out[1 - low :: 2] = joined(r.translate(_HIGH_R), g.translate(_HIGH_G))
+    return memoryview(out).cast("H")
+
+
 def _quantize_pixels(
     rgba: bytes,
     width: int,
@@ -206,12 +249,13 @@ def _quantize_pixels(
     a_plane = rgba[3::4]
     all_opaque = min(a_plane) >= 128
 
+    # The loops over pixels are the slow part of a full screen: an opaque image
+    # is counted and looked up a row of bytes at a time.
+    counted: Counter[int] = Counter()
     unique: set[int] = set()
     if all_opaque:
-        for i in range(n_pixels):
-            unique.add((r_plane[i] << 16) | (g_plane[i] << 8) | b_plane[i])
-            if len(unique) > colors:
-                break
+        counted = Counter(memoryview(rgba).cast("I"))
+        unique = {_rgb(word) for word in counted}
     else:
         for i in range(n_pixels):
             if a_plane[i] >= 128:
@@ -227,10 +271,8 @@ def _quantize_pixels(
             (r << 16) | (g << 8) | b: idx for idx, (r, g, b) in enumerate(palette)
         }
         if all_opaque:
-            indices = [
-                color_to_idx[(r_plane[i] << 16) | (g_plane[i] << 8) | b_plane[i]]
-                for i in range(n_pixels)
-            ]
+            by_word = {word: color_to_idx[_rgb(word)] for word in counted}
+            indices = list(map(by_word.__getitem__, memoryview(rgba).cast("I")))
         else:
             indices = [
                 color_to_idx[(r_plane[i] << 16) | (g_plane[i] << 8) | b_plane[i]]
@@ -242,19 +284,18 @@ def _quantize_pixels(
 
     hist: dict[int, list[int]] = {}
     if all_opaque:
-        for i in range(n_pixels):
-            r = r_plane[i]
-            g = g_plane[i]
-            b = b_plane[i]
+        for word, count in counted.items():
+            color = _rgb(word)
+            r, g, b = color >> 16, (color >> 8) & 0xFF, color & 0xFF
             key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)
             entry = hist.get(key)
             if entry is None:
-                hist[key] = [1, r, g, b]
+                hist[key] = [count, r * count, g * count, b * count]
             else:
-                entry[0] += 1
-                entry[1] += r
-                entry[2] += g
-                entry[3] += b
+                entry[0] += count
+                entry[1] += r * count
+                entry[2] += g * count
+                entry[3] += b * count
     else:
         for i in range(n_pixels):
             if a_plane[i] >= 128:
@@ -288,7 +329,18 @@ def _quantize_pixels(
         return idx
 
     indices = [-1] * n_pixels
-    if dither:
+    if all_opaque:
+        if dither:
+            spread = max(4, round(128.0 / (colors ** (1.0 / 3.0))))
+            planes = (
+                _dithered(plane, width, height, spread)
+                for plane in (r_plane, g_plane, b_plane)
+            )
+            r_plane, g_plane, b_plane = planes
+        keys = _keys(r_plane, g_plane, b_plane)
+        table = {key: _lookup_15bit(key) for key in set(keys)}
+        indices = list(map(table.__getitem__, keys))
+    elif dither:
         spread = max(4, round(128.0 / (colors ** (1.0 / 3.0))))
         bayer_offsets = tuple(
             tuple(round(((v + 0.5) / 16.0 - 0.5) * spread) for v in row)

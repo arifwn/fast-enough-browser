@@ -13,12 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The page driver selects text** (ADR 0047): press and drag, double and triple click, Shift+click, `select_all`, `selected_text`; the selection is drawn in pixel and cell frames.
 - **Select and copy in both browsers:** drag, double and triple click and Ctrl+A in the terminal browser and the Wayland window; Shift+click in the window. Ctrl+C and Ctrl+Shift+C (window) and `y` and Ctrl+Y (terminal) copy the selection when there is one. **Changed:** with a selection, `y` and Ctrl+Shift+C copy it instead of an address.
 - **Text fields have a selection:** Shift and Ctrl with the arrows, Home and End, drag, double and triple click; typing replaces it and `delete_selection` cuts it.
+- **A scroll bar in the Wayland window,** which can be dragged.
 
 ### Changed
 
 - What a style sheet names (backgrounds, fonts, `@import`) is fetched by the fetch threads, so a tab no longer waits for the network while it draws.
 - **A HiDPI or fractionally scaled window draws about as fast as an unscaled one** (times its pixels): text is rasterized at the device size instead of drawn small and resampled. A scrolled frame at scale 2 of a long page took 2 to 3 seconds and takes under 0.1.
 - **Scrolling moves the last frame** and paints only the strip that came into view, and the engine process sends only that: a step on a long page takes about 3 to 10 ms of engine time.
+- **Pixel mode and sixel in the terminal are faster:** a scrolled step with kitty on a long page took 0.8 s and takes about 0.03, and sixel encoding of a full screen went from 1.2 s to 0.5.
 
 ## [0.9.0] - 2026-12-26
 

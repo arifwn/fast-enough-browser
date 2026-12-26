@@ -53,6 +53,7 @@ def hostile(mode, **options):
         ("oversized", "invalid message"),
         ("big-blob", "a message of"),
         ("wrong-pixels", "pixels that do not match"),
+        ("unasked-move", "not asked for"),
         ("unknown-type", "unknown message type"),
         ("wrong-id", "a call that was not made"),
         ("wrong-method", "a call that was not made"),

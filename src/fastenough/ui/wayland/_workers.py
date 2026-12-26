@@ -455,7 +455,7 @@ class PageWorker(Worker):
         self._due = None if next_ms is None else self._clock + next_ms / 1000
         if step["changed"]:
             self._awaiting = True
-            self.deliver("on_page_patches", step["patches"])
+            self.deliver("on_page_patches", step["patches"], step.get("id"))
         else:
             self._measure(self._step_cost)
             self._next_step()
@@ -487,9 +487,18 @@ class PageWorker(Worker):
             self._events(self.navigator.load(request))
 
     def render(
-        self, width: int, height: int, scale: float, scroll: tuple[float, float]
+        self,
+        width: int,
+        height: int,
+        scale: float,
+        scroll: tuple[float, float],
+        base: int | None = None,
     ) -> None:
-        """A frame of the page, after scrolling by ``scroll``. Always answers."""
+        """A frame of the page, after scrolling by ``scroll``. Always answers.
+
+        ``base`` is the ``id`` of the frame the window holds, so that only what
+        differs from it need be sent.
+        """
         frame = None
         self.cancelled.clear()
         try:
@@ -501,7 +510,8 @@ class PageWorker(Worker):
                     self._painted = page, self._color_scheme
                 if scroll != (0, 0):
                     page.scroll_by(*scroll)
-                frame = page.frame_pixels(width, height, scale=scale)
+                frame = page.frame_pixels(width, height, scale=scale, base=base)
+                frame["base"] = base
         finally:
             self.deliver("on_page_frame", frame)
         # With this page on screen, the next one's engine can warm up.

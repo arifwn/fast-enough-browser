@@ -90,7 +90,7 @@ PAGES = {
 }
 
 MOVES = [(0, 40), (0, 40), (0, 3), (0, -17), (0, 131), (25, 0), (-9, 13), (0, 0.4)]
-SCALES = [1.0, 1.25, 1.5, 2.0]
+SCALES = [0.5, 0.67, 0.9, 1.0, 1.25, 1.5, 2.0]
 
 
 def session(body: str, **options) -> PageSession:
@@ -165,7 +165,7 @@ def test_a_moved_frame_is_a_full_paint(name, scale):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("scale", [1.0, 1.5, 2.0])
+@pytest.mark.parametrize("scale", [0.5, 0.67, 1.0, 1.5, 2.0])
 def test_a_moved_frame_with_system_fonts(scale):
     shell = Shell(session(PAGES["text"], fonts=SystemFontSource()), scale)
     shell.frame()
@@ -173,7 +173,7 @@ def test_a_moved_frame_with_system_fonts(scale):
         shell.scroll(dx, dy, f"step {number}")
 
 
-@pytest.mark.parametrize("scale", [1.0, 1.5, 2.0])
+@pytest.mark.parametrize("scale", [0.5, 0.67, 1.0, 1.5, 2.0])
 def test_focus_caret_and_found_words_move_along(scale):
     body = "<p>needle</p><input value=typed>" + PAGES["text"] + "<p>needle</p>"
     page = session(body)

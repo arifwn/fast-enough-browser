@@ -804,18 +804,29 @@ class Page:
             self._animation_cache[key] = found
         return found[1]
 
-    def _scaled(self, display_list: DisplayList, scale: float, *, keep: bool) -> list:
+    def _scaled(
+        self,
+        display_list: DisplayList,
+        scale: float,
+        *,
+        keep: bool,
+        tick: Callable[[], object] | None = None,
+    ) -> list:
         """``display_list`` in device pixels; the last whole one is kept."""
         found = self._scaled_list
         if found is not None and found[0] is display_list and found[1] == scale:
             return found[2]
-        commands = scale_commands(display_list, scale)
+        commands = scale_commands(display_list, scale, tick)
         if keep:
             self._scaled_list = display_list, scale, commands
         return commands
 
     def _culled(
-        self, display_list: DisplayList, clip: Rect, width: float
+        self,
+        display_list: DisplayList,
+        clip: Rect,
+        width: float,
+        tick: Callable[[], object] | None = None,
     ) -> DisplayList:
         """The commands of ``display_list`` that can draw inside ``clip``."""
         from .backends._animation import command_bounds, commands_in
@@ -834,7 +845,7 @@ class Page:
                     if isinstance(measurer, MatchingMeasurer)
                     else None
                 )
-                bounds = display_list, command_bounds(display_list, fonts)
+                bounds = display_list, command_bounds(display_list, fonts, tick)
                 self._bounds = bounds
             found = (display_list, commands_in(display_list, clip, bounds[1]))
             self._animation_cache[key] = found
@@ -1454,42 +1465,45 @@ class Page:
             raise ValueError(f"scale must be positive, got {scale!r}")
         width = target.width / scale
         dl = self.display_list(width=width)
-        if cull and clip is not None:
-            dl = self._culled(dl, clip, width)
-        offset = (scroll_x, scroll_y)
-        if scale != 1.0:
-            # Drawn in device pixels, from a whole one.
-            offset = (round(scroll_x * scale), round(scroll_y * scale))
-            commands = self._scaled(dl, scale, keep=not (cull and clip))
-            dl = DisplayList([*commands, *scale_commands(overlay, scale)])
+        with _work(self._reporter, "paint", self.url) as work:
+            tick = None if work is None else work.tick
+            if cull and clip is not None:
+                dl = self._culled(dl, clip, width, tick)
+            offset = (scroll_x, scroll_y)
+            if scale != 1.0:
+                # Drawn in device pixels, from a whole one.
+                offset = (round(scroll_x * scale), round(scroll_y * scale))
+                commands = self._scaled(dl, scale, keep=not (cull and clip), tick=tick)
+                dl = DisplayList([*commands, *scale_commands(overlay, scale)])
+                if clip is not None:
+                    clip = Rect(
+                        (clip.x - scroll_x) * scale + offset[0],
+                        (clip.y - scroll_y) * scale + offset[1],
+                        clip.width * scale,
+                        clip.height * scale,
+                    )
+            elif overlay:
+                dl = DisplayList([*dl, *overlay])
             if clip is not None:
-                clip = Rect(
-                    (clip.x - scroll_x) * scale + offset[0],
-                    (clip.y - scroll_y) * scale + offset[1],
-                    clip.width * scale,
-                    clip.height * scale,
+                white = (255, 255, 255, 255)
+                dl = DisplayList(
+                    [PushClip(clip), FillRect(clip, white), *dl, PopClip()]
                 )
-        elif overlay:
-            dl = DisplayList([*dl, *overlay])
-        if clip is not None:
-            white = (255, 255, 255, 255)
-            dl = DisplayList([PushClip(clip), FillRect(clip, white), *dl, PopClip()])
-        own_backend = getattr(type(target), "draw", None) is _raster_draw()
-        previous_fonts = None
-        measurer = self._effective_measurer(width, self.measurer)
-        if own_backend and isinstance(measurer, MatchingMeasurer):
-            previous_fonts = target._explicit_fonts
-            target._explicit_fonts = {
-                **measurer.font_mapping,
-                **(previous_fonts or {}),
-            }
-        try:
-            with _work(self._reporter, "paint", self.url) as work:
+            own_backend = getattr(type(target), "draw", None) is _raster_draw()
+            previous_fonts = None
+            measurer = self._effective_measurer(width, self.measurer)
+            if own_backend and isinstance(measurer, MatchingMeasurer):
+                previous_fonts = target._explicit_fonts
+                target._explicit_fonts = {
+                    **measurer.font_mapping,
+                    **(previous_fonts or {}),
+                }
+            try:
                 # Only our own ``draw`` can report steps.
                 if work is not None and own_backend:
                     target._draw(dl, offset, work)
                 else:
                     target.draw(dl, offset=offset)
-        finally:
-            if own_backend and isinstance(measurer, MatchingMeasurer):
-                target._explicit_fonts = previous_fonts
+            finally:
+                if own_backend and isinstance(measurer, MatchingMeasurer):
+                    target._explicit_fonts = previous_fonts

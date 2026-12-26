@@ -13,7 +13,7 @@ drawn with, so one scaled list serves every position.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 
 from ..display_list import (
@@ -101,7 +101,15 @@ class _Scale(_Map):
         return self.apply(cmd)
 
 
-def scale_commands(commands: Iterable, scale: float) -> list:
+def scale_commands(
+    commands: Iterable, scale: float, tick: Callable[[], object] | None = None
+) -> list:
     """``commands``, in page CSS pixels, in device pixels."""
     mapping = _Scale(Transform.scale(scale))
-    return [mapping.command(cmd) for cmd in commands]
+    if tick is None:
+        return [mapping.command(cmd) for cmd in commands]
+    scaled = []
+    for cmd in commands:
+        tick()
+        scaled.append(mapping.command(cmd))
+    return scaled

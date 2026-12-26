@@ -139,7 +139,7 @@ bulk travels as raw bytes, which cost about their own size.
 | Text that is not ASCII in the raw bytes, per message | 8 MiB |
 | Raw bytes, any call but the two frames | 16 MiB |
 | Raw bytes, `frame_cells` | 24 MiB |
-| Raw bytes, `frame_pixels` | 16 MiB and the pixels asked for (`max_height` for a full page); a moved frame ([ADR 0045](../adr/0045-scrolling.md)) holds no more, its rectangles lie in the frame and its bytes are exactly theirs |
+| Raw bytes, `frame_pixels` | 16 MiB and the pixels asked for (`max_height` for a full page); a moved frame ([ADR 0045](../adr/0045-scrolling.md)) holds no more, its rectangles lie in the frame and its bytes are exactly theirs; one that was not asked for with `base` ends the engine |
 | Raw bytes, `frame_cells(graphics=True)` and the most anything gets | 464 MiB |
 | Raw bytes, `advance_animations` | those of the last frame asked for |
 

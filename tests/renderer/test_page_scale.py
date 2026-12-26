@@ -102,3 +102,22 @@ def test_bitmap_text_at_a_fraction_keeps_hard_edges_and_the_layout():
         )
 
     assert abs(right_edge(other) - right_edge(one) * 1.25) <= 2
+
+
+@pytest.mark.parametrize("scale", [0.5, 0.67, 0.8])
+def test_bitmap_strokes_stay_below_scale_one(scale):
+    # Each stroke of an H is at least a device pixel, so the two stems and the
+    # bar are all there.
+    page = renderer.Page(dom.parse("<body style='margin:0'>H"))
+    target = renderer.RasterBackend(40, 40)
+    page.paint(target, scale=scale)
+    image = target.to_image()
+    dark = {
+        (i % image.width, i // image.width)
+        for i in range(image.width * image.height)
+        if image.rgba[i * 4] < 128
+    }
+    columns = sorted({x for x, _ in dark})
+    heights = [sum(x == column for x, _ in dark) for column in columns]
+    assert max(heights) >= 3  # a stem
+    assert len(columns) >= 3  # both stems and the bar between them

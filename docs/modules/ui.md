@@ -252,6 +252,7 @@ The window has a tab strip when two or more tabs are open, a controls bar (back,
 | F5, Ctrl+R | reload |
 | Escape | close the list or find bar, restore the address, or stop loading |
 | Wheel, touchpad | scroll; with Shift sideways |
+| Dragging a scroll bar, a press on its track | scroll |
 | Up, Down, Left, Right / Page Up, Page Down, Space, Shift+Space / Home, End | scroll |
 | Tab, Shift+Tab | focus the next or previous link or control |
 | Enter, Space, a click | follow, press, check, open the list, submit |
@@ -308,6 +309,10 @@ A tab costs one engine (the controls and the spare are the other two) and two th
 
 **Pixels.** Pages and controls are painted at the compositor's scale, fractional ones included, with the system's fonts. The window is composed from the frames into one buffer; only the changed rectangles are damaged, but the whole buffer is copied on each commit.
 
+**Scrolling** ([ADR 0045](../adr/0045-scrolling.md)). The window asks for a frame with the number of the one it holds, so a scroll brings only the strip that came into view and how far the rest moved; it moves the pixels of the frame it holds, composes the window from them as before and damages the page's area (all of its pixels moved). Wheel and touchpad events that arrive while a frame is being drawn are summed into the next one. A thin scroll bar (`ui/wayland/_scrollbar.py`) lies over the right edge of a page longer than the view, and one over the bottom of a wider one; its thumb can be dragged, and a press beside it brings it there. Inside the window it takes the pointer before the resize edge, which stays in the shadow outside.
+
+Measured through the shell's own handlers on a 1100x804 page frame, the median 40 px step from the scroll to the drawn window, on 2026-12-26 (before, then after): a generated page of 150 sections 52 ms and 8 ms at scale 1 (on the desktop's compositor), 3.4 s and 29 ms at scale 2 (a fake compositor); the English Wikipedia article on Python 234 ms and 30 ms, and 4 s and 65 ms.
+
 **Animations.** Animated GIF, WebP and APNG images play (`PageSession.advance_animations`, as in the terminal shell). The clock is on the shown tab's page thread (`PageWorker.animate`), never on the compositor's loop.
 
 - It runs while the frame on screen is the newest one: not while a frame is being rendered, is due or another page is on its way, not for a hidden tab, not while the window is `suspended`, and not when paused. A page with nothing moving in view takes one step after a frame, learns that (`next_ms` is `None`) and sets no timer. Starting again takes the time that passed, so a hidden tab resumes where it would be; after Pause it does not catch up.
@@ -340,7 +345,6 @@ Not done:
 - Dragging past the edge of the window does not scroll, and selected text cannot be dragged.
 - The primary selection (middle click paste), drag and drop, and handing the clipboard to a clipboard manager on exit (GNOME keeps copied text itself; elsewhere it may be gone once the window closes).
 - A paste arrives when the clipboard's owner has written it (at most 2 s); a key pressed before that, a Tab too, is applied first.
-- A scroll bar or any sign of the scroll position.
 - History and bookmark pages, settings. A tab cannot be dragged to another place.
 - D-Bus portals: no file chooser for file inputs, no opening of other applications, and the desktop's colour scheme and accent are not read. Nothing opens downloaded files.
 - Server-side decorations: the shell always draws its own frame.
@@ -433,4 +437,4 @@ The first version is a browser without JavaScript ([ADR 0043](../adr/0043-page-d
 - **Windows toolkit.** Deferred until the Windows shell is started ([ADR 0009](../adr/0009-platform-shells-extras-and-discovery.md)): plain `ctypes` Win32 (no dependency) or WinUI through the `winrt` packages, among others. Android likely needs its own approach (for example Kivy or BeeWare/Toga).
 - Settled by ADR 0043: the browser process runs one `selectors` loop and the engine work runs in the engine process; the page driver is `fastenough.driver`; the desktop shells' controls are HTML rendered by `fastenough`, while the terminal shell draws its own with the terminal layer.
 - **Terminal page colors.** A page's background colors can clash with the terminal's own theme (a dark terminal showing a white page). ADR 0012 allows full colors, foreground only, or none; which one is the default is open.
-- **Pixel mode scrolling.** Whether to re-send the whole viewport on scroll, keep a taller rendered image and move its placement (kitty can display part of an image), or combine both. It depends on how fast the rasterizer turns out to be.
+- **Pixel mode scrolling.** Each step re-sends the whole view. On a 120x40 terminal with 9x18 cells, a step of a long page takes about 25 ms with kitty (105 KiB written) and 0.5 s with sixel (mostly encoding); cell mode takes 16 ms. Keeping a taller image in kitty and moving its placement would cut the first.

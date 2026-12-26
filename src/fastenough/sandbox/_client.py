@@ -207,6 +207,7 @@ class EngineProcess:
         self._closed = False
         self._document = 0  # bytes of the page's URL and body that were sent
         self._frame_blob = _BLOB  # that of the last frame asked for
+        self._may_move = False  # the call gave the frame the caller holds
         self._reader = MessageReader(FROM_ENGINE, max_blob=_BLOB)
         environment = {
             name: os.environ[name]
@@ -271,6 +272,8 @@ class EngineProcess:
         """How many raw bytes the engine's next messages may hold."""
         kind = message["type"]
         base = _BLOB
+        if kind == "call":
+            self._may_move = message["args"].get("base") is not None
         if kind == "open":
             self._document = len(message["url"])
         elif kind == "body":
@@ -463,6 +466,15 @@ class EngineProcess:
             self._drain_log(self._process.stderr.fileno())
             if message["memory"]:
                 self.fail("the engine ran out of memory")
+            value = message["value"]
+            if (
+                message["method"] == "frame_pixels"
+                and value is not None
+                and "moved" in value
+                and not self._may_move
+            ):
+                # Whoever did not ask takes ``rgba`` for the whole frame.
+                self.fail("the engine sent part of a frame that was not asked for")
             return message
         if kind == "progress":
             return message

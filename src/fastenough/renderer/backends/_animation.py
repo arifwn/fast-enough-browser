@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from ..display_list import (
     DisplayList,
@@ -103,14 +103,20 @@ def image_regions(display_list: DisplayList) -> dict[Image, list[Rect | None]]:
 
 
 def command_bounds(
-    display_list: DisplayList, fonts: Mapping[str, VectorFont] | None = None
+    display_list: DisplayList,
+    fonts: Mapping[str, VectorFont] | None = None,
+    tick: Callable[[], object] | None = None,
 ) -> list[tuple[float, float, float, float] | None]:
     """For each command the page rectangle that holds all it draws, ``None``
     where it has to be kept. Worth keeping: text is measured for it."""
-    return [
-        _command_bounds(command, fonts) if type(command) in _DRAWING else None
-        for command in display_list
-    ]
+    bounds = []
+    for command in display_list:
+        if tick is not None:
+            tick()
+        bounds.append(
+            _command_bounds(command, fonts) if type(command) in _DRAWING else None
+        )
+    return bounds
 
 
 def commands_in(

@@ -60,7 +60,9 @@ old number and so gets a whole frame next; `advance_animations` numbers the
 frame again when it patches it, for the same reason. A `moved` answer is checked
 by the browser process: the rectangles lie in the frame, the move is smaller
 than it, and the bytes are exactly the rectangles'. It is never larger than a
-whole frame, so the byte limit of `frame_pixels` stands.
+whole frame, so the byte limit of `frame_pixels` stands. A `moved`
+answer to a call without `base` ends the engine, so a caller that takes
+`rgba` for the whole frame can rely on its size.
 
 Cell frames are unchanged: a scrolled one takes about 2 ms to make.
 

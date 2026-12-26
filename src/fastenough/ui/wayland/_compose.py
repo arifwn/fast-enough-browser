@@ -13,6 +13,8 @@ __all__ = ["Canvas"]
 _SHADOW = 90  # alpha of the shadow next to the window
 _OUTLINE = 70
 _INVERT = bytes(255 - value for value in range(256))
+# Each channel 55 % of the way to a mid grey.
+_SHADE = bytes(round(value * 0.45 + 120 * 0.55) for value in range(256))
 
 
 class Canvas:
@@ -149,6 +151,25 @@ class Canvas:
             piece = self.pixels[start:end]
             alphas = piece[3::4]
             piece = piece.translate(_INVERT)
+            piece[3::4] = alphas
+            self.pixels[start:end] = piece
+
+    def shade(self, x: int, y: int, width: int, height: int) -> None:
+        """Darken or lighten a rectangle towards grey: a scroll bar's thumb.
+        It shows on light pages and on dark ones."""
+        x0, x1 = max(x, self.left), min(x + width, self.right)
+        y0, y1 = max(y, self.top), min(y + height, self.bottom)
+        if self.clip is not None:
+            x0, x1 = max(x0, self.clip[0]), min(x1, self.clip[2])
+            y0, y1 = max(y0, self.clip[1]), min(y1, self.clip[3])
+        for row in range(y0, y1):
+            start = (row * self.width + x0) * 4
+            end = (row * self.width + x1) * 4
+            if start >= end:
+                continue
+            piece = self.pixels[start:end]
+            alphas = piece[3::4]
+            piece = piece.translate(_SHADE)
             piece[3::4] = alphas
             self.pixels[start:end] = piece
 

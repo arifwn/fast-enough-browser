@@ -13,6 +13,7 @@ from fastenough import dom, renderer
 from fastenough.renderer import terminal
 from fastenough.renderer.geometry import Rect
 from fastenough.renderer.images import Image, decode_png, encode_png
+from fastenough.renderer.terminal import sixel as _sixel
 
 
 def _img_2x2() -> Image:
@@ -476,3 +477,21 @@ def test_grid_to_terminal_protocols_and_layout() -> None:
         terminal.grid_to_terminal(grid, protocol="unknown")
     with pytest.raises(ValueError, match="cell_size"):
         terminal.grid_to_terminal(grid, protocol="kitty", cell_size=(0, 16))
+
+
+def test_sixel_row_at_a_time_helpers_match_a_pixel_loop():
+    width, height, spread = 7, 9, 20
+    r, g, b = (
+        bytes((i * step) % 256 for i in range(width * height)) for step in (3, 7, 41)
+    )
+    moved = _sixel._dithered(r, width, height, spread)
+    for y in range(height):
+        for x in range(width):
+            offset = round(
+                ((_sixel._BAYER_4X4[y % 4][x % 4] + 0.5) / 16 - 0.5) * spread
+            )
+            i = y * width + x
+            assert moved[i] == max(0, min(255, r[i] + offset))
+    assert list(_sixel._keys(r, g, b)) == [
+        (x >> 3) << 10 | (y >> 3) << 5 | z >> 3 for x, y, z in zip(r, g, b, strict=True)
+    ]

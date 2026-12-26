@@ -1323,16 +1323,18 @@ class RasterBackend:
                 if not spans:
                     continue
                 ry0 = by + _snap((r - top_rel) * scale * zoom)
-                ry1 = by + _snap((r + 1 - top_rel) * scale * zoom)
+                # Under a scale below 1 a stroke must not vanish.
+                ry1 = max(ry0 + 1, by + _snap((r + 1 - top_rel) * scale * zoom))
                 if ry1 <= cy0 or ry0 >= cy1:
                     continue
                 shear = ((top_rel - r) // 4) * scale if italic else 0
                 base = left + shear * zoom
                 for sx0, sx1 in spans:
+                    left_edge = _snap(base + sx0 * zoom)
                     self._fill_rect_clipped(
-                        bx + _snap(base + sx0 * zoom),
+                        bx + left_edge,
                         ry0,
-                        bx + _snap(base + sx1 * zoom),
+                        bx + max(left_edge + 1, _snap(base + sx1 * zoom)),
                         ry1,
                         cmd.color,
                         clip,
