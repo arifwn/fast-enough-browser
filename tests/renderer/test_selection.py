@@ -41,7 +41,23 @@ def test_rects_cover_part_of_a_line_and_stay_in_the_view():
     text = text_map("<p>abcdef</p>" + "<p>more</p>" * 100)
     _, (node, _), _ = text.at(0.0, 8.0)
     view = Rect(0.0, 0.0, 320.0, 32.0)
-    assert [r for r, _ in text.rects((node, 2), (node, 4), view)] == [
+    assert [r for r, *_ in text.rects((node, 2), (node, 4), view)] == [
         Rect(16.0, 0.0, 16.0, 16.0)
     ]
     assert len(text.rects(*text.everything(), view)) == 2
+
+
+def test_the_highlight_does_not_bring_covered_text_out():
+    page = Page(
+        dom.parse(
+            "<body style='margin:0;font:16px/20px monospace'>"
+            "<div style='position:absolute;top:6px;z-index:-1'>covered</div>"
+            "<div style='background:white'>shown</div>"
+        )
+    )
+    text = page.text_map(400)
+    display = page.display_list(400)
+    node = page.document.query_selector_all("div")[1].child_nodes[0]
+    rects = text.rects((node, 0), (node, 5), Rect(0, 0, 400, 100))
+    drawn = [c.text for c in text.overlay(rects, display) if hasattr(c, "text")]
+    assert drawn == ["shown"]

@@ -57,7 +57,7 @@ _BAR_TOP = TABS_HEIGHT
 _STATUS_TOP, _STATUS_HEIGHT = 84, 22
 _FIND_TOP, _FIND_WIDTH, _FIND_HEIGHT = 106, 360, 44
 _LIST_TOP, _LIST_WIDTH, _ITEM_HEIGHT, _ITEMS = 150, 320, 26, 12
-_HELP_TOP, _HELP_WIDTH, _HELP_HEIGHT = 436, 600, 300
+_HELP_TOP, _HELP_WIDTH, _HELP_HEIGHT = 436, 600, 320
 _ZOOM_IN = frozenset({"plus", "equal", "KP_Add"})
 _ZOOM_OUT = frozenset({"minus", "underscore", "KP_Subtract"})
 _SENTINEL = bytes((1, 2, 3))  # the document's background, around the bubble
@@ -69,6 +69,8 @@ _FAR = 1e9
 # Resize zones: this far inside the visible window and outside it.
 _GRAB_IN, _GRAB_OUT = 5, 8
 _DOUBLE_CLICK = 0.4
+# How far apart, in pixels, the presses of a double or triple click may be.
+_CLICK_SLOP = 4.0
 # A render that takes longer says so in the status bubble.
 _SLOW = 0.5
 _MESSAGE_TIME = 6.0
@@ -214,6 +216,8 @@ class WaylandBrowser:
         self._serial = 0  # of the last button press
         self._pressed: str | None = None
         self._empty_click = 0.0
+        # The last press on a document: when, where, on what and how many.
+        self._click: tuple[float, float, float, str, int] = (0.0, 0.0, 0.0, "", 0)
         self._cursor = ""
         self._cursors = {"page": "default", "bar": "default"}
         self._hovering: set[str] = set()  # workers with a move under way
@@ -686,8 +690,11 @@ class WaylandBrowser:
             return
         shown = tab is self.tab
         if tag == "hover":
+            if reaction is not None and reaction["changed"]:
+                tab.dirty = True  # a drag moved the selection
             if shown:
                 self._hovered("page", reaction)
+            self._pump()
             return
         if reaction is None:
             return
@@ -713,12 +720,17 @@ class WaylandBrowser:
             self.copying.answer(reaction, tag)
             return
         if tag == "hover":
+            if reaction is not None and reaction["changed"]:
+                self._bar_dirty = True
+                self._unmark(reaction)
             self._hovered("bar", reaction)
+            self._pump()
             return
         if reaction is None:
             return
         if reaction["changed"]:
             self._bar_dirty = True
+        self._unmark(reaction)
         focus = reaction["focus"]
         value = None if focus is None else focus["value"]
         kind = tag[0] if isinstance(tag, tuple) else tag
@@ -1464,12 +1476,39 @@ class WaylandBrowser:
         zoom = self.tab.zoom
         return "page", (scroll_x + x / zoom, scroll_y + (y - top) / zoom)
 
+    def _point_in(self, side: str) -> tuple[float, float]:
+        """The pointer in the coordinates of the page (``side`` "page", kept
+        inside its view) or of the controls region the drag began in."""
+        x, y = self._pointer
+        if side == "page":
+            top = self._page_top()
+            x = max(0.0, min(x, self.window.width - 1.0))
+            y = max(top, min(y, self.window.height - 1.0))
+            frame = self.page_frame
+            zoom = self.tab.zoom
+            return (
+                (0.0 if frame is None else frame["scroll_x"]) + x / zoom,
+                (0.0 if frame is None else frame["scroll_y"]) + (y - top) / zoom,
+            )
+        if side == "find":
+            left, top = self._find_place()
+            return x - left, y - top + _FIND_TOP
+        if side == "bar":
+            return x, y - (self._page_top() - BAR_HEIGHT) + _BAR_TOP
+        return x, y
+
     def _set_cursor(self, shape: str, *, force: bool = False) -> None:
         if force or shape != self._cursor:
             self._cursor = shape
             self.display.seat.set_cursor(shape, scale=self.window.scale)
 
     def _move(self, *, entered: bool) -> None:
+        pressed = self._pressed
+        if pressed in ("page", "bar", "find"):
+            # A drag: it goes on wherever the pointer is.
+            side = "page" if pressed == "page" else "bar"
+            self._hover(side, self._point_in(pressed))
+            return
         region, point = self._region()
         if region == "edge":
             edge = self._edge(*self._pointer)
@@ -1601,10 +1640,31 @@ class WaylandBrowser:
                 worker = self.page_worker
                 worker.post(worker.open_link, *point, True)
             else:
-                self._page("pointer_down", *point)
+                self._page("pointer_down", *point, **self._press_options(region))
         elif region is not None:
             tag = ("down", region)
-            self._controls("pointer_down", *point, tag=tag)
+            self._controls(
+                "pointer_down", *point, tag=tag, **self._press_options(region)
+            )
+
+    def _press_options(self, region: str) -> dict[str, Any]:
+        """``count`` and ``shift`` of a press on the page or the controls."""
+        now, (x, y) = self.loop.time(), self._pointer
+        then, last_x, last_y, where, count = self._click
+        again = (
+            where == region
+            and now - then < _DOUBLE_CLICK
+            and abs(x - last_x) <= _CLICK_SLOP
+            and abs(y - last_y) <= _CLICK_SLOP
+        )
+        count = count % 3 + 1 if again else 1
+        self._click = (now, x, y, region, count)
+        options: dict[str, Any] = {}
+        if count > 1:
+            options["count"] = count
+        if self._modifiers() & MOD_SHIFT:
+            options["shift"] = True
+        return options
 
     def _middle_press(self) -> None:
         region, point = self._region()
@@ -1620,14 +1680,16 @@ class WaylandBrowser:
 
     def _release(self) -> None:
         pressed, self._pressed = self._pressed, None
-        region, point = self._region()
         if pressed is None:
             return
+        # Also when let go elsewhere, or a drag would not end. The page does
+        # nothing where the press was on something else.
         if pressed == "page":
-            if region == "page":
-                self._page("pointer_up", *point)
-        elif region == pressed:
-            self._controls("pointer_up", *point)
+            self._page("pointer_up", *self._point_in("page"))
+        elif pressed in ("bar", "find", "tabs"):
+            self._controls("pointer_up", *self._point_in(pressed))
+        elif self._region()[0] == pressed:
+            self._controls("pointer_up", *self._region()[1])
 
     def _bar_pressed(self, region: str, focus: dict[str, Any] | None) -> None:
         """What the press on the controls landed on: move the window if it was
@@ -1685,15 +1747,25 @@ class WaylandBrowser:
         self._pump()
 
     def _select(self, element: str, on: bool) -> None:
-        """Show a field as selected: the driver has no text selection, so the
-        whole field is marked and the next text replaces it."""
+        """Show a whole field as selected, without selecting it in the driver:
+        it is marked, and the next text replaces it."""
         self._select_all = on
         self._set(element, "data-selected", "" if on else None)
+        if on:
+            # A part selected by dragging is not to be copied for the whole.
+            self._controls("clear_selection")
 
-    def _controls(self, method: str, *args: Any, tag: Any = None) -> None:
+    def _unmark(self, reaction: dict[str, Any]) -> None:
+        """Real selection in a bar's field ends the mark of the whole field."""
+        if self._select_all and reaction["selection"] and self.focus != "page":
+            self._select("address" if self.focus == "address" else "query", False)
+
+    def _controls(
+        self, method: str, *args: Any, tag: Any = None, **kwargs: Any
+    ) -> None:
         self._flush()
         worker = self.controls_worker
-        worker.post(worker.input, method, args, {}, tag)
+        worker.post(worker.input, method, args, kwargs, tag)
 
     def _page(self, method: str, *args: Any, tag: Any = None, **kwargs: Any) -> None:
         worker = self.page_worker
@@ -1713,6 +1785,9 @@ class WaylandBrowser:
             return
         if self._shortcut(name, control, alt):
             return
+        if control and not alt and not shift and name.lower() == "a":
+            self._select_everything()
+            return
         if name == "Escape":
             self._escape()
         elif self.help_open:
@@ -1720,9 +1795,21 @@ class WaylandBrowser:
         elif self.popup is not None:
             self._popup_key(name)
         elif self.focus == "page":
-            self._page_key(name, text, shift)
+            self._page_key(name, text, shift, control)
         else:
-            self._field_key(name, text, shift)
+            self._field_key(name, text, shift, control)
+
+    def _select_everything(self) -> None:
+        """Ctrl+A: all of the field or bar with the focus, or else of the page."""
+        if self.popup is not None or self.help_open:
+            return
+        if self.focus == "page":
+            self._page("select_all")
+        else:
+            self._select("address" if self.focus == "address" else "query", True)
+            self._damage = None
+            self._schedule_draw()
+            self._pump()
 
     def copy_text(self, text: str) -> None:
         """Copy ``text`` to the clipboard and say so."""
@@ -1829,7 +1916,9 @@ class WaylandBrowser:
         elif name in ("Tab", "ISO_Left_Tab"):
             self.close_popup()
 
-    def _field_key(self, name: str, text: str, shift: bool) -> None:
+    def _field_key(
+        self, name: str, text: str, shift: bool, control: bool = False
+    ) -> None:
         """A key for the address or the find bar."""
         element = "address" if self.focus == "address" else "query"
         key = _DRIVER_KEYS.get(name)
@@ -1846,7 +1935,10 @@ class WaylandBrowser:
                 if key in ("Backspace", "Delete"):
                     self._set(element, "#value", "", force=True)
                     key = "End"
-            self._controls("key", key, tag=("edit", self.tab, element))
+            options = {"shift": True} if shift else {}
+            if control:
+                options["word"] = True
+            self._controls("key", key, tag=("edit", self.tab, element), **options)
         elif text:
             if self._select_all:
                 self._select(element, False)
@@ -1854,14 +1946,18 @@ class WaylandBrowser:
             self._controls("text", text, tag=("edit", self.tab, element))
         self._pump()
 
-    def _page_key(self, name: str, text: str, shift: bool) -> None:
+    def _page_key(
+        self, name: str, text: str, shift: bool, control: bool = False
+    ) -> None:
         if name in ("Tab", "ISO_Left_Tab"):
             method = "focus_previous" if shift or name != "Tab" else "focus_next"
             self._page(method)
         elif name in ("Prior", "Next"):
             self._scroll_key(name, shift)
         elif name in _DRIVER_KEYS:
-            self._page("key", _DRIVER_KEYS[name], shift=shift, tag=(name, shift))
+            options = {"word": True} if control else {}
+            key = _DRIVER_KEYS[name]
+            self._page("key", key, shift=shift, tag=(name, shift), **options)
         elif name == "space":
             # Into a field, on a button, or else down the page.
             self._page("text", " ", tag=(name, shift))

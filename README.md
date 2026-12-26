@@ -33,6 +33,8 @@ It needs Python 3.11 or newer (every CPython version the Python Software Foundat
 | `/`, `n` | find in the page |
 | `p` | show the page as real pixels (kitty, iTerm2, WezTerm, foot, other sixel terminals) |
 | `d` | light or dark |
+| drag, double or triple click, Ctrl+A | select text (a word, a paragraph, everything) |
+| `y` / `Y` | copy the selection, else the link's address, else the page's / the page's address |
 | `D` | downloads: progress, `p` pause or resume, cancel, retry, copy the path |
 | `?` | every key |
 | `q` | quit |
@@ -66,7 +68,7 @@ fastenough page.html
 fastenough --no-sandbox https://news.ycombinator.com/
 ```
 
-`fastenough` (or the shorter `fbrowse`) opens a browser without JavaScript in the terminal: links, forms, history, find, colours and images (real ones with the kitty, iTerm2 or sixel protocols). `g` edits the address, Tab moves between links, Enter follows, Backspace goes back, `q` quits and `?` lists every key. `y` copies a link's address through the terminal (`OSC 52`), text can be pasted into the bars and fields, and Shift+drag selects with the mouse. On Linux pages run in a locked engine process, as with `--dump` below; elsewhere web pages need `--no-sandbox` and then run unprotected. It is slow on large pages. A file it cannot show, or a `download` link, goes to your downloads folder while you keep browsing; nothing is overwritten or opened.
+`fastenough` (or the shorter `fbrowse`) opens a browser without JavaScript in the terminal: links, forms, history, find, colours and images (real ones with the kitty, iTerm2 or sixel protocols). `g` edits the address, Tab moves between links, Enter follows, Backspace goes back, `q` quits and `?` lists every key. `y` copies the selected text or a link's address through the terminal (`OSC 52`), text can be pasted into the bars and fields, and Shift+drag still selects with the terminal itself. On Linux pages run in a locked engine process, as with `--dump` below; elsewhere web pages need `--no-sandbox` and then run unprotected. It is slow on large pages. A file it cannot show, or a `download` link, goes to your downloads folder while you keep browsing; nothing is overwritten or opened.
 
 ### More on `--dump` and `--screenshot`
 
@@ -391,7 +393,7 @@ Or from a checkout: `python tools/render.py https://example.com/ --png page.png 
 - Text shaping (Arabic joining, Indic reordering), bidirectional text, variable CFF2 fonts, WOFF2 and colour emoji
 - Painting of `filter` and `mask` (icons drawn with `mask-image` show as plain boxes), and 3D transforms
 - Grid `subgrid`, vertical writing modes, fragmentation (paged output)
-- A full desktop browser: the Wayland window (`--shell wayland`) has no bookmarks or text selection, and there is no X11, macOS or Windows window
+- A full desktop browser: the Wayland window (`--shell wayland`) has no bookmarks or primary selection, and there is no X11, macOS or Windows window
 - JavaScript engine (`js`). The parser already has the hooks one needs: `dom.Parser(host=...)` stops at scripts, and `Document.write` works from them. DOM events and `MutationObserver` are there too.
 - Keeping cookies or the cache on disk
 - A sandbox on macOS and Windows, and one engine process per site (today it is one per page). Calling the library directly runs the engine inside your process, so treat pages you do not trust with care, or use `fastenough.sandbox.SandboxPages`. Text output is safe to print to a terminal since 0.4.0

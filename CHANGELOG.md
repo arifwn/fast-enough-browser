@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The terminal browser and the Wayland window show a page before its images have arrived** (ADR 0046). The first paint waits for the document and its blocking style sheets; images, background images and web fonts fill in as they come, keeping scroll position, focus, typed text and find. `Navigator(progressive=True)` with `changed` and `loaded` events and `navigating`; `Page.resources_arrived`, `Page.pending_sheets`, `Page.set_viewport`; a loader may raise `ResourcePending`. `--dump` and `--screenshot` still wait for everything.
 - **The page driver selects text** (ADR 0047): press and drag, double and triple click, Shift+click, `select_all`, `selected_text`; the selection is drawn in pixel and cell frames.
+- **Select and copy in both browsers:** drag, double and triple click and Ctrl+A in the terminal browser and the Wayland window; Shift+click in the window. Ctrl+C and Ctrl+Shift+C (window) and `y` and Ctrl+Y (terminal) copy the selection when there is one. **Changed:** with a selection, `y` and Ctrl+Shift+C copy it instead of an address.
 - **Text fields have a selection:** Shift and Ctrl with the arrows, Home and End, drag, double and triple click; typing replaces it and `delete_selection` cuts it.
 
 ### Changed

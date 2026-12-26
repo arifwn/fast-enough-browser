@@ -10,7 +10,7 @@ never takes what was typed after it. A copy's answer comes back to
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from .._text import clean_text, one_line
@@ -26,9 +26,11 @@ __all__ = ["Copying", "Want"]
 class Want:
     """A copy or cut under way: the tag its field comes back with."""
 
-    action: str  # "copy" or "cut"
+    action: str  # "copy", "cut", or "address" (the selection, else the address)
     serial: int = 0  # of the key
     clears: bool = False  # the field may be cleared once it is read
+    selected: str = ""  # the selected text, read with the field
+    url: str = ""  # what "address" copies without a selection
 
 
 class Copying:
@@ -44,7 +46,11 @@ class Copying:
         if alt:
             return False
         if control and shift and letter == "c":
-            self.copy(browser.url)  # from anywhere, an open list too
+            # From anywhere, an open list too.
+            if browser.popup is not None:
+                self.copy(browser.url)
+            else:
+                self._take("address")
         elif browser.popup is not None:
             return False
         elif control and not shift and letter in ("c", "x"):
@@ -100,19 +106,25 @@ class Copying:
         if clears and target != "page":
             # The next letter is typed into the emptied field, not over it.
             browser._select("address" if target == "address" else "query", False)
-        want = Want(action, serial or 0, clears)
+        want = Want(action, serial or 0, clears, url=browser.url)
         tab = browser.tab
         answer = "on_page_reaction" if target == "page" else "on_controls_reaction"
 
         def take(worker: Any, page: Any) -> None:
             reaction = None if page is None else page.update_elements([])
-            worker.deliver(answer, reaction, want)
+            selected = ""
+            if reaction is not None and reaction["selection"]:
+                selected = page.selected_text()
+            worker.deliver(answer, reaction, replace(want, selected=selected))
             focus = None if reaction is None else reaction["focus"]
-            if want.clears and _can_cut(focus):
+            # A selection is cut alone, else the whole field.
+            part = bool(selected) and focus is not None and focus["value"] is not None
+            if want.clears and (_fits(selected) if part else _can_cut(focus)):
                 # An "edit" makes an emptied find bar search again.
                 field = "address" if target == "address" else "query"
                 tag = None if target == "page" else ("edit", tab, field)
-                worker.input("clear_field", (), {}, tag)
+                method = "delete_selection" if part else "clear_field"
+                worker.input(method, (), {}, tag)
 
         self._job(target, take)
 
@@ -158,7 +170,13 @@ class Copying:
     def answer(self, reaction: dict[str, Any] | None, want: Want) -> None:
         """The focused field or link, to be copied."""
         focus = None if reaction is None else reaction["focus"]
-        if want.action == "copy" and focus is not None and focus["link"]:
+        field = focus is not None and focus["value"] is not None
+        if want.selected and (want.action != "cut" or field):
+            # A no-break space is copied as a space, as in Chrome.
+            self.copy(want.selected.replace("\xa0", " "), serial=want.serial)
+        elif want.action == "address":
+            self.copy(want.url, serial=want.serial)
+        elif want.action == "copy" and focus is not None and focus["link"]:
             self.copy(focus["link"], "Copied link address", want.serial)
         elif focus is None or focus["value"] is None or focus["type"] == "password":
             self.browser.say("Nothing to copy")
@@ -170,5 +188,10 @@ def _can_cut(focus: dict[str, Any] | None) -> bool:
     """Whether all of the focused field's value will be on the clipboard."""
     if focus is None or focus["value"] is None or focus["type"] == "password":
         return False
-    text = clean_text(focus["value"])
+    return _fits(focus["value"])
+
+
+def _fits(text: str) -> bool:
+    """Whether all of ``text`` will be on the clipboard."""
+    text = clean_text(text)
     return bool(text) and len(text.encode("utf-8", "replace")) <= MAX_CLIPBOARD

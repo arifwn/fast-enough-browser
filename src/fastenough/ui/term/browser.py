@@ -87,9 +87,10 @@ HELP = (
     "  Escape          end the search",
     "",
     "Copy and paste",
-    "  y               copy the link's address, or else the page's",
-    "  Y               copy the page's address",
-    "  Ctrl+Y          copy the text of the focused field",
+    "  y               copy the selection, or a link's or the page's address",
+    "  Y, Ctrl+Y       copy the page's address, or the field's text",
+    "  drag, Ctrl+A    select text; double and triple click too",
+    "  Shift+arrows    select in a field (Ctrl: by words)",
     "  Shift+drag      select text with the terminal",
     "",
     "Other",
@@ -136,6 +137,10 @@ _WORKS = {
     "fetch": "loading",
 }
 _WHEEL_ROWS = 3
+# How long after a click a press on the same cell is a double or triple click.
+_DOUBLE_CLICK = 0.4
+# Keys that in a text field go by words with Ctrl.
+_WORD_KEYS = frozenset({"left", "right", "home", "end", "backspace", "delete"})
 # How often long engine work repaints the status line and looks for Stop.
 _POLL = 0.1
 # The shortest time between two steps of the animations.
@@ -262,6 +267,10 @@ class TerminalBrowser:
         self._pointer: tuple[int, int] = (-1, -1)
         self._anchor = (2, 4)
         self._dragging = False
+        # The button is down on the page, so moving it selects.
+        self._selecting = False
+        # The last press on the page: when, at which cell, and how many.
+        self._click: tuple[float, tuple[int, int], int] = (0.0, (-1, -1), 0)
         # A press on a bar was used: its release is not the page's.
         self._swallow = False
         self._frame: Frame | None = None
@@ -1620,6 +1629,12 @@ class TerminalBrowser:
                     self.tab.message = "press q to quit"
             elif name == "y":
                 self._copy_field()
+            elif name == "a":
+                if self.page is not None:
+                    self.tab.message = ""
+                    self._react(self.page.select_all)
+            elif self._typing() and name in _WORD_KEYS:
+                self._in_field(event)
             elif name == "enter":
                 focus = self.tab.focus
                 if focus is not None and focus["link"] is not None:
@@ -1667,7 +1682,12 @@ class TerminalBrowser:
         }
         if name in keys:
             self.tab.message = ""
-            self._react(self.page.key, keys[name])
+            options = {}
+            if event.modifiers & Modifiers.SHIFT:
+                options["shift"] = True
+            if event.modifiers & Modifiers.CTRL:
+                options["word"] = True
+            self._react(self.page.key, keys[name], **options)
         elif name == "pageup":
             self._scroll_rows(-self._page_step())
         elif name == "pagedown":
@@ -1700,8 +1720,12 @@ class TerminalBrowser:
         elif name in ("]", "["):
             self._next_tab(1 if name == "]" else -1)
         elif name in ("y", "Y"):
-            link = None if name == "Y" or shift else self._link()
-            if link is None:
+            page_only = name == "Y" or shift
+            selected = "" if page_only else self._selected_text()
+            link = None if page_only else self._link()
+            if selected:
+                self._copy(selected, "the selection")
+            elif link is None:
                 self._copy(self.tab.location, "the page's address")
             else:
                 self._copy(link, "the link's address")
@@ -1754,7 +1778,19 @@ class TerminalBrowser:
         elif focus["type"] == "password":
             self.tab.message = "a password is not copied"
         else:
-            self._copy(focus["value"], "the field's text")
+            selected = self._selected_text()
+            if selected:
+                self._copy(selected, "the selection")
+            else:
+                self._copy(focus["value"], "the field's text")
+
+    def _selected_text(self) -> str:
+        """The selected text of the page or the focused field, or ``""``."""
+        if self.page is None or self.tab.data is None:
+            return ""
+        text = self._work(self.tab, self.page.selected_text)
+        # A no-break space is copied as a space, as in Chrome.
+        return "" if not text else text.replace("\xa0", " ")
 
     def _copy(self, text: str, what: str) -> None:
         text = clean_text(text)
@@ -1851,6 +1887,9 @@ class TerminalBrowser:
         if self._swallow and event.action == "release":
             self._swallow = False
             return
+        if self._selecting and event.action in ("move", "release"):
+            self._select_to(event, rows, columns)
+            return
         if event.action == "press":
             self._swallow = event.row < self.page_top
         if 0 < event.row < self.page_top:
@@ -1895,7 +1934,9 @@ class TerminalBrowser:
                 return
             self._anchor = (event.row, event.column)
             x, y, cells = self._point(event)
-            self._react(self.page.pointer_down, x, y, cells=cells)
+            options = self._press_options(event)
+            self._react(self.page.pointer_down, x, y, cells=cells, **options)
+            self._selecting = self.popup is None
         elif event.action == "release" and event.button == "left" and not on_bar:
             x, y, cells = self._point(event)
             self._react(self.page.pointer_up, x, y, cells=cells)
@@ -1904,6 +1945,39 @@ class TerminalBrowser:
             x, y, cells = self._point(event)
             reaction = self._work(self.tab, self.page.pointer_move, x, y, cells=cells)
             self.tab.hover = None if reaction is None else reaction["hover_link"]
+
+    def _press_options(self, event: MouseEvent) -> dict[str, Any]:
+        """``count`` and ``shift`` of a press on the page."""
+        now, cell = time.monotonic(), (event.row, event.column)
+        then, last, count = self._click
+        again = cell == last and now - then < _DOUBLE_CLICK
+        count = count % 3 + 1 if again else 1
+        self._click = (now, cell, count)
+        options: dict[str, Any] = {}
+        if count > 1:
+            options["count"] = count
+        # Most terminals keep Shift for their own selection and send nothing.
+        if event.modifiers & Modifiers.SHIFT:
+            options["shift"] = True
+        return options
+
+    def _select_to(self, event: MouseEvent, rows: int, columns: int) -> None:
+        """A move or the release after a press on the page, wherever it is."""
+        # Letting go outside the window may send no release, only a plain move.
+        held = event.action == "move" and event.button == "left"
+        self._selecting = held
+        if self.page is None or self.tab.data is None:
+            return
+        cell = (event.row, event.column)
+        if held and cell == self._pointer:
+            return
+        self._pointer = cell
+        row = max(self.page_top, min(event.row, self.page_top + rows - 1))
+        column = max(0, min(event.column, columns - 1))
+        x, y, cells = self._point(replace(event, row=row, column=column))
+        method = self.page.pointer_move if held else self.page.pointer_up
+        self.tab.hover = None
+        self._react(method, x, y, cells=cells)
 
     def _click_bar(self, column: int) -> None:
         bar = self._bar

@@ -486,24 +486,26 @@ class TextMap:
         return cached[1], cached[2]
 
     def overlay(
-        self, rects: list[tuple[Rect, Any]], commands: DisplayList
+        self, rects: list[tuple[Rect, Any, float | None]], commands: DisplayList
     ) -> list[DisplayCommand]:
         """What draws the selection of ``rects`` (as :meth:`rects` gives them)
         over the page's own ``commands``.
 
         The background goes over what was painted, so the text is drawn again
-        on it. Where it cannot be drawn again, as under a transform, the
-        background is see-through instead.
+        on it: only the text on the baselines of the selected text, or else
+        text that something else covers would show in the highlight. A rect
+        without a baseline takes all its text. Where it cannot be drawn again,
+        as under a transform, the background is see-through instead.
         """
         if not rects:
             return []
         heights, lines = self._text_lines(commands)
         result: list[DisplayCommand] = []
-        merged: list[tuple[Rect, _Color, _Color | None]] = []
-        for rect, element in rects:
+        merged: list[tuple[Rect, _Color, _Color | None, set[float | None]]] = []
+        for rect, element, baseline in rects:
             background, color = self.colors(element)
             if merged:
-                last, last_background, last_color = merged[-1]
+                last, last_background, last_color, baselines = merged[-1]
                 if (
                     (rect.y, rect.height) == (last.y, last.height)
                     and -0.5 <= rect.x - last.right <= 0.5
@@ -513,18 +515,25 @@ class TextMap:
                         Rect(last.x, last.y, rect.right - last.x, last.height),
                         background,
                         color,
+                        baselines,
                     )
+                    baselines.add(baseline)
                     continue
-            merged.append((rect, background, color))
-        for rect, background, color in merged:
+            merged.append((rect, background, color, {baseline}))
+        for rect, background, color, baselines in merged:
             found = []
             for index in range(
                 bisect_left(heights, rect.y), bisect_right(heights, rect.bottom)
             ):
                 number, command = lines[index]
-                start = (
-                    command.origin if command.__class__ is DrawText else command.start
-                )
+                if command.__class__ is DrawText:
+                    start = command.origin
+                    if None not in baselines and not any(
+                        abs(start.y - y) < 0.01 for y in baselines if y is not None
+                    ):
+                        continue
+                else:
+                    start = command.start
                 if start.x < rect.right:
                     found.append((number, command))
             if not found:
@@ -543,9 +552,10 @@ class TextMap:
 
     def rects(
         self, start: Position, end: Position, view: Rect
-    ) -> list[tuple[Rect, Any]]:
+    ) -> list[tuple[Rect, Any, float]]:
         """The rectangles of page coordinates that show the range, in ``view``
-        only, each with the element whose text it covers."""
+        only, each with the element whose text it covers and that text's
+        baseline."""
         a, b = self.key(start), self.key(end)
         if a is None or b is None or not a < b:
             return []
@@ -583,7 +593,7 @@ class TextMap:
                 if rect is None:
                     continue
             if rect.width > 0 and rect.height > 0:
-                found.append((rect, piece.node.parent_element))
+                found.append((rect, piece.node.parent_element, piece.fragment.baseline))
         return found
 
 

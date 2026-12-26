@@ -163,8 +163,11 @@ Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `fasteno
 | Tab, Shift+Tab | focus the next or previous link or control |
 | Enter, Space, a click | follow, press, check, open the list, submit |
 | `/`, then `n`, `N`; Escape ends it | find in the page |
-| `y` / `Y` | copy the hovered or focused link's address, or else the page's / the page's address |
-| Ctrl+Y | copy the text of the focused field |
+| a drag, a double or triple click | select text in the page or a field (a word, a paragraph or line) |
+| Ctrl+A | select all of the focused field, or else of the page |
+| Shift+arrows, Shift+Home, Shift+End, with Ctrl by words | select in a focused field |
+| `y` / `Y` | copy the selection, or else the hovered or focused link's address, or else the page's / always the page's address |
+| Ctrl+Y | copy the selection in the focused field, or else its text |
 | Shift+drag | select text with the terminal |
 | `p` | text or pixels, where the terminal shows images |
 | `d` | switch between the light and dark color scheme, for this page and the following ones, without loading again |
@@ -224,6 +227,8 @@ Quitting while a download runs (`q`, the menu, closing the last tab) says so and
 - **Long loads.** Fetches run on the navigator's threads. Parsing, styling and layout still run in the shell's process, so the loop cannot turn meanwhile: the page's progress callback repaints the status line and reads the terminal, and Escape, Ctrl+C or `q` raise `ProgressCancelled` there (at most every 0.1 s, at the engine's next report). A frame stopped this way is not tried again until something asks for it. This changes when the navigator drives the engine process asynchronously.
 - `_pages()` in `ui/shells/terminal.py` is the one place that chooses where pages run; `TerminalBrowser` takes the factory with the reason pages are refused, or `None`.
 
+**Selecting.** A press on the page or a field and a move with the button held select, as in a desktop browser; letting go anywhere ends the drag, on the bar too, where nothing is pressed by it. Presses on the same cell within 0.4 s count as double and triple clicks. Terminals keep Shift+drag and Shift+click for their own selection and send the program nothing, so there is no Shift+click in this shell. `y` copies what is selected before anything else, so that one key copies what is highlighted; the status line says which it took, and `Y` always means the address. Ctrl+C keeps its meaning (stop).
+
 **Copying** writes `OSC 52` (`Screen.copy`), so it also works over ssh. The text is at most 100 KB of UTF-8 and has no control characters but newlines and tabs. A password field is not copied. The terminal does not answer, so the status bar says "copied" even where the terminal does not obey: some terminals ignore the sequence, ask first or need it enabled (xterm: `disallowedWindowOps`). On the Linux console, with `TERM=dumb` or without a terminal nothing is written and the status bar says so.
 
 **tmux** (checked with 3.8) drops a program's `OSC 52` by default: `set-clipboard` is `external`, and only `on` accepts it. Its passthrough wrapper is dropped too unless `allow-passthrough` is `on`. With `TMUX` set both forms are written, so either option is enough (`set -s set-clipboard on`, the better one, or `set -g allow-passthrough on`). GNU screen is not handled.
@@ -256,9 +261,12 @@ The window has a tab strip when two or more tabs are open, a controls bar (back,
 | Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+Page Down, Ctrl+Page Up | the next and the previous tab |
 | Alt+1 to Alt+9, Ctrl+1 to Ctrl+9 | that tab, 9 being the last |
 | Middle click or Ctrl+click on a link | open it in a background tab (a download link downloads) |
-| Ctrl+C | copy the address or find text being edited, the focused link's address, or the focused field's text |
-| Ctrl+Shift+C | copy the page's address |
-| Ctrl+X | cut the address, the find text or the focused field |
+| A drag, a double or triple click, Shift+click | select text in the page, a field, the address or the find bar |
+| Ctrl+A | select all of the field or bar with the focus, or else of the page |
+| Shift+arrows, Shift+Home, Shift+End, with Ctrl by words | select in a field or bar |
+| Ctrl+C | copy the selection; without one the address or find text being edited, the focused link's address, or the focused field's text |
+| Ctrl+Shift+C | copy the selection, without one the page's address |
+| Ctrl+X | cut the selection in a field or bar, without one all of it |
 | Ctrl+V, Shift+Insert | paste into the address, the find bar or the focused field |
 | F10, Alt+F, the `⋮` button | the menu |
 | Ctrl+plus, Ctrl+minus, Ctrl+0 | zoom the tab in, out, back to 100% |
@@ -269,7 +277,7 @@ The window has a tab strip when two or more tabs are open, a controls bar (back,
 
 The cursor is a hand over links, a text cursor over fields and the arrow elsewhere, with resize cursors at the edges.
 
-**The menu** is drawn by the controls page over the top of the page, under the `⋮` button: new tab, close tab, reload, find, copy address, zoom, color scheme, fonts, animations, help and quit (`ui/wayland/_menu.py`; it uses the same list widget as a `<select>`, so it scrolls where the window is low). Up and Down move, Enter or a click chooses, Right opens a list, Left goes back, Escape goes back and then closes; the pointer highlights a row; a press outside closes the menu and, on the page, does nothing else. A new window size or switching tabs closes it. **Copy address** calls `WaylandBrowser.copy_text`, which only says "Copied" until there is a clipboard. **Help** is a fixed panel of the keys in the controls document, 600 by 300 px, cut in a smaller window; any key or a click closes it.
+**The menu** is drawn by the controls page over the top of the page, under the `⋮` button: new tab, close tab, reload, find, copy address, zoom, color scheme, fonts, animations, help and quit (`ui/wayland/_menu.py`; it uses the same list widget as a `<select>`, so it scrolls where the window is low). Up and Down move, Enter or a click chooses, Right opens a list, Left goes back, Escape goes back and then closes; the pointer highlights a row; a press outside closes the menu and, on the page, does nothing else. A new window size or switching tabs closes it. **Copy address** calls `WaylandBrowser.copy_text`, which only says "Copied" until there is a clipboard. **Help** is a fixed panel of the keys in the controls document, 600 by 320 px, cut in a smaller window; any key or a click closes it.
 
 **Downloads** ([ADR 0044](../adr/0044-downloads.md)). One `driver.Downloads` serves every tab, its pipe on the compositor's loop. Once there is a download, a button with a bar under it appears beside the menu's; the bar shows how much of the running ones has arrived (half where a size is unknown). The button, Ctrl+J (Chrome's key on Linux) or Ctrl+Shift+Y (Firefox's) open the list, newest first, in the menu's list widget; choosing one gives cancel, pause or resume, retry, remove from the list and copy path. Downloads in the `⋮` menu opens the same list, also with nothing in it. A list kept from the last run (the same state file as the terminal's) brings the button back at the start. Nothing opens files or folders. The status bubble says when a download starts, ends or fails. Quitting or closing the window with downloads running (Ctrl+Q, the close button, the compositor's close, closing the last tab) only says so; a second time within 6 s quits, pausing what is resumable and cancelling the rest, for the same reason as in the terminal shell. Signals and a lost display quit at once.
 
@@ -277,7 +285,7 @@ The cursor is a hand over links, a text cursor over fields and the arrow elsewhe
 
 **Settings** apply to every tab and last for the session. The color scheme changes the controls and the pages at once (a hidden tab's when it is next shown), without loading again. Fonts (installed, or the built-in bitmap font) are given to an engine when it starts, so they apply to pages loaded afterwards; the fonts list offers "Reload to apply" while the tab's page has the other ones. The controls keep their fonts. Animations are Play or Pause for every tab ("Animations" below). No key sets it, as browsers have no common one.
 
-**Clipboard.** Without a text selection, copy and cut take a field whole, and a password field's text is never taken. A paste goes into the address, the find bar or a focused text field or textarea, without control characters; line ends are dropped from the address and become spaces in other one-line fields, while a textarea keeps them (the terminal shell's rules, `ui/_text.py`). `ui/wayland/_copying.py` reads the field in a job on the engine's thread, after what was typed before the key, and the same job clears or fills it, so keys pressed after a cut apply to the emptied field. A paste is dropped if the keys went to another of address, find bar and page, or the page changed, while the clipboard's owner was writing. The status bubble says "Copied", "Copied link address", "Nothing to copy", or "Pasted N characters" when the text was cut at 1 MiB. `WaylandBrowser.copy_text(text)` is for other parts of the window.
+**Clipboard.** Copy and cut take the selected text ([ADR 0047](../adr/0047-text-selection.md)), with no-break spaces as spaces; without a selection they take a field whole. A password field's text is never taken. A paste goes into the address, the find bar or a focused text field or textarea, without control characters; line ends are dropped from the address and become spaces in other one-line fields, while a textarea keeps them (the terminal shell's rules, `ui/_text.py`). `ui/wayland/_copying.py` reads the field in a job on the engine's thread, after what was typed before the key, and the same job clears or fills it, so keys pressed after a cut apply to the emptied field. A paste is dropped if the keys went to another of address, find bar and page, or the page changed, while the clipboard's owner was writing. The status bubble says "Copied", "Copied link address", "Nothing to copy", or "Pasted N characters" when the text was cut at 1 MiB. `WaylandBrowser.copy_text(text)` is for other parts of the window.
 
 **Controls.** They are `data/controls.html`, the browser's own document, with a light and a dark style (`--color-scheme`; `terminal` means light here). They run in a `PageSession` of their own, in a locked engine process, so the browser process imports no engine module. URLs, titles and option labels are set with `PageSession.update_elements`, as text and attribute values, never parsed as markup. A button is a link to `fastenough:NAME`: the driver returns it as a navigation request, which the shell runs as a command. Only the controls' requests are read so; a page that links to `fastenough:close` goes to the navigator, which does not know the scheme.
 
@@ -328,7 +336,8 @@ Measured on a headless mutter 51 (not a monitor; 1100x750, scale 1, 8 cores, loa
 
 Not done:
 
-- Selecting text, on the page or in a field; input methods, dead keys and compose.
+- Input methods, dead keys and compose.
+- Dragging past the edge of the window does not scroll, and selected text cannot be dragged.
 - The primary selection (middle click paste), drag and drop, and handing the clipboard to a clipboard manager on exit (GNOME keeps copied text itself; elsewhere it may be gone once the window closes).
 - A paste arrives when the clipboard's owner has written it (at most 2 s); a key pressed before that, a Tab too, is applied first.
 - A scroll bar or any sign of the scroll position.

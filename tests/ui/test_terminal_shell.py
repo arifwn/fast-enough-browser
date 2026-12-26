@@ -1150,4 +1150,68 @@ def test_stop_while_an_image_loads(terminal, server, held):
     shell.wait("text", "picture", "loading")
     shell.keys(ESCAPE)
     shell.wait("text", "picture", "stopped", gone=("loading",), timeout=5)
+
+
+def _mouse(button, column, row, end="M"):
+    return f"\x1b[<{button};{column + 1};{row + 1}{end}"
+
+
+def _find(shell, text):
+    """The column and row where ``text`` shows."""
+    lines = shell.wait(text).split("\n")
+    row = next(n for n, line in enumerate(lines) if text in line)
+    return lines[row].index(text), row
+
+
+def test_select_and_copy_with_the_mouse_and_keys(terminal, tmp_path):
+    (tmp_path / "s.html").write_text(
+        "<meta charset=utf-8><title>Select</title><p>alpha beta\xa0gamma</p>"
+        "<p>second line</p><p><input value='one two three'></p><a href=x>away</a>"
+    )
+    shell = terminal(str(tmp_path / "s.html"))
+    column, row = _find(shell, "alpha")
+    mark = len(shell.pty.data)
+    shell.keys(
+        _mouse(0, column, row),
+        _mouse(32, column + 4, row),
+        _mouse(0, column + 9, row, "m"),
+    )
+    assert shell.copied("y") == "alpha beta"
+    # It is shown too, in reverse video.
+    assert re.search(rb"\x1b\[(?:\d+;)*7(?:;\d+)*malph", shell.pty.data[mark:])
+    shell.wait("copied the selection")
+    assert shell.copied("Y").endswith("s.html")  # the address, as before
+    # Double click takes a word, triple the paragraph.
+    time.sleep(0.5)
+    click = (_mouse(0, column, row), _mouse(0, column, row, "m"))
+    shell.keys(*click, *click)
+    assert shell.copied("y") == "alpha"
+    time.sleep(0.5)
+    shell.keys(*click, *click, *click)
+    assert shell.copied("y").rstrip("\n") == "alpha beta gamma"
+    # Let go on the bar: the drag ends there, and the bar is not pressed.
+    shell.keys(
+        _mouse(0, column + 6, row + 2),
+        _mouse(32, column, row),
+        _mouse(0, column, 0, "m"),
+    )
+    assert "second" in shell.copied("y")
+    shell.keys("\x01")  # Ctrl+A: the page
+    copied = shell.copied("y")
+    assert copied.startswith("alpha beta gamma")
+    assert "away" in copied
+    # In a field.
+    column, row = _find(shell, "one two")
+    click = (_mouse(0, column, row), _mouse(0, column, row, "m"))
+    time.sleep(0.5)
+    shell.keys(*click, *click)
+    assert shell.copied(CTRL_Y) == "one"
+    shell.wait("copied the selection")
+    shell.keys("\x1b[F", "\x1b[1;6D")  # End, Ctrl+Shift+Left
+    assert shell.copied(CTRL_Y) == "three"
+    shell.keys("\x01")
+    assert shell.copied(CTRL_Y) == "one two three"
+    shell.keys("y", ESCAPE)
+    time.sleep(0.2)
+    shell.pty.read()
     shell.quit()

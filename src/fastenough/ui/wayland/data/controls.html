@@ -10,7 +10,7 @@ each at a fixed place here (the strip is left out of the window with one tab). A
 The page's background is a colour the shell looks for to measure the bubble.
 -->
 <style>
-html { background: #010203; }
+html { background: #010203; user-select: none; }
 body { margin: 0; color: #2e2e32; font: 14px/20px Cantarell, "Adwaita Sans", sans-serif; }
 [hidden] { display: none !important; }
 #bar {
@@ -97,7 +97,7 @@ input[data-selected] { background: #bcd6f7; }
 .what { display: block; flex: 1; min-width: 0; overflow: hidden; }
 .hint { flex: none; opacity: 0.7; }
 #help {
-  position: absolute; top: 436px; left: 0; width: 600px; height: 300px;
+  position: absolute; top: 436px; left: 0; width: 600px; height: 320px;
   box-sizing: border-box; padding: 8px 20px; background: #fafafb;
   border: 1px solid #c0c0c4; line-height: 21px; overflow: hidden;
 }
@@ -196,6 +196,7 @@ input[data-selected] { background: #bcd6f7; }
   <div class="row"><span class="keys">Ctrl+Tab, Alt+1 to 9</span><span>switch tabs</span></div>
   <div class="row"><span class="keys">Ctrl or middle click</span><span>open in a background tab</span></div>
   <div class="row"><span class="keys">Ctrl+L</span><span>edit the address</span></div>
+  <div class="row"><span class="keys">Drag, Ctrl+A, Ctrl+C</span><span>select and copy text</span></div>
   <div class="row"><span class="keys">Alt+Left, Alt+Right</span><span>back, forward</span></div>
   <div class="row"><span class="keys">Ctrl+R, F5</span><span>reload</span></div>
   <div class="row"><span class="keys">Escape</span><span>close, or stop loading</span></div>

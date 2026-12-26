@@ -25,6 +25,10 @@ A press on a link followed by a drag selects its text. Chrome starts a drag and 
 
 A field has its caret and an anchor, as indexes in the value. Shift with the moving keys and `key(word=True)` (Ctrl) behave as in Chrome on Linux; typing and pasting replace the selection and cut removes it. A password's text is never given out, here rather than only in the shells. Unlike Chrome, focusing a field with `Tab` puts the caret at the end instead of selecting all, and leaving a field forgets its selection. The mapping from a point to an index, and the rectangles of a range, come from the field's laid-out lines (`Page.field_index_at`, `field_rects`).
 
+### Shells
+
+A click count and Shift go with `pointer_down`; a release anywhere ends a drag. Copying takes the selection when there is one (no-break spaces as spaces) and otherwise does what it did before: in the window Ctrl+C, Ctrl+X and Ctrl+Shift+C, in the terminal `y` and Ctrl+Y, so `y` copies what is highlighted and `Y` still means the address. The terminal keeps Ctrl+C for stop, and leaves Shift+drag to the terminal. The primary selection, drag and drop and scrolling while dragging past an edge are not done.
+
 ### Drawing
 
 In pixel frames the highlight is an overlay: the background is filled over the page and the text of the display list is drawn again on it, clipped to the highlight. The colours are Chrome's (`#3367d1` and white), or those of an authored `::selection` rule. In cell frames the selected cells are reversed; the focused field is drawn reversed as a whole, so there the selected cells are turned back.

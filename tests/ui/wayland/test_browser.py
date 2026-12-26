@@ -1917,3 +1917,137 @@ def test_stays_loading_for_a_background_named_by_a_style_sheet(harness, server, 
     it.wait(lambda: _has_red(it))
     it.settle()
     assert not it.browser.loading
+
+
+# Selecting text
+
+
+@pytest.fixture
+def text_site(tmp_path, monkeypatch):
+    style = "display:block;height:30px;font:16px/30px monospace;margin:0"
+    (tmp_path / "text.html").write_text(
+        "<!doctype html><meta charset=utf-8><title>Text</title>"
+        "<body style='margin:0 0 0 10px'>"
+        f"<p style='{style}'>alpha beta\xa0gamma</p>"
+        f"<p style='{style}'>second line</p>"
+        f"<input value='one two three' style='{style};width:300px;border:0;padding:0'>"
+    )
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _text(harness) -> Harness:
+    it = harness("text.html")
+    it.wait(lambda: it.browser.title == "Text")
+    it.settle()
+    return it
+
+
+_FIRST, _SECOND, _INPUT = BAR_HEIGHT + 15, BAR_HEIGHT + 45, BAR_HEIGHT + 75
+
+
+def _drag(it: Harness, start: tuple[float, float], end: tuple[float, float]) -> None:
+    it.move(*start)
+    it.button(True)
+    it.move(*end)
+    it.button(False)
+    it.settle()
+
+
+def test_drags_to_select_and_copies(harness, text_site):
+    it = _text(harness)
+    before = it.screen.frame
+    _drag(it, (10, _FIRST), (580, _FIRST))
+    assert it.screen.frame != before
+    # A no-break space is copied as a space.
+    assert _copied(it) == "alpha beta gamma"
+    assert it.browser.message == "Copied"
+    assert _copied(it, "c", CONTROL | SHIFT) == "alpha beta gamma"
+    it.click(580, _SECOND)  # elsewhere: the selection is gone
+    it.settle()
+    assert _copied(it, "c", CONTROL | SHIFT) == it.browser.url
+
+
+def test_a_drag_let_go_outside_the_page_ends(harness, text_site):
+    it = _text(harness)
+    _drag(it, (10, _FIRST), (580, 5))  # up into the bar
+    it.move(580, _SECOND)  # no longer dragging
+    it.settle()
+    _nothing_copied(it, "x")
+    assert it.browser._pressed is None
+
+
+def test_double_and_triple_and_shift_click(harness, text_site):
+    it = _text(harness)
+    for _ in range(2):
+        it.click(15, _FIRST)
+    it.settle()
+    assert _copied(it) == "alpha"
+    it.run(0.5)
+    for _ in range(3):
+        it.click(15, _FIRST)
+    it.settle()
+    assert _copied(it).strip() == "alpha beta gamma"
+    it.run(0.5)
+    it.click(10, _FIRST)
+    screen = it.screen
+    screen.send_event(screen.keyboard, "modifiers", 1, SHIFT, 0, 0, 0)
+    it.run(0.5)
+    it.click(580, _SECOND)
+    screen.send_event(screen.keyboard, "modifiers", 4, 0, 0, 0, 0)
+    it.settle()
+    assert _copied(it) == "alpha beta gamma\n\nsecond line"
+
+
+def test_ctrl_a_takes_the_page_or_the_field(harness, text_site):
+    it = _text(harness)
+    it.key("a", CONTROL)
+    it.settle()
+    assert "second line" in _copied(it)
+    it.click(20, _INPUT)
+    it.settle()
+    it.key("a", CONTROL)
+    it.settle()
+    assert _copied(it) == "one two three"
+    it.key("a")  # typed over the selection
+    _value(it, "a")
+
+
+def test_selects_part_of_a_field_and_cuts_it(harness, text_site):
+    it = _text(harness)
+    for _ in range(2):
+        it.click(15, _INPUT)
+    it.settle()
+    assert _copied(it) == "one"
+    assert _copied(it, "x") == "one"
+    _value(it, " two three")
+    it.key("end", SHIFT | CONTROL)
+    it.settle()
+    assert _copied(it) == " two three"
+
+
+def test_selects_part_of_the_address(harness, text_site):
+    it = _text(harness)
+    it.key("l", CONTROL)
+    it.settle()
+    it.key("end")
+    for _ in range(4):
+        it.key("left", SHIFT)
+    it.settle()
+    assert _copied(it) == "html"
+    assert _copied(it, "x") == "html"
+    it.wait(lambda: _address(it).endswith("text."))
+    it.key("a", CONTROL)
+    it.settle()
+    assert _copied(it) == _address(it)
+
+
+def test_drags_over_part_of_the_address(harness, text_site):
+    it = _text(harness)
+    url = it.browser.url
+    # The first press marks the whole address; a drag then takes a part.
+    _drag(it, (200, BAR_HEIGHT // 2), (260, BAR_HEIGHT // 2))
+    copied = _copied(it)
+    assert copied
+    assert copied != url
+    assert copied in url

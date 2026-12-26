@@ -709,7 +709,7 @@ class PageSession:
     def _cell_selection(self, start: int, stop: int) -> list[Rect]:
         """The selection's rectangles in rows ``start`` to ``stop``."""
         view = Rect(0.0, start * 16.0, 1e9, (stop - start) * 16.0)
-        rects = [rect for rect, _ in self._selection_rects(view)]
+        rects = [rect for rect, *_ in self._selection_rects(view)]
         if not _text_field(self._focus) or self._caret is None:
             return rects
         area = self._render_grid().control_areas.get(id(self._caret[1]))
@@ -1705,7 +1705,7 @@ class PageSession:
             }
         return {"width": self._width}
 
-    def _selection_rects(self, view: Rect) -> list[tuple[Rect, Any]]:
+    def _selection_rects(self, view: Rect) -> list[tuple[Rect, Any, float | None]]:
         """Where the selection shows in ``view``, with the element of each."""
         element = self._focus
         if _text_field(element):
@@ -1716,7 +1716,7 @@ class PageSession:
             with self._unfocused():
                 found = page.field_rects(element, start, end, **self._field_view())
             return [
-                (rect, element)
+                (rect, element, None)
                 for rect in found
                 if rect.y < view.bottom
                 and rect.bottom > view.y
