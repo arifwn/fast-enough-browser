@@ -172,26 +172,6 @@ def _is_file(path: Path) -> bool:
         return False
 
 
-def _mark_origin(fd: int, url: str, referrer: str | None) -> None:
-    """Say where a file came from, in freedesktop's extended attributes."""
-    if not hasattr(os, "setxattr"):
-        return
-    old = urlsplit(url)
-    origin = None
-    # Never credentials, which would travel with the file.
-    if old.scheme in ("http", "https") and "@" not in old.netloc:
-        origin = url.partition("#")[0]
-    for name, value in (
-        ("user.xdg.origin.url", origin),
-        ("user.xdg.referrer.url", _referrer(referrer, url)),
-    ):
-        if value:
-            try:
-                os.setxattr(fd, name, value.encode("utf-8", "replace"))
-            except OSError:
-                pass  # this file system has none
-
-
 def safe_filename(
     disposition: str | None, url: str, suggested: str | None = None
 ) -> str:
@@ -970,7 +950,6 @@ class Downloads:
                 self._post("progress", download)
             with os.fdopen(fd, "wb") as file:
                 stream.save(_Writer(file, cancel), progress=progress)
-                _mark_origin(file.fileno(), stream.response.url, download.referrer)
         with self._lock:
             if cancel.is_set():
                 return

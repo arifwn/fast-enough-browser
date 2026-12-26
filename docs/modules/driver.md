@@ -217,8 +217,7 @@ saved after each change of state, as
 [ADR 0044](../adr/0044-downloads.md#the-list-is-kept) says: at most 100
 entries, mode `0600`, one browser at a time (`flock`), a damaged file set aside
 as `.bad`. `close()` keeps what is resumable as `paused`; nothing starts by
-itself. A finished file from the web gets `user.xdg.origin.url` and
-`user.xdg.referrer.url`.
+itself. A finished file is not marked with where it came from, as in Chrome.
 
 **Gaps.** A queued download that a navigator opened holds its connection until
 its turn. Nothing checks a downloaded file. A name lookup that is left behind

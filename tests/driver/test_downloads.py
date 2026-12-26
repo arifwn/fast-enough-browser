@@ -17,7 +17,7 @@ from fastenough.driver import (
     Navigator,
     download_state_file,
 )
-from fastenough.driver.downloads import _append, _mark_origin
+from fastenough.driver.downloads import _append
 from fastenough.net import NetworkError, Session
 from fastenough.net.schemes import file as file_scheme
 
@@ -884,36 +884,13 @@ def test_only_a_plain_file_of_the_right_size_is_appended_to(tmp_path, path):
     os.close(_append(part, 2))
 
 
-@pytest.fixture
-def xattrs(tmp_path):
-    probe = tmp_path / "probe"
-    probe.write_bytes(b"")
-    try:
-        os.setxattr(probe, "user.test", b"1")
-    except (OSError, AttributeError):
-        pytest.skip("no extended attributes here")
-
-
-def test_a_file_says_where_it_came_from(server, downloads, folder, xattrs):
-    server.reply("/a.bin", b"x", headers=FILE)
-    downloads.start(server.url + "/a.bin#frag", referrer=server.url + "/page?q")
+def test_a_file_carries_no_address(server, downloads, folder):
+    # As in Chrome 158 on Linux: no user.xdg.origin.url, which would carry
+    # the address, secrets in its query included, along with the file.
+    server.reply("/a.bin?token=secret", b"x", headers=FILE)
+    downloads.start(server.url + "/a.bin?token=secret")
     wait(downloads, "done")
-    path = folder / "a.bin"
-    assert os.getxattr(path, "user.xdg.origin.url") == f"{server.url}/a.bin".encode()
-    assert os.getxattr(path, "user.xdg.referrer.url") == f"{server.url}/page?q".encode()
-    downloads.start("data:,x")
-    name = wait(downloads, "done")["name"]
-    assert os.listxattr(folder / name) == []
-
-
-def test_credentials_are_not_written_to_a_file(tmp_path, xattrs):
-    path = tmp_path / "f"
-    path.write_bytes(b"")
-    with path.open("rb+") as file:
-        _mark_origin(file.fileno(), "http://u:secret@host/a", "http://u:p@host/b")
-    assert os.listxattr(path) == ["user.xdg.referrer.url"]
-    assert b"secret" not in os.getxattr(path, "user.xdg.referrer.url")
-    assert b"u:p" not in os.getxattr(path, "user.xdg.referrer.url")
+    assert not hasattr(os, "listxattr") or os.listxattr(folder / "a.bin") == []
 
 
 def test_a_failed_entry_takes_no_other_partial_file(server, session, folder, state):

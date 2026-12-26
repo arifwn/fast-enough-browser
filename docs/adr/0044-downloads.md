@@ -48,26 +48,6 @@ For a streamed body:
 - `<a download>` counts only for `data:` URLs and the document's origin, as in browsers. The page says so in its navigation request (`download`, optional in the sandbox's `REQUEST`), and the navigator checks the origin again after redirects.
 - A download not asked for by the user (a refresh, or `load(user=False)`) counts against 3 in a row for each tab. Chrome asks before "multiple downloads"; we refuse, as a prompt per tab is more interface than a backstop is worth while there are no scripts.
 
-## Downloads 3
-
-### `file:` bodies stream
-
-`Session.open` leaves a `file:` body in the open file, so `save` copies a file of any size in 64 KiB pieces, with no time limit, `total` from the file's size, and the progress callback and the sink able to stop it at a piece (the callback at most every 0.1 s). `read` and `fetch` keep the body limit. A `file:` handler that a program registered is called as before. The policy did not move: `Session.loader` refuses a `file:` URL to any document that is not one, a redirect to `file:` is refused, and the navigator refuses a web page's request for one; `open`, like `fetch`, is the program's own call and reads what it is given.
-
-Resuming is supported, as seeking is all it takes. A `file:` response has an `ETag` of the inode, size and modification time, and a request with `Range: bytes=N-` whose `If-Range` is that value is answered with a `206` (a `416` when N is at or past the end); a file that changed is answered from the start. So `retry` resumes a copy. A file that says it is empty, as some in `/proc` do although they are not, is still read whole and cannot be resumed.
-
-`data:` stays read whole: its body is already in memory in the URL, whose size bounds it.
-
-### Error statuses without a manager
-
-A navigator without a manager saved a response it did not show whatever its status. An error status is now a `failed` event (`HTTP status 404`) and no file, as the manager does. `--dump` never saved (`save=False`); it now names the status.
-
-### A download link opened in a new tab
-
-Measured on 2026-12-26 in headless Chrome 158 (DevTools `Input.dispatchMouseEvent`, a local server): a middle click or Ctrl+click on a same-origin `<a download>` downloads the file under the suggested name and opens no tab; on a cross-origin one it opens a tab; one that redirects to another origin navigates the tab the link is in; an error status cancels the download and leaves the page. So the shells do not open a tab for such a link: they load a request with `download` in the current tab's navigator, as a plain click does. The page tells them with `hover_download` (the pointer's reaction) and `focus["download"]` (for Ctrl+Enter), both optional in the sandbox's messages and given only for `data:` and same-origin links.
-
-Unlike Chrome, this load replaces a navigation still in progress in that tab, as a click on a download link already did (measured: with a navigation pending, Chrome downloads and the navigation still commits).
-
 ## Downloads 2
 
 ### Pause and resume
@@ -94,4 +74,24 @@ The file is input. One that is over 1 MiB, not JSON or not the expected shape is
 
 ### Where a file came from
 
-A finished file gets the extended attributes `user.xdg.origin.url` (the URL after redirects) and `user.xdg.referrer.url` (cut as the `Referer` header is), where the file system has them. A URL with credentials or a `data:` URL is left out. Chrome does not: a download by headless Chrome 158.0.8127.107 on 2026-12-26, on a file system that takes user attributes, had none, and `QuarantineFile` in Chromium's `components/services/quarantine/quarantine.cc` (main) does nothing on Linux. We write them as freedesktop's convention has it. They carry addresses along with the file, secrets in a query string included.
+A finished file is not marked with where it came from, as in Chrome: a download by headless Chrome 158.0.8127.107 on 2026-12-26, on a file system that takes user attributes, had no extended attributes, and `QuarantineFile` in Chromium's `components/services/quarantine/quarantine.cc` (main) does nothing on Linux. freedesktop's `user.xdg.origin.url` and `user.xdg.referrer.url` would carry addresses along with the file, secrets in a query string included.
+
+## Downloads 3
+
+### `file:` bodies stream
+
+`Session.open` leaves a `file:` body in the open file, so `save` copies a file of any size in 64 KiB pieces, with no time limit, `total` from the file's size, and the progress callback and the sink able to stop it at a piece (the callback at most every 0.1 s). `read` and `fetch` keep the body limit. A `file:` handler that a program registered is called as before. The policy did not move: `Session.loader` refuses a `file:` URL to any document that is not one, a redirect to `file:` is refused, and the navigator refuses a web page's request for one; `open`, like `fetch`, is the program's own call and reads what it is given.
+
+Resuming is supported, as seeking is all it takes. A `file:` response has an `ETag` of the inode, size and modification time, and a request with `Range: bytes=N-` whose `If-Range` is that value is answered with a `206` (a `416` when N is at or past the end); a file that changed is answered from the start. So `retry` resumes a copy. A file that says it is empty, as some in `/proc` do although they are not, is still read whole and cannot be resumed.
+
+`data:` stays read whole: its body is already in memory in the URL, whose size bounds it.
+
+### Error statuses without a manager
+
+A navigator without a manager saved a response it did not show whatever its status. An error status is now a `failed` event (`HTTP status 404`) and no file, as the manager does. `--dump` never saved (`save=False`); it now names the status.
+
+### A download link opened in a new tab
+
+Measured on 2026-12-26 in headless Chrome 158 (DevTools `Input.dispatchMouseEvent`, a local server): a middle click or Ctrl+click on a same-origin `<a download>` downloads the file under the suggested name and opens no tab; on a cross-origin one it opens a tab; one that redirects to another origin navigates the tab the link is in; an error status cancels the download and leaves the page. So the shells do not open a tab for such a link: they load a request with `download` in the current tab's navigator, as a plain click does. The page tells them with `hover_download` (the pointer's reaction) and `focus["download"]` (for Ctrl+Enter), both optional in the sandbox's messages and given only for `data:` and same-origin links.
+
+Unlike Chrome, this load replaces a navigation still in progress in that tab, as a click on a download link already did (measured: with a navigation pending, Chrome downloads and the navigation still commits).
