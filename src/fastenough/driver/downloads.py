@@ -159,6 +159,20 @@ def _reserve(directory: Path, name: str) -> tuple[Path, int]:
     raise FileExistsError(f"too many files named {name!r}")
 
 
+def _append(part: Path, size: int) -> int:
+    """Open the partial file to go on at ``size``. Never through a link, and
+    only a plain file of just that length."""
+    flags = os.O_WRONLY | os.O_APPEND
+    # O_NONBLOCK: a pipe put in its place must not hold the thread.
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(part, flags)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+        os.close(fd)
+        raise OSError("the partial file was changed")
+    return fd
+
+
 def _finish(part: Path, path: Path) -> Path:
     """Give the partial file its name, or the next free one, and return it."""
     for candidate in _numbered(path.name):
@@ -216,6 +230,19 @@ class _Download:
         self.validator: str | None = None
         # Set to stop the attempt that runs; each attempt has its own.
         self.cancel = threading.Event()
+        # An attempt's thread has not ended, so no other may start: it may
+        # still be writing to the partial file.
+        self.busy = False
+
+    @property
+    def resumable(self) -> bool:
+        """Whether an unfinished download can go on from where it is."""
+        return (
+            self.state in ("queued", "in_progress", "paused")
+            and self.method == "GET"
+            and self.validator is not None
+            and self.part is not None
+        )
 
     def data(self) -> dict[str, Any]:
         return {
@@ -228,6 +255,7 @@ class _Download:
             "total": self.total,
             "speed": self.speed,
             "error": self.error,
+            "resumable": self.resumable,
         }
 
 
@@ -248,9 +276,11 @@ class Downloads:
     """The downloads of a browser session.
 
     A download is plain data: ``id``, ``url``, ``name``, ``path`` (``None``
-    until the file is made), ``state`` (``queued``, ``in_progress``, ``done``,
-    ``failed`` or ``cancelled``), ``received`` and ``total`` (bytes as sent;
-    ``total`` may be ``None``), ``speed`` (bytes a second) and ``error``.
+    until the file is made), ``state`` (``queued``, ``in_progress``,
+    ``paused``, ``done``, ``failed`` or ``cancelled``), ``received`` and
+    ``total`` (bytes as sent; ``total`` may be ``None``), ``speed`` (bytes a
+    second), ``error`` and ``resumable`` (an unfinished download that would go
+    on from where it is rather than start over).
     ``directory`` is where files go (by default the user's downloads folder).
     Call :meth:`close` when done. The list lasts as long as this object.
     """
@@ -289,8 +319,8 @@ class Downloads:
 
     def handle(self) -> list[dict[str, Any]]:
         """What happened: ``download_started``, ``download_progress`` (at most
-        a few a second), ``download_done``, ``download_failed`` and
-        ``download_cancelled``, each with the fields of a download."""
+        a few a second), ``download_paused``, ``download_done``,
+        ``download_failed`` and ``download_cancelled``, each with the fields of a download."""
         try:
             while os.read(self._read, 4096):
                 pass
@@ -372,6 +402,7 @@ class Downloads:
             if download is None or download.state not in (
                 "queued",
                 "in_progress",
+                "paused",
                 "failed",
             ):
                 return False
@@ -381,6 +412,39 @@ class Downloads:
             download.error = None
             self._post("cancelled", download)
             self._schedule()
+        return True
+
+    def pause(self, number: int) -> bool:
+        """Stop a running or waiting download and keep its partial file.
+
+        Without a validator (:meth:`list`'s ``resumable`` is false)
+        :meth:`resume` starts over. A download answering a ``POST`` cannot be
+        paused: the form is not sent twice, so it could never go on.
+        """
+        with self._lock:
+            download = self._downloads.get(number)
+            if (
+                download is None
+                or download.state not in ("queued", "in_progress")
+                or download.method != "GET"
+            ):
+                return False
+            download.cancel.set()
+            self._unqueue(download)
+            download.state = "paused"
+            download.speed = 0.0
+            self._post("paused", download)
+            self._schedule()
+        return True
+
+    def resume(self, number: int) -> bool:
+        """Go on with a paused download: a ``Range`` request for the rest, or
+        the whole file again when the server or the validator says so."""
+        with self._lock:
+            download = self._downloads.get(number)
+            if download is None or download.state != "paused" or self._closed:
+                return False
+            self._enqueue(download)
         return True
 
     def retry(self, number: int) -> bool:
@@ -395,12 +459,7 @@ class Downloads:
                 or self._closed
             ):
                 return False
-            download.cancel = threading.Event()
-            download.state = "queued"
-            download.error = None
-            self._queue.append(download)
-            self._post("started", download)
-            self._schedule()
+            self._enqueue(download)
         return True
 
     def remove(self, number: int) -> bool:
@@ -421,7 +480,7 @@ class Downloads:
                 return
             self._closed = True
             for download in self._downloads.values():
-                if download.state in ("queued", "in_progress"):
+                if download.state in ("queued", "in_progress", "paused"):
                     download.state = "cancelled"
                 self._stop(download)
             self._queue.clear()
@@ -433,13 +492,24 @@ class Downloads:
 
     # With the lock held
 
-    def _stop(self, download: _Download) -> None:
-        download.cancel.set()
+    def _enqueue(self, download: _Download) -> None:
+        download.cancel = threading.Event()
+        download.state = "queued"
+        download.error = None
+        self._queue.append(download)
+        self._post("started", download)
+        self._schedule()
+
+    def _unqueue(self, download: _Download) -> None:
         if download in self._queue:
             self._queue.remove(download)
             if download.stream is not None:
                 download.stream.close()
                 download.stream = None
+
+    def _stop(self, download: _Download) -> None:
+        download.cancel.set()
+        self._unqueue(download)
         self._discard_part(download)
 
     def _discard_part(self, download: _Download) -> None:
@@ -451,8 +521,12 @@ class Downloads:
                 pass
 
     def _schedule(self) -> None:
-        while self._queue and self._active < self._max_active and not self._closed:
-            download = self._queue.popleft()
+        while self._active < self._max_active and not self._closed:
+            download = next((d for d in self._queue if not d.busy), None)
+            if download is None:
+                return
+            self._queue.remove(download)
+            download.busy = True
             download.state = "in_progress"
             self._active += 1
             thread = threading.Thread(
@@ -479,6 +553,9 @@ class Downloads:
             with self._lock:
                 self._running.discard(threading.current_thread())
                 self._active -= 1
+                download.busy = False
+                if download.state == "paused" and download.part is not None:
+                    download.received = self._resume_size(download)
                 # A cancelled or retried attempt no longer speaks for it.
                 if download.cancel is cancel and not cancel.is_set():
                     download.speed = 0.0
@@ -564,10 +641,7 @@ class Downloads:
                     return
                 if stream.offset:
                     assert download.part is not None
-                    fd = os.open(
-                        download.part,
-                        os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0),
-                    )
+                    fd = _append(download.part, stream.offset)
                     download.received = stream.offset
                 else:
                     self._discard_part(download)
@@ -602,10 +676,13 @@ class Downloads:
         def report(event: ProgressEvent) -> None:
             if cancel.is_set():
                 raise ProgressCancelled
-            if event.phase != "step" or event.done is None:
+            # "Still waiting" for a connection or a head says done=0.
+            if event.phase != "step" or not event.done:
                 return
             now = time.monotonic()
             with self._lock:
+                if cancel.is_set():
+                    return
                 download.received = event.done
                 if not samples:
                     samples.append((now, event.done))
@@ -618,7 +695,6 @@ class Downloads:
                 then, count = samples[0]
                 if now > then:
                     download.speed = (event.done - count) / (now - then)
-                if not cancel.is_set():
-                    self._post("progress", download)
+                self._post("progress", download)
 
         return report

@@ -181,17 +181,21 @@ An HTTP redirect is part of the navigation that the user started.
 
 - `start(url, referrer=None, filename=None, stream=None, method="GET")`
   returns an id. `stream` is an open `net.ResponseStream`, else it fetches.
-- `cancel(id)` stops and deletes the partial file.
+- `cancel(id)` stops and deletes the partial file, also of a paused one.
+- `pause(id)` stops a running or queued `GET`, drops its connection and keeps the
+  partial file. `resume(id)` asks for the rest; without a validator, or when the
+  server answers `200`, it starts over.
 - `retry(id)` tries a failed or cancelled `GET` again, with a `Range` request if
   the partial file is there and the server gave a validator.
 - `remove(id)` takes one off the list; a complete file stays.
 - `list()` gives every download as plain data: `id`, `url`, `name`, `path`,
-  `state` (`queued`, `in_progress`, `done`, `failed`, `cancelled`), `received`,
-  `total` (or `None`), `speed` (bytes a second) and `error`. `active` counts the
-  queued and running ones.
+  `state` (`queued`, `in_progress`, `paused`, `done`, `failed`, `cancelled`),
+  `received`, `total` (or `None`), `speed` (bytes a second), `error` and
+  `resumable` (unfinished, and would go on rather than start over). `active`
+  counts the queued and running ones.
 
 `handle()` returns `download_started`, `download_progress` (at most four a
-second for each), `download_done`, `download_failed` and `download_cancelled`,
+second for each), `download_paused`, `download_done`, `download_failed` and `download_cancelled`,
 each with those fields.
 
 **Files.** A download is written to `NAME.part` and linked to `NAME` when
@@ -204,8 +208,7 @@ error status (400 and up) fails the download, as in browsers, also for a
 response the navigator handed over: its body is the server's error page.
 
 **Gaps.** The list is kept in memory only, so there is no resuming after the
-browser ends, and `close()` deletes partial files. There is no pause. `close()`
-waits for a connection attempt under way (at most 30 s for each address). A
+browser ends, and `close()` deletes partial files. A
 queued download that a navigator opened holds its connection until its turn.
 Nothing marks a downloaded file as coming from the web, and nothing checks it.
 

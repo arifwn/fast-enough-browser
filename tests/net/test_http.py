@@ -1,4 +1,5 @@
 import gzip
+import socket
 import threading
 import time
 import zlib
@@ -427,3 +428,110 @@ def test_referer_and_origin_across_origins(server, session):
     session.fetch(post)
     assert server.requests[-1][0] == "GET"
     assert server.requests[-1][2]["Origin"] is None
+
+
+class _Stop:
+    """A progress callback that stops the fetch once ``after`` seconds are up."""
+
+    def __init__(self, after=0.3):
+        self.at = time.monotonic() + after
+
+    def __call__(self, event):
+        if time.monotonic() >= self.at:
+            raise ProgressCancelled
+
+
+def _pending_listener():
+    """A listening socket whose backlog is full, so a connect stays pending."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(0)
+    held = []
+    for _ in range(8):
+        client = socket.socket()
+        held.append(client)
+        client.setblocking(False)
+        client.connect_ex(listener.getsockname())
+    time.sleep(0.05)
+    probe = socket.socket()
+    probe.settimeout(0.2)
+    try:
+        probe.connect(listener.getsockname())
+    except TimeoutError:
+        return listener, held
+    finally:
+        probe.close()
+    for each in (listener, *held):
+        each.close()
+    pytest.skip("the backlog does not hold connections back here")
+
+
+def test_a_connect_that_never_completes_can_be_stopped():
+    listener, held = _pending_listener()
+    url = f"http://127.0.0.1:{listener.getsockname()[1]}/"
+    try:
+        start = time.monotonic()
+        with pytest.raises(ProgressCancelled):
+            net.Session().fetch(url, progress=_Stop())
+        assert time.monotonic() - start < 1.5
+        session = net.Session(timeouts=net.Timeouts(connect=0.3))
+        start = time.monotonic()
+        with pytest.raises(net.FetchTimeoutError):
+            session.fetch(url)
+        assert time.monotonic() - start < 1.5
+    finally:
+        for each in (listener, *held):
+            each.close()
+
+
+@pytest.mark.parametrize("stop", [True, False])
+def test_a_silent_tls_handshake_ends(stop):
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        url = f"https://127.0.0.1:{listener.getsockname()[1]}/"
+        session = net.Session(timeouts=net.Timeouts(connect=30 if stop else 0.3))
+        start = time.monotonic()
+        with pytest.raises(ProgressCancelled if stop else net.FetchTimeoutError):
+            session.fetch(url, progress=_Stop() if stop else None)
+        assert time.monotonic() - start < 1.5
+
+
+def test_a_name_lookup_that_never_answers_can_be_stopped(monkeypatch):
+    release = threading.Event()
+    real = socket.getaddrinfo
+
+    def lookup(host, port, *args, flags=0, **kwargs):
+        if not flags:
+            release.wait(10)
+        return real(host, port, *args, flags=flags, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    try:
+        start = time.monotonic()
+        with pytest.raises(ProgressCancelled):
+            net.Session().fetch("http://never.invalid/", progress=_Stop())
+        assert time.monotonic() - start < 1.5
+    finally:
+        release.set()
+
+
+def test_an_os_error_of_the_callback_ends_the_connect(monkeypatch):
+    """It is not taken for the failure of an address."""
+    listener, held = _pending_listener()
+    failure = OSError("the callback's own")
+    calls = []
+
+    def progress(event):
+        if event.phase == "step":
+            calls.append(event)
+            raise failure
+
+    try:
+        with pytest.raises(OSError, match="the callback's own") as raised:
+            net.Session().fetch(
+                f"http://127.0.0.1:{listener.getsockname()[1]}/", progress=progress
+            )
+        assert raised.value is failure
+        assert len(calls) == 1
+    finally:
+        for each in (listener, *held):
+            each.close()

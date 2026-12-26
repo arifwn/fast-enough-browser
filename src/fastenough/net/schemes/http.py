@@ -9,9 +9,12 @@ chunk sizes, lengths and truncation are checked strictly.
 
 from __future__ import annotations
 
+import _thread
 import http.client
 import io
+import os
 import re
+import select
 import socket
 import ssl
 import time
@@ -107,25 +110,105 @@ class _Reader(io.RawIOBase):
         return self._stream.readinto(buffer)
 
 
+def _resolve(url: HTTPURL, context: FetchContext) -> list:
+    """``getaddrinfo``, which blocks and cannot be interrupted: a name is
+    looked up on a thread that is left behind if the fetch is stopped."""
+    if not context.reports:  # nothing could stop it
+        return socket.getaddrinfo(url.host, url.port, type=socket.SOCK_STREAM)
+    try:  # an IP address needs no lookup
+        return socket.getaddrinfo(
+            url.host, url.port, type=socket.SOCK_STREAM, flags=socket.AI_NUMERICHOST
+        )
+    except socket.gaierror:
+        pass
+    found: list = []
+    # Held until the answer is there. (_thread, not threading: starting a
+    # Thread waits for it to run, which every fetch would pay.)
+    done = _thread.allocate_lock()
+    done.acquire()
+
+    def look_up() -> None:
+        try:
+            found.append(
+                socket.getaddrinfo(url.host, url.port, type=socket.SOCK_STREAM)
+            )
+        except BaseException as error:  # noqa: BLE001 - raised by the caller
+            found.append(error)
+        done.release()
+
+    _thread.start_new_thread(look_up, ())
+    while not done.acquire(timeout=min(_SLICE, context.remaining())):
+        context.tick()
+    if isinstance(found[0], BaseException):
+        raise found[0]
+    return found[0]
+
+
+def _wait(
+    sock: socket.socket, write: bool, context: FetchContext, deadline: float
+) -> None:
+    """Wait until ``sock`` can be written (or read), a slice at a time so
+    that the progress callback can stop the wait."""
+    poller = None
+    if hasattr(select, "poll"):  # not on Windows; no limit on descriptors
+        poller = select.poll()
+        poller.register(sock, select.POLLOUT if write else select.POLLIN)
+    while True:
+        left = min(context.remaining(), deadline - time.monotonic())
+        if left <= 0:
+            raise TimeoutError("connecting timed out")
+        step = min(left, _SLICE)
+        if poller is not None:
+            if poller.poll(step * 1000):
+                return
+        else:
+            # Windows reports a failed connect as an exceptional condition.
+            read, out = ([], [sock]) if write else ([sock], [])
+            if any(select.select(read, out, [sock], step)):
+                return
+        context.tick()
+
+
 def _connect(
     url: HTTPURL, context: FetchContext, tls: ssl.SSLContext | None
 ) -> socket.socket:
-    addresses = socket.getaddrinfo(url.host, url.port, type=socket.SOCK_STREAM)
+    addresses = _resolve(url, context)
     failure: OSError | None = None
     for family, kind, protocol, _, address in addresses:
         context.tick()
         sock = socket.socket(family, kind, protocol)
         try:
-            sock.settimeout(min(context.timeouts.connect, context.remaining()))
-            sock.connect(address)
+            # One limit for the connection and the handshake of an address.
+            deadline = time.monotonic() + min(
+                context.timeouts.connect, context.remaining()
+            )
+            sock.setblocking(False)
+            try:
+                sock.connect(address)
+            except BlockingIOError:
+                _wait(sock, True, context, deadline)
+                code = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                if code:
+                    raise OSError(code, os.strerror(code)) from None
             if tls is not None:
-                sock = tls.wrap_socket(sock, server_hostname=url.host)
+                sock = tls.wrap_socket(
+                    sock, server_hostname=url.host, do_handshake_on_connect=False
+                )
+                while True:
+                    try:
+                        sock.do_handshake()
+                        break
+                    except ssl.SSLWantReadError:
+                        _wait(sock, False, context, deadline)
+                    except ssl.SSLWantWriteError:
+                        _wait(sock, True, context, deadline)
             return sock
         except ssl.SSLError:
             sock.close()
             raise
         except OSError as error:
             sock.close()
+            context.check_callback(error)
             # The first address is the preferred one, so its failure says most.
             failure = failure or error
         except BaseException:

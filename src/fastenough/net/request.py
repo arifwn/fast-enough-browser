@@ -26,7 +26,8 @@ class Timeouts:
 
     ``connect`` bounds each attempt to connect to an address (TLS handshake
     included), ``idle`` the wait for the next bytes, and ``total`` the whole
-    fetch, redirects included. Looking up a host name is not bounded.
+    fetch, redirects included. Looking up a host name is bounded by ``total``
+    alone, and only when a progress callback is given.
     """
 
     connect: float = 30.0

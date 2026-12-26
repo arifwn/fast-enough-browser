@@ -117,7 +117,7 @@ The public suffix list is updated with `.venv/bin/python tools/update_public_suf
 - No CORS, mixed content or private network checks.
 - Host names are encoded with IDNA 2003, and URL cleaning is not the whole URL Standard parser (IPv4 in other notations, for one, is left to the resolver).
 - At most 100 response header fields (`http.client`), so also at most 100 cookies in a response.
-- A name lookup is not bounded in time, and a connection attempt or the sending of a large request body is only cancelled by its timeout.
+- A name lookup has no time limit of its own (`total` covers it only when there is a progress callback), and the sending of a large request body is only cancelled by its timeout. The progress callback stops a lookup, a connection attempt and a TLS handshake within about 0.1 s.
 - An exception of a callback given to `Session.loader` itself, other than `ProgressCancelled`, is recorded by the engine as a failed load.
 - A redirected style sheet resolves its relative URLs against the URL that was asked, because `Resource` has no final URL.
 - The loader refuses an image with a status outside 200 to 299, where a browser shows its body.

@@ -41,6 +41,9 @@ def state_text(download: dict[str, Any]) -> str:
         return _amount(download) + rate
     if state == "done":
         return f"done, {size_text(download['received'])}"
+    if state == "paused":
+        more = "" if download["resumable"] else ", will start over"
+        return f"paused at {_amount(download)}{more}"
     if state == "failed":
         return f"failed: {download['error']}"
     return "cancelled"

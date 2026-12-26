@@ -67,3 +67,17 @@ A navigator without a manager saved a response it did not show whatever its stat
 Measured on 2026-12-26 in headless Chrome 158 (DevTools `Input.dispatchMouseEvent`, a local server): a middle click or Ctrl+click on a same-origin `<a download>` downloads the file under the suggested name and opens no tab; on a cross-origin one it opens a tab; one that redirects to another origin navigates the tab the link is in; an error status cancels the download and leaves the page. So the shells do not open a tab for such a link: they load a request with `download` in the current tab's navigator, as a plain click does. The page tells them with `hover_download` (the pointer's reaction) and `focus["download"]` (for Ctrl+Enter), both optional in the sandbox's messages and given only for `data:` and same-origin links.
 
 Unlike Chrome, this load replaces a navigation still in progress in that tab, as a click on a download link already did (measured: with a navigation pending, Chrome downloads and the navigation still commits).
+
+## Downloads 2
+
+### Pause and resume
+
+`Downloads.pause(id)` stops the attempt, drops the connection and keeps the partial file and its validator; `resume(id)` asks for the rest with the same range request as `retry`, and starts over on a `200` or without a validator. A new attempt never begins before the old one's thread has ended, since that thread may still be writing to the file.
+
+Chrome 158 pauses by no longer reading the response: the connection stays open, and only a lost one needs a range request. We close it, so that a paused download holds no thread and no server and behaves the same before and after a restart. The price is that a download without a validator starts over, which the list says (`resumable`, "will start over"). Pausing is allowed for it anyway, as in Chrome. A download answering a `POST` is not paused: the form is not sent twice, so it could never go on.
+
+Resuming posts `download_started` again, as `retry` does.
+
+### A quit that does not wait
+
+`net` connects a non-blocking socket and runs the TLS handshake without blocking, waiting in steps of 0.1 s that ask the progress callback, under the one `connect` limit for both. A host name is looked up on a thread of its own when there is a callback, and left behind if the fetch is stopped (`getaddrinfo` cannot be interrupted). So `cancel`, `pause` and `close` end a download within about a tenth of a second wherever it is. The thread costs about 0.15 ms for each new connection to a named host; IP addresses need none.

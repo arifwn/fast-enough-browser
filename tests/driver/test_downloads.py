@@ -3,6 +3,7 @@
 import json
 import os
 import selectors
+import socket
 import stat
 import threading
 import time
@@ -474,3 +475,132 @@ def test_retrying_a_local_copy_resumes_it(downloads, folder, tmp_path, monkeypat
     wait(downloads, "done")
     assert offsets == [len(PIECE)]
     assert (folder / "a.bin").read_bytes() == PIECE * 3
+
+
+def held(server, path, data, *, at):
+    """Ranges honoured; the first answer stops after ``at`` bytes and stays
+    open. Returns the ``Range`` headers asked."""
+    seen = []
+
+    def route(handler):
+        header = handler.headers.get("Range")
+        start = int(header.removeprefix("bytes=").rstrip("-")) if header else 0
+        seen.append(header)
+        handler.send_response_only(206 if start else 200)
+        handler.send_header("ETag", '"v"')
+        if start:
+            handler.send_header(
+                "Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}"
+            )
+        handler.send_header("Content-Length", str(len(data) - start))
+        handler.end_headers()
+        if len(seen) == 1:
+            handler.wfile.write(data[:at])
+            handler.wfile.flush()
+            server.stop.wait(30)
+        else:
+            handler.wfile.write(data[start:])
+
+    server.routes[path] = route
+    return seen
+
+
+def test_pause_and_resume(server, downloads, folder):
+    data = bytes(range(256)) * 40_000
+    seen = held(server, "/a.bin", data, at=3_000_000)
+    number = downloads.start(server.url + "/a.bin")
+    started(folder, "a.bin", 2_000_000)
+    assert downloads.pause(number)
+    assert not downloads.pause(number)
+    paused = wait(downloads, "paused")
+    assert paused["resumable"]
+    assert downloads.active == 0
+    # At once: the old attempt may still be writing.
+    assert downloads.resume(number)
+    assert not downloads.resume(number)
+    done = wait(downloads, "done")
+    assert (folder / "a.bin").read_bytes() == data
+    assert os.listdir(folder) == ["a.bin"]
+    assert done["received"] == len(data)
+    assert seen[0] is None
+    assert int(seen[1].removeprefix("bytes=").rstrip("-")) >= 2_000_000
+
+
+def test_a_paused_download_can_be_cancelled_or_removed(server, downloads, folder):
+    held(server, "/a.bin", b"x" * 100, at=50)
+    number = downloads.start(server.url + "/a.bin")
+    started(folder, "a.bin", 0)
+    downloads.pause(number)
+    assert not downloads.retry(number)
+    assert downloads.cancel(number)
+    assert os.listdir(folder) == []
+    held(server, "/b.bin", b"x" * 100, at=50)
+    number = downloads.start(server.url + "/b.bin")
+    started(folder, "b.bin", 0)
+    downloads.pause(number)
+    assert downloads.remove(number)
+    assert os.listdir(folder) == []
+
+
+def test_pause_while_queued(server, session, folder):
+    stuck(server, "/a")
+    server.reply("/b", b"b")
+    manager = Downloads(session, folder, max_active=1)
+    try:
+        manager.start(server.url + "/a")
+        second = manager.start(server.url + "/b")
+        assert manager.pause(second)
+        assert manager.list()[1]["state"] == "paused"
+        assert manager.active == 1
+        assert manager.resume(second)
+        assert manager.list()[1]["state"] == "queued"
+        manager.cancel(1)
+        assert wait(manager, "done")["id"] == second
+    finally:
+        manager.close()
+
+
+def test_resume_without_a_validator_starts_over(server, downloads, folder):
+    stuck(server, "/a.zip")
+    number = downloads.start(server.url + "/a.zip")
+    started(folder, "a.zip", 0)
+    assert downloads.pause(number)
+    assert not downloads.list()[0]["resumable"]
+    server.reply("/a.zip", b"whole")
+    assert downloads.resume(number)
+    wait(downloads, "done")
+    assert (folder / "a.zip").read_bytes() == b"whole"
+    assert [r[2]["Range"] for r in server.requests] == [None, None]
+
+
+def test_a_form_answer_cannot_be_paused(server, downloads):
+    stuck(server, "/a.zip")
+    number = downloads.start(server.url + "/a.zip", method="POST")
+    assert not downloads.pause(number)
+
+
+def test_close_while_connecting(folder, monkeypatch):
+    """A connection that never completes does not hold the quit."""
+    from fastenough.net.schemes import http
+
+    waiting = threading.Event()
+
+    class Never(socket.socket):
+        def connect(self, address):
+            raise BlockingIOError
+
+    def wait_for_it(sock, write, context, deadline):
+        waiting.set()
+        while True:
+            time.sleep(0.05)
+            context.tick()
+
+    monkeypatch.setattr(http.socket, "socket", Never)
+    monkeypatch.setattr(http, "_wait", wait_for_it)
+    manager = Downloads(Session(), folder)
+    manager.start("http://127.0.0.1:8123/a")
+    assert waiting.wait(5)
+    begin = time.monotonic()
+    manager.close()
+    assert time.monotonic() - begin < 1
+    assert manager.list()[0]["state"] == "cancelled"

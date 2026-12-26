@@ -66,6 +66,11 @@ class FetchContext:
         self._deadline = math.inf
         self.max_body = sys.maxsize if limit is None else limit
 
+    @property
+    def reports(self) -> bool:
+        """Whether a progress callback hears of this fetch, and could stop it."""
+        return self._work is not None
+
     def report_to(self, work: _Work | None) -> None:
         """Report to ``work`` from here on."""
         self._work = work
