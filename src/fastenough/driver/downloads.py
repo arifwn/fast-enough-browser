@@ -3,16 +3,20 @@
 A :class:`Downloads` is shared by every tab of a browser. It takes over a
 response a navigator has opened, or fetches a URL itself, and writes it to
 ``NAME.part`` on its own thread, renamed to ``NAME`` when complete. No file is
-ever overwritten or made executable. It runs in the browser process and is
+ever overwritten or made executable. With a state file the list is kept
+between runs. It runs in the browser process and is
 driven like the navigator: register :meth:`Downloads.fileno` with a
 ``selectors`` loop and call :meth:`Downloads.handle` when it is readable.
 """
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 import re
 import stat
+import tempfile
 import threading
 import time
 from collections import deque
@@ -30,10 +34,16 @@ from fastenough.net import (
 )
 from fastenough.utils.progress import ProgressCancelled, ProgressEvent
 
+try:
+    import fcntl
+except ImportError:  # Windows: the last browser to write wins
+    fcntl = None  # type: ignore[assignment]
+
 __all__ = [
     "MAX_ACTIVE",
     "Downloads",
     "download_directory",
+    "download_state_file",
     "safe_filename",
 ]
 
@@ -43,6 +53,12 @@ _PROGRESS_INTERVAL = 0.25  # seconds between two progress events of a download
 _SPEED_WINDOW = 2.0  # seconds the speed is measured over
 _MAX_NAME_BYTES = 200
 _PART = ".part"
+_LOG = logging.getLogger("fastenough.driver")
+MAX_ENTRIES = 100  # of the saved list
+_MAX_STATE = 1 << 20  # bytes of the state file
+_MAX_SAVED_URL = 4096
+_STATES = ("queued", "in_progress", "paused", "done", "failed", "cancelled")
+_UNFINISHED = ("queued", "in_progress", "paused")
 _DISPOSITION_NAME = re.compile(
     r"""(?:^|;)\s*filename\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;]*))""", re.IGNORECASE
 )
@@ -74,6 +90,99 @@ def download_directory(
         if os.path.isabs(value) and Path(value) != home:
             return Path(value)
     return home / "Downloads"
+
+
+def download_state_file(
+    environ: dict[str, str] | None = None, home: Path | None = None
+) -> Path:
+    """Where the list of downloads is kept: ``fastenough/downloads.json`` in
+    ``XDG_STATE_HOME``, else in ``~/.local/state``."""
+    environ = dict(os.environ) if environ is None else environ
+    state = environ.get("XDG_STATE_HOME", "")
+    if not os.path.isabs(state):  # a relative one is to be ignored
+        state = str((Path.home() if home is None else home) / ".local" / "state")
+    return Path(state) / "fastenough" / "downloads.json"
+
+
+def _read_state(path: Path) -> list[dict[str, Any]]:
+    """The saved entries; ``ValueError`` when the file is not what we write."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError:
+        return []
+    with os.fdopen(fd, "rb") as file:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("not a file")
+        data = file.read(_MAX_STATE + 1)
+    if len(data) > _MAX_STATE:
+        raise ValueError("over 1 MiB")
+    try:
+        saved = json.loads(data)
+    except RecursionError:
+        raise ValueError("nested too deep") from None
+    if not isinstance(saved, dict) or saved.get("version") != 1:
+        raise ValueError("not a list of downloads")
+    entries = saved.get("downloads")
+    if not isinstance(entries, list) or not all(map(_valid, entries)):
+        raise ValueError("not a list of downloads")
+    return entries[-MAX_ENTRIES:]
+
+
+def _valid(entry: Any) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    texts = ("url", "name", "method", "state")
+    if not all(isinstance(entry.get(key), str) for key in texts):
+        return False
+    optional = ("directory", "file", "referrer", "suggested", "error", "validator")
+    if not all(isinstance(entry.get(key), str | None) for key in optional):
+        return False
+    received, total = entry.get("received"), entry.get("total")
+    if type(received) is not int or received < 0:
+        return False
+    if total is not None and (type(total) is not int or total < 0):
+        return False
+    validator = entry.get("validator")
+    if validator is not None and not validator.isprintable():
+        return False
+    directory, name = entry.get("directory"), entry.get("file")
+    if (directory is None) != (name is None) or entry["state"] not in _STATES:
+        return False
+    # The file is a plain name in its directory, never a path out of it.
+    return name is None or (
+        os.path.isabs(directory)
+        and "\0" not in directory + name
+        and name not in ("", ".", "..")
+        and os.path.basename(name) == name
+    )
+
+
+def _is_file(path: Path) -> bool:
+    """A plain file, not a link to one."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except (OSError, ValueError):
+        return False
+
+
+def _mark_origin(fd: int, url: str, referrer: str | None) -> None:
+    """Say where a file came from, in freedesktop's extended attributes."""
+    if not hasattr(os, "setxattr"):
+        return
+    old = urlsplit(url)
+    origin = None
+    # Never credentials, which would travel with the file.
+    if old.scheme in ("http", "https") and "@" not in old.netloc:
+        origin = url.partition("#")[0]
+    for name, value in (
+        ("user.xdg.origin.url", origin),
+        ("user.xdg.referrer.url", _referrer(referrer, url)),
+    ):
+        if value:
+            try:
+                os.setxattr(fd, name, value.encode("utf-8", "replace"))
+            except OSError:
+                pass  # this file system has none
 
 
 def safe_filename(
@@ -233,6 +342,7 @@ class _Download:
         # An attempt's thread has not ended, so no other may start: it may
         # still be writing to the partial file.
         self.busy = False
+        self.deleted = False  # a finished file that is no longer there
 
     @property
     def resumable(self) -> bool:
@@ -256,6 +366,32 @@ class _Download:
             "speed": self.speed,
             "error": self.error,
             "resumable": self.resumable,
+            "deleted": self.deleted,
+        }
+
+    def record(self) -> dict[str, Any]:
+        """What is saved."""
+        url, method, referrer = self.url, self.method, self.referrer
+        if url.startswith("data:") or len(url) > _MAX_SAVED_URL:
+            url, method = url[:64], ""  # not all of it: never asked again
+        if referrer and (
+            referrer.startswith("data:") or len(referrer) > _MAX_SAVED_URL
+        ):
+            referrer = None
+        path = None if self.path is None else self.path.absolute()
+        return {
+            "url": url,
+            "name": self.name,
+            "directory": None if path is None else str(path.parent),
+            "file": None if path is None else path.name,
+            "referrer": referrer,
+            "suggested": None if self.suggested is None else self.suggested[:200],
+            "method": method,
+            "state": self.state,
+            "received": self.received,
+            "total": self.total,
+            "error": None if self.error is None else self.error[:500],
+            "validator": self.validator,
         }
 
 
@@ -279,10 +415,17 @@ class Downloads:
     until the file is made), ``state`` (``queued``, ``in_progress``,
     ``paused``, ``done``, ``failed`` or ``cancelled``), ``received`` and
     ``total`` (bytes as sent; ``total`` may be ``None``), ``speed`` (bytes a
-    second), ``error`` and ``resumable`` (an unfinished download that would go
-    on from where it is rather than start over).
+    second), ``error``, ``resumable`` (an unfinished download that would go
+    on from where it is rather than start over) and ``deleted`` (a finished
+    file that was gone when the list was loaded).
     ``directory`` is where files go (by default the user's downloads folder).
-    Call :meth:`close` when done. The list lasts as long as this object.
+
+    With ``state`` (see :func:`download_state_file`) the list is loaded from
+    that file and saved there as it changes, and what can be resumed is kept
+    at :meth:`close`. Nothing starts by itself. Only one object at a time
+    keeps a file: another one says so in :attr:`warning` and keeps its list
+    in memory. Without ``state`` the list lasts as long as this object. Call
+    :meth:`close` when done.
     """
 
     def __init__(
@@ -291,6 +434,7 @@ class Downloads:
         directory: Path | None = None,
         *,
         max_active: int = MAX_ACTIVE,
+        state: Path | None = None,
     ) -> None:
         self._session = session
         self._directory = directory
@@ -306,6 +450,124 @@ class Downloads:
         self._active = 0
         self._last_id = 0
         self._closed = False
+        #: What went wrong with the state file, for the user.
+        self.warning: str | None = None
+        self._state: Path | None = None
+        self._state_lock: int | None = None
+        if state is not None:
+            self._load(state)
+
+    @property
+    def persistent(self) -> bool:
+        """Whether the list is saved, so that :meth:`close` can keep what
+        is resumable."""
+        return self._state is not None
+
+    # The state file
+
+    def _warn(self, message: str) -> None:
+        self.warning = message
+        _LOG.warning("%s", message)
+
+    def _load(self, state: Path) -> None:
+        try:
+            state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if fcntl is not None:
+                # A file of its own: saving replaces the list's.
+                lock = os.open(f"{state}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    os.close(lock)
+                    raise
+                self._state_lock = lock
+            try:
+                entries = _read_state(state)
+            except ValueError as error:
+                aside = state.with_name(state.name + ".bad")
+                os.replace(state, aside)
+                self._warn(f"the list of downloads was damaged ({error}): {aside}")
+                entries = []
+        except BlockingIOError:
+            self._warn("another browser keeps the download list: this one is not saved")
+            return
+        except OSError as error:
+            self._unlock()
+            self._warn(f"the list of downloads is not saved: {error}")
+            return
+        self._state = state
+        for entry in entries:
+            self._restore(entry)
+
+    def _restore(self, entry: dict[str, Any]) -> None:
+        self._last_id += 1
+        download = _Download(
+            self._last_id,
+            entry["url"],
+            entry["name"],
+            entry["referrer"],
+            entry["suggested"],
+            entry["method"],
+            None,
+        )
+        download.state = entry["state"]
+        download.received = entry["received"]
+        download.total = entry["total"]
+        download.error = entry["error"]
+        download.validator = entry["validator"]
+        if entry["file"] is not None:
+            download.path = Path(entry["directory"]) / entry["file"]
+        if download.path is not None and download.state != "cancelled":
+            part = Path(f"{download.path}{_PART}")
+            if download.state == "done":
+                download.deleted = not os.path.lexists(download.path)
+            elif _is_file(part):
+                download.part = part
+                download.received = self._resume_size(download)
+            elif download.state == "paused":
+                download.state = "failed"
+                download.error = "the partial file is gone"
+        # Saved while it ran, so the browser did not close.
+        if download.state in ("queued", "in_progress"):
+            if download.resumable:
+                download.state = "paused"
+            else:
+                download.state = "failed"
+                download.error = "the browser stopped before it was complete"
+        self._downloads[download.id] = download
+
+    def _save(self) -> None:
+        """With the lock held."""
+        if self._state is None:
+            return
+        finished = [d for d in self._downloads.values() if d.state not in _UNFINISHED]
+        for download in finished[: max(0, len(self._downloads) - MAX_ENTRIES)]:
+            self._discard_part(download)
+            del self._downloads[download.id]
+        entries = [d.record() for d in self._downloads.values()][-MAX_ENTRIES:]
+        while True:
+            text = json.dumps({"version": 1, "downloads": entries})
+            if len(text) <= _MAX_STATE:
+                break
+            del entries[: len(entries) // 10 + 1]  # the oldest
+        temporary = None
+        try:
+            fd, temporary = tempfile.mkstemp(  # mode 0600
+                prefix=".downloads-", dir=self._state.parent
+            )
+            with os.fdopen(fd, "w", encoding="ascii") as file:
+                file.write(text)
+            os.replace(temporary, self._state)
+        except OSError as error:
+            if temporary is not None:
+                Path(temporary).unlink(missing_ok=True)
+            if self.warning is None:
+                self._warn(f"the list of downloads is not saved: {error}")
+
+    def _unlock(self) -> None:
+        if self._state_lock is not None:
+            os.close(self._state_lock)
+            self._state_lock = None
 
     # The loop
 
@@ -331,9 +593,11 @@ class Downloads:
         return events
 
     def _post(self, kind: str, download: _Download) -> None:
-        """With the lock held."""
+        """With the lock held. All but progress is a change that is saved."""
         if self._closed:
             return
+        if kind != "progress":
+            self._save()
         self._events.append({"type": f"download_{kind}", **download.data()})
         try:
             os.write(self._write, b".")
@@ -471,22 +735,41 @@ class Downloads:
                 return False
             self._discard_part(download)
             del self._downloads[number]
+            self._save()
         return True
 
     def close(self) -> None:
-        """Cancel what runs, delete partial files and join the threads."""
+        """Stop what runs and join the threads.
+
+        With a state file, a running or paused download that is resumable
+        keeps its partial file and is saved as ``paused``. The others are
+        cancelled, and their partial files and those of failed ones deleted.
+        """
         with self._lock:
             if self._closed:
                 return
             self._closed = True
             for download in self._downloads.values():
-                if download.state in ("queued", "in_progress", "paused"):
-                    download.state = "cancelled"
-                self._stop(download)
-            self._queue.clear()
+                if download.state in _UNFINISHED:
+                    download.cancel.set()
+            for download in list(self._queue):
+                self._unqueue(download)
             running = list(self._running)
         for thread in running:
             thread.join()
+        with self._lock:
+            for download in self._downloads.values():
+                keep = self.persistent and download.resumable
+                if keep and _is_file(download.part):
+                    download.state = "paused"
+                    download.received = self._resume_size(download)
+                    download.speed = 0.0
+                    continue
+                if download.state in _UNFINISHED:
+                    download.state = "cancelled"
+                self._discard_part(download)
+            self._save()
+            self._unlock()
         os.close(self._read)
         os.close(self._write)
 
@@ -556,6 +839,7 @@ class Downloads:
                 download.busy = False
                 if download.state == "paused" and download.part is not None:
                     download.received = self._resume_size(download)
+                    self._save()
                 # A cancelled or retried attempt no longer speaks for it.
                 if download.cancel is cancel and not cancel.is_set():
                     download.speed = 0.0
@@ -655,9 +939,11 @@ class Downloads:
                     download.received = 0
                 download.total = stream.total
                 download.validator = stream.validator
+                self._save()  # the file and the validator are known now
                 self._post("progress", download)
             with os.fdopen(fd, "wb") as file:
                 stream.save(_Writer(file, cancel), progress=progress)
+                _mark_origin(file.fileno(), stream.response.url, download.referrer)
         with self._lock:
             if cancel.is_set():
                 return

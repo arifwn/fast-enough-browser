@@ -175,7 +175,7 @@ An HTTP redirect is part of the navigation that the user started.
 
 ## Downloads: `driver.downloads.Downloads`
 
-`Downloads(session, directory=None, max_active=4)` is shared by every tab
+`Downloads(session, directory=None, max_active=4, state=None)` is shared by every tab
 ([ADR 0044](../adr/0044-downloads.md)). It has the navigator's loop interface
 (`fileno()`, `handle()`, `timeout()`, `close()`) and these commands:
 
@@ -187,12 +187,16 @@ An HTTP redirect is part of the navigation that the user started.
   server answers `200`, it starts over.
 - `retry(id)` tries a failed or cancelled `GET` again, with a `Range` request if
   the partial file is there and the server gave a validator.
-- `remove(id)` takes one off the list; a complete file stays.
+- `remove(id)` takes one off the list and deletes a partial file; a complete file
+  stays.
 - `list()` gives every download as plain data: `id`, `url`, `name`, `path`,
   `state` (`queued`, `in_progress`, `paused`, `done`, `failed`, `cancelled`),
-  `received`, `total` (or `None`), `speed` (bytes a second), `error` and
-  `resumable` (unfinished, and would go on rather than start over). `active`
-  counts the queued and running ones.
+  `received`, `total` (or `None`), `speed` (bytes a second), `error`,
+  `resumable` (unfinished, and would go on rather than start over) and
+  `deleted` (finished, and the file was gone when the list was loaded).
+  `active` counts the queued and running ones.
+- `persistent` says whether the list is saved; `warning` what went wrong with
+  the state file.
 
 `handle()` returns `download_started`, `download_progress` (at most four a
 second for each), `download_paused`, `download_done`, `download_failed` and `download_cancelled`,
@@ -207,10 +211,19 @@ the URL, without path separators, control characters or leading dots, at most
 error status (400 and up) fails the download, as in browsers, also for a
 response the navigator handed over: its body is the server's error page.
 
-**Gaps.** The list is kept in memory only, so there is no resuming after the
-browser ends, and `close()` deletes partial files. A
-queued download that a navigator opened holds its connection until its turn.
-Nothing marks a downloaded file as coming from the web, and nothing checks it.
+**The saved list.** With `state=` (the shells pass `download_state_file()`,
+`$XDG_STATE_HOME/fastenough/downloads.json`) the list is loaded at the start and
+saved after each change of state, as
+[ADR 0044](../adr/0044-downloads.md#the-list-is-kept) says: at most 100
+entries, mode `0600`, one browser at a time (`flock`), a damaged file set aside
+as `.bad`. `close()` keeps what is resumable as `paused`; nothing starts by
+itself. A finished file from the web gets `user.xdg.origin.url` and
+`user.xdg.referrer.url`.
+
+**Gaps.** A queued download that a navigator opened holds its connection until
+its turn. Nothing checks a downloaded file. A name lookup that is left behind
+keeps its thread until the system gives up. On Windows nothing stops two
+browsers from writing one list, and it is untried there.
 
 **Decisions.**
 

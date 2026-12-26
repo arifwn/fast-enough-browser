@@ -81,3 +81,17 @@ Resuming posts `download_started` again, as `retry` does.
 ### A quit that does not wait
 
 `net` connects a non-blocking socket and runs the TLS handshake without blocking, waiting in steps of 0.1 s that ask the progress callback, under the one `connect` limit for both. A host name is looked up on a thread of its own when there is a callback, and left behind if the fetch is stopped (`getaddrinfo` cannot be interrupted). So `cancel`, `pause` and `close` end a download within about a tenth of a second wherever it is. The thread costs about 0.15 ms for each new connection to a named host; IP addresses need none.
+
+### The list is kept
+
+`Downloads(state=PATH)` saves the list as JSON after each change of state, not on progress: written to a temporary file beside it and renamed over, mode `0600`, in a directory made `0700`, at most 100 entries (the oldest finished ones go first) and 1 MiB. The shells use `$XDG_STATE_HOME/fastenough/downloads.json` (else `~/.local/state`). Without a path the list is in memory, as before. A `data:` URL or one over 4,096 characters is not kept whole, so that entry cannot be retried.
+
+The file is input. One that is over 1 MiB, not JSON or not the expected shape is renamed with `.bad` added, with a warning, and the list starts empty. A download's file is a plain name in a recorded directory; the partial file is that name with `.part`, never a path read from the file. Appending opens it with `O_NOFOLLOW` and requires a plain file of the expected size.
+
+**Two browsers** share one file. With last writer wins, the second would offer the first one's running downloads as paused, and both could append to one file. So the first holds an `flock` on `downloads.json.lock` (a file of its own, as saving replaces the list), and the second keeps its list in memory and says so. On Windows there is no lock and the last writer wins.
+
+`close` keeps the partial file of a running or paused download that is resumable (a validator, not a `POST`) and saves it as `paused`; the others are cancelled and their partial files deleted, and so are those of failed ones. Nothing starts by itself at the next start. There, a `paused` entry whose partial file is gone has `failed`, a finished one whose file is gone is `deleted`, and one saved as running (the browser was killed) is `paused` if it can be, else `failed`.
+
+### Where a file came from
+
+A finished file gets the extended attributes `user.xdg.origin.url` (the URL after redirects) and `user.xdg.referrer.url` (cut as the `Referer` header is), where the file system has them. A URL with credentials or a `data:` URL is left out. Current Chromium writes nothing on Linux: its `QuarantineFile` for that platform ignores its arguments, having dropped these attributes, which carry addresses and their secrets along with the file. We write them as freedesktop's convention has it; a query string goes into them as it is.

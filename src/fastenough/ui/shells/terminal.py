@@ -93,6 +93,8 @@ def run(
     (:func:`~fastenough.ui.term.capabilities.detect`): ``render="pixels"``
     starts in pixel mode where the terminal shows images.
     """
+    from fastenough.driver.downloads import download_state_file
+
     from .. import ShellStartupError
     from ..loop import EventLoop
     from ..term import capabilities
@@ -128,6 +130,7 @@ def run(
             color_scheme=color_scheme,
             colors=colors,
             fonts=fonts,
+            state=download_state_file(),
         )
         screen.on_stall = browser.quit
         handler = browser.log_handler()

@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 from fastenough.driver.downloads import Downloads
 from fastenough.net import Session
 
-from .._downloads import RUNNING
+from .._downloads import RUNNING, quit_warning
 from .._factory import MAX_TABS
 from ..loop import EventLoop, Timer
 from ._compose import Canvas
@@ -150,6 +150,7 @@ class WaylandBrowser:
         fonts: str = "system",
         session: Any = None,
         downloads: Any = None,
+        state: Any = None,
         unsandboxed: bool = False,
         controls_side: str = "right",
     ) -> None:
@@ -164,8 +165,9 @@ class WaylandBrowser:
         self._shared_pages = SharedPages(pages)
         self._refuse = refuse
         self._session = Session() if session is None else session
-        # Shared by the tabs; ``downloads`` is the folder, if not the user's.
-        self.downloads = Downloads(self._session, downloads)
+        # Shared by the tabs; ``downloads`` is the folder, if not the user's,
+        # and ``state`` the file that keeps the list (none: in memory).
+        self.downloads = Downloads(self._session, downloads, state=state)
         self._downloads_fd = self.downloads.fileno()
         self._confirm_until = 0.0  # a second quit before this one quits
         self.paused = False  # animations
@@ -246,6 +248,10 @@ class WaylandBrowser:
             self.open(url)
         else:
             self.focus_address()
+        if self.downloads.list():  # kept from the last run
+            self.show_downloads()
+        if self.downloads.warning:
+            self.say(self.downloads.warning)
         self.display.flush()
 
     def close(self) -> None:
@@ -265,12 +271,13 @@ class WaylandBrowser:
 
     def request_quit(self) -> None:
         """The user asked to quit: with downloads running, ask again first,
-        as quitting cancels them and deletes their partial files."""
+        as quitting stops them."""
         running = self.downloads.active
         if running and self.loop.time() >= self._confirm_until:
             self._confirm_until = self.loop.time() + _MESSAGE_TIME
-            what = "A download is" if running == 1 else f"{running} downloads are"
-            self.say(f"{what} running: quit again to cancel and quit")
+            downloads = self.downloads
+            warning = quit_warning(downloads.list(), downloads.persistent)
+            self.say(warning[0].upper() + warning[1:])
             return
         self.quit()
 

@@ -30,7 +30,7 @@ from fastenough.renderer.images import Image
 from fastenough.renderer.terminal_safe import safe_text, safe_url
 from fastenough.utils.progress import ProgressCancelled, ProgressEvent
 
-from .._downloads import RUNNING, summary
+from .._downloads import RUNNING, quit_warning, summary
 from .._text import one_line
 from ..dump import _refuse, _target
 from ..loop import EventLoop
@@ -211,6 +211,7 @@ class TerminalBrowser:
         no_sandbox: bool = False,
         session: Session | None = None,
         downloads: Any = None,
+        state: Any = None,
         color_scheme: str = "light",
         colors: str = "page",
         fonts: str = "system",
@@ -229,8 +230,9 @@ class TerminalBrowser:
         self.fonts = fonts
         self._pages, self.refusal = pages(self._engine_progress)
         self._session = Session() if session is None else session
-        # Shared by the tabs; ``downloads`` is the folder, if not the user's.
-        self.downloads = Downloads(self._session, downloads)
+        # Shared by the tabs; ``downloads`` is the folder, if not the user's,
+        # and ``state`` the file that keeps the list (none: in memory).
+        self.downloads = Downloads(self._session, downloads, state=state)
         self._downloads_fd = self.downloads.fileno()
         loop.add_reader(self._downloads_fd, self._downloads_ready)
         self.download_list: DownloadList | None = None
@@ -283,6 +285,8 @@ class TerminalBrowser:
     def start(self, source: str | None) -> None:
         if source:
             self.open(source)
+        if self.downloads.warning:
+            self._notice(self.downloads.warning)
         self._redraw()
 
     def close(self) -> None:
@@ -296,12 +300,12 @@ class TerminalBrowser:
 
     def request_quit(self) -> None:
         """The user asked to quit: with downloads running, ask again first,
-        as quitting cancels them and deletes their partial files."""
+        as quitting stops them."""
         running = self.downloads.active
         if running and time.monotonic() >= self._confirm_until:
             self._confirm_until = time.monotonic() + _NOTICE
-            what = "a download is" if running == 1 else f"{running} downloads are"
-            self._notice(f"{what} running: quit again to cancel and quit")
+            downloads = self.downloads
+            self._notice(quit_warning(downloads.list(), downloads.persistent))
             self.download_list = None
             return
         self.quit()

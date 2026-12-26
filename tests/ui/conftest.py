@@ -63,6 +63,13 @@ class Pty:
         os.close(self.slave)
 
 
+@pytest.fixture(autouse=True)
+def _state_home(tmp_path, monkeypatch):
+    """A shell under test keeps its download list here, never in the real
+    home (shells on a pseudo-terminal inherit the environment)."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+
 @pytest.fixture
 def pty_factory():
     pytest.importorskip("termios")

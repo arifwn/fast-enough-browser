@@ -14,12 +14,19 @@ import importlib
 
 _EXPORTS = {
     "Downloads": "downloads",
+    "download_state_file": "downloads",
     "InProcessPages": "pages",
     "Navigator": "navigator",
     "PageSession": "page",
 }
 
-__all__ = ["Downloads", "InProcessPages", "Navigator", "PageSession"]
+__all__ = [
+    "Downloads",
+    "InProcessPages",
+    "Navigator",
+    "PageSession",
+    "download_state_file",
+]
 
 
 def __getattr__(name: str) -> object:

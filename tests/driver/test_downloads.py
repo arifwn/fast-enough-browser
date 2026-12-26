@@ -11,7 +11,13 @@ import tracemalloc
 
 import pytest
 
-from fastenough.driver import Downloads, InProcessPages, Navigator
+from fastenough.driver import (
+    Downloads,
+    InProcessPages,
+    Navigator,
+    download_state_file,
+)
+from fastenough.driver.downloads import _append, _mark_origin
 from fastenough.net import NetworkError, Session
 from fastenough.net.schemes import file as file_scheme
 
@@ -604,3 +610,304 @@ def test_close_while_connecting(folder, monkeypatch):
     manager.close()
     assert time.monotonic() - begin < 1
     assert manager.list()[0]["state"] == "cancelled"
+
+
+# The saved list
+
+
+@pytest.fixture
+def state(tmp_path):
+    return tmp_path / "state" / "fastenough" / "downloads.json"
+
+
+def entry(folder, **changes):
+    return {
+        "url": "http://localhost/a",
+        "name": "a",
+        "directory": str(folder),
+        "file": "a",
+        "referrer": None,
+        "suggested": None,
+        "method": "GET",
+        "state": "done",
+        "received": 1,
+        "total": 1,
+        "error": None,
+        "validator": None,
+        **changes,
+    }
+
+
+def saved(state, *entries):
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(json.dumps({"version": 1, "downloads": list(entries)}))
+
+
+def test_the_state_file_path(tmp_path):
+    path = download_state_file({"XDG_STATE_HOME": "/s"}, tmp_path)
+    assert str(path) == "/s/fastenough/downloads.json"
+    for environ in ({}, {"XDG_STATE_HOME": "relative"}):
+        path = download_state_file(environ, tmp_path)
+        assert path == tmp_path / ".local/state/fastenough/downloads.json"
+
+
+def test_the_list_is_saved_and_loaded(server, session, folder, state):
+    server.reply("/a.bin", b"abc", headers=FILE)
+    manager = Downloads(session, folder, state=state)
+    manager.start(server.url + "/a.bin", referrer=server.url + "/page")
+    wait(manager, "done")
+    manager.start(server.url + "/nothing")
+    wait(manager, "failed")
+    assert manager.persistent
+    assert manager.warning is None
+    assert stat.S_IMODE(state.stat().st_mode) == 0o600
+    assert stat.S_IMODE(state.parent.stat().st_mode) == 0o700
+    before = manager.list()
+    manager.close()
+    again = Downloads(session, folder, state=state)
+    try:
+        assert again.list() == before
+        assert again.active == 0
+        assert again.handle() == []
+        again.start(server.url + "/a.bin")
+        assert wait(again, "done")["id"] == 3
+    finally:
+        again.close()
+
+
+def test_only_100_entries_are_kept(session, folder, state):
+    entries = [entry(folder, name=str(n), file=str(n)) for n in range(100)]
+    entries[0]["state"] = "paused"
+    entries[0]["directory"] = entries[0]["file"] = None
+    saved(state, *entries)
+    manager = Downloads(session, folder, state=state)
+    try:
+        manager.start("data:,x")
+        wait(manager, "done")
+        names = [d["name"] for d in manager.list()]
+        # The oldest finished one went, not the paused one before it.
+        assert len(names) == 100
+        assert names[:2] == ["0", "2"]
+        assert len(json.loads(state.read_text())["downloads"]) == 100
+    finally:
+        manager.close()
+
+
+def test_long_urls_do_not_outgrow_the_file(session, folder, state):
+    manager = Downloads(session, folder, state=state)
+    manager.start("data:," + "x" * 2_000_000)
+    wait(manager, "done")
+    manager.close()
+    assert state.stat().st_size < 1000
+    again = Downloads(session, folder, state=state)
+    try:
+        assert again.warning is None
+        assert again.list()[0]["state"] == "done"
+        assert not again.retry(1)
+    finally:
+        again.close()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "not json",
+        "[" * 100_000,
+        "[]",
+        '{"version": 2, "downloads": []}',
+        '{"version": 1, "downloads": [{}]}',
+        '{"version": 1, "downloads": []}' + " " * (1 << 20),
+        {"file": "../a"},
+        {"file": "/etc/passwd"},
+        {"file": ".."},
+        {"directory": "relative"},
+        {"received": True},
+        {"state": "running"},
+        {"validator": "a\r\nb"},
+    ],
+)
+def test_a_damaged_list_is_set_aside(session, folder, state, caplog, text):
+    if isinstance(text, dict):
+        saved(state, entry(folder, **text))
+        text = state.read_text()
+    else:
+        state.parent.mkdir(parents=True)
+        state.write_text(text)
+    manager = Downloads(session, folder, state=state)
+    try:
+        assert manager.list() == []
+        assert "damaged" in manager.warning
+        assert [r.name for r in caplog.records] == ["fastenough.driver"]
+        assert state.with_name("downloads.json.bad").read_text() == text
+    finally:
+        manager.close()
+
+
+def test_a_state_file_that_cannot_be_made(session, folder, tmp_path):
+    (tmp_path / "file").write_text("")
+    manager = Downloads(session, folder, state=tmp_path / "file" / "downloads.json")
+    try:
+        assert not manager.persistent
+        assert "not saved" in manager.warning
+    finally:
+        manager.close()
+
+
+def test_one_browser_keeps_the_list(session, folder, state):
+    saved(state, entry(folder))
+    first = Downloads(session, folder, state=state)
+    second = Downloads(session, folder, state=state)
+    try:
+        assert first.persistent
+        assert not second.persistent
+        assert "another browser" in second.warning
+        assert second.list() == []
+    finally:
+        first.close()
+        second.close()
+    third = Downloads(session, folder, state=state)
+    assert third.persistent
+    third.close()
+
+
+def test_what_is_gone_at_the_next_start(session, folder, state):
+    folder.mkdir()
+    (folder / "kept").write_bytes(b"x")
+    (folder / "half.part").write_bytes(b"xy")
+    saved(
+        state,
+        entry(folder, file="kept"),
+        entry(folder, file="deleted"),
+        entry(folder, file="lost", state="paused", validator='"v"'),
+        # Left running by a browser that was killed.
+        entry(folder, file="half", state="in_progress", validator='"v"'),
+        entry(folder, file="half", state="queued"),
+    )
+    manager = Downloads(session, folder, state=state)
+    try:
+        found = manager.list()
+        assert [(d["state"], d["deleted"]) for d in found] == [
+            ("done", False),
+            ("done", True),
+            ("failed", False),
+            ("paused", False),
+            ("failed", False),
+        ]
+        assert found[2]["error"] == "the partial file is gone"
+        assert found[3]["received"] == 2
+        assert found[3]["resumable"]
+        assert "stopped" in found[4]["error"]
+    finally:
+        manager.close()
+
+
+def test_close_keeps_what_can_be_resumed(server, session, folder, state):
+    data = bytes(range(256)) * 40_000
+    seen = held(server, "/a.bin", data, at=3_000_000)
+    stuck(server, "/b.zip")
+    manager = Downloads(session, folder, state=state)
+    manager.start(server.url + "/a.bin")
+    manager.start(server.url + "/b.zip")
+    started(folder, "a.bin", 2_000_000)
+    started(folder, "b.zip", 0)
+    manager.close()
+    assert os.listdir(folder) == ["a.bin.part"]
+    again = Downloads(session, folder, state=state)
+    try:
+        first, second = again.list()
+        assert (first["state"], second["state"]) == ("paused", "cancelled")
+        assert first["received"] == (folder / "a.bin.part").stat().st_size
+        assert seen == [None]  # nothing starts by itself
+        assert again.resume(first["id"])
+        wait(again, "done")
+        assert (folder / "a.bin").read_bytes() == data
+        assert seen[1] == f"bytes={first['received']}-"
+    finally:
+        again.close()
+
+
+def test_a_link_in_place_of_the_partial_file(server, session, folder, state, tmp_path):
+    folder.mkdir()
+    precious = tmp_path / "precious"
+    precious.write_bytes(b"mine")
+    (folder / "a.bin.part").symlink_to(precious)
+    url = server.url + "/a.bin"
+    saved(
+        state,
+        entry(folder, url=url, file="a.bin", state="paused", validator='"v"'),
+    )
+    server.reply("/a.bin", b"whole")
+    manager = Downloads(session, folder, state=state)
+    try:
+        assert manager.list()[0]["error"] == "the partial file is gone"
+        assert manager.retry(1)
+        wait(manager, "done")
+        # The link is left alone, and the name it holds with it.
+        assert (folder / "a (1).bin").read_bytes() == b"whole"
+        assert precious.read_bytes() == b"mine"
+    finally:
+        manager.close()
+
+
+def test_a_link_planted_while_paused(server, downloads, folder, tmp_path):
+    held(server, "/a.bin", b"x" * 1000, at=500)
+    number = downloads.start(server.url + "/a.bin")
+    started(folder, "a.bin", 0)
+    downloads.pause(number)
+    precious = tmp_path / "precious"
+    precious.write_bytes(b"mine")
+    (folder / "a.bin.part").unlink()
+    (folder / "a.bin.part").symlink_to(precious)
+    downloads.resume(number)
+    wait(downloads, "done")
+    assert (folder / "a.bin").read_bytes() == b"x" * 1000
+    assert precious.read_bytes() == b"mine"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [lambda p: p.symlink_to("x"), lambda p: os.mkfifo(p), lambda p: None],
+    ids=["link", "pipe", "nothing"],
+)
+def test_only_a_plain_file_of_the_right_size_is_appended_to(tmp_path, path):
+    part = tmp_path / "a.part"
+    path(part)
+    with pytest.raises(OSError, match=r"."):
+        _append(part, 0)
+    part.unlink(missing_ok=True)
+    part.write_bytes(b"ab")
+    with pytest.raises(OSError, match="changed"):
+        _append(part, 1)
+    os.close(_append(part, 2))
+
+
+@pytest.fixture
+def xattrs(tmp_path):
+    probe = tmp_path / "probe"
+    probe.write_bytes(b"")
+    try:
+        os.setxattr(probe, "user.test", b"1")
+    except (OSError, AttributeError):
+        pytest.skip("no extended attributes here")
+
+
+def test_a_file_says_where_it_came_from(server, downloads, folder, xattrs):
+    server.reply("/a.bin", b"x", headers=FILE)
+    downloads.start(server.url + "/a.bin#frag", referrer=server.url + "/page?q")
+    wait(downloads, "done")
+    path = folder / "a.bin"
+    assert os.getxattr(path, "user.xdg.origin.url") == f"{server.url}/a.bin".encode()
+    assert os.getxattr(path, "user.xdg.referrer.url") == f"{server.url}/page?q".encode()
+    downloads.start("data:,x")
+    name = wait(downloads, "done")["name"]
+    assert os.listxattr(folder / name) == []
+
+
+def test_credentials_are_not_written_to_a_file(tmp_path, xattrs):
+    path = tmp_path / "f"
+    path.write_bytes(b"")
+    with path.open("rb+") as file:
+        _mark_origin(file.fileno(), "http://u:secret@host/a", "http://u:p@host/b")
+    assert os.listxattr(path) == ["user.xdg.referrer.url"]
+    assert b"secret" not in os.getxattr(path, "user.xdg.referrer.url")
+    assert b"u:p" not in os.getxattr(path, "user.xdg.referrer.url")

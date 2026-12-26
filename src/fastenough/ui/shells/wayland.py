@@ -99,6 +99,8 @@ def run(
     ``"bitmap"``. ``colors``, ``images`` and ``render`` are the terminal's: a
     window always draws pixels, so they change nothing here.
     """
+    from fastenough.driver.downloads import download_state_file
+
     from .. import ShellStartupError
     from ..dump import _refuse
     from ..loop import EventLoop
@@ -126,6 +128,7 @@ def run(
                 color_scheme=scheme,
                 fonts=fonts,
                 unsandboxed=no_sandbox,
+                state=download_state_file(),
             )
             for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                 loop.add_signal(number, browser.quit)

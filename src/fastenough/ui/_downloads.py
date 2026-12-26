@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-__all__ = ["RUNNING", "size_text", "state_text", "summary"]
+__all__ = ["RUNNING", "quit_warning", "size_text", "state_text", "summary"]
 
 RUNNING = ("queued", "in_progress")
 
@@ -40,6 +40,8 @@ def state_text(download: dict[str, Any]) -> str:
         rate = f", {size_text(speed)}/s" if speed else ""
         return _amount(download) + rate
     if state == "done":
+        if download["deleted"]:
+            return "deleted"
         return f"done, {size_text(download['received'])}"
     if state == "paused":
         more = "" if download["resumable"] else ", will start over"
@@ -57,3 +59,20 @@ def summary(downloads: Sequence[dict[str, Any]]) -> str:
     first = next((d for d in running if d["state"] == "in_progress"), running[0])
     more = f" (+{len(running) - 1} more)" if len(running) > 1 else ""
     return f"downloading {first['name']}: {state_text(first)}{more}"
+
+
+def quit_warning(downloads: Sequence[dict[str, Any]], persistent: bool) -> str:
+    """What quitting now does to the running downloads (there is at least
+    one); ``persistent`` is :attr:`fastenough.driver.Downloads.persistent`."""
+    running = [d for d in downloads if d["state"] in RUNNING]
+    count = len(running)
+    kept = sum(d["resumable"] for d in running) if persistent else 0
+    what = "a download is" if count == 1 else f"{count} downloads are"
+    them = "it" if count == 1 else "them"
+    if not kept:
+        then = "cancel and quit"
+    elif kept == count:
+        then = f"pause {them} and quit"
+    else:
+        then = f"quit, pausing {kept} and cancelling {count - kept}"
+    return f"{what} running: quit again to {then}"
