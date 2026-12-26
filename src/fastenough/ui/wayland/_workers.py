@@ -219,6 +219,7 @@ class PageWorker(Worker):
             self._pages,
             check=None if refusal is None else self._refuse(refusal),
             manager=self._downloads,
+            progressive=True,
         )
         assert self._loop is not None
         self._loop.add_reader(self.navigator.fileno(), self._run, self._ready_read, ())
@@ -336,6 +337,13 @@ class PageWorker(Worker):
                 )
             elif kind == "progress":
                 self.deliver("on_progress", event["url"], event["done"])
+            elif kind == "changed":
+                self.deliver("on_page_changed")
+                if self._playing:
+                    # An image that arrived may be an animation.
+                    self._arm(time.monotonic())
+            elif kind == "loaded":
+                pass  # on_state below says it
             elif kind == "download_started":
                 self.deliver("on_message", f"Downloading {event['name']}")
             elif kind == "stopped":
@@ -344,7 +352,13 @@ class PageWorker(Worker):
                 self.deliver("on_message", event["message"])
         history = navigator.history()
         index, count = history["index"], len(history["entries"])
-        self.deliver("on_state", navigator.loading, index > 0, index + 1 < count)
+        self.deliver(
+            "on_state",
+            navigator.loading,
+            navigator.navigating,
+            index > 0,
+            index + 1 < count,
+        )
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None

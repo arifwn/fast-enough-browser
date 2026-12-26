@@ -5,6 +5,7 @@ import importlib.util
 import os
 import select
 import struct
+import threading
 import time
 from pathlib import Path
 
@@ -97,3 +98,30 @@ _module = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_module)
 
 server = _module.server
+
+
+@pytest.fixture
+def held(server):
+    """``held(path, body, content_type)`` is served only after ``set()`` of
+    the event it returns."""
+    made = []
+
+    def make(path, body, content_type):
+        released = threading.Event()
+
+        def route(handler):
+            released.wait(30)
+            handler.send_response_only(200)
+            handler.send_header("Content-Type", content_type)
+            handler.send_header("Cache-Control", "no-store")
+            handler.send_header("Content-Length", str(len(body)))
+            handler.end_headers()
+            handler.wfile.write(body)
+
+        server.routes[path] = route
+        made.append(released)
+        return released
+
+    yield make
+    for released in made:
+        released.set()

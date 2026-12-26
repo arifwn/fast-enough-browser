@@ -584,6 +584,11 @@ class WaylandBrowser:
         self._strip()
         self._pump()
 
+    def on_page_changed(self, tab: Tab) -> None:
+        """Resources arrived for the page shown: draw it again."""
+        tab.dirty = True
+        self._pump()
+
     def on_url(self, tab: Tab, url: str) -> None:
         if url != tab.url:
             tab.url = url
@@ -593,8 +598,11 @@ class WaylandBrowser:
                 self._set("address", "#value", url, force=True)
                 self._pump()
 
-    def on_state(self, tab: Tab, loading: bool, back: bool, forward: bool) -> None:
+    def on_state(
+        self, tab: Tab, loading: bool, navigating: bool, back: bool, forward: bool
+    ) -> None:
         tab.loading, tab.back, tab.forward = loading, back, forward
+        tab.navigating = navigating
         if not loading:
             tab.progress = ""
         elif not tab.progress:
@@ -1121,7 +1129,7 @@ class WaylandBrowser:
             or self.closing
             or ToplevelState.SUSPENDED in self.window.states
             or tab.closed
-            or tab.loading
+            or tab.navigating
             or tab.busy
             or tab.dirty
             or tab.scroll != [0.0, 0.0]

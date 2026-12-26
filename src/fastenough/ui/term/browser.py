@@ -333,6 +333,7 @@ class TerminalBrowser:
             self._pages,
             check=None if self.refusal is None else _refuse(self.refusal),
             manager=self.downloads,
+            progressive=True,
         )
         canvas = None if self.colors == "terminal" else PAGE_BACKGROUND
         tab = Tab(navigator, Style(bg=canvas), notice)
@@ -522,6 +523,9 @@ class TerminalBrowser:
                 tab.message = event["error"]
             elif event["status"] >= 400:
                 tab.message = f"HTTP status {event['status']}"
+        elif kind == "changed":
+            # Resources arrived: the same page, drawn again.
+            tab.stale, tab.pixel_key = True, None
         elif kind == "download_started":
             # The status line shows its progress from here on.
             tab.message = ""
@@ -623,6 +627,7 @@ class TerminalBrowser:
         self, tab: Tab, function: Callable[..., Any], *args: Any, **kwargs: Any
     ) -> Any:
         """Call into the engine, which Stop may cut short; ``None`` if it did."""
+        status = tab.status.progress, tab.status.url
         self._busy += 1
         self._running = tab
         self._polled = time.monotonic()
@@ -638,8 +643,9 @@ class TerminalBrowser:
             self._busy -= 1
             if not self._busy:
                 self._running = None
-            if not self._busy and not tab.navigator.loading:
-                tab.status.progress = tab.status.url = ""
+            if not self._busy:
+                loading = tab.navigator.loading
+                tab.status.progress, tab.status.url = status if loading else ("", "")
 
     def _engine_progress(self, event: ProgressEvent) -> None:
         if not self._busy:

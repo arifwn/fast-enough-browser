@@ -36,6 +36,7 @@ class Tab:
     title: str = ""
     message: str = ""
     loading: bool = False
+    navigating: bool = False  # another page is on its way
     progress: str = ""
     back: bool = False
     forward: bool = False

@@ -161,8 +161,7 @@ resize, a hover) are fetched the same way and only give `changed`.
 
 `loading` is true until `loaded`; `navigating` only while another page is on
 its way. `stop()` ends the fetches of the page shown, which takes them as
-failed. A `<meta>` refresh counts from `loaded`, as do the
-end too.
+failed. A `<meta>` refresh counts from `loaded`.
 
 **Loading without `progressive`** (`--dump`, `--screenshot`). The document is fetched first. What `page.subresources()` names is
 then fetched in parallel, and the page is shown when all of it has arrived. The

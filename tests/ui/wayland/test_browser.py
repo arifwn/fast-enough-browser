@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from fastenough.renderer import encode_png
 from fastenough.ui.dump import _refuse
 from fastenough.ui.loop import EventLoop
 from fastenough.ui.shells.wayland import _factories
@@ -1838,3 +1839,60 @@ def test_downloads_from_the_menu_and_the_last_run(harness, server, tmp_path):
     it.key("return")
     assert rows(it) == ["Downloads", "a"]
     assert browser.popup["options"][1]["hint"] == "done, 1 B"
+
+
+# A page before its images
+
+
+def _has_red(it: Harness) -> bool:
+    screen = it.screen
+    return any(
+        screen.pixel(MARGIN + x, MARGIN + BAR_HEIGHT + y)[:3] == (200, 0, 0)
+        for x in range(0, 40, 4)
+        for y in range(0, 40, 4)
+    )
+
+
+@pytest.mark.slow
+def test_draws_again_when_an_image_arrives(harness, server, held):
+    server.reply(
+        "/a",
+        b"<title>Held</title><body style='margin:0'><img src=i.png>",
+        headers=[("Content-Type", "text/html")],
+    )
+    red = encode_png(40, 40, bytes((200, 0, 0, 255)) * 1600)
+    image = held("/i.png", red, "image/png")
+    it = harness(server.url + "/a")
+    it.wait(lambda: it.browser.title == "Held" and it.browser.page_frame)
+    it.run(0.3)
+    assert not _has_red(it)
+    assert it.browser.loading
+    assert not it.browser.tab.navigating
+    image.set()
+    it.wait(lambda: _has_red(it))
+    it.settle()
+    assert not it.browser.loading
+
+
+@pytest.mark.slow
+def test_an_animation_that_arrives_plays(harness, server, held, monkeypatch):
+    server.reply(
+        "/a",
+        b"<title>Moving</title><img src=a.gif width=40 height=40>",
+        headers=[("Content-Type", "text/html")],
+    )
+    data = Path(__file__).parents[2] / "renderer" / "data" / "gif" / "anim.gif"
+    image = held("/a.gif", data.read_bytes(), "image/gif")
+    steps = []
+    taken = WaylandBrowser.on_page_patches
+    monkeypatch.setattr(
+        WaylandBrowser,
+        "on_page_patches",
+        lambda self, tab, patches: (steps.append(1), taken(self, tab, patches)),
+    )
+    it = harness(server.url + "/a")
+    it.wait(lambda: it.browser.title == "Moving" and it.browser.page_frame)
+    it.run(0.3)
+    assert not steps
+    image.set()
+    it.wait(lambda: len(steps) >= 2)

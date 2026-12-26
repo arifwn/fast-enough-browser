@@ -14,6 +14,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from fastenough.renderer import encode_png
+
 pytest.importorskip("termios")
 
 pytestmark = pytest.mark.slow
@@ -1117,4 +1119,35 @@ def test_a_download_link_opened_in_a_new_tab_downloads(terminal, server, tmp_pat
     _click(shell, "Elsewhere", button=1)  # of another origin: a tab, as before
     shell.wait("opened in a new tab", "Notes")
     assert sorted(path.name for path in folder.iterdir()) == ["one.txt", "two.txt"]
+    shell.quit()
+
+
+@pytest.mark.slow
+def test_a_page_shows_before_its_images(terminal, server, held):
+    server.reply(
+        "/a",
+        b"<p>before<p><img src=i.png alt=picture><p>after",
+        headers=[("Content-Type", "text/html")],
+    )
+    red = encode_png(16, 16, bytes((200, 0, 0, 255)) * 256)
+    image = held("/i.png", red, "image/png")
+    shell = terminal("--no-sandbox", server.url + "/a")
+    shell.wait("before", "picture", "after", "loading")
+    image.set()
+    shell.wait("before", "after", gone=("picture", "loading"))
+    shell.quit()
+
+
+@pytest.mark.slow
+def test_stop_while_an_image_loads(terminal, server, held):
+    server.reply(
+        "/a",
+        b"<p>text<img src=i.png alt=picture>",
+        headers=[("Content-Type", "text/html")],
+    )
+    held("/i.png", b"", "image/png")
+    shell = terminal("--no-sandbox", server.url + "/a")
+    shell.wait("text", "picture", "loading")
+    shell.keys(ESCAPE)
+    shell.wait("text", "picture", "stopped", gone=("loading",), timeout=5)
     shell.quit()
