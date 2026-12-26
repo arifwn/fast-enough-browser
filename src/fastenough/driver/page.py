@@ -614,9 +614,12 @@ class PageSession:
         focus, others, current = self._overlays()
         page = self._ensure_page()
         self._sync_decoded()
-        overlay = self._selection_overlay(Rect(x, y, width, rows))
-        overlay += overlay_commands(focus, others, current)
-        key = (pixel_width, pixel_height, scale, x, y, tuple(overlay))
+        marks = overlay_commands(focus, others, current)
+        overlay = self._selection_overlay(Rect(x, y, width, rows)) + marks
+        # The selection's commands are cut to the view, so the key names what
+        # is selected instead: a frame with a selection can still be moved.
+        key = (pixel_width, pixel_height, scale, x, y, tuple(marks))
+        key += (self._selection_key(),)
         damage = self._damage
         holds = base is not None and base == self._frame_id
         # What was done to the last frame's pixels: how far they were moved and
@@ -1809,6 +1812,14 @@ class PageSession:
         found = self._selection.ordered(text)
         return [] if found is None else text.rects(*found, view)
 
+    def _selection_key(self) -> tuple[Any, ...] | None:
+        """What is selected, to compare frames by."""
+        element = self._focus
+        if _text_field(element):
+            start, end = self._field_range(element)
+            return None if start == end else (id(element), start, end)
+        return self._selection.state() if self._selection else None
+
     def _selection_overlay(self, view: Rect) -> list[Any]:
         """The commands that draw the selection over a pixel frame."""
         rects = self._selection_rects(view)
@@ -2341,8 +2352,8 @@ class PageSession:
 def _movement(before: tuple, after: tuple) -> tuple[int, int] | None:
     """How far, in device pixels, the frame drawn for ``before`` moves to be
     that for ``after``; ``None`` when only painting all of it will do."""
-    width, height, scale, x, y, overlay = after
-    if before[:3] != (width, height, scale) or before[5] != overlay:
+    width, height, scale, x, y = after[:5]
+    if before[:3] != (width, height, scale) or before[5:] != after[5:]:
         return None
     dx = round(x * scale) - round(before[3] * scale)
     dy = round(y * scale) - round(before[4] * scale)

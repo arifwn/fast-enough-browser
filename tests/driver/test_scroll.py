@@ -192,6 +192,24 @@ def test_focus_caret_and_found_words_move_along(scale):
 
 
 @pytest.mark.parametrize("scale", [1.0, 2.0])
+def test_a_selection_moves_along(scale):
+    # The highlight is cut to the view, but the frame is still moved.
+    page = session(PAGES["text"] + "<textarea>one two three</textarea>")
+    shell = Shell(page, scale)
+    shell.frame()
+    page.select_all()
+    shell.frame()
+    shell.moved = 0
+    for number, dy in enumerate((40, 40, -30, 5, 60)):
+        shell.scroll(0, dy, f"step {number}")
+    assert shell.moved == 5
+    shell.check("the page selection")
+    page.clear_selection()
+    shell.frame()
+    shell.check("no selection")
+
+
+@pytest.mark.parametrize("scale", [1.0, 2.0])
 def test_animated_images_move_and_change(scale):
     page = session(PAGES["images"])
     shell = Shell(page, scale)
