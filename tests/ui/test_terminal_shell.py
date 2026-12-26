@@ -1082,3 +1082,35 @@ def test_downloads(terminal, server, tmp_path):
     assert shell.child.poll() is None
     shell.quit()
     assert sorted(p.name for p in folder.iterdir()) == ["notes.txt"]
+
+
+def test_a_download_link_opened_in_a_new_tab_downloads(terminal, server, tmp_path):
+    folder = tmp_path / "Downloads"
+    html = ("Content-Type", "text/html")
+    other = server.url.replace("localhost", "127.0.0.1")
+    server.reply(
+        "/",
+        b"<title>Files</title><p><a href=a.html download=one.txt>Middle</a>"
+        b"<p><a href=a.html download=two.txt>Enter</a>"
+        b"<p><a href=%s/a.html download=no.txt>Elsewhere</a>" % other.encode(),
+        headers=[html],
+    )
+    server.reply("/a.html", b"<title>Notes</title>some notes", headers=[html])
+    shell = terminal(
+        "--no-sandbox",
+        server.url + "/",
+        rows=16,
+        columns=100,
+        env_extra={"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path)},
+    )
+    shell.wait("Elsewhere")
+    _click(shell, "Middle", button=1)
+    shell.wait("downloaded one.txt")
+    assert (folder / "one.txt").read_bytes() == b"<title>Notes</title>some notes"
+    shell.keys(TAB, TAB, "\x1b[13;5u")  # Ctrl+Enter on the second link
+    shell.wait("downloaded two.txt")
+    assert "Notes" not in shell.text()  # no tab of its own, and none was left
+    _click(shell, "Elsewhere", button=1)  # of another origin: a tab, as before
+    shell.wait("opened in a new tab", "Notes")
+    assert sorted(path.name for path in folder.iterdir()) == ["one.txt", "two.txt"]
+    shell.quit()

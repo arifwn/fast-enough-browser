@@ -9,7 +9,9 @@ as a *navigation request*::
     {"method": "GET", "url": str, "body": bytes | None,
      "content_type": str | None, "referrer": str, "target": str | None}
 
-with ``"download": str`` too for a link with the ``download`` attribute.
+with ``"download": str`` too for a link with the ``download`` attribute. A
+reaction's ``hover_download`` and its focus's ``download`` say the same of a
+link pointed at or focused, for a front end that opens links itself.
 
 Coordinates are CSS pixels of the page (``cells=True`` takes columns and rows of
 the text grid). Every input method returns a *reaction*, see
@@ -1071,9 +1073,13 @@ class PageSession:
             cursor = "pointer"
         elif _text_field(element) or (result is not None and result.text is not None):
             cursor = "text"
-        return self._reaction(
-            hover_link=None if link is None else self._link_url(link), cursor=cursor
-        )
+        url = None if link is None else self._link_url(link)
+        reaction = self._reaction(hover_link=url, cursor=cursor)
+        if url is not None:
+            name = self._download_name(link, url)
+            if name is not None:
+                reaction["hover_download"] = name
+        return reaction
 
     def key(self, name: str, *, shift: bool = False) -> dict[str, Any]:
         """A named key: ``Tab``, ``Enter``, ``Escape``, ``" "``, ``Backspace``,
@@ -1246,6 +1252,9 @@ class PageSession:
         ``scroll_x``/``scroll_y``/``scroll_row``: the position. ``focus``:
         ``None``, or ``tag``, ``type``, ``link``, ``value`` and ``caret`` of the
         focused element. ``matches``/``match``: the find state.
+
+        A link that downloads also gives the ``download`` attribute's value,
+        as ``hover_download`` here or ``download`` in ``focus``.
         """
         return {
             "changed": changed,
@@ -1270,15 +1279,21 @@ class PageSession:
         local = element.local_name
         field = _text_field(element)
         value, caret = self._editing(element) if field else (None, None)
-        return {
+        link = self._link_url(element) if local in ("a", "area") else None
+        focus = {
             "tag": local,
             "type": forms.control_type(element)
             if local in ("input", "button")
             else None,
-            "link": self._link_url(element) if local in ("a", "area") else None,
+            "link": link,
             "value": value,
             "caret": caret,
         }
+        if link is not None:
+            name = self._download_name(element, link)
+            if name is not None:
+                focus["download"] = name
+        return focus
 
     def _link_url(self, element: Any) -> str:
         href = (element.get_attribute("href") or "").strip(_ASCII_WHITESPACE)
@@ -1301,6 +1316,18 @@ class PageSession:
             )
         except ValueError:  # a port that is not a number
             return False
+
+    def _download_name(self, element: Any, url: str) -> str | None:
+        """The ``download`` attribute of a link to ``url`` where it counts: the
+        name it suggests, maybe empty."""
+        if not (
+            element.namespace_uri == _HTML
+            and element.has_attribute("download")
+            and self._may_download(url)
+        ):
+            return None
+        name = element.get_attribute("download")[:_MAX_DOWNLOAD_NAME]
+        return name.encode("utf-8", "replace").decode("utf-8")
 
     def _request(
         self,
@@ -1491,10 +1518,10 @@ class PageSession:
             return self._reaction(handled=False)
         if local in ("a", "area") and element.has_attribute("href"):
             url = self._link_url(element)
-            if element.has_attribute("download") and self._may_download(url):
+            name = self._download_name(element, url)
+            if name is not None:
                 request = self._request("GET", url)
-                name = element.get_attribute("download")[:_MAX_DOWNLOAD_NAME]
-                request["download"] = name.encode("utf-8", "replace").decode("utf-8")
+                request["download"] = name
                 return self._reaction(navigate=request)
             return self._follow(url, self._link_target(element))
         if local == "label":

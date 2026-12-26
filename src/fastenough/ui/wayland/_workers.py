@@ -280,12 +280,14 @@ class PageWorker(Worker):
         self._events(self.navigator.load(target, opener=opener))
 
     def open_link(self, x: float, y: float, click: bool) -> None:
-        """Ask for the link at ``(x, y)`` to be opened in a background tab.
-        Where there is none, ``click`` presses and releases there instead."""
+        """Ask for the link at ``(x, y)`` to be opened in a background tab,
+        or download it if it has a ``download`` that counts, as Chrome does.
+        Where there is no link, ``click`` presses and releases there instead."""
         page = self.navigator.page
         if page is None:
             return
-        link = page.pointer_move(x, y)["hover_link"]
+        reaction = page.pointer_move(x, y)
+        link = reaction["hover_link"]
         if link is None:
             if click:
                 self.input("pointer_down", (x, y), {}, None)
@@ -301,7 +303,11 @@ class PageWorker(Worker):
                 "referrer": urldefrag(page.info()["url"]).url,
                 "target": "_blank",
             }
-            self.deliver("on_open_tab", request, self.navigator.shown_url, True)
+            download = reaction.get("hover_download")
+            if download is None:
+                self.deliver("on_open_tab", request, self.navigator.shown_url, True)
+            else:  # this tab's navigator downloads it, as for a plain click
+                self.load(request | {"target": None, "download": download})
 
     def command(self, name: str) -> None:
         """``back``, ``forward``, ``reload`` or ``stop``."""

@@ -1758,3 +1758,44 @@ def test_downloads_in_the_window(harness, server, tmp_path):
     it.key("q", CONTROL)
     it.key("q", CONTROL)
     assert browser.closing
+
+
+def test_a_download_link_opened_in_a_new_tab_downloads_in_the_window(
+    harness, server, tmp_path
+):
+    folder = tmp_path / "dl"
+    html = [("Content-Type", "text/html")]
+    other = server.url.replace("localhost", "127.0.0.1")
+    block = b"style='display:block;height:100px'"
+    server.reply(
+        "/",
+        b"<title>Files</title><body style='margin:0'>"
+        b"<a href=a.html download=one.txt %s>same</a>"
+        b"<a href=%s/a.html download=no.txt %s>cross</a>"
+        % (block, other.encode(), block),
+        headers=html,
+    )
+    server.reply("/a.html", b"<title>Notes</title>some notes", headers=html)
+    it = harness(server.url + "/", downloads=folder)
+    browser = it.browser
+    it.wait(lambda: browser.title == "Files")
+    it.settle()
+
+    it.move(300, BAR_HEIGHT + 50)
+    it.button(True, BTN_MIDDLE)
+    it.button(False, BTN_MIDDLE)
+    it.wait(lambda: (folder / "one.txt").exists())
+    screen = it.screen
+    screen.send_event(screen.keyboard, "modifiers", 1, CONTROL, 0, 0, 0)
+    it.click(300, BAR_HEIGHT + 50)
+    screen.send_event(screen.keyboard, "modifiers", 4, 0, 0, 0, 0)
+    it.wait(lambda: (folder / "one (1).txt").exists())
+    it.settle()
+    assert titles(it) == ["Files"]
+
+    it.move(300, BAR_HEIGHT + 150)
+    it.button(True, BTN_MIDDLE)
+    it.button(False, BTN_MIDDLE)
+    it.wait(lambda: titles(it) == ["Files", "Notes"])
+    assert browser.active == 0
+    assert sorted(path.name for path in folder.iterdir()) == ["one (1).txt", "one.txt"]

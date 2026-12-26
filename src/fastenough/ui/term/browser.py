@@ -367,8 +367,9 @@ class TerminalBrowser:
             self._select_tab(len(self.tabs) - 1)
         self._navigate(tab, lambda: tab.navigator.load(request, opener=opener))
 
-    def _open_link(self, link: str) -> None:
-        """Open a link of the page in a background tab."""
+    def _open_link(self, link: str, download: str | None = None) -> None:
+        """Open a link of the page in a background tab, or, if it has a
+        ``download`` that counts, download it, as Chrome does."""
         if link.lower().startswith("javascript:"):
             self.tab.message = "JavaScript is not supported yet."
             return
@@ -383,7 +384,14 @@ class TerminalBrowser:
             "referrer": urldefrag(info["url"]).url,
             "target": "_blank",
         }
-        self.new_tab(request, background=True)
+        if download is None:
+            self.new_tab(request, background=True)
+            return
+        # The navigator of this tab downloads it, as for a plain click.
+        request.update(target=None, download=download)
+        tab = self.tab
+        tab.location = link
+        self._navigate(tab, lambda: tab.navigator.load(request))
 
     def close_tab(self, index: int) -> None:
         """Close a tab; closing the last one quits, as browsers do."""
@@ -1589,7 +1597,7 @@ class TerminalBrowser:
             elif name == "enter":
                 focus = self.tab.focus
                 if focus is not None and focus["link"] is not None:
-                    self._open_link(focus["link"])
+                    self._open_link(focus["link"], focus.get("download"))
             elif name == "z":
                 self.screen.suspend()
                 self.tab.animation_clock = None
@@ -1851,7 +1859,7 @@ class TerminalBrowser:
             x, y, cells = self._point(event)
             reaction = self._work(self.tab, self.page.pointer_move, x, y, cells=cells)
             if reaction is not None and reaction["hover_link"] is not None:
-                self._open_link(reaction["hover_link"])
+                self._open_link(reaction["hover_link"], reaction.get("hover_download"))
         elif event.action == "press" and event.button == "left":
             self.editing = None
             self.tab.message = ""

@@ -153,7 +153,7 @@ Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `fasteno
 | Ctrl+T / Ctrl+W | new tab / close tab (closing the last one quits) |
 | Alt+1 to Alt+9 | that tab, 9 being the last |
 | `]`, `[`, Ctrl+PageDown, Ctrl+PageUp | the next and the previous tab |
-| Ctrl+Enter, a middle click | open the focused or clicked link in a background tab |
+| Ctrl+Enter, a middle click | open the focused or clicked link in a background tab (a download link downloads) |
 | Backspace, Alt+Left / Alt+Right | back / forward |
 | `r` | reload |
 | Escape, Ctrl+C | stop loading |
@@ -193,7 +193,7 @@ While a text field has the focus, keys type into it, with the terminal's cursor 
 
 ### Downloads
 
-One `driver.Downloads` serves every tab; its pipe is on the shell's loop, and files go to the user's downloads folder ([ADR 0044](../adr/0044-downloads.md)). A download starts from a response the page cannot show or a `<a download>` link, and the tab is free at once. While no page loads, the left of the status bar shows the running download (name, percent or size, speed, and how many more), before the address of a hovered or focused link. When one ends, the bar says `downloaded NAME` or `download failed: NAME: why` for 6 s.
+One `driver.Downloads` serves every tab; its pipe is on the shell's loop, and files go to the user's downloads folder ([ADR 0044](../adr/0044-downloads.md)). A download starts from a response the page cannot show or a `<a download>` link, and the tab is free at once. Ctrl+Enter or a middle click on such a link (same origin or `data:`) downloads it from the tab it is in and opens no tab, in both shells (in the window: a middle click or Ctrl+click). While no page loads, the left of the status bar shows the running download (name, percent or size, speed, and how many more), before the address of a hovered or focused link. When one ends, the bar says `downloaded NAME` or `download failed: NAME: why` for 6 s.
 
 `D`, or Downloads in the menu, opens the list (`ui/term/downloadlist.py`), the newest first, each with its name, state and size, and path. Up, Down, `j`, `k`, the wheel or a click select; `c` cancels, `r` retries (from where it stopped, if the server allows), `x` or Delete takes a finished one off the list (the file stays), `y` copies the path through `OSC 52`, and Escape, `q` or `D` close. Nothing opens a file or a folder: that would mean the browser process starting other programs (`xdg-open`) on what a web server sent. (`D` because Ctrl+J, Chrome's key on Linux, is Enter in a terminal.)
 
@@ -254,7 +254,7 @@ The window has a tab strip when two or more tabs are open, a controls bar (back,
 | Ctrl+W, a tab's cross, a middle click on a tab | close the tab; closing the last one closes the window |
 | Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+Page Down, Ctrl+Page Up | the next and the previous tab |
 | Alt+1 to Alt+9, Ctrl+1 to Ctrl+9 | that tab, 9 being the last |
-| Middle click or Ctrl+click on a link | open it in a background tab |
+| Middle click or Ctrl+click on a link | open it in a background tab (a download link downloads) |
 | Ctrl+C | copy the address or find text being edited, the focused link's address, or the focused field's text |
 | Ctrl+Shift+C | copy the page's address |
 | Ctrl+X | cut the address, the find text or the focused field |

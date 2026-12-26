@@ -385,6 +385,26 @@ def test_bad_values_cannot_be_sent(bad):
         encode(FROM_ENGINE, result("scroll_to", bad))
 
 
+@pytest.mark.parametrize("name", ["", "a.zip"])
+def test_a_download_link_is_said_of_a_reaction_and_its_focus(name):
+    value = {**REACTION, "hover_download": name}
+    value["focus"] = {**REACTION["focus"], "download": name}
+    assert encode(FROM_ENGINE, result("pointer_move", value))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {**REACTION, "hover_download": None},
+        {**REACTION, "hover_download": "a" * 1001},
+        {**REACTION, "focus": {**REACTION["focus"], "download": 1}},
+    ],
+)
+def test_a_bad_download_name_cannot_be_sent(bad):
+    with pytest.raises(MessageError):
+        encode(FROM_ENGINE, result("pointer_move", bad))
+
+
 def test_cells_are_checked():
     for cell in (
         ["a", None, None, 1],

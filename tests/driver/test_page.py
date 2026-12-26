@@ -545,6 +545,10 @@ def test_clear_field_empties_only_a_field_that_takes_input():
 def test_the_download_attribute(factory, anchor, download):
     page = session(anchor)
     page.frame_cells(40, 5)
+    hover = checked(page.pointer_move(*cell_of(page, "go", 40, None), cells=True))
+    assert hover.get("hover_download") == download
+    focus = checked(page.focus_next())["focus"]
+    assert focus.get("download") == download
     request = click(page, "go")["navigate"]
     assert request.get("download") == download
     if download is not None:

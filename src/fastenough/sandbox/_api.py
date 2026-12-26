@@ -126,7 +126,9 @@ _FOCUS = Obj(
         "link": Opt(_URL),
         "value": Opt(_TEXT),
         "caret": Opt(Int(0, MAX_TEXT)),
-    }
+        "download": Str(1000),
+    },
+    optional=frozenset({"download"}),
 )
 
 REACTION = Obj(
@@ -135,6 +137,7 @@ REACTION = Obj(
         "navigate": Opt(REQUEST),
         "handled": Bool(),
         "hover_link": Opt(_URL),
+        "hover_download": Str(1000),
         "cursor": Choice("default", "pointer", "text"),
         "options": Opt(List(_OPTION, _MAX_ITEMS)),
         "message": Opt(_TEXT),
@@ -144,7 +147,8 @@ REACTION = Obj(
         "focus": Opt(_FOCUS),
         "matches": Int(0, 2**40),
         "match": Int(-1, 2**40),
-    }
+    },
+    optional=frozenset({"hover_download"}),
 )
 
 

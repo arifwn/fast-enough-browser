@@ -11,7 +11,8 @@ import tracemalloc
 import pytest
 
 from fastenough.driver import Downloads, InProcessPages, Navigator
-from fastenough.net import Session
+from fastenough.net import NetworkError, Session
+from fastenough.net.schemes import file as file_scheme
 
 HTML = [("Content-Type", "text/html; charset=utf-8")]
 FILE = [("Content-Type", "application/octet-stream")]
@@ -446,3 +447,30 @@ def test_a_page_of_the_web_may_not_download_a_local_file(
     events = navigator.load(request)
     assert [event["type"] for event in events] == ["refused"]
     assert not downloads.handle()
+
+
+def test_retrying_a_local_copy_resumes_it(downloads, folder, tmp_path, monkeypatch):
+    path = tmp_path / "a.bin"
+    path.write_bytes(PIECE * 3)
+    chunks = file_scheme._chunks
+
+    def broken(fd, name, context):
+        yield next(chunks(fd, name, context))
+        raise NetworkError("the disk went away")
+
+    monkeypatch.setattr(file_scheme, "_chunks", broken)
+    number = downloads.start(path.as_uri())
+    wait(downloads, "failed")
+    assert (folder / "a.bin.part").stat().st_size == len(PIECE)
+
+    offsets = []
+
+    def record(fd, name, context):
+        offsets.append(os.lseek(fd, 0, os.SEEK_CUR))
+        return chunks(fd, name, context)
+
+    monkeypatch.setattr(file_scheme, "_chunks", record)
+    downloads.retry(number)
+    wait(downloads, "done")
+    assert offsets == [len(PIECE)]
+    assert (folder / "a.bin").read_bytes() == PIECE * 3

@@ -62,3 +62,8 @@ Resuming is supported, as seeking is all it takes. A `file:` response has an `ET
 
 A navigator without a manager saved a response it did not show whatever its status. An error status is now a `failed` event (`HTTP status 404`) and no file, as the manager does. `--dump` never saved (`save=False`); it now names the status.
 
+### A download link opened in a new tab
+
+Measured on 2026-12-26 in headless Chrome 158 (DevTools `Input.dispatchMouseEvent`, a local server): a middle click or Ctrl+click on a same-origin `<a download>` downloads the file under the suggested name and opens no tab; on a cross-origin one it opens a tab; one that redirects to another origin navigates the tab the link is in; an error status cancels the download and leaves the page. So the shells do not open a tab for such a link: they load a request with `download` in the current tab's navigator, as a plain click does. The page tells them with `hover_download` (the pointer's reaction) and `focus["download"]` (for Ctrl+Enter), both optional in the sandbox's messages and given only for `data:` and same-origin links.
+
+Unlike Chrome, this load replaces a navigation still in progress in that tab, as a click on a download link already did (measured: with a navigation pending, Chrome downloads and the navigation still commits).

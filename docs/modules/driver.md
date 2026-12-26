@@ -57,7 +57,9 @@ pixels, or grid columns and rows with `cells=True`), `key`, `text`,
 `find`, `find_next`. Each returns a *reaction*: `changed` (draw a new frame),
 `navigate` (a request), `handled`, `hover_link`, `cursor`, `options`, `message`,
 `scroll_x`, `scroll_y`, `scroll_row`, `focus` (`tag`, `type`, `link`, `value`,
-`caret`), `matches` and `match`. `info()`, `subresources()` and `refresh()`
+`caret`), `matches` and `match`. A link that downloads (below) adds its
+`download` value: `hover_download` in the reaction of the pointer, `download`
+in `focus`. `info()`, `subresources()` and `refresh()`
 describe the document.
 
 **Changing a document from outside.** `update_elements(changes)` is for a front
@@ -156,6 +158,11 @@ A network error, or an HTTP error status without a body, becomes an error page.
 ignored. The navigator saves the response whatever its type, unless redirects
 ended at another origin, which is an ordinary navigation. `file:` documents
 have no origin, so the attribute does nothing there.
+
+A front end that opens a link itself (in a background tab) asks the page
+whether it downloads instead: `hover_download` and `focus["download"]` follow
+the same rule as a click. If present, it loads a request with `download` and
+no `target` in the same tab's navigator, and no tab opens, as in Chrome 158.
 
 **Downloads the user did not ask for.** `load(target)`, `back`, `forward` and
 `reload` are the user's doing: the shells call `load` for typed addresses and
