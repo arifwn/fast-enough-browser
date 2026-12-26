@@ -156,8 +156,11 @@ page is told with `resources_arrived(urls)`. Arrivals closer than 0.3 s
 (`_REDRAW_INTERVAL`) are given together, the last at once; `changed` follows
 if the page may look different. `loaded` says nothing is outstanding. The
 first check comes one turn of the loop after `page`, so that the front end has
-drawn once and asked for what the style sheets name. Resources named later (a
-resize, a hover) are fetched the same way and only give `changed`.
+drawn once and asked for what the style sheets name. A front end that draws
+later (the window, or a hidden tab) may get `loaded` first: whatever the page
+shown names after that (a background, a font, an image for a new size) makes
+`loading` true again, with `progress`, `changed` and another `loaded`, unless
+the user pressed Stop.
 
 `loading` is true until `loaded`; `navigating` only while another page is on
 its way. `stop()` ends the fetches of the page shown, which takes them as

@@ -80,7 +80,10 @@ class Shell:
 
     def open(self, path):
         self.browser.open(str(path))
-        self.run(lambda: self.browser.tab.data is not None)
+        tab = self.browser.tab
+        self.run(lambda: tab.data is not None and not tab.navigator.loading)
+        # A picture that came after the first frame made a second one.
+        del self.pages.calls[:-1]
 
     def run(self, until):
         def check():

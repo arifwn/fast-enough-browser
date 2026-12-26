@@ -144,6 +144,7 @@ class _Load:
         self.waiting: set[str] = set()  # asked for, and not arrived then
         self.blocking: list[str] | None = None  # the first paint waits for
         self.complete = False
+        self.stopped = False  # by the user: what comes later is not waited for
         self.fresh = False  # shown, and not yet asked for what it names
         self.told = 0.0  # when the page was last given resources
         self.refresh: tuple[float, dict[str, Any], str] | None = None
@@ -313,24 +314,28 @@ class Navigator:
     def _unblock(self, load: _Load, events: list[dict[str, Any]]) -> None:
         """Show the page if no blocking style sheet is left to wait for."""
         try:
-            if load.blocking is not None:
+            while True:
                 ready = self._ready(load)
-                load.waiting.difference_update(ready)
                 if ready:
+                    load.waiting.difference_update(ready)
                     load.page.resources_arrived(ready)
-            load.blocking = load.page.blocking_resources()
+                load.blocking = load.page.blocking_resources()
+                if any(
+                    url in load.resources and not load.resources[url].done()
+                    for url in load.blocking
+                ):
+                    return  # its arrival brings us back
+                # One may have arrived while the page was asking for it, and
+                # is then still to be given. Nothing is given twice.
+                if not load.waiting.intersection(load.blocking):
+                    break
         except ProgressCancelled:
             self._abandon(load, events)
             return
         except Exception as error:  # noqa: BLE001 - hostile input
             self._fail(load, load.response.url, error, events)
             return
-        # A list of nothing that is still to come would never be answered.
-        if not any(
-            url in load.resources and not load.resources[url].done()
-            for url in load.blocking
-        ):
-            self._commit(load, events)
+        self._commit(load, events)
 
     def _ready(self, load: _Load) -> list[str]:
         return [url for url in load.waiting if load.resources[url].done()]
@@ -360,7 +365,7 @@ class Navigator:
             load.complete = True
             events.append({"type": "loaded", "url": load.request["url"]})
             if self._load is None:
-                self._refresh = load.refresh
+                self._refresh, load.refresh = load.refresh, None
 
     def _tell(
         self, load: _Load, ready: list[str], events: list[dict[str, Any]]
@@ -386,6 +391,7 @@ class Navigator:
     def _abort_resources(self, load: _Load) -> None:
         """Stop what is being fetched for ``load``, which stays usable."""
         load.cancel.set()
+        load.stopped = True
         for url, future in list(load.resources.items()):
             if not future.done():
                 future.cancel()
@@ -908,6 +914,9 @@ class Navigator:
                     # Before the page is shown, only style sheets are asked for.
                     pool = self._pool if load is self._load else self._later
                     future = self._fetch(pool, load, document_url, url)
+                    if load is self._shown and not load.stopped:
+                        # Named by the page as it was drawn: not all here yet.
+                        load.complete = False
                 if not future.done():
                     load.waiting.add(url)
                     raise ResourcePending(url)

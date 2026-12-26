@@ -1896,3 +1896,24 @@ def test_an_animation_that_arrives_plays(harness, server, held, monkeypatch):
     assert not steps
     image.set()
     it.wait(lambda: len(steps) >= 2)
+
+
+@pytest.mark.slow
+def test_stays_loading_for_a_background_named_by_a_style_sheet(harness, server, held):
+    server.reply(
+        "/a",
+        b"<title>Held</title><body style='margin:0'><style>div{width:40px;"
+        b"height:40px;background:url(bg.png)}</style><div>",
+        headers=[("Content-Type", "text/html")],
+    )
+    red = encode_png(40, 40, bytes((200, 0, 0, 255)) * 1600)
+    image = held("/bg.png", red, "image/png")
+    it = harness(server.url + "/a")
+    it.wait(lambda: it.browser.title == "Held" and it.browser.page_frame)
+    it.run(0.5)
+    assert it.browser.loading
+    assert "bg.png" in it.browser.tab.progress
+    image.set()
+    it.wait(lambda: _has_red(it))
+    it.settle()
+    assert not it.browser.loading

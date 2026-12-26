@@ -193,7 +193,8 @@ def test_what_a_style_sheet_names_never_blocks(server, held, tmp_path):
         assert time.monotonic() - started < 5
         assert red(navigator.page) == 0
         # The render named them, so the page has not all arrived.
-        assert navigator.loading or "loaded" in quiet(navigator, 0.1)
+        quiet(navigator, 0.1)
+        assert navigator.loading
         background.send()
         collect(navigator, [], "changed")
         assert red(navigator.page) == 1200
@@ -289,3 +290,51 @@ def test_a_refresh_counts_from_when_all_has_arrived(server, held, navigator):
     events = collect(navigator, [], "page")
     assert "loaded" in kinds(events)
     assert navigator.page.info()["title"] == "B"
+
+
+def test_a_sheet_that_arrives_while_the_page_asks_for_it(server, held):
+    server.reply(
+        "/a", b"<link rel=stylesheet href=s.css><p>seen<p class=x>not", headers=HTML
+    )
+    sheet = held("/s.css", b".x { display: none }", "text/css")
+
+    class Late(InProcessPages):
+        def __call__(self, *args):
+            page = super().__call__(*args)
+            ask = page.blocking_resources
+
+            def blocking_resources():
+                found = ask()
+                sheet.send()
+                for future in list(navigator._load.resources.values()):
+                    future.result()
+                return found
+
+            page.blocking_resources = blocking_resources
+            return page
+
+    navigator = Navigator(Session(), Late(), progressive=True)
+    try:
+        collect(navigator, navigator.load(server.url + "/a"), "page")
+        assert text_of(navigator.page).strip() == "seen"
+    finally:
+        navigator.close()
+
+
+def test_what_is_named_after_loaded_is_loading_again(server, held, navigator):
+    server.reply(
+        "/a",
+        b"<style>div{height:30px;width:40px;background:url(bg.png)}</style><div>",
+        headers=HTML,
+    )
+    background = held("/bg.png", RED, "image/png")
+    collect(navigator, navigator.load(server.url + "/a"), "loaded")
+    assert not navigator.loading
+    # As the window, which draws after the events of the load.
+    navigator.page.frame_pixels(400, 300)
+    quiet(navigator, 0.3)
+    assert navigator.loading
+    background.send()
+    events = collect(navigator, [], "loaded")
+    assert kinds(events) == ["changed", "loaded"]
+    assert not navigator.loading

@@ -388,6 +388,8 @@ class PageSession:
         self._stale.clear()
         self._drawn = None
         self._size = None
+        # The same page may be laid out again: find the caret anew.
+        self._caret_view = ()
 
     def _edited(self, element: Any) -> None:
         """The value or the caret of a text field changed: no new layout."""

@@ -182,3 +182,18 @@ def test_typing_off_screen_scrolls_to_the_field():
     frame = page.frame_cells(40, 5)
     assert frame["scroll_row"] > 0
     assert frame["caret"] is not None
+
+
+def test_the_caret_after_a_change_of_height_only():
+    html = "<input style='width:80px'><p>x"
+    page = session(html)
+    page.focus_next()
+    page.text("a value much longer than its field")
+    page.frame_pixels(300, 200)
+    resized = page.frame_pixels(300, 120)
+    fresh = session(html)
+    fresh.focus_next()
+    fresh.text("a value much longer than its field")
+    expected = fresh.frame_pixels(300, 120)
+    assert resized["caret"] == expected["caret"]
+    assert resized["rgba"] == expected["rgba"]

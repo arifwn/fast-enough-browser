@@ -26,7 +26,7 @@ A loader raises `ResourcePending` (`utils.resource`). It is an exception so that
 
 The page is committed when `PageSession.blocking_resources()` is empty: the navigator waits for what it lists, gives it to the page, and asks again, since an arrived sheet may import another. A sheet anywhere in the document blocks: the document is parsed whole, so Chrome's painting of what comes before a sheet in the body is not possible without incremental parsing.
 
-Events: `page` still means a new page is shown; `changed` asks for it to be drawn again; `loaded` says that everything it named has arrived. Arrivals closer together than 0.3 s are given to the page together, and the last at once. `loading` stays true until `loaded`, so the busy indicator and Stop work as before; `navigating` is true only while another page is on its way. A `<meta>` refresh counts from `loaded`.
+Events: `page` still means a new page is shown; `changed` asks for it to be drawn again; `loaded` says that everything it named has arrived. Arrivals closer together than 0.3 s are given to the page together, and the last at once. `loading` stays true until `loaded`, and becomes true again when drawing the page names something not fetched yet, so the busy indicator and Stop work as before; `navigating` is true only while another page is on its way. A `<meta>` refresh counts from `loaded`.
 
 Stop ends what is being fetched for the page shown, which then treats those resources as failed. Leaving a page stops its fetches when the next page is shown.
 
@@ -42,7 +42,8 @@ Scroll position, focus, typed text and find are the page's and survive an arriva
 
 ## Consequences
 
-- The first paint comes after the document and its blocking sheets. When layout costs much more than fetching, as on a long page over a fast connection, it comes only a little earlier, and an arrival that moves things costs another layout.
+- Which sheets block is decided at the page factory's default viewport (1024 by 720), not the window's or terminal's: a sheet whose media applies only at the real size does not hold the first paint.
+- The first paint comes after the document and its blocking sheets. When layout costs much more than fetching, as on a long page over a fast connection, it comes only a little earlier, and an arrival that moves things costs another layout, so that the page is complete later than when it waited for everything.
 - A page with images that have no sizes is laid out once more for each batch that arrives.
 - Loaders given to `Page` by programs keep working unchanged.
 - Left for later: incremental parsing and painting, `font-display`, scroll anchoring, `loading=lazy`, and fetching what the preload scanner of a browser would find before the document has arrived.
