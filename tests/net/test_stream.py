@@ -346,3 +346,121 @@ def test_a_body_is_taken_once(server, session):
         stream.read()
         with pytest.raises(RuntimeError):
             stream.save(io.BytesIO())
+
+
+BIG = 100 * 1024 * 1024  # over the 64 MiB a body read into memory may have
+
+
+def sparse(tmp_path, size=BIG):
+    path = tmp_path / "big.bin"
+    with path.open("wb") as file:
+        file.write(b"head")
+        file.truncate(size)
+        file.seek(size - 4)
+        file.write(b"tail")
+    return path
+
+
+@pytest.mark.slow
+def test_a_local_file_over_the_body_limit_is_saved_in_pieces(tmp_path):
+    path = sparse(tmp_path)
+    session = net.Session()
+    sink = Counter()
+    events = []
+    with session.open(path.as_uri()) as stream:
+        assert (stream.total, stream.offset) == (BIG, 0)
+        tracemalloc.start()
+        try:
+            assert stream.save(sink, progress=events.append) == BIG
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+    assert sink.size == BIG
+    assert peak < 2 * 1024 * 1024
+    step = [event for event in events if event.phase == "step"][-1]
+    assert (step.done, step.total) == (BIG, BIG)
+
+
+def test_a_local_file_over_the_limit_cannot_be_read(tmp_path):
+    path = sparse(tmp_path, 100_000)
+    session = net.Session(max_body=1000)
+    with pytest.raises(net.TooLargeError):
+        session.fetch(path.as_uri())
+    with session.open(path.as_uri()) as stream, pytest.raises(net.TooLargeError):
+        stream.read()
+    with session.open(path.as_uri()) as stream, pytest.raises(net.TooLargeError):
+        stream.save(Counter(), limit=1000)
+    with session.open(path.as_uri()) as stream:
+        assert stream.save(Counter()) == 100_000
+
+
+@pytest.mark.parametrize("how", ["sink", "progress"])
+def test_saving_a_local_file_stops_in_the_middle(tmp_path, how):
+    path = sparse(tmp_path, 4 * 1024 * 1024)
+    session = net.Session()
+    written = []
+
+    class Sink:
+        def write(self, data):
+            written.append(len(data))
+            if how == "progress":
+                time.sleep(0.15)  # reports come at most every 0.1 s
+            if how == "sink" and len(written) == 3:
+                raise OSError("disk full")
+
+    def progress(event):
+        if how == "progress" and written:
+            raise ProgressCancelled
+
+    stream = session.open(path.as_uri())
+    body = stream._body
+    with pytest.raises(OSError if how == "sink" else ProgressCancelled), stream:
+        stream.save(Sink(), progress=progress)
+    assert sum(written) < 4 * 1024 * 1024
+    assert body._fd is None
+
+
+def test_a_local_file_that_says_it_is_empty_is_read_at_once(tmp_path):
+    (tmp_path / "empty").write_bytes(b"")
+    with net.Session().open((tmp_path / "empty").as_uri()) as stream:
+        assert stream.validator is None
+        assert stream.save(Counter()) == 0
+
+
+def test_a_local_file_is_resumed_until_it_changes(tmp_path):
+    path = tmp_path / "a.bin"
+    path.write_bytes(b"0123456789")
+    session = net.Session()
+    with session.open(path.as_uri()) as stream:
+        validator = stream.validator
+    sink = io.BytesIO()
+    with session.open(path.as_uri(), offset=4, validator=validator) as stream:
+        assert (stream.offset, stream.total) == (4, 10)
+        stream.save(sink)
+    assert sink.getvalue() == b"456789"
+    with pytest.raises(net.HTTPStatusError) as raised:
+        session.open(path.as_uri(), offset=10, validator=validator)
+    assert raised.value.status == 416
+    path.write_bytes(b"another one")
+    with session.open(path.as_uri(), offset=4, validator=validator) as stream:
+        assert (stream.offset, stream.total) == (0, 11)
+
+
+def test_the_file_policy_holds_for_open(server, tmp_path):
+    path = tmp_path / "secret"
+    path.write_bytes(b"s")
+    session = net.Session()
+    server.reply("/away", status=302, headers=[("Location", path.as_uri())])
+    with pytest.raises(net.RefusedError):
+        session.open(server.url + "/away")
+    with pytest.raises(net.RefusedError):
+        session.loader(server.url + "/")(path.as_uri())
+
+
+def test_a_file_handler_a_program_registered_is_used_by_open(tmp_path):
+    session = net.Session()
+    session.register_scheme(
+        "file", lambda request, context: net.Response(request.url, body=b"mine")
+    )
+    with session.open((tmp_path / "absent").as_uri()) as stream:
+        assert stream.read().body == b"mine"

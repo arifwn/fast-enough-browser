@@ -28,7 +28,7 @@ For a streamed body:
 - Progress is one `fetch` work of its own, with `done` in bytes as sent, from the start of the resource, and `total` from `Content-Length`. The callback stops it, at most 0.1 s after the last report; the sink may also raise at any piece, and its exception is passed on unchanged.
 - Cookies are stored when the headers arrive, as for any response.
 
-`data:` and `file:` URLs, and the schemes a program registers, are read whole under the normal limit and then saved from memory. Copying a local file over 64 MiB therefore fails.
+`data:` URLs, and the schemes a program registers, are read whole under the normal limit and then saved from memory. `file:` was too at first; see "Downloads 3".
 
 ### `Content-Encoding`
 
@@ -42,8 +42,23 @@ For a streamed body:
 
 `driver.Downloads` is one object for the browser, in the browser process, importing `utils` and `net`. Each running download has its own thread (at most 4; more wait), and events reach the caller's `selectors` loop through a wake-up pipe, as the navigator's do. A separate object, not part of the navigator, because a download outlives the page and the tab that started it.
 
-- The navigator opens every document with `Session.open`, decides from the headers (the types it shows, `Content-Disposition: attachment`, a `download` request) and hands the stream over. No second request. `Navigator(downloads=)` still means the directory of its own saving, which remains for callers without a manager (`--dump`): read whole, then saved.
+- The navigator opens every document with `Session.open`, decides from the headers (the types it shows, `Content-Disposition: attachment`, a `download` request) and hands the stream over. No second request. `Navigator(downloads=)` still means the directory of its own saving, which remains for callers without a manager: read whole, then saved (`--dump` passes `save=False` and saves nothing).
 - Files are written to `NAME.part` and given their name with `link`, which never replaces (where hard links are not possible, an exclusively made empty file is renamed over). No execute bit.
 - `retry` resumes with the range request above when the partial file and a validator are there; a `416` or a `200` starts over. A download answering a `POST` is not retried, as a form is not sent twice.
 - `<a download>` counts only for `data:` URLs and the document's origin, as in browsers. The page says so in its navigation request (`download`, optional in the sandbox's `REQUEST`), and the navigator checks the origin again after redirects.
 - A download not asked for by the user (a refresh, or `load(user=False)`) counts against 3 in a row for each tab. Chrome asks before "multiple downloads"; we refuse, as a prompt per tab is more interface than a backstop is worth while there are no scripts.
+
+## Downloads 3
+
+### `file:` bodies stream
+
+`Session.open` leaves a `file:` body in the open file, so `save` copies a file of any size in 64 KiB pieces, with no time limit, `total` from the file's size, and the progress callback and the sink able to stop it at a piece (the callback at most every 0.1 s). `read` and `fetch` keep the body limit. A `file:` handler that a program registered is called as before. The policy did not move: `Session.loader` refuses a `file:` URL to any document that is not one, a redirect to `file:` is refused, and the navigator refuses a web page's request for one; `open`, like `fetch`, is the program's own call and reads what it is given.
+
+Resuming is supported, as seeking is all it takes. A `file:` response has an `ETag` of the inode, size and modification time, and a request with `Range: bytes=N-` whose `If-Range` is that value is answered with a `206` (a `416` when N is at or past the end); a file that changed is answered from the start. So `retry` resumes a copy. A file that says it is empty, as some in `/proc` do although they are not, is still read whole and cannot be resumed.
+
+`data:` stays read whole: its body is already in memory in the URL, whose size bounds it.
+
+### Error statuses without a manager
+
+A navigator without a manager saved a response it did not show whatever its status. An error status is now a `failed` event (`HTTP status 404`) and no file, as the manager does. `--dump` never saved (`save=False`); it now names the status.
+

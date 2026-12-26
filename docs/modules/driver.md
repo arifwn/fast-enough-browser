@@ -143,9 +143,11 @@ shown. Anything else, and `Content-Disposition: attachment`, is a download. The
 document is fetched with `Session.open`, so this is decided from the headers,
 before the body. With `manager=` (a `Downloads`, below) the open response is
 handed to it, nothing is asked twice, the tab is free at once and the event is
-`download_started`. Without a manager (`--dump`) the body is read whole, under
+`download_started`. Without a manager the body is read whole, under
 `max_body`, and saved to `downloads` (else `XDG_DOWNLOAD_DIR` from
-`user-dirs.dirs`, else `~/Downloads`). With `save=False` it is a `failed` event.
+`user-dirs.dirs`, else `~/Downloads`). With `save=False` (`--dump`) it is a
+`failed` event, and so is, without a manager, an error status (400 and up):
+its body is not the file.
 A network error, or an HTTP error status without a body, becomes an error page.
 
 **`<a download>`.** A link with the attribute gives a request with `download`

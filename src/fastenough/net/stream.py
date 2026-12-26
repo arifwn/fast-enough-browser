@@ -14,6 +14,7 @@ from fastenough.utils.resource import mime_essence
 from .context import FetchContext
 from .errors import HTTPStatusError, NetworkError
 from .response import Response
+from .schemes.file import FileBody
 
 if TYPE_CHECKING:
     from .schemes.http import _Body
@@ -43,10 +44,10 @@ class ResponseStream:
         self,
         response: Response,
         context: FetchContext,
-        body: _Body | None,
+        body: _Body | FileBody | None,
         store: Callable[[bytes | None], None] | None,
     ) -> None:
-        # A body that came whole (the cache, data:, file:) is kept apart.
+        # A body that came whole (the cache, data:) is kept apart.
         self.response = replace(response, body=b"")
         self._data = response.body
         self._context = context
@@ -170,17 +171,24 @@ class ResponseStream:
         self._take()
         self._context.report_to(work)
         data = self._data
+        body = self._body
         try:
             with self._errors():
-                if self._body is not None:
-                    data = b"".join(self._body.pieces())
+                if body is not None:
+                    data = b"".join(body.pieces())
         finally:
             self.close()
         if work is not None and data:
             work.flush()
         if self._store is not None:
             self._store(data)
-        return replace(self.response, body=data)
+        headers = self.response.headers
+        if isinstance(body, FileBody):  # the file may not be the size it said
+            headers = [
+                (name, str(len(data)) if name.lower() == "content-length" else value)
+                for name, value in headers.multi_items()
+            ]
+        return replace(self.response, headers=headers, body=data)
 
     def save(
         self,

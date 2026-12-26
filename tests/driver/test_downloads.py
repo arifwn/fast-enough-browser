@@ -413,3 +413,36 @@ def test_a_handed_over_error_status_fails(server, navigator, downloads, folder):
     visit(navigator, server.url + "/gone.bin", "download_started")
     assert "404" in wait(downloads, "failed")["error"]
     assert not folder.exists() or os.listdir(folder) == []
+
+
+def test_a_local_file_over_the_body_limit_downloads(tmp_path, folder):
+    path = tmp_path / "big.bin"
+    path.write_bytes(PIECE * 4)
+    session = Session(max_body=len(PIECE))
+    downloads = Downloads(session, folder)
+    navigator = Navigator(session, InProcessPages(), manager=downloads)
+    try:
+        pump(navigator, navigator.load(path.as_uri()), "download_started")
+        wait(downloads, "done")
+    finally:
+        navigator.close()
+        downloads.close()
+    assert (folder / "big.bin").read_bytes() == PIECE * 4
+
+
+def test_a_page_of_the_web_may_not_download_a_local_file(
+    navigator, downloads, tmp_path
+):
+    (tmp_path / "secret.bin").write_bytes(b"s")
+    request = {
+        "method": "GET",
+        "url": (tmp_path / "secret.bin").as_uri(),
+        "body": None,
+        "content_type": None,
+        "referrer": "https://example.org/",
+        "target": None,
+        "download": "",
+    }
+    events = navigator.load(request)
+    assert [event["type"] for event in events] == ["refused"]
+    assert not downloads.handle()

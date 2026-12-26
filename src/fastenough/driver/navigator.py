@@ -144,7 +144,8 @@ class Navigator:
     user's downloads folder), and ``save=False`` refuses it. With a
     ``manager`` (:class:`~fastenough.driver.downloads.Downloads`, which has its
     own directory) a download is handed over as soon as the headers decide it;
-    without one it is read whole, then saved. Call :meth:`close` when done.
+    without one it is read whole, then saved, unless its status is an error. Call
+    :meth:`close` when done.
     """
 
     def __init__(
@@ -683,6 +684,10 @@ class Navigator:
     ) -> None:
         self._load = None
         url = response.url
+        if response.status >= 400:  # its body tells of the error, it is no file
+            message = f"HTTP status {response.status}"
+            events.append({"type": "failed", "url": url, "message": message})
+            return
         if not self._save:
             events.append(
                 {

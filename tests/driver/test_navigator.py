@@ -14,6 +14,7 @@ from fastenough.net import Session
 from fastenough.sandbox import SandboxPages
 from fastenough.utils.progress import ProgressCancelled
 
+FILE = [("Content-Type", "application/octet-stream")]
 HTML = [("Content-Type", "text/html; charset=utf-8")]
 
 
@@ -224,6 +225,22 @@ def test_other_types_are_downloaded(server, navigator, tmp_path):
     assert (tmp_path / "dl" / "bashrc").read_bytes() == b"\x00data"
     assert navigator.page.info()["title"] == "A"
     assert len(navigator.history()["entries"]) == 1
+
+
+@pytest.mark.parametrize("save", [True, False])
+def test_an_error_status_is_not_saved_as_a_file(server, tmp_path, save):
+    server.reply("/a", b"nothing here", status=404, headers=FILE)
+    navigator = Navigator(
+        Session(), InProcessPages(), downloads=tmp_path / "dl", save=save
+    )
+    try:
+        event = visit(navigator, server.url + "/a", "failed")
+        assert event["message"] == "HTTP status 404"
+        assert navigator.page is None
+        assert not navigator.history()["entries"]
+    finally:
+        navigator.close()
+    assert not (tmp_path / "dl").exists()
 
 
 def test_downloads_can_be_turned_off():

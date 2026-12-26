@@ -157,6 +157,16 @@ def test_without_a_sufficient_lock_only_about_opens(capsys, monkeypatch, server,
     assert "unprotected" in err
 
 
+def test_an_error_status_that_is_not_shown(capsys, server, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DOWNLOAD_DIR", str(tmp_path / "dl"))
+    headers = [("Content-Type", "application/octet-stream")]
+    server.reply("/gone", b"our 404", status=404, headers=headers)
+    status, out, err = browse(capsys, "--dump", "--no-sandbox", server.url + "/gone")
+    assert (status, out) == (1, "")
+    assert "HTTP status 404" in err
+    assert not (tmp_path / "dl").exists()
+
+
 def test_status_follows_the_page(capsys, server):
     server.reply("/gone", b"<p>our 404", status=404, headers=HTML)
     status, out, err = browse(capsys, "--dump", "--no-sandbox", server.url + "/gone")

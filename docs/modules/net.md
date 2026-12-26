@@ -62,7 +62,7 @@ session.cache.clear()
 
 ### Streaming a body
 
-`session.open` stops at the headers ([ADR 0044](../adr/0044-downloads.md)); the stream then reads the body as `fetch` does, or writes it to a file piece by piece, with no total deadline, no size limit and no caching.
+`session.open` stops at the headers ([ADR 0044](../adr/0044-downloads.md)); the stream then reads the body as `fetch` does, or writes it to a file piece by piece, with no total deadline, no size limit and no caching. `http(s):` and `file:` bodies are not read before that; `data:` ones are already in memory. A `file:` response has an `ETag`, so `offset=` resumes it too.
 
 ```py
 with session.open(url) as stream:

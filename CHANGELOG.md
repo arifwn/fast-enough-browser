@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Downloading a local file over 64 MiB** works: `file:` bodies stream from the file through `Session.open`, and a retried copy resumes.
+- A navigator without a download manager no longer saves the body of an error status (400 and up) as a file, and `fastenough --dump` names the status.
+
 ## [0.8.0] - 2026-12-26
 
 ### Added

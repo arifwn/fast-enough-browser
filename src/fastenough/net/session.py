@@ -45,7 +45,7 @@ from .request import DEFAULT_MAX_BODY, Request, Timeouts
 from .response import Response
 from .schemes.about import fetch_about, is_about_blank
 from .schemes.data import fetch_data
-from .schemes.file import fetch_file
+from .schemes.file import FileBody, fetch_file, open_file
 from .schemes.http import REDIRECT_STATUSES, HTTPScheme, _Body
 from .stream import ResponseStream
 
@@ -311,7 +311,7 @@ class Session:
         )
         url = request.url
         urls: list[str] = []
-        body: _Body | None = None
+        body: _Body | FileBody | None = None
         try:
             url = normalize_url(url)
             if check is not None:
@@ -325,6 +325,9 @@ class Session:
                     raise NetworkError(f"no handler for {scheme}: URLs")
                 if scheme in _HTTP_SCHEMES:
                     response, body, store = self._exchange(handler, request, context)
+                elif handler is fetch_file:  # not one a program registered
+                    response, body = open_file(request, context)
+                    store = None
                 else:
                     response, store = handler(request, context), None
                 context.check_size(len(response.body))
