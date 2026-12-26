@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **The terminal browser and the Wayland window show a page before its images have arrived** (ADR 0046). The first paint waits for the document and its blocking style sheets; images, background images and web fonts fill in as they come, keeping scroll position, focus, typed text and find. `Navigator(progressive=True)` with `changed` and `loaded` events and `navigating`; `Page.resources_arrived`, `Page.pending_sheets`, `Page.set_viewport`; a loader may raise `ResourcePending`. `--dump` and `--screenshot` still wait for everything.
+- **The page driver selects text** (ADR 0047): press and drag, double and triple click, Shift+click, `select_all`, `selected_text`; the selection is drawn in pixel and cell frames.
 
 ### Changed
 

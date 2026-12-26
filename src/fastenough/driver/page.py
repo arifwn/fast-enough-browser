@@ -42,6 +42,7 @@ from fastenough.renderer import (
     RasterBackend,
     Rect,
     TextBackend,
+    TextMap,
     image_urls,
     overlay_commands,
 )
@@ -53,6 +54,8 @@ from fastenough.utils.microsyntax import parse_non_negative_integer
 from fastenough.utils.progress import ProgressCancelled, ProgressEvent
 from fastenough.utils.resource import ResourcePending, mime_charset, mime_essence
 from fastenough.utils.url import document_base_url, resolve_url
+
+from ._selection import CHARACTER, PARAGRAPH, WORD, Selection
 
 __all__ = ["PageSession"]
 
@@ -79,10 +82,16 @@ _MAX_DOWNLOAD_NAME = 255
 _MAX_TARGET = 256
 _LIMITED = frozenset(["text", "search", "url", "tel", "email", "password"])
 _BUTTONS = frozenset({"submit", "reset", "button", "image"})
+# A press on one of these leaves the page's selection alone.
+_CONTROLS = frozenset({"button", "input", "select", "textarea"})
 _ACTIVATABLE = frozenset(
     {"a", "area", "button", "input", "label", "select", "summary", "textarea"}
 )
 _MAX_PIXELS = 100_000_000
+# The longest text ``selected_text`` gives (the sandbox's limit on a string).
+_MAX_SELECTED = 4 * 1024 * 1024
+# How far the pointer goes, in CSS pixels, before a press on a link is a drag.
+_DRAG_THRESHOLD = 4.0
 _REFRESH = re.compile(
     r"[\t\n\f\r ]*(?P<delay>[0-9]+(?:\.[0-9.]*)?|\.[0-9.]+)"
     r"(?:(?=[\t\n\f\r ;,])[\t\n\f\r ]*[;,]?[\t\n\f\r ]*(?P<rest>.*))?",
@@ -190,6 +199,10 @@ class PageSession:
         self._focus: Any = None
         self._focus_shown = True
         self._pressed: Any = None
+        # The selection in the page, and the press that is dragging it:
+        # ``(x, y, column or row, count, moved)`` while a button is held.
+        self._selection = Selection()
+        self._drag: list[Any] | None = None
         self._carets: dict[int, int] = {}
         # Text fields: how far their content is scrolled, those whose text in
         # the layout is older than their value, and the caret of the focused
@@ -575,7 +588,8 @@ class PageSession:
         focus, others, current = self._overlays()
         page = self._ensure_page()
         self._sync_decoded()
-        overlay = overlay_commands(focus, others, current)
+        overlay = self._selection_overlay(Rect(x, y, width, rows))
+        overlay += overlay_commands(focus, others, current)
         key = (pixel_width, pixel_height, scale, x, y, tuple(overlay))
         damage = self._damage
         with self._unfocused():
@@ -671,7 +685,8 @@ class PageSession:
             refresh_animated_cells(self._cell_view[0], record)
         data = self._render_grid().to_data(start, stop)
         focus, others, current = self._overlays()
-        _reverse(data["rows"], [*focus, *others, *current], start)
+        selected = self._cell_selection(start, stop)
+        _reverse(data["rows"], [*focus, *others, *current, *selected], start)
         data["scroll_row"] = start
         data["total_rows"] = total
         data["caret"] = self._cell_caret(start, stop, columns)
@@ -679,6 +694,11 @@ class PageSession:
         if graphics:
             data["images"], data["placements"] = self._placements(start, stop)
         return data
+
+    def _cell_selection(self, start: int, stop: int) -> list[Rect]:
+        """The selection's rectangles in rows ``start`` to ``stop``."""
+        view = Rect(0.0, start * 16.0, 1e9, (stop - start) * 16.0)
+        return [rect for rect, _ in self._selection_rects(view)]
 
     def _cell_caret(self, start: int, stop: int, columns: int) -> list[int] | None:
         """``[row, column]`` of the caret in the frame."""
@@ -818,7 +838,12 @@ class PageSession:
                     round(rect.y / 16.0),
                     max(round(rect.y / 16.0) + 1, round(rect.bottom / 16.0)),
                 )
-                for rect in (*focus, *others, *current)
+                for rect in (
+                    *focus,
+                    *others,
+                    *current,
+                    *self._cell_selection(start, stop),
+                )
             ]
             for row, column, length in runs:
                 cells = [grid.cell_data(row, column + n) for n in range(length)]
@@ -1112,36 +1137,166 @@ class PageSession:
         return result, element
 
     def pointer_down(
-        self, x: float, y: float, *, cells: bool = False
+        self,
+        x: float,
+        y: float,
+        *,
+        cells: bool = False,
+        count: int = 1,
+        shift: bool = False,
     ) -> dict[str, Any]:
-        """A button is pressed at ``(x, y)``: it takes the focus."""
+        """A button is pressed at ``(x, y)``: it takes the focus.
+
+        ``count`` is 1, 2 for a double click (selects a word) or 3 for a triple
+        click (a paragraph); the caller decides what is one, the page reads no
+        clock. With ``shift`` the selection is extended to the point.
+        """
+        column, row = x, y
         _, element = self._target_of(*self._point(x, y, cells))
+        x, y = self._point(x, y, cells)
         self._pressed = element
         before = self._focus
+        selected = self._selection.state()
         if element is None or not _is_html(element, "label"):
             self._set_focus(
                 element if self._focusable(element) else None, visible=False
             )
-        return self._reaction(changed=before is not self._focus)
+        self._drag = None
+        if element is None or element.local_name not in _CONTROLS:
+            cell = (column, row) if cells else None
+            self._press_page(x, y, cell, max(1, min(count, 3)), shift)
+        return self._reaction(
+            changed=before is not self._focus or selected != self._selection.state()
+        )
+
+    def _press_page(
+        self,
+        x: float,
+        y: float,
+        cell: tuple[float, float] | None,
+        count: int,
+        shift: bool,
+    ) -> None:
+        """Begin or extend the page's selection at a press."""
+        selection = self._selection
+        text = self._text_map()
+        unit = {1: CHARACTER, 2: WORD, 3: PARAGRAPH}[count]
+        hit = None if not text else text.at(x, y)
+        if hit is None or self._unselectable(x, y):
+            selection.clear()
+            return
+        extending = shift and selection.base is not None and count == 1
+        self._drag = [x, y, cell, False, extending]
+        if extending:
+            if cell is not None and selection.unit == CHARACTER:
+                hit = self._cell_hit(text, cell, selection.base[0])
+            selection.extend(text, hit)
+        else:
+            selection.begin(text, hit, unit)
+
+    def _unselectable(self, x: float, y: float) -> bool:
+        """Whether the point is on something ``user-select: none`` covers."""
+        result = self._index().hit_test(x, y)
+        element = None if result is None else result.element
+        while element is not None:
+            value = self._style_of(element)["user-select"]
+            if value != "auto":
+                return value == "none"
+            element = element.parent_element
+        return False
+
+    def _cell_hit(
+        self, text: TextMap, cell: tuple[float, float], anchor: Any
+    ) -> tuple[int, Any, int]:
+        """The boundary on the far side of ``cell`` from ``anchor``, so that
+        the cells at both ends of a drag are part of it."""
+        column, row = cell
+        y = (row + 0.5) * 16.0
+        hit = text.at(column * 8.0 + 0.1, y)
+        assert hit is not None
+        at, start = text.key(hit[1]), text.key(anchor)
+        if at is not None and start is not None and at >= start:
+            hit = text.at((column + 1) * 8.0 - 0.1, y)
+            assert hit is not None
+        return hit
+
+    def _drag_page(self, x: float, y: float, cell: tuple[float, float] | None) -> bool:
+        """Move the focus of the selection with the pointer; whether it changed."""
+        drag = self._drag
+        assert drag is not None
+        press_x, press_y, press_cell, moved, extending = drag
+        if not moved:
+            if cell is not None:
+                moved = cell != press_cell
+            else:
+                moved = math.hypot(x - press_x, y - press_y) > _DRAG_THRESHOLD
+            drag[3] = moved
+        selection = self._selection
+        before = selection.state()
+        text = self._text_map()
+        hit = None if not text else text.at(x, y)
+        if hit is None:
+            return False
+        if cell is not None and selection.unit == CHARACTER and press_cell is not None:
+            if not extending:
+                if cell == press_cell:
+                    selection.select(hit[1], hit[1])
+                    return before != selection.state()
+                forward = (cell[1], cell[0]) > (press_cell[1], press_cell[0])
+                column, row = press_cell
+                edge = column * 8.0 + 0.1 if forward else (column + 1) * 8.0 - 0.1
+                first = text.at(edge, (row + 0.5) * 16.0)
+                assert first is not None
+                selection.begin(text, first, CHARACTER)
+            hit = self._cell_hit(text, cell, selection.base[0])
+        selection.extend(text, hit)
+        return before != selection.state()
 
     def pointer_up(self, x: float, y: float, *, cells: bool = False) -> dict[str, Any]:
-        """The button is released: activates what it was pressed on."""
+        """The button is released: activates what it was pressed on, unless the
+        press dragged a selection."""
+        cell = (x, y) if cells else None
         x, y = self._point(x, y, cells)
+        changed = False
+        drag = self._drag
+        if drag is not None:
+            if (x, y) != (drag[0], drag[1]):
+                changed = self._drag_page(x, y, cell)
+            self._drag = None
         _, element = self._target_of(x, y)
         pressed, self._pressed = self._pressed, None
+        if drag is not None and self._selection:
+            if drag[3] or drag[4]:  # a drag, or Shift+click
+                return self._reaction(changed=changed)
+            shook = drag[0:2] != [x, y] and self._selection.unit == CHARACTER
+            if shook and element is not None and element is pressed:
+                # A click that moved a little is not a selection.
+                point = self._selection.base
+                self._selection.select(point[0], point[0])
+                changed = True
         if element is None or element is not pressed:
-            return self._reaction()
+            return self._reaction(changed=changed)
         coordinates = (0, 0)
         if _is_html(element, "input") and forms.control_type(element) == "image":
             rects = self._index().rects_of(element)
             if rects:
                 coordinates = (int(x - rects[0].x), int(y - rects[0].y))
-        return self._activate(element, coordinates)
+        reaction = self._activate(element, coordinates)
+        reaction["changed"] = reaction["changed"] or changed
+        return reaction
 
     def pointer_move(
         self, x: float, y: float, *, cells: bool = False
     ) -> dict[str, Any]:
-        """The pointer is at ``(x, y)``: says what is there."""
+        """The pointer is at ``(x, y)``: says what is there. While a button is
+        held, the selection follows it."""
+        changed = False
+        if self._drag is not None:
+            # Nothing under the pointer is looked up: the drag goes on.
+            changed = self._drag_page(
+                *self._point(x, y, cells), (x, y) if cells else None
+            )
+            return self._reaction(changed=changed, cursor="text")
         result, element = self._target_of(*self._point(x, y, cells))
         link = None if result is None else result.link
         cursor = "default"
@@ -1261,6 +1416,75 @@ class PageSession:
         self._dirty()
         return self._reaction(changed=True)
 
+    # Selection
+
+    def _style_of(self, element: Any, pseudo_element: str | None = None) -> Any:
+        resolver = self._ensure_page().resolver_for_width(self._width)
+        with self._unfocused():
+            return resolver.computed_style(element, pseudo_element)
+
+    def _text_map(self) -> TextMap:
+        """The selectable text of the layout the last frame drew."""
+        page = self._ensure_page()
+        with self._unfocused():
+            if self._mode == "cells":
+                columns, ascii, images, overflow = self._cell_options
+                measurer = CellMeasurer(ascii=ascii)
+                return page.text_map(
+                    columns * measurer.cell_width,
+                    measurer=measurer,
+                    force_wrap=overflow == "wrap",
+                    load_images=images != "alt",
+                )
+            return page.text_map(self._width)
+
+    def select_all(self) -> dict[str, Any]:
+        """Select all the text of the page."""
+        self._settle()
+        self._drag = None
+        text = self._text_map()
+        found = text.everything()
+        if found is None:
+            return self._reaction(handled=False)
+        self._selection.select(*found)
+        return self._reaction(changed=True)
+
+    def clear_selection(self) -> dict[str, Any]:
+        """Select nothing."""
+        changed = bool(self._selection)
+        self._selection.clear()
+        self._drag = None
+        return self._reaction(changed=changed)
+
+    def selected_text(self) -> str:
+        """The selected text, as Chrome's ``Selection.toString()`` gives it
+        (at most 4 Mi characters), or ``""``."""
+        if not self._selection:
+            return ""
+        text = self._text_map()
+        found = self._selection.ordered(text)
+        if found is None:
+            return ""
+        return text.text(*found)[:_MAX_SELECTED]
+
+    def _selection_rects(self, view: Rect) -> list[tuple[Rect, Any]]:
+        """Where the selection shows in ``view``, with the element of each."""
+        if not self._selection:
+            return []
+        text = self._text_map()
+        found = self._selection.ordered(text)
+        return [] if found is None else text.rects(*found, view)
+
+    def _selection_overlay(self, view: Rect) -> list[Any]:
+        """The commands that draw the selection over a pixel frame."""
+        rects = self._selection_rects(view)
+        if not rects:
+            return []
+        text = self._text_map()
+        with self._unfocused():
+            display_list = self._ensure_page().display_list(self._width)
+            return text.overlay(rects, display_list)
+
     # Find
 
     def _found(self) -> list[Any]:
@@ -1330,7 +1554,8 @@ class PageSession:
         pick from with :meth:`choose`. ``message``: something to show.
         ``scroll_x``/``scroll_y``/``scroll_row``: the position. ``focus``:
         ``None``, or ``tag``, ``type``, ``link``, ``value`` and ``caret`` of the
-        focused element. ``matches``/``match``: the find state.
+        focused element. ``matches``/``match``: the find state. ``selection``:
+        whether text is selected.
 
         A link that downloads also gives the ``download`` attribute's value,
         as ``hover_download`` here or ``download`` in ``focus``.
@@ -1349,6 +1574,7 @@ class PageSession:
             "focus": self._describe_focus(),
             "matches": len(self._matches or ()),
             "match": self._current if self._matches else -1,
+            "selection": bool(self._selection),
         }
 
     def _describe_focus(self) -> dict[str, Any] | None:
@@ -1448,6 +1674,8 @@ class PageSession:
             self._field_scroll.pop(id(before), None)
             self._stale[id(before)] = before
         self._focus = element
+        if _text_field(element):
+            self._selection.clear()
         self._focus_shown = visible or _text_field(element)
         dom.set_focused_element(self.document, element, visible=self._focus_shown)
 

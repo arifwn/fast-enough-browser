@@ -254,13 +254,16 @@ def _block_runs(root: BlockBox) -> Iterator[list[Any]]:
         stack.extend(reversed(order))
 
 
-def _align(data: str, text: str, start: int) -> tuple[list[int], int]:
+def _align(
+    data: str, text: str, start: int, breaks: bool = False
+) -> tuple[list[int], int]:
     """For each character of ``text`` (a laid-out piece of ``data``), its offset.
 
     Layout collapses white space, drops soft hyphens and zero-width characters
     and may change case. Only those are skipped: any other character of
     ``text`` consumes one character of ``data``, so a changed one (``ß`` shown
-    as ``SS``) cannot throw off the rest.
+    as ``SS``) cannot throw off the rest. With ``breaks`` a new line in
+    ``data`` is a forced break, so it is never a space of ``text``.
     """
     offsets = []
     position = start
@@ -275,7 +278,7 @@ def _align(data: str, text: str, start: int) -> tuple[list[int], int]:
         while position < size:
             candidate = data[position]
             if candidate.lower() == char.lower() or (
-                space and candidate in " \t\n\f\r"
+                space and candidate in (" \t\f\r" if breaks else " \t\n\f\r")
             ):
                 break
             if candidate not in " \t\n\f\r\xad\u200b":
@@ -322,7 +325,11 @@ class HitIndex:
                     node = box.element
                     if isinstance(box, TextBox) and isinstance(node, dom.Text):
                         offsets[id(fragment)], positions[id(box)] = _align(
-                            node.data, fragment.text, positions.get(id(box), 0)
+                            node.data,
+                            fragment.text,
+                            positions.get(id(box), 0),
+                            fragment.style.get("white-space-collapse")
+                            in ("preserve", "preserve-breaks", "break-spaces"),
                         )
             self._offsets = offsets
         return self._offsets

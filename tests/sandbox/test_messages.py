@@ -43,6 +43,7 @@ REACTION = {
     "focus": {"tag": "input", "type": "text", "link": None, "value": "v", "caret": 1},
     "matches": 0,
     "match": -1,
+    "selection": False,
 }
 PIXELS = {
     "width": 2,

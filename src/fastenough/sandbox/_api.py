@@ -147,6 +147,7 @@ REACTION = Obj(
         "focus": Opt(_FOCUS),
         "matches": Int(0, 2**40),
         "match": Int(-1, 2**40),
+        "selection": Bool(),
     },
     optional=frozenset({"hover_download"}),
 )
@@ -350,7 +351,18 @@ METHODS: dict[str, Method] = {
     ),
     "scroll_to": Method(_POINT, REACTION),
     "scroll_by": Method((_p("dx", _COORDINATE), _p("dy", _COORDINATE)), REACTION),
-    "pointer_down": Method((*_POINT, _CELLS), REACTION),
+    "pointer_down": Method(
+        (
+            *_POINT,
+            _CELLS,
+            _p("count", Int(1, 1000), 1, kw=True),
+            _p("shift", Bool(), False, kw=True),
+        ),
+        REACTION,
+    ),
+    "select_all": Method((), REACTION),
+    "clear_selection": Method((), REACTION),
+    "selected_text": Method((), _TEXT),
     "pointer_up": Method((*_POINT, _CELLS), REACTION),
     "pointer_move": Method((*_POINT, _CELLS), REACTION),
     "key": Method(

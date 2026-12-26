@@ -115,6 +115,7 @@ if TYPE_CHECKING:
         write_png,
     )
     from .page import Page
+    from .selection import Position, TextMap
     from .vector import (
         BuiltinPathRasterizer,
         Mask,
@@ -193,6 +194,7 @@ __all__ = [
     "PopGroup",
     "PopPathClip",
     "PopTransform",
+    "Position",
     "PushClip",
     "PushGroup",
     "PushPathClip",
@@ -208,6 +210,7 @@ __all__ = [
     "TextBackend",
     "TextBox",
     "TextGrid",
+    "TextMap",
     "TextMatch",
     "TextMeasurer",
     "TextMetrics",
@@ -303,6 +306,7 @@ _ENGINE = {
     "PathRasterizerError": "vector",
     "PngDecoder": "images",
     "Point": "geometry",
+    "Position": "selection",
     "PopClip": "display_list",
     "PopGroup": "display_list",
     "PopPathClip": "display_list",
@@ -321,6 +325,7 @@ _ENGINE = {
     "SystemFontSource": "fonts.source",
     "TextBackend": "backends.text",
     "TextBox": "boxes",
+    "TextMap": "selection",
     "TextMatch": "hit",
     "TextMeasurer": "fonts.metrics",
     "TextMetrics": "fonts.metrics",

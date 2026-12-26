@@ -57,6 +57,7 @@ ALLOWED_IMPORTS = {
 # `driver` has two halves in two processes (ADR 0043), each with its own list.
 DRIVER_IMPORTS = {
     "__init__.py": set(),
+    "_selection.py": {"dom", "renderer"},
     "downloads.py": {"net", "utils"},
     "navigator.py": {"net", "utils"},
     "page.py": {"css", "dom", "renderer", "utils"},

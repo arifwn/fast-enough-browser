@@ -53,6 +53,7 @@ from .images.decoder import _DEFAULT_MAX_PIXELS, BUILTIN_MIME_TYPES
 from .layout._ratio import style_ratio, style_ratio_is_auto
 from .layout.block import layout_block_tree
 from .paint import paint_box_tree, paint_control_lines
+from .selection import TextMap
 from .svg import SvgImage, is_svg_bytes, parse_svg_document
 from .terminal_safe import safe_text
 from .vector import Transform
@@ -508,6 +509,7 @@ class Page:
         "_pending_uses",
         "_reporter",
         "_resolvers",
+        "_text_maps",
         "_web_budget",
         "_web_enabled",
         "_web_loaded",
@@ -580,6 +582,7 @@ class Page:
         self._layouts: dict[tuple[Any, float, bool, bool], BlockBox] = {}
         self._display_lists: dict[tuple[Any, float, bool], DisplayList] = {}
         self._hit_indexes: dict[tuple[Any, float, bool, bool], HitIndex] = {}
+        self._text_maps: dict[int, TextMap] = {}
         self._control_boxes: dict[int, dict[int, Any]] = {}
         self._control_spans: dict[tuple[Any, float, bool], dict] = {}
         self._image_cache: dict[str, Image | SvgImage | None] = {}
@@ -1282,6 +1285,32 @@ class Page:
             )
             index = self._hit_indexes[cache_key] = HitIndex(root, commands, m)
         return index
+
+    def text_map(
+        self,
+        width: float | None = None,
+        *,
+        measurer: TextMeasurer | None = None,
+        force_wrap: bool = False,
+        load_images: bool = True,
+    ) -> TextMap:
+        """The text of the layout at ``width`` as something to select.
+
+        The arguments are those of :meth:`hit_index`, which it is built on.
+        """
+        index = self.hit_index(
+            width, measurer=measurer, force_wrap=force_wrap, load_images=load_images
+        )
+        found = self._text_maps.get(id(index))
+        if found is None:
+            w, m, _ = self._cache_key(width, measurer, force_wrap)
+            resolver = self._caller_resolver or self._resolver_for_layout(
+                w, self._legacy_bitmap_font_sizes or isinstance(m, CellMeasurer)
+            )
+            found = self._text_maps[id(index)] = TextMap(
+                index, self.document, resolver.computed_style
+            )
+        return found
 
     def hit_test(
         self, x: float, y: float, *, width: float | None = None

@@ -64,7 +64,7 @@ and keep it in an attribute of that name, for the pages made from then on.
 
 **Input.** `scroll_to`, `scroll_by`, `pointer_down`/`up`/`move` (page CSS
 pixels, or grid columns and rows with `cells=True`), `key`, `text`,
-`clear_field` (empty the focused field), `focus_next`, `focus_previous`, `activate`, `choose` (a `<select>` option),
+`clear_field` (empty the focused field), `select_all`, `clear_selection`, `focus_next`, `focus_previous`, `activate`, `choose` (a `<select>` option),
 `find`, `find_next`. Each returns a *reaction*: `changed` (draw a new frame),
 `navigate` (a request), `handled`, `hover_link`, `cursor`, `options`, `message`,
 `scroll_x`, `scroll_y`, `scroll_row`, `focus` (`tag`, `type`, `link`, `value`,
@@ -79,6 +79,25 @@ end's own document, such as the window shell's controls. Each change is
 the end), `#focus` and `#blur` move the focus, and any other name sets or, with
 `None`, removes an attribute. Nothing is parsed as markup, and an unknown id is
 skipped. It returns a reaction; with no changes it just reports the focus.
+
+**Selection** ([ADR 0047](../adr/0047-text-selection.md)). The page keeps one
+selection, an anchor and a focus, each a text node and an offset. A press and
+drag (`pointer_down`, `pointer_move`, `pointer_up`) selects characters,
+`pointer_down(count=2)` a word, `count=3` a block, and `shift=True` extends to
+the point; the caller decides what is a double click. In cells a drag takes the
+cells at both ends and a press that stays in its cell selects nothing.
+`select_all()`, `clear_selection()` and `selected_text()` (Chrome's
+`Selection.toString()`, at most 4 Mi characters) are the other calls, and every
+reaction says `selection`. A drag from a link selects its text instead of
+following it; a press that moves less than 4 px still follows it. Buttons,
+fields and lists leave the page's selection alone, a field that takes the focus
+ends it, and typing, find, scrolling, a color scheme and `Escape` keep it.
+Pixel frames draw it over the page in the `::selection` colors (Chrome's
+`#3367d1` and white by default), cell frames in reverse video; only what is in
+the frame is drawn. On a page of 1500 paragraphs, all selected: the first
+selection builds the hit index and text map (0.6 s, once per layout), a pointer
+move takes under 1 ms, `selected_text()` 150 ms, and a pixel frame 68 ms
+against 37 ms without a selection.
 
 **The page never navigates.** A link, a form submission and
 `<meta http-equiv=refresh>` give a request: `method`, `url`, `body`,
