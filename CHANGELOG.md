@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-26
+
 ### Added
 
 - **Pause and resume downloads,** in the terminal browser (`p` in the list) and the Wayland window (Pause or Resume, and Downloads in the `⋮` menu). `Downloads.pause` and `resume`.
