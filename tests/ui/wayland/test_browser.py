@@ -1824,7 +1824,7 @@ def test_downloads_from_the_menu_and_the_last_run(harness, server, tmp_path):
         ("directory", "file", "referrer", "suggested", "error", "validator")
     )
     entry |= {"url": server.url + "/a", "name": "a", "method": "GET"}
-    entry |= {"state": "done", "received": 1, "total": 1}
+    entry |= {"state": "done", "received": 1, "total": 1, "partial": False}
     state.write_text(json.dumps({"version": 1, "downloads": [entry]}))
     pages = _factories(True, "light", "bitmap")[0]
     it = harness("about:blank", pages=pages, downloads=tmp_path, state=state)
