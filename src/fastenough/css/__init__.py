@@ -9,7 +9,7 @@ origin; :func:`fastenough.css.parser.parse_stylesheet` keeps returning the raw p
 rule list.
 """
 
-from fastenough.utils.resource import Resource
+from fastenough.utils.resource import Resource, ResourcePending
 
 from . import serialize, supports
 from .cascade import ComputedStyle, StyleResolver
@@ -61,6 +61,7 @@ __all__ = [
     "Origin",
     "PropertyRule",
     "Resource",
+    "ResourcePending",
     "ScopeRule",
     "StyleResolver",
     "StyleRule",

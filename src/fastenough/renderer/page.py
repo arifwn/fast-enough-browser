@@ -3,19 +3,20 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from fastenough import css
 from fastenough.css.media import MediaContext
 from fastenough.utils.progress import ProgressEvent, _Reporter, _reporter, _Work
-from fastenough.utils.resource import Resource, mime_essence
+from fastenough.utils.resource import Resource, ResourcePending, mime_essence
 from fastenough.utils.url import document_base_url, resolve_url
 
 from ._data_url import parse_data_url
 from ._edit import control_boxes, edit_control
+from ._sources import corrected_size
 from .boxes import BlockBox, Box, InlineBox, ReplacedBox, build_box_tree
 from .display_list import (
     DisplayCommand,
@@ -38,7 +39,7 @@ from .fonts.web import (
     WebFontSource,
     _FontBudget,
 )
-from .geometry import Rect, Size
+from .geometry import NaturalSize, Rect, Size
 from .hit import HitIndex, HitResult
 from .images import (
     Image,
@@ -49,6 +50,7 @@ from .images import (
 )
 from .images.animation import AnimatedImage, Animations, animation_timing
 from .images.decoder import _DEFAULT_MAX_PIXELS, BUILTIN_MIME_TYPES
+from .layout._ratio import style_ratio, style_ratio_is_auto
 from .layout.block import layout_block_tree
 from .paint import paint_box_tree, paint_control_lines
 from .svg import SvgImage, is_svg_bytes, parse_svg_document
@@ -383,6 +385,64 @@ def _content_size(
     return Size(max(0.0, max_x), max(0.0, max_y))
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class _PendingImage(NaturalSize):
+    """What the box tree gets for an image that has not arrived: no size of its
+    own. A box that can be filled in later puts ``(box, density)`` in
+    ``uses``."""
+
+    uses: list[tuple[Any, float]] = field(default_factory=list)
+
+
+def _fill_boxes(
+    uses: list[_PendingImage], image: object, layouts: dict[Any, BlockBox]
+) -> bool:
+    """Give the boxes waiting for ``image`` its pixels, if no layout changes.
+
+    ``False`` if the page has to be laid out again.
+    """
+    if not uses:
+        return True  # drawn by the paint only, as a background is
+    if not isinstance(image, Image) or any(
+        isinstance(key[0], CellMeasurer) for key in layouts
+    ):
+        return False
+    found = []
+    for use in uses:
+        if not use.uses:
+            return False  # shown as text, or not as an ``<img>``
+        for box, density in use.uses:
+            natural = corrected_size(image.width, image.height, density)
+            if not _same_size(box, natural):
+                return False
+            found.append((box, natural))
+    for box, natural in found:
+        ratio = natural.ratio
+        style = box.style
+        if style["aspect-ratio"] != "auto" and not style_ratio_is_auto(style):
+            ratio = style_ratio(style)
+        box.image = image
+        box.natural = NaturalSize(natural.width, natural.height, ratio)
+    return True
+
+
+def _same_size(box: Any, natural: NaturalSize) -> bool:
+    """Whether ``box`` is laid out the same with ``natural`` as without."""
+    style = box.style
+    width, height = style["width"], style["height"]
+    # A flex or grid item's automatic minimum size depends on its content.
+    if box.is_flex_item or box.is_grid_item or not isinstance(width, (int, float)):
+        return False
+    if isinstance(height, (int, float)):
+        return True
+    before = box.natural.ratio
+    if height != "auto" or before is None:
+        return False
+    if style["aspect-ratio"] != "auto" and not style_ratio_is_auto(style):
+        return True
+    return natural.ratio is not None and abs(natural.ratio - before) < 1e-9
+
+
 class Page:
     """A parsed document paired with stylesheets, resolvers, and cached layouts.
 
@@ -443,6 +503,9 @@ class Page:
         "_layouts",
         "_legacy_bitmap_font_sizes",
         "_loader",
+        "_pending_fonts",
+        "_pending_images",
+        "_pending_uses",
         "_reporter",
         "_resolvers",
         "_web_budget",
@@ -527,6 +590,11 @@ class Page:
         self._web_measurers: dict[float, MatchingMeasurer] = {}
         self._web_loaded: dict = {}
         self._font_errors: dict[str, Exception] = {}
+        # What the loader said has not arrived: image URLs, font URLs, and for
+        # each pending image the box tree's uses of it.
+        self._pending_images: set[str] = set()
+        self._pending_fonts: set[str] = set()
+        self._pending_uses: dict[str, list[_PendingImage]] = {}
 
     @property
     def font_errors(self) -> dict[str, Exception]:
@@ -550,6 +618,7 @@ class Page:
         web._loaded = self._web_loaded
         web._budget = self._web_budget
         web.errors = self._font_errors
+        web.pending = self._pending_fonts
         matcher = FontMatcher(
             (web, *original.sources),
             generic=original.generic,
@@ -598,6 +667,8 @@ class Page:
             return None
         if resolved in self._image_cache:
             return self._image_cache[resolved]
+        if resolved in self._pending_images:
+            return None
         animated = self.animations.get(resolved)
         if animated is not None:
             self._image_cache[resolved] = animated
@@ -621,6 +692,9 @@ class Page:
                     assert self._loader is not None
                     raw, mime_type = _image_payload(self._loader(resolved), resolved)
                     failure = None
+                except ResourcePending:
+                    self._pending_images.add(resolved)
+                    return None
                 except Exception as error:  # noqa: BLE001 - a broken image is data
                     # ``net`` reports from inside the loader.
                     if reporter is not None:
@@ -773,9 +847,135 @@ class Page:
         _LOG.debug("traceback of the failed image", exc_info=error)
         _drop_tracebacks(error)
 
-    def _load_image(self, src: str, base: str | None = None) -> Image | SvgImage | None:
-        """The image of an ``<img>`` or CSS ``url()``."""
-        return self._load_image_url(src, base)
+    def _load_image(
+        self, src: str, base: str | None = None
+    ) -> Image | SvgImage | _PendingImage | None:
+        """The image of an ``<img>`` or CSS ``url()``, for the box tree."""
+        image = self._load_image_url(src, base)
+        if image is None and self._pending_images:
+            resolved = self._resolve_image_url(src, base)
+            if resolved in self._pending_images:
+                use = _PendingImage(0.0, 0.0, None)
+                self._pending_uses.setdefault(resolved, []).append(use)
+                return use
+        return image
+
+    # Resources that arrive later (ADR 0046)
+
+    def pending_sheets(self, *, matching: bool = False) -> list[str]:
+        """The URLs of the style sheets the loader said have not arrived:
+        linked sheets and ``@import`` rules, alternate sheets left out. With
+        ``matching``, only those whose ``media`` applies to the viewport,
+        which are the ones that block the first paint.
+        """
+        if self._author_sheets is None:
+            return []
+        media = MediaContext(
+            width=self.viewport_width,
+            height=self.viewport_height,
+            prefers_color_scheme=self.color_scheme,
+        )
+        found: dict[str, None] = {}
+        stack: list[Any] = [s for s in self._author_sheets if not s.alternate]
+        stack.reverse()
+        while stack:
+            # A sheet or an ``@import``: both have media and may have failed.
+            item = stack.pop()
+            if matching and item.media is not None and not item.media.matches(media):
+                continue
+            if isinstance(item.load_error, ResourcePending):
+                if item.url is not None:
+                    found[item.url] = None
+                continue
+            sheet = item.stylesheet if isinstance(item, css.ImportRule) else item
+            if sheet is not None:
+                imports = [r for r in sheet.rules if isinstance(r, css.ImportRule)]
+                stack.extend(reversed(imports))
+        return list(found)
+
+    def resources_arrived(self, urls: Iterable[str]) -> bool:
+        """Ask the loader again for what it said had not arrived.
+
+        ``urls`` are URLs the loader was asked for. Returns whether what the
+        page draws may have changed, so that it is worth drawing again. A style
+        sheet restyles the page and a web font lays it out again. An image lays
+        it out again only if its size may move something; otherwise only the
+        next drawing changes, and an animated one can start.
+        """
+        wanted = set(urls)
+        sheets = wanted.intersection(self.pending_sheets())
+        fonts = wanted & self._pending_fonts
+        images = wanted & self._pending_images
+        changed = False
+        if sheets:
+            matching = sheets.intersection(self.pending_sheets(matching=True))
+            reporter = self._reporter
+            self._author_sheets = css.document_stylesheets(
+                self.document,
+                url=self.url,
+                loader=self._loader,
+                progress=None if reporter is None else reporter._callback,
+            )
+            self._resolvers.clear()
+            self._container_sizes.clear()
+            self._layout_size_key.clear()
+            # A sheet for another medium changes nothing on this screen.
+            if matching:
+                self._web_measurers.clear()
+                self._drop_layouts()
+                changed = True
+        if fonts:
+            self._pending_fonts -= fonts
+            # Matchers remember the fallbacks they chose.
+            self._web_measurers.clear()
+            self._drop_layouts()
+            changed = True
+        if images:
+            self._pending_images -= images
+            self._drop_drawing()
+            try:
+                relayout = False
+                for url in images:
+                    uses = self._pending_uses.pop(url, [])
+                    image = self._fetch_image(url)
+                    if url in self._pending_images:
+                        self._pending_uses[url] = uses
+                    elif not _fill_boxes(uses, image, self._layouts):
+                        relayout = True
+                if relayout:
+                    self._drop_layouts()
+            except BaseException:
+                self._drop_layouts()
+                raise
+            changed = True
+        return changed
+
+    def _drop_drawing(self) -> None:
+        self._display_lists.clear()
+        self._hit_indexes.clear()
+        self._control_spans.clear()
+        self._animation_cache.clear()
+
+    def _drop_layouts(self) -> None:
+        """Forget the layouts, and what was made from them."""
+        self._drop_drawing()
+        self._layouts.clear()
+        self._control_boxes.clear()
+        self._pending_uses.clear()
+        if any(self._container_sizes.values()):
+            # Container query answers belong to the layout that is gone.
+            self._resolvers.clear()
+            self._container_sizes.clear()
+            self._layout_size_key.clear()
+
+    def set_viewport(self, width: float, height: float) -> None:
+        """Change the viewport of a page, keeping its style sheets."""
+        self.viewport_width, self.viewport_height = float(width), float(height)
+        self._drop_layouts()
+        self._resolvers.clear()
+        self._container_sizes.clear()
+        self._layout_size_key.clear()
+        self._web_measurers.clear()
 
     def resolver_for_width(self, width: float) -> css.StyleResolver:
         """Return the ``css.StyleResolver`` for ``width``."""

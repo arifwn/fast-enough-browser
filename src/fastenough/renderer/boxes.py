@@ -2452,7 +2452,7 @@ def _emit_element_replaced(
     *,
     svg: Any = None,
     svg_image: SvgImage | None = None,
-) -> None:
+) -> ReplacedBox:
     """Create a replaced box for an element (<img>, <svg> or single-image content) and adopt it."""
     if el_style["aspect-ratio"] != "auto":
         natural = _with_style_ratio(natural, el_style)
@@ -2487,6 +2487,7 @@ def _emit_element_replaced(
     ):
         replaced.block_align = block_align
     _adopt(parent_box, replaced)
+    return replaced
 
 
 def _emit_element_alt(
@@ -3070,7 +3071,9 @@ def _run_build_loop(
                 else:
                     image = found
                     natural = corrected_size(image.width, image.height, density)
-                _emit_element_replaced(
+                # An image still to arrive draws nothing, not its text.
+                waiting = getattr(found, "uses", None)
+                replaced = _emit_element_replaced(
                     parent_box,
                     node,
                     el_style,
@@ -3087,9 +3090,13 @@ def _run_build_loop(
                     image,
                     None,
                     natural,
-                    "" if (image is not None or svg_img is not None) else alt or "",
+                    ""
+                    if (image is not None or svg_img is not None or waiting is not None)
+                    else alt or "",
                     svg_image=svg_img,
                 )
+                if waiting is not None:
+                    waiting.append((replaced, density))
             elif alt:
                 _emit_element_alt(
                     parent_box,

@@ -126,6 +126,30 @@ class Surface(Protocol):
     def measure_text(self, text, font) -> TextMetrics: ...
 ```
 
+## Resources that arrive later
+
+A `loader` may raise `ResourcePending` (`utils.resource`, exported from `renderer` and `css`) for a resource that has not arrived ([ADR 0046](../adr/0046-progressive-display.md)). It is not a failure: nothing is cached, listed in `image_errors`/`font_errors` or logged, and the URL is not asked for again until `Page.resources_arrived(urls)` names it.
+
+While pending:
+
+- An `<img>`, `<input type=image>`, `content` or list marker image has no natural size. The box takes what `width`, `height`, CSS and `aspect-ratio` (from the attributes) give it, else no space, and draws neither pixels nor `alt` text, as Chrome 158 does. In text mode an image with `alt` shows the text instead, since a terminal reader gains more from the name than from an empty area.
+- A background image is not drawn.
+- A web font gives way to the next face or fallback. Waiting for one `src` does not try the next.
+- A style sheet or `@import` is absent. `Page.pending_sheets(matching=True)` lists those whose `media` applies, which a front end should wait for before the first paint.
+
+`Page.resources_arrived(urls)` returns whether a redraw may differ, and drops only what depends on the resources:
+
+| Arrived | Redone |
+| --- | --- |
+| A background image | display lists and hit indexes |
+| An `<img>` whose size is fixed: a length for `width`, and for `height` a length, or `auto` with an attribute ratio equal to the image's; not a flex or grid item | the same: its boxes get the pixels, the layout stays |
+| Any other image, a failed one, any image in text mode | box tree and layout (styles are kept, except with container queries) |
+| A web font | layout |
+| A style sheet for this viewport | style sheets collected again (decoded images are kept), then everything |
+| A style sheet for another medium | style sheets and resolvers only |
+
+`Page.set_viewport(width, height)` changes the viewport without collecting the style sheets again.
+
 ## Custom image decoders
 
 `Page(image_decoders=[...])` and `decode_image(data, decoders=[...])` take objects with the `ImageDecoder` shape ([ADR 0019](../adr/0019-replaceable-components-and-image-decoders.md)):

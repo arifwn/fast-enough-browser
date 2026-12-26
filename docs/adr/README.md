@@ -63,6 +63,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0042](0042-node-compatible-runtime.md) | A Node-compatible runtime | Accepted |
 | [0043](0043-page-driver-and-front-ends.md) | A browser without JavaScript: the page driver and three front ends | Accepted |
 | [0044](0044-downloads.md) | Downloads: streaming bodies and a download manager | Accepted |
+| [0046](0046-progressive-display.md) | Progressive display | Accepted |
 
 ## Template
 

@@ -25,7 +25,7 @@ import importlib
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from fastenough.utils.resource import Resource
+    from fastenough.utils.resource import Resource, ResourcePending
 
     from ._sources import image_urls
     from .backends.raster import RasterBackend
@@ -201,6 +201,7 @@ __all__ = [
     "Rect",
     "ReplacedBox",
     "Resource",
+    "ResourcePending",
     "Size",
     "Stroke",
     "SystemFontSource",
@@ -314,6 +315,7 @@ _ENGINE = {
     "Rect": "geometry",
     "ReplacedBox": "boxes",
     "Resource": "fastenough.utils.resource",
+    "ResourcePending": "fastenough.utils.resource",
     "Size": "geometry",
     "Stroke": "vector",
     "SystemFontSource": "fonts.source",

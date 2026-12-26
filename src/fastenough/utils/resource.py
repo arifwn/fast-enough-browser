@@ -4,11 +4,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-__all__ = ["Resource", "mime_charset", "mime_essence"]
+__all__ = ["Resource", "ResourcePending", "mime_charset", "mime_essence"]
 
 # HTTP whitespace (Fetch) plus form feed.
 _WHITESPACE = " \t\r\n\f"
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+class ResourcePending(Exception):
+    """Raised by a ``loader``: the resource has not arrived yet (ADR 0046).
+
+    The page is drawn without it and asks again after
+    ``Page.resources_arrived`` names its URL. Unlike any other exception it is
+    not a failure: nothing is remembered or reported.
+    """
 
 
 @dataclass(frozen=True, slots=True)

@@ -11,7 +11,7 @@ from typing import Any
 from fastenough.css import StyleResolver
 from fastenough.css.values import FontSrcLocal, FontSrcUrl, Percentage
 from fastenough.utils.progress import ProgressEvent, _reporter
-from fastenough.utils.resource import Resource
+from fastenough.utils.resource import Resource, ResourcePending
 from fastenough.utils.url import resolve_url
 
 from .._data_url import parse_data_url
@@ -155,6 +155,10 @@ class _WebFace:
                     font = _AdjustedFont(font, self._descriptors)
                 self._font = font
                 return font
+            except ResourcePending:
+                # Not a failure and no reason to try the next ``src``: the
+                # text takes a fallback until the file is here.
+                raise FontError("web font not arrived") from None
             except FontError as exc:
                 if exc is self._source._progress_failure or any(
                     exc is getattr(source, "_progress_failure", None)
@@ -190,6 +194,8 @@ class WebFontSource:
         self.sources = tuple(sources)
         self._budget = _FontBudget(max_font_bytes, max_font_fetches)
         self.errors: dict[str, Exception] = {}
+        # URLs the loader said have not arrived.
+        self.pending: set[str] = set()
         self._loaded: dict[str, VectorFont | FontError] = {}
         self.progress: Callable[[ProgressEvent], object] | None = None
         self._progress_failure: BaseException | None = None
@@ -272,6 +278,9 @@ class WebFontSource:
             )
             # A broken ``.notdef`` would otherwise fail while painting.
             font.glyph_path(0)
+        except ResourcePending:
+            self.pending.add(url)
+            raise
         except Exception as exc:
             if exc is self._progress_failure:
                 raise
