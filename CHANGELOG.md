@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Pause and resume downloads,** in the terminal browser (`p` in the list) and the Wayland window (Pause or Resume, and Downloads in the `⋮` menu). `Downloads.pause` and `resume`.
+- **The list of downloads survives a restart,** in `$XDG_STATE_HOME/fastenough/downloads.json`; quitting keeps the partial files of downloads that can be resumed, as paused. Finished files are marked with where they came from (`user.xdg.origin.url`, `user.xdg.referrer.url`).
+
+### Changed
+
+- **Quitting does not wait for a connection** that is still being made: `net` connects without blocking, so a fetch can be stopped in every state.
+
 ### Fixed
 
 - **Downloading a local file over 64 MiB** works: `file:` bodies stream from the file through `Session.open`, and a retried copy resumes.

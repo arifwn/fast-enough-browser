@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import mmap
 import os
 import socket
@@ -1728,12 +1729,28 @@ def test_downloads_in_the_window(harness, server, tmp_path):
     assert rows(it) == ["Downloads", "slow.zip"]
     assert browser.popup["options"][1]["hint"].startswith("25% of 4.0 KiB")
     it.key("return")
-    assert rows(it)[1:] == ["Cancel", "Retry", "Remove from list", "Copy path"]
+    assert rows(it)[1:] == [
+        "Cancel",
+        "Pause",
+        "Retry",
+        "Remove from list",
+        "Copy path",
+    ]
+    it.key("down")
+    it.key("return")  # pause, and back to the list
+    assert browser.popup["options"][1]["hint"].startswith("paused at 25% of 4.0 KiB")
+    assert browser.popup["options"][1]["hint"].endswith("will start over")
+    it.key("return")
+    assert rows(it)[2] == "Resume"
+    it.key("down")
+    it.key("return")
+    it.wait(lambda: browser.popup["options"][1]["hint"].startswith("25%"))
+    it.key("return")
     it.key("return")  # cancel, and back to the list
     assert browser.popup["options"][1]["hint"] == "cancelled"
     assert not (folder / "slow.zip.part").exists()
     it.key("return")
-    assert browser.popup["current"] == 2  # retry, as cancel is disabled now
+    assert browser.popup["current"] == 3  # retry: cancel and pause are disabled
     it.key("return")
     it.wait(lambda: browser.popup["options"][1]["hint"].startswith("25%"))
     it.key("esc")
@@ -1746,7 +1763,7 @@ def test_downloads_in_the_window(harness, server, tmp_path):
     it.key("j", CONTROL)
     assert rows(it) == ["Downloads", "a", "slow.zip"]
     it.key("return")
-    assert browser.popup["current"] == 3  # remove
+    assert browser.popup["current"] == 4  # remove
     it.key("down")
     it.key("return")
     assert browser.message == "Copied"
@@ -1799,3 +1816,25 @@ def test_a_download_link_opened_in_a_new_tab_downloads_in_the_window(
     it.wait(lambda: titles(it) == ["Files", "Notes"])
     assert browser.active == 0
     assert sorted(path.name for path in folder.iterdir()) == ["one (1).txt", "one.txt"]
+
+
+def test_downloads_from_the_menu_and_the_last_run(harness, server, tmp_path):
+    state = tmp_path / "state.json"
+    entry = dict.fromkeys(
+        ("directory", "file", "referrer", "suggested", "error", "validator")
+    )
+    entry |= {"url": server.url + "/a", "name": "a", "method": "GET"}
+    entry |= {"state": "done", "received": 1, "total": 1}
+    state.write_text(json.dumps({"version": 1, "downloads": [entry]}))
+    pages = _factories(True, "light", "bitmap")[0]
+    it = harness("about:blank", pages=pages, downloads=tmp_path, state=state)
+    browser = it.browser
+    it.settle()
+    assert browser._sent["downloads", "hidden"] is None  # the button is there
+    it.key("f10")
+    assert rows(it)[-2:] == ["Downloads", "Quit"]
+    for _ in range(rows(it).index("Downloads")):
+        it.key("down")
+    it.key("return")
+    assert rows(it) == ["Downloads", "a"]
+    assert browser.popup["options"][1]["hint"] == "done, 1 B"

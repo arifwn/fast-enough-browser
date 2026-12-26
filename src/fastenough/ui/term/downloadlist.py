@@ -14,16 +14,24 @@ from .widgets import BAR, elide_end, elide_middle
 
 __all__ = ["DownloadList"]
 
-_HINTS = "c cancel  r retry  x remove  y copy path  Escape close"
+_HINTS = "p pause  c cancel  r retry  x remove  y copy path  Escape close"
 _LINES = 2  # rows of one download
-_ACTIONS = {"c": "cancel", "r": "retry", "x": "remove", "delete": "remove", "y": "copy"}
+_ACTIONS = {
+    "p": "pause",
+    "c": "cancel",
+    "r": "retry",
+    "x": "remove",
+    "delete": "remove",
+    "y": "copy",
+}
 
 
 class DownloadList:
     """Which download is selected, and drawing them, the newest first.
 
-    :meth:`handle` returns ``"close"``, or an action (``cancel``, ``retry``,
-    ``remove``, ``copy``) on :attr:`selected`, else ``None``.
+    :meth:`handle` returns ``"close"``, or an action (``pause``, which also
+    resumes, ``cancel``, ``retry``, ``remove``, ``copy``) on :attr:`selected`,
+    else ``None``.
     """
 
     def __init__(self) -> None:

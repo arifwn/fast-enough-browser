@@ -80,6 +80,7 @@ def items(browser: Any, name: str) -> list[dict[str, Any]]:
                 submenu="animations",
             ),
             _item("Help", do=browser.open_help),
+            _item("Downloads", f"Ctrl+J  {_MORE}", submenu="downloads"),
             _item("Quit", "Ctrl+Q", do=browser.request_quit),
         ]
     found: list[dict[str, Any]]
@@ -159,12 +160,25 @@ def _download_items(browser: Any, name: str) -> list[dict[str, Any]]:
 
         return run
 
+    def pause() -> None:
+        if state == "paused":
+            browser.downloads.resume(number)
+        elif not browser.downloads.pause(number):
+            browser.say("A form's answer cannot be paused")
+        browser.show_downloads()
+        browser.open_menu("downloads")
+
     return [
         _item(f"{_BACK} {chosen['name']}", state_text(chosen), back=True),
         _item(
             "Cancel",
             do=act(browser.downloads.cancel),
-            disabled=state not in (*RUNNING, "failed"),
+            disabled=state not in (*RUNNING, "paused", "failed"),
+        ),
+        _item(
+            "Resume" if state == "paused" else "Pause",
+            do=pause,
+            disabled=state not in (*RUNNING, "paused"),
         ),
         _item(
             "Retry",
@@ -179,7 +193,9 @@ def _download_items(browser: Any, name: str) -> list[dict[str, Any]]:
         _item(
             "Copy path",
             do=lambda: browser.copy_text(path),
-            disabled=path is None or state == "cancelled",
+            disabled=path is None
+            or state in ("cancelled", "paused")
+            or chosen["deleted"],
         ),
     ]
 

@@ -109,7 +109,7 @@ HELP = (
     "  click a tab, its cross or +; middle click closes",
     "",
     "Downloads",
-    "  D               the downloads: cancel, retry, remove, copy the path",
+    "  D               the downloads: pause, cancel, retry, remove, copy the path",
     "  A file that is not shown is saved to the downloads folder, never",
     "  over another, and never opened.",
     "",
@@ -549,6 +549,8 @@ class TerminalBrowser:
             kind = event["type"]
             if kind == "download_done":
                 self._notice(f"downloaded {event['name']}")
+            elif kind == "download_paused":
+                self._notice(f"paused {event['name']}")
             elif kind == "download_failed":
                 self._notice(f"download failed: {event['name']}: {event['error']}")
         self._redraw()
@@ -586,7 +588,16 @@ class TerminalBrowser:
         if found is None:
             return
         running = found["state"] in RUNNING
-        if action == "cancel":
+        if action == "pause":
+            if found["state"] == "paused":
+                self.downloads.resume(number)
+            elif not self.downloads.pause(number):
+                self.tab.message = (
+                    "a form's answer cannot be paused"
+                    if running
+                    else "it is not running"
+                )
+        elif action == "cancel":
             if not self.downloads.cancel(number):
                 self.tab.message = "it is not running"
         elif action == "retry":
@@ -597,7 +608,11 @@ class TerminalBrowser:
                 self.tab.message = "cancel it first"
             else:
                 self.downloads.remove(number)
-        elif found["path"] is None or found["state"] == "cancelled":
+        elif (
+            found["path"] is None
+            or found["state"] in ("cancelled", "paused")
+            or found["deleted"]
+        ):
             self.tab.message = "there is no file"
         else:
             self._copy(found["path"], "the path")
@@ -1237,8 +1252,9 @@ class TerminalBrowser:
             line.progress = f"tab {number}: {running.status.progress}"
             line.url = running.status.url
         line.message = self.tab.message or ("" if line.url else self.tab.title)
-        if not line.progress:
-            # While no page loads, the left side shows the downloads.
+        if not line.progress and time.monotonic() >= self._confirm_until:
+            # While no page loads, the left side shows the downloads, but it
+            # makes room for the question whether to quit, to be read whole.
             line.progress = summary(self.downloads.list())
         line.draw(frame, row, 0, frame.columns)
         return None

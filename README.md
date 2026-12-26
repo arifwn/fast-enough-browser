@@ -33,7 +33,7 @@ It needs Python 3.11 or newer (every CPython version the Python Software Foundat
 | `/`, `n` | find in the page |
 | `p` | show the page as real pixels (kitty, iTerm2, WezTerm, foot, other sixel terminals) |
 | `d` | light or dark |
-| `D` | downloads: progress, cancel, retry, copy the path |
+| `D` | downloads: progress, `p` pause or resume, cancel, retry, copy the path |
 | `?` | every key |
 | `q` | quit |
 
