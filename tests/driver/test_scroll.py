@@ -1,0 +1,280 @@
+"""A scrolled frame is the last one moved and painted where it must be.
+
+The oracle is a full paint by the same page at the same position, so that the
+focus, the caret, the found words and the animation frames are the same
+(scroll 1, ADR 0045).
+"""
+
+from __future__ import annotations
+
+import base64
+import sys
+from pathlib import Path
+
+import pytest
+
+from fastenough.driver.page import PageSession
+from fastenough.renderer import SystemFontSource
+from fastenough.sandbox import SandboxPages
+from fastenough.utils.frames import apply_moved, move_pixels
+
+WIDTH, HEIGHT = 240, 160
+GIF = base64.b64encode(
+    (Path(__file__).parent.parent / "renderer/data/gif/anim.gif").read_bytes()
+).decode()
+
+WORDS = "scrolling keeps every pixel of the page exactly where a paint puts it "
+
+
+def _rows(count: int, make) -> str:
+    return "".join(make(i) for i in range(count))
+
+
+PAGES = {
+    "text": _rows(
+        20,
+        lambda i: (
+            f"<h3>Part {i}</h3><p>{WORDS * 2}<a href=#>link</a> <u>under</u>"
+            "<i>lean</i> <b>bold</b> <span style='letter-spacing:1.3px'>"
+            "spaced</span> 中文</p>"
+        ),
+    ),
+    "boxes": "<style>div{margin:7px;padding:5px;width:170px}"
+    ".a{border:3px dashed #a00;border-radius:12px;box-shadow:4px 4px 6px #0008}"
+    ".b{background:linear-gradient(30deg,red,yellow,blue);text-shadow:2px 2px 3px #000}"
+    ".c{opacity:.5;background:radial-gradient(circle,#fff,#060)}"
+    ".d{overflow:hidden;border-radius:30px;height:50px;background:#ccf}"
+    ".e{background:conic-gradient(red,blue);height:40px;border:2px dotted}"
+    "</style>"
+    + _rows(6, lambda i: "".join(f"<div class={c}>{WORDS}</div>" for c in "abcde")),
+    "transforms": "<style>div{margin:20px;width:120px;border:1px solid;background:#fe9}"
+    "</style>"
+    + _rows(
+        12,
+        lambda i: (
+            f"<div style='transform:rotate({7 * i}deg)'>turned {i}</div>"
+            f"<div style='transform:scale(1.3) translate(1.5px,0)'>bigger</div>"
+            f"<div style='clip-path:circle(40%);opacity:.7'>{WORDS}</div>"
+        ),
+    ),
+    "positions": "<style>body{margin:0;background:#eef url(data:image/gif;base64,"
+    + GIF
+    + ") repeat fixed}"
+    "header{position:sticky;top:0;background:#333;color:#fff}"
+    "aside{position:fixed;right:4px;top:40px;background:#f80}"
+    "section{overflow:auto;height:60px;border:1px solid}"
+    "b{position:relative;top:4px;left:9px} em{position:absolute;left:100px}</style>"
+    "<header>a header</header><aside>fixed</aside>"
+    + _rows(
+        10,
+        lambda i: (
+            f"<p>{WORDS}<b>moved</b><em>out</em></p><section><p>{WORDS * 3}</p>"
+            "</section>"
+        ),
+    ),
+    "images": _rows(
+        15,
+        lambda i: (
+            f"<p>{WORDS}<img src='data:image/gif;base64,{GIF}' width={17 + i} "
+            f"height={23 + i}></p>"
+        ),
+    )
+    + "<svg width=200 height=100><circle cx=50 cy=50 r=40 fill=red />"
+    "<text x=10 y=50 font-size=20>in a picture</text></svg>",
+    "wide": "<style>body{width:700px}td{border:1px solid;padding:3px}</style><table>"
+    + _rows(
+        40,
+        lambda i: "<tr>" + _rows(8, lambda j: f"<td>cell {i}.{j}</td>") + "</tr>",
+    )
+    + "</table>",
+}
+
+MOVES = [(0, 40), (0, 40), (0, 3), (0, -17), (0, 131), (25, 0), (-9, 13), (0, 0.4)]
+SCALES = [1.0, 1.25, 1.5, 2.0]
+
+
+def session(body: str, **options) -> PageSession:
+    html = f"<!doctype html><title>t</title>{body}".encode()
+    return PageSession(
+        "about:t",
+        200,
+        [("Content-Type", "text/html; charset=utf-8")],
+        [html],
+        **options,
+    )
+
+
+class Shell:
+    """Holds a frame's pixels as a window does."""
+
+    def __init__(self, page: PageSession, scale: float) -> None:
+        self.page, self.scale = page, scale
+        self.pixels = bytearray()
+        self.id = None
+        self.moved = 0
+
+    def frame(self, **scroll):
+        frame = self.page.frame_pixels(
+            WIDTH, HEIGHT, scale=self.scale, base=self.id, **scroll
+        )
+        if "moved" in frame:
+            apply_moved(self.pixels, frame)
+            self.moved += 1
+        else:
+            self.pixels = bytearray(frame["rgba"])
+        self.id = frame["id"]
+        return frame
+
+    def check(self, note: str = "") -> None:
+        """What is held is what a full paint gives."""
+        self.page._drawn = None
+        full = self.frame()
+        fresh = full["rgba"]
+        assert "moved" not in full
+        self.page._drawn = None
+        assert bytes(self.pixels) == fresh, note
+
+    def scroll(self, dx: float, dy: float, note: str = "") -> None:
+        self.page.scroll_by(dx, dy)
+        self.frame()
+        held, drawn = bytes(self.pixels), self.page._drawn
+        self.page._drawn = None
+        fresh = self.page.frame_pixels(WIDTH, HEIGHT, scale=self.scale)
+        self.id = fresh["id"]
+        where = _first_difference(held, fresh["rgba"], fresh["width"])
+        assert where is None, f"{note} {(dx, dy)} at {where}"
+        assert drawn is not None
+
+
+def _first_difference(a: bytes, b: bytes, width: int):
+    if a == b:
+        return None
+    at = next(i for i, (x, y) in enumerate(zip(a, b, strict=True)) if x != y)
+    return at // 4 % width, at // 4 // width
+
+
+@pytest.mark.parametrize("scale", SCALES)
+@pytest.mark.parametrize("name", list(PAGES))
+def test_a_moved_frame_is_a_full_paint(name, scale):
+    page = session(PAGES[name])
+    shell = Shell(page, scale)
+    shell.frame()
+    for number, (dx, dy) in enumerate(MOVES * 2):
+        shell.scroll(dx, dy, f"step {number}")
+    assert shell.moved >= len(MOVES)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("scale", [1.0, 1.5, 2.0])
+def test_a_moved_frame_with_system_fonts(scale):
+    shell = Shell(session(PAGES["text"], fonts=SystemFontSource()), scale)
+    shell.frame()
+    for number, (dx, dy) in enumerate(MOVES * 2):
+        shell.scroll(dx, dy, f"step {number}")
+
+
+@pytest.mark.parametrize("scale", [1.0, 1.5, 2.0])
+def test_focus_caret_and_found_words_move_along(scale):
+    body = "<p>needle</p><input value=typed>" + PAGES["text"] + "<p>needle</p>"
+    page = session(body)
+    shell = Shell(page, scale)
+    shell.frame()
+    page.focus_next()
+    page.key("x")
+    page.find("Part")
+    shell.frame()
+    for dy in (40, 40, -30, 5):
+        shell.scroll(0, dy)
+    page.find("Part")
+    shell.frame()
+    shell.check("the next match")
+    shell.scroll(0, -25)
+
+
+@pytest.mark.parametrize("scale", [1.0, 2.0])
+def test_animated_images_move_and_change(scale):
+    page = session(PAGES["images"])
+    shell = Shell(page, scale)
+    shell.frame()
+    for number in range(8):
+        result = page.advance_animations(130)
+        stride = round(WIDTH * scale) * 4
+        for patch in result["patches"]:
+            row = patch["width"] * 4
+            for line in range(patch["height"]):
+                at = (patch["y"] + line) * stride + patch["x"] * 4
+                shell.pixels[at : at + row] = patch["rgba"][line * row :][:row]
+        if "id" in result:
+            shell.id = result["id"]
+        if number % 2:
+            page.advance_animations(130)  # one the shell never gets
+        shell.scroll(0, 23, f"after step {number}")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="no sandbox on this system")
+def test_an_engine_process_sends_moved_frames():
+    pages = SandboxPages()
+    try:
+        if not pages.report().sufficient:
+            pytest.skip("no sufficient lock here")
+        html = f"<!doctype html><title>t</title>{PAGES['text']}".encode()
+        headers = [("Content-Type", "text/html; charset=utf-8")]
+        page = pages("about:t", 200, headers, [html], lambda _url: None)
+        shell = Shell(page, 2.0)
+        shell.frame()
+        page.scroll_by(0, 31)
+        assert "moved" in shell.frame()
+        here = session(PAGES["text"])
+        here.scroll_by(0, 31)
+        assert (
+            bytes(shell.pixels) == here.frame_pixels(WIDTH, HEIGHT, scale=2.0)["rgba"]
+        )
+        page.close()
+    finally:
+        pages.close()
+
+
+def test_only_the_strip_is_sent():
+    page = session(PAGES["text"])
+    first = page.frame_pixels(WIDTH, HEIGHT)
+    page.scroll_by(0, 10)
+    frame = page.frame_pixels(WIDTH, HEIGHT, base=first["id"])
+    assert frame["moved"] == [0, 10]
+    assert frame["rects"] == [[0, 150, WIDTH, 10]]
+    assert len(frame["rgba"]) == WIDTH * 10 * 4
+    assert frame["damage"] is None
+    # Nothing changed: nothing is sent.
+    same = page.frame_pixels(WIDTH, HEIGHT, base=frame["id"])
+    assert (same["moved"], same["rects"], same["rgba"]) == ([0, 0], [], b"")
+    assert same["damage"] == []
+
+
+@pytest.mark.parametrize(
+    "how", ["no base", "stale base", "a jump", "another size", "another scale"]
+)
+def test_the_whole_frame_is_sent(how):
+    page = session(PAGES["text"])
+    first = page.frame_pixels(WIDTH, HEIGHT)
+    second = page.frame_pixels(WIDTH, HEIGHT, base=first["id"])
+    page.scroll_by(0, 900 if how == "a jump" else 10)
+    base = {"no base": None, "stale base": first["id"]}.get(how, second["id"])
+    width = WIDTH + 8 if how == "another size" else WIDTH
+    scale = 2.0 if how == "another scale" else 1.0
+    frame = page.frame_pixels(width, HEIGHT, scale=scale, base=base)
+    assert "moved" not in frame
+    assert len(frame["rgba"]) == frame["width"] * frame["height"] * 4
+
+
+@pytest.mark.parametrize("dx", [-3, -1, 0, 2, 5])
+@pytest.mark.parametrize("dy", [-4, -1, 0, 1, 3])
+def test_move_pixels(dx, dy):
+    width, height = 7, 6
+    old = bytes((i // 4 * 3 + i % 4) % 251 for i in range(width * height * 4))
+    pixels = bytearray(old)
+    move_pixels(pixels, width, height, dx, dy)
+    for y in range(height):
+        for x in range(width):
+            inside = 0 <= x + dx < width and 0 <= y + dy < height
+            at = ((y + dy) * width + x + dx) if inside else y * width + x
+            assert pixels[(y * width + x) * 4 :][:4] == old[at * 4 :][:4]
+    assert len(pixels) == len(old)

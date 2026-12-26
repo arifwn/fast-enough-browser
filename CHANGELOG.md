@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - What a style sheet names (backgrounds, fonts, `@import`) is fetched by the fetch threads, so a tab no longer waits for the network while it draws.
 - **A HiDPI or fractionally scaled window draws about as fast as an unscaled one** (times its pixels): text is rasterized at the device size instead of drawn small and resampled. A scrolled frame at scale 2 of a long page took 2 to 3 seconds and takes under 0.1.
+- **Scrolling moves the last frame** and paints only the strip that came into view, and the engine process sends only that: a step on a long page takes about 3 to 10 ms of engine time.
 
 ## [0.9.0] - 2026-12-26
 

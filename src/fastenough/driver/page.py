@@ -50,6 +50,7 @@ from fastenough.renderer.backends.text import (
     edit_grid_control,
     refresh_animated_cells,
 )
+from fastenough.utils.frames import move_pixels
 from fastenough.utils.microsyntax import parse_non_negative_integer
 from fastenough.utils.progress import ProgressCancelled, ProgressEvent
 from fastenough.utils.resource import ResourcePending, mime_charset, mime_essence
@@ -88,6 +89,8 @@ _CONTROLS = frozenset({"button", "input", "select", "textarea"})
 _ACTIVATABLE = frozenset(
     {"a", "area", "button", "input", "label", "select", "summary", "textarea"}
 )
+# A frame with more painted rectangles is sent whole.
+_MAX_RECTS = 64
 _MAX_PIXELS = 100_000_000
 # The longest text ``selected_text`` gives (the sandbox's limit on a string).
 _MAX_SELECTED = 4 * 1024 * 1024
@@ -222,6 +225,9 @@ class PageSession:
         self._size: tuple[Any, tuple[float, float]] | None = None
         # The last pixel frame, to draw only what changed onto it.
         self._drawn: tuple[Any, Any] | None = None
+        # Its number: a caller that holds the pixels of this one can be sent
+        # only what changed since.
+        self._frame_id = 0
         # The animated images: their frames outlive a rebuild of the page.
         self._animations = Animations()
         # What the last frames showed of them: the pixels drawn (image to
@@ -564,13 +570,22 @@ class PageSession:
         *,
         full_page: bool = False,
         max_height: float | None = None,
+        base: int | None = None,
     ) -> dict[str, Any]:
         """The view as RGBA bytes.
 
         ``width`` and ``height`` are CSS pixels, ``scale`` device pixels per CSS
         pixel. ``scroll_x``/``scroll_y`` default to the page's position and are
-        clamped to it. With ``full_page`` the whole page is drawn (laid out for
-        a ``height`` tall viewport), cut at ``max_height`` if given.
+        clamped to it; the frame shows them to the nearest device pixel. With
+        ``full_page`` the whole page is drawn (laid out for a ``height`` tall
+        viewport), cut at ``max_height`` if given.
+
+        When only the scroll position changed, the last frame is moved and the
+        rest painted. ``base`` is the ``id`` of the frame whose pixels the
+        caller holds. If that is the last one drawn, the result may have
+        ``moved`` (``[dx, dy]`` in device pixels) and ``rects``, with in
+        ``rgba`` the pixels of those rectangles only (see
+        :func:`fastenough.utils.frames.apply_moved`).
         """
         self._set_view("pixels", float(width), float(height))
         self._settle()
@@ -591,6 +606,9 @@ class PageSession:
         pixel_height = max(1, round(rows * scale))
         if pixel_width * pixel_height > _MAX_PIXELS:
             raise ValueError(f"a frame of {pixel_width}x{pixel_height} is too large")
+        # Drawn from a whole device pixel, so that a frame can be moved.
+        column, line = math.floor(x * scale + 0.5), math.floor(y * scale + 0.5)
+        x, y = column / scale, line / scale
         focus, others, current = self._overlays()
         page = self._ensure_page()
         self._sync_decoded()
@@ -598,22 +616,55 @@ class PageSession:
         overlay += overlay_commands(focus, others, current)
         key = (pixel_width, pixel_height, scale, x, y, tuple(overlay))
         damage = self._damage
+        holds = base is not None and base == self._frame_id
+        # What was done to the last frame's pixels: how far they were moved and
+        # the device rectangles painted. ``None``: all was painted.
+        moved: tuple[int, int] | None = None
+        rects: list[tuple[int, int, int, int]] = []
+        previous, self._drawn = self._drawn, None  # until it is drawn whole
         with self._unfocused():
-            if self._drawn is not None and self._drawn[0] == key and damage is not None:
-                backend = self._drawn[1]
-                for rect in damage:
-                    page.paint(backend, x, y, scale=scale, overlay=overlay, clip=rect)
-                if len(self._animations):
-                    damage = [*damage, *self._repaint_animated()]
-            else:
+            if previous is not None and damage is not None:
+                moved = _movement(previous[0], key)
+            if moved is None:
                 damage = None
                 backend = RasterBackend(pixel_width, pixel_height)
                 page.paint(backend, x, y, scale=scale, overlay=overlay)
                 self._painted = {image: image.shown for image in self._animations}
-        self._drawn = key, backend
+                self._drawn = key, backend
+            else:
+                backend = previous[1]
+                dx, dy = moved
+                move_pixels(backend.rgba, pixel_width, pixel_height, dx, dy)
+                rects = _uncovered(pixel_width, pixel_height, dx, dy)
+                for left, top, across, down in rects:
+                    strip = Rect(
+                        x + left / scale,
+                        y + top / scale,
+                        across / scale,
+                        down / scale,
+                    )
+                    page.paint(
+                        backend,
+                        x,
+                        y,
+                        scale=scale,
+                        overlay=overlay,
+                        clip=strip,
+                        cull=True,
+                    )
+                for rect in damage:
+                    page.paint(backend, x, y, scale=scale, overlay=overlay, clip=rect)
+                self._drawn = key, backend
+                if len(self._animations):
+                    damage = [*damage, *self._repaint_animated()]
+                for rect in damage:
+                    shown = _device_rect(rect, x, y, scale, pixel_width, pixel_height)
+                    if shown is not None:
+                        rects.append(shown)
         for image in self._visible_regions():
             image.start()
         self._damage = []
+        self._frame_id += 1
         caret = None
         if self._caret is not None:
             rect = self._caret[0]
@@ -625,19 +676,9 @@ class PageSession:
                     max(1, round(scale)),
                     max(1, round(rect.height * scale)),
                 ]
-        return {
-            "width": pixel_width,
-            "height": pixel_height,
-            "scale": scale,
-            "rgba": bytes(backend.rgba),
-            "scroll_x": x,
-            "scroll_y": y,
-            "content_width": content_width,
-            "content_height": content_height,
-            "caret": caret,
-            "damage": None
-            if damage is None
-            else [
+        damaged = None
+        if damage is not None and moved == (0, 0):
+            damaged = [
                 [
                     math.floor((r.x - x) * scale),
                     math.floor((r.y - y) * scale),
@@ -645,8 +686,39 @@ class PageSession:
                     math.ceil(r.height * scale) + 1,
                 ]
                 for r in damage
-            ],
+            ]
+        result = {
+            "id": self._frame_id,
+            "width": pixel_width,
+            "height": pixel_height,
+            "scale": scale,
+            "scroll_x": self._scroll_x if not full_page else 0.0,
+            "scroll_y": self._scroll_y if not full_page else 0.0,
+            "content_width": content_width,
+            "content_height": content_height,
+            "caret": caret,
+            # After a move all of it has changed.
+            "damage": damaged,
         }
+        area = sum(r[2] * r[3] for r in rects)
+        if (
+            holds
+            and moved is not None
+            and len(rects) <= _MAX_RECTS
+            and area <= pixel_width * pixel_height // 2
+        ):
+            result["moved"] = list(moved)
+            result["rects"] = [list(r) for r in rects]
+            stride = pixel_width * 4
+            view = memoryview(backend.rgba)
+            result["rgba"] = b"".join(
+                view[row * stride + left * 4 : row * stride + (left + across) * 4]
+                for left, top, across, down in rects
+                for row in range(top, top + down)
+            )
+        else:
+            result["rgba"] = bytes(backend.rgba)
+        return result
 
     def frame_cells(
         self,
@@ -816,6 +888,10 @@ class PageSession:
         result["changed"] = bool(
             result["patches"] or result["rows"] or result["images"]
         )
+        if result["patches"]:
+            # A caller that drops them no longer holds the frame.
+            self._frame_id += 1
+            result["id"] = self._frame_id
         return result
 
     def _sync_animations(self, images: Iterable[Any]) -> None:
@@ -2256,6 +2332,44 @@ class PageSession:
                 self._clamp_scroll(self._scroll_x, rects[0].y)
         elif top:
             self._clamp_scroll(0.0, 0.0)
+
+
+def _movement(before: tuple, after: tuple) -> tuple[int, int] | None:
+    """How far, in device pixels, the frame drawn for ``before`` moves to be
+    that for ``after``; ``None`` when only painting all of it will do."""
+    width, height, scale, x, y, overlay = after
+    if before[:3] != (width, height, scale) or before[5] != overlay:
+        return None
+    dx = round(x * scale) - round(before[3] * scale)
+    dy = round(y * scale) - round(before[4] * scale)
+    if abs(dx) >= width or abs(dy) >= height:
+        return None
+    return dx, dy
+
+
+def _uncovered(
+    width: int, height: int, dx: int, dy: int
+) -> list[tuple[int, int, int, int]]:
+    """The device rectangles that a move by ``(dx, dy)`` leaves to be painted."""
+    found = []
+    if dy:
+        found.append((0, height - dy if dy > 0 else 0, width, abs(dy)))
+    if dx:
+        found.append((width - dx if dx > 0 else 0, 0, abs(dx), height))
+    return found
+
+
+def _device_rect(
+    rect: Rect, x: float, y: float, scale: float, width: int, height: int
+) -> tuple[int, int, int, int] | None:
+    """The part of a frame at ``(x, y)`` that painting ``rect`` can have changed."""
+    left = max(0, math.floor((rect.x - x) * scale) - 1)
+    top = max(0, math.floor((rect.y - y) * scale) - 1)
+    right = min(width, math.ceil((rect.right - x) * scale) + 1)
+    bottom = min(height, math.ceil((rect.bottom - y) * scale) + 1)
+    if right <= left or bottom <= top:
+        return None
+    return left, top, right - left, bottom - top
 
 
 def _reverse(

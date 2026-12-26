@@ -51,9 +51,13 @@ and keep it in an attribute of that name, for the pages made from then on.
 
 **Frames.**
 
-- `frame_pixels(width, height, scroll_x, scroll_y, scale, full_page=)` gives
-  RGBA bytes with their size, scale, the clamped scroll position and the content
-  size.
+- `frame_pixels(width, height, scroll_x, scroll_y, scale, full_page=, base=)`
+  gives RGBA bytes with their size, scale, the clamped scroll position, the
+  content size and the frame's `id`. The frame shows the position to the nearest
+  device pixel. A scroll moves the last frame's pixels and paints the uncovered
+  strip; with `base` set to the `id` of the frame the caller holds, only the
+  painted `rects` are sent, with `moved`, for `utils.frames.apply_moved`
+  ([ADR 0045](../adr/0045-scrolling.md)).
 - `frame_cells(columns, rows, scroll_row, ascii=, images=, overflow=, graphics=)`
   gives rows of `[char, fg, bg, flags, link]` cells, the page's `canvas` colour
   (`None` is white), the link table, the scroll
@@ -145,8 +149,8 @@ so `:focus` is cleared while the page is styled. `:target` styles are applied.
 typing lays out that field's content again and nothing else
 (`Page.edit_control`, `backends.text.edit_grid_control`). A frame of cells has
 `caret`, `[row, column]` or `None`; a frame of pixels has `caret`,
-`[x, y, width, height]` or `None`, and `damage`, `None` for a whole new frame or
-the rectangles that changed since the last one. Long values scroll in their
+`[x, y, width, height]` or `None`, and `damage`, `None` when all of the frame may have
+changed (also after a scroll) or the rectangles that changed since the last one. Long values scroll in their
 field, and a focused field scrolls into view when typed into. On the English
 Wikipedia article on Python one typed character takes 6 to 9 ms in cells
 (150 by 45) and 24 ms in pixels (1200 by 800), where a rebuild took 4.7 s.

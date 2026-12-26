@@ -489,6 +489,7 @@ class Page:
     __slots__ = (
         "_animation_cache",
         "_author_sheets",
+        "_bounds",
         "_caller_resolver",
         "_container_sizes",
         "_control_boxes",
@@ -582,6 +583,7 @@ class Page:
         self._layouts: dict[tuple[Any, float, bool, bool], BlockBox] = {}
         self._display_lists: dict[tuple[Any, float, bool], DisplayList] = {}
         self._scaled_list: tuple[DisplayList, float, list] | None = None
+        self._bounds: tuple[DisplayList, list] | None = None
         self._hit_indexes: dict[tuple[Any, float, bool, bool], HitIndex] = {}
         self._text_maps: dict[int, TextMap] = {}
         self._control_boxes: dict[int, dict[int, Any]] = {}
@@ -816,21 +818,25 @@ class Page:
         self, display_list: DisplayList, clip: Rect, width: float
     ) -> DisplayList:
         """The commands of ``display_list`` that can draw inside ``clip``."""
-        from .backends._animation import commands_in
+        from .backends._animation import command_bounds, commands_in
 
         key = ("culled", clip)
         found = self._animation_cache.get(key)
         if found is None or found[0] is not display_list:
             if len(self._animation_cache) >= 256:
                 self._animation_cache.clear()
-            # With web fonts it is not ``self.measurer``.
-            measurer = self._effective_measurer(width, self.measurer)
-            fonts = (
-                measurer.font_mapping
-                if isinstance(measurer, MatchingMeasurer)
-                else None
-            )
-            found = (display_list, commands_in(display_list, clip, fonts))
+            bounds = self._bounds
+            if bounds is None or bounds[0] is not display_list:
+                # With web fonts it is not ``self.measurer``.
+                measurer = self._effective_measurer(width, self.measurer)
+                fonts = (
+                    measurer.font_mapping
+                    if isinstance(measurer, MatchingMeasurer)
+                    else None
+                )
+                bounds = display_list, command_bounds(display_list, fonts)
+                self._bounds = bounds
+            found = (display_list, commands_in(display_list, clip, bounds[1]))
             self._animation_cache[key] = found
         return found[1]
 

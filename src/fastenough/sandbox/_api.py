@@ -160,6 +160,29 @@ def _check_pixels(frame: dict[str, Any]) -> None:
         raise MessageError("pixels that do not match the size")
 
 
+def _check_frame(frame: dict[str, Any]) -> None:
+    if "moved" not in frame and "rects" not in frame:
+        _check_pixels(frame)
+        return
+    if "moved" not in frame or "rects" not in frame or "id" not in frame:
+        raise MessageError("part of a moved frame")
+    width, height = frame["width"], frame["height"]
+    if width * height > MAX_PIXELS:
+        raise MessageError("a frame that is too large")
+    dx, dy = frame["moved"]
+    if abs(dx) >= width or abs(dy) >= height:
+        raise MessageError("a move out of the frame")
+    area = 0
+    for x, y, w, h in frame["rects"]:
+        if not (0 <= x < x + w <= width and 0 <= y < y + h <= height):
+            raise MessageError("a rectangle out of the frame")
+        area += w * h
+    if area > width * height or len(frame["rgba"]) != area * 4:
+        raise MessageError("pixels that do not match the rectangles")
+
+
+# The number of a frame.
+_FRAME_ID = Int(0, 2**53)
 _SIZE = Int(1, 1_000_000)
 _PIXEL_BYTES = Bytes(MAX_PIXELS * 4)
 
@@ -168,6 +191,7 @@ _CARET_INT = Int(-(2**40), 2**40)
 
 FRAME_PIXELS = Obj(
     {
+        "id": _FRAME_ID,
         "width": _SIZE,
         "height": _SIZE,
         "scale": Float(0.0, 1000.0),
@@ -180,9 +204,11 @@ FRAME_PIXELS = Obj(
         "damage": Opt(
             List(Tup(_CARET_INT, _CARET_INT, _CARET_INT, _CARET_INT), _MAX_ITEMS)
         ),
+        "moved": Tup(_CARET_INT, _CARET_INT),
+        "rects": List(Tup(_CARET_INT, _CARET_INT, _CARET_INT, _CARET_INT), _MAX_ITEMS),
     },
-    optional=frozenset({"caret", "damage"}),
-    also=_check_pixels,
+    optional=frozenset({"id", "caret", "damage", "moved", "rects"}),
+    also=_check_frame,
 )
 
 
@@ -272,7 +298,9 @@ ANIMATION = Obj(
             _MAX_ITEMS,
         ),
         "rows": Rows(),
+        "id": _FRAME_ID,
     },
+    optional=frozenset({"id"}),
     also=_check_patches,
 )
 
@@ -314,6 +342,7 @@ METHODS: dict[str, Method] = {
             _p("scale", Float(0.0, 100.0), 1.0),
             _p("full_page", Bool(), False, kw=True),
             _p("max_height", Opt(_COORDINATE), None, kw=True),
+            _p("base", Opt(_FRAME_ID), None, kw=True),
         ),
         FRAME_PIXELS,
     ),

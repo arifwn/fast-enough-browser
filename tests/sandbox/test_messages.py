@@ -625,3 +625,41 @@ def test_a_frame_of_too_many_kinds_of_cell_is_cut_not_refused():
 def test_an_empty_frame_of_cells(rows):
     value = {**CELLS, "rows": rows}
     assert through(result("frame_cells", value))["value"]["rows"] == rows
+
+
+MOVED = {
+    **PIXELS,
+    "id": 4,
+    "rgba": bytes(4),
+    "moved": [1, 0],
+    "rects": [[1, 0, 1, 1]],
+}
+
+
+def test_a_moved_frame_can_be_sent():
+    assert encode(FROM_ENGINE, result("frame_pixels", MOVED))
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"rects": [[2, 0, 1, 1]]},
+        {"rects": [[-1, 0, 1, 1]]},
+        {"rects": [[0, 0, 0, 1]]},
+        {"rects": [[0, 0, 2, 1]]},
+        {"rects": [[0, 0, 1, 1]] * 3, "rgba": bytes(12)},
+        {"moved": [2, 0]},
+        {"moved": [0, -1]},
+        {"id": -1},
+    ],
+)
+def test_a_bad_moved_frame_cannot_be_sent(changes):
+    with pytest.raises(MessageError):
+        encode(FROM_ENGINE, result("frame_pixels", {**MOVED, **changes}))
+
+
+@pytest.mark.parametrize("key", ["moved", "rects", "id"])
+def test_part_of_a_moved_frame_cannot_be_sent(key):
+    value = {k: v for k, v in MOVED.items() if k != key}
+    with pytest.raises(MessageError):
+        encode(FROM_ENGINE, result("frame_pixels", value))

@@ -57,11 +57,13 @@ def measure(
     page = session(html, fonts)
     page.frame_pixels(WIDTH, HEIGHT, scale=scale)
     first = time.perf_counter() - start
+    held = page.frame_pixels(WIDTH, HEIGHT, scale=scale)["id"]
     times = []
     for _ in range(steps):
         start = time.perf_counter()
         page.scroll_by(0.0, STEP)
-        page.frame_pixels(WIDTH, HEIGHT, scale=scale)
+        frame = page.frame_pixels(WIDTH, HEIGHT, scale=scale, base=held)
+        held = frame["id"]
         times.append(time.perf_counter() - start)
     return first, statistics.median(times)
 

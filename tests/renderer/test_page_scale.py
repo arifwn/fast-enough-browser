@@ -98,10 +98,7 @@ def test_bitmap_text_at_a_fraction_keeps_hard_edges_and_the_layout():
 
     def right_edge(target):
         return max(
-            x
-            for row in _pixels(target)
-            for x in range(target.width)
-            if row[x * 4] == 0
+            x for row in _pixels(target) for x in range(target.width) if row[x * 4] == 0
         )
 
     assert abs(right_edge(other) - right_edge(one) * 1.25) <= 2

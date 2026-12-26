@@ -31,7 +31,7 @@ from ..images import AnimatedImage, Image
 from ..vector import Transform
 from .raster import _command_bounds
 
-__all__ = ["commands_in", "image_regions"]
+__all__ = ["command_bounds", "commands_in", "image_regions"]
 
 # Commands that only draw, so one that cannot reach a rectangle can be left out.
 _DRAWING = frozenset(
@@ -102,10 +102,21 @@ def image_regions(display_list: DisplayList) -> dict[Image, list[Rect | None]]:
     return found
 
 
+def command_bounds(
+    display_list: DisplayList, fonts: Mapping[str, VectorFont] | None = None
+) -> list[tuple[float, float, float, float] | None]:
+    """For each command the page rectangle that holds all it draws, ``None``
+    where it has to be kept. Worth keeping: text is measured for it."""
+    return [
+        _command_bounds(command, fonts) if type(command) in _DRAWING else None
+        for command in display_list
+    ]
+
+
 def commands_in(
     display_list: DisplayList,
     clip: Rect,
-    fonts: Mapping[str, VectorFont] | None = None,
+    bounds: list[tuple[float, float, float, float] | None],
 ) -> DisplayList:
     """``display_list`` without the commands that cannot draw inside ``clip``.
 
@@ -116,7 +127,7 @@ def commands_in(
     # Where each open scope begins in ``kept``, and whether it is a transform.
     scopes: list[tuple[int, bool]] = []
     turned = 0
-    for command in display_list:
+    for command, box in zip(display_list, bounds, strict=True):
         kind = type(command)
         if kind in _PUSH:
             scopes.append((len(kept), kind is PushTransform))
@@ -129,14 +140,16 @@ def commands_in(
                     # A scope with nothing left in it.
                     kept.pop()
                     continue
-        elif not turned and kind in _DRAWING:
-            bounds = _command_bounds(command, fonts)
-            if bounds is not None and (
-                bounds[0] >= clip.right
-                or bounds[2] <= clip.x
-                or bounds[1] >= clip.bottom
-                or bounds[3] <= clip.y
-            ):
-                continue
+        elif (
+            not turned
+            and box is not None
+            and (
+                box[0] >= clip.right
+                or box[2] <= clip.x
+                or box[1] >= clip.bottom
+                or box[3] <= clip.y
+            )
+        ):
+            continue
         kept.append(command)
     return DisplayList(kept)
