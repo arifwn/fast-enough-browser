@@ -634,6 +634,7 @@ def entry(folder, **changes):
         "total": 1,
         "error": None,
         "validator": None,
+        "partial": changes.get("state", "done") != "done",
         **changes,
     }
 
@@ -799,6 +800,8 @@ def test_what_is_gone_at_the_next_start(session, folder, state):
         assert "stopped" in found[4]["error"]
     finally:
         manager.close()
+    # The second claim on it did not take it from the first.
+    assert (folder / "half.part").exists()
 
 
 def test_close_keeps_what_can_be_resumed(server, session, folder, state):
@@ -911,3 +914,64 @@ def test_credentials_are_not_written_to_a_file(tmp_path, xattrs):
     assert os.listxattr(path) == ["user.xdg.referrer.url"]
     assert b"secret" not in os.getxattr(path, "user.xdg.referrer.url")
     assert b"u:p" not in os.getxattr(path, "user.xdg.referrer.url")
+
+
+def test_a_failed_entry_takes_no_other_partial_file(server, session, folder, state):
+    stuck(server, "/a.zip", sent=b"", length=10)
+    head = (
+        b'HTTP/1.1 200 OK\r\nETag: "v"\r\nContent-Length: 500000\r\n\r\n'
+        + b"x" * 400_000
+    )
+    server.raw("/fails/a.bin", head)
+    server.raw("/again/a.bin", head, hang=True)
+    manager = Downloads(session, folder, state=state)
+    manager.start(server.url + "/fails/a.bin")
+    wait(manager, "failed")
+    manager.close()  # its partial file goes
+    manager = Downloads(session, folder, state=state)
+    manager.start(server.url + "/again/a.bin")
+    started(folder, "a.bin", 200_000)
+    manager.close()
+    manager = Downloads(session, folder, state=state)
+    try:
+        assert [d["state"] for d in manager.list()] == ["failed", "paused"]
+        assert manager.remove(1)
+        assert (folder / "a.bin.part").stat().st_size >= 200_000
+    finally:
+        manager.close()
+
+
+def test_an_address_too_long_to_keep_is_not_resumed(server, session, folder, state):
+    path = "/a.bin?" + "x" * 5000
+    held(server, path, b"x" * 100, at=50)
+    manager = Downloads(session, folder, state=state)
+    manager.start(server.url + path)
+    started(folder, "a.bin", 0)
+    manager.close()
+    assert os.listdir(folder) == []
+    assert manager.list()[0]["state"] == "cancelled"
+    # And one left paused by a browser that was killed.
+    saved(state, entry(folder, state="paused", method="", validator='"v"'))
+    manager = Downloads(session, folder, state=state)
+    try:
+        assert manager.list()[0]["state"] == "failed"
+        assert not manager.resume(1)
+        assert not manager.retry(1)
+    finally:
+        manager.close()
+
+
+def test_an_etag_the_list_would_refuse(server, session, folder, state):
+    head = b'HTTP/1.1 200 OK\r\nETag: "a\tb"\r\nContent-Length: 10\r\n\r\nab'
+    server.raw("/a.bin", head, hang=True)
+    manager = Downloads(session, folder, state=state)
+    manager.start(server.url + "/a.bin")
+    started(folder, "a.bin", 0)
+    assert not manager.list()[0]["resumable"]
+    manager.close()
+    manager = Downloads(session, folder, state=state)
+    try:
+        assert manager.warning is None
+        assert len(manager.list()) == 1
+    finally:
+        manager.close()

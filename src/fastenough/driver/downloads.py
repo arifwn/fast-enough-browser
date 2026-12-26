@@ -146,6 +146,8 @@ def _valid(entry: Any) -> bool:
     if validator is not None and not validator.isprintable():
         return False
     directory, name = entry.get("directory"), entry.get("file")
+    if type(entry.get("partial")) is not bool:
+        return False
     if (directory is None) != (name is None) or entry["state"] not in _STATES:
         return False
     # The file is a plain name in its directory, never a path out of it.
@@ -155,6 +157,11 @@ def _valid(entry: Any) -> bool:
         and name not in ("", ".", "..")
         and os.path.basename(name) == name
     )
+
+
+def _keeps_url(url: str) -> bool:
+    """Whether the saved list takes the whole of ``url``."""
+    return not url.startswith("data:") and len(url) <= _MAX_SAVED_URL
 
 
 def _is_file(path: Path) -> bool:
@@ -372,7 +379,7 @@ class _Download:
     def record(self) -> dict[str, Any]:
         """What is saved."""
         url, method, referrer = self.url, self.method, self.referrer
-        if url.startswith("data:") or len(url) > _MAX_SAVED_URL:
+        if not _keeps_url(url):
             url, method = url[:64], ""  # not all of it: never asked again
         if referrer and (
             referrer.startswith("data:") or len(referrer) > _MAX_SAVED_URL
@@ -392,6 +399,8 @@ class _Download:
             "total": self.total,
             "error": None if self.error is None else self.error[:500],
             "validator": self.validator,
+            # Whether the partial file of that name is this download's.
+            "partial": self.part is not None,
         }
 
 
@@ -521,12 +530,19 @@ class Downloads:
             part = Path(f"{download.path}{_PART}")
             if download.state == "done":
                 download.deleted = not os.path.lexists(download.path)
-            elif _is_file(part):
+            elif not entry["partial"]:
+                pass  # a file of that name is someone else's
+            elif _is_file(part) and all(
+                other.part != part for other in self._downloads.values()
+            ):
                 download.part = part
                 download.received = self._resume_size(download)
             elif download.state == "paused":
                 download.state = "failed"
                 download.error = "the partial file is gone"
+        if download.state == "paused" and download.method != "GET":
+            download.state = "failed"
+            download.error = "its address was too long to keep"
         # Saved while it ran, so the browser did not close.
         if download.state in ("queued", "in_progress"):
             if download.resumable:
@@ -706,7 +722,12 @@ class Downloads:
         the whole file again when the server or the validator says so."""
         with self._lock:
             download = self._downloads.get(number)
-            if download is None or download.state != "paused" or self._closed:
+            if (
+                download is None
+                or download.state != "paused"
+                or download.method != "GET"
+                or self._closed
+            ):
                 return False
             self._enqueue(download)
         return True
@@ -759,7 +780,9 @@ class Downloads:
             thread.join()
         with self._lock:
             for download in self._downloads.values():
-                keep = self.persistent and download.resumable
+                keep = (
+                    self.persistent and download.resumable and _keeps_url(download.url)
+                )
                 if keep and _is_file(download.part):
                     download.state = "paused"
                     download.received = self._resume_size(download)
@@ -938,7 +961,11 @@ class Downloads:
                     download.part = Path(f"{download.path}{_PART}")
                     download.received = 0
                 download.total = stream.total
-                download.validator = stream.validator
+                # One that would not load again is as good as none.
+                validator = stream.validator
+                download.validator = (
+                    validator if validator and validator.isprintable() else None
+                )
                 self._save()  # the file and the validator are known now
                 self._post("progress", download)
             with os.fdopen(fd, "wb") as file:
