@@ -189,7 +189,14 @@ TO_ENGINE: dict[str, Check] = {
         "response",
         id=_ID,
         kind=Choice(
-            "resource", "resource_text", "tuple", "bytes", "str", "none", "error"
+            "resource",
+            "resource_text",
+            "tuple",
+            "bytes",
+            "str",
+            "none",
+            "pending",
+            "error",
         ),
         data=Opt(Bytes(MAX_RESOURCE)),
         content_type=Opt(Str(1_000_000)),

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The terminal browser and the Wayland window show a page before its images have arrived** (ADR 0046). The first paint waits for the document and its blocking style sheets; images, background images and web fonts fill in as they come, keeping scroll position, focus, typed text and find. `Navigator(progressive=True)` with `changed` and `loaded` events and `navigating`; `Page.resources_arrived`, `Page.pending_sheets`, `Page.set_viewport`; a loader may raise `ResourcePending`. `--dump` and `--screenshot` still wait for everything.
+
+### Changed
+
+- What a style sheet names (backgrounds, fonts, `@import`) is fetched by the fetch threads, so a tab no longer waits for the network while it draws.
+
 ## [0.9.0] - 2026-12-26
 
 ### Added

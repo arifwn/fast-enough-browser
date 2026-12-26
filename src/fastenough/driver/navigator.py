@@ -7,7 +7,12 @@ readable or when :meth:`Navigator.timeout` passed, and act on the events that
 come back. Pages are made by the *page factory* given to it, so it does not know
 whether they run here or in another process; it talks to them through
 ``subresources()``, ``refresh()``, ``info()``, ``scroll_position()``,
-``restore_scroll()`` and ``go_to()``.
+``restore_scroll()`` and ``go_to()``, and a progressive one also through
+``blocking_resources()`` and ``resources_arrived()``.
+
+A ``progressive`` navigator (ADR 0046) shows a page once its blocking style
+sheets have arrived, and gives it everything else as it comes. Its loader never
+waits: it raises :class:`~fastenough.utils.resource.ResourcePending`.
 """
 
 from __future__ import annotations
@@ -33,7 +38,7 @@ from fastenough.net import (
     Session,
 )
 from fastenough.utils.progress import ProgressCancelled, ProgressEvent
-from fastenough.utils.resource import mime_essence
+from fastenough.utils.resource import ResourcePending, mime_essence
 
 from .downloads import (
     Downloads,
@@ -48,6 +53,8 @@ __all__ = ["Navigator", "download_directory", "safe_filename"]
 _SHOWN = frozenset({"text/html", "application/xhtml+xml", "text/plain"})
 #: Downloads a tab may start without the user doing anything in between.
 MAX_AUTOMATIC_DOWNLOADS = 3
+# Resources that arrive close together are given to the page at once.
+_REDRAW_INTERVAL = 0.3
 # Where a page that is not a local file may send the browser.
 _FROM_THE_WEB = frozenset({"http", "https", "data", "about"})
 
@@ -133,6 +140,13 @@ class _Load:
         # History entries of one document share this; holding the load itself
         # would keep every page that was ever shown.
         self.document = object()
+        # Progressive display only.
+        self.waiting: set[str] = set()  # asked for, and not arrived then
+        self.blocking: list[str] | None = None  # the first paint waits for
+        self.complete = False
+        self.fresh = False  # shown, and not yet asked for what it names
+        self.told = 0.0  # when the page was last given resources
+        self.refresh: tuple[float, dict[str, Any], str] | None = None
 
 
 class Navigator:
@@ -144,8 +158,11 @@ class Navigator:
     user's downloads folder), and ``save=False`` refuses it. With a
     ``manager`` (:class:`~fastenough.driver.downloads.Downloads`, which has its
     own directory) a download is handed over as soon as the headers decide it;
-    without one it is read whole, then saved, unless its status is an error. Call
-    :meth:`close` when done.
+    without one it is read whole, then saved, unless its status is an error.
+
+    With ``progressive`` the page is shown before its images, fonts and other
+    style sheet resources have arrived; without it, when all the document
+    names has. Call :meth:`close` when done.
     """
 
     def __init__(
@@ -158,6 +175,7 @@ class Navigator:
         save: bool = True,
         manager: Downloads | None = None,
         workers: int = 6,
+        progressive: bool = False,
     ) -> None:
         self._session = session
         self._factory = page_factory
@@ -172,6 +190,14 @@ class Navigator:
         self._messages: deque[tuple[Any, ...]] = deque()
         self._lock = threading.Lock()
         self._pool = ThreadPoolExecutor(workers, thread_name_prefix="fetch")
+        self._progressive = progressive
+        # What nothing waits for has threads of its own, so that an image that
+        # never ends cannot hold up a document or a style sheet.
+        self._later = (
+            ThreadPoolExecutor(workers, thread_name_prefix="fetch-later")
+            if progressive
+            else self._pool
+        )
         self._load: _Load | None = None  # in progress
         self._shown: _Load | None = None  # of the current page
         self._entries: list[dict[str, Any]] = []
@@ -188,9 +214,15 @@ class Navigator:
 
     def timeout(self) -> float | None:
         """Seconds until :meth:`handle` is wanted again for a timer, or ``None``."""
-        if self._refresh is None:
+        times = []
+        if self._refresh is not None:
+            times.append(self._refresh[0])
+        shown = self._shown
+        if shown is not None and self._ready(shown):
+            times.append(shown.told + _REDRAW_INTERVAL)
+        if not times:
             return None
-        return max(0.0, self._refresh[0] - time.monotonic())
+        return max(0.0, min(times) - time.monotonic())
 
     def handle(self) -> list[dict[str, Any]]:
         """Do what arrived and what is due, and say what happened.
@@ -200,7 +232,10 @@ class Navigator:
         :attr:`page` is current; ``error`` is why it is an error page),
         ``download`` (``url``, ``path``; without a ``manager``),
         ``download_started`` (``url``, ``id``, ``name``; with one), ``stopped``, ``refused`` and
-        ``failed`` (``url``, ``message``: nothing changed).
+        ``failed`` (``url``, ``message``: nothing changed). A progressive
+        navigator also says ``changed`` (resources arrived and the page may
+        look different: draw it again) and ``loaded`` (everything the page
+        named has arrived).
         """
         try:
             while os.read(self._read, 4096):
@@ -220,6 +255,8 @@ class Navigator:
                     break
                 message = self._messages.popleft()
             self._receive(message, events)
+        if self._progressive:
+            self._give(events)
         return events
 
     def _post(self, *message: Any) -> None:
@@ -236,7 +273,13 @@ class Navigator:
         if load is not self._load:
             if kind == "stream":
                 message[2].close()
-            return  # stopped or replaced
+            if not (
+                kind == "progress"
+                and load is self._shown
+                and not load.complete
+                and self._load is None
+            ):
+                return  # stopped or replaced
         if kind == "progress":
             events.append(
                 {
@@ -254,14 +297,121 @@ class Navigator:
             self._respond(
                 load, _error_page(load.request["url"], message[2]), message[2], events
             )
-        elif kind == "resource" and all(f.done() for f in load.resources.values()):
+        elif kind == "resource":
+            if not self._progressive:
+                if all(f.done() for f in load.resources.values()):
+                    self._commit(load, events)
+            elif load.blocking is not None and all(
+                load.resources[url].done()
+                for url in load.blocking
+                if url in load.resources
+            ):
+                self._unblock(load, events)
+
+    # Progressive display
+
+    def _unblock(self, load: _Load, events: list[dict[str, Any]]) -> None:
+        """Show the page if no blocking style sheet is left to wait for."""
+        try:
+            if load.blocking is not None:
+                ready = self._ready(load)
+                load.waiting.difference_update(ready)
+                if ready:
+                    load.page.resources_arrived(ready)
+            load.blocking = load.page.blocking_resources()
+        except ProgressCancelled:
+            self._abandon(load, events)
+            return
+        except Exception as error:  # noqa: BLE001 - hostile input
+            self._fail(load, load.response.url, error, events)
+            return
+        # A list of nothing that is still to come would never be answered.
+        if not any(
+            url in load.resources and not load.resources[url].done()
+            for url in load.blocking
+        ):
             self._commit(load, events)
+
+    def _ready(self, load: _Load) -> list[str]:
+        return [url for url in load.waiting if load.resources[url].done()]
+
+    def _give(self, events: list[dict[str, Any]]) -> None:
+        """Give the page shown what has arrived for it."""
+        load = self._shown
+        if load is None or self.page is None:
+            return
+        outstanding = any(not f.done() for f in load.resources.values())
+        ready = self._ready(load)
+        if ready and (
+            not outstanding or time.monotonic() >= load.told + _REDRAW_INTERVAL
+        ):
+            try:
+                self._tell(load, ready, events)
+            except ProgressCancelled:
+                events.extend(self.stop())
+                return
+        if load.complete:
+            return
+        if load.fresh:
+            # The front end draws the page first, which may name more.
+            load.fresh = False
+            self._post("resource", load)
+        elif not load.waiting and all(f.done() for f in load.resources.values()):
+            load.complete = True
+            events.append({"type": "loaded", "url": load.request["url"]})
+            if self._load is None:
+                self._refresh = load.refresh
+
+    def _tell(
+        self, load: _Load, ready: list[str], events: list[dict[str, Any]]
+    ) -> None:
+        load.waiting.difference_update(ready)
+        load.told = time.monotonic()
+        try:
+            changed = self.page.resources_arrived(ready)["changed"]
+        except ProgressCancelled:
+            raise
+        except Exception as error:  # noqa: BLE001 - a page whose engine failed
+            events.append(
+                {
+                    "type": "failed",
+                    "url": load.request["url"],
+                    "message": f"{type(error).__name__}: {error}",
+                }
+            )
+            return
+        if changed:
+            events.append({"type": "changed", "url": load.request["url"]})
+
+    def _abort_resources(self, load: _Load) -> None:
+        """Stop what is being fetched for ``load``, which stays usable."""
+        load.cancel.set()
+        for url, future in list(load.resources.items()):
+            if not future.done():
+                future.cancel()
+                missing: Future = Future()
+                missing.set_result((False, NetworkError("stopped", url)))
+                load.resources[url] = missing
+        # A page not built yet has no resources, and its document may still
+        # be on the way: that stays cancelled.
+        if load.page is not None:
+            load.cancel = threading.Event()
+        load.refresh = None
 
     # Commands
 
     @property
     def loading(self) -> bool:
-        """Whether a navigation is in progress."""
+        """Whether a navigation is in progress, or what the page shown names
+        is still arriving."""
+        shown = self._shown
+        return self._load is not None or (
+            self._progressive and shown is not None and not shown.complete
+        )
+
+    @property
+    def navigating(self) -> bool:
+        """Whether another page is on its way."""
         return self._load is not None
 
     @property
@@ -332,27 +482,43 @@ class Navigator:
         return self._go(self._index, reload=True)
 
     def stop(self) -> list[dict[str, Any]]:
-        """Stop the navigation in progress.
+        """Stop the navigation in progress, and what the page shown still
+        waits for.
 
         A document that has arrived is shown with the subresources that came.
         """
         events: list[dict[str, Any]] = []
         self._refresh = None
-        load = self._load
-        if load is None:
-            return events
-        load.cancel.set()
-        for url, future in list(load.resources.items()):
-            if not future.done():
-                future.cancel()
-                missing: Future = Future()
-                missing.set_result((False, NetworkError("stopped", url)))
-                load.resources[url] = missing
-        if load.page is not None:
-            self._commit(load, events)
-        else:
-            self._load = None
-        events.append({"type": "stopped", "url": load.request["url"]})
+        load, shown = self._load, self._shown
+        stopped = None
+        if self._progressive and shown is not None and not shown.complete:
+            stopped = shown.request["url"]
+            self._abort_resources(shown)
+            shown.complete = True
+            try:
+                self._tell(shown, self._ready(shown), events)
+            except ProgressCancelled:
+                pass
+        if load is not None:
+            stopped = load.request["url"]
+            self._abort_resources(load)
+            if load.page is None:
+                self._load = None
+            elif not self._progressive:
+                self._commit(load, events)
+            else:
+                ready = self._ready(load)
+                load.waiting.difference_update(ready)
+                try:
+                    if ready:
+                        load.page.resources_arrived(ready)
+                except Exception:  # noqa: BLE001, S110 - shown as it is
+                    pass
+                self._commit(load, events)
+                load.complete = True
+                self._refresh = None
+        if stopped is not None:
+            events.append({"type": "stopped", "url": stopped})
         return events
 
     def note_url(self) -> None:
@@ -396,6 +562,7 @@ class Navigator:
         self._load = None
         _discard(self.page)
         self._pool.shutdown(wait=True, cancel_futures=True)
+        self._later.shutdown(wait=True, cancel_futures=True)
         for message in self._messages:
             if message[0] == "stream":
                 message[2].close()
@@ -515,9 +682,11 @@ class Navigator:
                 return
         self._pool.submit(self._fetch_document, load, reload)
 
-    def _progress(self, load: _Load, url: str) -> Callable[[ProgressEvent], None]:
+    def _progress(
+        self, load: _Load, url: str, cancel: threading.Event | None = None
+    ) -> Callable[[ProgressEvent], None]:
         last = [0.0]
-        cancel = load.cancel
+        cancel = load.cancel if cancel is None else cancel
 
         def report(event: ProgressEvent) -> None:
             if cancel.is_set():
@@ -601,34 +770,50 @@ class Navigator:
             resources = load.page.subresources()
         except ProgressCancelled:
             # Stop, from a page factory that reports its progress.
-            _discard(load.page)
-            load.page = None
-            self._load = None
-            events.append({"type": "stopped", "url": load.request["url"]})
+            self._abandon(load, events)
             return
         except Exception as exception:  # noqa: BLE001 - hostile input
-            _discard(load.page)
-            load.page = None
-            self._load = None
-            events.append(
-                {
-                    "type": "failed",
-                    "url": response.url,
-                    "message": f"{type(exception).__name__}: {exception}",
-                }
-            )
+            self._fail(load, response.url, exception, events)
             return
         load.error = error
         for resource in resources:
             url = resource["url"]
             if self._check is None or self._check(url) is None:
-                future = self._pool.submit(
-                    self._fetch_resource, load, response.url, url
-                )
-                load.resources[url] = future
-                future.add_done_callback(lambda _: self._post("resource", load))
-        if not load.resources:
+                pool = self._pool if resource["kind"] == "style" else self._later
+                self._fetch(pool, load, response.url, url)
+        if self._progressive:
+            self._unblock(load, events)
+        elif not load.resources:
             self._commit(load, events)
+
+    def _fetch(
+        self, pool: ThreadPoolExecutor, load: _Load, document_url: str, url: str
+    ) -> Future:
+        # The event of now: Stop gives the load another for what comes after.
+        future = pool.submit(self._fetch_resource, load, document_url, url, load.cancel)
+        load.resources[url] = future
+        future.add_done_callback(lambda _: self._post("resource", load))
+        return future
+
+    def _abandon(self, load: _Load, events: list[dict[str, Any]]) -> None:
+        """Give up a navigation that was stopped."""
+        _discard(load.page)
+        load.page = None
+        self._load = None
+        events.append({"type": "stopped", "url": load.request["url"]})
+
+    def _fail(
+        self,
+        load: _Load,
+        url: str,
+        error: Exception,
+        events: list[dict[str, Any]],
+    ) -> None:
+        _discard(load.page)
+        load.page = None
+        self._load = None
+        message = f"{type(error).__name__}: {error}"
+        events.append({"type": "failed", "url": url, "message": message})
 
     def _refuse_download(
         self, load: _Load, url: str, events: list[dict[str, Any]]
@@ -718,6 +903,14 @@ class Navigator:
             if reason is not None:
                 raise RefusedError(reason, url)
             future = load.resources.get(url)
+            if self._progressive and url[:5].lower() != "data:":
+                if future is None:
+                    # Before the page is shown, only style sheets are asked for.
+                    pool = self._pool if load is self._load else self._later
+                    future = self._fetch(pool, load, document_url, url)
+                if not future.done():
+                    load.waiting.add(url)
+                    raise ResourcePending(url)
             if future is not None:
                 ok, value = future.result()
                 if not ok:
@@ -733,11 +926,11 @@ class Navigator:
         return fetch
 
     def _fetch_resource(
-        self, load: _Load, document_url: str, url: str
+        self, load: _Load, document_url: str, url: str, cancel: threading.Event
     ) -> tuple[bool, Any]:
         try:
             loader = self._session.loader(
-                document_url, progress=self._progress(load, url)
+                document_url, progress=self._progress(load, url, cancel)
             )
             return True, loader(url)
         except ProgressCancelled:
@@ -770,6 +963,8 @@ class Navigator:
             return
         if self._shown is not None and self._shown is not load:
             self._shown.cancel.set()
+            for future in self._shown.resources.values():
+                future.cancel()
         previous = self.page
         self._shown = load
         self.page = page
@@ -819,6 +1014,12 @@ class Navigator:
                 refresh["request"],
                 "replace" if replace else "new",
             )
+        if self._progressive:
+            # The delay counts from when everything has arrived.
+            load.refresh, self._refresh = self._refresh, None
+            load.fresh = True
+            load.told = time.monotonic()
+            self._post("resource", load)
         events.append(self._page_event(load, info["url"]))
 
     def _page_event(self, load: _Load | None, url: str | None = None) -> dict[str, Any]:

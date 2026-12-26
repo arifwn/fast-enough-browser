@@ -383,6 +383,8 @@ def test_every_public_result_is_plain_data():
     calls = {
         "info": (),
         "subresources": (),
+        "blocking_resources": (),
+        "resources_arrived": (["http://h/dir/a.css"],),
         "refresh": (),
         "frame_pixels": (40, 40),
         "frame_cells": (20, 5),

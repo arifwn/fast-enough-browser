@@ -24,7 +24,18 @@ Made from a response: URL, status, headers, body chunks, and a loader for
 subresources. HTML is parsed with `dom.Parser` with scripting off, other text is
 shown as plain text, an image as a page holding it. The `renderer.Page` is made
 on the first frame, the loader is asked once per URL (failures are remembered),
-so a rebuild fetches nothing.
+so a rebuild fetches nothing. A loader that raises `ResourcePending` is asked
+again only after `resources_arrived(urls)`.
+
+**Resources that arrive later.** `blocking_resources()` lists the style sheets
+the first paint waits for; it builds the `renderer.Page`, which asks the loader
+for them. `resources_arrived(urls)` returns `{"changed": bool}`
+(`renderer.Page.resources_arrived`; docs/modules/renderer.md). Scroll position,
+focus, typed text and find survive. A scroll position from history or a
+fragment is applied again after a change while nothing else has scrolled, and
+`scroll_position()` keeps giving the history position until the page is tall
+enough. A change of viewport size now keeps the page's style sheets
+(`Page.set_viewport`).
 
 Every argument and result is plain data: numbers, strings, lists, dictionaries
 and bytes. A test sends every public method's result through `json.dumps`.
@@ -117,7 +128,7 @@ images across a rebuild is later work.
 ## The navigator: `driver.navigator.Navigator`
 
 `Navigator(session, page_factory, check=None, downloads=None, save=True,
-manager=None, workers=6)` turns requests into pages. The session is a `net.Session`, which
+manager=None, workers=6, progressive=False)` turns requests into pages. The session is a `net.Session`, which
 follows redirects and keeps cookies and the cache.
 `driver.InProcessPages(**options)` is the factory that makes `PageSession`s
 here; a later one runs them in engine processes, and the navigator cannot tell
@@ -129,11 +140,31 @@ the difference.
 `handle` return events: `progress` (`url`, `done`, `total`), `page` (`url`,
 `status`, `error`: `navigator.page` is new or has moved), `download_started`
 (`url`, `id`, `name`; `download` with `url` and `path` without a manager),
-`stopped`, `refused` and `failed` (`url`, `message`).
+`stopped`, `refused` and `failed` (`url`, `message`), and from a progressive
+navigator `changed` and `loaded` (below).
 `history()` gives the entries with their scroll positions, `note_url()` records
 a fragment the page followed itself, and `close()` joins the threads.
 
-**Loading.** The document is fetched first. What `page.subresources()` names is
+**Progressive loading** (`progressive=True`, [ADR 0046](../adr/0046-progressive-display.md); the shells use it).
+The document is fetched, then everything `subresources()` names, style sheets
+on the same threads as documents and the rest on threads of their own. The
+page is shown (`page`) when `blocking_resources()` is empty: linked sheets
+whose `media` applies and every `@import` have arrived or failed. The loader
+never waits: what is not fetched yet, also what only a style sheet names, is
+put on a thread and answered with `ResourcePending`, and when it is done the
+page is told with `resources_arrived(urls)`. Arrivals closer than 0.3 s
+(`_REDRAW_INTERVAL`) are given together, the last at once; `changed` follows
+if the page may look different. `loaded` says nothing is outstanding. The
+first check comes one turn of the loop after `page`, so that the front end has
+drawn once and asked for what the style sheets name. Resources named later (a
+resize, a hover) are fetched the same way and only give `changed`.
+
+`loading` is true until `loaded`; `navigating` only while another page is on
+its way. `stop()` ends the fetches of the page shown, which takes them as
+failed. A `<meta>` refresh counts from `loaded`, as do the
+end too.
+
+**Loading without `progressive`** (`--dump`, `--screenshot`). The document is fetched first. What `page.subresources()` names is
 then fetched in parallel, and the page is shown when all of it has arrived. The
 page's loader is answered from those results, waiting on the fetch itself and
 never on the wake-up pipe, so asking from the loop's thread cannot deadlock.

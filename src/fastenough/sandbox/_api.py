@@ -328,6 +328,11 @@ METHODS: dict[str, Method] = {
         ),
         FRAME_CELLS,
     ),
+    "blocking_resources": Method((), List(_URL, _MAX_ITEMS)),
+    "resources_arrived": Method(
+        (_p("urls", List(_URL, _MAX_ITEMS)),),
+        Obj({"changed": Bool()}),
+    ),
     "set_color_scheme": Method((_p("scheme", Choice("light", "dark")),), REACTION),
     "advance_animations": Method((_p("elapsed_ms", Int(0, 2**53)),), ANIMATION),
     "scroll_position": Method((), _SCROLL),

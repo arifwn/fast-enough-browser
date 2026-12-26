@@ -51,7 +51,7 @@ from fastenough.renderer.backends.text import (
 )
 from fastenough.utils.microsyntax import parse_non_negative_integer
 from fastenough.utils.progress import ProgressCancelled, ProgressEvent
-from fastenough.utils.resource import mime_charset, mime_essence
+from fastenough.utils.resource import ResourcePending, mime_charset, mime_essence
 from fastenough.utils.url import document_base_url, resolve_url
 
 __all__ = ["PageSession"]
@@ -162,6 +162,11 @@ class PageSession:
         self._fonts = fonts
         self._progress = progress
         self._loaded: dict[str, Any] = {}
+        # What the loader said has not arrived, not to be asked for again.
+        self._pending: set[str] = set()
+        # Where the last restore or fragment meant to scroll, and where that
+        # got to on the page as it was then (ADR 0046).
+        self._anchor: tuple[Any, str | None, tuple[float, float]] | None = None
         content_type = next(
             (v for k, v in self.headers if k.lower() == "content-type"), None
         )
@@ -272,10 +277,15 @@ class PageSession:
             if isinstance(result, Exception):
                 raise result
             return result
+        if url in self._pending:
+            raise ResourcePending(url)
         if self._loader is None:
             return None
         try:
             result = self._loader(url)
+        except ResourcePending:
+            self._pending.add(url)
+            raise
         except ProgressCancelled:
             raise
         except Exception as error:
@@ -283,6 +293,55 @@ class PageSession:
             raise
         self._loaded[url] = result
         return result
+
+    # Resources that arrive later
+
+    def blocking_resources(self) -> list[str]:
+        """The style sheets the first paint waits for that have not arrived:
+        linked sheets whose ``media`` applies, and what they and ``<style>``
+        elements ``@import``. Asking builds the page's style sheets, which
+        asks the loader for them.
+        """
+        return self._ensure_page().pending_sheets(matching=True)
+
+    def resources_arrived(self, urls: Sequence[str]) -> dict[str, Any]:
+        """Take what the loader said had not arrived, now that it has, or has
+        failed. ``urls`` are those the loader was asked for.
+
+        ``changed`` says that a new frame may differ. Scroll position, focus,
+        typed text and find stay; a position that history or the URL's fragment
+        asked for is tried again, until something else scrolls.
+        """
+        waiting = self._pending.intersection(urls)
+        self._pending -= waiting
+        page = self._page
+        if not waiting or page is None:
+            # A page that is not built yet asks the loader when it is.
+            return {"changed": bool(waiting)}
+        try:
+            with self._unfocused():
+                changed = page.resources_arrived(waiting)
+        except BaseException:
+            self._forget_drawing()
+            raise
+        if changed:
+            self._forget_drawing()
+            anchor = self._anchor
+            if anchor is not None and anchor[2] == (self._scroll_x, self._scroll_y):
+                self._restore, self._fragment = anchor[0], anchor[1]
+            self._anchor = None
+        return {"changed": changed}
+
+    def _forget_drawing(self) -> None:
+        """The layout or the pixels changed under what was made from them."""
+        self._grid = None
+        self._matches = None
+        self._drawn = None
+        self._size = None
+        self._damage = None
+        self._cell_view = None
+        # The caret is looked for again, and the focused field laid out.
+        self._caret_view = ()
 
     # The layout
 
@@ -390,7 +449,13 @@ class PageSession:
     def _set_view(self, mode: str, width: float, height: float) -> None:
         if (width, height) != (self._width, self._height):
             self._width, self._height = float(width), float(height)
+            # The style sheets stay: only what depends on the size is redone.
+            page = self._page
             self._dirty()
+            if page is not None:
+                with self._unfocused():
+                    page.set_viewport(self._width, self._height)
+                self._page = page
         if mode != self._mode:
             self._mode = mode
             self._matches = None
@@ -441,6 +506,7 @@ class PageSession:
 
     def _settle(self) -> None:
         """Apply a scroll position or the URL's fragment, once there is a view."""
+        intent = self._restore, self._fragment
         if self._restore is not None:
             # A position from history wins over the fragment's.
             (x, y), self._restore = self._restore, None
@@ -451,6 +517,8 @@ class PageSession:
         if self._fragment is not None:
             fragment, self._fragment = self._fragment, None
             self._go_to_fragment(fragment)
+        if intent != (None, None):
+            self._anchor = (*intent, (self._scroll_x, self._scroll_y))
 
     def _overlays(self) -> tuple[list[Rect], list[Rect], list[Rect]]:
         """The focus ring, the other find matches and the current one."""
@@ -945,6 +1013,15 @@ class PageSession:
     def scroll_position(self) -> dict[str, float]:
         """``scroll_x`` and ``scroll_y``, without laying anything out."""
         x, y = self._restore or (self._scroll_x, self._scroll_y)
+        anchor = self._anchor
+        if (
+            self._restore is None
+            and anchor is not None
+            and anchor[0] is not None
+            and anchor[2] == (x, y)
+        ):
+            # Not reached yet on the page as it is: still where history goes.
+            x, y = anchor[0]
         return {"scroll_x": x, "scroll_y": y}
 
     def restore_scroll(self, x: float, y: float) -> None:

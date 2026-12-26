@@ -26,7 +26,7 @@ from types import MappingProxyType
 from typing import Any
 
 from fastenough.utils.progress import ProgressCancelled, ProgressEvent
-from fastenough.utils.resource import Resource
+from fastenough.utils.resource import Resource, ResourcePending
 
 from ._lock import LockReport
 from ._messages import (
@@ -488,6 +488,15 @@ class EngineProcess:
         except ProgressCancelled:
             self._stop()
             return
+        except ResourcePending:
+            reply = {
+                "type": "response",
+                "id": number,
+                "kind": "pending",
+                "data": None,
+                "content_type": None,
+                "error": None,
+            }
         except Exception as error:  # noqa: BLE001 - the engine hears of it
             reply = {
                 "type": "response",

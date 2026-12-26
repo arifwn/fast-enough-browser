@@ -33,7 +33,7 @@ from fastenough.sandbox._messages import (
 )
 from fastenough.sandbox._prepare import prepare_engine
 from fastenough.utils.progress import ProgressCancelled, ProgressEvent
-from fastenough.utils.resource import Resource
+from fastenough.utils.resource import Resource, ResourcePending
 
 __all__ = ["main"]
 
@@ -160,6 +160,8 @@ class _Host:
         kind, data = answer["kind"], answer["data"]
         if kind == "error":
             raise _failure(answer["error"])
+        if kind == "pending":
+            raise ResourcePending(url)
         if kind == "none":
             return None
         assert data is not None

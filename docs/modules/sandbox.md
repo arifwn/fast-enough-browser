@@ -92,7 +92,7 @@ length]}` references that must cover the raw bytes in order. Never `pickle`.
 | `open` | id, URL, status, headers, viewport, `color_scheme` (`light` or `dark`) | `result` | id, method, ok, value, error, cancelled, memory |
 | `body`, `body_end` | document bytes in chunks | `fetch` | id, URL |
 | `call` | id, method, arguments | `font` | id, file number |
-| `response` | id, kind (a `Resource`, bytes, text, tuple, none or error), bytes, content type | `progress` | a `ProgressEvent` |
+| `response` | id, kind (a `Resource`, bytes, text, tuple, none, pending or error), bytes, content type | `progress` | a `ProgressEvent` |
 | `font` | id, bytes or error | `error` | text |
 | `cancel` | id of the call | | |
 | `quit` | | | |
@@ -215,6 +215,11 @@ sandboxed full-page screenshot of the Wikipedia article on Python, 1024 by
 `SandboxPages.prepare()` starts the engine of the next page without waiting for
 it, so that a later load does not pay for the start. A second call does nothing
 while that engine lives.
+
+A loader that raises `ResourcePending` (ADR 0046) is answered with the kind
+`pending`, and the engine's loader raises it in turn. The browser gives the
+resource later through the page's `resources_arrived(urls)`, an ordinary call:
+the engine then asks for each URL again. `blocking_resources()` returns URLs.
 
 ### Fonts
 
