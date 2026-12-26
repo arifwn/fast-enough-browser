@@ -11,7 +11,7 @@ Neither shell could select or copy a part of a page or of a field. The page driv
 
 ### The engine holds the selection
 
-`driver.PageSession` keeps one selection: an anchor and a focus, each a text node and an offset in its data, or (a later step) a range of the focused field's value. Positions are DOM positions, so a layout rebuilt for a new color scheme or width keeps them; a text node that leaves the document drops the selection. A new document is a new session, so navigation clears it. Typing, find, scrolling and `Escape` keep it, as in Chrome 158.
+`driver.PageSession` keeps one selection: an anchor and a focus, each a text node and an offset in its data, or a range of the focused field's value. Positions are DOM positions, so a layout rebuilt for a new color scheme or width keeps them; a text node that leaves the document drops the selection. A new document is a new session, so navigation clears it. Typing, find, scrolling and `Escape` keep it, as in Chrome 158.
 
 `pointer_down(count=, shift=)` begins or extends it, `pointer_move` moves the focus while the button is held, and `pointer_up` ends the drag. The page reads no clock: the shell says what is a double or triple click. `select_all()`, `clear_selection()` and `selected_text()` are the rest of the interface, and every reaction says `selection`.
 
@@ -21,9 +21,13 @@ Neither shell could select or copy a part of a page or of a field. The page driv
 
 A press on a link followed by a drag selects its text. Chrome starts a drag and drop of the link instead, which we do not have. A press that moves less than 4 px (or stays in one cell) is still a click. A press on a button, field or list leaves the page's selection alone.
 
+### Fields
+
+A field has its caret and an anchor, as indexes in the value. Shift with the moving keys and `key(word=True)` (Ctrl) behave as in Chrome on Linux; typing and pasting replace the selection and cut removes it. A password's text is never given out, here rather than only in the shells. Unlike Chrome, focusing a field with `Tab` puts the caret at the end instead of selecting all, and leaving a field forgets its selection. The mapping from a point to an index, and the rectangles of a range, come from the field's laid-out lines (`Page.field_index_at`, `field_rects`).
+
 ### Drawing
 
-In pixel frames the highlight is an overlay: the background is filled over the page and the text of the display list is drawn again on it, clipped to the highlight. The colours are Chrome's (`#3367d1` and white), or those of an authored `::selection` rule. In cell frames the selected cells are reversed.
+In pixel frames the highlight is an overlay: the background is filled over the page and the text of the display list is drawn again on it, clipped to the highlight. The colours are Chrome's (`#3367d1` and white), or those of an authored `::selection` rule. In cell frames the selected cells are reversed; the focused field is drawn reversed as a whole, so there the selected cells are turned back.
 
 ## Consequences
 

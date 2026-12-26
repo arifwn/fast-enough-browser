@@ -64,7 +64,8 @@ and keep it in an attribute of that name, for the pages made from then on.
 
 **Input.** `scroll_to`, `scroll_by`, `pointer_down`/`up`/`move` (page CSS
 pixels, or grid columns and rows with `cells=True`), `key`, `text`,
-`clear_field` (empty the focused field), `select_all`, `clear_selection`, `focus_next`, `focus_previous`, `activate`, `choose` (a `<select>` option),
+`clear_field` (empty the focused field), `delete_selection`, `select_all`,
+`clear_selection`, `focus_next`, `focus_previous`, `activate`, `choose` (a `<select>` option),
 `find`, `find_next`. Each returns a *reaction*: `changed` (draw a new frame),
 `navigate` (a request), `handled`, `hover_link`, `cursor`, `options`, `message`,
 `scroll_x`, `scroll_y`, `scroll_row`, `focus` (`tag`, `type`, `link`, `value`,
@@ -98,6 +99,19 @@ the frame is drawn. On a page of 1500 paragraphs, all selected: the first
 selection builds the hit index and text map (0.6 s, once per layout), a pointer
 move takes under 1 ms, `selected_text()` 150 ms, and a pixel frame 68 ms
 against 37 ms without a selection.
+
+**Selection in fields.** A text field has a caret and, at most, the other end
+of a selection. `key(shift=True)` with the arrows, `Home` and `End` extends it,
+`word=True` (Ctrl) goes by words (and `Home`/`End` to the ends of the value;
+`Backspace`/`Delete` remove a word), an arrow without `shift` goes to that end
+of the selection. A click puts the caret, a drag selects, a double click takes a
+word (all of a password), a triple click the value or a textarea's line, and
+`shift` extends. `text()` replaces the selection (`maxlength` counts what is
+left), `Backspace`, `Delete` and `delete_selection()` (cut) remove it,
+`select_all()` with a field focused takes the value, and `selected_text()` gives
+it, but never a password's. Leaving the field ends its selection. A frame draws
+it like the page's; in cells the focused field is reversed already, so the
+selected cells are the ones that are not.
 
 **The page never navigates.** A link, a form submission and
 `<meta http-equiv=refresh>` give a request: `method`, `url`, `body`,

@@ -287,3 +287,198 @@ def test_selecting_a_long_page(make):
     assert text.startswith("Line 0 of a long page\n\nLine 1 ")
     assert text.endswith("Line 2999 of a long page")
     assert reversed_text(page)[0] == "Line 0 of a long page"
+
+
+# Fields: the value starts at column 1, after the bracket.
+
+FIELD = "<input value='alpha beta gamma' size=30>"
+
+
+def focused(make, html=FIELD):
+    page = make(html)
+    page.focus_next()
+    page.key("Home")
+    page.frame_cells(40, 20)
+    return page
+
+
+def value(page):
+    return page.key("Shift")["focus"]["value"]
+
+
+def plain_text(page):
+    """The cells of the focused field that are not reversed: the selection."""
+    row = page.frame_cells(40, 20)["rows"][0]
+    return "".join(cell[0] for cell in row[1:31] if not cell[3] & 16)
+
+
+def press_keys(page, *keys, **kwargs):
+    for key in keys:
+        reaction = page.key(key, **kwargs)
+    page.frame_cells(40, 20)
+    return reaction
+
+
+def test_shift_and_the_arrows_select_in_a_field(make):
+    page = focused(make)
+    reaction = press_keys(page, "ArrowRight", "ArrowRight", shift=True)
+    assert reaction["selection"]
+    assert page.selected_text() == "al"
+    assert plain_text(page) == "al"
+    press_keys(page, "End", shift=True)
+    assert page.selected_text() == "alpha beta gamma"
+    press_keys(page, "ArrowLeft", shift=True)
+    assert page.selected_text() == "alpha beta gamm"
+
+
+@pytest.mark.parametrize(("key", "caret"), [("ArrowLeft", 2), ("ArrowRight", 4)])
+def test_an_arrow_goes_to_an_end_of_the_selection(make, key, caret):
+    page = focused(make)
+    press_keys(page, "ArrowRight", "ArrowRight")
+    press_keys(page, "ArrowRight", "ArrowRight", shift=True)
+    reaction = press_keys(page, key)
+    assert reaction["focus"]["caret"] == caret
+    assert not reaction["selection"]
+    assert plain_text(page) == ""
+
+
+def test_ctrl_and_the_arrows_go_by_words(make):
+    page = focused(make)
+    assert press_keys(page, "ArrowRight", word=True)["focus"]["caret"] == 5
+    press_keys(page, "ArrowRight", shift=True, word=True)
+    assert page.selected_text() == " beta"
+    press_keys(page, "End")
+    press_keys(page, "ArrowLeft", shift=True, word=True)
+    assert page.selected_text() == "gamma"
+    press_keys(page, "Backspace")
+    press_keys(page, "Backspace", word=True)
+    assert value(page) == "alpha "
+
+
+@pytest.mark.parametrize(
+    ("action", "result"),
+    [
+        (lambda p: p.text("X"), "Xha beta gamma"),
+        (lambda p: p.text("two\nlines"), "twolinesha beta gamma"),
+        (lambda p: p.key("Backspace"), "ha beta gamma"),
+        (lambda p: p.key("Delete"), "ha beta gamma"),
+        (lambda p: p.delete_selection(), "ha beta gamma"),
+    ],
+    ids=["type", "paste", "backspace", "delete", "cut"],
+)
+def test_the_selection_is_replaced_or_removed(make, action, result):
+    page = focused(make)
+    press_keys(page, "ArrowRight", "ArrowRight", "ArrowRight", shift=True)
+    assert not action(page)["selection"]
+    assert value(page) == result
+
+
+def test_maxlength_counts_what_is_replaced(make):
+    page = focused(make, "<input value=abcde maxlength=5>")
+    press_keys(page, "ArrowRight", "ArrowRight", shift=True)
+    page.text("XYZ")
+    assert value(page) == "XYcde"
+
+
+def test_select_all_in_a_field(make):
+    page = focused(make, "<p>words</p>" + FIELD)
+    page.select_all()
+    assert page.selected_text() == "alpha beta gamma"
+    assert page.clear_selection()["changed"]
+    assert page.selected_text() == ""
+
+
+def test_leaving_a_field_ends_its_selection(make):
+    page = focused(make)
+    page.select_all()
+    assert not page.key("Escape")["selection"]
+    assert page.selected_text() == ""
+
+
+def test_a_readonly_field_is_selected_but_not_changed(make):
+    page = focused(make, "<input value=fixed readonly>")
+    page.select_all()
+    page.delete_selection()
+    page.text("x")
+    assert page.selected_text() == "fixed"
+
+
+def test_a_password_is_never_given(make):
+    page = focused(make, "<input type=password value='secret word'>")
+    reaction = page.select_all()
+    assert reaction["selection"]
+    assert page.selected_text() == ""
+    click(page, 3, 0, count=2)
+    assert page.selected_text() == ""
+    page.text("x")
+    assert value(page) == "x"
+
+
+def test_click_and_drag_in_a_field(make):
+    page = make(FIELD)
+    reaction = click(page, 7, 0)
+    assert reaction["focus"]["caret"] == 6
+    drag(page, (3, 0), (8, 0))
+    assert page.selected_text() == "pha be"
+    drag(page, (8, 0), (3, 0))
+    assert page.selected_text() == "pha be"
+    click(page, 1, 0)
+    click(page, 4, 0, shift=True)
+    assert page.selected_text() == "alp"
+
+
+def test_double_and_triple_click_in_a_field(make):
+    page = make(FIELD)
+    click(page, 9, 0, count=2)
+    assert page.selected_text() == "beta"
+    click(page, 9, 0, count=3)
+    assert page.selected_text() == "alpha beta gamma"
+    page.pointer_down(9, 0, cells=True, count=2)
+    page.pointer_move(14, 0, cells=True)
+    page.pointer_up(14, 0, cells=True)
+    assert page.selected_text() == "beta gamma"
+
+
+def test_a_textarea(make):
+    page = make("<textarea rows=4 cols=30>one two\nthree\nfour</textarea>")
+    click(page, 2, 1, count=3)
+    assert page.selected_text() == "three\n"
+    drag(page, (5, 0), (2, 2))
+    assert page.selected_text() == "two\nthree\nfo"
+    click(page, 5, 0)
+    press_keys(page, "ArrowDown", shift=True)
+    assert page.selected_text() == "two\nthre"
+    press_keys(page, "ArrowDown", "ArrowDown", shift=True)
+    assert page.selected_text() == "two\nthree\nfour"
+
+
+def test_a_scrolled_field_is_selected_where_it_shows(make):
+    page = make("<input value='0123456789abcdefghij' size=8>")
+    page.focus_next()
+    frame = page.frame_cells(40, 20)
+    shown = "".join(cell[0] for cell in frame["rows"][0]).strip("[] ")
+    assert shown != "0123456789abcdefghij"
+    click(page, 2, 0, count=1)
+    drag(page, (2, 0), (4, 0))
+    assert page.selected_text() == shown[1:4]
+
+
+def test_a_pixel_frame_draws_a_field_selection(make):
+    page = make("<input value=word>", mode="pixels")
+    page.focus_next()
+    page.select_all()
+    frame = page.frame_pixels(320, 200)
+    assert (51, 103, 209) in ink(frame, 80, 40)
+    page.key("ArrowRight")
+    assert (51, 103, 209) not in ink(page.frame_pixels(320, 200), 80, 40)
+
+
+def test_a_drag_in_pixels_in_a_field(make):
+    page = make("<input value='alpha beta' style='border:0;padding:0'>", mode="pixels")
+    page.pointer_down(1, 10)
+    page.pointer_move(30, 10)
+    page.pointer_up(300, 10)
+    assert page.selected_text() == "alpha beta"
+    page.pointer_down(2, 10, count=2)
+    page.pointer_up(2, 10)
+    assert page.selected_text() == "alpha"

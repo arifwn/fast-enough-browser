@@ -407,6 +407,7 @@ def test_every_public_result_is_plain_data():
         "set_color_scheme": ("dark",),
         "update_elements": ([["a", "#text", "x"]],),
         "clear_field": (),
+        "delete_selection": (),
         "select_all": (),
         "selected_text": (),
         "clear_selection": (),

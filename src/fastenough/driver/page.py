@@ -54,6 +54,7 @@ from fastenough.utils.microsyntax import parse_non_negative_integer
 from fastenough.utils.progress import ProgressCancelled, ProgressEvent
 from fastenough.utils.resource import ResourcePending, mime_charset, mime_essence
 from fastenough.utils.url import document_base_url, resolve_url
+from fastenough.utils.words import next_boundary, previous_boundary, word_at
 
 from ._selection import CHARACTER, PARAGRAPH, WORD, Selection
 
@@ -204,6 +205,11 @@ class PageSession:
         self._selection = Selection()
         self._drag: list[Any] | None = None
         self._carets: dict[int, int] = {}
+        # The other end of a field's selection; the caret is the end that moves.
+        self._anchors: dict[int, int] = {}
+        # A drag in the focused field: ``(unit, start, end)`` of where it began.
+        self._field_drag: tuple[int, int, int] | None = None
+        self._drag_from: tuple[float, float] = (0.0, 0.0)
         # Text fields: how far their content is scrolled, those whose text in
         # the layout is older than their value, and the caret of the focused
         # one (page coordinates, its box).
@@ -686,7 +692,12 @@ class PageSession:
         data = self._render_grid().to_data(start, stop)
         focus, others, current = self._overlays()
         selected = self._cell_selection(start, stop)
-        _reverse(data["rows"], [*focus, *others, *current, *selected], start)
+        if _text_field(self._focus):
+            # The focused field is reversed already, so its selection is not.
+            _reverse(data["rows"], [*focus, *others, *current], start)
+            _reverse(data["rows"], selected, start, toggle=True)
+        else:
+            _reverse(data["rows"], [*focus, *others, *current, *selected], start)
         data["scroll_row"] = start
         data["total_rows"] = total
         data["caret"] = self._cell_caret(start, stop, columns)
@@ -698,7 +709,22 @@ class PageSession:
     def _cell_selection(self, start: int, stop: int) -> list[Rect]:
         """The selection's rectangles in rows ``start`` to ``stop``."""
         view = Rect(0.0, start * 16.0, 1e9, (stop - start) * 16.0)
-        return [rect for rect, _ in self._selection_rects(view)]
+        rects = [rect for rect, _ in self._selection_rects(view)]
+        if not _text_field(self._focus) or self._caret is None:
+            return rects
+        area = self._render_grid().control_areas.get(id(self._caret[1]))
+        if area is None:
+            return []
+        c0, r0, c1, r1, dc, dr = area
+        shown = []
+        for rect in rects:
+            left = max(rect.x + dc * 8.0, c0 * 8.0)
+            right = min(rect.right + dc * 8.0, c1 * 8.0)
+            top = max(rect.y + dr * 16.0, r0 * 16.0)
+            bottom = min(rect.bottom + dr * 16.0, r1 * 16.0)
+            if right > left and bottom > top:
+                shown.append(Rect(left, top, right - left, bottom - top))
+        return shown
 
     def _cell_caret(self, start: int, stop: int, columns: int) -> list[int] | None:
         """``[row, column]`` of the caret in the frame."""
@@ -842,7 +868,11 @@ class PageSession:
                     *focus,
                     *others,
                     *current,
-                    *self._cell_selection(start, stop),
+                    *(
+                        ()
+                        if _text_field(self._focus)
+                        else self._cell_selection(start, stop)
+                    ),
                 )
             ]
             for row, column, length in runs:
@@ -852,6 +882,13 @@ class PageSession:
                         for n in range(length):
                             if c0 <= column + n < c1:
                                 cells[n][3] |= 16
+                if _text_field(self._focus):
+                    for rect in self._cell_selection(start, stop):
+                        if round(rect.y / 16.0) <= row < round(rect.bottom / 16.0):
+                            first, last = round(rect.x / 8.0), round(rect.right / 8.0)
+                            for n in range(length):
+                                if first <= column + n < last:
+                                    cells[n][3] ^= 16
                 result["segments"].append([row - start, column])
                 result["rows"].append(cells)
         for number, (image, shown) in enumerate(self._sent):
@@ -1090,7 +1127,7 @@ class PageSession:
             elif name == "#value":
                 if _text_field(element):
                     forms.set_user_value(element, value or "")
-                    self._carets[id(element)] = len(value or "")
+                    self._set_caret(element, len(value or ""))
                     self._edited(element)
                     edited = True
             elif name == "#text":
@@ -1152,22 +1189,133 @@ class PageSession:
         clock. With ``shift`` the selection is extended to the point.
         """
         column, row = x, y
-        _, element = self._target_of(*self._point(x, y, cells))
         x, y = self._point(x, y, cells)
+        _, element = self._target_of(x, y)
         self._pressed = element
         before = self._focus
-        selected = self._selection.state()
+        selected = self._selection_state()
         if element is None or not _is_html(element, "label"):
             self._set_focus(
                 element if self._focusable(element) else None, visible=False
             )
-        self._drag = None
-        if element is None or element.local_name not in _CONTROLS:
-            cell = (column, row) if cells else None
-            self._press_page(x, y, cell, max(1, min(count, 3)), shift)
+        self._drag = self._field_drag = None
+        cell = (column, row) if cells else None
+        count = max(1, min(count, 3))
+        if _text_field(element):
+            extend = shift and before is element
+            self._press_field(element, x, y, cell, count, extend)
+        elif element is None or element.local_name not in _CONTROLS:
+            self._press_page(x, y, cell, count, shift)
         return self._reaction(
-            changed=before is not self._focus or selected != self._selection.state()
+            changed=before is not self._focus or selected != self._selection_state()
         )
+
+    def _selection_state(self) -> tuple[Any, ...]:
+        element = self._focus
+        field = self._field_range(element) if _text_field(element) else None
+        return (*self._selection.state(), field)
+
+    def _field_index(
+        self,
+        element: Any,
+        x: float,
+        y: float,
+        cell: tuple[float, float] | None,
+        *,
+        under: bool = False,
+    ) -> int | None:
+        """The index in the field's value at a point of the view."""
+        page = self._ensure_page()
+        view = self._field_view()
+        with self._unfocused():
+            if cell is not None:
+                # A field in a scrolled box is not drawn where it was laid out.
+                box = page.field_box(element, **view)
+                area = self._render_grid().control_areas.get(id(box))
+                if area is not None:
+                    x -= area[4] * 8.0
+                    y -= area[5] * 16.0
+            return page.field_index_at(element, x, y, under=under, **view)
+
+    def _press_field(
+        self,
+        element: Any,
+        x: float,
+        y: float,
+        cell: tuple[float, float] | None,
+        count: int,
+        extend: bool,
+    ) -> None:
+        """Put the caret where a text field was pressed, or select there."""
+        if cell is not None and count == 1:
+            x = cell[0] * 8.0 + 0.1  # the caret goes before the cell
+        index = self._field_index(element, x, y, cell, under=count == 2)
+        if index is None:
+            return
+        value = self._editing(element)[0]
+        if count == 1:
+            self._set_caret(element, index, extend)
+            anchor = self._anchors.get(id(element), index)
+            start = end = anchor
+        else:
+            start, end = self._field_unit(element, value, index, count)
+            self._set_caret(element, start)
+            self._set_caret(element, end, True)
+        self._field_drag = (count, start, end)
+        self._drag_from = (x, y) if cell is None else cell
+        self._edited(element)
+        self._follow_caret = False
+
+    def _field_unit(
+        self, element: Any, value: str, index: int, count: int
+    ) -> tuple[int, int]:
+        """What a double or triple click takes of a field's value."""
+        secret = forms.control_type(element) == "password"
+        if count == 2 and not secret:
+            return word_at(value, index)
+        if element.local_name != "textarea":
+            return 0, len(value)
+        start = value.rfind("\n", 0, index) + 1
+        end = value.find("\n", index)
+        return start, len(value) if end < 0 else end + 1
+
+    def _drag_field(self, x: float, y: float, cell: tuple[float, float] | None) -> bool:
+        """Move a field's selection with the pointer; whether it changed."""
+        element = self._focus
+        assert self._field_drag is not None
+        if not _text_field(element):
+            return False
+        count, start, end = self._field_drag
+        value = self._editing(element)[0]
+        before = self._field_range(element)
+        if count == 1 and cell is not None:
+            press = self._drag_from
+            forward = (cell[1], cell[0]) >= (press[1], press[0])
+            if cell != press:
+                # The cells at both ends of the drag are part of it.
+                edge = press[0] * 8.0 + (0.1 if forward else 7.9)
+                first = self._field_index(element, edge, press[1] * 16.0 + 8, cell)
+                start = end = start if first is None else first
+                x = cell[0] * 8.0 + (7.9 if forward else 0.1)
+            else:
+                x = cell[0] * 8.0 + 0.1
+        index = self._field_index(element, x, y, cell, under=count == 2)
+        if index is None:
+            return False
+        if count == 1:
+            anchor, caret = start, index
+        else:
+            first, last = self._field_unit(element, value, index, count)
+            if first < start:
+                anchor, caret = end, first
+            else:
+                anchor, caret = start, max(last, end)
+        self._set_caret(element, anchor)
+        self._set_caret(element, max(0, min(caret, len(value))), True)
+        if self._field_range(element) == before:
+            return False
+        self._edited(element)
+        return True
 
     def _press_page(
         self,
@@ -1258,6 +1406,12 @@ class PageSession:
         cell = (x, y) if cells else None
         x, y = self._point(x, y, cells)
         changed = False
+        if self._field_drag is not None:
+            if (x, y) != self._drag_from and cell != self._drag_from:
+                changed = self._drag_field(x, y, cell)
+            self._field_drag = None
+            self._pressed = None
+            return self._reaction(changed=changed)
         drag = self._drag
         if drag is not None:
             if (x, y) != (drag[0], drag[1]):
@@ -1297,6 +1451,11 @@ class PageSession:
                 *self._point(x, y, cells), (x, y) if cells else None
             )
             return self._reaction(changed=changed, cursor="text")
+        if self._field_drag is not None:
+            changed = self._drag_field(
+                *self._point(x, y, cells), (x, y) if cells else None
+            )
+            return self._reaction(changed=changed, cursor="text")
         result, element = self._target_of(*self._point(x, y, cells))
         link = None if result is None else result.link
         cursor = "default"
@@ -1315,9 +1474,15 @@ class PageSession:
                 reaction["hover_download"] = name
         return reaction
 
-    def key(self, name: str, *, shift: bool = False) -> dict[str, Any]:
+    def key(
+        self, name: str, *, shift: bool = False, word: bool = False
+    ) -> dict[str, Any]:
         """A named key: ``Tab``, ``Enter``, ``Escape``, ``" "``, ``Backspace``,
         ``Delete``, ``Home``, ``End`` or ``ArrowUp``/``Down``/``Left``/``Right``.
+
+        In a text field ``shift`` extends the selection and ``word`` (Ctrl)
+        makes the arrows and the deleting keys go by words, and ``Home`` and
+        ``End`` to the value's ends.
 
         ``handled`` says whether the page used it; if not, the front end may
         scroll with it.
@@ -1331,7 +1496,7 @@ class PageSession:
             self._set_focus(None)
             return self._reaction(changed=True)
         if _text_field(element):
-            return self._edit_key(element, name)
+            return self._edit_key(element, name, shift, word)
         local = element.local_name
         kind = forms.control_type(element) if local in ("input", "button") else local
         if local == "select":
@@ -1350,13 +1515,14 @@ class PageSession:
         return self._reaction(handled=False)
 
     def text(self, string: str) -> dict[str, Any]:
-        """Type ``string`` into the focused field."""
+        """Type or paste ``string`` into the focused field, over its selection."""
         element = self._focus
         if not _text_field(element):
             return self.key(" ") if string == " " else self._reaction(handled=False)
         if element.has_attribute("readonly") or forms.is_disabled(element):
             return self._reaction()
-        value, caret = self._editing(element)
+        value, _ = self._editing(element)
+        start, end = self._field_range(element)
         if element.local_name == "input":
             string = string.replace("\r", "").replace("\n", "")
         else:
@@ -1365,11 +1531,11 @@ class PageSession:
         if element.local_name == "textarea" or forms.control_type(element) in _LIMITED:
             limit = parse_non_negative_integer(element.get_attribute("maxlength") or "")
         if limit is not None:
-            string = string[: max(0, limit - len(value))]
+            string = string[: max(0, limit - (len(value) - (end - start)))]
         if not string:
             return self._reaction()
-        forms.set_user_value(element, value[:caret] + string + value[caret:])
-        self._carets[id(element)] = caret + len(string)
+        forms.set_user_value(element, value[:start] + string + value[end:])
+        self._set_caret(element, start + len(string))
         self._edited(element)
         return self._reaction(changed=True)
 
@@ -1383,9 +1549,46 @@ class PageSession:
         if not self._editing(element)[0]:
             return self._reaction()
         forms.set_user_value(element, "")
-        self._carets[id(element)] = 0
+        self._set_caret(element, 0)
         self._edited(element)
         return self._reaction(changed=True)
+
+    def delete_selection(self) -> dict[str, Any]:
+        """Remove the focused field's selected text, as cutting it does."""
+        element = self._focus
+        if not _text_field(element):
+            return self._reaction(handled=False)
+        if element.has_attribute("readonly") or forms.is_disabled(element):
+            return self._reaction()
+        start, end = self._field_range(element)
+        if start == end:
+            return self._reaction()
+        self._replace(element, start, end)
+        return self._reaction(changed=True)
+
+    def _replace(self, element: Any, start: int, end: int) -> None:
+        """Remove the characters ``start`` to ``end`` of a field."""
+        value, _ = self._editing(element)
+        forms.set_user_value(element, value[:start] + value[end:])
+        self._set_caret(element, start)
+        self._edited(element)
+
+    def _field_range(self, element: Any) -> tuple[int, int]:
+        """The selected part of a field's value; both ends the caret if none."""
+        value, caret = self._editing(element)
+        anchor = self._anchors.get(id(element), caret)
+        anchor = max(0, min(anchor, len(value)))
+        return min(anchor, caret), max(anchor, caret)
+
+    def _set_caret(self, element: Any, caret: int, extend: bool = False) -> None:
+        """Move a field's caret; with ``extend`` the other end of the selection
+        stays, else nothing is selected."""
+        key = id(element)
+        if extend:
+            self._anchors.setdefault(key, self._editing(element)[1])
+        else:
+            self._anchors.pop(key, None)
+        self._carets[key] = caret
 
     def focus_next(self) -> dict[str, Any]:
         """Focus the next link or control in tab order."""
@@ -1439,9 +1642,15 @@ class PageSession:
             return page.text_map(self._width)
 
     def select_all(self) -> dict[str, Any]:
-        """Select all the text of the page."""
+        """Select all of the focused field, or else all the text of the page."""
         self._settle()
         self._drag = None
+        element = self._focus
+        if _text_field(element):
+            self._anchors[id(element)] = 0
+            self._carets[id(element)] = len(self._editing(element)[0])
+            self._edited(element)
+            return self._reaction(changed=True)
         text = self._text_map()
         found = text.everything()
         if found is None:
@@ -1452,13 +1661,23 @@ class PageSession:
     def clear_selection(self) -> dict[str, Any]:
         """Select nothing."""
         changed = bool(self._selection)
+        element = self._focus
+        if _text_field(element) and self._anchors.pop(id(element), None) is not None:
+            changed = True
         self._selection.clear()
         self._drag = None
         return self._reaction(changed=changed)
 
     def selected_text(self) -> str:
-        """The selected text, as Chrome's ``Selection.toString()`` gives it
-        (at most 4 Mi characters), or ``""``."""
+        """The selected text of the focused field, or of the page as Chrome's
+        ``Selection.toString()`` gives it (at most 4 Mi characters), or ``""``.
+        A password is never given."""
+        element = self._focus
+        if _text_field(element):
+            start, end = self._field_range(element)
+            if forms.control_type(element) == "password":
+                return ""
+            return self._editing(element)[0][start:end][:_MAX_SELECTED]
         if not self._selection:
             return ""
         text = self._text_map()
@@ -1467,8 +1686,43 @@ class PageSession:
             return ""
         return text.text(*found)[:_MAX_SELECTED]
 
+    def _has_selection(self) -> bool:
+        element = self._focus
+        if _text_field(element):
+            start, end = self._field_range(element)
+            return start != end
+        return bool(self._selection)
+
+    def _field_view(self) -> dict[str, Any]:
+        """The arguments that name the layout of the view."""
+        if self._mode == "cells":
+            columns, ascii, _, overflow = self._cell_options
+            measurer = CellMeasurer(ascii=ascii)
+            return {
+                "width": columns * measurer.cell_width,
+                "measurer": measurer,
+                "force_wrap": overflow == "wrap",
+            }
+        return {"width": self._width}
+
     def _selection_rects(self, view: Rect) -> list[tuple[Rect, Any]]:
         """Where the selection shows in ``view``, with the element of each."""
+        element = self._focus
+        if _text_field(element):
+            start, end = self._field_range(element)
+            if start == end:
+                return []
+            page = self._ensure_page()
+            with self._unfocused():
+                found = page.field_rects(element, start, end, **self._field_view())
+            return [
+                (rect, element)
+                for rect in found
+                if rect.y < view.bottom
+                and rect.bottom > view.y
+                and rect.x < view.right
+                and rect.right > view.x
+            ]
         if not self._selection:
             return []
         text = self._text_map()
@@ -1574,7 +1828,7 @@ class PageSession:
             "focus": self._describe_focus(),
             "matches": len(self._matches or ()),
             "match": self._current if self._matches else -1,
-            "selection": bool(self._selection),
+            "selection": self._has_selection(),
         }
 
     def _describe_focus(self) -> dict[str, Any] | None:
@@ -1673,6 +1927,8 @@ class PageSession:
             # A field shows its beginning again when it is left.
             self._field_scroll.pop(id(before), None)
             self._stale[id(before)] = before
+            self._anchors.pop(id(before), None)
+            self._field_drag = None
         self._focus = element
         if _text_field(element):
             self._selection.clear()
@@ -1719,44 +1975,60 @@ class PageSession:
         caret = self._carets.get(id(element), len(value))
         return value, max(0, min(caret, len(value)))
 
-    def _edit_key(self, element: Any, name: str) -> dict[str, Any]:
+    def _edit_key(
+        self, element: Any, name: str, shift: bool = False, word: bool = False
+    ) -> dict[str, Any]:
         value, caret = self._editing(element)
+        start, end = self._field_range(element)
         area = element.local_name == "textarea"
         if name == "Enter":
             return self.text("\n") if area else self._implicit_submit(element)
         if name in ("Backspace", "Delete"):
             if element.has_attribute("readonly") or forms.is_disabled(element):
                 return self._reaction()
-            start = caret - 1 if name == "Backspace" else caret
-            if start < 0 or start >= len(value):
+            if start == end:
+                back = name == "Backspace"
+                if word:
+                    move = previous_boundary if back else next_boundary
+                    other = move(value, caret)
+                else:
+                    other = max(0, caret - 1) if back else min(len(value), caret + 1)
+                start, end = min(caret, other), max(caret, other)
+            if start == end:
                 return self._reaction()
-            forms.set_user_value(element, value[:start] + value[start + 1 :])
-            self._carets[id(element)] = start
-            self._edited(element)
+            self._replace(element, start, end)
             return self._reaction(changed=True)
         line = value.rfind("\n", 0, caret) + 1
-        end = value.find("\n", caret)
-        end = len(value) if end < 0 else end
-        if name == "ArrowLeft":
-            caret -= 1
-        elif name == "ArrowRight":
-            caret += 1
+        stop = value.find("\n", caret)
+        stop = len(value) if stop < 0 else stop
+        selected = start != end and not shift
+        if name in ("ArrowLeft", "ArrowRight"):
+            forward = name == "ArrowRight"
+            if word:
+                move = next_boundary if forward else previous_boundary
+                target = move(value, caret)
+            elif selected:
+                target = end if forward else start
+            else:
+                target = caret + (1 if forward else -1)
         elif name == "Home":
-            caret = line
+            target = 0 if word else line
         elif name == "End":
-            caret = end
+            target = len(value) if word else stop
         elif area and name == "ArrowUp" and line:
             above = value.rfind("\n", 0, line - 1) + 1
-            caret = min(above + (caret - line), line - 1)
-        elif area and name == "ArrowDown" and end < len(value):
-            below = value.find("\n", end + 1)
+            target = min(above + (caret - line), line - 1)
+        elif area and name == "ArrowDown" and stop < len(value):
+            below = value.find("\n", stop + 1)
             below = len(value) if below < 0 else below
-            caret = min(end + 1 + (caret - line), below)
+            target = min(stop + 1 + (caret - line), below)
+        elif name in ("ArrowUp", "ArrowDown") and shift:
+            target = 0 if name == "ArrowUp" else len(value)
         elif name == " ":
             return self.text(" ")
         else:
             return self._reaction(handled=False)
-        self._carets[id(element)] = max(0, min(caret, len(value)))
+        self._set_caret(element, max(0, min(target, len(value))), shift)
         self._edited(element)
         return self._reaction(changed=True)
 
@@ -1877,6 +2149,7 @@ class PageSession:
                 return self._reaction()
             forms.reset(form)
             self._carets.clear()
+            self._anchors.clear()
         else:
             return self._reaction()
         self._dirty()
@@ -1985,8 +2258,11 @@ class PageSession:
             self._clamp_scroll(0.0, 0.0)
 
 
-def _reverse(rows: list[list[list[Any]]], rects: list[Rect], start: int) -> None:
-    """Set the reverse flag of the cells ``rects`` cover, in grid data."""
+def _reverse(
+    rows: list[list[list[Any]]], rects: list[Rect], start: int, *, toggle: bool = False
+) -> None:
+    """Set the reverse flag of the cells ``rects`` cover, in grid data, or with
+    ``toggle`` turn it over."""
     for rect in rects:
         c0 = max(0, round(rect.x / 8.0))
         c1 = max(c0 + 1, round(rect.right / 8.0))
@@ -1994,4 +2270,5 @@ def _reverse(rows: list[list[list[Any]]], rects: list[Rect], start: int) -> None
         r1 = max(r0 + 1, round(rect.bottom / 16.0) - start)
         for row in rows[max(0, r0) : max(0, r1)]:
             for column in range(c0, min(c1, len(row))):
-                row[column][3] |= 16
+                flags = row[column][3]
+                row[column][3] = flags ^ 16 if toggle else flags | 16

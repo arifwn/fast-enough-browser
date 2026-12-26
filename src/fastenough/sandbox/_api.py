@@ -366,8 +366,14 @@ METHODS: dict[str, Method] = {
     "pointer_up": Method((*_POINT, _CELLS), REACTION),
     "pointer_move": Method((*_POINT, _CELLS), REACTION),
     "key": Method(
-        (_p("name", Str(100)), _p("shift", Bool(), False, kw=True)), REACTION
+        (
+            _p("name", Str(100)),
+            _p("shift", Bool(), False, kw=True),
+            _p("word", Bool(), False, kw=True),
+        ),
+        REACTION,
     ),
+    "delete_selection": Method((), REACTION),
     "text": Method((_p("string", _TEXT),), REACTION),
     "clear_field": Method((), REACTION),
     "focus_next": Method((), REACTION),

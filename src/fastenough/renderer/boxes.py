@@ -789,6 +789,7 @@ class ControlBox(BlockBox):
         "kind",
         "labels",
         "natural",
+        "parts",
         "rows",
         "state",
     )
@@ -827,6 +828,9 @@ class ControlBox(BlockBox):
         self.state: Any = None
         # ``(measurer, (width, height))``, filled in by layout.
         self.natural: tuple[Any, tuple[float | None, float | None]] | None = None
+        # The lines of an edited text field with where their text starts in the
+        # value (``_edit.field_lines``), kept when lines or text are cut away.
+        self.parts: list[Any] | None = None
 
 
 _HIDDEN: Mapping[str, Any] = {"visibility": "hidden"}

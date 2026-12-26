@@ -15,7 +15,7 @@ from fastenough.utils.resource import Resource, ResourcePending, mime_essence
 from fastenough.utils.url import document_base_url, resolve_url
 
 from ._data_url import parse_data_url
-from ._edit import control_boxes, edit_control
+from ._edit import control_boxes, edit_control, field_index_at, field_rects
 from ._sources import corrected_size
 from .boxes import BlockBox, Box, InlineBox, ReplacedBox, build_box_tree
 from .display_list import (
@@ -1246,6 +1246,69 @@ class Page:
                     spans[other] = (a + shift, b + shift, d)
             spans[id(box)] = (start, start + len(new), decorations)
         return result
+
+    def field_box(
+        self,
+        element: Any,
+        *,
+        width: float | None = None,
+        measurer: TextMeasurer | None = None,
+        force_wrap: bool = False,
+    ) -> Any:
+        """The box of a text field in a layout already made, or ``None``."""
+        _, _, key = self._cache_key(width, measurer, force_wrap)
+        for layout_key, root in self._layouts.items():
+            if layout_key[:3] != key:
+                continue
+            boxes = self._control_boxes.get(id(root))
+            if boxes is None:
+                boxes = self._control_boxes[id(root)] = control_boxes(root)
+            box = boxes.get(id(element))
+            if box is not None:
+                return box
+        return None
+
+    def field_index_at(
+        self,
+        element: Any,
+        x: float,
+        y: float,
+        *,
+        under: bool = False,
+        width: float | None = None,
+        measurer: TextMeasurer | None = None,
+        force_wrap: bool = False,
+    ) -> int | None:
+        """The index in a text field's value nearest to the point ``(x, y)``,
+        as it is shown (with ``under``, of the character there); ``None`` if
+        the layout has no such field."""
+        box = self.field_box(
+            element, width=width, measurer=measurer, force_wrap=force_wrap
+        )
+        if box is None:
+            return None
+        m = self._cache_key(width, measurer, force_wrap)[1]
+        return field_index_at(box, m, x, y, under)
+
+    def field_rects(
+        self,
+        element: Any,
+        start: int,
+        end: int,
+        *,
+        width: float | None = None,
+        measurer: TextMeasurer | None = None,
+        force_wrap: bool = False,
+    ) -> list[Rect]:
+        """Where the characters ``start`` to ``end`` of a text field's value
+        show, in page coordinates."""
+        box = self.field_box(
+            element, width=width, measurer=measurer, force_wrap=force_wrap
+        )
+        if box is None:
+            return []
+        m = self._cache_key(width, measurer, force_wrap)[1]
+        return field_rects(box, m, start, end)
 
     def hit_index(
         self,
