@@ -956,6 +956,7 @@ class Page:
     def _drop_drawing(self) -> None:
         self._display_lists.clear()
         self._hit_indexes.clear()
+        self._text_maps.clear()
         self._control_spans.clear()
         self._animation_cache.clear()
 

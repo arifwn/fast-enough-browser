@@ -275,3 +275,15 @@ def test_cancel_while_arrived_images_are_decoded(stop_at):
         page.resources_arrived(urls)
     page.resources_arrived(urls)
     assert pixels(page) == pixels(make(DOCUMENT, Loader(FILES)))
+
+
+def test_an_arrival_drops_the_text_to_select():
+    # The text map belongs to one hit index; an arrival that lays the page out
+    # again must not keep the old one (or its layout) alive.
+    loader = Loader({"a.png": RED}, waiting=["a.png"])
+    page = make('<p>before <img src="a.png" alt="A"> after</p>', loader)
+    before = page.text_map()
+    assert page.resources_arrived(loader.arrive("a.png"))
+    after = page.text_map()
+    assert after is not before
+    assert len(page._text_maps) == 1
