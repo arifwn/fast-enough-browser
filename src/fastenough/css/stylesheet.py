@@ -1730,6 +1730,22 @@ def _decode_stylesheet_bytes(
     return decode(data, fallback), fallback
 
 
+def decode_stylesheet(loaded: object) -> str | None:
+    """The text of what a loader returned for a style sheet (a ``str``,
+    ``bytes``, ``(bytes, protocol_encoding)`` or
+    :class:`~fastenough.utils.resource.Resource`), decoded per CSS Syntax 3
+    §3.2; ``None`` when it is none of these."""
+    loaded = _unwrap_resource(loaded)
+    if isinstance(loaded, str):
+        return loaded
+    encoding = None
+    if isinstance(loaded, tuple) and len(loaded) == 2:
+        loaded, encoding = loaded
+    if not isinstance(loaded, (bytes, bytearray, memoryview)):
+        return None
+    return _decode_stylesheet_bytes(bytes(loaded), protocol_encoding=encoding)[0]
+
+
 class _LoadBudget:
     """Shared load cache and parse budget across a document or stylesheet."""
 

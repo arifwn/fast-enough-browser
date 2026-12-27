@@ -51,6 +51,8 @@ _CHUNK = 256 * 1024
 # and links come back in results.
 _BLOB = 16 * 1024 * 1024
 _CELLS_BLOB = 24 * 1024 * 1024
+# The text of a page to save: the document and up to 32 Mi characters of CSS.
+_SAVE_BLOB = 192 * 1024 * 1024
 _MAX_FETCHES = 20_000
 _MAX_LOG_LINES = 200
 _LOG_LINE = 2000
@@ -284,6 +286,8 @@ class EngineProcess:
                 self._document += len(args["url"])
             elif method in ("selected_text", "context_url"):
                 base = MAX_BLOB
+            elif method == "describe_for_saving":
+                base = _SAVE_BLOB
             elif method == "frame_pixels":
                 base += _pixel_bytes(args)
             elif method == "frame_cells":

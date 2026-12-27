@@ -389,3 +389,31 @@ def test_an_engine_prepared_ahead_serves_the_next_page():
         assert page.info()["title"] == ""
     finally:
         pages.close()
+
+
+def test_a_locked_engine_describes_a_page_to_save():
+    def loader(url):
+        return b"@import 'b.css'; p { x: url(i.png) }" if url.endswith("a.css") else b""
+
+    long = b"<p>" + b"x" * 100_000
+    pages = SandboxPages()
+    try:
+        page = open_page(
+            pages,
+            b"<link rel=stylesheet href=a.css><img srcset='p.png 2x'>" + long,
+            loader=loader,
+        )
+        page.frame_cells(20, 3)
+        described = page.describe_for_saving()
+    finally:
+        pages.close()
+    document, sheet = described["files"][0], described["files"][1]
+    assert len(document["text"]) > 100_000
+    assert [r["url"] for r in described["resources"]] == [
+        "http://h/a.css",
+        "http://h/p.png",
+        "http://h/b.css",
+    ]
+    assert described["resources"][0]["file"] == 1
+    assert sheet["text"].startswith('@charset "UTF-8";@import ')
+    assert [ref[1] for ref in sheet["refs"]] == [2]

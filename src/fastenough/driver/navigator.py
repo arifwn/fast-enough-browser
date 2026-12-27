@@ -443,6 +443,12 @@ class Navigator:
         if shown.failed or urlsplit(url).scheme.lower() == "about":
             raise SaveError("this page cannot be saved")
         session = self._session
+        fetched = {}
+        for name, future in shown.resources.items():
+            if future.done() and not future.cancelled():
+                ok, value = future.result()
+                if ok:
+                    fetched[name] = value
         return PageSource(
             url,
             response.content_type,
@@ -450,6 +456,7 @@ class Navigator:
             response.body,
             self._check,
             lambda progress: session.loader(url, progress=progress),
+            fetched,
         )
 
     def load(

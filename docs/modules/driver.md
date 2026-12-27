@@ -270,6 +270,7 @@ An HTTP redirect is part of the navigation that the user started.
   server answers `200`, it starts over.
 - `retry(id)` tries a failed or cancelled `GET` again, with a `Range` request if
   the partial file is there and the server gave a validator.
+- `save(url, name, write, folder=False)` saves a page ([below](#saving-a-page-driversave)).
 - `remove(id)` takes one off the list and deletes a partial file; a complete file
   stays.
 - `list()` gives every download as plain data: `id`, `url`, `name`, `path`,
@@ -325,6 +326,24 @@ browsers from writing one list, and it is untried there.
   opened in a new tab), `load(request, opener=url)` takes the `shown_url` of the
   navigator that shows the page, and the rule is applied to it; without an
   opener a navigator that shows nothing refuses.
+
+## Saving a page: `driver.save`
+
+[ADR 0049](../adr/0049-saving-a-page.md). `Navigator.page_source()` gives what
+was received for the page shown (`PageSource`: URL, type, title, bytes, the
+navigator's `check` and loader, and the resources it already has) or raises
+`SaveError` (no page, an error page, `about:`).
+
+- `save.save_html(downloads, source)` writes the bytes as they came.
+- `save.save_complete(downloads, source, page)` writes `NAME.html` and
+  `NAME_files/`, where `page` is `PageSession.describe_for_saving()`: each file's
+  `text` and `refs` of `[offset, resource, html, fragment]`, and `resources` of
+  `url`, `kind` (`file` or `sheet`) and `file` (a sheet's text). It trusts none
+  of the URLs: they are fetched as the page may load them.
+
+Both go through `Downloads.save(url, name, write, folder=)`: the entry has
+`page` true and `missing` (files left as links), can be cancelled, and is never
+paused, resumed or retried. `save.page_filename()` gives Chrome's default name.
 
 ## `fastenough --dump` and `fastenough --screenshot`
 

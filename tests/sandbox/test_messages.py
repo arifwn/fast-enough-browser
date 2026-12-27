@@ -664,3 +664,23 @@ def test_part_of_a_moved_frame_cannot_be_sent(key):
     value = {k: v for k, v in MOVED.items() if k != key}
     with pytest.raises(MessageError):
         encode(FROM_ENGINE, result("frame_pixels", value))
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"files": [], "resources": []},
+        {"files": [{"text": "ab", "refs": [[3, 0, True, ""]]}], "resources": []},
+        {
+            "files": [{"text": "ab", "refs": [[2, 0, True, ""], [1, 0, True, ""]]}],
+            "resources": [{"url": "http://h/", "kind": "file", "file": None}],
+        },
+        {
+            "files": [{"text": "", "refs": []}],
+            "resources": [{"url": "http://h/", "kind": "sheet", "file": 1}],
+        },
+    ],
+)
+def test_a_page_to_save_that_does_not_hold_together_is_refused(result):
+    with pytest.raises(MessageError):
+        METHODS["describe_for_saving"].result.dec(result, None)

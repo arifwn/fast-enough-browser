@@ -58,6 +58,7 @@ from fastenough.utils.resource import ResourcePending, mime_charset, mime_essenc
 from fastenough.utils.url import document_base_url, resolve_url
 from fastenough.utils.words import next_boundary, previous_boundary, word_at
 
+from ._describe import describe
 from ._selection import CHARACTER, PARAGRAPH, WORD, Selection
 
 __all__ = ["PageSession"]
@@ -1143,6 +1144,12 @@ class PageSession:
             self._color_scheme = scheme
             self._dirty()
         return self._reaction(changed=changed)
+
+    def describe_for_saving(self) -> dict[str, Any]:
+        """The document and its style sheets with the references to the files
+        to save left out, to save the page with them (ADR 0049; see
+        :func:`fastenough.driver._describe.describe` for the shape)."""
+        return describe(self)
 
     def refresh(self) -> dict[str, Any] | None:
         """``<meta http-equiv=refresh>``: ``{"delay", "request"}``, or ``None``."""

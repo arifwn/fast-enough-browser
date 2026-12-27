@@ -67,6 +67,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0046](0046-progressive-display.md) | Progressive display | Accepted |
 | [0047](0047-text-selection.md) | Text selection | Accepted |
 | [0048](0048-the-context-menu.md) | The context menu | Accepted |
+| [0049](0049-saving-a-page.md) | Saving a page | Accepted |
 
 ## Template
 

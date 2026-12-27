@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Saving a page** (ADR 0049): "HTML only", the document as it came, without asking for it again, or "complete", `NAME.html` with a `NAME_files` folder of its style sheets, images and scripts. `Navigator.page_source()`, `PageSession.describe_for_saving()`, `driver.save` and `Downloads.save()`.
 - **The terminal browser and the Wayland window show a page before its images have arrived** (ADR 0046). The first paint waits for the document and its blocking style sheets; images, background images and web fonts fill in as they come, keeping scroll position, focus, typed text and find. `Navigator(progressive=True)` with `changed` and `loaded` events and `navigating`; `Page.resources_arrived`, `Page.pending_sheets`, `Page.set_viewport`; a loader may raise `ResourcePending`. `--dump` and `--screenshot` still wait for everything.
 - **The page driver selects text** (ADR 0047): press and drag, double and triple click, Shift+click, `select_all`, `selected_text`; the selection is drawn in pixel and cell frames.
 - **Select and copy in both browsers:** drag, double and triple click and Ctrl+A in the terminal browser and the Wayland window; Shift+click in the window. Ctrl+C and Ctrl+Shift+C (window) and `y` and Ctrl+Y (terminal) copy the selection when there is one. **Changed:** with a selection, `y` and Ctrl+Shift+C copy it instead of an address.

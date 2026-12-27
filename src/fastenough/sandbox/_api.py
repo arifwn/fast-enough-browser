@@ -363,8 +363,58 @@ _CELLS = _p("cells", Bool(), False, kw=True)
 _POINT = (_p("x", _COORDINATE), _p("y", _COORDINATE))
 _BACKWARDS = _p("backwards", Bool(), False, kw=True)
 
+# A page to save: its text travels as raw bytes, and the engine's own limits
+# (driver/_describe.py) keep the numbers below these.
+_SAVED_TEXT = Str(64 * 1024 * 1024)
+
+
+def _check_saved(result: dict[str, Any]) -> None:
+    files, resources = result["files"], result["resources"]
+    if not files:
+        raise MessageError("a page to save without a document")
+    for file in files:
+        previous = 0
+        for offset, resource, _, _ in file["refs"]:
+            if not previous <= offset <= len(file["text"]) or resource >= len(
+                resources
+            ):
+                raise MessageError("a reference out of place")
+            previous = offset
+    for resource in resources:
+        if resource["file"] is not None and resource["file"] >= len(files):
+            raise MessageError("a sheet without its text")
+
+
+SAVED_PAGE = Obj(
+    {
+        "files": List(
+            Obj(
+                {
+                    "text": _SAVED_TEXT,
+                    "refs": List(
+                        Tup(Int(0, 2**40), Int(0, _MAX_ITEMS), Bool(), _TEXT), 20_000
+                    ),
+                }
+            ),
+            300,
+        ),
+        "resources": List(
+            Obj(
+                {
+                    "url": _URL,
+                    "kind": Choice("file", "sheet"),
+                    "file": Opt(Int(1, 300)),
+                }
+            ),
+            2000,
+        ),
+    },
+    also=_check_saved,
+)
+
 METHODS: dict[str, Method] = {
     "info": Method((), INFO),
+    "describe_for_saving": Method((), SAVED_PAGE),
     "subresources": Method(
         (),
         List(Obj({"url": _URL, "kind": Choice("style", "image", "icon")}), _MAX_ITEMS),

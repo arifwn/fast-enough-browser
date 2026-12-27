@@ -133,6 +133,11 @@ sends.
 
 ### Limits and encoding
 
+`describe_for_saving` (ADR 0049) may answer with 192 MiB of raw bytes, the text
+of the document and its style sheets; at most 300 files, 2000 resources and
+20,000 references, each of which must point at a file and a resource that are
+there, in order.
+
 A message is two lengths (8 bytes), JSON and raw bytes. JSON can take thirty
 times its size in memory, so for messages from the engine it is small and the
 bulk travels as raw bytes, which cost about their own size.

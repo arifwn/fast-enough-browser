@@ -414,6 +414,7 @@ def test_every_public_result_is_plain_data():
         "advance_animations": (100,),
         "context_at": (1, 1),
         "context_url": ("link",),
+        "describe_for_saving": (),
     }
     public = {
         name
