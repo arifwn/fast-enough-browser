@@ -25,6 +25,7 @@ FAMILIES = [
     "Object.prototype",
     "Array",
     "Array.prototype",
+    "JSON",
 ]
 
 
