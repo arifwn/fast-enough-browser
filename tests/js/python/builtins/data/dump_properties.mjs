@@ -20,7 +20,7 @@ const skip = new Set([
 ]);
 const out = {};
 for (const [family, object] of Object.entries(families)) {
-  const rows = {};
+  const rows = Object.create(null); // or "__proto__" would be lost
   for (const key of Reflect.ownKeys(object)) {
     const name = typeof key === "symbol" ? `[${key.description}]` : key;
     if (skip.has(`${family}.${name}`)) continue;

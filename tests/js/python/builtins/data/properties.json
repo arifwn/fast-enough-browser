@@ -822,6 +822,12 @@
    "name": "valueOf",
    "length": 0
   },
+  "__proto__": {
+   "flags": "c",
+   "name": "get __proto__",
+   "length": 0,
+   "accessor": true
+  },
   "toLocaleString": {
    "flags": "wc",
    "name": "toLocaleString",

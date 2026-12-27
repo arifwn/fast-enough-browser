@@ -5,6 +5,9 @@ from __future__ import annotations
 import pytest
 
 from fastenough import js
+from fastenough.js.python.engine import ObjectHandle
+from fastenough.js.python.runtime.descriptors import PropertyDescriptor
+from fastenough.js.python.runtime.objects import JSObject
 
 
 class Script:
@@ -78,3 +81,49 @@ def make():
 @pytest.fixture
 def s():
     return Script()
+
+
+class LoggingObject(JSObject):
+    """An object that records its internal methods, as a Proxy's traps would."""
+
+    __slots__ = ("log",)
+
+    def get_own_property(self, key):
+        self.log.append(("getOwnProperty", key))
+        return (yield JSObject.get_own_property(self, key))
+
+    def has_property(self, key):
+        self.log.append(("has", key))
+        return (yield JSObject.has_property(self, key))
+
+    def get(self, key, receiver):
+        self.log.append(("get", key))
+        return (yield JSObject.get(self, key, receiver))
+
+    def set(self, key, value, receiver):
+        self.log.append(("set", key))
+        return (yield JSObject.set(self, key, value, receiver))
+
+    def define_own_property(self, key, desc):
+        self.log.append(("define", key))
+        return (yield JSObject.define_own_property(self, key, desc))
+
+    def delete(self, key):
+        self.log.append(("delete", key))
+        return (yield JSObject.delete(self, key))
+
+
+@pytest.fixture
+def logging_object():
+    """``make(s, log, **properties)``: a handle of a :class:`LoggingObject`."""
+
+    def make(s, log, properties):
+        realm = s.realm._realm
+        obj = LoggingObject(realm.intrinsics["%Object.prototype%"])
+        obj.log = []
+        for key, value in properties.items():
+            obj.properties[key] = PropertyDescriptor(value, True, True, True)
+        obj.log = log
+        return ObjectHandle(obj, realm)
+
+    return make

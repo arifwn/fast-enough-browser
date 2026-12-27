@@ -21,6 +21,10 @@ FAMILIES = [
     "Math",
     "String",
     "String.prototype",
+    "Object",
+    "Object.prototype",
+    "Array",
+    "Array.prototype",
 ]
 
 
