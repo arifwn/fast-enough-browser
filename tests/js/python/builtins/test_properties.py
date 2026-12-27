@@ -26,6 +26,8 @@ FAMILIES = [
     "Array",
     "Array.prototype",
     "JSON",
+    "Date",
+    "Date.prototype",
 ]
 
 

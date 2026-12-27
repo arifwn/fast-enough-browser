@@ -126,6 +126,23 @@ program.to_dict()  # the ESTree JSON form
 - **Testing:** `tests/js/python/parser/`, test262-parser-tests in `tests/data/test262-parser-tests/`, and `tools/js_test262_parse.py` over a test262 checkout. `tools/bench_js_parse.py` times it: about 0.3 s per MB to lex and 1 s per MB to parse on npm's sources.
 - **Known gaps:** identifier characters come from the regular expression engine's Unicode 17.0.0 tables (`ID_Start`, `ID_Continue`), the same on every Python; `accessor`, decorators and other proposals after ES2025 are not parsed.
 
+## Built-ins
+
+`fastenough.js.python.builtins` has one module per family, each installed into a new realm by its `install(realm)`. Besides what round 1 had, it holds `Boolean`, `Number`, `BigInt`, `Math` (with `f16round`), the URI functions with Annex B's `escape` and `unescape`, `String` (every method except `match`, `matchAll`, `replace`, `replaceAll`, `search` and `split`, which come with `RegExp`), the rest of `Object` and `Array`, `JSON` and `Date`. Each function follows its section of ECMA-262 step by step; one that can run JS is a generator. Names, lengths and attributes are tested against Node's (`tests/js/python/builtins/data/properties.json`).
+
+Loops a script controls reach the driver each turn, through an internal method call or `Agent.charge` (string work, URI coding, JSON), so the step budget and `interrupt()` stop them. Strings are checked against `MAX_STRING_LENGTH` before they are built.
+
+Choices where the specification leaves them open:
+
+- **Numbers:** `toFixed`, `toExponential` and `toPrecision` use integer arithmetic on the exact value of the double. `toString` with another radix is V8's algorithm. `Math`'s transcendental functions give what Python's `math` gives; `Math.random` is a `random.Random` per realm, seeded from `os.urandom`.
+- **Strings:** case conversion is `str.lower` and `str.upper` on code points (Unicode's full default mapping), `normalize` is `unicodedata`'s. `localeCompare` compares the code points of the NFD forms, so canonically equivalent strings are equal. Without `Intl`, the `toLocale...` methods of every type give what the plain ones do.
+- **`join` and `toLocaleString` of an array already being joined** give `""`, as V8 does, where the specification would recurse until the stack is full.
+- **Sorting** is a stable bottom-up merge sort that calls the comparator through the driver, so an inconsistent comparator still ends. Without a comparator and with primitives only, Python sorts their strings.
+- **Deep data:** nothing recurses on the Python stack. `flat` gives a `RangeError` when its stack is as deep as `Limits.call_depth` (an array holding itself), and `JSON.stringify` and a reviver beyond `builtins.json.MAX_DEPTH` (200,000 levels). `JSON.parse` has no limit of its own.
+- **`Date`:** local time comes from `time.localtime`. A local time that is skipped or repeated uses the offset from before the transition. `toString` writes the host's zone abbreviation (`EST`) where V8 writes a long name. `getTimezoneOffset` is in whole minutes, as in V8. `Date.parse` takes the specification's format, what `toString`, `toUTCString` and `toISOString` write, and the common forms with a month name or slashed numbers; it is stricter than V8 with anything else (`"Jan 2"`, `"12"`), and ignores strings over 200 characters.
+
+Known gaps: `Function()` (needs evaluation), `Intl`, what ES2026 adds (`Math.sumPrecise`, `JSON.rawJSON`, the reviver's source context, `Array.fromAsync`). On CPython 3.11 to 3.13 case conversion and `normalize` use an older Unicode than the parser's 17.0.0 tables. Single calls into C (case conversion, `sorted`, `str.find`) on huge inputs cannot be stopped while they run.
+
 ## Security rules
 
 From [ADR 0021](../adr/0021-sandboxed-engine-process.md). They hold with and without the sandbox, for every engine:
