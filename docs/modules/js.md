@@ -124,7 +124,7 @@ program.to_dict()  # the ESTree JSON form
 - **Depth:** the parser recurses, so `MAX_NESTING_DEPTH` (100) limits nested expressions, statements, patterns, parameter defaults, computed keys, classes and `new`. A level costs at most 7 Python frames on CPython 3.11, leaving room under the default recursion limit; `sys.setrecursionlimit` is never called. Long chains (`a=b=c`, `x?y:...`, `else if`, operators, labels) are loops. The deepest file in npm's sources reaches 24.
 - **Early errors** are reported while parsing (`parser.py`, with scope and context state in `scopes.py`): strict mode (`with`, legacy octal, `delete identifier`, `eval` and `arguments`, reserved words, duplicate parameters), redeclarations with Annex B.3's exceptions, labels, `break`, `continue`, `return`, `new.target`, `super`, class members and private names, `yield` and `await` in parameters, `arguments` in field initializers and static blocks, module export names, and invalid assignment targets and patterns.
 - **Testing:** `tests/js/python/parser/`, test262-parser-tests in `tests/data/test262-parser-tests/`, and `tools/js_test262_parse.py` over a test262 checkout. `tools/bench_js_parse.py` times it: about 0.3 s per MB to lex and 1 s per MB to parse on npm's sources.
-- **Known gaps:** identifier characters come from the running Python's `unicodedata`, so Python 3.11 knows an older Unicode; `accessor`, decorators and other proposals after ES2025 are not parsed.
+- **Known gaps:** identifier characters come from the regular expression engine's Unicode 17.0.0 tables (`ID_Start`, `ID_Continue`), the same on every Python; `accessor`, decorators and other proposals after ES2025 are not parsed.
 
 ## Security rules
 

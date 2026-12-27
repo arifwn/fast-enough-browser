@@ -16,10 +16,12 @@ parser rejects it where the code is strict.
 
 from __future__ import annotations
 
+import functools
 import re
-import unicodedata
 
 from fastenough.js.python.parser.errors import JSSyntaxError, SourceLines
+from fastenough.js.python.regexp import unicode_data
+from fastenough.js.python.regexp.charset import CharSet
 
 __all__ = ["Lexer", "Token", "is_id_continue", "is_id_start"]
 
@@ -75,32 +77,29 @@ _SIMPLE_ESCAPES = {
 }
 _REGEXP_FLAGS = "dgimsuvy"
 
-# Other_ID_Start and Other_ID_Continue (PropList.txt).
-_OTHER_ID_START = frozenset("\u1885\u1886\u2118\u212e\u309b\u309c")
-_OTHER_ID_CONTINUE = frozenset(
-    "\xb7\u0387\u1369\u136a\u136b\u136c\u136d\u136e\u136f\u1370\u1371\u19da"
-    "\u200c\u200d\u30fb\uff65"
-)
+
+@functools.cache
+def _identifier_sets() -> tuple[CharSet, CharSet]:
+    """ID_Start and ID_Continue from the Unicode 17.0.0 tables the regular
+    expression engine ships (loaded on the first non-ASCII identifier, so
+    that the parser does not depend on the running Python's ``unicodedata``).
+    """
+    return (
+        unicode_data.binary_property("ID_Start"),
+        unicode_data.binary_property("ID_Continue"),
+    )
 
 
 def is_id_start(code_point: int) -> bool:
-    """Whether a code point has the ID_Start property.
-
-    Derived from ``unicodedata`` for now (round 2 can swap in the generated
-    table). Of the letters, only U+2E2F is Pattern_Syntax.
-    """
-    char = chr(code_point)
-    if char in _OTHER_ID_START:
-        return True
-    category = unicodedata.category(char)
-    return category in ("Lu", "Ll", "Lt", "Lm", "Lo", "Nl") and code_point != 0x2E2F
+    """Whether a code point has the ID_Start property (Unicode 17.0.0)."""
+    return code_point in _identifier_sets()[0]
 
 
 def is_id_continue(code_point: int) -> bool:
-    """Whether a code point has ID_Continue, or is ZWNJ or ZWJ."""
-    if is_id_start(code_point) or chr(code_point) in _OTHER_ID_CONTINUE:
-        return True
-    return unicodedata.category(chr(code_point)) in ("Mn", "Mc", "Nd", "Pc")
+    """Whether a code point has ID_Continue (Unicode 17.0.0, which includes
+    ZWNJ and ZWJ).
+    """
+    return code_point in _identifier_sets()[1]
 
 
 def _units(code_point: int) -> str:

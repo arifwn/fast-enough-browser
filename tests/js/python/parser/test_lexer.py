@@ -364,3 +364,23 @@ def test_error_positions(source, line, column):
 def test_offsets_count_code_units():
     first, second = tokens("'\U0001f600' x")
     assert (first.start, first.end, second.start) == (0, 4, 5)
+
+
+@pytest.mark.parametrize(
+    ("code_point", "start", "part"),
+    [
+        (0x1C89, True, True),  # CYRILLIC CAPITAL LETTER TJE, new in Unicode 16.0
+        (0x2E2F, False, False),  # VERTICAL TILDE: a letter, but Pattern_Syntax
+        (0x1885, True, True),  # Other_ID_Start
+        (0x00B7, False, True),  # Other_ID_Continue
+        (0x200C, False, True),  # ZWNJ
+        (0x0660, False, True),  # ARABIC-INDIC DIGIT ZERO
+        (0x2118, True, True),  # Other_ID_Start
+    ],
+)
+def test_identifier_tables_are_unicode_17(code_point, start, part):
+    """The lexer reads the shipped Unicode 17.0.0 tables, not ``unicodedata``,
+    so that every supported Python gives the same answers.
+    """
+    assert is_id_start(code_point) is start
+    assert is_id_continue(code_point) is part

@@ -213,6 +213,18 @@ class Agent:
             raise self._abort.with_traceback(None)
         self._schedule_check()
 
+    def charge(self, steps: int) -> None:
+        """Count ``steps`` of work done outside the driver loop against the
+        run's budget, such as the regular expression matcher's backtracking
+        (its ``budget`` protocol).
+
+        Raises ``Terminated`` (a ``BaseException``) as the step check would.
+        Call it only inside a run.
+        """
+        self._steps += steps
+        if self._steps >= self._check_at:
+            self._check(None)
+
     def interrupt(self) -> None:
         """Stop the run in progress, or else the next one. Any thread."""
         self._interrupted = True

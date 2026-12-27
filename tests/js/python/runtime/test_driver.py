@@ -632,3 +632,35 @@ def test_deep_recursion_on_python_3_11():
     )
     assert (result.returncode, result.stderr) == (0, "")
     assert result.stdout.split() == ["100000.0", "Terminated"]
+
+
+def test_regexp_backtracking_is_charged_to_the_run():
+    """``Agent.charge`` is the regexp matcher's budget: a catastrophic pattern
+    ends the run as ``Terminated``, and a JS-style catch around it never runs.
+    """
+    from fastenough.js.python.regexp import compile_pattern
+
+    engine = Engine(steps=200_000)
+    pattern = compile_pattern("(a+)+$", "")
+    caught = []
+
+    def body():
+        try:
+            pattern.exec("a" * 40 + "b", 0, budget=surrounding.local.agent)
+        except JSThrow as thrown:
+            caught.append(thrown)
+        return Undefined
+        yield  # a generator, as every engine function is
+
+    with pytest.raises(Terminated):
+        engine.run(body())
+    assert not caught
+    assert engine.is_clean()
+    assert engine.agent._steps > 200_000
+    # The agent runs again, with a fresh budget.
+    assert engine.run(_value(1.0)) == 1.0
+
+
+def _value(value):
+    return value
+    yield
