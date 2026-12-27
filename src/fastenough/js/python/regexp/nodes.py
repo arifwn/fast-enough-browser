@@ -176,7 +176,9 @@ class Backreference(Node):
 
     __slots__ = ("indices", "name", "offset")
 
-    def __init__(self, indices: list[int], name: str | None, offset: int) -> None:
+    def __init__(
+        self, indices: list[int] | tuple[int, ...], name: str | None, offset: int
+    ) -> None:
         self.indices = indices
         self.name = name
         self.offset = offset

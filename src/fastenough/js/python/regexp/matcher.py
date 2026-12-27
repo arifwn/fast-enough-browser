@@ -21,7 +21,9 @@ returns to. Each entry is its values followed by its tag, in one flat list:
 A step is one instruction executed, one backtracking entry popped, or one
 character taken by a single-character repeat (a sixteenth of one for text
 compared or skipped all at once). ``budget.charge`` is called with the steps
-done at least every ``CHARGE_EVERY`` of them and once when a call ends.
+done at least every ``CHARGE_EVERY`` of them and once when a call ends. A
+backreference compared character by character (with ``i``) and the characters
+read for a class with strings cost a step each.
 """
 
 from __future__ import annotations
@@ -104,7 +106,7 @@ class Machine:
         self.budget = budget
         self.registers: list = [None] * program.registers
         self.stack: list = []
-        self.steps = 0
+        self.steps = 1  # every call costs something, so every call charges
 
     def count(self, steps: int) -> None:
         self.steps += steps
@@ -173,7 +175,9 @@ class Machine:
                 taken = 0
                 limit = pos if minimum == 0 else -1
                 while taken < wanted:
-                    batch = min(wanted, taken + CHARGE_EVERY) - taken
+                    batch = wanted - taken
+                    if batch > CHARGE_EVERY:  # noqa: PLR1730 (hot, no call)
+                        batch = CHARGE_EVERY
                     done = 0
                     if point:
                         while done < batch:
@@ -195,13 +199,15 @@ class Machine:
                                 limit = pos
                     else:
                         if backward:
-                            end = max(0, pos - batch)
+                            end = pos - batch if pos > batch else 0
                             at = pos
                             while at > end and test[subject[at - 1]]:
                                 at -= 1
                             done = pos - at
                         else:
-                            end = min(length, pos + batch)
+                            end = pos + batch
+                            if end > length:  # noqa: PLR1730 (hot, no call)
+                                end = length
                             at = pos
                             while at < end and test[subject[at]]:
                                 at += 1
@@ -270,6 +276,7 @@ class Machine:
                     if registers[capture] is not None:
                         stack += (registers[capture], capture, RESTORE)
                         registers[capture] = None
+                steps += (end - first) >> 4
                 pc += 1
                 continue
             elif op == AGAIN:
@@ -326,6 +333,7 @@ class Machine:
                 height = looks.pop()
                 _, negate, after, first, end = code[stack[height - 2]]
                 captures = registers[first:end]
+                steps += (end - first) >> 4
                 steps += self._unwind(height)
                 pos = stack[height - 3]
                 del stack[height - 3 :]
@@ -338,14 +346,15 @@ class Machine:
                     pc = after
                     continue
             elif op == BACKREFERENCE:
-                end = self._backreference(instruction, pos)
+                end, cost = self._backreference(instruction, pos)
+                steps += cost
                 if end >= 0:
-                    steps += abs(end - pos) >> 4
                     pos = end
                     pc += 1
                     continue
             elif op == STRINGS:
-                ends = self._strings(instruction, pos)
+                ends, read = self._strings(instruction, pos)
+                steps += read
                 if ends:
                     pc += 1
                     for end in reversed(ends[1:]):
@@ -442,25 +451,28 @@ class Machine:
                 del stack[-3:]
         return dropped
 
-    def _backreference(self, instruction: tuple, pos: int) -> int:
-        """BackreferenceMatcher: the new position, or -1 on failure."""
+    def _backreference(self, instruction: tuple, pos: int) -> tuple[int, int]:
+        """BackreferenceMatcher: the new position or -1, and the steps it cost."""
         _, groups, mapping, backward, code_points = instruction
+        looked = 0  # many groups can share a name
         for group in groups:
             capture = self.registers[group]
             if capture is not None:
                 break
+            looked += 1
         else:
-            return pos
+            return pos, looked >> 4
         subject = self.subject
         start, stop = capture
         size = stop - start
         end = pos - size if backward else pos + size
         if end < 0 or end > len(subject):
-            return -1
+            return -1, looked >> 4
         low = min(pos, end)
         if mapping is None:
             if not subject.startswith(subject[start:stop], low):
-                return -1
+                return -1, (looked + size) >> 4
+            cost = (looked + size) >> 4
         else:
             # One character at a time, so that a long reference that differs
             # early does not cost its whole length.
@@ -476,15 +488,20 @@ class Machine:
                     one = ord(first)
                     other = ord(second)
                     if mapping.get(one, one) != mapping.get(other, other):
-                        return -1
+                        return -1, offset + (looked >> 4)
                 offset += 2 if first > "\uffff" else 1
+            cost = size + (looked >> 4)  # a Python loop: a step for each
         # With u or v the input is code points: no match splits a pair.
         if code_points and is_pair_at(subject, end - 1):
-            return -1
-        return end
+            return -1, cost
+        return end, cost
 
-    def _strings(self, instruction: tuple, pos: int) -> list[int]:
-        """Where a class with strings can end, in the order to try them."""
+    def _strings(self, instruction: tuple, pos: int) -> tuple[list[int], int]:
+        """Where a class with strings can end, in the order to try them.
+
+        Also return the steps it cost: one for each character read, and a
+        sixteenth for each compared.
+        """
         _, by_length, lengths, test, empty, mapping, backward = instruction
         subject = self.subject
         longest = max(lengths[0] if lengths else 1, 1)
@@ -502,8 +519,10 @@ class Machine:
             codes.append(code if mapping is None else mapping.get(code, code))
             ends.append(at)
         found = []
+        cost = len(codes)
         for size in lengths:
             if size <= len(codes):
+                cost += size >> 4
                 string = codes[:size]
                 if backward:
                     string.reverse()
@@ -519,7 +538,7 @@ class Machine:
                 found.append(ends[0])
         if empty:
             found.append(pos)
-        return found
+        return found, cost
 
 
 _NEWLINES = frozenset("\n\r\u2028\u2029")

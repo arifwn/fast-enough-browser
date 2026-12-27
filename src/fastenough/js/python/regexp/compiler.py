@@ -99,9 +99,12 @@ class _State:
 
 def compile_program(parsed: ParsedPattern, flags: Flags) -> Program:
     """CompilePattern (sec-compilepattern)."""
-    compiler = _Compiler(flags, parsed.group_count)
+    compiler = _Compiler(parsed.group_count)
     state = _State(
-        Matching(flags, flags.ignore_case), flags.multiline, flags.dot_all, False
+        Matching(flags.ignore_case, flags.either_unicode, flags.unicode_sets),
+        flags.multiline,
+        flags.dot_all,
+        False,
     )
     run(compiler.compile(parsed.root, state))
     compiler.code.append((MATCH,))
@@ -125,8 +128,7 @@ def _is_inert(node: Node) -> bool:
 
 
 class _Compiler:
-    def __init__(self, flags: Flags, group_count: int) -> None:
-        self.flags = flags
+    def __init__(self, group_count: int) -> None:
         self.code: list[tuple] = []
         self.group_count = group_count
         # Captures 0..n, then the start of each open group.
@@ -153,7 +155,7 @@ class _Compiler:
             dot_all = False
         elif "s" in node.add:
             dot_all = True
-        matching = Matching(self.flags, ignore_case)
+        matching = Matching(ignore_case, state.matching.unicode, state.matching.sets)
         return _State(matching, multiline, dot_all, state.backward)
 
     def literal(self, node: Node, state: _State) -> str | None:

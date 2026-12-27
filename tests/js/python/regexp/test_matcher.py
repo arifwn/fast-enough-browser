@@ -118,13 +118,21 @@ def test_group_names_are_engine_strings() -> None:
 
 
 @pytest.mark.parametrize(
-    "pattern",
-    ["(a|b)*c", "(?:a|b)*c", "(a)*?c", "(?:(a)|b)+c", "((?=a)a)*c", "(?:(?<=a|b).)*c"],
+    ("pattern", "matches"),
+    [
+        ("(a|b)*c", True),
+        ("(?:a|b)*c", True),
+        ("(a)*?c", True),
+        ("(?:(a)|b)+c", True),
+        ("((?=a)a)*c", True),
+        ("(?:(?<=a|b).)*c", False),  # nothing is before the first character
+    ],
 )
 @pytest.mark.slow
-def test_long_subject_needs_no_recursion(pattern: str) -> None:
+def test_long_subject_needs_no_recursion(pattern: str, matches: bool) -> None:
     subject = "a" * 100_000 + "c"
     match = compile_pattern(pattern, "").match(subject, 0)
+    assert (match is not None) is matches
     assert match is None or match.end == len(subject)
 
 

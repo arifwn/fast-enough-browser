@@ -113,3 +113,22 @@ def test_huge_digit_runs() -> None:
     validate_pattern("\\" + "9" * 10_000, "")
     with pytest.raises(RegExpSyntaxError):
         validate_pattern("\\" + "9" * 10_000, "u")
+
+
+@pytest.mark.parametrize(
+    ("pattern", "valid"),
+    [
+        ("(?:(?<a>x)|y)|(?<a>z)", True),
+        ("(?<a>x)|(?:y|(?<a>z))", True),
+        ("(?:(?<a>x)|(?<a>y))(?<a>z)", False),
+        ("(?:(?<a>x)|y)(?:z|(?<a>w))", False),
+        ("(?<a>x(?<a>y)|z)", False),
+        ("(?:q|(?<a>x))|(?:(?<a>y)|(?<a>z))", True),
+    ],
+)
+def test_duplicate_names(pattern: str, valid: bool) -> None:
+    assert _valid(pattern, "") is valid
+
+
+def test_many_groups_of_one_name_are_checked_quickly() -> None:
+    validate_pattern("|".join(["(?<a>x)\\k<a>"] * 10_000), "")

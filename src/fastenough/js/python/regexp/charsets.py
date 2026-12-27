@@ -7,6 +7,7 @@ otherwise.
 from __future__ import annotations
 
 from collections.abc import Callable, Generator
+from functools import lru_cache
 
 from fastenough.js.python.regexp import unicode_data
 from fastenough.js.python.regexp.charset import CharSet
@@ -20,8 +21,7 @@ from fastenough.js.python.regexp.nodes import (
     SetOperation,
     Strings,
 )
-from fastenough.js.python.regexp.parser import Flags
-from fastenough.js.python.regexp.properties import property_set
+from fastenough.js.python.regexp.properties import PropertyRef, property_set
 from fastenough.js.python.regexp.trampoline import run
 
 __all__ = [
@@ -69,10 +69,10 @@ class Matching:
 
     __slots__ = ("ignore_case", "sets", "unicode")
 
-    def __init__(self, flags: Flags, ignore_case: bool) -> None:
+    def __init__(self, ignore_case: bool, unicode: bool, sets: bool) -> None:
         self.ignore_case = ignore_case
-        self.unicode = flags.either_unicode
-        self.sets = flags.unicode_sets
+        self.unicode = unicode
+        self.sets = sets
 
 
 def canonicalizer(matching: Matching) -> tuple[dict[int, int], dict]:
@@ -157,24 +157,43 @@ def _spaces() -> CharSet:
 
 def _escape(node: ClassEscape | Property, matching: Matching) -> SetResult:
     """CompileToCharSet of CharacterClassEscape."""
+    what = node.kind if isinstance(node, ClassEscape) else node.ref
+    return _escape_set(
+        what, node.negate, matching.ignore_case, matching.unicode, matching.sets
+    )
+
+
+@lru_cache(maxsize=256)
+def _escape_set(
+    what: str | PropertyRef,
+    negate: bool,
+    ignore_case: bool,
+    unicode: bool,
+    sets: bool,
+) -> SetResult:
+    """``_escape``, remembered: a pattern may repeat one escape many times.
+
+    ``what`` is the letter of a class escape or the property of ``\\p``.
+    """
+    matching = Matching(ignore_case, unicode, sets)
     strings = _NONE
-    if isinstance(node, ClassEscape):
-        if node.kind == "d":
-            charset = CharSet([(0x30, 0x39)])
-        elif node.kind == "s":
-            charset = _spaces()
-        else:
-            word = CharSet((c, c) for c in word_characters(matching))
-            charset, strings = _maybe_fold((word, _NONE), matching)
+    if what == "d":
+        charset = CharSet([(0x30, 0x39)])
+    elif what == "s":
+        charset = _spaces()
+    elif what == "w":
+        word = CharSet((c, c) for c in word_characters(matching))
+        charset, strings = _maybe_fold((word, _NONE), matching)
     else:
-        if node.ref[0] == "strings":
-            found = unicode_data.string_property(node.ref[1])
+        assert isinstance(what, tuple)
+        if what[0] == "strings":
+            found = unicode_data.string_property(what[1])
             charset = CharSet((s[0], s[0]) for s in found if len(s) == 1)
             strings = frozenset(s for s in found if len(s) != 1)
         else:
-            charset = property_set(node.ref)
+            charset = property_set(what)
         charset, strings = _maybe_fold((charset, strings), matching)
-    if node.negate:
+    if negate:
         return complement(charset, matching), _NONE
     return charset, strings
 

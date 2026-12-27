@@ -23,6 +23,8 @@ from fastenough.js.python.regexp.parser import parse, parse_flags
 
 __all__ = ["Match", "Pattern", "compile_pattern"]
 
+_SKIP_CHUNK = 16 * 1024
+
 
 class Match:
     """A successful match; all offsets are code units.
@@ -102,11 +104,9 @@ class Pattern:
             if first is not None and not self._sticky:
                 # No script can tell: a match can only start where the first
                 # instruction succeeds.
-                found = self._skip(first, subject, index)
-                if found < 0:
+                index = self._skip(first, machine, index)
+                if index < 0:
                     break
-                machine.count((found - index) >> 4)
-                index = found
             end = machine.attempt(index)
             if end >= 0:
                 machine.finish()
@@ -126,26 +126,36 @@ class Pattern:
             return index - 1
         return index
 
-    def _skip(self, first: tuple, subject: str, index: int) -> int:
-        """The next position from ``index`` where ``first`` can succeed, or -1."""
+    def _skip(self, first: tuple, machine: Machine, index: int) -> int:
+        """The next position from ``index`` where ``first`` can succeed, or -1.
+
+        A position skipped costs a sixteenth of a step.
+        """
         op = first[0]
-        if op == LITERAL:
-            return subject.find(first[1], index)
+        subject = machine.subject
+        length = len(subject)
         if op == LINE_START:
             return index if index == 0 else -1
+        if op == LITERAL:
+            found = subject.find(first[1], index)
+            machine.count(((length if found < 0 else found) - index) >> 4)
+            return found
         test = first[1]
-        length = len(subject)
-        if op in (CHAR, REPEAT_CHAR):
-            while index < length:
-                if test[subject[index]]:
-                    return index
-                index += 1
-        else:
-            while index < length:
-                char = code_point_at(subject, index)
-                if test[char]:
-                    return index
-                index += 2 if char > "\uffff" else 1
+        while index < length:
+            start = index
+            end = min(length, index + _SKIP_CHUNK)
+            if op in (CHAR, REPEAT_CHAR):
+                while index < end and not test[subject[index]]:
+                    index += 1
+            else:
+                while index < end:
+                    char = code_point_at(subject, index)
+                    if test[char]:
+                        break
+                    index += 2 if char > "\uffff" else 1
+            machine.count((index - start) >> 4)
+            if index < end:
+                return index
         return -1
 
     def _result(self, machine: Machine, start: int, end: int) -> Match:

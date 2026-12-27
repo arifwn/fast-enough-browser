@@ -187,7 +187,8 @@ class _Parser:
         self.disjunctions = 0
         # (Disjunction, alternative) pairs enclosing the current position.
         self.path: list[tuple[int, int]] = []
-        self.names: dict[str, list[tuple[int, tuple[tuple[int, int], ...]]]] = {}
+        self.names: dict[str, list[int]] = {}
+        self.name_trees: dict[str, dict] = {}
         self.named_references: list[Backreference] = []
 
     # Helpers
@@ -231,16 +232,12 @@ class _Parser:
         root = yield self.disjunction()
         if self.pos < len(self.source):
             raise self.error("unmatched ')'")
+        names = {name: tuple(groups) for name, groups in self.names.items()}
         for reference in self.named_references:
-            groups = self.names.get(reference.name)
-            if not groups:
+            if reference.name not in names:
                 raise self.error("no group has this name", reference.offset)
-            reference.indices = [index for index, _ in groups]
-        names = tuple(
-            (name, tuple(index for index, _ in groups))
-            for name, groups in self.names.items()
-        )
-        return ParsedPattern(root, self.group_count, names)
+            reference.indices = names[reference.name]  # shared, not copied
+        return ParsedPattern(root, self.group_count, tuple(names.items()))
 
     def disjunction(self) -> Generator[Generator, Node, Node]:
         self.disjunctions += 1
@@ -468,18 +465,27 @@ class _Parser:
         return to_code_units("".join(name))
 
     def add_name(self, name: str, index: int, offset: int) -> None:
-        """Record a GroupSpecifier; the same name needs MightBothParticipate false."""
-        path = tuple(self.path)
-        others = self.names.setdefault(name, [])
-        for _, other in others:
-            for (first, mine), (second, theirs) in zip(path, other, strict=False):
-                if first != second:
-                    raise self.error("duplicate group name", offset)
-                if mine != theirs:
-                    break
-            else:
+        """Record a GroupSpecifier; the same name needs MightBothParticipate false.
+
+        The paths of the groups of one name form a tree, ``{disjunction:
+        {alternative: tree}}``, so that each new group is checked against all
+        the others in one walk. Two of them cannot both participate only if
+        their paths first differ in the alternative of one disjunction.
+        """
+        groups = self.names.setdefault(name, [])
+        tree = self.name_trees.setdefault(name, {})
+        fresh = not groups
+        for disjunction, alternative in self.path:
+            if not fresh and disjunction not in tree:
+                # A group ends here, or one is in another disjunction of
+                # this same alternative.
                 raise self.error("duplicate group name", offset)
-        others.append((index, path))
+            alternatives = tree.setdefault(disjunction, {})
+            fresh = alternative not in alternatives
+            tree = alternatives.setdefault(alternative, {})
+        if not fresh:
+            raise self.error("duplicate group name", offset)
+        groups.append(index)
 
     # Escapes
 
