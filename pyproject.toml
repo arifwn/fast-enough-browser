@@ -46,6 +46,9 @@ terminal = "fastenough.ui.shells.terminal"
 wayland = "fastenough.ui.shells.wayland"
 windows = "fastenough.ui.shells.windows"
 
+[project.entry-points."fastenough.js_engines"]
+python = "fastenough.js.python:create_engine"
+
 [tool.setuptools.dynamic]
 version = {attr = "fastenough.__version__"}
 
@@ -54,7 +57,7 @@ where = ["src"]
 include = ["fastenough*"]
 
 [tool.setuptools.package-data]
-fastenough = ["py.typed", "css/data/default_css/*.css", "renderer/fonts/data/*.bdf.gz", "net/data/*.gz", "ui/wayland/data/*.gz", "ui/wayland/data/*.html"]
+fastenough = ["py.typed", "css/data/default_css/*.css", "renderer/fonts/data/*.bdf.gz", "net/data/*.gz", "ui/wayland/data/*.gz", "ui/wayland/data/*.html", "js/python/regexp/data/*.gz"]
 
 [dependency-groups]
 test = ["pytest==9.2.0", "pytest-xdist==3.9.0"]

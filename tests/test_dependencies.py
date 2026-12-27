@@ -21,6 +21,11 @@ CORE_MODULES = [
     "fastenough.css.selectors",
     "fastenough.css.tokenizer",
     "fastenough.dom",
+    "fastenough.js",
+    "fastenough.js.api",
+    "fastenough.js.python",
+    "fastenough.js.python.parser",
+    "fastenough.js.python.regexp",
     "fastenough.net",
     "fastenough.renderer",
     "fastenough.sandbox",
@@ -48,10 +53,19 @@ ALLOWED_IMPORTS = {
     "utils": set(),
     "css": {"utils"},
     "dom": {"css", "utils"},
+    "js": {"utils"},
     "net": {"utils"},
     "renderer": {"css", "dom", "utils"},
     "sandbox": {"css", "dom", "driver", "js", "renderer", "utils", "webapi"},
     "browser": {"ui"},
+}
+
+# `js` subpackages, by full module name (ADR 0040): `js.api` sees only `utils`,
+# engines see `js.api`, and nothing but `js/__main__.py` imports `js.node`.
+JS_IMPORTS = {
+    "api": {"fastenough.utils", "fastenough.js.api"},
+    "python": {"fastenough.utils", "fastenough.js.api", "fastenough.js.python"},
+    "node": {"fastenough.utils", "fastenough.js.api", "fastenough.net"},
 }
 
 # `driver` has two halves in two processes (ADR 0043), each with its own list.
@@ -116,6 +130,60 @@ def _fastenough_imports(path):
             if parts[0] == "fastenough" and len(parts) > 1:
                 found.add(parts[1])
     return found
+
+
+def _fastenough_module_imports(path, package):
+    """Full names of the fastenough modules a source file imports.
+
+    Relative imports are resolved against ``package``, the file's own package.
+    """
+    found = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                base = package.split(".")[: len(package.split(".")) - node.level + 1]
+                names = [".".join(base + ([node.module] if node.module else []))]
+            else:
+                names = [node.module] if node.module else []
+        else:
+            continue
+        found.update(name for name in names if name.startswith("fastenough."))
+    return found
+
+
+def _within(name, allowed):
+    return any(name == root or name.startswith(root + ".") for root in allowed)
+
+
+@pytest.mark.parametrize("sub", sorted(JS_IMPORTS))
+def test_js_dependency_direction(sub):
+    root = files("fastenough") / "js" / sub
+    if not root.is_dir():
+        pytest.skip(f"fastenough.js.{sub} does not exist yet")
+    base = Path(str(files("fastenough")))
+    for path in sorted(Path(str(root)).rglob("*.py")):
+        parts = path.relative_to(base).with_suffix("").parts
+        package = ".".join(("fastenough", *parts[:-1]))
+        disallowed = {
+            name
+            for name in _fastenough_module_imports(path, package)
+            if not _within(name, JS_IMPORTS[sub])
+        }
+        assert not disallowed, f"{path} imports {sorted(disallowed)}"
+
+
+def test_importing_js_loads_no_node_runtime():
+    code = (
+        "import sys\n"
+        "import fastenough.js\n"
+        "print('\\n'.join(n for n in sys.modules if n.startswith('fastenough.')))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True
+    )
+    assert not [n for n in result.stdout.split() if n.startswith("fastenough.js.node")]
 
 
 @pytest.mark.parametrize("package", sorted(ALLOWED_IMPORTS))

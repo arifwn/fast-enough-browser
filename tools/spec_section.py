@@ -14,6 +14,9 @@ cached in the system temporary directory, so later calls do not fetch it
 again; pass --refresh to download it anew. Pass --list to print the page's
 anchor ids (optionally filtered by a substring) instead of sections.
 
+ECMA-262 works too (``--page https://tc39.es/ecma262/ sec-touint32``): a
+clause runs from its own heading to the next heading or clause.
+
 A section with no inner headings (for example the HTML Standard's
 ``parsing-main-inbody``) runs to the next heading and can be very long.
 """
@@ -32,6 +35,10 @@ CACHE_DIR = Path(tempfile.gettempdir()) / "fastenough-spec-cache"
 
 _ID = re.compile(r'\bid="?([^"\s>]+)')
 _HEADING = re.compile(r"<h[1-6][\s>]")
+# ECMA-262 wraps each clause in <emu-clause id=...><h1>...</h1>, so its own
+# heading follows the anchor, and the next clause may start before any heading.
+_EMU_SECTION = re.compile(r"<emu-(clause|annex)\b")
+_EMU_END = re.compile(r"<h[1-6][\s>]|<emu-(?:clause|annex)\b")
 
 
 def load_page(source, refresh=False):
@@ -54,10 +61,16 @@ def section_text(page, anchor):
     if match is None:
         return None
     start = page.rfind("<", 0, match.start())
-    end = _HEADING.search(page, match.end())
+    if _EMU_SECTION.match(page, start):
+        own = _HEADING.search(page, match.end())
+        end = _EMU_END.search(page, own.end()) if own else None
+    else:
+        end = _HEADING.search(page, match.end())
     chunk = page[start : end.start() if end else len(page)]
     chunk = re.sub(r"<(script|style)\b.*?</\1>", "", chunk, flags=re.DOTALL)
     chunk = re.sub(r"</(p|li|dt|dd|tr|h\d|pre|div|table)>|<br>", "\n", chunk)
+    chunk = re.sub(r"<(ol|ul)\b[^>]*>", "\n", chunk)
+    chunk = re.sub(r"<sup\b[^>]*>", "^", chunk)
     chunk = re.sub(r"<(td|th)\b[^>]*>", " | ", chunk)
     text = html.unescape(re.sub(r"<[^>]+>", "", chunk))
     text = re.sub(r"[ \t]+", " ", text)
