@@ -16,7 +16,7 @@ from fastenough.utils.url import document_base_url, resolve_url
 
 from ._data_url import parse_data_url
 from ._edit import control_boxes, edit_control, field_index_at, field_rects
-from ._sources import corrected_size
+from ._sources import ImageSources, corrected_size
 from .backends._page_scale import scale_commands
 from .boxes import BlockBox, Box, InlineBox, ReplacedBox, build_box_tree
 from .display_list import (
@@ -652,6 +652,22 @@ class Page:
             for decoder in self._image_decoders
             for mime in decoder.mime_types
         )
+
+    def image_source(self, image: Any, width: float | None = None) -> str | None:
+        """The absolute URL the HTML ``<img>`` element ``image`` shows in the
+        layout at ``width`` (``<picture>`` and ``srcset`` chosen), or ``None``."""
+        width = self.viewport_width if width is None else width
+        media = self.resolver_for_width(width).media
+        sources = ImageSources(media, self._image_types())
+        parent = image.parent_element
+        if (
+            parent is not None
+            and parent.local_name == "picture"
+            and parent.namespace_uri == _HTML_NAMESPACE
+        ):
+            sources.enter_picture(parent)
+        chosen = sources.select(image)
+        return None if chosen is None else self._resolve_image_url(chosen[0], None)
 
     def _resolve_image_url(self, src: str, base: str | None) -> str | None:
         cleaned = src.strip(" \t\n\f\r")

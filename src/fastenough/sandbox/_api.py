@@ -153,6 +153,46 @@ REACTION = Obj(
 )
 
 
+# As the page session cuts them (ADR 0048).
+_CONTEXT_URL = Opt(Str(64 * 1024))
+_CONTEXT_TEXT = Str(4096)
+
+CONTEXT = Obj(
+    {
+        "x": _NUMBER,
+        "y": _NUMBER,
+        "url": _CONTEXT_URL,
+        "frame_url": _CONTEXT_URL,
+        "link": Opt(
+            Obj(
+                {
+                    "url": _CONTEXT_URL,
+                    "scheme": Str(64),
+                    "text": _CONTEXT_TEXT,
+                    "download": Opt(Str(255)),
+                }
+            )
+        ),
+        "image": Opt(
+            Obj({"url": _CONTEXT_URL, "scheme": Str(64), "alt": _CONTEXT_TEXT})
+        ),
+        "on_selection": Bool(),
+        "selected": Int(0, MAX_TEXT),
+        "field": Opt(
+            Obj(
+                {
+                    "cut": Bool(),
+                    "copy": Bool(),
+                    "paste": Bool(),
+                    "select_all": Bool(),
+                }
+            )
+        ),
+        "reaction": REACTION,
+    }
+)
+
+
 def _check_pixels(frame: dict[str, Any]) -> None:
     if frame["width"] * frame["height"] > MAX_PIXELS:
         raise MessageError("a frame that is too large")
@@ -389,6 +429,15 @@ METHODS: dict[str, Method] = {
         ),
         REACTION,
     ),
+    "context_at": Method(
+        (
+            _p("x", Opt(_COORDINATE), None),
+            _p("y", Opt(_COORDINATE), None),
+            _CELLS,
+        ),
+        CONTEXT,
+    ),
+    "context_url": Method((_p("which", Choice("link", "image")),), Opt(_URL)),
     "select_all": Method((), REACTION),
     "clear_selection": Method((), REACTION),
     "selected_text": Method((), _TEXT),

@@ -412,6 +412,8 @@ def test_every_public_result_is_plain_data():
         "selected_text": (),
         "clear_selection": (),
         "advance_animations": (100,),
+        "context_at": (1, 1),
+        "context_url": ("link",),
     }
     public = {
         name
@@ -560,3 +562,126 @@ def test_the_download_attribute(factory, anchor, download):
     if download is not None:
         assert request["target"] is None
         assert page.info()["url"] == URL
+
+
+def _at(page, word, **kwargs):
+    column, row = cell_of(page, word)
+    return checked(page.context_at(column, row, cells=True, **kwargs))
+
+
+CONTEXT_PAGE = (
+    "<p><a href=sub/x>the link</a> <a href=d.bin download='n.bin'>save me</a></p>"
+    "<p><a href='file:///etc/passwd'>local</a></p>"
+    "<p>plain words here</p>"
+    "<p><img src=pic.png alt=cat></p>"
+    "<p><input value=hello> <input type=password value=secret></p>"
+    "<p><input value=frozen readonly></p>"
+)
+
+
+def test_context_of_links_images_and_the_page():
+    page = session(CONTEXT_PAGE)
+    found = _at(page, "the link")
+    assert found["url"] == found["frame_url"] == URL
+    assert found["link"] == {
+        "url": "http://h/dir/sub/x",
+        "scheme": "http",
+        "text": "the link",
+        "download": None,
+    }
+    assert found["image"] is None
+    assert found["field"] is None
+    assert page.context_url("link") == "http://h/dir/sub/x"
+    assert _at(page, "save me")["link"]["download"] == "n.bin"
+    local = _at(page, "local")["link"]
+    assert (local["url"], local["scheme"]) == ("file:///etc/passwd", "file")
+    image = _at(page, "cat")
+    assert image["image"] == {
+        "url": "http://h/dir/pic.png",
+        "scheme": "http",
+        "alt": "cat",
+    }
+    assert image["link"] is None
+    assert page.context_url("image") == "http://h/dir/pic.png"
+    assert page.context_url("link") is None
+    plain_page = _at(page, "plain")
+    assert plain_page["link"] is plain_page["image"] is plain_page["field"] is None
+
+
+def test_context_of_a_picture_and_a_data_url_that_is_cut():
+    data = "data:image/png;base64," + "A" * 70_000
+    page = session(
+        "<picture><source srcset=big.png 1x><img src=small.png alt=pic></picture>"
+        f"<p><img src='{data}' alt=huge></p>"
+    )
+    assert _at(page, "pic")["image"]["url"] == "http://h/dir/big.png"
+    image = _at(page, "huge")["image"]
+    assert image["url"] is None
+    assert image["scheme"] == "data"
+    assert page.context_url("image") == data
+
+
+def test_context_of_a_selection():
+    page = session("<p>plain words here</p><p>other</p>")
+    column, row = cell_of(page, "words")
+    page.pointer_down(column, row, cells=True, count=2)
+    page.pointer_up(column, row, cells=True)
+    found = _at(page, "words")
+    assert found["on_selection"] is True
+    assert found["selected"] == 5
+    other = _at(page, "other")
+    assert other["on_selection"] is False
+    assert page.selected_text() == "words"  # the menu takes nothing away
+
+
+def test_context_of_fields():
+    page = session(CONTEXT_PAGE)
+    found = _at(page, "hello")
+    assert found["field"] == {
+        "cut": False,
+        "copy": False,
+        "paste": True,
+        "select_all": True,
+    }
+    assert found["reaction"]["focus"]["value"] == "hello"
+    page.select_all()
+    again = _at(page, "hello")
+    assert again["field"]["cut"]
+    assert again["field"]["copy"]
+    assert again["on_selection"]
+    assert again["selected"] == 5
+    assert page.selected_text() == "hello"
+    readonly = _at(page, "frozen")
+    assert readonly["field"] == {
+        "cut": False,
+        "copy": False,
+        "paste": False,
+        "select_all": True,
+    }
+
+
+def test_context_of_a_password_gives_nothing_of_it():
+    page = session("<input type=password value=secret>")
+    found = checked(page.context_at(1, 0, cells=True))
+    assert found["field"] is not None
+    page.select_all()
+    found = checked(page.context_at(1, 0, cells=True))
+    assert found["field"] == {
+        "cut": False,
+        "copy": False,
+        "paste": True,
+        "select_all": True,
+    }
+    assert found["selected"] == 0
+    assert "secret" not in json.dumps(plain(found))
+
+
+def test_context_of_the_focused_element():
+    page = session(CONTEXT_PAGE)
+    nothing = checked(page.context_at())
+    assert nothing["link"] is None
+    assert (nothing["x"], nothing["y"]) == (0, 0)
+    page.focus_next()
+    found = checked(page.context_at(cells=True))
+    assert found["link"]["text"] == "the link"
+    assert found["y"] > 0

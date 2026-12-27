@@ -117,6 +117,18 @@ it, but never a password's. Leaving the field ends its selection. A frame draws
 it like the page's; in cells the focused field is reversed already, so the
 selected cells are the ones that are not.
 
+**Context menu** ([ADR 0048](../adr/0048-the-context-menu.md)).
+`context_at(x, y, cells=)` says what a menu offers at a point, or, with no
+point, at the focused element: `x`, `y` (the point, or under the element, in page
+CSS pixels), `url` and `frame_url` (the document's), `link` (`url`, `scheme`,
+`text`, `download`), `image` (`url`, `scheme`, `alt`; `<img>` only, not CSS
+backgrounds), `on_selection`, `selected` (a length), `field` (`cut`, `copy`,
+`paste`, `select_all`) and `reaction`. A text field there takes the focus and,
+outside its selection, the caret; nothing is followed and the page's selection
+stays. A URL over 64 Ki characters is `None`; `context_url("link"|"image")`
+gives the whole of the last one. The front end must judge every URL itself
+(`Navigator.refusal`). No part of a password is in the answer.
+
 **The page never navigates.** A link, a form submission and
 `<meta http-equiv=refresh>` give a request: `method`, `url`, `body`,
 `content_type`, `referrer`, `target`, and `download` for a link with the

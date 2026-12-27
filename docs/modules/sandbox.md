@@ -113,7 +113,11 @@ Every message is checked against one table of types (`_messages.py`,
   a font file only by a number of the index and only once;
 - `info()["url"]` must be the document that was opened (fragments aside), and a
   navigation's `referrer` is replaced with it, so a taken-over engine cannot
-  spoof the address bar or the SameSite context.
+  spoof the address bar or the SameSite context;
+- the same for the `url` of `context_at` (ADR 0048). The other URLs it gives
+  are the page's and are judged by the shell before anything is done with them;
+  it sends at most 64 Ki characters of each, and `context_url` gives the whole
+  one, with the raw-byte budget of `selected_text`.
 
 The first wrong message, an unexpected exit, a call that takes longer than
 `call_timeout` (not counting the time the browser spends answering), a start over

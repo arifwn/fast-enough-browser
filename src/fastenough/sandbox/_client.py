@@ -282,7 +282,7 @@ class EngineProcess:
             method, args = message["method"], message["args"]
             if method == "go_to":
                 self._document += len(args["url"])
-            elif method == "selected_text":
+            elif method in ("selected_text", "context_url"):
                 base = MAX_BLOB
             elif method == "frame_pixels":
                 base += _pixel_bytes(args)

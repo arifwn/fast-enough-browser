@@ -66,6 +66,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0045](0045-scrolling.md) | Scrolling: drawing at the page scale and moving the last frame | Accepted |
 | [0046](0046-progressive-display.md) | Progressive display | Accepted |
 | [0047](0047-text-selection.md) | Text selection | Accepted |
+| [0048](0048-the-context-menu.md) | The context menu | Accepted |
 
 ## Template
 

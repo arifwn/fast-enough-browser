@@ -83,6 +83,10 @@ _TEXT_INPUTS = frozenset(
 # The types ``maxlength`` applies to.
 _MAX_DOWNLOAD_NAME = 255
 _MAX_TARGET = 256
+# The longest URL ``context_at`` sends; ``context_url`` gives a longer one.
+_MAX_CONTEXT_URL = 64 * 1024
+# The longest link text or ``alt`` it sends.
+_MAX_CONTEXT_TEXT = 4096
 _LIMITED = frozenset(["text", "search", "url", "tel", "email", "password"])
 _BUTTONS = frozenset({"submit", "reset", "button", "image"})
 # A press on one of these leaves the page's selection alone.
@@ -133,6 +137,11 @@ def _text_field(element: Any) -> bool:
     if _is_html(element, "textarea"):
         return True
     return _is_html(element, "input") and forms.control_type(element) in _TEXT_INPUTS
+
+
+def _clean(text: str) -> str:
+    """``text`` without lone surrogates, which cannot be sent."""
+    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 def _check_scheme(scheme: str) -> str:
@@ -242,6 +251,8 @@ class PageSession:
         self._query = ""
         self._matches: list[Any] | None = None
         self._current = -1
+        # The full URLs under the point ``context_at`` was last asked about.
+        self._context: dict[str, str] = {}
         self._fragment: str | None = urldefrag(url).fragment if "#" in url else None
         self._restore: tuple[float, float] | None = None
         self._left: dict[str, float] | None = None
@@ -1557,6 +1568,154 @@ class PageSession:
             if name is not None:
                 reaction["hover_download"] = name
         return reaction
+
+    # The context menu (ADR 0048)
+
+    def context_at(
+        self,
+        x: float | None = None,
+        y: float | None = None,
+        *,
+        cells: bool = False,
+    ) -> dict[str, Any]:
+        """What a context menu offers at ``(x, y)``, or, with no point, at the
+        focused element (the Menu key).
+
+        ``x`` and ``y`` of the answer are the point in page CSS pixels, under
+        the focused element when none was given. ``url`` and ``frame_url`` are
+        the document's (there are no frames). ``link`` is ``None`` or its
+        ``url``, ``scheme``, ``text`` and ``download`` (the suggested name, for
+        a link that downloads, else ``None``). ``image`` is ``None`` or the
+        ``url``, ``scheme`` and ``alt`` of an ``<img>``. ``on_selection`` says
+        whether the point is on selected text, ``selected`` how long the
+        selected text is. ``field`` is ``None`` or which of ``cut``, ``copy``,
+        ``paste`` and ``select_all`` apply to the text field there, which takes
+        the focus and, outside its selection, the caret; ``reaction`` says what
+        that changed. A URL longer than 64 Ki characters is ``None`` here:
+        :meth:`context_url` gives it.
+
+        Nothing is followed or activated, and the page's selection stays.
+        """
+        self._settle()
+        self._context = {}
+        cell = None
+        element = self._focus
+        link = image = None
+        if x is None or y is None:
+            rects = [] if element is None else self._index().rects_of(element)
+            if rects:
+                point = (rects[0].x, rects[0].bottom)
+            else:
+                point = (self._scroll_x, self._scroll_y)
+            if element is not None:
+                if element.local_name in ("a", "area") and element.has_attribute(
+                    "href"
+                ):
+                    link = element
+                elif _is_html(element, "img"):
+                    image = element
+            on_selection = self._has_selection()
+        else:
+            cell = (x, y) if cells else None
+            point = self._point(x, y, cells)
+            result, element = self._target_of(*point)
+            if result is not None:
+                link = result.link
+                if _is_html(result.element, "img"):
+                    image = result.element
+            px, py = point
+            on_selection = any(
+                rect.x <= px < rect.right and rect.y <= py < rect.bottom
+                for rect, _, _ in self._selection_rects(Rect(px, py, 1.0, 1.0))
+            )
+        before = (self._focus, self._selection_state())
+        field = None
+        if element is not None and _text_field(element):
+            if self._focusable(element):
+                # A selection is kept when the menu is opened on it.
+                if cell is None and x is None:
+                    pass
+                elif self._focus is not element or not on_selection:
+                    self._set_focus(element, visible=False)
+                    self._press_field(element, *point, cell, 1, False)
+                    self._field_drag = None
+                    on_selection = False
+            field = self._field_edits(element)
+        else:
+            # The point may be on the page's selection, or beside the field's.
+            on_selection = on_selection and not _text_field(self._focus)
+        selected = 0
+        if self._has_selection():
+            selected = len(self.selected_text())
+        url = self._sent_url(self.url)
+        answer: dict[str, Any] = {
+            "x": float(point[0]),
+            "y": float(point[1]),
+            "url": url,
+            "frame_url": url,
+            "link": None,
+            "image": None,
+            "on_selection": on_selection,
+            "selected": selected,
+            "field": field,
+        }
+        if link is not None:
+            target = self._link_url(link)
+            text = " ".join(link.text_content[: 4 * _MAX_CONTEXT_TEXT].split())
+            answer["link"] = {
+                **self._context_target("link", target),
+                "text": _clean(text[:_MAX_CONTEXT_TEXT]),
+                "download": self._download_name(link, target),
+            }
+        if image is not None:
+            source = self._ensure_page().image_source(
+                image, self._field_view()["width"]
+            )
+            if source is not None:
+                alt = image.get_attribute("alt") or ""
+                answer["image"] = {
+                    **self._context_target("image", source),
+                    "alt": _clean(alt[:_MAX_CONTEXT_TEXT]),
+                }
+        reaction = answer["reaction"] = self._reaction(
+            changed=before != (self._focus, self._selection_state())
+        )
+        focus = reaction["focus"]
+        if focus is not None and focus["type"] == "password":
+            focus["value"] = ""  # no part of the answer holds a password
+        return answer
+
+    def context_url(self, which: str) -> str | None:
+        """The whole URL of the ``"link"`` or ``"image"`` that
+        :meth:`context_at` last found, or ``None``."""
+        return self._context.get(which)
+
+    def _sent_url(self, url: str) -> str | None:
+        return None if len(url) > _MAX_CONTEXT_URL else _clean(url)
+
+    def _context_target(self, which: str, url: str) -> dict[str, Any]:
+        url = _clean(url)
+        self._context[which] = url
+        return {
+            "url": self._sent_url(url),
+            "scheme": url.partition(":")[0][:64].lower(),
+        }
+
+    def _field_edits(self, element: Any) -> dict[str, bool]:
+        """Which edits of a text field a menu may offer."""
+        usable = self._focus is element
+        fixed = element.has_attribute("readonly") or forms.is_disabled(element)
+        secret = (
+            element.local_name == "input" and forms.control_type(element) == "password"
+        )
+        start, end = self._field_range(element) if usable else (0, 0)
+        picked = start != end and not secret
+        return {
+            "cut": picked and not fixed,
+            "copy": picked,
+            "paste": usable and not fixed,
+            "select_all": usable and bool(self._editing(element)[0]),
+        }
 
     def key(
         self, name: str, *, shift: bool = False, word: bool = False
