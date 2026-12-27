@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Wayland window's scroll bar no longer covers the page:** the page is laid out beside it, as in Chrome, so what is at the right edge can be read and clicked, and the window can be resized there. `frame_pixels(scrollbar=)`; `Page.set_viewport(scrollbars=)`, `Page.viewport_overflow`.
 - **A HiDPI or fractionally scaled window draws about as fast as an unscaled one** (times its pixels): text is rasterized at the device size instead of drawn small and resampled. A scrolled frame at scale 2 of a long page took 2 to 3 seconds and takes under 0.1.
 - **Scrolling moves the last frame** and paints only the strip that came into view, and the engine process sends only that: a step on a long page takes about 3 to 10 ms of engine time.
+- **Scrolling in the terminal's pixel mode sends only what is new:** the shell takes moved frames from the engine and keeps one image per row of cells, so a one-line step writes about 4 KiB with kitty (was 105) and takes under 0.1 s with sixel (was 0.5). A menu or list no longer hides the whole page, only the rows it covers. The sixel encoder is faster for pictures of many colours.
 - **Pixel mode and sixel in the terminal are faster:** a scrolled step with kitty on a long page took 0.8 s and takes about 0.03, and sixel encoding of a full screen went from 1.2 s to 0.5.
 
 ## [0.9.0] - 2026-12-26

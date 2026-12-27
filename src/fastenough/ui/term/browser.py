@@ -29,6 +29,7 @@ from fastenough.renderer.geometry import Rect
 from fastenough.renderer.grid import TextGrid
 from fastenough.renderer.images import Image
 from fastenough.renderer.terminal_safe import safe_text, safe_url
+from fastenough.utils.frames import apply_moved
 from fastenough.utils.progress import ProgressCancelled, ProgressEvent
 
 from .._context import act, entries
@@ -40,7 +41,7 @@ from ..loop import EventLoop
 from .capabilities import Capabilities
 from .colors import TerminalColors
 from .downloadlist import DownloadList
-from .graphics import PROTOCOLS, Picture, invert, pixel_page
+from .graphics import PROTOCOLS, Picture, crop_cells, invert, pixel_page
 from .input import Event, KeyEvent, Modifiers, MouseEvent, PasteEvent, ResizeEvent
 from .navbar import NavBar, nav_bar
 from .output import MAX_COPY, Frame, Screen, Style, clean_text
@@ -923,15 +924,25 @@ class TerminalBrowser:
     def _render_pixels(self, rows: int, columns: int) -> None:
         cell_width, cell_height = self.abilities.cell_size
         scale = self._scale()
+        # The frame whose pixels are held, so that only what changed comes.
+        previous = self.tab.data
+        base = None if previous is None else previous.get("id")
         frame = self._work(
             self.tab,
             self.page.frame_pixels,
             max(1, int(columns * cell_width / scale)),
             max(1, int(rows * cell_height / scale)),
             scale=scale,
+            base=base,
         )
         if frame is None:
             return
+        if "moved" in frame:
+            pixels = previous["rgba"]
+            if not isinstance(pixels, bytearray):
+                pixels = bytearray(pixels)
+            apply_moved(pixels, frame)
+            frame["rgba"] = pixels
         self.tab.data = frame
         self.tab.notice = ()
         self.tab.top = round(frame["scroll_y"] * scale / cell_height)
@@ -943,16 +954,15 @@ class TerminalBrowser:
             return
         self.tab.pixel_key = key
         self.tab.patches = {}
-        self.tab.pictures = [
-            pixel_page(
-                frame["rgba"],
-                (frame["width"], frame["height"]),
-                self.page_top,
-                0,
-                self.abilities.cell_size,
-                frame["caret"],
-            )
-        ]
+        self.tab.pictures = pixel_page(
+            frame["rgba"],
+            (frame["width"], frame["height"]),
+            self.page_top,
+            0,
+            self.abilities.cell_size,
+            frame["caret"],
+            self.tab.tiles,
+        )
 
     # Animations
 
@@ -1075,7 +1085,8 @@ class TerminalBrowser:
         which stays as it is in the terminal."""
         if not self.tab.pictures:
             return
-        base = self.tab.pictures[0]
+        row, column = self.page_top, 0
+        cell_width, cell_height = self.abilities.cell_size
         width, height = self.tab.data["width"], self.tab.data["height"]
         if self.tab.frame_rgba is None:
             self.tab.frame_rgba = bytearray(self.tab.data["rgba"])
@@ -1091,28 +1102,21 @@ class TerminalBrowser:
                 rgba[at : at + across * 4] = patch["rgba"][
                     line * across * 4 : (line + 1) * across * 4
                 ]
-            # The cells it covers, as the page's picture is laid over cells.
-            left = x * base.columns // width
-            top = y * base.rows // height
-            right = -(-(x + across) * base.columns // width)
-            bottom = -(-(y + down) * base.rows // height)
+            # The cells it covers.
+            left, top = x // cell_width, y // cell_height
+            right = -(-(x + across) // cell_width)
+            bottom = -(-(y + down) // cell_height)
             places.append((left, top, right, bottom))
         for left, top, right, bottom in places:
-            x0 = round(left * width / base.columns)
-            x1 = round(right * width / base.columns)
-            y0 = round(top * height / base.rows)
-            y1 = round(bottom * height / base.rows)
-            crop = b"".join(
-                rgba[(line * width + x0) * 4 : (line * width + x1) * 4]
-                for line in range(y0, y1)
-            )
-            size = (x1 - x0, y1 - y0)
+            x0, y0 = left * cell_width, top * cell_height
+            size = ((right - left) * cell_width, (bottom - top) * cell_height)
+            crop = crop_cells(rgba, (width, height), x0, y0, *size)
             caret = self.tab.data["caret"]
             if caret is not None:
                 crop = invert(crop, size, (caret[0] - x0, caret[1] - y0, *caret[2:]))
             picture = Picture(
-                base.row + top,
-                base.column + left,
+                row + top,
+                column + left,
                 bottom - top,
                 right - left,
                 Image(*size, crop),
@@ -1122,7 +1126,8 @@ class TerminalBrowser:
             # The newest goes last, on top.
             self.tab.patches.pop(picture.place, None)
             self.tab.patches[picture.place] = picture
-        self.tab.pictures = [base, *self.tab.patches.values()]
+        base = [p for p in self.tab.pictures if p.tile]
+        self.tab.pictures = [*base, *self.tab.patches.values()]
 
     # Settings
 

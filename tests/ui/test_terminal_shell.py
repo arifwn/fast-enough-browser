@@ -303,7 +303,8 @@ def test_images_and_pixel_mode(terminal, tmp_path):
     shell.pty.read_until(b"a=p,i=1,c=4,r=2")
     mark = len(shell.pty.data)
     shell.keys("p")
-    shell.pty.read_until(b"a=p,i=2,c=60,r=10", start=mark)
+    # The page as pixels: a picture for each row of cells.
+    shell.pty.read_until(b"a=p,i=2,c=60,r=1,", start=mark)
     shell.wait("a.html", gone=["Picture"])
     shell.keys("p")
     shell.wait("Picture")
@@ -616,7 +617,7 @@ def test_animation_frames_replace_each_other_in_kitty(terminal, tmp_path, make_g
     shell.pty.read_until(b"a=d,d=I,i=1,")
     mark = len(shell.pty.data)
     shell.keys("p")
-    shell.pty.read_until(b"c=60,r=10", start=mark)
+    shell.pty.read_until(b"c=60,r=1,", start=mark)
     time.sleep(1.5)
     shell.pty.read()
     mark = len(shell.pty.data)
@@ -626,7 +627,7 @@ def test_animation_frames_replace_each_other_in_kitty(terminal, tmp_path, make_g
     # Only the cells of the image are sent again: never the page's picture,
     # and nothing is cleared.
     assert re.search(rb"a=p,i=\d+,c=[1-6],r=[1-4]", written), written[:500]
-    assert b"c=60,r=10" not in written
+    assert b"c=60,r=1," not in written
     assert b"\x1b[2J" not in written
     assert b"a=d,d=a," not in written
     assert len(written) < 20_000

@@ -50,6 +50,8 @@ class Tab:
         self.grid: list[list[tuple[str, Style]]] = []
         self.canvas = canvas
         self.pictures: list[Picture] = []
+        # The rows of the last pixel picture by their pixels.
+        self.tiles: dict[bytes, Image] = {}
         self.images: dict[int, Image] = {}
         self.caret: list[int] | None = None
         self.pixel_key: Any = None

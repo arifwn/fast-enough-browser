@@ -185,11 +185,60 @@ def test_enter_typed_before_detection_is_enter(pty):
 
 def test_a_page_as_pixels_carries_its_caret():
     white = bytes((255, 255, 255, 255)) * (8 * 8)
-    page = pixel_page(white, (8, 8), 1, 0, (2, 4), [3, 2, 1, 4])
-    assert (page.row, page.rows, page.columns) == (1, 2, 4)
-    rgba = page.image.rgba
-    black = [i // 4 for i in range(0, len(rgba), 4) if rgba[i] == 0]
-    assert black == [y * 8 + 3 for y in range(2, 6)]
+    top, bottom = pixel_page(white, (8, 8), 1, 0, (2, 4), [3, 2, 1, 4])
+    assert [(p.row, p.rows, p.columns) for p in (top, bottom)] == [
+        (1, 1, 4),
+        (2, 1, 4),
+    ]
+    black = [
+        (row, i // 4 % 8, i // 4 // 8)
+        for row, part in enumerate((top, bottom))
+        for i in range(0, len(part.image.rgba), 4)
+        if part.image.rgba[i] == 0
+    ]
+    assert black == [(0, 3, 2), (0, 3, 3), (1, 3, 0), (1, 3, 1)]
+
+
+def test_a_page_as_pixels_is_not_stretched_over_its_cells():
+    data = bytes(range(3 * 3 * 4))
+    _, bottom = pixel_page(data, (3, 3), 0, 0, (2, 2))
+    assert (bottom.image.width, bottom.image.height) == (4, 2)
+    last = data[24:36] + data[32:36]
+    assert bottom.image.rgba == last * 2
+
+
+def _rows_of(values):
+    """A page one cell wide, with a row of cells of each colour."""
+    return b"".join(bytes((value, value, value, 255)) * (8 * 16) for value in values)
+
+
+def _page(values, held):
+    rgba = _rows_of(values)
+    return pixel_page(rgba, (8, 16 * len(values)), 0, 0, (8, 16), held=held)
+
+
+def test_a_scrolled_row_is_placed_again_in_kitty_without_its_pixels(pty):
+    screen = screen_on(pty, "kitty")
+    held = {}
+    first = drawn(pty, screen, _page([10, 20, 30, 40], held))
+    assert first.count(b"a=t,") == 4
+    assert re.findall(rb",p=(\d+),", first) == [b"1", b"2", b"3", b"4"]
+    second = drawn(pty, screen, _page([20, 30, 40, 50], held))
+    assert second.count(b"a=t,") == 1  # the row that came into view
+    assert second.count(b"a=p,") == 4
+    assert second.count(b"a=d,d=I") == 1  # the row that left
+
+
+@pytest.mark.parametrize("protocol", ["sixel", "iterm2"])
+def test_only_rows_that_changed_are_drawn_again(pty, protocol):
+    screen = screen_on(pty, protocol)
+    start = b"\x1bPq" if protocol == "sixel" else b"\x1b]1337"
+    start = b"\x1bP0;1;0q" if protocol == "sixel" else start
+    held = {}
+    assert drawn(pty, screen, _page([10, 10, 30, 40], held)).count(start) == 4
+    again = drawn(pty, screen, _page([10, 30, 40, 50], held))
+    assert b"\x1b[2J" not in again
+    assert again.count(start) == 3  # the first row looks the same
 
 
 def frame_of(image, *, erase=False, **place):

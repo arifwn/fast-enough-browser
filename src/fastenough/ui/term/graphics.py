@@ -1,5 +1,10 @@
 """Images over the cells of a :class:`~.output.Screen` (ADR 0012, 0017).
 
+A page drawn as pixels is cut into one picture for each row of cells, and a
+row that did not change is the same picture as before, wherever a scroll has
+put it: kitty places the image it holds again without its pixels, and sixel
+and iTerm2 rows are not encoded again, and not written where they stay.
+
 The kitty protocol keeps image data in the terminal: an image is sent once
 under a number, and placed, deleted and placed again as the page moves. Sixel
 and iTerm2 images are only pixels on the cells: whatever writes a cell erases
@@ -17,7 +22,14 @@ from fastenough.renderer.images import Image
 from fastenough.renderer.terminal import encode_iterm2, encode_kitty, encode_sixel
 from fastenough.renderer.terminal.sixel import DEFAULT_MAX_PIXELS
 
-__all__ = ["PROTOCOLS", "Graphics", "Picture", "invert", "pixel_page"]
+__all__ = [
+    "PROTOCOLS",
+    "Graphics",
+    "Picture",
+    "crop_cells",
+    "invert",
+    "pixel_page",
+]
 
 PROTOCOLS = ("kitty", "iterm2", "sixel")
 # Encoded sixel and iTerm2 images kept for redraws.
@@ -41,6 +53,8 @@ class Picture:
     animated: bool = field(default=False, compare=False)
     # It has transparent pixels, so what it replaces must be erased first.
     erase: bool = field(default=False, compare=False)
+    # A row of a page's picture: opaque, and as large as its cells.
+    tile: bool = field(default=False, compare=False)
 
     @property
     def place(self) -> tuple[int, int, int, int]:
@@ -87,25 +101,79 @@ class Picture:
 
 
 def pixel_page(
-    rgba: bytes,
+    rgba: bytes | bytearray,
     size: tuple[int, int],
     row: int,
     column: int,
     cell_size: tuple[int, int],
     caret: Sequence[int] | None = None,
-) -> Picture:
-    """A page drawn as pixels, placed from a cell on: pixel mode (ADR 0012).
+    held: dict[bytes, Image] | None = None,
+) -> list[Picture]:
+    """A page drawn as pixels, placed from a cell on: pixel mode (ADR 0012),
+    one picture for each row of cells.
 
     ``caret`` is ``[x, y, width, height]`` in the pixels of the page: the
     terminal's own cursor cannot go inside an image, so it is drawn into it.
+    ``held`` are the images of the last call by their pixels; a row that is
+    one of them uses it, and it is left holding those of this call.
     """
     width, height = size
-    if caret is not None:
-        rgba = invert(rgba, size, caret)
-    columns = -(-width // cell_size[0])
-    rows = -(-height // cell_size[1])
-    image = Image(width, height, rgba)
-    return Picture(row, column, rows, columns, image, Rect(0, 0, width, height))
+    cell_width, cell_height = cell_size
+    columns = -(-width // cell_width)
+    across = columns * cell_width
+    found: dict[bytes, Image] = {}
+    pictures = []
+    for number in range(-(-height // cell_height)):
+        top = number * cell_height
+        pixels = crop_cells(rgba, size, 0, top, across, cell_height)
+        if caret is not None:
+            x, y, w, h = caret
+            pixels = invert(pixels, (across, cell_height), (x, y - top, w, h))
+        image = found.get(pixels)
+        if image is None:
+            image = held.get(pixels) if held is not None else None
+            if image is None:
+                image = Image(across, cell_height, pixels)
+            found[pixels] = image
+        pictures.append(
+            Picture(
+                row + number,
+                column,
+                1,
+                columns,
+                image,
+                Rect(0, 0, across, cell_height),
+                tile=True,
+            )
+        )
+    if held is not None:
+        held.clear()
+        held.update(found)
+    return pictures
+
+
+def crop_cells(
+    rgba: bytes | bytearray,
+    size: tuple[int, int],
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+) -> bytes:
+    """``width`` by ``height`` pixels of ``rgba`` from ``(x, y)``. Where that
+    runs over the right or the bottom edge the last column or row goes on, so
+    that the result is not stretched over its cells."""
+    stride = size[0] * 4
+    inside = min(width, size[0] - x)
+    rows = []
+    for line in range(y, min(y + height, size[1])):
+        start = line * stride + x * 4
+        part = rgba[start : start + inside * 4]
+        if inside < width:
+            part += part[-4:] * (width - inside)
+        rows.append(part)
+    rows += rows[-1:] * (height - len(rows))
+    return b"".join(rows)
 
 
 def invert(rgba: bytes, size: tuple[int, int], caret: Sequence[int]) -> bytes:
@@ -125,13 +193,17 @@ def invert(rgba: bytes, size: tuple[int, int], caret: Sequence[int]) -> bytes:
 
 
 def _swaps(
-    shown: list[Picture], pictures: list[Picture]
+    shown: list[Picture], pictures: list[Picture], tiles: bool = True
 ) -> tuple[list[Picture], list[Picture]] | None:
-    """What was added and removed, if all of it is animation: new frames over
-    the old ones, which need no clearing."""
+    """What was added and removed, if all of it is new pictures over old ones,
+    which need no clearing: an animation's frames and, with ``tiles``, the
+    rows of a page. (Where pictures are not pixels of the cells, as in kitty,
+    a row that moved would be left at its old place.)"""
     added = [p for p in pictures if p not in shown]
     removed = [p for p in shown if p not in pictures]
-    if not all(p.animated for p in added):
+    if not all(p.animated or (tiles and p.tile) for p in added):
+        return None
+    if not tiles and any(p.tile for p in removed):
         return None
     places = {p.place for p in added}
     if not all(p.place in places for p in removed):
@@ -187,7 +259,7 @@ class Graphics:
         out: list[bytes] = []
         if self.protocol == "kitty":
             if pictures != self.shown or cleared:
-                swaps = None if cleared else _swaps(self.shown, pictures)
+                swaps = None if cleared else _swaps(self.shown, pictures, tiles=False)
                 if swaps is None or not self.shown:
                     out += self._kitty(pictures)
                 else:
@@ -265,6 +337,8 @@ class Graphics:
                     source=picture.source,
                     image_id=number,
                     action="place",
+                    # Rows that look the same are one image, placed for each.
+                    placement_id=picture.row + 1 if picture.tile else None,
                 )
             )
         except ValueError:

@@ -50,6 +50,27 @@ When the rectangles of all that are unknown (a transform, a shape without
 bounds) or add up to more than half the frame, the whole frame is painted, as
 for any other damage.
 
+### The window's scroll bars have strips
+
+A bar lying over the page hid what was under it. `frame_pixels(scrollbar=)`
+takes the whole view; the engine lays the page out and draws it beside the bars
+it needs and answers with `bars`. As in Chrome 158, layout is narrowed while
+media queries and viewport units see the whole view, a bar that was needed
+without it stays even if the page then fits, and `overflow` on the viewport
+removes or forces a bar. The engine decides, since only it has the layout, and
+keeps the decision until the layout changes. A new page is taken to be long, so
+that a long page is laid out once.
+
+### The terminal's pixel mode keeps rows
+
+The terminal takes moved frames as the window does and cuts the picture into one
+image for each row of cells. A row found in the last frame is that image again:
+kitty places it without its pixels, sixel and iTerm2 need not encode it, and do
+not write it where it stays. No scroll region is used to move sixel or iTerm2
+pixels: what a region does to images differs between terminals and cannot be
+asked. So a scroll still writes every row that moved there. Each sixel row has a
+palette of its own, which can show as seams in photographs.
+
 ## Consequences
 
 - A scroll of a page with a small fixed header costs the strip and the header.

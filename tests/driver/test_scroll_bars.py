@@ -67,3 +67,18 @@ def test_the_bar_goes_when_the_page_gets_shorter_or_the_view_taller():
     assert page.frame_pixels(400, 300, scrollbar=12)["bars"] == [12, 0]
     # Without being asked for, as ever.
     assert "bars" not in page.frame_pixels(400, 300)
+
+
+def test_the_caret_is_that_of_the_layout_the_bars_leave():
+    page = session(
+        "<style>body{text-align:center}</style><input><div style='height:400px'></div>"
+    )
+    page.frame_pixels(400, 600, scrollbar=12)
+    page.pointer_down(194, 15)
+    page.pointer_up(194, 15)
+    page.text("ab")
+    for height in (300, 600, 300):
+        first = page.frame_pixels(400, height, scrollbar=12)
+        again = page.frame_pixels(400, height, scrollbar=12)
+        assert first["caret"] is not None
+        assert first["caret"] == again["caret"]

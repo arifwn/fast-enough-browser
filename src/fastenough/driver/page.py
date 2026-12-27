@@ -747,7 +747,10 @@ class PageSession:
         self._damage = []
         self._update_fields()
         if scrollbar:
+            view = self._width, self._height
             self._fit_bars(outer, scrollbar)
+            if (self._width, self._height) != view:
+                self._update_fields()  # the caret moved with the layout
         self._clamp_scroll(
             self._scroll_x if scroll_x is None else scroll_x,
             self._scroll_y if scroll_y is None else scroll_y,

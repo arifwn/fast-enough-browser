@@ -54,8 +54,13 @@ def encode_kitty(
     source: Rect | None = None,
     image_id: int | None = None,
     action: str = "transmit-and-place",
+    placement_id: int | None = None,
 ) -> bytes:
-    """Encode ``image`` for the kitty graphics protocol."""
+    """Encode ``image`` for the kitty graphics protocol.
+
+    ``placement_id`` names a placement (``action="place"``), so that several of
+    one image stay apart in every terminal.
+    """
     action_code = _VALID_ACTIONS.get(action)
     if action_code is None:
         raise ValueError(
@@ -96,6 +101,8 @@ def encode_kitty(
         if src_crop is not None:
             sx0, sy0, sw, sh = src_crop
             keys.extend((f"x={sx0}", f"y={sy0}", f"w={sw}", f"h={sh}"))
+        if placement_id is not None:
+            keys.append(f"p={placement_id}")
         keys.append("q=2")
         return b"\x1b_G" + ",".join(keys).encode("ascii") + b"\x1b\\"
 

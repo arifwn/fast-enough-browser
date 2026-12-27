@@ -449,9 +449,7 @@ def encode_sixel(
             first_color = True
             for c in sorted(present):
                 buf = bufs[c]
-                end = width
-                while end > 0 and buf[end - 1] == 0:
-                    end -= 1
+                end = len(buf.rstrip(b"\0"))
                 if end == 0:
                     continue
                 if not first_color:
