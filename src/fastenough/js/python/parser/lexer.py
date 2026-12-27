@@ -388,6 +388,9 @@ class Lexer:
         match = _NUMBER.match(source, pos)
         assert match is not None
         end = match.end()
+        legacy = match.group("legacy")
+        if legacy is not None and match.group("legacyfrac") and max(legacy) < "8":
+            end = pos + len(legacy)  # 07.a is the literal 07, then .a
         if end < len(source):
             char = source[end]
             if (
@@ -402,12 +405,9 @@ class Lexer:
             if digits is not None:
                 number = int(digits.replace("_", ""), base)
                 return self._numeric(number, match.group(group + "n"), pos, end, None)
-        legacy = match.group("legacy")
         if legacy is not None:
             fraction = match.group("legacyfrac")
             if all(c < "8" for c in legacy):
-                if fraction:  # 07.5 is two tokens: the literal 07, then .5
-                    end = pos + len(legacy)
                 value = float(int(legacy, 8)) if len(legacy) < 300 else float("inf")
                 token = Token("num", value, pos, end)
             else:
