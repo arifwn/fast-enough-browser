@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-27
+
 ### Added
 
 - **CSS masks** (`mask-image` and the other `mask-*` properties, ADR 0052), so icons drawn with them show as shapes instead of solid squares: images, SVG and gradients as mask layers, `alpha` and `luminance`, the four `mask-composite` operators, placed and tiled as backgrounds are. New display commands `PushMask` / `PopMask` with `MaskLayer`. Text mode draws no mask, and leaves out the background of a masked box with nothing in it.
