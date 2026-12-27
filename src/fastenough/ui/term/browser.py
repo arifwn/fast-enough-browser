@@ -1016,7 +1016,12 @@ class TerminalBrowser:
         scale = self._scale()
         previous = tab.data
         if "moved" in frame:
-            if previous is None or previous.get("id") != frame["base"]:
+            size = frame.get("from", (frame["width"], frame["height"]))
+            if (
+                previous is None
+                or previous.get("id") != frame["base"]
+                or (previous["width"], previous["height"]) != tuple(size)
+            ):
                 tab.stale, tab.pixel_key = True, None  # asked again, whole
                 return
             pixels = previous["rgba"]
