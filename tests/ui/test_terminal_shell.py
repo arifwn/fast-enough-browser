@@ -1374,6 +1374,27 @@ def test_the_context_menu_by_key_in_a_field(terminal, context_server, tmp_path):
     shell.quit()
 
 
+def test_the_context_key_opens_the_menu_under_the_mouse(
+    terminal, context_server, tmp_path
+):
+    folder = tmp_path / "saved"
+    folder.mkdir()
+    shell = _menu_terminal(terminal, context_server, folder)
+    lines = shell.lines()
+    row, line = next((i, x) for i, x in enumerate(lines) if "picture" in x)
+    # A move with no button held (35), as a terminal reports it under 1003.
+    shell.keys(f"\x1b[<35;{line.index('picture') + 1};{row + 1}M")
+    shell.keys("c")
+    shell.wait("Open image in new tab", "Copy image address")
+    shell.keys(ESCAPE)
+    shell.wait(gone=("Open image in new tab",))
+    # After Tab the key follows the focus again: the first link.
+    shell.keys(TAB, "c")
+    shell.wait("Open link in new tab", gone=("Open image in new tab",))
+    shell.keys(ESCAPE)
+    shell.quit()
+
+
 def test_saves_the_page(terminal, server, tmp_path):
     folder = tmp_path / "Downloads"
     html = ("Content-Type", "text/html")

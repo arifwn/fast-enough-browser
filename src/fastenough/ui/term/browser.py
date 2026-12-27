@@ -111,7 +111,8 @@ HELP = (
     "  ?, F1           this help",
     "  Ctrl+Z          stop; fg comes back",
     "  right click     a menu: open, save, copy addresses, edit",
-    "  c, Shift+F10    that menu for the focused link or field",
+    "  c               that menu under the mouse, or for the focused link",
+    "  Shift+F10       that menu for the focused link or field",
     "  q               quit",
     "",
     "Tabs",
@@ -302,6 +303,8 @@ class TerminalBrowser:
         self._strip_first = 0
         self._strip_zones: list[Zone] = []
         self._pointer: tuple[int, int] = (-1, -1)
+        # Whether the mouse moved over the page since Tab last moved the focus.
+        self._pointer_fresh = False
         self._anchor = (2, 4)
         self._dragging = False
         # The button is down on the page, so moving it selects.
@@ -485,6 +488,7 @@ class TerminalBrowser:
         self.editing = None
         self._dragging = False
         self._pointer = (-1, -1)
+        self._pointer_fresh = False
 
     # Navigation
 
@@ -1749,6 +1753,18 @@ class TerminalBrowser:
         self._context = page, opener, found
         self.menu = Menu(items, unicode=self.abilities.unicode, at=at)
 
+    def _pointer_event(self) -> MouseEvent | None:
+        """A right press where the mouse is, for the ``c`` key, or ``None``
+        for the focused element: when the mouse has not moved over the page
+        since the focus last moved by Tab."""
+        row, column = self._pointer
+        rows, columns = self._area()
+        if not self._pointer_fresh or not 0 <= row - self.page_top < rows:
+            return None
+        if not 0 <= column < columns:
+            return None
+        return MouseEvent("right", "press", column, row)
+
     def _context_cell(self, found: dict[str, Any]) -> tuple[int, int]:
         """The cell under the element a key opened the context menu for."""
         x, y = found["x"], found["y"]
@@ -1957,6 +1973,8 @@ class TerminalBrowser:
             return
         if name == "tab":
             self.tab.message = ""
+            # The menu key follows the focus again, not the mouse.
+            self._pointer_fresh = False
             shift = bool(modifiers & Modifiers.SHIFT)
             if self.page is not None:
                 self._react(self.page.key, "Tab", shift=shift)
@@ -2012,7 +2030,7 @@ class TerminalBrowser:
         elif name == "m":
             self._open_menu()
         elif name == "c":
-            self._open_context()
+            self._open_context(self._pointer_event())
         elif name == "d":
             self._switch_color_scheme()
         elif name == "s":
@@ -2397,6 +2415,7 @@ class TerminalBrowser:
             if self._scrolling is not None or self.tab.ahead:
                 return  # the pointer's place is told when the page is there
             self._pointer = (event.row, event.column)
+            self._pointer_fresh = True
             x, y, cells = self._point(event)
             reaction = self._work(self.tab, self.page.pointer_move, x, y, cells=cells)
             self.tab.hover = None if reaction is None else reaction["hover_link"]

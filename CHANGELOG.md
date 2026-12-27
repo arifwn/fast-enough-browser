@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`c` in the terminal browser opens the context menu under the mouse** when the mouse has moved over the page since Tab last moved the focus, so terminals that keep the right button for their own menu can still reach it; Shift+F10 stays with the focused element.
+
 ## [0.10.0] - 2026-12-27
 
 ### Added
