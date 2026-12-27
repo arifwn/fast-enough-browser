@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-27
+
 ### Added
 
 - **Saving a page** (ADR 0049): "HTML only", the document as it came, without asking for it again, or "complete", `NAME.html` with a `NAME_files` folder of its style sheets, images and scripts. `Navigator.page_source()`, `PageSession.describe_for_saving()`, `driver.save` and `Downloads.save()`.
