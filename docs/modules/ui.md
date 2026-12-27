@@ -192,7 +192,8 @@ While a text field has the focus, keys type into it, with the terminal's cursor 
 - **Glyphs** `‹ › ↻ ✕ ⋮ « »` and the menu's `✓` are East Asian width N, one cell in every terminal (`←`, `≡` and `×` are width A). Where the locale is not UTF-8 they are `< > R x = < >` (and `*`): `capabilities.utf8_locale` reads `LC_ALL`, else `LC_CTYPE`, else `LANG` (`LANG=C` counts over the `LC_CTYPE` that CPython sets itself in the C locale), and Windows counts as UTF-8. These glyphs have ASCII forms, and the menu also draws its box, scroll arrows and cut mark in ASCII (`~` for `…`); the scroll bar, the pop-up list's box and `…` elsewhere are not replaced. The tabs are separated by `|`, the box drawing bar being width A.
 - **Tabs** (`ui/term/tabs.py`): a strip in row 1, only with two or more. Each tab is 10 to 24 cells, the active one highlighted, a loading one marked `↻`; when they do not fit, the strip scrolls to keep the active one visible, with `«` and `»`. A click switches, on `✕` closes, on `+` opens; a middle click closes. A link with a `target` (`driver.md`) opens in a new tab that is shown.
 - Each tab has its own `Navigator`, and so its own engine process; all share one `net.Session` (cookies and cache) and one page factory. At most 32 tabs. A tab keeps its last frame, so switching shows it at once; it is rendered again only if the size or a setting that changes its frame did ("Settings" below). A background tab keeps loading but draws nothing and runs no animations. Closing a tab closes its navigator and engine. One more tab costs one more engine process: measured on Linux (PSS), 48 MiB with a small page and 134 MiB with 283 KiB of HTML (5,000 paragraphs), so 32 large pages could take several GiB; the limit bounds the number, not the memory.
-- Engine calls block, for background tabs too: while a background page is parsed the status line names its tab, keys wait, and Escape or Ctrl+C stops that call.
+- A scroll is shown at once ([ADR 0051](../adr/0051-input-first-scrolling.md)): the rows of the last frame move, those not drawn yet are the canvas colour, and the frame is made on a thread while the terminal is still read. Home and End, sideways scrolling, a drag of the scroll bar to either end and keys a focused element takes wait for the engine as before. Fixed and sticky boxes move with the rows until the frame arrives, and images cut by the edge of the page are cropped.
+- Other engine calls block, for background tabs too: while a background page is parsed the status line names its tab, keys wait, and Escape or Ctrl+C stops that call.
 - Ctrl+W deletes a word while the address or find bar being edited has text, and closes the tab otherwise. `]` and `[` type into a focused text field, as `m` does.
 - **The menu** (`widgets.Menu`) opens under `⋮`: the actions (new tab, close tab, reload, find in page, copy page address, save page as, downloads, help, quit) with their keys, a separator, and one item per setting with its current value. Items that cannot run are dim and skipped. Enter or a click runs one or opens a setting's list, as Right does; the list takes the menu's place, under a title. Left, Escape, Backspace or a click on the title go back; Escape at the top, `q`, `m`, F10, Ctrl+C or a click outside close the menu. Choosing a value applies it and closes. The menu is as wide as its longest row, at most the screen, and scrolls when it is too tall; where it is too narrow, values and hints are cut short or left out. Without a UTF-8 locale it is drawn in ASCII (`* > <` for `✓ › ‹`, `+-|` for the box).
 
@@ -383,6 +384,12 @@ nothing. When idle it has the engine draw half a view more above and below
 (mostly the way last scrolled), so that a step usually shows real pixels.
 Arrows, Page Up and Down, Space, Home and End scroll at once while no
 element of the page has the keys.
+
+Not done: a sticky box does not start or stop sticking until its frame; a
+transformed box, a fixed background and a box over half the frame move with the
+page; an extension under way is only cut short by a scroll that leaves the
+frame; animated images in the margins may be stale until their next step; keys
+that go to a focused element wait for the engine.
 
 ## Color schemes and colours
 

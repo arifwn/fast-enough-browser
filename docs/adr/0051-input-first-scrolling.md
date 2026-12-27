@@ -99,6 +99,23 @@ and never two in a row, so that frames keep coming while the user keeps
 scrolling. This is narrower than stopping every render on every new input:
 at 120 Hz that would leave no render ever finishing.
 
+### The terminal
+
+The terminal does not get a new protocol, it moves the rows of the last frame
+(cells, or one picture per row in pixel mode), leaves the rows it does not
+have in the canvas colour, and moves the scroll bar. Engine calls block, so
+the frame for a scroll, and only that, is made on a thread of its own: it
+scrolls the page and asks for the frame. The loop waits 30 ms for it, so that
+a quick page is drawn once, and then draws the moved frame and goes on reading
+the terminal. Every other engine call first waits for that thread (still
+reading Stop keys), so the engine is never called from two threads; Escape,
+Ctrl+C, quit and closing the tab stop it. News from a navigator (a resource
+that arrived) waits for it too, without holding the loop. The same thread is
+used with and without the sandbox.
+
+Every other engine call still blocks the terminal's loop, as before: a first
+render, a relayout, typing, find.
+
 ### Not done
 
 See `docs/modules/ui.md`.

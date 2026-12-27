@@ -348,6 +348,7 @@ def terminal_run(
     tail = [""]
     shown: list[tuple[float, float]] = []
     blank: list[float] = []
+    writes: list[float] = []  # when the terminal was written to
 
     def feed(data: bytes, when: float) -> None:
         text = tail[0] + data.decode("utf-8", "replace")
@@ -375,12 +376,13 @@ def terminal_run(
                     line[:] = [" "] * 120
             elif final == "K":
                 screen[row] = [" "] * 120
-        page = ["".join(screen[r]) for r in range(1, 39)]
+        # Without the last column, which is the scroll bar.
+        page = ["".join(screen[r][:99]) for r in range(1, 39)]
+        blank.append(sum(1 for row in page if not row.strip()) / len(page))
         for offset, line in enumerate(page):
             found = re.match(r"row (\d{4})", line)
             if found:
                 shown.append((when, int(found[1]) - offset))
-                blank.append(sum(1 for l in page if not l.strip()) / len(page))
                 return
 
     def pump(seconds: float) -> None:
@@ -391,7 +393,8 @@ def terminal_run(
                 return
             data = pty.read(min(left, 0.002))
             if data:
-                feed(data, time.monotonic())
+                writes.append(time.monotonic())
+                feed(data, writes[-1])
 
     try:
         pty.read_until(b"\x1b[c", timeout=30)
@@ -417,6 +420,14 @@ def terminal_run(
             inputs.append((time.monotonic(), asked))
         pump(max(3.0, delay * 10))
         report(label, inputs, shown, blank)
+        first = [next((w for w in writes if w >= at), None) for at, _ in inputs]
+        waits = sorted(
+            (w - at) * 1000 for w, (at, _) in zip(first, inputs, strict=True) if w
+        )
+        print(
+            f"{label:34} first write after an input, ms median "
+            f"{statistics.median(waits):.1f} max {waits[-1]:.1f}"
+        )
     finally:
         pty.send(b"q")
         deadline = time.monotonic() + 20

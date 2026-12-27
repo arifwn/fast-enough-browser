@@ -30,7 +30,7 @@ _COPIED = re.compile(rb"\x1b\]52;c;([A-Za-z0-9+/=]*)\x1b\\")
 class Terminal:
     """A shell on a pseudo-terminal, and the screen its output draws."""
 
-    def __init__(self, pty, *arguments, replies=b"", env_extra=None):
+    def __init__(self, pty, *arguments, replies=b"", env_extra=None, code=None):
         self.pty = pty
         env = dict(os.environ, TERM="xterm", NO_COLOR="1", HOME="/nonexistent")
         for name in ("TMUX", "TERM_PROGRAM", "COLORTERM"):
@@ -42,8 +42,7 @@ class Terminal:
         self.child = subprocess.Popen(
             [
                 sys.executable,
-                "-m",
-                "fastenough.browser",
+                *(("-m", "fastenough.browser") if code is None else ("-c", code)),
                 "--shell",
                 "terminal",
                 *arguments,
@@ -1415,4 +1414,164 @@ def test_saves_the_page(terminal, server, tmp_path):
     shell.keys("p")
     shell.wait("a saved page is not paused or saved again")
     shell.keys(ESCAPE)
+    shell.quit()
+
+
+# A scroll is shown before the engine draws it (scroll 3, ADR 0051)
+
+# The engine takes this long for every frame.
+_SLOW_FRAMES = """
+import sys, time
+from fastenough.sandbox import _pages
+call = _pages.SandboxPage._call
+def slow(self, name, arguments):
+    if name in ("frame_cells", "frame_pixels"):
+        time.sleep(2.0)
+    return call(self, name, arguments)
+_pages.SandboxPage._call = slow
+from fastenough.browser import main
+sys.exit(main(sys.argv[1:]))
+"""
+
+
+@pytest.fixture
+def rows(tmp_path):
+    body = "".join(f"<div><a href=b.html>row {n:03d}</a></div>" for n in range(200))
+    (tmp_path / "rows.html").write_text(
+        f"<title>Rows</title><body style=margin:0>{body}"
+    )
+    (tmp_path / "b.html").write_text("<title>Second page</title><p>Arrived at two")
+    return str(tmp_path / "rows.html")
+
+
+def test_a_scroll_is_shown_before_its_frame(terminal, rows):
+    shell = terminal(rows, code=_SLOW_FRAMES)
+    shell.wait("row 000", "row 008")
+    started = time.monotonic()
+    shell.keys("j", "j", "j")
+    shell.wait("row 008", gone=["row 000"], timeout=1.5)
+    assert time.monotonic() - started < 1.5
+    # What is not drawn yet is blank, until the frame is here.
+    assert "row 011" not in shell.text()
+    shell.wait("row 011", "row 003")
+    assert "row 002" not in shell.text()
+    shell.quit()
+
+
+@pytest.mark.parametrize(
+    "replies",
+    [b"\x1b_Gi=31;OK\x1b\\", b"\x1b[6;16;8t\x1b[?62;4c"],
+    ids=["kitty", "sixel"],
+)
+def test_a_scroll_moves_the_pixels_before_their_frame(terminal, rows, replies):
+    shell = terminal(
+        "--pixels", "--fonts", "bitmap", rows, code=_SLOW_FRAMES, replies=replies
+    )
+    shell.wait("rows.html", "Rows")
+    time.sleep(3.0)
+    shell.pty.read()
+    mark = len(shell.pty.data)
+    shell.keys("j")
+    started = time.monotonic()
+    while len(shell.pty.data) == mark:
+        shell.pty.read()
+        assert time.monotonic() - started < 1.5
+    shell.quit()
+    assert shell.child.wait(timeout=10) == 0
+
+
+def test_stop_and_quit_while_a_scroll_is_drawn(terminal, rows):
+    shell = terminal(rows, code=_SLOW_FRAMES)
+    shell.wait("row 000")
+    shell.keys("j", "\x1b")
+    shell.wait("stopped")
+    shell.keys("j")
+    started = time.monotonic()
+    shell.quit()
+    assert shell.child.wait(timeout=10) == 0
+    assert time.monotonic() - started < 3.0
+
+
+def test_a_click_during_a_scroll_hits_what_is_shown(terminal, rows):
+    shell = terminal(rows, code=_SLOW_FRAMES)
+    shell.wait("row 000")
+    shell.keys("j", "j")
+    shell.wait("row 004", gone=["row 001"], timeout=1.5)
+    _click(shell, "row 004")
+    shell.wait("Arrived at two")
+    shell.quit()
+
+
+def test_resize_and_tabs_while_a_scroll_is_drawn(terminal, rows):
+    shell = terminal(rows, code=_SLOW_FRAMES, columns=80)
+    shell.wait("row 000")
+    shell.keys("j", "j")
+    shell.resize(20, 70)
+    shell.wait("row 017", "row 002")
+    shell.keys("j", CTRL_T)
+    shell.wait("2 New tab")
+    shell.keys("\x1b", _alt(1))
+    shell.wait("row 003", "row 018")
+    shell.keys("j", CTRL_W)
+    shell.wait("New tab")
+    shell.quit()
+
+
+def test_a_drag_of_the_scroll_bar_moves_at_once(terminal, rows):
+    shell = terminal(rows, code=_SLOW_FRAMES)
+    shell.wait("row 000")
+    # A press on the bar, two rows down.
+    shell.keys("\x1b[<0;60;4M")
+    shell.wait(gone=["row 000"], timeout=1.5)
+    shell.keys("\x1b[<0;60;4m")
+    shell.quit()
+
+
+# The second frame, a scroll's, is stopped.
+_STOPPED_FRAMES = """
+import sys, time
+from fastenough.sandbox import _pages
+from fastenough.utils.progress import ProgressCancelled
+call = _pages.SandboxPage._call
+made = []
+def slow(self, name, arguments):
+    if name in ("frame_cells", "frame_pixels"):
+        time.sleep(2.0)
+        made.append(name)
+        if len(made) == 2:
+            raise ProgressCancelled
+    return call(self, name, arguments)
+_pages.SandboxPage._call = slow
+from fastenough.browser import main
+sys.exit(main(sys.argv[1:]))
+"""
+
+
+def test_a_page_goes_on_loading_after_a_stopped_scroll(terminal, server):
+    """A resource that arrives while a scroll is drawn waits for it, also
+    when that scroll is stopped."""
+    lines = "".join(f"<div>row {n:03d}</div>" for n in range(100))
+    server.reply(
+        "/",
+        f"<title>Late</title>{lines}<img src=late.png>".encode(),
+        headers=[("Content-Type", "text/html")],
+    )
+    png = encode_png(8, 8, bytes(8 * 8 * 4))
+
+    def late(handler):
+        server.stop.wait(3.0)  # while the scroll's frame is made
+        handler.send_response(200)
+        handler.send_header("Content-Type", "image/png")
+        handler.send_header("Content-Length", str(len(png)))
+        handler.end_headers()
+        handler.wfile.write(png)
+
+    server.routes["/late.png"] = late
+    shell = terminal(server.url + "/", code=_STOPPED_FRAMES)
+    shell.wait("row 000", "loading")
+    shell.keys("j", "j", "j")  # past the body's margin
+    shell.wait("row 002", gone=["row 000"])  # moved: its frame is being made
+    # The image arrives meanwhile. The stopped frame gives the view back, and
+    # the page is done with loading.
+    shell.wait("row 000", gone=["loading", "\u2715"])
     shell.quit()

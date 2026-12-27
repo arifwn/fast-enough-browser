@@ -4,20 +4,27 @@ An address bar, the page in text mode (or as pixels), and a status bar, over
 a :class:`~fastenough.driver.Navigator` and the page its factory makes. All
 of it runs on one event loop.
 
-Until the engine has its own process, parsing and layout run in this one and
-the loop cannot turn while they do. The page's progress callback then does
-the loop's two urgent jobs: it repaints the status line, and it reads the
-terminal for the Stop keys, raising
+Engine calls block, so the loop cannot turn while they run. The page's
+progress callback then does the loop's two urgent jobs: it repaints the status
+line, and it reads the terminal for the Stop keys, raising
 :class:`~fastenough.utils.progress.ProgressCancelled`.
+
+Scrolling is the exception (ADR 0051): the last frame is drawn moved at once,
+and the frame for the new place is made on a thread of its own, so that the
+loop goes on reading the terminal. Every other engine call first waits for
+that thread, so the engine is never called from two.
 """
 
 from __future__ import annotations
 
 import logging
 import signal
+import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import replace
+from functools import partial
 from typing import Any
 from urllib.parse import urldefrag
 
@@ -202,6 +209,23 @@ class _StatusHandler(logging.Handler):
         self.browser.tab.message = record.getMessage()[:500]
 
 
+# How long a scroll waits for its frame before the old one is shown moved.
+_PATIENCE = 0.03
+
+
+class _Scroll:
+    """A scroll and its frame, under way on a thread."""
+
+    def __init__(self, tab: Tab, rows: int) -> None:
+        self.tab = tab
+        self.rows = rows
+        self.stop = threading.Event()
+        self.thread: threading.Thread
+        # The reaction and the frame, or what was raised.
+        self.result: tuple[Any, Any] = (None, None)
+        self.error: BaseException | None = None
+
+
 class TerminalBrowser:
     """The browser on a :class:`~.output.Screen`.
 
@@ -297,6 +321,10 @@ class TerminalBrowser:
         self._queued: list[Event] = []
         self._draw_queued = False
         self._quitting = False
+        # The scroll whose frame is being made, on a thread.
+        self._scrolling: _Scroll | None = None
+        # Tabs whose navigator has news that waits for that frame.
+        self._waiting: list[Tab] = []
         # A step is running; input stopped it.
         self._stepping = False
         self._interrupted = False
@@ -365,7 +393,14 @@ class TerminalBrowser:
 
     def _dispose(self, tab: Tab) -> None:
         """End a tab's timers, its navigator and so its engine."""
+        job = self._scrolling
+        if job is not None and job.tab is tab:
+            job.stop.set()
+            job.thread.join(1.0)  # ending the engine ends what is left
+            self._scrolling = None
         tab.closed = True
+        if self._scrolling is None and not self._quitting:
+            self._resume_waiting()
         self._stop_animation(tab)
         if tab.refresh_timer is not None:
             tab.refresh_timer.cancel()
@@ -441,6 +476,7 @@ class TerminalBrowser:
 
     def _leave_tab(self) -> None:
         """Stop what only the tab shown does, and drop what belongs to it."""
+        self._settle()
         tab = self.tab
         self._stop_animation(tab)
         tab.animation_clock = None
@@ -490,7 +526,14 @@ class TerminalBrowser:
     def _navigator_ready(self, tab: Tab) -> None:
         if tab.closed:
             return
-        events = self._work(tab, tab.navigator.handle)
+        if self._scrolling is not None:
+            # A resource that arrived must not hold the loop up.
+            self.loop.remove_reader(tab.fd)
+            if tab not in self._waiting:
+                self._waiting.append(tab)
+            return
+        # The page is not moved for this: its scroll has a thread of its own.
+        events = self._work(tab, tab.navigator.handle, settle=False)
         if events is None:
             events = tab.navigator.stop()
         for event in events:
@@ -513,6 +556,7 @@ class TerminalBrowser:
             tab.status.progress = f"loading{size}"
             tab.status.url = event["url"]
         elif kind == "page":
+            tab.ahead = 0  # the scroll was the last page's
             # The page may have been made before the scheme was switched.
             self._work(tab, tab.page.set_color_scheme, self.color_scheme)
             tab.scheme = self.color_scheme
@@ -655,9 +699,16 @@ class TerminalBrowser:
     # The engine
 
     def _work(
-        self, tab: Tab, function: Callable[..., Any], *args: Any, **kwargs: Any
+        self,
+        tab: Tab,
+        function: Callable[..., Any],
+        *args: Any,
+        settle: bool = True,
+        **kwargs: Any,
     ) -> Any:
         """Call into the engine, which Stop may cut short; ``None`` if it did."""
+        if settle:
+            self._settle()
         status = tab.status.progress, tab.status.url
         self._busy += 1
         self._running = tab
@@ -679,6 +730,12 @@ class TerminalBrowser:
                 tab.status.progress, tab.status.url = status if loading else ("", "")
 
     def _engine_progress(self, event: ProgressEvent) -> None:
+        job = self._scrolling
+        if job is not None and threading.current_thread() is job.thread:
+            # The loop reads the terminal; only Stop is passed on.
+            if job.stop.is_set():
+                raise ProgressCancelled
+            return
         if not self._busy:
             return
         now = time.monotonic()
@@ -689,6 +746,15 @@ class TerminalBrowser:
         self._running.status.progress = _WORKS.get(event.work, event.work)
         self._running.status.url = event.resource or ""
         self._paint_status()
+        stop = self._poll_input()
+        if self._stepping and self._queued and not stop:
+            # An animation never keeps a key waiting: the step is tried later.
+            self._interrupted = stop = True
+        if stop:
+            raise ProgressCancelled
+
+    def _poll_input(self) -> bool:
+        """Read the terminal while the loop cannot turn; whether to stop."""
         stop = False
         signals = self.loop.poll_signals()
         if any(
@@ -722,11 +788,7 @@ class TerminalBrowser:
                 stop = self._swallow = True
                 continue
             self._later(typed)
-        if self._stepping and self._queued and not stop:
-            # An animation never keeps a key waiting: the step is tried later.
-            self._interrupted = stop = True
-        if stop:
-            raise ProgressCancelled
+        return stop
 
     def _later(self, event: Event) -> None:
         if not self._queued:
@@ -810,8 +872,8 @@ class TerminalBrowser:
     def _render(self) -> None:
         """Ask the page for a new frame."""
         tab = self.tab
-        if self.page is None:
-            return
+        if self.page is None or self._scrolling is not None:
+            return  # what is stale is drawn when the scroll's frame is here
         if tab.scheme != self.color_scheme:
             self._work(tab, self.page.set_color_scheme, self.color_scheme)
             tab.scheme = self.color_scheme
@@ -886,34 +948,40 @@ class TerminalBrowser:
         )
         if data is None:
             return
-        self.tab.data = data
-        self.tab.notice = ()
-        self._convert_cells(self.tab)
-        self.tab.top = data["scroll_row"]
-        self.tab.total = data["total_rows"]
-        self.tab.left = round(self.page.scroll_position()["scroll_x"] / 8.0)
-        self.tab.caret = data["caret"]
-        self.tab.pictures = []
+        left = self.page.scroll_position()["scroll_x"]
+        self._apply_frame_cells(self.tab, data, graphics, left)
+
+    def _apply_frame_cells(
+        self, tab: Tab, data: dict[str, Any], graphics: bool, left: float
+    ) -> None:
+        tab.data = data
+        tab.notice = ()
+        self._convert_cells(tab)
+        tab.top = data["scroll_row"]
+        tab.total = data["total_rows"]
+        tab.left = round(left / 8.0)
+        tab.caret = data["caret"]
+        tab.pictures = []
         if not graphics:
-            self.tab.images, self.tab.view_images = {}, []
+            tab.images, tab.view_images = {}, []
             return
         images_by_data = {}
         pictures = []
         for image in data["images"]:
             key = id(image["rgba"])
-            found = self.tab.images.get(key)
+            found = tab.images.get(key)
             if found is None:
                 found = Image(image["width"], image["height"], bytes(image["rgba"]))
             images_by_data[key] = found
             pictures.append(found)
-        self.tab.images = images_by_data
-        self.tab.view_images = pictures
+        tab.images = images_by_data
+        tab.view_images = pictures
         for placement in data["placements"]:
             x, y, width, height = placement["source"]
-            self.tab.pictures.append(
+            tab.pictures.append(
                 Picture(
                     placement["row"] + self.page_top,
-                    placement["column"] - self.tab.left,
+                    placement["column"] - tab.left,
                     placement["rows"],
                     placement["columns"],
                     pictures[placement["image"]],
@@ -922,46 +990,61 @@ class TerminalBrowser:
             )
 
     def _render_pixels(self, rows: int, columns: int) -> None:
+        frame = self._work(self.tab, self._pixel_call(self.tab, rows, columns))
+        if frame is not None:
+            self._apply_frame_pixels(self.tab, frame)
+
+    def _pixel_call(
+        self, tab: Tab, rows: int, columns: int
+    ) -> Callable[[], dict[str, Any]]:
+        """``frame_pixels`` for ``tab``."""
         cell_width, cell_height = self.abilities.cell_size
         scale = self._scale()
         # The frame whose pixels are held, so that only what changed comes.
-        previous = self.tab.data
+        previous = tab.data
         base = None if previous is None else previous.get("id")
-        frame = self._work(
-            self.tab,
-            self.page.frame_pixels,
+        return partial(
+            tab.page.frame_pixels,
             max(1, int(columns * cell_width / scale)),
             max(1, int(rows * cell_height / scale)),
             scale=scale,
             base=base,
         )
-        if frame is None:
-            return
+
+    def _apply_frame_pixels(self, tab: Tab, frame: dict[str, Any]) -> None:
+        cell_height = self.abilities.cell_size[1]
+        scale = self._scale()
+        previous = tab.data
         if "moved" in frame:
+            if previous is None or previous.get("id") != frame["base"]:
+                tab.stale, tab.pixel_key = True, None  # asked again, whole
+                return
             pixels = previous["rgba"]
             if not isinstance(pixels, bytearray):
                 pixels = bytearray(pixels)
             pixels = apply_moved(pixels, frame)
             frame["rgba"] = pixels
-        self.tab.data = frame
-        self.tab.notice = ()
-        self.tab.top = round(frame["scroll_y"] * scale / cell_height)
-        self.tab.total = round(frame["content_height"] * scale / cell_height)
+        tab.data = frame
+        tab.notice = ()
+        # Where nothing is drawn yet, while scrolling.
+        tab.canvas = Style(bg=tuple(frame.get("canvas", PAGE_BACKGROUND))[:3])
+        tab.top = round(frame["scroll_y"] * scale / cell_height)
+        tab.total = round(frame["content_height"] * scale / cell_height)
         key = (frame["width"], frame["height"], frame["caret"])
         # Patches are cut from the newest frame's pixels.
-        self.tab.frame_rgba = None
-        if frame["damage"] == [] and key == self.tab.pixel_key and self.tab.pictures:
+        tab.frame_rgba = None
+        if frame["damage"] == [] and key == tab.pixel_key and tab.pictures:
             return
-        self.tab.pixel_key = key
-        self.tab.patches = {}
-        self.tab.pictures = pixel_page(
+        tab.pixel_key = key
+        tab.patches = {}
+        tab.pictures = pixel_page(
             frame["rgba"],
             (frame["width"], frame["height"]),
             self.page_top,
             0,
             self.abilities.cell_size,
             frame["caret"],
-            self.tab.tiles,
+            tab.tiles,
         )
 
     # Animations
@@ -999,7 +1082,7 @@ class TerminalBrowser:
         if self.tab.stale or self.tab.data is None:
             self._redraw()  # the new frame arms the next step
             return
-        if self._busy or self._queued:
+        if self._busy or self._queued or self._scrolling is not None:
             self._arm_animation(0.0)
             return
         started = time.monotonic()
@@ -1220,18 +1303,43 @@ class TerminalBrowser:
         self._shown_pictures = self._pictures_shown()
         self.screen.draw(frame, cursor, self._shown_pictures)
 
+    def _moved_pictures(self) -> list[Picture]:
+        """The page's pictures where they are while a scroll is under way."""
+        ahead = self.tab.ahead
+        if not ahead:
+            return self.tab.pictures
+        first, rows = self.page_top, self._area()[0]
+        moved = []
+        for picture in self.tab.pictures:
+            row = picture.row - ahead
+            top, bottom = max(row, first), min(row + picture.rows, first + rows)
+            if bottom <= top:
+                continue
+            source = picture.source
+            if (top, bottom) != (row, row + picture.rows):
+                each = source.height / picture.rows
+                source = Rect(
+                    source.x,
+                    source.y + round((top - row) * each),
+                    source.width,
+                    round((bottom - top) * each),
+                )
+            moved.append(replace(picture, row=top, rows=bottom - top, source=source))
+        return moved
+
     def _pictures_shown(self) -> list[Picture]:
         if self.help is not None or self.download_list or self.tab.data is None:
             return []
+        pictures = self._moved_pictures()
         if self.menu is not None:
             top, left, height, width = self.menu.box
         elif self.popup is not None:
             top, left, height, width = self.popup._box
         else:
-            return self.tab.pictures
+            return pictures
         return [
             p
-            for p in self.tab.pictures
+            for p in pictures
             if p.row + p.rows <= top
             or p.row >= top + height
             or p.column + p.columns <= left
@@ -1315,12 +1423,21 @@ class TerminalBrowser:
         if not self.pixels:
             top = self.page_top
             frame.fill(top, 0, rows, columns, self.tab.canvas)
-            for number, cells in enumerate(self.tab.grid[:rows]):
-                frame.blit(number + top, 0, cells, columns, self.tab.left)
+            ahead = self.tab.ahead  # rows not drawn yet stay canvas
+            for number in range(max(0, -ahead), rows):
+                if number + ahead < len(self.tab.grid):
+                    cells = self.tab.grid[number + ahead]
+                    frame.blit(number + top, 0, cells, columns, self.tab.left)
             self._draw_bar(frame, rows)
             caret = self.tab.caret
-            if caret is not None and 0 <= caret[1] - self.tab.left < columns:
-                return (caret[0] + top, caret[1] - self.tab.left)
+            if (
+                caret is not None
+                and 0 <= caret[0] - ahead < rows
+                and 0 <= caret[1] - self.tab.left < columns
+            ):
+                return (caret[0] - ahead + top, caret[1] - self.tab.left)
+        elif self.tab.ahead:
+            frame.fill(self.page_top, 0, rows, columns, self.tab.canvas)
         return None
 
     def _draw_bar(self, frame: Frame, rows: int) -> None:
@@ -1329,7 +1446,8 @@ class TerminalBrowser:
         if total > rows:
             length = max(1, rows * rows // total)
             hidden = total - rows
-            start = (self.tab.top * (rows - length) + hidden // 2) // hidden
+            top = min(hidden, max(0, self.tab.top + self.tab.ahead))
+            start = (top * (rows - length) + hidden // 2) // hidden
         for y in range(rows):
             thumb = start <= y < start + length
             frame.put(y + self.page_top, frame.columns - 1, "█" if thumb else "│")
@@ -1354,7 +1472,11 @@ class TerminalBrowser:
     def handle(self, event: Event) -> None:
         if self._quitting:
             return
-        if isinstance(event, ResizeEvent):
+        if self._scrolling is not None and self._stops(event):
+            self._scrolling.stop.set()
+            self._scrolling.tab.ahead = 0
+            self._scrolling.tab.message = "stopped"
+        elif isinstance(event, ResizeEvent):
             self.rows, self.columns = event.rows, event.columns
             if self.menu is not None and self.menu.at is not None:
                 self.menu = None  # what it was opened on has moved
@@ -1386,6 +1508,13 @@ class TerminalBrowser:
         elif isinstance(event, KeyEvent):
             self._key(event)
         self._redraw()
+
+    def _stops(self, event: Event) -> bool:
+        """Whether ``event`` is a Stop key for the engine's work."""
+        if not isinstance(event, KeyEvent) or self._typing():
+            return False
+        name = event.name.lower()
+        return name == "escape" or (event.modifiers == Modifiers.CTRL and name == "c")
 
     def _tab_key(self, event: KeyEvent) -> bool:
         """The keys for tabs that work whatever has the focus."""
@@ -1994,8 +2123,146 @@ class TerminalBrowser:
         return 16.0
 
     def _scroll_rows(self, rows: int) -> None:
-        if self.page is not None:
+        tab = self.tab
+        if self.page is None:
+            return
+        if tab.data is None or tab.stale or tab.view_key is None:
             self._react(self.page.scroll_by, 0.0, rows * self._row_height())
+            return
+        area = self._area()[0]
+        hidden = max(0, tab.total - area)
+        ahead = min(hidden, max(0, tab.top + tab.ahead + rows)) - tab.top
+        if ahead == tab.ahead:
+            return
+        tab.ahead = ahead
+        tab.message = ""
+        if self._scrolling is None:
+            self._start_scroll(tab)
+            job = self._scrolling
+            assert job is not None
+            # A quick frame is drawn as it is, without the old one first.
+            job.thread.join(_PATIENCE)
+            if not job.thread.is_alive():
+                self._scrolled(job)
+            elif not tab.status.progress:
+                tab.status.progress = "drawing"
+
+    def _start_scroll(self, tab: Tab) -> None:
+        """Scroll ``tab``'s page where it was asked and make its frame."""
+        job = self._scrolling = _Scroll(tab, tab.ahead)
+        delta = job.rows * self._row_height()
+        rows, columns = self._area()
+        if self.pixels:
+            frame = self._pixel_call(tab, rows, columns)
+        else:
+            images, graphics = self._drawing()
+            frame = partial(
+                tab.page.frame_cells,
+                columns,
+                rows,
+                images=images,
+                overflow="wrap",
+                graphics=graphics,
+            )
+        page = tab.page
+
+        def work() -> None:
+            try:
+                before = page.scroll_position()
+                reaction = page.scroll_by(0.0, delta)
+                try:
+                    job.result = reaction, frame()
+                except BaseException:
+                    # Without its frame the page goes back to what is shown.
+                    job.stop.clear()
+                    with suppress(Exception):
+                        page.scroll_to(before["scroll_x"], before["scroll_y"])
+                    raise
+            except BaseException as error:  # noqa: BLE001 - told on the loop
+                job.error = error
+            self.loop.call_soon_threadsafe(self._scrolled, job)
+
+        job.thread = threading.Thread(target=work, name="scroll", daemon=True)
+        job.thread.start()
+
+    def _scrolled(self, job: _Scroll, *, again: bool = True) -> None:
+        """The frame of a scroll is here, or what came of asking for it."""
+        if self._scrolling is not job:
+            return  # taken up already
+        self._scrolling = None
+        tab = job.tab
+        if tab.status.progress == "drawing":
+            tab.status.progress = ""
+        if self._quitting:
+            return
+        if not tab.closed:
+            self._take_scroll(job)
+        self._resume_waiting()
+        if (
+            tab.ahead
+            and again
+            and tab is self.tab
+            and not tab.stale
+            and tab.page is not None
+            and self._scrolling is None
+        ):
+            self._start_scroll(tab)
+        self._redraw()
+
+    def _take_scroll(self, job: _Scroll) -> None:
+        tab = job.tab
+        if job.error is not None:
+            tab.ahead = 0
+            tab.stale, tab.pixel_key = False, None
+            error = job.error
+            tab.message = (
+                "stopped"
+                if isinstance(error, ProgressCancelled)
+                else f"error: {type(error).__name__}: {error}"[:500]
+            )
+            return
+        reaction, frame = job.result
+        # After Stop, what was not drawn yet is given up.
+        tab.ahead = 0 if job.stop.is_set() else tab.ahead - job.rows
+        tab.focus = reaction["focus"]
+        if self.pixels != ("rgba" in frame):
+            tab.ahead = 0  # the mode changed meanwhile
+            tab.stale = True
+        elif self.pixels:
+            self._apply_frame_pixels(tab, frame)
+        else:
+            self._apply_frame_cells(
+                tab, frame, self._drawing()[1], reaction["scroll_x"]
+            )
+        if reaction["changed"] and not self.pixels:
+            tab.location = tab.page.info()["url"]
+
+    def _resume_waiting(self) -> None:
+        """Hear the navigators that waited for a scroll's frame."""
+        waiting, self._waiting = self._waiting, []
+        for tab in waiting:
+            if not tab.closed:
+                self.loop.add_reader(tab.fd, self._navigator_ready, tab)
+                self._navigator_ready(tab)
+
+    def _settle(self) -> None:
+        """Before anything else is asked of the engine: finish the scroll under
+        way, and let the page be where it is shown."""
+        job = self._scrolling
+        if job is not None:
+            while job.thread.is_alive():
+                job.thread.join(_POLL)
+                if self._poll_input():
+                    job.stop.set()
+                    job.tab.ahead = 0
+            self._scrolled(job, again=False)
+        tab = self.tab
+        if tab.ahead and tab.page is not None:
+            rows, tab.ahead = tab.ahead, 0
+            tab.stale, tab.pixel_key = True, None
+            self._react(tab.page.scroll_by, 0.0, rows * self._row_height())
+            if tab.data is not None and tab.stale:
+                self._render()
 
     def _switch_color_scheme(self) -> None:
         """The ``d`` key: light or dark."""
@@ -2030,6 +2297,7 @@ class TerminalBrowser:
     def _point(self, event: MouseEvent) -> tuple[float, float, bool]:
         """Page coordinates of a cell, and whether they are in cells."""
         assert self.page is not None
+        self._settle()
         position = self.page.scroll_position()
         if not self.pixels:
             row = event.row - self.page_top
@@ -2117,6 +2385,8 @@ class TerminalBrowser:
             x, y, cells = self._point(event)
             self._react(self.page.pointer_up, x, y, cells=cells)
         elif event.action == "move" and (event.row, event.column) != self._pointer:
+            if self._scrolling is not None or self.tab.ahead:
+                return  # the pointer's place is told when the page is there
             self._pointer = (event.row, event.column)
             x, y, cells = self._point(event)
             reaction = self._work(self.tab, self.page.pointer_move, x, y, cells=cells)
@@ -2211,5 +2481,9 @@ class TerminalBrowser:
         span = max(1, rows - 1)
         hidden = max(0, self.tab.total - rows)
         row = round(hidden * min(span, max(0, offset)) / span)
+        if 0 < row < hidden:  # the ends are asked of the engine, exactly
+            self._scroll_rows(row - self.tab.top - self.tab.ahead)
+            return
+        self._settle()
         position = self.page.scroll_position()
         self._react(self.page.scroll_to, position["scroll_x"], row * self._row_height())

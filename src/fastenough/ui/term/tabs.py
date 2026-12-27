@@ -65,6 +65,8 @@ class Tab:
         self.fonts: str | None = None
         self.left = 0
         self.top = 0
+        # Rows the page was scrolled that the frame does not show yet.
+        self.ahead = 0
         self.total = 0
         # Animated images: the next step, whether the page may have one, when
         # time was last given to the engine and what the last step cost.
