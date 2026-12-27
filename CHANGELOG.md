@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Select and copy in both browsers:** drag, double and triple click and Ctrl+A in the terminal browser and the Wayland window; Shift+click in the window. Ctrl+C and Ctrl+Shift+C (window) and `y` and Ctrl+Y (terminal) copy the selection when there is one. **Changed:** with a selection, `y` and Ctrl+Shift+C copy it instead of an address.
 - **Text fields have a selection:** Shift and Ctrl with the arrows, Home and End, drag, double and triple click; typing replaces it and `delete_selection` cuts it.
 - **A scroll bar in the Wayland window,** which can be dragged.
+- **A right-click menu in the Wayland window** (also the Menu key and Shift+F10): open a link or image in a new tab, save it, copy its address or a link's text; cut, copy, paste and select all; back, forward, reload (ADR 0048). `PageSession.context_at` and `context_url`, `Navigator.refusal`, `Page.image_source`.
 
 ### Changed
 

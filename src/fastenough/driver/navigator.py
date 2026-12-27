@@ -617,6 +617,15 @@ class Navigator:
         )
         return events
 
+    def refusal(self, url: str, *, opener: str | None = None) -> str | None:
+        """Why the page shown, or that at ``opener``, may not send the browser
+        to ``url``: the rule of :meth:`load` with a page's request, for a shell
+        that saves a link or an image (ADR 0048). ``None``: it may."""
+        reason = self._refuse_local(url, opener)
+        if reason is None and self._check is not None:
+            reason = self._check(url)
+        return reason
+
     def _refuse_local(self, url: str, opener: str | None = None) -> str | None:
         """Why the current page, or that at ``opener``, may not send the
         browser to ``url``."""

@@ -21,7 +21,7 @@ from fastenough.ui.loop import EventLoop
 from fastenough.ui.shells.wayland import _factories
 from fastenough.ui.wayland import BTN_LEFT, Connection, Display, ResizeEdge, _clipboard
 from fastenough.ui.wayland._protocol import INTERFACES
-from fastenough.ui.wayland._seat import BTN_MIDDLE
+from fastenough.ui.wayland._seat import BTN_MIDDLE, BTN_RIGHT
 from fastenough.ui.wayland._tabs import TABS_HEIGHT
 from fastenough.ui.wayland._window import ToplevelState
 from fastenough.ui.wayland._workers import PageWorker
@@ -85,6 +85,7 @@ KEYS = {
     ";": 39,
     "s": 31,
     "f10": 68,
+    "menu": 127,
 }
 SHIFT, CONTROL, ALT = 1, 4, 8
 
@@ -2156,3 +2157,223 @@ def test_a_page_that_fits_has_no_scroll_bar(harness, form_site):
     it.wait(lambda: it.browser.title == "Done")
     it.settle()
     assert it.browser._scroll_bars() == []
+
+
+# The context menu
+
+
+@pytest.fixture
+def context_site(tmp_path, monkeypatch, server):
+    png = encode_png(4, 4, bytes((255, 0, 0, 255)) * 16)
+    (tmp_path / "secret.png").write_bytes(png)
+    (tmp_path / "secret.html").write_text("<title>Secret</title>")
+    local = (tmp_path / "secret.png").as_uri()
+    page = (tmp_path / "secret.html").as_uri()
+
+    def at(number: int) -> str:
+        return (
+            f"style='position:absolute;top:{40 * number}px;left:0;width:100px;"
+            "height:40px;margin:0;box-sizing:border-box;display:block'"
+        )
+
+    body = (
+        "<!doctype html><title>Menu</title><body style='margin:0'>"
+        f"<a href=next.html {at(0)}>a link</a>"
+        f"<img src=pic.png alt=pic {at(1)}>"
+        f"<input value=hello {at(2)}>"
+        f"<p {at(3)}>words</p>"
+        f"<a href='{page}' {at(4)}>local link</a>"
+        f"<img src='{local}' alt=local {at(5)}>"
+        f"<a href=file.bin download=got.bin {at(6)}>get</a>"
+    ).encode()
+    html = [("Content-Type", "text/html")]
+    server.reply("/", body, headers=html)
+    server.reply("/next.html", b"<title>Next</title>", headers=html)
+    server.reply("/pic.png", png, headers=[("Content-Type", "image/png")])
+    server.reply(
+        "/file.bin", b"data", headers=[("Content-Type", "application/octet-stream")]
+    )
+    monkeypatch.chdir(tmp_path)
+    return server.url
+
+
+def _right(it: Harness, x: float, y: float) -> None:
+    it.move(x, y)
+    it.button(True, BTN_RIGHT)
+    it.button(False, BTN_RIGHT)
+    it.wait(lambda: it.browser.popup is not None)
+
+
+def _pick(it: Harness, label: str) -> None:
+    popup = it.browser.popup
+    index = rows(it).index(label)
+    assert not popup["options"][index]["disabled"], label
+    it.click(popup["x"] + 20, popup["y"] + (index - popup["top"]) * 26 + 13)
+
+
+def _enabled(it: Harness) -> list[str]:
+    return [o["label"] for o in it.browser.popup["options"] if not o["disabled"]]
+
+
+def _clip(it: Harness) -> str:
+    clipboard = it.display.clipboard
+    it.wait(lambda: it.screen.selection_source in clipboard._sources)
+    return clipboard._sources[it.screen.selection_source].decode()
+
+
+def _row(it: Harness, number: int) -> float:
+    """The middle of the ``number``th 40 px block of the context page."""
+    return it.browser._page_top() + 40 * number + 20
+
+
+def _downloaded(it: Harness, folder: Path, name: str) -> bytes:
+    it.wait(
+        lambda: any(
+            d["name"] == name and d["state"] == "done"
+            for d in it.browser.downloads.list()
+        )
+    )
+    return (folder / name).read_bytes()
+
+
+def _context(harness, url: str, folder: Path) -> Harness:
+    it = harness(url + "/", downloads=folder)
+    it.wait(lambda: it.browser.title == "Menu")
+    it.settle()
+    return it
+
+
+def test_the_context_menu_of_a_link_and_an_image(harness, context_site, tmp_path):
+    folder = tmp_path / "saved"
+    folder.mkdir()
+    it = _context(harness, context_site, folder)
+
+    _right(it, 40, _row(it, 0))
+    assert rows(it) == [
+        "Open link in new tab",
+        "Save link as",
+        "Copy link address",
+        "Copy link text",
+    ]
+    assert (it.browser.popup["x"], it.browser.popup["y"]) == (40, _row(it, 0))
+    _pick(it, "Copy link address")
+    assert it.browser.popup is None
+    assert _clip(it) == context_site + "/next.html"
+    _right(it, 40, _row(it, 0))
+    _pick(it, "Open link in new tab")
+    it.wait(lambda: titles(it) == ["Menu", "Next"])
+    assert it.browser.active == 0  # in the background, as in Chrome
+
+    _right(it, 40, _row(it, 1))
+    assert rows(it) == [
+        "Open image in new tab",
+        "Save image as",
+        "Copy image address",
+    ]
+    _pick(it, "Save image as")
+    png = _downloaded(it, folder, "pic.png")
+    assert png.startswith(b"\x89PNG")
+    _right(it, 40, _row(it, 6))
+    _pick(it, "Save link as")
+    assert _downloaded(it, folder, "got.bin") == b"data"
+
+
+def test_the_context_menu_refuses_local_files_from_the_web(
+    harness, context_site, tmp_path
+):
+    folder = tmp_path / "saved"
+    folder.mkdir()
+    it = _context(harness, context_site, folder)
+    for number in (4, 5):
+        _right(it, 40, _row(it, number))
+        assert not set(_enabled(it)) & {
+            "Open link in new tab",
+            "Save link as",
+            "Copy link address",
+            "Open image in new tab",
+            "Save image as",
+            "Copy image address",
+        }
+        before = len(it.browser.tabs), len(it.screen.serials)
+        for label in rows(it)[:3]:  # choosing one anyway does nothing
+            index = rows(it).index(label)
+            it.browser._choose(index)
+        it.run(0.2)
+        assert (len(it.browser.tabs), len(it.screen.serials)) == before
+        it.key("esc")
+    assert it.browser.downloads.list() == []
+    assert list(folder.iterdir()) == []
+
+
+def test_the_context_menu_of_a_field_a_selection_and_the_page(
+    harness, context_site, tmp_path
+):
+    it = _context(harness, context_site, tmp_path)
+
+    _right(it, 40, _row(it, 2))
+    assert rows(it) == ["Cut", "Copy", "Paste", "Select all"]
+    assert _enabled(it) == ["Paste", "Select all"]
+    _pick(it, "Select all")
+    it.settle()
+    _right(it, 20, _row(it, 2))
+    assert _enabled(it) == ["Cut", "Copy", "Paste", "Select all"]
+    _pick(it, "Cut")
+    assert _clip(it) == "hello"
+    _value(it, "")
+    _offer(it, "again")
+    _right(it, 40, _row(it, 2))
+    _pick(it, "Paste")
+    _value(it, "again")
+
+    # A double click on the word: the menu on it copies the selection.
+    it.click(10, _row(it, 3) - 12)
+    it.click(10, _row(it, 3) - 12)
+    it.settle()
+    _right(it, 10, _row(it, 3) - 12)
+    assert rows(it) == ["Copy"]
+    _pick(it, "Copy")
+    assert _clip(it) == "words"
+
+    _right(it, 400, 350)
+    assert rows(it) == ["Back", "Forward", "Reload", "", "Select all"]
+    assert _enabled(it) == ["Reload", "Select all"]
+    _pick(it, "Select all")
+    it.settle()
+    _right(it, 10, _row(it, 3) - 12)
+    assert rows(it) == ["Copy"]
+
+
+def test_the_context_menu_moves_closes_and_stays_in_the_window(
+    harness, context_site, tmp_path
+):
+    it = _context(harness, context_site, tmp_path)
+    _right(it, 40, _row(it, 0))
+    # A right press elsewhere moves it.
+    _right(it, 400, 300)
+    it.wait(lambda: rows(it)[0] == "Back")
+    popup = it.browser.popup
+    assert popup["x"] + 320 <= 600
+    assert popup["y"] + len(rows(it)) * 26 <= 400
+    it.click(20, 100)  # a click outside only closes it
+    assert it.browser.popup is None
+    it.run(0.2)
+    assert it.browser.title == "Menu"
+    _right(it, 40, _row(it, 0))
+    it.key("esc")
+    assert it.browser.popup is None
+    _right(it, 40, _row(it, 0))
+    it.move(500, 390)  # over the page, not the menu
+    it.wheel(1)
+    assert it.browser.popup is None
+
+    # By the keys, for the focused element.
+    it.key("tab")
+    it.settle()
+    for name, mods in (("menu", 0), ("f10", SHIFT)):
+        it.key(name, mods)
+        it.wait(lambda: it.browser.popup is not None)
+        assert rows(it)[0] == "Open link in new tab"
+        assert it.browser.popup["current"] == 0
+        it.key("esc")
+    it.key("f10")
+    assert rows(it)[0] == "New tab"

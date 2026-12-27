@@ -63,6 +63,14 @@ class Copying:
             return False
         return True
 
+    def take(self, action: str) -> None:
+        """``copy`` or ``cut`` the focused field's or the page's selection."""
+        self._take(action)
+
+    def paste(self) -> None:
+        """Paste into what has the keys."""
+        self._paste()
+
     def copy(
         self, text: str, message: str = "Copied", serial: int | None = None
     ) -> bool:

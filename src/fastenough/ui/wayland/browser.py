@@ -25,6 +25,7 @@ from .._downloads import RUNNING, quit_warning
 from .._factory import MAX_TABS
 from ..loop import EventLoop, Timer
 from ._compose import Canvas
+from ._context import CONTEXT, ContextMenu
 from ._copying import Copying, Want
 from ._menu import items, zoom_step
 from ._scrollbar import Bar, bars
@@ -33,6 +34,7 @@ from ._seat import (
     AXIS_VERTICAL,
     BTN_LEFT,
     BTN_MIDDLE,
+    BTN_RIGHT,
     KeyEvent,
     PointerFrame,
 )
@@ -59,7 +61,7 @@ _BAR_TOP = TABS_HEIGHT
 _STATUS_TOP, _STATUS_HEIGHT = 84, 22
 _FIND_TOP, _FIND_WIDTH, _FIND_HEIGHT = 106, 360, 44
 _LIST_TOP, _LIST_WIDTH, _ITEM_HEIGHT, _ITEMS = 150, 320, 26, 12
-_HELP_TOP, _HELP_WIDTH, _HELP_HEIGHT = 436, 600, 320
+_HELP_TOP, _HELP_WIDTH, _HELP_HEIGHT = 436, 600, 342
 _ZOOM_IN = frozenset({"plus", "equal", "KP_Add"})
 _ZOOM_OUT = frozenset({"minus", "underscore", "KP_Subtract"})
 _SENTINEL = bytes((1, 2, 3))  # the document's background, around the bubble
@@ -231,6 +233,7 @@ class WaylandBrowser:
         self.help_open = False
         self._menu_dismissed = False  # by the press that is being handled
         self.copying = Copying(self)
+        self.context_menu = ContextMenu(self)
         self.tab = self._add_tab()
 
     # Life
@@ -653,6 +656,15 @@ class WaylandBrowser:
         if tab is self.tab:
             self._update_status()
 
+    def on_context(self, tab: Tab, token: int, *answer: Any) -> None:
+        """What the page says is under a right press."""
+        self.context_menu.answer(tab, token, *answer)
+
+    def on_context_copy(self, tab: Tab, text: str) -> None:
+        """An address, or a link's text, to put on the clipboard."""
+        if tab is self.tab:
+            self.copy_text(text)
+
     def on_open_tab(
         self, tab: Tab, request: dict[str, Any], opener: str | None, background: bool
     ) -> None:
@@ -901,6 +913,24 @@ class WaylandBrowser:
         self.close_popup()
         self._place_popup(options, int(x), int(y), current, None)
 
+    def _open_at(
+        self,
+        options: list[dict[str, Any]],
+        at: tuple[float, float],
+        current: int,
+        menu: str,
+    ) -> None:
+        """A list whose corner is at ``at``, kept inside the window."""
+        x = max(0.0, min(at[0], self.window.width - 1.0))
+        y = max(0.0, min(at[1], self.window.height - 1.0))
+        height = self._rows_in(len(options), 0) * _ITEM_HEIGHT
+        if x + _LIST_WIDTH > self.window.width:
+            x = max(0.0, x - _LIST_WIDTH)
+        if y + height > self.window.height:
+            y = max(0.0, min(y - height, self.window.height - height))
+        self.close_popup()
+        self._place_popup(options, int(x), int(y), current, menu)
+
     def open_menu(self, name: str = "main", current: int | None = None) -> None:
         """The menu under its button, or one of its lists."""
         self.close_popup()
@@ -964,6 +994,8 @@ class WaylandBrowser:
             self._set(item, "data-selected", "" if chosen else None)
             disabled = "" if option["disabled"] else None
             self._set(item, "data-disabled", disabled)
+            line = "" if option.get("separator") else None
+            self._set(item, "data-separator", line)
         self._pump()
 
     def _scroll_popup(self, step: int) -> None:
@@ -1032,6 +1064,7 @@ class WaylandBrowser:
 
     def close_popup(self) -> None:
         """Close the list or menu and the help."""
+        self.context_menu.forget()
         if self.popup is None and not self.help_open:
             return
         if self.popup is not None:
@@ -1688,6 +1721,8 @@ class WaylandBrowser:
                     self._press()
                 else:
                     self._release()
+            elif button.pressed and button.button == BTN_RIGHT:
+                self.context_menu.press()
             elif button.pressed and button.button == BTN_MIDDLE:
                 self._middle_press()
             elif button.pressed and button.button in _BACK_BUTTONS:
@@ -1953,7 +1988,9 @@ class WaylandBrowser:
         return True
 
     def _menu_shortcut(self, name: str, control: bool, alt: bool) -> bool:
-        if name == "F10" or (alt and name.lower() == "f"):
+        if name == "Menu" or (name == "F10" and self._modifiers() & MOD_SHIFT):
+            self.context_menu.key()
+        elif name == "F10" or (alt and name.lower() == "f"):
             if self.popup is not None and self.popup["menu"] is not None:
                 self.close_popup()
             else:
@@ -2000,6 +2037,7 @@ class WaylandBrowser:
             None,
             "main",
             "downloads",
+            CONTEXT,
         ):
             self._menu_back()
         elif self.popup is not None or self.help_open:
@@ -2030,7 +2068,7 @@ class WaylandBrowser:
             if self.popup["menu"] and self.popup["options"][current]["submenu"]:
                 self._choose(current)
         elif name == "Left":
-            if self.popup["menu"] not in (None, "main"):
+            if self.popup["menu"] not in (None, "main", CONTEXT):
                 self._menu_back()
         elif name in ("Tab", "ISO_Left_Tab"):
             self.close_popup()

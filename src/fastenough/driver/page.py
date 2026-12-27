@@ -1641,9 +1641,11 @@ class PageSession:
                     self._field_drag = None
                     on_selection = False
             field = self._field_edits(element)
-        else:
-            # The point may be on the page's selection, or beside the field's.
-            on_selection = on_selection and not _text_field(self._focus)
+        elif x is not None and _text_field(self._focus):
+            # As in Chrome, a press beside a field leaves it: "Select all" is
+            # then the page's.
+            on_selection = False
+            self._set_focus(None)
         selected = 0
         if self._has_selection():
             selected = len(self.selected_text())

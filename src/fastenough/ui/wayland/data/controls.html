@@ -97,7 +97,7 @@ input[data-selected] { background: #bcd6f7; }
 .what { display: block; flex: 1; min-width: 0; overflow: hidden; }
 .hint { flex: none; opacity: 0.7; }
 #help {
-  position: absolute; top: 436px; left: 0; width: 600px; height: 320px;
+  position: absolute; top: 436px; left: 0; width: 600px; height: 342px;
   box-sizing: border-box; padding: 8px 20px; background: #fafafb;
   border: 1px solid #c0c0c4; line-height: 21px; overflow: hidden;
 }
@@ -105,6 +105,7 @@ input[data-selected] { background: #bcd6f7; }
 .keys { display: block; flex: none; width: 260px; font-weight: bold; }
 .item[data-selected] { background: #3584e4; color: #fff; }
 .item[data-disabled] { opacity: 0.4; }
+.item[data-separator] .what { height: 1px; margin-top: 13px; background: currentColor; }
 @media (prefers-color-scheme: dark) {
   body { color: #fff; }
   #bar, #find, .tab[data-active] { background: #2e2e32; border-color: #1b1b1f; }
@@ -205,5 +206,6 @@ input[data-selected] { background: #bcd6f7; }
   <div class="row"><span class="keys">Ctrl+F, Ctrl+J</span><span>find in the page, downloads</span></div>
   <div class="row"><span class="keys">Ctrl+plus, minus, 0</span><span>zoom</span></div>
   <div class="row"><span class="keys">F10, Alt+F</span><span>the menu</span></div>
+  <div class="row"><span class="keys">Right click, Shift+F10</span><span>the context menu</span></div>
   <div class="row"><span class="keys">Ctrl+Q</span><span>quit</span></div>
 </div>
