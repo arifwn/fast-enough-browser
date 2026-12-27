@@ -22,6 +22,7 @@ from fastenough.utils.url import resolve_url
 from .._edit import EDITABLE_KINDS
 from .._ellipsis import painted_fragments
 from .._gradient_geometry import GRADIENT_TYPES, resolve_gradient
+from .._masking import has_mask
 from .._stacking import (
     StackingContext,
     build_stacking_tree,
@@ -1562,6 +1563,10 @@ class TextBackend:
             *,
             overlap_opaque: bool = False,
         ) -> None:
+            # Text mode draws no mask: a masked box with nothing in it is an
+            # icon, and its background without the shape would be a block.
+            if has_mask(box.style) and not box.children:
+                return
             if box is not skip_bg_box:
                 _fill_block_color(box, clip, overlap_opaque=overlap_opaque)
                 if backgrounds is not None:

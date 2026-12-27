@@ -8,6 +8,7 @@ from typing import Any
 
 from fastenough.css import values
 
+from .._masking import has_mask
 from .._scrolling import VIEWPORT, StickyAnchor
 from .._transforms import has_transform
 from ..boxes import (
@@ -989,6 +990,7 @@ def layout_positioned_tree(
                         or box.style["isolation"] == "isolate"
                         or box.style["mix-blend-mode"] != "normal"
                         or box.style["filter"] != "none"
+                        or has_mask(box.style)
                     )
                     and box is not sub_root
                 ):

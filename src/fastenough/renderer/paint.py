@@ -41,6 +41,7 @@ from fastenough.utils.progress import _stride, _Work
 from ._ellipsis import painted_fragments
 from ._gradient_geometry import GRADIENT_TYPES, resolve_gradient
 from ._marks import MarkList, mark
+from ._masking import has_mask
 from ._scrolling import BackgroundAnchor
 from ._stacking import (
     StackingContext,
@@ -77,13 +78,16 @@ from .display_list import (
     FillCanvas,
     FillRect,
     FontSpec,
+    MaskLayer,
     PopClip,
     PopGroup,
+    PopMask,
     PopPathClip,
     PopScrolling,
     PopTransform,
     PushClip,
     PushGroup,
+    PushMask,
     PushScrolling,
     PushTransform,
     TextShadow,
@@ -119,6 +123,7 @@ _NO_BORDER_STYLES = frozenset({"none", "hidden"})
 _UNCLIPPED_BOUND = 1e9
 #: Most rounded clips of ancestors a positioned box pushes, innermost first.
 _MAX_ROUNDED_OWNERS = 64
+_NO_EDGES = Edges()
 
 
 @dataclass(frozen=True, slots=True)
@@ -650,6 +655,214 @@ def _resolved_gradient(
     return resolved
 
 
+#: What a background or mask layer draws: a raster image, an SVG image or a
+#: gradient, and the pixel density of the first two.
+_LayerSource = tuple[Image | None, SvgImage | None, Any, float]
+
+
+def _load_layer(item: Any, image_loader: _ImageSource) -> _LayerSource | None:
+    """The image of one layer, or ``None`` when there is none to draw."""
+    density = 1.0
+    if isinstance(item, values.ImageSet):
+        option = values.select_image_option(
+            item, image_loader.resolution, image_loader.types
+        )
+        if option is None:
+            return None
+        item, density = option.image, option.dppx
+    if isinstance(item, GRADIENT_TYPES):
+        return None, None, item, density
+    if not isinstance(item, values.URL):
+        return None
+    loaded = image_loader.load(item.value, item.base)
+    if loaded is None:
+        return None
+    if isinstance(loaded, SvgImage):
+        return None, loaded, None, density
+    if loaded.width <= 0 or loaded.height <= 0:
+        return None
+    return loaded, None, None, density
+
+
+def _place_tile(
+    source: _LayerSource,
+    pos_area: Rect,
+    size_spec: Any,
+    repeat_spec: tuple[str, str],
+    pos: values.Position,
+) -> tuple[float, float, float, float, float, float, bool, bool] | None:
+    """Where the tiles of a layer go in ``pos_area`` (CSS Backgrounds 3 §3):
+    ``(x, y, width, height, x spacing, y spacing, repeat x, repeat y)``, or
+    ``None`` when there is nothing to draw."""
+    img, svg_img, _, density = source
+    aw, ah = pos_area.width, pos_area.height
+    sx_is_auto = False
+    sy_is_auto = False
+
+    if img is not None:
+        iw, ih = img.width / density, img.height / density
+        if size_spec == "cover":
+            if aw <= 0.0 or ah <= 0.0:
+                return None
+            s = max(aw / iw, ah / ih)
+            tile_w, tile_h = iw * s, ih * s
+        elif size_spec == "contain":
+            if aw <= 0.0 or ah <= 0.0:
+                return None
+            s = min(aw / iw, ah / ih)
+            tile_w, tile_h = iw * s, ih * s
+        else:
+            sx, sy = size_spec
+            sx_is_auto = sx == "auto"
+            sy_is_auto = sy == "auto"
+            rw = None if sx_is_auto else max(0.0, _resolve_bg_length(sx, aw))
+            rh = None if sy_is_auto else max(0.0, _resolve_bg_length(sy, ah))
+            if rw is None and rh is None:
+                tile_w, tile_h = iw, ih
+            elif rw is not None and rh is None:
+                tile_w = rw
+                tile_h = rw * (ih / iw)
+            elif rw is None and rh is not None:
+                tile_h = rh
+                tile_w = rh * (iw / ih)
+            else:
+                assert rw is not None
+                assert rh is not None
+                tile_w, tile_h = rw, rh
+    elif svg_img is not None:
+        snat = svg_img.natural
+        nw = None if snat.width is None else snat.width / density
+        nh = None if snat.height is None else snat.height / density
+        sratio = snat.ratio
+        if nw == 0.0 or nh == 0.0:
+            return None
+        if size_spec == "cover":
+            if aw <= 0.0 or ah <= 0.0:
+                return None
+            if sratio is not None:
+                tile_w, tile_h = (
+                    (aw, aw / sratio) if aw / ah >= sratio else (ah * sratio, ah)
+                )
+            else:
+                tile_w, tile_h = aw, ah
+        elif size_spec == "contain":
+            if aw <= 0.0 or ah <= 0.0:
+                return None
+            if sratio is not None:
+                tile_w, tile_h = (
+                    (aw, aw / sratio) if aw / ah <= sratio else (ah * sratio, ah)
+                )
+            else:
+                tile_w, tile_h = aw, ah
+        else:
+            sx, sy = size_spec
+            sx_is_auto = sx == "auto"
+            sy_is_auto = sy == "auto"
+            rw = None if sx_is_auto else max(0.0, _resolve_bg_length(sx, aw))
+            rh = None if sy_is_auto else max(0.0, _resolve_bg_length(sy, ah))
+            if rw is not None and rh is not None:
+                tile_w, tile_h = rw, rh
+            elif rw is not None:
+                tile_w = rw
+                if sratio is not None:
+                    tile_h = rw / sratio
+                elif nh is not None:
+                    tile_h = nh
+                else:
+                    tile_h = ah
+            elif rh is not None:
+                tile_h = rh
+                if sratio is not None:
+                    tile_w = rh * sratio
+                elif nw is not None:
+                    tile_w = nw
+                else:
+                    tile_w = aw
+            elif nw is not None and nh is not None:
+                tile_w, tile_h = nw, nh
+            elif nw is not None:
+                tile_w = nw
+                tile_h = (nw / sratio) if sratio is not None else ah
+            elif nh is not None:
+                tile_h = nh
+                tile_w = (nh * sratio) if sratio is not None else aw
+            elif sratio is not None:
+                if aw <= 0.0 or ah <= 0.0:
+                    return None
+                tile_w, tile_h = (
+                    (aw, aw / sratio) if aw / ah <= sratio else (ah * sratio, ah)
+                )
+            else:
+                tile_w, tile_h = aw, ah
+    elif aw > 0.0 and ah > 0.0:
+        # A gradient has no natural size: it takes the area's.
+        iw, ih = aw, ah
+        if size_spec in ("cover", "contain"):
+            tile_w, tile_h = iw, ih
+        else:
+            sx, sy = size_spec
+            rw = aw if sx == "auto" else max(0.0, _resolve_bg_length(sx, aw))
+            rh = ah if sy == "auto" else max(0.0, _resolve_bg_length(sy, ah))
+            tile_w, tile_h = rw, rh
+    else:
+        return None
+
+    rep_x, rep_y = repeat_spec
+    if rep_x == "round" and aw > 0.0 and tile_w > 0.0:
+        nx = max(1, int(aw / tile_w + 0.5))
+        new_w = aw / nx
+        if rep_y != "round" and sy_is_auto:
+            tile_h = tile_h * (new_w / tile_w)
+        tile_w = new_w
+    if rep_y == "round" and ah > 0.0 and tile_h > 0.0:
+        ny = max(1, int(ah / tile_h + 0.5))
+        new_h = ah / ny
+        if rep_x != "round" and sx_is_auto:
+            tile_w = tile_w * (new_h / tile_h)
+        tile_h = new_h
+
+    if tile_w <= 0.0 or tile_h <= 0.0:
+        return None
+
+    ox = pos_area.x + _resolve_bg_length(pos.x, aw - tile_w)
+    oy = pos_area.y + _resolve_bg_length(pos.y, ah - tile_h)
+
+    if rep_x == "no-repeat":
+        repeat_x = False
+        sp_x = 0.0
+    elif rep_x == "space":
+        n_fit = math.floor(aw / tile_w + 1e-9)
+        if n_fit >= 2:
+            ox = pos_area.x
+            sp_x = (aw - n_fit * tile_w) / (n_fit - 1)
+            repeat_x = True
+        else:
+            # One tile or none fits: ``background-position`` places it.
+            sp_x = 0.0
+            repeat_x = False
+    else:
+        repeat_x = True
+        sp_x = 0.0
+
+    if rep_y == "no-repeat":
+        repeat_y = False
+        sp_y = 0.0
+    elif rep_y == "space":
+        n_fit = math.floor(ah / tile_h + 1e-9)
+        if n_fit >= 2:
+            oy = pos_area.y
+            sp_y = (ah - n_fit * tile_h) / (n_fit - 1)
+            repeat_y = True
+        else:
+            # One tile or none fits: ``background-position`` places it.
+            sp_y = 0.0
+            repeat_y = False
+    else:
+        repeat_y = True
+        sp_y = 0.0
+    return ox, oy, tile_w, tile_h, sp_x, sp_y, repeat_x, repeat_y
+
+
 def _emit_background_layers(
     commands: list[DisplayCommand],
     box: Box | None,
@@ -682,30 +895,10 @@ def _emit_background_layers(
     area_box = pos_box if pos_box is not None else box
 
     for i in range(len(bg_images) - 1, -1, -1):
-        item = bg_images[i]
-        density = 1.0
-        if isinstance(item, values.ImageSet):
-            option = values.select_image_option(
-                item, image_loader.resolution, image_loader.types
-            )
-            if option is None:
-                continue
-            item, density = option.image, option.dppx
-        gradient = item if isinstance(item, GRADIENT_TYPES) else None
-        img = None
-        svg_img = None
-        if gradient is None:
-            if not isinstance(item, values.URL):
-                continue
-            loaded = image_loader.load(item.value, item.base)
-            if loaded is None:
-                continue
-            if isinstance(loaded, SvgImage):
-                svg_img = loaded
-            else:
-                img = loaded
-                if img.width <= 0 or img.height <= 0:
-                    continue
+        source = _load_layer(bg_images[i], image_loader)
+        if source is None:
+            continue
+        img, svg_img, gradient, _ = source
 
         origin_kw = origins[i % len(origins)]
         clip_kw = clips[i % len(clips)]
@@ -753,173 +946,16 @@ def _emit_background_layers(
                 paint_area, radii, style, edges[0], edges[1], clip_kw
             )
 
-        aw, ah = pos_area.width, pos_area.height
-        size_spec = sizes[i % len(sizes)]
-        sx_is_auto = False
-        sy_is_auto = False
-
-        if img is not None:
-            iw, ih = img.width / density, img.height / density
-            if size_spec == "cover":
-                if aw <= 0.0 or ah <= 0.0:
-                    continue
-                s = max(aw / iw, ah / ih)
-                tile_w, tile_h = iw * s, ih * s
-            elif size_spec == "contain":
-                if aw <= 0.0 or ah <= 0.0:
-                    continue
-                s = min(aw / iw, ah / ih)
-                tile_w, tile_h = iw * s, ih * s
-            else:
-                sx, sy = size_spec
-                sx_is_auto = sx == "auto"
-                sy_is_auto = sy == "auto"
-                rw = None if sx_is_auto else max(0.0, _resolve_bg_length(sx, aw))
-                rh = None if sy_is_auto else max(0.0, _resolve_bg_length(sy, ah))
-                if rw is None and rh is None:
-                    tile_w, tile_h = iw, ih
-                elif rw is not None and rh is None:
-                    tile_w = rw
-                    tile_h = rw * (ih / iw)
-                elif rw is None and rh is not None:
-                    tile_h = rh
-                    tile_w = rh * (iw / ih)
-                else:
-                    assert rw is not None
-                    assert rh is not None
-                    tile_w, tile_h = rw, rh
-        elif svg_img is not None:
-            snat = svg_img.natural
-            nw = None if snat.width is None else snat.width / density
-            nh = None if snat.height is None else snat.height / density
-            sratio = snat.ratio
-            if nw == 0.0 or nh == 0.0:
-                continue
-            if size_spec == "cover":
-                if aw <= 0.0 or ah <= 0.0:
-                    continue
-                if sratio is not None:
-                    tile_w, tile_h = (
-                        (aw, aw / sratio) if aw / ah >= sratio else (ah * sratio, ah)
-                    )
-                else:
-                    tile_w, tile_h = aw, ah
-            elif size_spec == "contain":
-                if aw <= 0.0 or ah <= 0.0:
-                    continue
-                if sratio is not None:
-                    tile_w, tile_h = (
-                        (aw, aw / sratio) if aw / ah <= sratio else (ah * sratio, ah)
-                    )
-                else:
-                    tile_w, tile_h = aw, ah
-            else:
-                sx, sy = size_spec
-                sx_is_auto = sx == "auto"
-                sy_is_auto = sy == "auto"
-                rw = None if sx_is_auto else max(0.0, _resolve_bg_length(sx, aw))
-                rh = None if sy_is_auto else max(0.0, _resolve_bg_length(sy, ah))
-                if rw is not None and rh is not None:
-                    tile_w, tile_h = rw, rh
-                elif rw is not None:
-                    tile_w = rw
-                    if sratio is not None:
-                        tile_h = rw / sratio
-                    elif nh is not None:
-                        tile_h = nh
-                    else:
-                        tile_h = ah
-                elif rh is not None:
-                    tile_h = rh
-                    if sratio is not None:
-                        tile_w = rh * sratio
-                    elif nw is not None:
-                        tile_w = nw
-                    else:
-                        tile_w = aw
-                elif nw is not None and nh is not None:
-                    tile_w, tile_h = nw, nh
-                elif nw is not None:
-                    tile_w = nw
-                    tile_h = (nw / sratio) if sratio is not None else ah
-                elif nh is not None:
-                    tile_h = nh
-                    tile_w = (nh * sratio) if sratio is not None else aw
-                elif sratio is not None:
-                    if aw <= 0.0 or ah <= 0.0:
-                        continue
-                    tile_w, tile_h = (
-                        (aw, aw / sratio) if aw / ah <= sratio else (ah * sratio, ah)
-                    )
-                else:
-                    tile_w, tile_h = aw, ah
-        elif aw > 0.0 and ah > 0.0:
-            # A gradient has no natural size: it takes the area's.
-            iw, ih = aw, ah
-            if size_spec in ("cover", "contain"):
-                tile_w, tile_h = iw, ih
-            else:
-                sx, sy = size_spec
-                rw = aw if sx == "auto" else max(0.0, _resolve_bg_length(sx, aw))
-                rh = ah if sy == "auto" else max(0.0, _resolve_bg_length(sy, ah))
-                tile_w, tile_h = rw, rh
-        else:
+        placed = _place_tile(
+            source,
+            pos_area,
+            sizes[i % len(sizes)],
+            repeats[i % len(repeats)],
+            positions[i % len(positions)],
+        )
+        if placed is None:
             continue
-
-        rep_x, rep_y = repeats[i % len(repeats)]
-        if rep_x == "round" and aw > 0.0 and tile_w > 0.0:
-            nx = max(1, int(aw / tile_w + 0.5))
-            new_w = aw / nx
-            if rep_y != "round" and sy_is_auto:
-                tile_h = tile_h * (new_w / tile_w)
-            tile_w = new_w
-        if rep_y == "round" and ah > 0.0 and tile_h > 0.0:
-            ny = max(1, int(ah / tile_h + 0.5))
-            new_h = ah / ny
-            if rep_x != "round" and sx_is_auto:
-                tile_w = tile_w * (new_h / tile_h)
-            tile_h = new_h
-
-        if tile_w <= 0.0 or tile_h <= 0.0:
-            continue
-
-        pos = positions[i % len(positions)]
-        ox = pos_area.x + _resolve_bg_length(pos.x, aw - tile_w)
-        oy = pos_area.y + _resolve_bg_length(pos.y, ah - tile_h)
-
-        if rep_x == "no-repeat":
-            repeat_x = False
-            sp_x = 0.0
-        elif rep_x == "space":
-            n_fit = math.floor(aw / tile_w + 1e-9)
-            if n_fit >= 2:
-                ox = pos_area.x
-                sp_x = (aw - n_fit * tile_w) / (n_fit - 1)
-                repeat_x = True
-            else:
-                # One tile or none fits: ``background-position`` places it.
-                sp_x = 0.0
-                repeat_x = False
-        else:
-            repeat_x = True
-            sp_x = 0.0
-
-        if rep_y == "no-repeat":
-            repeat_y = False
-            sp_y = 0.0
-        elif rep_y == "space":
-            n_fit = math.floor(ah / tile_h + 1e-9)
-            if n_fit >= 2:
-                oy = pos_area.y
-                sp_y = (ah - n_fit * tile_h) / (n_fit - 1)
-                repeat_y = True
-            else:
-                # One tile or none fits: ``background-position`` places it.
-                sp_y = 0.0
-                repeat_y = False
-        else:
-            repeat_y = True
-            sp_y = 0.0
+        ox, oy, tile_w, tile_h, sp_x, sp_y, repeat_x, repeat_y = placed
 
         start = len(commands)
         if fixed:
@@ -1258,6 +1294,148 @@ def _pop_group(commands: list[DisplayCommand]) -> None:
         commands.pop()
     else:
         commands.append(PopGroup())
+
+
+#: Mask layers past this many are not drawn: each costs the area of the box.
+_MAX_MASK_LAYERS = 64
+
+#: The box a ``mask-origin`` or ``mask-clip`` keyword means for an HTML box
+#: (measured on Chrome 158; ``border-box`` for the others).
+_MASK_AREAS = {
+    "content-box": "content-box",
+    "fill-box": "content-box",
+    "padding-box": "padding-box",
+}
+
+
+def _mask_layers(
+    style: Mapping[str, Any],
+    images: _ImageSource,
+    border_rect: Rect,
+    border: Edges,
+    padding: Edges,
+    *,
+    root: bool = False,
+) -> tuple[MaskLayer, ...]:
+    """The layers of the mask of a box with ``style``, top first.
+
+    Measured on Chrome 158.0.8127.107:
+
+    - A layer is placed and tiled as a background layer is. ``fill-box`` is
+      the content box; ``stroke-box`` and ``view-box`` are the border box.
+    - ``mask-clip`` follows ``border-radius``; only ``no-clip`` lets the box's
+      shadow and outline (outside the border box) show.
+    - A layer whose image cannot be had (an HTTP error, bytes that decode to
+      nothing, ``url(#nothing)``) is transparent black, as is ``none`` next to
+      an image. Nothing else is masked: ``none, none`` is no mask at all.
+    - On the root element the mask covers the canvas too, and reaches no
+      further than the root's border box, ``no-clip`` included.
+    - A reference to an SVG ``<mask>`` element is not supported and is such a
+      layer too (Chrome draws the mask).
+    """
+    found = style["mask-image"]
+    positions = style["mask-position"]
+    sizes = style["mask-size"]
+    repeats = style["mask-repeat"]
+    origins = style["mask-origin"]
+    clips = style["mask-clip"]
+    modes = style["mask-mode"]
+    composites = style["mask-composite"]
+    corners = _specified_radii(style)
+    radii = None if corners is None else _used_radii(corners, border_rect)
+    layers = []
+    for i, item in enumerate(found[:_MAX_MASK_LAYERS]):
+        drawn = None
+        url = item.value if isinstance(item, values.URL) else None
+        if item != "none" and not (url is not None and url.startswith("#")):
+            source = _load_layer(item, images)
+            if source is not None:
+                origin_kw = _MASK_AREAS.get(origins[i % len(origins)], "border-box")
+                placed = _place_tile(
+                    source,
+                    _rect_for_area(border_rect, border, padding, origin_kw),
+                    sizes[i % len(sizes)],
+                    repeats[i % len(repeats)],
+                    positions[i % len(positions)],
+                )
+                if placed is not None:
+                    drawn = _mask_tile(
+                        source,
+                        placed,
+                        "border-box"
+                        if root and clips[i % len(clips)] == "no-clip"
+                        else clips[i % len(clips)],
+                        images,
+                        style,
+                        radii,
+                        border_rect,
+                        border,
+                        padding,
+                    )
+        mode = modes[i % len(modes)]
+        layers.append(
+            MaskLayer(
+                drawn,
+                "luminance" if mode == "luminance" else "alpha",
+                composites[i % len(composites)],
+            )
+        )
+    return tuple(layers)
+
+
+def _mask_tile(
+    source: _LayerSource,
+    placed: tuple[float, float, float, float, float, float, bool, bool],
+    clip_kw: str,
+    images: _ImageSource,
+    style: Mapping[str, Any],
+    radii: Radii | None,
+    border_rect: Rect,
+    border: Edges,
+    padding: Edges,
+) -> DrawTiledImage | DrawGradient | None:
+    """The command that draws a mask layer placed at ``placed``."""
+    img, svg_img, gradient, _ = source
+    ox, oy, tile_w, tile_h, sp_x, sp_y, repeat_x, repeat_y = placed
+    area = None
+    area_radii = None
+    if clip_kw != "no-clip":
+        clip_kw = _MASK_AREAS.get(clip_kw, "border-box")
+        area = _rect_for_area(border_rect, border, padding, clip_kw)
+        if area.width <= 0.0 or area.height <= 0.0:
+            return None
+        area_radii = _area_radii(radii, border, padding, clip_kw)
+    if gradient is None:
+        tile = svg_img if svg_img is not None else img
+        assert tile is not None
+        return DrawTiledImage(
+            image=tile,
+            clip_rect=area,
+            origin=Point(ox, oy),
+            tile_size=Size(tile_w, tile_h),
+            spacing=Size(sp_x, sp_y),
+            repeat_x=repeat_x,
+            repeat_y=repeat_y,
+            radii=area_radii,
+        )
+    return DrawGradient(
+        gradient=_resolved_gradient(gradient, tile_w, tile_h, images),
+        clip_rect=area,
+        origin=Point(ox, oy),
+        tile_size=Size(tile_w, tile_h),
+        spacing=Size(sp_x, sp_y),
+        repeat_x=repeat_x,
+        repeat_y=repeat_y,
+        radii=area_radii,
+    )
+
+
+def _pop_mask(commands: list[DisplayCommand]) -> None:
+    """End a mask, or take it back if nothing was drawn under it."""
+    if commands and isinstance(commands[-1], PushMask):
+        commands.pop()
+    else:
+        commands.append(PopMask())
 
 
 def _emit_decoration_lines(
@@ -2386,6 +2564,21 @@ def _paint_box_tree(
         return _glyphs(None, [narrowed])
 
     # 1. Canvas background (CSS Backgrounds 3 §2.11.2).
+    # A mask on the root masks the canvas too, as in Chrome.
+    root_masked = has_mask(root.style)
+    if root_masked:
+        commands.append(
+            PushMask(
+                _mask_layers(
+                    root.style,
+                    images,
+                    root.border_box,
+                    root.border,
+                    root.padding,
+                    root=True,
+                )
+            )
+        )
     canvas_bg, skip_bg_box = _resolve_canvas_background(root)
     if root.dark:
         # One opaque fill: a page canvas is white wherever nothing is drawn.
@@ -2624,6 +2817,18 @@ def _paint_box_tree(
                 clip_cache[key] = _overflow_clip(owner)
             return clip_cache[key]
 
+        def _box_mask_push(sc: StackingContext) -> PushMask:
+            sbox = sc.box
+            return PushMask(
+                _mask_layers(
+                    sbox.style,
+                    images,
+                    _html_ref_box(sbox, "border-box", sc.owner_block),
+                    getattr(sbox, "border", _NO_EDGES),
+                    getattr(sbox, "padding", _NO_EDGES),
+                )
+            )
+
         sc_stack: list[Any] = [("sc_enter", root_sc, skip_bg_box, (), None)]
         while sc_stack:
             frame = sc_stack.pop()
@@ -2650,6 +2855,10 @@ def _paint_box_tree(
 
             if kind == "pop_group":
                 _pop_group(commands)
+                continue
+
+            if kind == "pop_mask":
+                _pop_mask(commands)
                 continue
 
             if kind == "pop_transform":
@@ -2701,7 +2910,17 @@ def _paint_box_tree(
                     # Everything of the stacking context is one group.
                     commands.append(PushGroup(float(sbox.style["opacity"])))
                     sc_stack.append(("pop_group",))
+                masked = sbox is not root and has_mask(sbox.style)
                 if escapes:
+                    # A child context escapes the clips, which are pushed and
+                    # popped around each part: the mask goes outside them all.
+                    if masked:
+                        if anchor is not None:
+                            commands.append(PushScrolling(anchor))
+                        commands.append(_box_mask_push(sc))
+                        if anchor is not None:
+                            commands.append(PopScrolling())
+                        sc_stack.append(("pop_mask",))
                     for cmd in own:
                         _push_clip(commands, cmd)
                     if anchor is not None:
@@ -2742,6 +2961,9 @@ def _paint_box_tree(
                     )
                     for _ in range(n_cp):
                         sc_stack.append(("pop_path_clip",))
+                if masked and not escapes:
+                    commands.append(_box_mask_push(sc))
+                    sc_stack.append(("pop_mask",))
                 if work is not None:
                     painted += 1
                     if not painted % every:
@@ -3022,6 +3244,8 @@ def _paint_box_tree(
                     line_indices=line_indices,
                 )
         outlines.flush()
+        if root_masked:
+            _pop_mask(commands)
         return DisplayList(commands)
 
     # 2-3. Iterative work stack supporting atomic inline-blocks in Appendix E order.
@@ -3177,4 +3401,6 @@ def _paint_box_tree(
             )
 
     outlines.flush()
+    if root_masked:
+        _pop_mask(commands)
     return DisplayList(commands)

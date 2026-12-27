@@ -6,7 +6,7 @@ Its parts are a library too: an HTML parser and DOM, a CSS engine and a page ren
 
 ![The Wikipedia main page rendered by fastenough 0.6.0 (left) and by Google Chrome (right)](https://raw.githubusercontent.com/arifwn/fast-enough-browser/master/docs/images/wikipedia-fastenough-vs-chrome.jpg)
 
-*`https://en.wikipedia.com/` at 1280 by 900: left, fastenough with the installed fonts (`fastenough --screenshot URL`; in 0.6.0, `tools/render.py URL --fonts system`); right, Google Chrome. fastenough runs no JavaScript yet, and Wikipedia shows its "Appearance" sidebar only when JavaScript runs (Firefox with JavaScript off shows none either). The grey squares are icons drawn with CSS `mask-image`, which fastenough does not paint yet.*
+*`https://en.wikipedia.com/` at 1280 by 900: left, fastenough with the installed fonts (`fastenough --screenshot URL`; in 0.6.0, `tools/render.py URL --fonts system`); right, Google Chrome. fastenough runs no JavaScript yet, and Wikipedia shows its "Appearance" sidebar only when JavaScript runs (Firefox with JavaScript off shows none either).*
 
 ![The Wikipedia main page in the fastenough terminal browser: text mode with images in block characters, text mode with real images in Ghostty, and pixel mode](https://raw.githubusercontent.com/arifwn/fast-enough-browser/master/docs/images/wikipedia-terminal-modes.jpg)
 
@@ -393,7 +393,7 @@ Or from a checkout: `python tools/render.py https://example.com/ --png page.png 
 
 - Image formats other than PNG (and APNG), JPEG, GIF, WebP, BMP and SVG; video
 - Text shaping (Arabic joining, Indic reordering), bidirectional text, variable CFF2 fonts, WOFF2 and colour emoji
-- Painting of `filter` and `mask` (icons drawn with `mask-image` show as plain boxes), and 3D transforms
+- Painting of `filter`, `mask-border` and SVG `<mask>`, and 3D transforms
 - Grid `subgrid`, vertical writing modes, fragmentation (paged output)
 - A full desktop browser: the Wayland window (`--shell wayland`) has no bookmarks or primary selection, and there is no X11, macOS or Windows window
 - JavaScript engine (`js`). The parser already has the hooks one needs: `dom.Parser(host=...)` stops at scripts, and `Document.write` works from them. DOM events and `MutationObserver` are there too.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ._masking import has_mask
 from ._transforms import has_transform
 from .boxes import BlockBox, Box, InlineBox, ReplacedBox
 from .layout.position import ClipRect
@@ -37,6 +38,7 @@ def creates_stacking_context(box: Box, *, is_root: bool = False) -> bool:
         or style["mix-blend-mode"] != "normal"
         or style["filter"] != "none"
         or style["clip-path"] != "none"
+        or has_mask(style)
     )
 
 

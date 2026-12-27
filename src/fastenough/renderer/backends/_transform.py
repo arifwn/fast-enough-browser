@@ -43,10 +43,12 @@ from ..display_list import (
     FillRect,
     PopClip,
     PopGroup,
+    PopMask,
     PopPathClip,
     PopTransform,
     PushClip,
     PushGroup,
+    PushMask,
     PushPathClip,
     PushTransform,
 )
@@ -224,6 +226,16 @@ class _Map:
                 radii=self.radii(cmd.radii),
                 **changes,
             )
+        if kind is PushMask:
+            layers = []
+            for layer in cmd.layers:
+                image = layer.image
+                if image is not None:
+                    image = self.apply(image)
+                    if image is None:
+                        return None
+                layers.append(replace(layer, image=image))
+            return PushMask(tuple(layers))
         if kind is DrawTextClip:
             if self.scales:
                 return None
@@ -379,24 +391,28 @@ def lower(commands, work: _Work | None = None) -> list:
             if layers[-1].scopes and layers[-1].scopes[-1] == "group":
                 layers[-1].scopes.pop()
             out.append(cmd)
-        elif kind is PushClip or kind is PushPathClip:
+        elif kind is PushClip or kind is PushPathClip or kind is PushMask:
             if not full_ok:
                 singular_clips += 1
                 continue
-            if want_turn is None:
+            turning, inner, mapping = want_turn, want_inner, want_map
+            mapped = cmd if mapping is None else mapping.apply(cmd)
+            if mapped is None:
+                # A mask with a gradient that this map would distort: what it
+                # masks is resampled with it.
+                turning, inner, mapping, mapped = want_rel, None, None, cmd
+            if turning is None:
                 _close_turn()
                 layers[-1].scopes.append("clip")
-                out.append(cmd if want_map is None else want_map.apply(cmd))
+                out.append(mapped)
+                groups += kind is PushMask
             else:
-                if (
-                    turn_start < 0
-                    or turn_matrix != want_turn
-                    or turn_inner != want_inner
-                ):
+                if turn_start < 0 or turn_matrix != turning or turn_inner != inner:
                     _close_turn()
-                    _open_turn(want_turn, want_inner, want_map)
-                out.append(cmd if turn_map is None else turn_map.apply(cmd))
-                t_inv = want_turn.inverse()
+                    _open_turn(turning, inner, mapping)
+                out.append(mapped)
+                groups += kind is PushMask
+                t_inv = turning.inverse()
                 assert t_inv is not None
                 prev_inv = layers[-1].inv
                 new_inv = t_inv if prev_inv is None else t_inv @ prev_inv
@@ -409,7 +425,7 @@ def lower(commands, work: _Work | None = None) -> list:
                 turn_inner = None
                 turn_map = None
                 _update_want()
-        elif kind is PopClip or kind is PopPathClip:
+        elif kind is PopClip or kind is PopPathClip or kind is PopMask:
             if not full_ok and singular_clips:
                 singular_clips -= 1
                 continue

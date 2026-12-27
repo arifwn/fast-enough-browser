@@ -18,10 +18,12 @@ from ..display_list import (
     FillRect,
     PopClip,
     PopGroup,
+    PopMask,
     PopPathClip,
     PopTransform,
     PushClip,
     PushGroup,
+    PushMask,
     PushPathClip,
     PushTransform,
 )
@@ -49,8 +51,8 @@ _DRAWING = frozenset(
         FillRect,
     }
 )
-_PUSH = frozenset({PushClip, PushGroup, PushPathClip, PushTransform})
-_POP = frozenset({PopClip, PopGroup, PopPathClip, PopTransform})
+_PUSH = frozenset({PushClip, PushGroup, PushMask, PushPathClip, PushTransform})
+_POP = frozenset({PopClip, PopGroup, PopMask, PopPathClip, PopTransform})
 
 
 def _mapped(matrix: Transform, rect: Rect) -> Rect:
@@ -83,28 +85,47 @@ def image_regions(
         elif kind is PopTransform:
             if matrices:
                 matrices.pop()
-        elif (kind is DrawImage or kind is DrawTiledImage) and isinstance(
-            command.image, AnimatedImage
-        ):
-            if kind is DrawImage:
-                rect = command.rect
-                if command.clip_rect is not None:
-                    clip = command.clip_rect
-                    x, y = max(rect.x, clip.x), max(rect.y, clip.y)
-                    rect = Rect(
-                        x,
-                        y,
-                        max(0.0, min(rect.right, clip.right) - x),
-                        max(0.0, min(rect.bottom, clip.bottom) - y),
-                    )
-            else:
-                rect = command.clip_rect
-            if rect is not None and matrices:
-                rect = _mapped(matrices[-1], rect)
-            if rect is not None and (dx or dy):
-                rect = Rect(rect.x + dx, rect.y + dy, rect.width, rect.height)
-            found.setdefault(command.image, []).append(rect)
+        else:
+            drawn = [command]
+            if kind is PushMask:
+                # A mask that moves changes what shows wherever it reaches.
+                drawn = [
+                    layer.image for layer in command.layers if layer.image is not None
+                ]
+            for one in drawn:
+                _note_image(found, one, matrices, dx, dy)
     return found
+
+
+def _note_image(
+    found: dict[Image, list[Rect | None]],
+    command: object,
+    matrices: list[Transform],
+    dx: float,
+    dy: float,
+) -> None:
+    kind = type(command)
+    if (kind is DrawImage or kind is DrawTiledImage) and isinstance(
+        command.image, AnimatedImage
+    ):
+        if kind is DrawImage:
+            rect = command.rect
+            if command.clip_rect is not None:
+                clip = command.clip_rect
+                x, y = max(rect.x, clip.x), max(rect.y, clip.y)
+                rect = Rect(
+                    x,
+                    y,
+                    max(0.0, min(rect.right, clip.right) - x),
+                    max(0.0, min(rect.bottom, clip.bottom) - y),
+                )
+        else:
+            rect = command.clip_rect
+        if rect is not None and matrices:
+            rect = _mapped(matrices[-1], rect)
+        if rect is not None and (dx or dy):
+            rect = Rect(rect.x + dx, rect.y + dy, rect.width, rect.height)
+        found.setdefault(command.image, []).append(rect)
 
 
 def command_bounds(

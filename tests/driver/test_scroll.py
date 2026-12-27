@@ -82,6 +82,13 @@ PAGES = {
     )
     + "<svg width=200 height=100><circle cx=50 cy=50 r=40 fill=red />"
     "<text x=10 y=50 font-size=20>in a picture</text></svg>",
+    "masks": "<style>i{display:inline-block;width:23px;height:19px;background:#06c;"
+    "margin:3px 4.3px;mask-image:radial-gradient(circle,#000 40%,transparent 70%)}"
+    "div{width:200px;height:45px;background:#c33;border:3px solid;"
+    "mask-image:linear-gradient(90deg,#000,transparent),linear-gradient(#000,#000);"
+    "mask-size:80px 30px,13px 13px;mask-composite:exclude;"
+    "mask-repeat:space,round}</style>"
+    + _rows(14, lambda i: f"<p><i></i><i></i> {WORDS}<i></i></p><div>{WORDS}</div>"),
     "wide": "<style>body{width:700px}td{border:1px solid;padding:3px}</style><table>"
     + _rows(
         40,
@@ -124,6 +131,11 @@ STAYS = {
     + _rows(
         5, lambda i: "<div class=a></div><div class=b>text</div><div class=c>more</div>"
     ),
+    "masked": "<style>header{position:fixed;top:0;left:0;width:300px;height:40px;"
+    "background:#334;mask-image:linear-gradient(90deg,#000,transparent)}"
+    "h3{position:sticky;top:0;background:#cde;margin:3px 0;"
+    "mask-image:linear-gradient(#000 50%,transparent)}</style><header></header>"
+    + _rows(5, lambda i: f"<section><h3>Title {i}</h3><p>{WORDS * 4}</p></section>"),
     "canvas": "<body style='background:linear-gradient(#fff,#88f) fixed'>"
     + _rows(9, lambda i: f"<p>{WORDS * 2}</p>"),
     "transformed": "<style>aside{position:fixed;top:30px;left:60px;width:90px;"

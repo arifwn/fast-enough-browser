@@ -25,6 +25,8 @@ CSS pixel page coordinates:
   is two commands.
 - :class:`PushClip` / :class:`PopClip`: clip rectangle stack, with optional
   corner ``radii``.
+- :class:`PushMask` / :class:`PopMask`: a group whose alpha is multiplied by
+  CSS mask layers (:class:`MaskLayer`).
 - :class:`PushGroup` / :class:`PopGroup`: a transparency group with an opacity
   (step 6d-2c, ADR 0025).
 
@@ -70,14 +72,17 @@ __all__ = [
     "FontSpec",
     "Gradient",
     "GradientStop",
+    "MaskLayer",
     "PathGradient",
     "PopClip",
     "PopGroup",
+    "PopMask",
     "PopPathClip",
     "PopScrolling",
     "PopTransform",
     "PushClip",
     "PushGroup",
+    "PushMask",
     "PushPathClip",
     "PushScrolling",
     "PushTransform",
@@ -470,6 +475,38 @@ class PopGroup:
 
 
 @dataclass(frozen=True, slots=True)
+class MaskLayer:
+    """One layer of a CSS mask (CSS Masking 1 §5 to §7).
+
+    ``image`` is the layer's tiled image or gradient, placed and clipped as a
+    background layer is (its colours only matter for ``luminance``); ``None``
+    is transparent black, what a layer with no usable image is. ``mode`` is
+    ``"alpha"`` or ``"luminance"`` (luminance times alpha). ``composite``
+    combines this layer with the result of the layers below it (``"add"``,
+    ``"subtract"``, ``"intersect"`` or ``"exclude"``); the bottom layer's is
+    ignored.
+    """
+
+    image: DrawTiledImage | DrawGradient | None
+    mode: str = "alpha"
+    composite: str = "add"
+
+
+@dataclass(frozen=True, slots=True)
+class PushMask:
+    """Draw what follows, until the matching :class:`PopMask`, as one group
+    whose alpha is multiplied by the mask (ADR 0052). ``layers`` are top
+    first, as ``mask-image`` lists them."""
+
+    layers: tuple[MaskLayer, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PopMask:
+    """End the innermost :class:`PushMask`."""
+
+
+@dataclass(frozen=True, slots=True)
 class PushTransform:
     """Draw what follows, until the matching :class:`PopTransform`, through
     ``matrix`` (ADR 0026).
@@ -525,6 +562,8 @@ DisplayCommand: TypeAlias = (
     | PopPathClip
     | PushGroup
     | PopGroup
+    | PushMask
+    | PopMask
     | PushTransform
     | PopTransform
     | PushScrolling
@@ -628,6 +667,15 @@ def _dump_command(cmd: DisplayCommand) -> str:
         return f"PushGroup opacity={_fmt_num(cmd.opacity)}"
     if isinstance(cmd, PopGroup):
         return "PopGroup"
+    if isinstance(cmd, PushMask):
+        layers = "; ".join(
+            f"{layer.composite} {layer.mode} "
+            + ("none" if layer.image is None else _dump_command(layer.image))
+            for layer in cmd.layers
+        )
+        return f"PushMask [{layers}]"
+    if isinstance(cmd, PopMask):
+        return "PopMask"
     if isinstance(cmd, PushTransform):
         m = cmd.matrix
         numbers = ", ".join(_fmt_num(v) for v in (m.a, m.b, m.c, m.d, m.e, m.f))

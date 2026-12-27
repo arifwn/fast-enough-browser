@@ -841,6 +841,53 @@ def test_layers_cancel_at_every_report(make_events, every_report, error):
         assert bytes(target.rgba) == expected, n
 
 
+_MASK_HTML = (
+    "<body style='margin:0'><style>div{width:30px;height:18px;background:red;"
+    "mask-image:linear-gradient(90deg,red,blue),linear-gradient(#000,transparent);"
+    "mask-mode:luminance,alpha;mask-composite:exclude}</style>"
+    "<div></div><div style='opacity:.5'>ab<div></div></div>"
+)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("error", [ProgressCancelled, ValueError])
+def test_masks_cancel_at_every_report(make_events, every_report, error):
+    def build(events=None):
+        page = Page(
+            dom.parse(_MASK_HTML),
+            viewport_width=40,
+            viewport_height=60,
+            progress=events,
+        )
+        return page, RasterBackend(40, 60)
+
+    page, target = build()
+    page.paint(target)
+    expected = bytes(target.rgba)
+    all_events = make_events()
+    page, target = build(all_events)
+    page.paint(target)
+    total = len(all_events.events)
+    assert total > 4
+    for n in range(1, total + 1):
+        events = make_events(n, error)
+        target = None
+        try:
+            page, target = build(events)
+            page.paint(target)
+        except error as caught:
+            assert caught is events.raised  # noqa: PT017
+            # A cancelled mask layer must not leave its buffer in place.
+            if target is not None:
+                assert (target.width, target.height) == (40, 60)
+                assert len(target.rgba) == 40 * 60 * 4
+            events.cancel_at = None
+            target = RasterBackend(40, 60)
+            page.paint(target)
+        events.finish()
+        assert bytes(target.rgba) == expected, n
+
+
 _CONTENT_IMG_HTML = (
     "<body style='margin:0'>"
     "<style>"

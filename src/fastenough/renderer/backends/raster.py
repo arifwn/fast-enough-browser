@@ -84,9 +84,11 @@ from ..display_list import (
     FillRect,
     PopClip,
     PopGroup,
+    PopMask,
     PopPathClip,
     PushClip,
     PushGroup,
+    PushMask,
     PushPathClip,
     PushTransform,
 )
@@ -108,6 +110,7 @@ from ..vector import (
 )
 from ..vector.stroke import stroke_reach
 from ._borders import Painter, border_layers, normalize_side
+from ._css_mask import MaskPainter, mask_extent, multiply, scale_alpha
 from ._effects import Effects
 from ._gradients import (
     blend_path_gradient_mask,
@@ -622,6 +625,10 @@ class _Group:
     #: One simple command, or text and lines of one colour that do not touch a
     #: pixel twice, and nothing else: its alpha can go into the colours.
     cannot_overlap: bool = False
+    #: For a ``PushMask``: the command, and the one plain fill that is all it
+    #: masks, if that is so.
+    mask: PushMask | None = None
+    fill: FillRect | None = None
 
 
 def _union(
@@ -917,8 +924,11 @@ def _plan_groups(
     scopes: list[_Scope] = []
     for at, cmd in enumerate(commands):
         kind = type(cmd)
-        if kind is PushGroup:
-            group = _Group(cmd.opacity)
+        if kind is PushGroup or kind is PushMask:
+            if kind is PushGroup:
+                group = _Group(cmd.opacity)
+            else:
+                group = _Group(1.0, mask=cmd)
             plans.append(group)
             scopes.append(_Scope(group, None, len(plans), at))
             continue
@@ -941,7 +951,7 @@ def _plan_groups(
             if scopes:
                 scopes[-1].add(_mapped_bounds(turn.matrix, turn.bounds))
             continue
-        if kind is PopGroup:
+        if kind is PopGroup or kind is PopMask:
             if not scopes:
                 continue
             scope = scopes.pop()
@@ -961,8 +971,23 @@ def _plan_groups(
                         )
                 elif group.direct == 1 and type(group.drawn[0]) is Turn:
                     group.cannot_overlap = True
+            if group.mask is not None and group.commands == 1:
+                only = commands[at - 1]
+                if type(only) is FillRect and only.radii is None:
+                    group.fill = only
             group.drawn = []
             group.bounds = scope.bounds if scope.seen else (0.0, 0.0, 0.0, 0.0)
+            if group.mask is not None:
+                extent = mask_extent(group.mask)
+                if group.bounds is None:
+                    group.bounds = extent
+                elif extent is not None:
+                    group.bounds = (
+                        max(group.bounds[0], extent[0]),
+                        max(group.bounds[1], extent[1]),
+                        min(group.bounds[2], extent[2]),
+                        min(group.bounds[3], extent[3]),
+                    )
             if scopes:
                 outer = scopes[-1]
                 outer.add(group.bounds)
@@ -1039,7 +1064,18 @@ def _turn_region(
 
 _SIMPLE = frozenset({FillRect, DrawShadow, DrawText, DrawLine})
 _STRUCTURE = frozenset(
-    {PushClip, PopClip, PushPathClip, PopPathClip, PushGroup, PopGroup, Turn, EndTurn}
+    {
+        PushClip,
+        PopClip,
+        PushPathClip,
+        PopPathClip,
+        PushGroup,
+        PopGroup,
+        PushMask,
+        PopMask,
+        Turn,
+        EndTurn,
+    }
 )
 #: Saved background bytes across open ``PushPathClip``s, at most.
 _MAX_CLIP_SAVE_BYTES = LAYER_BUDGET * 4
@@ -1518,6 +1554,7 @@ class RasterBackend:
         clip: tuple[int, int, int, int],
         scale_cache: dict[tuple[int, int, int, tuple[int, int, int, int]], bytes],
         tick: Callable[[], object] | None = None,
+        cache_limit: int | None = None,
     ) -> None:
         """Tile an image or a gradient (the latter computed, not resampled)."""
         vx0, vy0, vx1, vy1 = clip
@@ -1553,7 +1590,7 @@ class RasterBackend:
             and _is_whole_coord(fsx, sx)
             and _is_whole_coord(fsy, sy)
         )
-        max_cache_pixels = max(65_536, self.width * self.height * 2)
+        max_cache_pixels = cache_limit or max(65_536, self.width * self.height * 2)
 
         if not is_whole:
             if not cmd.repeat_x:
@@ -2530,15 +2567,18 @@ class RasterBackend:
         clip: tuple[int, int, int, int],
         scale_cache: dict,
         work: _Work | None,
+        cache_limit: int | None = None,
     ) -> None:
         tick = None if work is None else work.tick
         if cmd.radii is None or cmd.clip_rect is None:
-            self._draw_tiled_image(cmd, ox, oy, clip, scale_cache, tick)
+            self._draw_tiled_image(cmd, ox, oy, clip, scale_cache, tick, cache_limit)
         else:
             with self._rounded_clip(
                 cmd.clip_rect, cmd.radii, ox, oy, clip, work
             ) as inner:
-                self._draw_tiled_image(cmd, ox, oy, inner, scale_cache, tick)
+                self._draw_tiled_image(
+                    cmd, ox, oy, inner, scale_cache, tick, cache_limit
+                )
 
     def _draw_turned(
         self,
@@ -2668,7 +2708,7 @@ class RasterBackend:
         kinds = set(map(type, display_list))
         if PushTransform in kinds:
             listed = lower(display_list, work)
-        elif PushGroup in kinds:
+        elif PushGroup in kinds or PushMask in kinds:
             listed = list(display_list)
         turned = 0  # pixels resampled
         pictures: dict = {}  # see _draw_turned
@@ -2685,6 +2725,7 @@ class RasterBackend:
             work.step(0, len(display_list if listed is None else listed))
             commands = chain.from_iterable(_slices(display_list, work, listed))
         effects = Effects(self, work)
+        masks = MaskPainter(self, scale_cache, work)
 
         def clipped_content(command: object, clip: tuple[int, int, int, int]) -> None:
             if isinstance(command, FillRect):
@@ -2848,6 +2889,105 @@ class RasterBackend:
                                 fade,
                             ) = frame
                             live -= lw * lh
+                            self._composite_layer(
+                                layer, lw, lh, region[0], region[1], total, work
+                            )
+                elif type(cmd) is PushMask:
+                    plan = next(plans)
+                    total = fade
+                    region = clip
+                    if plan.bounds is not None:
+                        bx0, by0, bx1, by1 = plan.bounds
+                        if bx1 <= bx0 or by1 <= by0:
+                            region = (0, 0, 0, 0)
+                        else:
+                            region = (
+                                max(clip[0], math.floor(bx0 - ox) - 1),
+                                max(clip[1], math.floor(by0 - oy) - 1),
+                                min(clip[2], math.ceil(bx1 - ox) + 1),
+                                min(clip[3], math.ceil(by1 - oy) + 1),
+                            )
+                    fill = plan.fill
+                    if fill is not None:
+                        # One plain fill: its colour times the coverage.
+                        r = fill.rect
+                        region = (
+                            max(region[0], _snap(r.x - ox)),
+                            max(region[1], _snap(r.y - oy)),
+                            min(region[2], _snap(r.right - ox)),
+                            min(region[3], _snap(r.bottom - oy)),
+                        )
+                    rx0, ry0, rx1, ry1 = region
+                    if total == 0 or rx1 <= rx0 or ry1 <= ry0:
+                        for _ in range(plan.commands + 1):
+                            next(stream, None)
+                        for _ in range(plan.inner):
+                            next(plans, None)
+                        continue
+                    area = (rx1 - rx0) * (ry1 - ry0)
+                    if live + area > LAYER_BUDGET or not masks.afford(cmd, area):
+                        # Too big: draw it unmasked, so that it can be read.
+                        frames.append(("fade", fade))
+                        continue
+                    cover = masks.coverage(cmd, region, ox, oy)
+                    if fill is not None:
+                        next(stream, None)  # the fill
+                        next(stream, None)  # the PopMask
+                        if not masks.fill_flat(fill.color, cover, region, total):
+                            layer = bytearray(bytes(fill.color) * area)
+                            layer[3::4] = scale_alpha(cover, fill.color[3])
+                            self._composite_layer(
+                                layer, rx1 - rx0, ry1 - ry0, rx0, ry0, total, work
+                            )
+                        continue
+                    frames.append(
+                        (
+                            "mask",
+                            self.rgba,
+                            self.width,
+                            self.height,
+                            ox,
+                            oy,
+                            clip_stack,
+                            rounded,
+                            region,
+                            total,
+                            fade,
+                            cover,
+                        )
+                    )
+                    live += area
+                    self.rgba = bytearray(area * 4)
+                    self.width = rx1 - rx0
+                    self.height = ry1 - ry0
+                    ox += rx0
+                    oy += ry0
+                    clip_stack = [(0, 0, self.width, self.height)]
+                    rounded = []
+                    fade = 255
+                elif type(cmd) is PopMask:
+                    if frames:
+                        frame = frames.pop()
+                        if frame[0] == "fade":
+                            fade = frame[1]
+                        else:
+                            layer, lw, lh = self.rgba, self.width, self.height
+                            (
+                                _,
+                                self.rgba,
+                                self.width,
+                                self.height,
+                                ox,
+                                oy,
+                                clip_stack,
+                                rounded,
+                                region,
+                                total,
+                                fade,
+                                cover,
+                            ) = frame
+                            live -= lw * lh
+                            layer[3::4] = multiply(bytes(layer[3::4]), cover, work)
                             self._composite_layer(
                                 layer, lw, lh, region[0], region[1], total, work
                             )

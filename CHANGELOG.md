@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **CSS masks** (`mask-image` and the other `mask-*` properties, ADR 0052), so icons drawn with them show as shapes instead of solid squares: images, SVG and gradients as mask layers, `alpha` and `luminance`, the four `mask-composite` operators, placed and tiled as backgrounds are. New display commands `PushMask` / `PopMask` with `MaskLayer`. Text mode draws no mask, and leaves out the background of a masked box with nothing in it.
+
 ### Changed
 
 - **`c` in the terminal browser opens the context menu under the mouse** when the mouse has moved over the page since Tab last moved the focus, so terminals that keep the right button for their own menu can still reach it; Shift+F10 stays with the focused element.

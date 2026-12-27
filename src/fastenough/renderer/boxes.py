@@ -28,6 +28,7 @@ from . import forms
 from ._counter_styles import marker_text as _counter_marker_text
 from ._counters import Counters, counter_ops
 from ._gradient_geometry import GRADIENT_TYPES
+from ._masking import NO_MASK, has_mask
 from ._sources import ImageSources, apply_density, corrected_size
 from ._transforms import has_transform
 from .geometry import Edges, NaturalSize, Rect
@@ -186,6 +187,7 @@ _ANONYMOUS_OVERRIDES: dict[str, Any] = {
     "border-bottom-left-radius": (0.0, 0.0),
     "outline-style": "none",
     "clip-path": "none",
+    "mask-image": NO_MASK,
     "text-decoration-line": _EMPTY_FROZENSET,
     "text-indent": 0.0,
     "position": "static",
@@ -307,6 +309,8 @@ _TABLE_INNER_OVERRIDES: dict[str, Any] = {
     "isolation": "auto",
     "mix-blend-mode": "normal",
     "filter": "none",
+    # The table wrapper box is masked, not the table inside it again.
+    "mask-image": NO_MASK,
 }
 
 
@@ -1165,6 +1169,7 @@ _FIELDSET_CONTENT_RESET: Mapping[str, Any] = {
     "isolation": "auto",
     "mix-blend-mode": "normal",
     "aspect-ratio": "auto",
+    "mask-image": NO_MASK,
     # The fieldset's decoration already reaches the content box.
     "text-decoration-line": "none",
 }
@@ -1212,6 +1217,7 @@ def _creates_stacking_context_style(style: Mapping[str, Any]) -> bool:
         or style["mix-blend-mode"] != "normal"
         or style["filter"] != "none"
         or style["clip-path"] != "none"
+        or has_mask(style)
     )
 
 

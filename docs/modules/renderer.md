@@ -10,7 +10,7 @@ In scope:
 
 - Box tree generation from the DOM and computed styles (`display`, anonymous boxes, pseudo-elements later).
 - Layout: block and inline formatting contexts first (line breaking, inline boxes, margins and margin collapsing), then floats, positioning, tables, flexbox, grid, in roughly that order.
-- Painting into a **display list**: a flat list of backend-independent drawing commands (fill rectangle, draw border, draw text run, draw image, draw tiled background image, push/pop clip, push/pop transform).
+- Painting into a **display list**: a flat list of backend-independent drawing commands (fill rectangle, draw border, draw text run, draw image, draw tiled background image, push/pop clip, push/pop transform, push/pop mask).
 - Output backends that consume a display list (see [ADR 0006](../adr/0006-renderer-display-list-and-output-backends.md)):
   - `RasterBackend`: software rasterizer into an RGBA `bytearray`.
   - `write_png`: encodes an RGBA buffer as PNG using only `zlib` and `struct`.
@@ -465,6 +465,19 @@ Step 6d-2c-2 ([ADR 0026](../adr/0026-transforms-as-matrices-in-the-display-list.
 - **Page scale** (scroll 1, [ADR 0045](../adr/0045-scrolling.md)). `Page.paint(scale=s)` is not a transform: `backends/_page_scale.py` maps every command into device pixels and the draw offset is `round(scroll × s)`, so nothing is resampled. Outline fonts are rasterized at `size × s`. Bitmap text is drawn from the bundled Spleen size that equals the device size (16 px at 1.5 is the 12×24 font, at 2 the 16×32 one), else each glyph pixel covers `s` device pixels with its edges snapped (`FontSpec.zoom`). A CSS transform is conjugated by the scale, its translation-only form kept on whole device pixels. The scaled list of the last full paint is kept. At scale 1 nothing changed; at other scales text is sharper than before, when it was drawn at 1× and resampled.
 - **Gaps.** No `perspective`, `transform-style: preserve-3d` or 3D sorting, and `backface-visibility` is judged per element only. `offset` properties are not supported. Fractional edges of scaled boxes are snapped where Chrome anti-aliases them, and resampled edges (text above all) are softer than Chrome's. Scrollable overflow (`content_size`, `--full-page`) ignores transforms, where Chrome uses the transformed bounds. Resampled layers past `TRANSFORM_BUDGET` pixels in one draw are left out. In the collapsed border model the background of a faded or transformed row does not reach under its borders.
 
+
+## Masks
+
+Mask 1 ([ADR 0052](../adr/0052-css-masks.md)). `mask-image` and the `mask-*` longhands (and the `-webkit-` aliases) are drawn by `RasterBackend`. The rules were measured on Google Chrome 158.0.8127.107 and are in `paint._mask_layers` and `backends/_css_mask.py`.
+
+- **A masked box** makes a stacking context. Its whole context (background, borders, shadows, outlines, text, descendants) is drawn as one group whose alpha is multiplied by the mask, between `PushMask(layers)` and `PopMask`, inside the box's opacity group and transform. A mask on the root covers the canvas too and reaches no further than the root's border box.
+- **Layers.** Each `MaskLayer` is a `DrawTiledImage` or `DrawGradient` placed exactly as a background layer: `mask-origin`, `mask-clip` (following `border-radius`; only `no-clip` shows shadows and outlines), `mask-size`, `mask-position`, `mask-repeat`. For an HTML box `fill-box` is the content box, `stroke-box` and `view-box` the border box. `match-source` is alpha; `luminance` is `0.2126 R + 0.7152 G + 0.0722 B` of the sRGB values times alpha. `mask-composite` combines each layer with those below it, and the bottom one's does nothing.
+- **Failures.** An image that fails to load or decode, or has not arrived yet (ADR 0046: it is filled in by `resources_arrived`), is transparent black, so a box with that single layer is not seen. `none, none` is no mask; `none` beside an image is a transparent layer.
+- **Cost.** The mask is computed only where it can keep anything (the layers' extents combined as their operators allow) and where the content is. Coverage of equal small masks is computed once in a draw, and a box that is one plain fill over a flat opaque background takes a table per channel: 500 icons of 20x20 draw in about 17 ms (137 ms through a layer). Positions that differ by fractions of a pixel are computed each (about 180 ms for 500).
+- **Limits.** 64 layers per box, the rest left out. A mask that would exceed `LAYER_BUDGET` live pixels, or `MASK_BUDGET` (32M pixel-layers) in one draw, is not applied: its content is drawn unmasked, so that it can be read.
+- **Text mode** draws no mask. A masked block box with no children is an icon, and its background without the shape would be a solid block, so it is left out; a masked box with content keeps its background.
+- **Hit testing** is by the box, as in Chrome (a box masked away entirely is still hit, one outside its `clip-path` is not).
+- **Gaps.** `mask-border`; `url(#id)` naming an SVG `<mask>` (a transparent layer here, drawn by Chrome); masks on SVG content inside an `<svg>` (on the `<svg>` element itself they work); Chrome fetches mask images with CORS and refuses a cross-origin one without it, which is not checked here; an inline box over several lines is masked over the rectangle around its fragments, and its `mask-origin` and `mask-clip` are that rectangle whatever they say; mask images are not fetched ahead (as background images are not).
 
 ## Scrolling: fixed and sticky
 
