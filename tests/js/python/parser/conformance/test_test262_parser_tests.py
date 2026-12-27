@@ -41,7 +41,13 @@ def _cases(*directories):
             identifier = f"{directory}/{path.name}"
             marks = []
             if identifier in EXPECTED_FAILURES:
-                marks.append(pytest.mark.xfail(strict=True, reason="known failure"))
+                # A known "pass" case differs from its twin; it must still parse.
+                raises = AssertionError if directory == "pass" else None
+                marks.append(
+                    pytest.mark.xfail(
+                        strict=True, raises=raises, reason="known failure"
+                    )
+                )
             params.append(pytest.param(path, id=identifier, marks=marks))
     return params
 

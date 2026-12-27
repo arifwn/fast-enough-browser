@@ -90,6 +90,28 @@ def array_prototype_map(this, args):
 
 Names follow the specification's abstract operations, and each function's docstring names its section id, so `tools/spec_section.py --page https://tc39.es/ecma262/ ID` prints the steps it implements.
 
+## The parser
+
+`fastenough.js.python.parser` is a hand-written lexer and recursive descent parser (precedence climbing for the binary operators) for ECMAScript 2025 and Annex B's syntax for web browsers. It is part of the reference engine and works without it.
+
+```python
+from fastenough.js.api.strings import to_code_units
+from fastenough.js.python.parser import JSSyntaxError, parse_module, parse_script
+
+program = parse_script(to_code_units("let a = 1"), strict=False)
+program.body[0].kind  # "let"
+program.to_dict()  # the ESTree JSON form
+```
+
+- **Input** is an engine string (UTF-16 code units); offsets and columns count code units.
+- **Nodes** (`parser.nodes`) follow ESTree: `__slots__` classes with `type`, `start`, `end` and `loc` (lines from 1, columns from 0). Parentheses leave no node; `node.to_dict(positions=False)` drops the positions. A string literal's value is an engine string, a number a `float`, a BigInt an `int` with its digits in `bigint`, a regular expression `None` with `regex`. `TemplateElement.value["cooked"]` is `None` for an invalid escape in a tagged template.
+- **Errors** are `JSSyntaxError(message, offset, line, column)`.
+- **Regular expressions:** the parser checks the flags; `validate_regexp(pattern, flags)` checks the pattern when given.
+- **Depth:** the parser recurses, so `MAX_NESTING_DEPTH` (100) limits nested expressions, statements, patterns, parameter defaults, computed keys, classes and `new`. A level costs at most 7 Python frames on CPython 3.11, leaving room under the default recursion limit; `sys.setrecursionlimit` is never called. Long chains (`a=b=c`, `x?y:...`, `else if`, operators, labels) are loops. The deepest file in npm's sources reaches 24.
+- **Early errors** are reported while parsing (`parser.py`, with scope and context state in `scopes.py`): strict mode (`with`, legacy octal, `delete identifier`, `eval` and `arguments`, reserved words, duplicate parameters), redeclarations with Annex B.3's exceptions, labels, `break`, `continue`, `return`, `new.target`, `super`, class members and private names, `yield` and `await` in parameters, `arguments` in field initializers and static blocks, module export names, and invalid assignment targets and patterns.
+- **Testing:** `tests/js/python/parser/`, test262-parser-tests in `tests/data/test262-parser-tests/`, and `tools/js_test262_parse.py` over a test262 checkout. `tools/bench_js_parse.py` times it: about 0.3 s per MB to lex and 1 s per MB to parse on npm's sources.
+- **Known gaps:** regular expression patterns are unchecked without `validate_regexp`; identifier characters come from the running Python's `unicodedata`, so Python 3.11 knows an older Unicode; `accessor`, decorators and other proposals after ES2025 are not parsed.
+
 ## Security rules
 
 From [ADR 0021](../adr/0021-sandboxed-engine-process.md). They hold with and without the sandbox, for every engine:

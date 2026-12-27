@@ -550,6 +550,7 @@ def test_classes():
         "class A extends B { constructor() { super(); () => super.x } }",
         "({ m() { super.x(); super['y'] } })",
         "var yield = 1; function g() { yield }",
+        "function* g(of) { yield of; yield of(1) }",
         "async function f() { for await (const a of b) ; }",
         "async function f() { for await (async of b) ; }",
         "for (let of of a) ;",
@@ -575,6 +576,9 @@ def test_classes():
         "switch (a) { case 1: function f() {} default: function f() {} }",
         "try {} catch (e) { var e; for (var e of a) ; }",
         "a: { break a }",
+        "class A { x = () => { arguments: 1 } }",
+        "class A { get\n*a() {} set\n*b() {} }",
+        "(a = (await) => 1) => 1",
         "a: b: while (1) continue a",
         "'\\1'; var a = 010, b = 08",
     ],
@@ -617,6 +621,10 @@ def test_valid_scripts(source):
         "async (a)\n=> 1",
         "async await => 1",
         "async (await) => 1",
+        "async (a = (await) => 1) => 1",
+        "async (a = await => 1) => 1",
+        "--this",
+        "f\\u{61}lse",
         "function* g() { (x = yield) => 1 }",
         "async function f() { (x = await 1) => 1 }",
         "for (async of a) ;",
@@ -882,6 +890,34 @@ def test_positions():
     }
 
 
+@pytest.mark.parametrize(
+    ("source", "span"),
+    [
+        ("f(a + (b))", (2, 9)),
+        ("((a + (b)))", (2, 9)),
+        ("a + (b) + c", (0, 11)),
+        ("g([a * ((b))], 1)", (3, 12)),
+    ],
+)
+def test_binary_ends_at_its_right_operand(source, span):
+    found = [
+        node_
+        for node_ in _walk(parse_script(source).to_dict())
+        if node_["type"] == "BinaryExpression"
+    ]
+    assert (found[0]["start"], found[0]["end"]) == span
+
+
+def _walk(value):
+    if isinstance(value, dict):
+        if "type" in value:
+            yield value
+        value = list(value.values())
+    if isinstance(value, list):
+        for item in value:
+            yield from _walk(item)
+
+
 def test_positions_of_parenthesized_operands():
     product = parse_script("((a)) * (b)").body[0].expression
     assert (product.start, product.end) == (0, 11)
@@ -934,6 +970,8 @@ NESTINGS = {
     "objects": lambda n: "x=" + "{a:" * n + "1" + "}" * n,
     "blocks": lambda n: "{" * n + "}" * n,
     "functions": lambda n: "x=" + "function(){return " * n + "1" + "}" * n,
+    "async functions": lambda n: "x=" + "async function(){return " * n + "1" + "}" * n,
+    "methods": lambda n: "x=" + "{m(){return " * n + "1" + "}}" * n,
     "arrows": lambda n: "x=" + "()=>{" * n + "}" * n,
     "templates": lambda n: "`${" * n + "1" + "}`" * n,
     "classes": lambda n: "(class{m(){" * n + "}})" * n,
@@ -941,6 +979,14 @@ NESTINGS = {
     "new": lambda n: "new " * n + "a",
     "if": lambda n: "if(a)" * n + ";",
     "extends": lambda n: "x=" + "class extends " * n + "a" + "{}" * n,
+    "parameter defaults": lambda n: "x=" + "function(a=" * n + "1" + "){}" * n,
+    "async parameter defaults": lambda n: (
+        "x=" + "async function(a=" * n + "1" + "){}" * n
+    ),
+    "method defaults": lambda n: "x=" + "{m(a=" * n + "1" + "){}}" * n,
+    "async arrows": lambda n: "x=" + "async x=>" * n + "1",
+    "computed keys": lambda n: "x=" + "{[" * n + "1" + "]:1}" * n,
+    "arrow parameters": lambda n: "x=" + "(a=" * n + "1" + ")=>1" * n,
 }
 
 

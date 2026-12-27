@@ -13,14 +13,14 @@ valid as a pattern (``{a = 1}``, a second ``__proto__``) is recorded in
 not to be a pattern.
 
 Depth: the parser recurses on the Python stack, so :data:`MAX_NESTING_DEPTH`
-limits the number of nested levels counted (assignment expressions, statements,
-binding patterns, ``new`` chains and classes). On CPython 3.11 one counted
-level costs at most 7 Python frames (an object literal, an arrow body or a
-template substitution; a function expression takes 19 frames and counts 3), so
-the limit of 100 needs about 720 of the default 1000 frames and leaves the rest
-for the caller. Chains (``a=b=c``, ``x?y:z?...``, ``else if``, operators,
-prefixes, labels) are loops and cost nothing. The deepest file among npm's own
-sources reaches 24.
+limits the number of nested levels counted: assignment expressions, statements,
+binding patterns, parameter defaults, computed keys, ``async x =>``, ``new``
+chains and classes. On CPython 3.11 one counted level costs at most 7 Python
+frames (an object literal, an arrow body or a template substitution), so the
+limit of 100 needs about 720 of the default 1000 frames and leaves the rest for
+the caller. Chains (``a=b=c``, ``x?y:z?...``, ``else if``, operators, prefixes,
+labels) are loops and cost nothing. The deepest file among npm's own sources
+reaches 24.
 """
 
 from __future__ import annotations
@@ -190,7 +190,9 @@ class Parser:
 
     # -- names -------------------------------------------------------------
 
-    def check_identifier(self, name: str, pos: int, *, binding: bool = False) -> None:
+    def check_identifier(
+        self, name: str, pos: int, *, binding: bool = False, label: bool = False
+    ) -> None:
         """The early errors on identifiers (sec-identifiers-static-semantics-early-errors)."""
         ctx = self.ctx
         if name in _RESERVED:
@@ -205,7 +207,7 @@ class Parser:
             self.error("'await' is not an identifier here", pos)
         if binding and ctx.strict and name in ("eval", "arguments"):
             self.error(f"cannot bind {name!r} in strict mode", pos)
-        if name == "arguments" and ctx.arguments_forbidden:
+        if name == "arguments" and ctx.arguments_forbidden and not label:
             self.error("'arguments' is not allowed here", pos)
 
     def identifier_name(self) -> nodes.Node:
@@ -460,7 +462,7 @@ class Parser:
             following = self.peek()
             if not (following.kind == "punct" and following.value == ":"):
                 break
-            self.check_identifier(tok.value, tok.start)
+            self.check_identifier(tok.value, tok.start, label=True)
             if any(name == tok.value for name, _ in ctx.labels):
                 self.error(f"label {tok.value!r} has already been declared")
             self.advance()
@@ -710,7 +712,8 @@ class Parser:
         label = None
         if self.tok.kind == "name" and not self.tok.nl_before:
             name_tok = self.tok
-            label = self.identifier()
+            self.check_identifier(name_tok.value, name_tok.start, label=True)
+            label = self.identifier_name()
             for name, loop in ctx.labels:
                 if name == name_tok.value:
                     if word == "continue" and not loop:
@@ -1082,14 +1085,16 @@ class Parser:
                 self.privates[-1].used.append((name, pos))
         return self.node(nodes.ClassBody, start, body=members)
 
-    def modifier_ahead(self, *, same_line: bool = False) -> bool:
+    def modifier_ahead(self, *, same_line: bool = False, star: bool = True) -> bool:
         """Whether the current word modifies the class or object element."""
         following = self.peek()
         if same_line and following.nl_before:
             return False
         if following.kind in ("name", "string", "num", "bigint", "private"):
             return True
-        return following.kind == "punct" and following.value in ("[", "*")
+        if following.kind != "punct":
+            return False
+        return following.value == "[" or (star and following.value == "*")
 
     def class_member(self, derived: bool, private: PrivateNames) -> nodes.Node:
         start = self.tok.start
@@ -1113,7 +1118,7 @@ class Parser:
         elif (
             not is_async
             and (self.is_word("get") or self.is_word("set"))
-            and self.modifier_ahead()
+            and self.modifier_ahead(star=False)
         ):
             kind = self.advance().value
         key_tok = self.tok
@@ -1239,7 +1244,9 @@ class Parser:
             self.advance()
             return self.node(nodes.PrivateIdentifier, tok.start, name=tok.value), False
         if self.eat("["):
+            self.enter()
             key = self.assignment()
+            self.depth -= 1
             self.expect("]")
             return key, True
         self.unexpected("expected a property name")
@@ -1365,7 +1372,7 @@ class Parser:
             if delegate or not (
                 tok.kind == "eof"
                 or (tok.kind == "punct" and tok.value in _NO_ARGUMENT)
-                or (tok.kind == "name" and tok.value in ("in", "of"))
+                or (tok.kind == "name" and tok.value == "in")
             ):
                 argument = self.assignment(no_in=self.no_in)
         return self.node(
@@ -1383,6 +1390,7 @@ class Parser:
                 unary = False
             else:
                 value, unary = self.unary()
+            end = self.prev_end
             if value is self.arrow_node:
                 if operators:
                     self.error("an arrow function needs parentheses here", start)
@@ -1411,13 +1419,13 @@ class Parser:
                 operators[-1][0] > precedence
                 or (operators[-1][0] == precedence and operator != "**")
             ):
-                start, value = self.reduce(operands, operators, start, value)
+                start, value = self.reduce(operands, operators, start, end, value)
             operands.append((start, value))
             operators.append((precedence, operator))
         if operators:
             self.check_cover()
             while operators:
-                start, value = self.reduce(operands, operators, start, value)
+                start, value = self.reduce(operands, operators, start, end, value)
         return value
 
     def reduce(
@@ -1425,8 +1433,14 @@ class Parser:
         operands: list[tuple[int, nodes.Node]],
         operators: list[tuple[int, str]],
         right_start: int,
+        right_end: int,
         right: nodes.Node,
     ) -> tuple[int, nodes.Node]:
+        """Join the topmost operator with its operands.
+
+        ``right_end`` is the offset after the right operand and its
+        parentheses, where the new node ends.
+        """
         operator = operators.pop()[1]
         start, left = operands.pop()
         if operator in _LOGICAL:
@@ -1443,24 +1457,15 @@ class Parser:
             cls = nodes.LogicalExpression
         else:
             cls = nodes.BinaryExpression
-        end = right.end if not right.parens else None
-        node = self.node(cls, start, operator=operator, left=left, right=right)
-        # The node ends at the last consumed token, before the next operator.
-        if end is None:
-            node.end = self.right_paren_end(right)
-        else:
-            node.end = end
+        node = cls(
+            start,
+            right_end,
+            self.lexer.lines,
+            operator=operator,
+            left=left,
+            right=right,
+        )
         return start, node
-
-    def right_paren_end(self, node: nodes.Node) -> int:
-        """The offset after the parentheses closing ``node``."""
-        pos = node.end
-        pos, _ = self.lexer.skip_trivia(pos)
-        end = node.end
-        while self.source.startswith(")", pos):
-            end = pos + 1
-            pos, _ = self.lexer.skip_trivia(end)
-        return end
 
     def private_in(self, operators: list[tuple[int, str]]) -> nodes.Node:
         """``#name in obj``."""
@@ -1687,7 +1692,10 @@ class Parser:
         start = self.tok.start
         target = self.binding_target()
         if self.eat("="):
+            # A parameter default can hold another function: count the level.
+            self.enter()
             default = self.assignment()
+            self.depth -= 1
             return self.node(nodes.AssignmentPattern, start, left=target, right=default)
         return target
 
@@ -1906,7 +1914,6 @@ class Parser:
         self.cover_init = self.cover_proto = None
         self.expect("(")
         arguments = []
-        trailing_comma = False
         while not self.is_punct(")"):
             if self.is_punct("..."):
                 spread_start = self.advance().start
@@ -1920,9 +1927,7 @@ class Parser:
                 arguments.append(self.assignment(pattern_ok=True))
             if not self.is_punct(")"):
                 self.expect(",")
-                trailing_comma = self.is_punct(")")
         self.expect(")")
-        del trailing_comma  # a trailing comma is fine after a non-rest parameter
         if self.is_punct("=>"):
             if self.yield_pos is not None:
                 self.error("'yield' is not allowed here", self.yield_pos)
@@ -1939,7 +1944,7 @@ class Parser:
                 for i, a in enumerate(arguments)
             ]
             self.cover_init, self.cover_proto = outer_init, outer_proto
-            self.restore_positions(saved)
+            self.leave_head(saved)
             return self.arrow(start, params, is_async=True), True
         self.check_cover()
         self.cover_init, self.cover_proto = outer_init, outer_proto
@@ -1952,6 +1957,18 @@ class Parser:
             optional=False,
         )
         return node, False
+
+    def leave_head(
+        self, saved: tuple[int | None, int | None, int | None, bool]
+    ) -> None:
+        """Back to the enclosing cover after arrow parameters.
+
+        An ``await`` name in them is still inside an enclosing ``async(...)``.
+        """
+        name_pos = self.await_name_pos
+        self.restore_positions(saved)
+        if self.await_name_pos is None:
+            self.await_name_pos = name_pos
 
     def merge_positions(
         self, saved: tuple[int | None, int | None, int | None, bool]
@@ -2079,12 +2096,11 @@ class Parser:
                 node = self.async_expression()
                 if node is not None:
                     return node
-        following_arrow = False
         self.advance()
         if self.is_punct("=>") and not self.tok.nl_before:
-            following_arrow = True
-        if following_arrow:
             self.check_identifier(word, start, binding=True)
+            if word == "await" and self.await_name_pos is None:
+                self.await_name_pos = start
             param = self.node_at(nodes.Identifier, start, tok.end, name=word)
             return self.arrow(start, [param], is_async=False)
         self.check_identifier(word, start)
@@ -2116,7 +2132,10 @@ class Parser:
         self.check_identifier(name.value, name.start, binding=True)
         self.advance()
         param = self.node(nodes.Identifier, name.start, name=name.value)
-        return self.arrow(start, [param], is_async=True)
+        self.enter()
+        node = self.arrow(start, [param], is_async=True)
+        self.depth -= 1
+        return node
 
     def literal(self) -> nodes.Node:
         tok = self.tok
@@ -2219,7 +2238,7 @@ class Parser:
             if rest is not None:
                 params.append(rest)
             self.cover_init, self.cover_proto = outer_init, outer_proto
-            self.restore_positions(saved)
+            self.leave_head(saved)
             return self.arrow(start, params, is_async=False)
         if rest is not None or trailing_comma:
             self.unexpected("expected '=>'")
@@ -2234,11 +2253,8 @@ class Parser:
             node = self.node_at(
                 nodes.SequenceExpression, inner_start, inner_end, expressions=items
             )
-        # A lone object or array literal in parentheses is never a pattern.
-        if isinstance(node, nodes.ObjectExpression | nodes.ArrayExpression):
-            self.check_cover()
-        else:
-            self.check_cover()
+        # In parentheses and no arrow, so never a pattern.
+        self.check_cover()
         self.cover_init, self.cover_proto = outer_init, outer_proto
         node.parens = True
         return node
@@ -2310,7 +2326,7 @@ class Parser:
         elif (
             not is_async
             and (self.is_word("get") or self.is_word("set"))
-            and self.modifier_ahead()
+            and self.modifier_ahead(star=False)
         ):
             kind = self.advance().value
         tok = self.tok
