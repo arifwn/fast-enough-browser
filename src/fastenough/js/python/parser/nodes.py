@@ -112,7 +112,8 @@ class SourceLocation(NamedTuple):
 class Node:
     """A syntax tree node; subclasses list their ESTree fields in order."""
 
-    __slots__ = ("_lines", "end", "parens", "start")
+    # ``info`` caches the evaluator's static semantics (not part of ESTree).
+    __slots__ = ("_lines", "end", "info", "parens", "start")
 
     type: ClassVar[str] = "Node"
     fields: ClassVar[tuple[str, ...]] = ()
@@ -128,6 +129,7 @@ class Node:
         self.end = end
         self._lines = lines
         self.parens = False
+        self.info = None
         for name, value in fields.items():
             setattr(self, name, value)
 
@@ -185,7 +187,7 @@ def to_dict(node: Node, *, positions: bool = True) -> dict[str, Any]:
 
 
 class Program(Node):
-    __slots__ = ("body", "sourceType")
+    __slots__ = ("body", "sourceType", "strict")
     fields = ("sourceType", "body")
 
 
@@ -316,7 +318,17 @@ class ForOfStatement(Node):
 
 
 class FunctionDeclaration(Node):
-    __slots__ = ("async", "body", "generator", "id", "params")
+    # ``strict`` and ``source_start`` (where its source text for
+    # ``toString`` starts) are not part of ESTree.
+    __slots__ = (
+        "async",
+        "body",
+        "generator",
+        "id",
+        "params",
+        "source_start",
+        "strict",
+    )
     fields = ("id", "params", "body", "generator", "async")
 
 
@@ -354,12 +366,29 @@ class Property(Node):
 
 
 class FunctionExpression(Node):
-    __slots__ = ("async", "body", "generator", "id", "params")
+    __slots__ = (
+        "async",
+        "body",
+        "generator",
+        "id",
+        "params",
+        "source_start",
+        "strict",
+    )
     fields = ("id", "params", "body", "generator", "async")
 
 
 class ArrowFunctionExpression(Node):
-    __slots__ = ("async", "body", "expression", "generator", "id", "params")
+    __slots__ = (
+        "async",
+        "body",
+        "expression",
+        "generator",
+        "id",
+        "params",
+        "source_start",
+        "strict",
+    )
     fields = ("id", "params", "body", "generator", "async", "expression")
 
 

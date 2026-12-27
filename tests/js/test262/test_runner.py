@@ -209,15 +209,20 @@ def test_compare():
 
 
 def test_api_executor_runs_on_the_reference_engine():
-    """The real executor: a new agent and realm with ``print`` and ``$262``.
-
-    Evaluation is not written yet, so the reference engine says
-    ``unsupported``; the eval step turns this into real runs.
-    """
+    """The real executor: a new agent and realm with ``print`` and ``$262``."""
     from fastenough.js import get_engine
     from fastenough.js.test262 import ApiExecutor, Script
 
     execution = ApiExecutor(get_engine()).execute(
-        [Script("print(1);", "t.js")], is_async=False
+        [Script("print(1, 'a'); $262.evalScript('print(typeof $262.global)')", "t.js")],
+        is_async=False,
     )
-    assert execution.outcome == "unsupported"
+    assert (execution.outcome, execution.threw) == (None, False)
+    assert execution.output == ["1.0 a", "object"]
+
+
+@pytest.mark.parametrize("newline", ["\r", "\r\n"])
+def test_front_matter_with_other_line_endings(newline):
+    source = newline.join(["/*---", "includes: [a.js]", "flags: [raw]", "---*/"])
+    case = parse_test("t.js", source)
+    assert (case.includes, case.flags) == (("a.js",), frozenset({"raw"}))

@@ -348,21 +348,23 @@ The keyword `progress=None` is taken by `dom.parse`, `dom.parse_bytes`, `dom.Par
 
 ## `fastenough.js`
 
-Running JavaScript ([ADR 0040](adr/0040-javascript-api-and-engines.md), [modules/js.md](modules/js.md)). **Provisional**: `js.api` may change without notice until an adapter for a second engine has been written against it. Scripts cannot be parsed yet, so what exists is the object model, a first set of built-ins and the interface for calling them from Python. Every name below is also exported by `fastenough.js.api`.
+Running JavaScript ([ADR 0040](adr/0040-javascript-api-and-engines.md), [modules/js.md](modules/js.md)). **Provisional**: `js.api` may change without notice until an adapter for a second engine has been written against it. Scripts run; generators, async functions, modules and many built-ins are not there yet. Every name below is also exported by `fastenough.js.api`.
 
 | Name | Description | Stability |
 | --- | --- | --- |
 | `available_engines`, `get_engine` | The engines of the `fastenough.js_engines` entry point group; `get_engine(name="python")` loads one (`ValueError` if unknown). | provisional |
 | `Engine` | `name`, `version`, `features`, `create_agent(*, limits=None, hooks=None, can_block=False)`. | provisional |
 | `Agent` | `create_realm()`, `enqueue_microtask(callable or js.Object)`, `perform_microtask_checkpoint(progress=None)`, `interrupt()` (any thread; with nothing running it stops the next run), `set_error_reporter()` (default: the `fastenough.js` logger). Not thread-safe otherwise. | provisional |
-| `Realm` | `global_object`, `host_function(fn, name=None, length=0)` (`fn` gets the arguments without `this`), `call(function, this=None, *args, progress=None)`, and `evaluate_script`, `compile_module` (not implemented yet). | provisional |
+| `Realm` | `global_object`, `host_function(fn, name=None, length=0)` (`fn` gets the arguments without `this`), `call(function, this=None, *args, progress=None)`, `evaluate_script(source, *, url=None, progress=None)` (the script's completion value; a syntax error or uncaught exception is a `ThrownError`), and `compile_module` (not implemented yet). | provisional |
 | `Object` | A handle: `get`, `set` (strict: a refused write throws), `has`, `delete`, `keys` (as `Object.keys`), `call(this=None, *args)`, `construct`, `is_callable`. Valid in its agent only; handles of one object are equal. | provisional |
 | `Symbol` | A symbol's handle, with `description`. | provisional |
 | `Undefined`, `Null`, `BigInt` | `undefined` and `null` (both falsy; `None` is accepted as `undefined` going in), and an `int` subclass for BigInts. A Number comes out as `float`; strings cross as `str`, lone surrogates kept. | provisional |
-| `ThrownError`, `StackFrame` | A JS exception reaching Python: `value`, `name`, `message`, `frames` (empty so far). | provisional |
+| `ThrownError`, `StackFrame` | A JS exception reaching Python: `value`, `name`, `message`, `frames` (innermost call first). | provisional |
 | `ThrowError`, `TypeError`, `RangeError`, `SyntaxError`, `ReferenceError`, `EvalError`, `URIError`, `AggregateError` | Raised by a host function to throw into JS. Any other exception goes to the error reporter and the script sees a plain `Error` without the Python text. | provisional |
 | `Terminated` | The step budget ran out or `interrupt()` was called. A `BaseException`, so `except Exception` does not catch it. | provisional |
 | `Limits` | `steps` (per outermost run), `memory` (accepted, not enforced yet), `call_depth=10_000`, `nested_runs=32`. | provisional |
 | `HostHooks` | ECMA-262's host hooks as optional callables. None is called yet. | provisional |
+
+`python -m fastenough.js` runs `-e CODE`, `-p CODE` (print the value), `FILE` or `-` (standard input), with `--engine NAME`, and `--test262 DIR [PATH ...]` runs test262. It installs a minimal `console.log`, `console.error` and `print`, which `js.node` will replace.
 
 `progress=` reports `"script"` work (see `fastenough.utils.progress`); raising `ProgressCancelled` from the callback stops the run.

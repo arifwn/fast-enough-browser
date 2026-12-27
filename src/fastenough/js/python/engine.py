@@ -18,6 +18,9 @@ from fastenough.js.api.values import BigInt, Null, Undefined
 from fastenough.utils.progress import ProgressEvent
 
 from .interpreter.agent import Agent
+from .interpreter.core import ScriptRecord
+from .interpreter.script import script_evaluation
+from .parser import JSSyntaxError, parse_script
 from .runtime import conversions, operations
 from .runtime.completion import JSThrow
 from .runtime.errors import make_error, throw_error
@@ -132,7 +135,9 @@ class ObjectHandle(api_values.Object):
         try:
             result = agent.run(generator, realm=self._realm, progress=progress)
         except JSThrow as thrown:
-            raise agent.thrown_exception(self._realm, thrown.value) from None
+            raise agent.thrown_exception(
+                self._realm, thrown.value, thrown.frames
+            ) from None
         return to_api(result, self._realm)
 
     def _value(self, value: Any) -> Any:
@@ -158,7 +163,9 @@ class ObjectHandle(api_values.Object):
                 operations.enumerable_own_properties(obj, "key"), realm=self._realm
             )
         except JSThrow as thrown:
-            raise agent.thrown_exception(self._realm, thrown.value) from None
+            raise agent.thrown_exception(
+                self._realm, thrown.value, thrown.frames
+            ) from None
         return [from_code_units(key) for key in found]
 
     def call(self, this: Any = None, *args: Any) -> Any:
@@ -215,6 +222,29 @@ def _construct(obj: Any, args: list[Any]) -> Generator[Any, Any, Any]:
     return (yield operations.construct(obj, args))
 
 
+#: Parsed scripts by source text, for embedders (and the test262 runner) that
+#: run the same files in many realms. Trees are not changed by evaluation.
+_CACHE_UNITS = 4 << 20
+_cache: dict[str, Any] = {}
+_cached_units = 0
+
+
+def _parse(source: str) -> Any:
+    global _cached_units
+    program = _cache.pop(source, None)
+    if program is None:
+        program = parse_script(source)
+        if len(source) > _CACHE_UNITS // 4:
+            return program
+        _cached_units += len(source)
+        while _cached_units > _CACHE_UNITS and _cache:
+            oldest = next(iter(_cache))
+            _cached_units -= len(oldest)
+            del _cache[oldest]
+    _cache[source] = program  # the most recently used is last
+    return program
+
+
 class _HostRealm:
     """A realm as ``js.api.Realm``."""
 
@@ -232,10 +262,31 @@ class _HostRealm:
         url: str | None = None,
         progress: Callable[[ProgressEvent], object] | None = None,
     ) -> Any:
-        raise NotImplementedError("round 2")
+        realm = self._realm
+        agent = realm.agent
+        record = ScriptRecord(realm, to_code_units(source), url)
+        try:
+            program = _parse(record.source)
+        except JSSyntaxError as error:
+            value = make_error("SyntaxError", error.message, realm)
+            frame = errors.StackFrame("", url, error.line, error.column + 1)
+            raise agent.thrown_exception(realm, value, (frame,)) from None
+        try:
+            result = agent.run(
+                script_evaluation(program, record),
+                realm=realm,
+                progress=progress,
+                resource=url,
+            )
+        except JSThrow as thrown:
+            raise agent.thrown_exception(realm, thrown.value, thrown.frames) from None
+        except NotImplementedError as error:
+            error.from_engine = True
+            raise
+        return to_api(result, realm)
 
     def compile_module(self, source: str, *, url: str | None = None) -> Any:
-        raise NotImplementedError("round 2")
+        raise NotImplementedError("modules")
 
     def host_function(
         self, fn: Callable[..., Any], name: str | None = None, length: int = 0
@@ -295,7 +346,8 @@ def _call_host(realm: Realm, fn: Callable[..., Any], args: list[Any]) -> Any:
             # A JS exception the host function let through goes on as it was.
             value = to_engine(error.value, agent)
     except Exception as error:
-        if agent.is_stopping(error):
+        # A script the host function ran may use what is not written yet.
+        if agent.is_stopping(error) or getattr(error, "from_engine", False):
             raise
         agent.report_error(error)
         raise throw_error("Error", "Host function failed", realm) from None
@@ -319,9 +371,11 @@ class _HostAgent(Agent):
             self._first_realm = realm
         return _HostRealm(realm)
 
-    def thrown_exception(self, realm: Any, value: Any) -> BaseException:
+    def thrown_exception(
+        self, realm: Any, value: Any, frames: Any = None
+    ) -> BaseException:
         name, message = _describe(value)
-        return errors.ThrownError(to_api(value, realm), message, (), name)
+        return errors.ThrownError(to_api(value, realm), message, frames or (), name)
 
     def enqueue_microtask(
         self, callback: Callable[[], Any] | api_values.Object

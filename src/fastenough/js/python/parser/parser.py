@@ -25,7 +25,7 @@ reaches 24.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import NoReturn
 
 from fastenough.js.api.strings import from_code_units
@@ -301,6 +301,7 @@ class Parser:
             self.lexer.lines,
             sourceType="module" if self.module else "script",
             body=body,
+            strict=self.ctx.strict,
         )
 
     def directive_prologue(self, *, simple_params: bool) -> list[nodes.Node]:
@@ -879,6 +880,8 @@ class Parser:
             params=params,
             body=body,
             generator=generator,
+            source_start=start,
+            strict=ctx.strict,
             **{"async": is_async},
         )
 
@@ -922,20 +925,29 @@ class Parser:
 
     def formal_parameters(self) -> list[nodes.Node]:
         self.expect("(")
+        params = self.parameter_list(")")
+        self.expect(")")
+        return params
+
+    def parameter_list(self, end: str) -> list[nodes.Node]:
+        """FormalParameters up to ``end``, ``""`` for the end of the input."""
         self.ctx.in_params = True
         params = []
-        while not self.is_punct(")"):
+
+        def at_end() -> bool:
+            return self.is_punct(end) if end else self.tok.kind == "eof"
+
+        while not at_end():
             if self.is_punct("..."):
                 start = self.advance().start
                 argument = self.binding_target()
                 params.append(self.node(nodes.RestElement, start, argument=argument))
-                if not self.is_punct(")"):
+                if not at_end():
                     self.unexpected("a rest parameter must be last")
                 break
             params.append(self.binding_element())
-            if not self.is_punct(")"):
+            if not at_end():
                 self.expect(",")
-        self.expect(")")
         self.ctx.in_params = False
         return params
 
@@ -1025,6 +1037,8 @@ class Parser:
             body=body,
             generator=False,
             expression=expression,
+            source_start=start,
+            strict=ctx.strict,
             **{"async": is_async},
         )
         self.arrow_node = node
@@ -1109,6 +1123,7 @@ class Parser:
                 static = True
                 if self.is_punct("{"):
                     return self.static_block(start)
+        method_start = self.tok.start
         is_async = generator = False
         kind = "method"
         if self.is_word("async") and self.modifier_ahead(same_line=True):
@@ -1159,6 +1174,8 @@ class Parser:
             params=params,
             body=body,
             generator=generator,
+            source_start=method_start,
+            strict=True,
             **{"async": is_async},
         )
         return self.node(
@@ -2351,6 +2368,8 @@ class Parser:
                 params=params,
                 body=body,
                 generator=generator,
+                source_start=start,
+                strict=ctx.strict,
                 **{"async": is_async},
             )
         elif self.eat(":"):
@@ -2658,6 +2677,63 @@ def parse_script(
     return Parser(
         source, strict=strict, validate_regexp=validate_regexp
     ).parse_program()
+
+
+def parse_eval(
+    source: str,
+    *,
+    strict: bool = False,
+    new_target: bool = False,
+    super_property: bool = False,
+    super_call: bool = False,
+    arguments_forbidden: bool = False,
+    private_names: Iterable[str] = (),
+    validate_regexp: ValidateRegExp | None = validate_pattern,
+) -> nodes.Program:
+    """Parse the code of an ``eval``, a Script in the context of its caller
+    (``sec-performeval``): ``strict`` for a direct eval in strict code, and
+    what the caller allows of ``new.target``, ``super``, ``arguments`` and
+    private names (without their ``#``).
+    """
+    parser = Parser(source, strict=strict, validate_regexp=validate_regexp)
+    context = parser.ctx
+    context.new_target = new_target
+    context.super_property = super_property
+    context.super_call = super_call
+    context.arguments_forbidden = arguments_forbidden
+    outer = PrivateNames()
+    outer.declared = {name: ("field", False) for name in private_names}
+    parser.privates.append(outer)
+    program = parser.parse_program()
+    for name, pos in outer.used:
+        if name not in outer.declared:
+            parser.error(f"undeclared private name #{name}", pos)
+    return program
+
+
+def parse_dynamic_function(
+    parameters: str,
+    body: str,
+    *,
+    validate_regexp: ValidateRegExp | None = validate_pattern,
+) -> tuple[str, nodes.Node]:
+    """The source text and the node of ``Function(parameters, body)``
+    (``sec-createdynamicfunction``). Each part has to parse by itself, so
+    that neither can close what the other opens.
+    """
+    for text, part in ((parameters, "parameters"), (body, "body")):
+        parser = Parser(text, validate_regexp=validate_regexp)
+        parser.ctx = parser.function_context(is_async=False, generator=False)
+        parser.scopes.append(Scope(is_var_scope=True))
+        if part == "parameters":
+            parser.parameter_list("")
+        else:
+            parser.directive_prologue(simple_params=True)
+            while parser.tok.kind != "eof":
+                parser.statement("list")
+    source = f"function anonymous({parameters}\n) {{\n{body}\n}}"
+    program = parse_script(source, validate_regexp=validate_regexp)
+    return source, program.body[0]
 
 
 def parse_module(

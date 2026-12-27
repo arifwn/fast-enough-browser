@@ -54,10 +54,38 @@ def test_protocol_methods_are_annotated():
                 assert signature.return_annotation is not inspect.Signature.empty
 
 
-def test_evaluation_is_for_round_2(s):
-    for method in (s.realm.evaluate_script, s.realm.compile_module):
-        with pytest.raises(NotImplementedError):
-            method("1 + 2")
+def test_evaluate_script_gives_the_completion_value(s):
+    assert s.realm.evaluate_script("var a = 1; a + 2") == 3.0
+
+
+def test_evaluate_script_converts_strings_and_objects(s):
+    assert s.realm.evaluate_script("'\\u{1F600}'") == "\U0001f600"
+    assert s.realm.evaluate_script("({a: 5})").get("a") == 5.0
+
+
+def test_an_uncaught_throw_has_frames(s):
+    source = "function f() {\n  throw new TypeError('no')\n}\nf()"
+    with pytest.raises(js.ThrownError) as caught:
+        s.realm.evaluate_script(source, url="a.js")
+    error = caught.value
+    assert (error.name, error.message) == ("TypeError", "no")
+    assert [(f.function_name, f.url, f.line, f.column) for f in error.frames] == [
+        ("f", "a.js", 2, 3),
+        ("", "a.js", 4, 1),
+    ]
+
+
+def test_a_syntax_error_is_a_syntax_error_of_the_realm(s):
+    with pytest.raises(js.ThrownError) as caught:
+        s.realm.evaluate_script("let a = 1;\nlet a", url="b.js")
+    assert caught.value.name == "SyntaxError"
+    assert caught.value.value.get("constructor").get("name") == "SyntaxError"
+    assert [(f.url, f.line, f.column) for f in caught.value.frames] == [("b.js", 2, 5)]
+
+
+def test_modules_are_not_supported_yet(s):
+    with pytest.raises(NotImplementedError, match="modules"):
+        s.realm.compile_module("export default 1")
 
 
 # Values
@@ -373,10 +401,8 @@ def test_terminated_is_not_an_exception_a_host_can_swallow_by_accident(s):
 
 def test_call_depth_is_a_range_error(make):
     s = make(call_depth=50)
-    array = s.array()
-    s("Array.prototype.push").call(array, array)
     with pytest.raises(js.ThrownError) as caught:
-        s("Array.prototype.join").call(array)
+        s.realm.evaluate_script("function f() { return f() + 1 } f()")
     assert caught.value.name == "RangeError"
 
 

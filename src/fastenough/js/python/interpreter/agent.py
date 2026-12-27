@@ -28,15 +28,37 @@ Job = Callable[[], Generator[Any, Any, Any]]
 
 
 class ExecutionContext:
-    """An execution context (``sec-execution-contexts``): as yet the function
-    (``None`` for the context a run starts with) and the realm.
+    """An execution context (``sec-execution-contexts``).
+
+    ``function`` is ``None`` for a script's context and those the engine makes
+    itself. The rest is set by evaluation: the environments, the
+    ``ScriptRecord``, whether the code running is strict, the node last
+    started that may throw (for stack frames) and the function declarations
+    that Annex B also gives a ``var`` binding.
     """
 
-    __slots__ = ("function", "realm")
+    __slots__ = (
+        "annex_b",
+        "function",
+        "lexical_environment",
+        "node",
+        "private_environment",
+        "realm",
+        "script",
+        "strict",
+        "variable_environment",
+    )
 
     def __init__(self, function: Any, realm: Any) -> None:
         self.function = function
         self.realm = realm
+        self.lexical_environment: Any = None
+        self.variable_environment: Any = None
+        self.private_environment: Any = None
+        self.script: Any = None
+        self.strict = False
+        self.node: Any = None
+        self.annex_b: Any = ()
 
 
 def _log_error(error: BaseException) -> None:
@@ -87,14 +109,16 @@ class Agent:
 
     # Execution contexts
 
-    def push_context(self, function: Any, realm: Any) -> None:
+    def push_context(self, function: Any, realm: Any) -> ExecutionContext:
         """Push a function's execution context; a ``RangeError`` when the
         call stack is full.
         """
         if self._call_depth >= self.limits.call_depth:
             raise throw_range_error("Maximum call stack size exceeded")
         self._call_depth += 1
-        self.contexts.append(ExecutionContext(function, realm))
+        context = ExecutionContext(function, realm)
+        self.contexts.append(context)
+        return context
 
     def pop_context(self) -> None:
         self._call_depth -= 1
@@ -255,7 +279,9 @@ class Agent:
             _log.exception("the JS error reporter failed")
             _log_error(error)
 
-    def thrown_exception(self, realm: Any, value: Any) -> BaseException:
+    def thrown_exception(
+        self, realm: Any, value: Any, frames: Any = None
+    ) -> BaseException:
         """The exception that stands for an uncaught throw of ``value``."""
         return JSThrow(value)
 
@@ -303,4 +329,6 @@ class Agent:
             finally:  # bookkeeping: must run on termination too
                 self.contexts.pop()
             if thrown is not None:
-                self.report_error(self.thrown_exception(realm, thrown.value))
+                self.report_error(
+                    self.thrown_exception(realm, thrown.value, thrown.frames)
+                )

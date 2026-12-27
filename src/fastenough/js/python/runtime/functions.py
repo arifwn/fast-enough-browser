@@ -47,12 +47,14 @@ class FunctionObject(JSObject):
 class BuiltinFunction(FunctionObject):
     """A built-in function object that is not a constructor."""
 
-    __slots__ = ("behaviour", "realm")
+    __slots__ = ("behaviour", "initial_name", "realm")
 
     def __init__(self, prototype: Any, behaviour: Callable[..., Any], realm: Any):
         super().__init__(prototype)
         self.behaviour = behaviour
         self.realm = realm
+        #: The name it was made with, for ``Function.prototype.toString``.
+        self.initial_name = ""
 
     def call(self, this: Any, args: list[Any]) -> Internal:
         """``sec-built-in-function-objects-call-thisargument-argumentslist``."""
@@ -104,6 +106,7 @@ def create_builtin_function(
     function = kind(prototype, behaviour, realm)
     set_function_length(function, length)
     set_function_name(function, name, prefix)
+    function.initial_name = function.properties["name"].value
     return function
 
 
@@ -168,6 +171,7 @@ def get_function_realm(function: Any) -> Any:
             function = function.validate()[0]
         else:
             break
-    if isinstance(function, BuiltinFunction):
-        return function.realm
-    return current_realm()
+    # Built-ins and ECMAScript functions have a ``realm``; a Python attribute
+    # of the engine's own classes, not a JS property.
+    realm = getattr(function, "realm", None)
+    return current_realm() if realm is None else realm

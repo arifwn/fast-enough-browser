@@ -387,10 +387,10 @@ def test_errors_and_species_constructor(realm, run):
     assert run(operations.species_constructor(obj, "default")) == "default"
 
 
-def test_function_constructor_is_not_there_yet(realm, run):
+def test_function_constructor(realm, run):
     function_constructor = realm.intrinsics["%Function%"]
-    with pytest.raises(JSThrow):
-        run(function_constructor.construct([], function_constructor))
+    made = run(function_constructor.construct(["return 1"], function_constructor))
+    assert run(made.call(Undefined, [])) == 1.0
 
 
 def test_array_constructor(realm, run):
