@@ -62,3 +62,12 @@ Ctrl+S in the window, or "Save page as" in the menu; `S` in the terminal browser
 ## Consequences
 
 Saving a page costs one engine call and no request for the document. Saving while a page still loads leaves what has not arrived as links. A browser killed during a complete save leaves its folder behind (the entry is listed as failed, and removing it deletes only the `.part` file). The saved document is what the DOM holds, so text typed into fields is not in it, as in Chrome.
+
+## Checked
+
+A local test page and the English Wikipedia article on Python were saved both ways from the window and the terminal (2026-12-27). Our screenshot of each complete copy was the same as of the original, and Chrome 158's rendering of the Wikipedia copy matched the original in the top 2000 px (apart from faint antialiasing). Two differences show in Chrome on the test page, neither specific to Chrome's own saving:
+
+- Fonts are not saved and a `file:` page may not load them from a server without CORS headers, so the copy uses a fallback font.
+- We apply a style sheet served with a wrong `Content-Type` and save it as `NAME.css`, so Chrome applies it in the copy although it ignored it in the original.
+
+The HTML-only copy of a page with protocol-relative addresses loses those images from disk, in Chrome as in ours.
