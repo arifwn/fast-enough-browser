@@ -135,6 +135,55 @@ From [ADR 0021](../adr/0021-sandboxed-engine-process.md). They hold with and wit
 
 Page scripts run in the sandboxed engine process of their tab, beside the DOM; workers run in processes of their own. A library caller runs untrusted scripted pages through the `sandbox` client; running page scripts with `webapi` in the caller's own process needs an explicit argument saying the page is trusted (ADR 0040).
 
+## Regular expressions
+
+`fastenough.js.python.regexp` is ECMAScript 2025's regular expressions without Python's `re` ([ADR 0041](../adr/0041-reference-engine-execution-model.md)): the matching core only. The `RegExp` object, `lastIndex`, the result array of `exec` and `String.prototype.replace` belong to the built-ins.
+
+### Interface
+
+Sources and subjects are engine strings (UTF-16 code units), and every offset counts code units.
+
+```python
+from fastenough.js.python import regexp
+
+regexp.validate_pattern(source, flags)  # None, or RegExpSyntaxError(message, offset)
+pattern = regexp.compile_pattern(source, flags)  # flags from "dgimsuvy"
+pattern.group_count, pattern.group_names  # ((name, (group numbers)), ...)
+pattern.match(subject, index, budget=None)  # a Match starting at index, or None
+pattern.exec(subject, last_index, budget=None)  # the first Match from last_index on
+```
+
+`Match` has `start`, `end` and `captures`, a tuple of `(start, end)` or `None` with the whole match first. `exec` is the search loop of RegExpBuiltinExec: it honours `y`, and reads nothing from `g` or `d`, which only concern the object. With `u` or `v`, an index inside a surrogate pair stands for the start of the pair, for `match` too. `validate_pattern` has the signature the parser expects for regular expression literals.
+
+### Design
+
+- `parser.py` follows the grammar of sec-patterns, with Annex B when neither `u` nor `v` is set, and raises every early error. It does not recurse on the Python stack: functions that would are generators run by `trampoline.run`. Groups and `v` classes may nest `MAX_NESTING_DEPTH` (256) deep.
+- `charsets.py` is CompileToCharSet: sets of ranges, the set operations of `v`, case folding.
+- `compiler.py` turns the tree into a flat list of instructions. The flags that modifiers change and the direction (backwards in a lookbehind) are fixed in each instruction.
+- `matcher.py` runs the list with an explicit stack of backtracking entries. Captures, loop counters and iteration starts are registers, and each change pushes an undo entry. A lookaround marks the stack, and on success drops everything above the mark and keeps the captures. Its docstring lists the entries.
+
+Shortcuts that no script can see: a repeated single character is one instruction with one backtracking entry, adjacent literal characters are compared at once, `exec` skips the positions where the first instruction cannot succeed, and a quantifier over something that only asserts runs at most once.
+
+### The step budget
+
+A step is one instruction executed, one backtracking entry popped or one character taken by a single-character repeat; text compared or skipped all at once costs a sixteenth of a step per character. A backreference under `i` and the characters read for a class with strings cost a step each, charged after the instruction has run. `budget.charge(steps)` is called at least every 1024 steps and once when a call ends. What it raises passes through, and the pattern holds no state between calls, so it stays usable.
+
+### Unicode data
+
+`tools/update_js_unicode.py` writes three gzip files (about 45 KB) to `regexp/data/` from the Unicode 17.0.0 files of unicode.org: General_Category, Script, Script_Extensions and the binary properties, the properties of strings, simple case folding, and the one-code-unit uppercase mapping of Canonicalize without `u`. Its docstring gives the formats. They are loaded on first use. `ID_Start` and `ID_Continue` are among the binary properties (`unicode_data.binary_property`). Running the tool again gives the same bytes. After a new Unicode version, change `VERSION` in it.
+
+### Tests
+
+`tests/js/python/regexp/data/` holds what Node's `RegExp` does with tables of patterns, written by `node tools/js_regexp_oracle.mjs`; the tests need no Node. Where V8 differs from the specification the test lists the pattern and the reason. `tools/bench_js_regexp.py` times typical patterns.
+
+### Known gaps
+
+- Speed: a few million steps a second. A pattern that starts with a repeated class (an email address) is retried at every position, giving characters back one at a time.
+- Memory: the backtracking stack has no limit of its own and grows with the subject (about 300 MB for `(a|b)*c` over a million characters). The step budget bounds it indirectly.
+- A required repetition that matches nothing is repeated as written: `(?:a|){9007199254740991}` runs until the budget stops it, where V8 returns at once.
+- Where the text of the specification and browsers differ: `\p{Lu}` is case folded under `vi` like `\p{gc=Lu}`, as V8 does; `\p{sc=Hrkt}` is an empty set, which V8 rejects.
+- Quantifier bounds above 2^53 are all 2^53; which of two bounds is larger is still decided exactly.
+
 ## Internal structure (planned)
 
 ```
