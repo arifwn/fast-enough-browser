@@ -159,8 +159,15 @@ def bound_function_create(target: Any, this: Any, arguments: list[Any]) -> Inter
 
 def get_function_realm(function: Any) -> Any:
     """``GetFunctionRealm`` (``sec-getfunctionrealm``)."""
-    while isinstance(function, BoundFunction):
-        function = function.target
+    from . import proxy  # it imports this module
+
+    while True:
+        if isinstance(function, BoundFunction):
+            function = function.target
+        elif isinstance(function, proxy.ProxyObject):
+            function = function.validate()[0]
+        else:
+            break
     if isinstance(function, BuiltinFunction):
         return function.realm
     return current_realm()

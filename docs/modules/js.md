@@ -152,6 +152,41 @@ From [ADR 0021](../adr/0021-sandboxed-engine-process.md). They hold with and wit
 
 Page scripts run in the sandboxed engine process of their tab, beside the DOM; workers run in processes of their own. A library caller runs untrusted scripted pages through the `sandbox` client; running page scripts with `webapi` in the caller's own process needs an explicit argument saying the page is trusted (ADR 0040).
 
+## RegExp, collections, Reflect and Proxy
+
+`Proxy`, `Reflect`, `RegExp` and the String methods that use it, `Map`, `Set`, `WeakMap`, `WeakSet`, `WeakRef`, `FinalizationRegistry` and ES2025's iterator helpers, in `builtins/{proxy,reflect,regexp,map,set,weak,iterator}.py`. Each follows its sections of ECMA-262.
+
+### Proxy
+
+`runtime/proxy.py` holds the exotic object. Every internal method calls a trap of the handler, or forwards to the target with a `yield`, so a chain of proxies lives on the driver's stack and its length is not limited by Python's recursion. The target and the handler are read once, before the trap is looked up, since a getter of the handler may revoke the proxy halfway. There are three classes (plain, callable, constructor), so that a proxy keeps `[[Call]]` and `[[Construct]]` after revocation.
+
+Code that must not treat a proxy as an ordinary object calls its internal methods. `IsArray` (a loop over the chain, charged to the budget) and `GetFunctionRealm` see through proxies, and are a `TypeError` on a revoked one. Code that reads `.properties` directly (`engine._describe`, which must not run JS) sees a proxy as an empty object.
+
+### RegExp
+
+A `RegExp` object holds its source, its flags and the compiled `Pattern`. Patterns are cached by `(source, flags)` in an LRU of 64 (sources over 10,000 characters are not cached), so a literal in a loop and the copies `split` and `matchAll` make compile once. Every match passes the running agent as the budget. `source` is escaped as V8 escapes it. Annex B's `compile` exists; the legacy static properties (`RegExp.$1`) are not in ES2025 and are not there.
+
+A global match, replace or split calls `exec` once for each result, so the step budget bounds it. A split at a plain string builds its parts without a yield, so it charges them and throws a `RangeError` beyond 2^20 parts.
+
+### Map and Set
+
+`Table` (in `map.py`) is the specification's `[[MapData]]`: lists of keys and values in insertion order, where a deleted entry leaves a hole, and a dict from a `SameValueZero` key to the position (NaN has a stand-in, booleans and BigInts are tagged so that `true`, `1` and `1n` stay apart). Holes are squeezed out once they outnumber both the entries and the live cursors, which keeps deletion constant on average. An iterator, `forEach` and the set methods each hold a `Cursor`, tracked weakly, which compaction and `clear` move.
+
+### Weak references
+
+`WeakMap` and `WeakSet` drop an entry when Python collects its key. They are not ephemeron tables: a value that refers to its own key keeps it alive as long as the map, and entries under symbols stay. A `WeakRef` holds its target strongly. A `FinalizationRegistry` never calls its cleanup callback, which the specification allows; it keeps only the unregister tokens, weakly.
+
+### Iterator helpers
+
+The specification's helpers are generators. Until the engine has JS generators, an `IteratorHelper` is a state machine (`suspended-start`, `suspended-yield`, `executing`, `completed`) whose step function is the closure's body between two yields. A termination completes the helper, so that it is not left running.
+
+### Known gaps
+
+- Speed: `Symbol.split` tries a match at every position, as the specification says.
+- A proxy in its own prototype chain, or as a trap of itself, loops until the step budget stops it, where browsers throw a `RangeError`.
+- `Iterator.from` of a string needs `String.prototype[Symbol.iterator]`, and `Object.groupBy` is with `Object`.
+- Nothing after ES2025: `RegExp.escape`, `Map.prototype.getOrInsert`, `Iterator.concat` and the rest.
+
 ## Regular expressions
 
 `fastenough.js.python.regexp` is ECMAScript 2025's regular expressions without Python's `re` ([ADR 0041](../adr/0041-reference-engine-execution-model.md)): the matching core only. The `RegExp` object, `lastIndex`, the result array of `exec` and `String.prototype.replace` belong to the built-ins.
