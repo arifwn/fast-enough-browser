@@ -1,0 +1,71 @@
+# test262-parser-tests (May 2021) cases that currently fail, grouped by cause.
+
+# The regular expression pattern is wrong: needs validate_regexp (the regexp step).
+early/4de83a7417cd30dd.js
+fail/66e383bfd18e66ab.js
+fail/78c215fabdf13bae.js
+fail/bf49ec8d96884562.js
+fail/e4a43066905a597b.js
+
+# Valid since ES2022: class fields.
+fail/98204d734f8c72b3.js
+fail/ef81b93cf9bdb4ec.js
+
+# Valid in sloppy code per the current Annex B and 12.9.4: \8 and \9 escapes.
+fail/0d5e450f1da8a92a.js
+fail/748656edbfb2d0bb.js
+fail/79f882da06f88c9f.js
+fail/92b6af54adef3624.js
+
+# Web compatibility: f() = 1 is a runtime error, not a syntax error.
+fail/a8beb1480f385441.js
+
+# Annex B.3.5: for (var x = 1 in o) is allowed in sloppy code.
+fail/e3fbcf63d7e43ead.js
+
+# Annex B.3 and B.3.4: duplicate sloppy block functions, var in catch of its parameter.
+early/0f5f47108da5c34e.js
+early/12a74c60f52a60de.js
+early/1aff49273f3e3a98.js
+early/be7329119eaa3d47.js
+early/ec31fa5e521c5df4.js
+
+# Upstream: the pass-explicit twin has other names or values (x for a, (0) for 1).
+pass/0339fa95c78c11bd.js
+pass/0426f15dac46e92d.js
+pass/0b4d61559ccce0f9.js
+pass/0f88c334715d2489.js
+pass/1093d98f5fc0758d.js
+pass/15d9592709b947a0.js
+pass/2179895ec5cc6276.js
+pass/247a3a57e8176ebd.js
+pass/441a92357939904a.js
+pass/47f974d6fc52e3e4.js
+pass/4e1a0da46ca45afe.js
+pass/5829d742ab805866.js
+pass/598a5cedba92154d.js
+pass/72d79750e81ef03d.js
+pass/7788d3c1e1247da9.js
+pass/7b72d7b43bedc895.js
+pass/7dab6e55461806c9.js
+pass/82c827ccaecbe22b.js
+pass/8c80f7ee04352eba.js
+pass/96f5d93be9a54573.js
+pass/988e362ed9ddcac5.js
+pass/9bcae7c7f00b4e3c.js
+pass/a8a03a88237c4e8f.js
+pass/ad06370e34811a6a.js
+pass/b0fdc038ee292aba.js
+pass/b62c6dd890bef675.js
+pass/cb211fadccb029c7.js
+pass/ce968fcdf3a1987c.js
+pass/db3c01738aaf0b92.js
+pass/e1387fe892984e2b.js
+pass/e71c1d5f0b6b833c.js
+pass/e8ea384458526db0.js
+
+# Upstream: the twin has other grouping (one argument for two, or a directive).
+pass/589dc8ad3b9aa28f.js
+pass/647e21f8f157c338.js
+pass/87a9b0d1d80812cc.js
+pass/8af69d8f15295ed2.js
