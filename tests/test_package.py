@@ -50,6 +50,11 @@ def test_public_suffix_list_is_bundled() -> None:
     assert "Mozilla Public" in header
 
 
+def test_regexp_unicode_tables_are_bundled() -> None:
+    for name in ("properties.gz", "case.gz", "strings.gz"):
+        assert (files("fastenough") / f"js/python/regexp/data/{name}").is_file()
+
+
 def test_spleen_fonts_are_bundled() -> None:
     for size in ("6x12", "8x16", "12x24", "16x32", "32x64"):
         font_file = files("fastenough") / f"renderer/fonts/data/spleen-{size}.bdf.gz"
@@ -58,7 +63,9 @@ def test_spleen_fonts_are_bundled() -> None:
 
 def test_license_expression_and_notices() -> None:
     pyproject = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    expected_license = "MPL-2.0 AND BSD-3-Clause AND BSD-2-Clause AND MIT"
+    expected_license = (
+        "MPL-2.0 AND BSD-3-Clause AND BSD-2-Clause AND MIT AND Unicode-3.0"
+    )
     assert pyproject["project"]["license"] == expected_license
     assert pyproject["project"]["license-files"] == ["LICENSE", "THIRD_PARTY_NOTICES"]
     assert metadata("fastenough")["License-Expression"] == expected_license
@@ -72,3 +79,4 @@ def test_license_expression_and_notices() -> None:
     assert "Public Suffix List" in notices
     assert "Wayland protocol specifications" in notices
     assert "xkbcommon-keysyms.h" in notices
+    assert "Unicode License V3" in notices
