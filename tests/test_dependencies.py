@@ -66,6 +66,7 @@ JS_IMPORTS = {
     "api": {"fastenough.utils", "fastenough.js.api"},
     "python": {"fastenough.utils", "fastenough.js.api", "fastenough.js.python"},
     "node": {"fastenough.utils", "fastenough.js.api", "fastenough.net"},
+    "test262": {"fastenough.utils", "fastenough.js.api", "fastenough.js.test262"},
 }
 
 # `driver` has two halves in two processes (ADR 0043), each with its own list.

@@ -184,6 +184,18 @@ A step is one instruction executed, one backtracking entry popped or one charact
 - Where the text of the specification and browsers differ: `\p{Lu}` is case folded under `vi` like `\p{gc=Lu}`, as V8 does; `\p{sc=Hrkt}` is an empty set, which V8 rejects.
 - Quantifier bounds above 2^53 are all 2^53; which of two bounds is larger is still decided exactly.
 
+## test262
+
+`fastenough.js.test262` runs test262 on any engine of `js.api`, as test262's `INTERPRETING.md` says: each test in a new agent and realm, sloppy and strict as its flags ask, with the harness files as separate scripts before it, `print` and a `$262` with `createRealm`, `evalScript` and `global`. Each scenario's result is `pass`, `fail`, `unsupported` (the engine raised `NotImplementedError`), `timeout` (a step budget of 20 million and 20 seconds), or `skip` (modules, features after ES2025, and the host features `$262` lacks: `host-gc-required`, `IsHTMLDDA`, `SharedArrayBuffer`, `Atomics`, and `$262.detachArrayBuffer`). It uses only `js.api`, so it imports nothing else (`tests/test_dependencies.py`).
+
+```sh
+.venv/bin/python tools/fetch_test262.py              # ~/.cache/fastenough/test262 at TEST262_COMMIT
+.venv/bin/python tools/js_test262.py ~/.cache/fastenough/test262 test/language/expressions -j 4
+.venv/bin/python tools/js_test262.py ~/.cache/fastenough/test262 --update
+```
+
+The expected failures of the reference engine are `tests/js/conformance/test262_expected_failures.txt`, `path [scenario]` lines in groups, each under `#` lines that name the cause. A run prints the unexpected failures and the tests that now pass, and exits with status 1 if there are any; `--update` rewrites the file for the paths run, keeping every entry that still fails in its group and adding new ones under `# Not sorted yet`. The runner was checked with Node 26.15.0 as the executor (a throwaway `vm` host): 77,510 scenarios passed and 1,539 failed, all from known V8 deviations (tail calls, `with` assignment order, call expressions as assignment targets) or from the `vm` host (dynamic `import()`, `detachArrayBuffer`).
+
 ## Internal structure (`__main__.py` and `node/` planned)
 
 ```
@@ -198,6 +210,7 @@ fastenough/js/
     runtime/          object model, abstract operations, environments, realms
     builtins/         one file per built-in family
     regexp/           the regular expression engine
+  test262/            the test262 runner, for any engine of js.api
   node/               the Node-compatible runtime
     cli.py            command line and REPL
     loop.py           Node's event loop
