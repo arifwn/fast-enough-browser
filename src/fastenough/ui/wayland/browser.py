@@ -1009,12 +1009,15 @@ class WaylandBrowser:
         popup = self.popup
         assert popup is not None
         options, at = popup["options"], popup["current"]
+        if at < 0 and step < 0:
+            at = len(options)  # nothing is highlighted: Up goes to the last
         while 0 <= at + step < len(options):
             at += step
             if not options[at]["disabled"]:
                 popup["current"] = at
                 break
-        top = min(popup["top"], popup["current"])
+        # -1: a menu opened by the pointer in which nothing can be chosen.
+        top = min(popup["top"], max(0, popup["current"]))
         popup["top"] = max(top, popup["current"] - self._rows() + 1)
         self._show_popup()
 

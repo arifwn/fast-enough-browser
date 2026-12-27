@@ -8,6 +8,7 @@ from fastenough.ui.term.output import PLAIN, Frame, Style
 from fastenough.ui.term.widgets import (
     HelpScreen,
     LineEditor,
+    Menu,
     PopupList,
     ScrollView,
     StatusLine,
@@ -313,3 +314,18 @@ def test_help_screen():
     assert lines(frame)[1].startswith("line 1")
     for name in ("q", "?", "escape"):
         assert press(help_screen, name) == "close"
+
+
+@pytest.mark.parametrize(
+    ("at", "corner"),
+    [
+        ((3, 4), (3, 4)),
+        ((3, 38), (3, 30)),  # moved left to stay on the screen
+        ((9, 4), (5, 4)),  # above the row asked on
+        ((0, 0), (0, 0)),
+    ],
+)
+def test_a_context_menu_stays_on_the_screen(at, corner):
+    menu = Menu([("Back", "", "back", True), ("Reload", "", "reload", True)], at=at)
+    menu.draw(Frame(10, 40))
+    assert menu.box[:2] == corner

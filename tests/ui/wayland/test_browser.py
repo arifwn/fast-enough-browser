@@ -2377,3 +2377,23 @@ def test_the_context_menu_moves_closes_and_stays_in_the_window(
         it.key("esc")
     it.key("f10")
     assert rows(it)[0] == "New tab"
+
+
+def test_the_arrows_in_a_menu_with_nothing_highlighted(harness, context_site, tmp_path):
+    it = _context(harness, context_site, tmp_path)
+    _right(it, 400, 300)
+    it.key("up")
+    assert it.browser.popup["current"] == len(rows(it)) - 1  # Select all
+    assert it.browser.popup["top"] == 0
+    it.key("esc")
+    _right(it, 400, 300)
+    it.key("down")
+    assert rows(it)[it.browser.popup["current"]] == "Reload"
+    it.key("esc")
+    # Nothing to choose at all: the list stays as it is.
+    _right(it, 40, _row(it, 4))
+    for option in it.browser.popup["options"]:
+        option["disabled"] = True
+    for name in ("down", "up"):
+        it.key(name)
+        assert (it.browser.popup["current"], it.browser.popup["top"]) == (-1, 0)

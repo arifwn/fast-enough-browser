@@ -1236,3 +1236,135 @@ def test_select_and_copy_with_the_mouse_and_keys(terminal, tmp_path):
     time.sleep(0.2)
     shell.pty.read()
     shell.quit()
+
+
+# The context menu
+
+
+@pytest.fixture
+def context_server(server, tmp_path):
+    png = encode_png(4, 4, bytes((255, 0, 0, 255)) * 16)
+    secret = tmp_path / "secret.html"
+    secret.write_text("<title>Secret</title>")
+    html = [("Content-Type", "text/html")]
+    body = (
+        "<title>Menu</title><p><a href=next.html>a link</a>"
+        "<p><a href=data:image/png;base64,iVBOR>data link</a>"
+        "<p><img src=pic.png alt=picture>"
+        f"<p><a href='{secret.as_uri()}'>local link</a>"
+        "<p><input value=hello><p>words here"
+    ).encode()
+    server.reply("/", body, headers=html)
+    server.reply("/next.html", b"<title>Next</title><p>next page", headers=html)
+    server.reply("/pic.png", png, headers=[("Content-Type", "image/png")])
+    return server.url
+
+
+def _mouse_at(shell, word, button):
+    """Press and release ``button`` on ``word``."""
+    lines = shell.lines()
+    row, line = next((i, x) for i, x in enumerate(lines) if word in x)
+    column = line.index(word)
+    at = f"{button};{column + 1};{row + 1}"
+    shell.keys(f"\x1b[<{at}M", f"\x1b[<{at}m")
+
+
+def _right_click(shell, word):
+    _mouse_at(shell, word, 2)
+
+
+def _menu_item(shell, label):
+    _mouse_at(shell, label, 0)
+
+
+def _menu_terminal(terminal, url, folder):
+    config = folder.parent / "config"
+    config.mkdir(exist_ok=True)
+    (config / "user-dirs.dirs").write_text(f'XDG_DOWNLOAD_DIR="{folder}"\n')
+    shell = terminal(
+        "--images",
+        "alt",
+        url + "/",
+        rows=24,
+        columns=70,
+        env_extra={
+            "XDG_CONFIG_HOME": str(config),
+            "XDG_STATE_HOME": str(folder.parent / "state"),
+        },
+    )
+    shell.wait("a link", "picture", "words here")
+    return shell
+
+
+def test_the_context_menu_copies_saves_and_opens(terminal, context_server, tmp_path):
+    folder = tmp_path / "saved"
+    folder.mkdir()
+    shell = _menu_terminal(terminal, context_server, folder)
+
+    _right_click(shell, "a link")
+    shell.wait("Open link in new tab", "Save link as", "Copy link text")
+    mark = len(shell.pty.data)
+    _menu_item(shell, "Copy link address")
+    shell.pty.read_until(b"\x1b]52;c;", start=mark)
+    shell.wait("copied the address")
+    assert base64.b64decode(_COPIED.search(shell.pty.data, mark)[1]).decode() == (
+        context_server + "/next.html"
+    )
+
+    _right_click(shell, "picture")
+    shell.wait("Open image in new tab", "Copy image address")
+    _menu_item(shell, "Save image as")
+    shell.wait("downloaded pic.png")
+    assert (folder / "pic.png").read_bytes().startswith(b"\x89PNG")
+
+    _right_click(shell, "a link")
+    shell.wait("Open link in new tab")
+    _menu_item(shell, "Open link in new tab")
+    shell.wait("opened in a new tab", "Next")
+
+    _right_click(shell, "words here")
+    shell.wait("Back", "Reload", "Select all", gone=("Copy link address",))
+    shell.keys(ESCAPE)
+    shell.quit()
+
+
+def test_the_context_menu_refuses_local_files_from_the_web(
+    terminal, context_server, tmp_path
+):
+    folder = tmp_path / "saved"
+    folder.mkdir()
+    shell = _menu_terminal(terminal, context_server, folder)
+    _right_click(shell, "local link")
+    shell.wait("Save link as")
+    # Greyed out: choosing them does nothing.
+    for label in ("Open link in new tab", "Save link as", "Copy link address"):
+        _menu_item(shell, label)
+    shell.keys(ESCAPE)
+    shell.wait("a link", gone=("Save link as",))
+    assert list(folder.iterdir()) == []
+    assert not (tmp_path / "state" / "fastenough" / "downloads.json").exists()
+    assert b"\x1b]52;c;" not in shell.pty.data
+    assert "Secret" not in shell.text()
+    shell.quit()
+
+
+def test_the_context_menu_by_key_in_a_field(terminal, context_server, tmp_path):
+    folder = tmp_path / "saved"
+    folder.mkdir()
+    shell = _menu_terminal(terminal, context_server, folder)
+    shell.keys(TAB, "c")
+    shell.wait("Open link in new tab")
+    shell.keys(ESCAPE)
+    shell.wait("a link", gone=("Open link in new tab",))
+    _right_click(shell, "hello")
+    shell.wait("Cut", "Select all", gone=("Paste",))
+    _menu_item(shell, "Select all")
+    shell.keys("\x1b[21;2~")  # Shift+F10, from the field
+    shell.wait("Cut", "Select all")
+    mark = len(shell.pty.data)
+    _menu_item(shell, "Cut")
+    shell.pty.read_until(b"\x1b]52;c;", start=mark)
+    shell.wait("copied the selection", gone=("hello",))
+    assert base64.b64decode(_COPIED.search(shell.pty.data, mark)[1]) == b"hello"
+    shell.keys(TAB)
+    shell.quit()

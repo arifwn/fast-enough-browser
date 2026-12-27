@@ -13,7 +13,7 @@ Neither shell had a right-click menu, so there was no way to save an image, save
 
 `PageSession.context_at(x, y, cells=False)` returns plain data: the point, the document's URL (also given as `frame_url`; there are no frames), the link (URL, scheme, text, the name a download link suggests), the image (the URL an `<img>` shows, `<picture>` and `srcset` chosen, and its `alt`), whether the point is on selected text and how long the selection is, and which edits the text field there takes (cut, copy, paste, select all). With no point it speaks of the focused element, for the Menu key, Shift+F10 and the terminal's key. A CSS background image is not an image here, as in Chrome, and SVG `<image>` is left out.
 
-Nothing is followed or activated. A text field under the point takes the focus, and the caret unless the point is on its selection, since cut and paste act on the focused field; the page's selection is left alone. A password is never given, not even in the reaction that comes with the answer, and it cannot be cut or copied.
+Nothing is followed or activated, and a sandboxed engine that answers with a navigation is ended. A text field under the point takes the focus, and the caret unless the point is on its selection, since cut and paste act on the focused field; that ends the page's selection, as a click would. A point beside a focused text field takes the focus from it, as in Chrome, so that "Select all" is then the page's. Otherwise the page's selection is left alone. A password is never given, not even in the reaction that comes with the answer, and it cannot be cut or copied.
 
 ### Long URLs stay in the engine
 

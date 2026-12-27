@@ -639,7 +639,10 @@ class MenuItem(NamedTuple):
 
 
 class Menu:
-    """A menu below a button at the top right, with submenus.
+    """A menu below a button at the top right, or at ``at``, with submenus.
+
+    ``at`` is the ``(row, column)`` it opens at, as a context menu: it is kept
+    inside the screen, above the row where there is no room below.
 
     ``items`` are :class:`MenuItem` objects or ``(label, key, action,
     enabled)`` tuples. A submenu takes the menu's place; Left, Escape or a
@@ -648,8 +651,13 @@ class Menu:
     """
 
     def __init__(
-        self, items: Sequence[MenuItem | tuple], *, unicode: bool = True
+        self,
+        items: Sequence[MenuItem | tuple],
+        *,
+        unicode: bool = True,
+        at: tuple[int, int] | None = None,
     ) -> None:
+        self.at = at
         self.items = [MenuItem(*item) for item in items]
         self.title = ""
         self.unicode = unicode
@@ -775,7 +783,15 @@ class Menu:
             wanted = max(wanted, text_cell_width(label) + (used + 2 if used else 0))
         width = min(frame.columns, wanted + 4)
         height = min(len(self.items) + 2, max(3, frame.rows - 1))
-        row, column = 1, frame.columns - width
+        if self.at is None:
+            row, column = 1, frame.columns - width
+        else:
+            height = min(len(self.items) + 2, max(3, frame.rows))
+            row, column = self.at
+            column = max(0, min(column, frame.columns - width))
+            if row + height > frame.rows:
+                row -= height  # above the row it was asked on
+            row = max(0, min(row, frame.rows - height))
         self.box = (row, column, height, width)
         inner = height - 2
         self._top = min(self._top, self.selected)

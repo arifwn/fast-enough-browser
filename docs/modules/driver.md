@@ -124,8 +124,9 @@ CSS pixels), `url` and `frame_url` (the document's), `link` (`url`, `scheme`,
 `text`, `download`), `image` (`url`, `scheme`, `alt`; `<img>` only, not CSS
 backgrounds), `on_selection`, `selected` (a length), `field` (`cut`, `copy`,
 `paste`, `select_all`) and `reaction`. A text field there takes the focus and,
-outside its selection, the caret; nothing is followed and the page's selection
-stays. A URL over 64 Ki characters is `None`; `context_url("link"|"image")`
+outside its selection, the caret; a point beside a focused text field takes
+the focus from it. Nothing is followed, and the page's selection stays unless a
+text field takes the focus (which ends it, as for a click). A URL over 64 Ki characters is `None`; `context_url("link"|"image")`
 gives the whole of the last one. The front end must judge every URL itself
 (`Navigator.refusal`). No part of a password is in the answer.
 

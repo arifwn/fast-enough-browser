@@ -89,6 +89,15 @@ def test_an_engine_cannot_show_another_address():
         pages.close()
 
 
+def test_an_engine_cannot_navigate_from_a_context_menu():
+    pages = hostile("context-navigates")
+    try:
+        with pytest.raises(EngineError, match="navigated"):
+            open_page(pages).context_at(1, 1)
+    finally:
+        pages.close()
+
+
 def test_an_engine_that_speaks_out_of_turn_is_ended():
     pages = hostile("unasked", call_timeout=5.0)
     try:

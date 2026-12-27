@@ -189,6 +189,7 @@ ARGUMENTS = {
     "key": {"name": "Tab", "shift": True},
     "text": {"string": "a"},
     "choose": {"index": 0},
+    "context_url": {"which": "link"},
     "find": {"query": "x"},
     "find_next": {"backwards": True},
 }

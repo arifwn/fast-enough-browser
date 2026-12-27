@@ -35,6 +35,7 @@ It needs Python 3.11 or newer (every CPython version the Python Software Foundat
 | `d` | light or dark |
 | drag, double or triple click, Ctrl+A | select text (a word, a paragraph, everything) |
 | `y` / `Y` | copy the selection, else the link's address, else the page's / the page's address |
+| right click, `c` (the focused link or field), Shift+F10 | a menu: open in a new tab, save a link or image, copy their addresses, edit a field |
 | `D` | downloads: progress, `p` pause or resume, cancel, retry, copy the path |
 | `?` | every key |
 | `q` | quit |

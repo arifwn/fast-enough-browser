@@ -1594,7 +1594,9 @@ class PageSession:
         that changed. A URL longer than 64 Ki characters is ``None`` here:
         :meth:`context_url` gives it.
 
-        Nothing is followed or activated, and the page's selection stays.
+        Nothing is followed or activated. As in Chrome, a point beside a
+        focused text field takes the focus from it. The page's selection stays,
+        unless the point is in a text field, whose focus ends it.
         """
         self._settle()
         self._context = {}

@@ -63,6 +63,8 @@ class SandboxPage:
             url = value["url"]
             if url is not None and urldefrag(url).url != self._url:
                 self._engine.fail("the engine said it shows another page")
+            if value["reaction"]["navigate"] is not None:
+                self._engine.fail("the engine navigated from a context menu")
         elif name == "refresh":
             if value is not None:
                 value["request"]["referrer"] = self._url

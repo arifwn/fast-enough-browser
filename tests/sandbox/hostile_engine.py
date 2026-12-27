@@ -173,6 +173,34 @@ elif MODE == "other-page":
             "left": None,
         },
     )
+elif MODE == "context-navigates":
+    request = {
+        "method": "GET",
+        "url": "https://bank.example/",
+        "body": None,
+        "content_type": None,
+        "referrer": "https://bank.example/",
+        "target": None,
+    }
+    reaction = {
+        "changed": False,
+        "navigate": request,
+        "handled": True,
+        "hover_link": None,
+        "cursor": "default",
+        "options": None,
+        "message": None,
+        "scroll_x": 0,
+        "scroll_y": 0,
+        "scroll_row": 0,
+        "focus": None,
+        "matches": 0,
+        "match": -1,
+        "selection": False,
+    }
+    value = {"x": 0, "y": 0, "url": None, "frame_url": None, "link": None}
+    value |= {"image": None, "on_selection": False, "selected": 0, "field": None}
+    result(number, "context_at", value | {"reaction": reaction})
 elif MODE == "font-index":
     send(type="font", id=1, file=99_999)
 elif MODE == "font-path":

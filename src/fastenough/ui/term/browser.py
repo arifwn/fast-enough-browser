@@ -30,6 +30,7 @@ from fastenough.renderer.images import Image
 from fastenough.renderer.terminal_safe import safe_text, safe_url
 from fastenough.utils.progress import ProgressCancelled, ProgressEvent
 
+from .._context import act, entries
 from .._downloads import RUNNING, quit_warning, summary
 from .._text import one_line
 from ..dump import _refuse, _target
@@ -99,6 +100,8 @@ HELP = (
     "  a               pause and resume animations",
     "  ?, F1           this help",
     "  Ctrl+Z          stop; fg comes back",
+    "  right click     a menu: open, save, copy addresses, edit",
+    "  c, Shift+F10    that menu for the focused link or field",
     "  q               quit",
     "",
     "Tabs",
@@ -256,6 +259,8 @@ class TerminalBrowser:
         self.popup: PopupList | None = None
         self.help: HelpScreen | None = None
         self.menu: Menu | None = None
+        # What the context menu that is open was made from.
+        self._context: tuple[Any, str | None, dict[str, Any]] | None = None
         # The bar as last drawn, and the button under the pointer.
         self._bar: NavBar | None = None
         self._bar_hover: str | None = None
@@ -527,6 +532,8 @@ class TerminalBrowser:
             tab.notice = ()
             if tab is self.tab:
                 self.popup = None
+                if self.menu is not None and self.menu.at is not None:
+                    self.menu = None
             tab.stale = True
             if event["error"]:
                 tab.message = event["error"]
@@ -1330,6 +1337,8 @@ class TerminalBrowser:
             return
         if isinstance(event, ResizeEvent):
             self.rows, self.columns = event.rows, event.columns
+            if self.menu is not None and self.menu.at is not None:
+                self.menu = None  # what it was opened on has moved
             self.tab.pixel_key = None
             self.tab.stale = True
         elif self.help is not None:
@@ -1377,6 +1386,9 @@ class TerminalBrowser:
                 return False
         elif name == "f10" and not modifiers:
             self._open_menu()
+        elif name == "f10" and modifiers == Modifiers.SHIFT:
+            if self.editing is None:
+                self._open_context()
         elif modifiers == Modifiers.ALT and len(name) == 1 and name in "123456789":
             number = int(name)
             self._select_tab(len(self.tabs) - 1 if number == 9 else number - 1)
@@ -1521,8 +1533,101 @@ class TerminalBrowser:
             ),
         ]
 
+    def _open_context(self, event: MouseEvent | None = None) -> None:
+        """The context menu at ``event``, or for the focused element."""
+        tab = self.tab
+        page = tab.page
+        if page is None or tab.data is None:
+            return
+        self.editing = None
+        tab.message = ""
+        if event is None:
+            found = self._work(tab, page.context_at)
+        else:
+            x, y, cells = self._point(event)
+            found = self._work(tab, page.context_at, x, y, cells=cells)
+        if found is None:
+            return
+        self._react(lambda: found["reaction"])
+        if tab is not self.tab or tab.page is not page:
+            return
+        opener = tab.navigator.shown_url
+        items = [
+            MenuItem(e.label, "", f"context:{e.action}", e.enabled)
+            if e.action
+            else MenuItem(enabled=False)
+            for e in entries(found, tab.navigator, opener, paste=None)
+        ]
+        at = self._context_cell(found) if event is None else (event.row, event.column)
+        self._context = page, opener, found
+        self.menu = Menu(items, unicode=self.abilities.unicode, at=at)
+
+    def _context_cell(self, found: dict[str, Any]) -> tuple[int, int]:
+        """The cell under the element a key opened the context menu for."""
+        x, y = found["x"], found["y"]
+        if not self.pixels:
+            row = int(y // 16) - self.tab.top
+            column = int(x // 8) - self.tab.left
+        else:
+            reaction = found["reaction"]
+            cell_width, cell_height = self.abilities.cell_size
+            scale = self._scale()
+            row = int((y - reaction["scroll_y"]) * scale // cell_height)
+            column = int((x - reaction["scroll_x"]) * scale // cell_width)
+        rows, columns = self._area()
+        row = max(0, min(row, rows - 1))
+        return row + self.page_top, max(0, min(column, columns - 1))
+
+    def _context_action(self, action: str) -> None:
+        """What an item of the context menu does."""
+        assert self._context is not None
+        page, opener, found = self._context
+        tab = self.tab
+        if tab.page is not page:
+            tab.message = "the page changed"
+        elif action in ("back", "forward"):
+            command = tab.navigator.back if action == "back" else tab.navigator.forward
+            self._navigate(tab, command)
+        elif action == "reload":
+            self._navigate(tab, tab.navigator.reload)
+        elif action == "select-all":
+            self._react(page.select_all)
+        elif action == "copy":
+            self._copy(self._selected_text(), "the selection")
+        elif action == "cut":
+            # Removed only once all of it is on the clipboard.
+            if self._copy(self._selected_text(), "the selection"):
+                self._react(page.delete_selection)
+        else:
+            done = self._work(
+                tab, act, action, found, page, tab.navigator, opener, self.downloads
+            )
+            if done is None:
+                return
+            kind, value = done
+            if kind == "open":
+                self.new_tab(value, background=True)
+            elif kind == "copy":
+                what = "the link's text" if action == "copy-text" else "the address"
+                self._copy(value, what)
+            else:
+                tab.message = value
+
     def _in_menu(self, event: Event) -> None:
         assert self.menu is not None
+        if (
+            isinstance(event, MouseEvent)
+            and event.action == "press"
+            and event.button == "right"
+            and self.menu.at is not None
+        ):
+            top, left, height, width = self.menu.box
+            if not (
+                top <= event.row < top + height and left <= event.column < left + width
+            ):
+                self.menu = None
+                self._mouse(event)  # the menu moves there
+            return
         action = self.menu.handle(event)
         if action == "cancel":
             self.menu = None
@@ -1532,7 +1637,9 @@ class TerminalBrowser:
 
     def _run(self, action: str) -> None:
         """What an item of the menu does, as its key does."""
-        if action.startswith("set:"):
+        if action.startswith("context:"):
+            self._context_action(action.removeprefix("context:"))
+        elif action.startswith("set:"):
             _, name, value = action.split(":")
             self.set_setting(name, value)
         elif action == "new":
@@ -1711,6 +1818,8 @@ class TerminalBrowser:
             self._edit_find()
         elif name == "m":
             self._open_menu()
+        elif name == "c":
+            self._open_context()
         elif name == "d":
             self._switch_color_scheme()
         elif name == "r":
@@ -1792,7 +1901,8 @@ class TerminalBrowser:
         # A no-break space is copied as a space, as in Chrome.
         return "" if not text else text.replace("\xa0", " ")
 
-    def _copy(self, text: str, what: str) -> None:
+    def _copy(self, text: str, what: str) -> bool:
+        """Copy ``text``; whether all of it went to the clipboard."""
         text = clean_text(text)
         if not text:
             self.tab.message = "nothing to copy"
@@ -1802,6 +1912,8 @@ class TerminalBrowser:
             self.tab.message = f"copied the first {MAX_COPY // 1000} KB of {what}"
         else:
             self.tab.message = f"copied {what}"
+            return True
+        return False
 
     def _activate_key(self, key: str) -> bool:
         """Give the focused element ``key``; whether it used it."""
@@ -1920,7 +2032,10 @@ class TerminalBrowser:
                 self._react(self.page.scroll_by, sign * 32.0, 0.0)
             return
         on_bar = not self.pixels and event.column >= columns
-        if event.action == "press" and event.button == "middle" and not on_bar:
+        if event.action == "press" and event.button == "right" and not on_bar:
+            self._selecting = False
+            self._open_context(event)
+        elif event.action == "press" and event.button == "middle" and not on_bar:
             x, y, cells = self._point(event)
             reaction = self._work(self.tab, self.page.pointer_move, x, y, cells=cells)
             if reaction is not None and reaction["hover_link"] is not None:

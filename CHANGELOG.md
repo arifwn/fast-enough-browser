@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Text fields have a selection:** Shift and Ctrl with the arrows, Home and End, drag, double and triple click; typing replaces it and `delete_selection` cuts it.
 - **A scroll bar in the Wayland window,** which can be dragged.
 - **A right-click menu in the Wayland window** (also the Menu key and Shift+F10): open a link or image in a new tab, save it, copy its address or a link's text; cut, copy, paste and select all; back, forward, reload (ADR 0048). `PageSession.context_at` and `context_url`, `Navigator.refusal`, `Page.image_source`.
+- **The same menu in the terminal browser,** on a right click, `c` or Shift+F10.
 
 ### Changed
 
