@@ -257,3 +257,21 @@ def test_an_endless_keys_iterator_is_stopped():
     other.set("keys", s.function(lambda: iterator))
     with pytest.raises(js.Terminated):
         call(new_set(s), "union", other)
+
+
+def test_an_endless_iterable_is_stopped():
+    s = Script(steps=1000)
+    iterator = s.object()
+    iterator.set("next", s.function(lambda: s.object(value=1.0)))
+    endless = s.object()
+    endless.set(s.symbol("iterator"), s.function(lambda: iterator))
+    with pytest.raises(js.Terminated):
+        s("Set").construct(endless)
+
+
+def test_for_each_that_keeps_adding_is_stopped():
+    s = Script(steps=1000)
+    made = s("Set").construct(s.array(0.0))
+    grow = s.function(lambda value, key, owner: call(made, "add", value + 1) and None)
+    with pytest.raises(js.Terminated):
+        call(made, "forEach", grow)

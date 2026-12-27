@@ -105,6 +105,8 @@ class Table:
         return True
 
     def clear(self) -> None:
+        # Charged first: a termination here leaves the table as it was.
+        current_agent().charge(len(self.cursors) >> 6)
         self.keys, self.values, self.index, self.holes = [], [], {}, 0
         for cursor in self.cursors:
             cursor.index = 0

@@ -187,3 +187,15 @@ def test_a_throwing_adder_closes_the_iterator(s):
     with pytest.raises(js.ThrownError, match="TypeError"):
         s("WeakSet").construct(s.iterable([1.0], closed))
     assert closed == [True]
+
+
+@pytest.mark.parametrize("name", ["WeakMap", "WeakSet"])
+def test_an_endless_iterable_is_stopped(name):
+    s = Script(steps=1000)
+    value = s.array(s.object(), 1.0)
+    iterator = s.object()
+    iterator.set("next", s.function(lambda: s.object(value=value)))
+    endless = s.object()
+    endless.set(s.symbol("iterator"), s.function(lambda: iterator))
+    with pytest.raises(js.Terminated):
+        s(name).construct(endless)

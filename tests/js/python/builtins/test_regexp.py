@@ -508,3 +508,9 @@ def test_interrupt_during_replace(s):
 def test_a_huge_replacement_is_a_range_error(s):
     with pytest.raises(js.ThrownError, match="Invalid string length"):
         s.string("replace", "a" * 30_000, "a" * 30_000, "$&" * 20_000)
+
+
+def test_a_split_into_too_many_parts_is_refused():
+    split = Script().string_prototype().get("split")
+    with pytest.raises(js.ThrownError, match="RangeError"):
+        split.call("a" * ((1 << 20) + 1), "")

@@ -379,6 +379,7 @@ def _chain(s, target, length):
     return ObjectHandle(link, target._realm)
 
 
+@pytest.mark.slow
 def test_long_chain_of_proxies(s):
     target = s.object(a=1.0)
     proxy = _chain(s, target, 100_000)

@@ -43,7 +43,10 @@ __all__ = ["RegExpObject", "advance_string_index", "is_regexp", "regexp_create"]
 #: Compiled patterns by source and flags: a literal in a loop, and the copies
 #: that ``split`` and ``matchAll`` make, compile once. ``Pattern`` holds no
 #: state between calls, so sharing it between agents is safe.
-_compile = lru_cache(maxsize=64)(regexp.compile_pattern)
+_cached_compile = lru_cache(maxsize=64)(regexp.compile_pattern)
+
+#: Longer sources are not cached, so that the cache cannot hold much memory.
+_MAX_CACHED_SOURCE = 10_000
 
 #: Past this many template references or positions, look at the budget.
 _CHARGE_EVERY = 1000
@@ -86,7 +89,9 @@ def _initialize(obj: RegExpObject, pattern: Any, flags: Any) -> Any:
     text = "" if flags is Undefined else (yield conversions.to_string(flags))
     current_agent().charge(len(source) >> 6)
     try:
-        compiled = _compile(source, text)
+        cached = len(source) <= _MAX_CACHED_SOURCE
+        compile_ = _cached_compile if cached else regexp.compile_pattern
+        compiled = compile_(source, text)
     except regexp.RegExpSyntaxError as error:
         raise throw_syntax_error(
             f"Invalid regular expression: {error.message}"
@@ -389,8 +394,6 @@ def match_symbol(this: Any, args: list[Any], new_target: Any) -> Any:
             return operations.create_array_from_list(found) if found else Null
         match = yield conversions.to_string((yield operations.get(result, "0")))
         found.append(match)
-        if len(found) > operations.MAX_ARGUMENTS:
-            raise throw_range_error("Too many matches")
         if not match:
             yield _advance_past_empty(obj, string, unicode)
 
@@ -549,8 +552,6 @@ def replace_symbol(this: Any, args: list[Any], new_target: Any) -> Any:
         if result is Null:
             break
         results.append(result)
-        if len(results) > operations.MAX_ARGUMENTS:
-            raise throw_range_error("Too many matches")
         if not global_:
             break
         match = yield conversions.to_string((yield operations.get(result, "0")))
@@ -561,8 +562,6 @@ def replace_symbol(this: Any, args: list[Any], new_target: Any) -> Any:
     for result in results:
         count = yield operations.length_of_array_like(result)
         count = max(count - 1, 0)
-        if count > operations.MAX_ARGUMENTS:
-            raise throw_range_error("Too many captures")
         matched = yield conversions.to_string((yield operations.get(result, "0")))
         position = yield conversions.to_integer_or_infinity(
             (yield operations.get(result, "index"))
@@ -654,8 +653,6 @@ def split_symbol(this: Any, args: list[Any], new_target: Any) -> Any:
             parts.append((yield operations.get(result, str(number))))
             if len(parts) == limit:
                 return operations.create_array_from_list(parts)
-            if len(parts) > operations.MAX_ARGUMENTS:
-                raise throw_range_error("Invalid array length")
         search = last_end
     parts.append(string[last_end:])
     return operations.create_array_from_list(parts)
@@ -795,6 +792,7 @@ def string_split(this: Any, args: list[Any], new_target: Any) -> Any:
         return operations.create_array_from_list([string])
     else:
         size = min(limit, string.count(text) + 1)
+    # The array is built without a yield, so its size is limited.
     if size > operations.MAX_ARGUMENTS:
         raise throw_range_error("Invalid array length")
     current_agent().charge(size)
