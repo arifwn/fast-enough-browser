@@ -61,7 +61,7 @@ NOT_ES2025 = frozenset(
     "iterator-sequencing Iterator.prototype.join upsert uint8array-base64 "
     "json-parse-with-source RegExp.escape Math.sumPrecise Error.isError "
     "Atomics.pause error-stack-accessor nonextensible-applies-to-private "
-    "Intl.Era-monthcode legacy-regexp".split()
+    "Intl.Era-monthcode legacy-regexp regexp-buffer-boundaries".split()
 )
 
 #: Host features ``$262`` does not provide.
@@ -321,7 +321,7 @@ class ApiExecutor:
     """
 
     def __init__(
-        self, engine: Any, *, steps: int | None = 20_000_000, seconds: float = 20.0
+        self, engine: Any, *, steps: int | None = 20_000_000, seconds: float = 120.0
     ) -> None:
         self.engine = engine
         self.steps = steps

@@ -137,42 +137,41 @@ Environment records, private names and the arguments objects are in `js.python.r
 
 **Not implemented yet.** Generators and async functions raise `NotImplementedError("generators")` and `("async functions")` when their function object would be made, and modules when compiled. Proper tail calls are not implemented, as in V8.
 
-**test262** (commit `3bdf15a6`, scenarios, before the other round 2 built-ins were merged; almost every failure is a missing built-in):
+**test262** (commit `3bdf15a6`, scenarios, after round 2; a timeout counts as a failure). Every failure has a cause in `tests/js/conformance/test262_expected_failures.txt`: typed arrays, `ArrayBuffer` and `DataView` (5,368) and `Promise` (1,368) are not written yet, 900 tests need more than 20 million steps (the RegExp property escape tests match every code point), 34 need proper tail calls and 23 V8's `.caller` on sloppy functions. Unsupported are generators (14,381), async functions (2,456) and modules (443).
 
 | Directory under `test/` | pass | fail | unsupported | skip |
 | --- | --- | --- | --- | --- |
-| `annexB/language` | 754 | 72 | 17 | 52 |
-| `built-ins/Function` | 642 | 197 | 54 | 0 |
-| `built-ins/eval` | 14 | 6 | 0 | 0 |
-| `language/arguments-object` | 199 | 31 | 230 | 0 |
+| `annexB` | 1224 | 0 | 5 | 124 |
+| `built-ins` | 26191 | 7467 | 856 | 13189 |
+| `language/arguments-object` | 228 | 2 | 230 | 0 |
 | `language/asi` | 204 | 0 | 0 | 0 |
 | `language/block-scope` | 287 | 0 | 0 | 0 |
-| `language/comments` | 74 | 4 | 2 | 1 |
-| `language/computed-property-names` | 78 | 8 | 10 | 0 |
-| `language/destructuring` | 30 | 3 | 4 | 0 |
+| `language/comments` | 78 | 0 | 2 | 1 |
+| `language/computed-property-names` | 86 | 0 | 10 | 0 |
+| `language/destructuring` | 31 | 2 | 4 | 0 |
 | `language/directive-prologue` | 62 | 0 | 0 | 0 |
-| `language/eval-code` | 287 | 19 | 144 | 4 |
+| `language/eval-code` | 306 | 0 | 144 | 4 |
 | `language/export` | 0 | 0 | 0 | 3 |
-| `language/expressions` | 10302 | 3376 | 7067 | 818 |
-| `language/function-code` | 270 | 11 | 0 | 0 |
+| `language/expressions` | 12644 | 90 | 8011 | 818 |
+| `language/function-code` | 281 | 0 | 0 | 0 |
 | `language/future-reserved-words` | 85 | 0 | 0 | 0 |
-| `language/global-code` | 61 | 14 | 0 | 0 |
+| `language/global-code` | 75 | 0 | 0 | 0 |
 | `language/identifier-resolution` | 22 | 0 | 0 | 0 |
 | `language/identifiers` | 535 | 0 | 0 | 0 |
 | `language/import` | 0 | 0 | 0 | 135 |
 | `language/keywords` | 50 | 0 | 0 | 0 |
 | `language/line-terminators` | 82 | 0 | 0 | 0 |
-| `language/literals` | 947 | 42 | 52 | 0 |
+| `language/literals` | 1041 | 0 | 0 | 0 |
 | `language/module-code` | 2 | 2 | 0 | 600 |
 | `language/punctuators` | 22 | 0 | 0 | 0 |
 | `language/reserved-words` | 52 | 0 | 0 | 1 |
 | `language/rest-parameters` | 34 | 0 | 8 | 0 |
-| `language/source-text` | 0 | 2 | 0 | 0 |
-| `language/statementList` | 128 | 0 | 32 | 0 |
-| `language/statements` | 8485 | 2368 | 6972 | 409 |
-| `language/types` | 166 | 45 | 0 | 0 |
-| `language/white-space` | 84 | 0 | 50 | 0 |
-| all | 23958 | 6200 | 14642 | 2023 |
+| `language/source-text` | 2 | 0 | 0 | 0 |
+| `language/statementList` | 160 | 0 | 0 | 0 |
+| `language/statements` | 9685 | 130 | 8010 | 409 |
+| `language/types` | 211 | 0 | 0 | 0 |
+| `language/white-space` | 134 | 0 | 0 | 0 |
+| `all` | 53814 | 7693 | 17280 | 15284 |
 
 ## The parser
 
@@ -195,7 +194,8 @@ program.to_dict()  # the ESTree JSON form
 - **Depth:** the parser recurses, so `MAX_NESTING_DEPTH` (100) limits nested expressions, statements, patterns, parameter defaults, computed keys, classes and `new`. A level costs at most 7 Python frames on CPython 3.11, leaving room under the default recursion limit; `sys.setrecursionlimit` is never called. Long chains (`a=b=c`, `x?y:...`, `else if`, operators, labels) are loops. The deepest file in npm's sources reaches 24.
 - **Early errors** are reported while parsing (`parser.py`, with scope and context state in `scopes.py`): strict mode (`with`, legacy octal, `delete identifier`, `eval` and `arguments`, reserved words, duplicate parameters), redeclarations with Annex B.3's exceptions, labels, `break`, `continue`, `return`, `new.target`, `super`, class members and private names, `yield` and `await` in parameters, `arguments` in field initializers and static blocks, module export names, and invalid assignment targets and patterns.
 - **Testing:** `tests/js/python/parser/`, test262-parser-tests in `tests/data/test262-parser-tests/`, and `tools/js_test262_parse.py` over a test262 checkout. `tools/bench_js_parse.py` times it: about 0.3 s per MB to lex and 1 s per MB to parse on npm's sources.
-- **Known gaps:** identifier characters come from the regular expression engine's Unicode 17.0.0 tables (`ID_Start`, `ID_Continue`), the same on every Python; `accessor`, decorators and other proposals after ES2025 are not parsed.
+- **Identifiers** come from the regular expression engine's Unicode 17.0.0 tables (`ID_Start`, `ID_Continue`), the same on every Python.
+- **Known gaps:** `accessor`, decorators and other proposals after ES2025 are not parsed.
 
 ## Built-ins
 
@@ -212,7 +212,7 @@ Choices where the specification leaves them open:
 - **Deep data:** nothing recurses on the Python stack. `flat` gives a `RangeError` when its stack is as deep as `Limits.call_depth` (an array holding itself), and `JSON.stringify` and a reviver beyond `builtins.json.MAX_DEPTH` (200,000 levels). `JSON.parse` has no limit of its own.
 - **`Date`:** local time comes from `time.localtime`. A local time that is skipped or repeated uses the offset from before the transition. `toString` writes the host's zone abbreviation (`EST`) where V8 writes a long name. `getTimezoneOffset` is in whole minutes, as in V8. `Date.parse` takes the specification's format, what `toString`, `toUTCString` and `toISOString` write, and the common forms with a month name or slashed numbers; it is stricter than V8 with anything else (`"Jan 2"`, `"12"`), and ignores strings over 200 characters.
 
-Known gaps: `Function()` (needs evaluation), `Intl`, what ES2026 adds (`Math.sumPrecise`, `JSON.rawJSON`, the reviver's source context, `Array.fromAsync`). On CPython 3.11 to 3.13 case conversion and `normalize` use an older Unicode than the parser's 17.0.0 tables. Single calls into C (case conversion, `sorted`, `str.find`) on huge inputs cannot be stopped while they run.
+Known gaps: `Intl`, what ES2026 adds (`Math.sumPrecise`, `JSON.rawJSON`, the reviver's source context, `Array.fromAsync`). On CPython 3.11 to 3.13 case conversion and `normalize` use an older Unicode than the parser's 17.0.0 tables. Single calls into C (case conversion, `sorted`, `str.find`) on huge inputs cannot be stopped while they run.
 
 ## Security rules
 
@@ -309,7 +309,7 @@ A step is one instruction executed, one backtracking entry popped or one charact
 
 ## test262
 
-`fastenough.js.test262` runs test262 on any engine of `js.api`, as test262's `INTERPRETING.md` says: each test in a new agent and realm, sloppy and strict as its flags ask, with the harness files as separate scripts before it, `print` and a `$262` with `createRealm`, `evalScript` and `global`. Each scenario's result is `pass`, `fail`, `unsupported` (the engine raised `NotImplementedError`), `timeout` (a step budget of 20 million and 20 seconds), or `skip` (modules, features after ES2025, and the host features `$262` lacks: `host-gc-required`, `IsHTMLDDA`, `SharedArrayBuffer`, `Atomics`, and `$262.detachArrayBuffer`). It uses only `js.api`, so it imports nothing else (`tests/test_dependencies.py`).
+`fastenough.js.test262` runs test262 on any engine of `js.api`, as test262's `INTERPRETING.md` says: each test in a new agent and realm, sloppy and strict as its flags ask, with the harness files as separate scripts before it, `print` and a `$262` with `createRealm`, `evalScript` and `global`. Each scenario's result is `pass`, `fail`, `unsupported` (the engine raised `NotImplementedError`), `timeout` (a step budget of 20 million; 120 seconds is only a safety net, so that the outcome does not depend on the machine's load), or `skip` (modules, features after ES2025 including the `regexp-buffer-boundaries` proposal, and the host features `$262` lacks: `host-gc-required`, `IsHTMLDDA`, `SharedArrayBuffer`, `Atomics`, and `$262.detachArrayBuffer`). It uses only `js.api`, so it imports nothing else (`tests/test_dependencies.py`).
 
 ```sh
 .venv/bin/python tools/fetch_test262.py              # ~/.cache/fastenough/test262 at TEST262_COMMIT
@@ -317,14 +317,14 @@ A step is one instruction executed, one backtracking entry popped or one charact
 .venv/bin/python tools/js_test262.py ~/.cache/fastenough/test262 --update
 ```
 
-The expected failures of the reference engine are `tests/js/conformance/test262_expected_failures.txt`, `path [scenario]` lines in groups, each under `#` lines that name the cause. A run prints the unexpected failures and the tests that now pass, and exits with status 1 if there are any; `--update` rewrites the file for the paths run, keeping every entry that still fails in its group and adding new ones under `# Not sorted yet`. The runner was checked with Node 26.15.0 as the executor (a throwaway `vm` host): 77,510 scenarios passed and 1,539 failed, all from known V8 deviations (tail calls, `with` assignment order, call expressions as assignment targets) or from the `vm` host (dynamic `import()`, `detachArrayBuffer`).
+The expected failures of the reference engine are `tests/js/conformance/test262_expected_failures.txt`, `path [scenario]` lines in groups, each under `#` lines that name the cause. With `-j N` the tests run in N worker processes, each limited to 4 GiB of address space (`--memory`, so a runaway test is a `MemoryError` rather than a visit from the out-of-memory killer) and in UTC (`--tz`, so that the expected failures are the same everywhere; `Date` tests fail in zones whose old offsets have seconds, such as Asia/Jakarta before 1924, in V8 too). A worker that dies anyway has its unfinished files run again one at a time, and the one it dies on fails. A run prints the unexpected failures and the tests that now pass, and exits with status 1 if there are any; `--update` rewrites the file for the paths run, keeping every entry that still fails in its group and adding new ones under `# Not sorted yet`. The runner was checked with Node 26.15.0 as the executor (a throwaway `vm` host): 77,510 scenarios passed and 1,539 failed, all from known V8 deviations (tail calls, `with` assignment order, call expressions as assignment targets) or from the `vm` host (dynamic `import()`, `detachArrayBuffer`).
 
-## Internal structure (`__main__.py` and `node/` planned)
+## Internal structure (`node/` planned)
 
 ```
 fastenough/js/
   __init__.py         get_engine, available_engines, re-exports from api
-  __main__.py         python -m fastenough.js (imports js.node lazily)
+  __main__.py         python -m fastenough.js (a minimal console until js.node)
   api/                Engine, Agent, Realm, values, errors, templates, hooks, limits
   python/             the reference engine
     engine.py         create_engine: js.api's protocols over the runtime
@@ -344,10 +344,13 @@ fastenough/js/
 ## Standalone usage
 
 ```sh
-python -m fastenough.js app.js arg1 arg2
+python -m fastenough.js app.js                                                   # or - for standard input
 python -m fastenough.js -e "console.log([1, 2, 3].map(x => x * 2).join(','))"   # 2,4,6
-python -m fastenough.js                                                          # REPL
+python -m fastenough.js -p "2 ** 10"                                             # 1024
+python -m fastenough.js --test262 CHECKOUT [PATHS]                               # tools/js_test262.py
 ```
+
+Today `console.log`, `console.error` and `print` are minimal stand-ins, and a script gets no arguments; `js.node` brings Node's `console`, `process.argv` and the REPL (roadmap step 5).
 
 ```python
 from fastenough import js
@@ -358,23 +361,25 @@ print(realm.evaluate_script("[1, 2, 3].map(x => x * 2).join(',')"))  # 2,4,6
 
 ## Current state
 
-Round 1 of the implementation (2026-12-27) gives the pieces evaluation will stand on, with no evaluation yet:
+Round 2 (2026-12-28) adds evaluation. Scripts run: `realm.evaluate_script`, `eval`, `Function()` and `python -m fastenough.js`, with every ES2025 built-in except `Promise`, typed arrays, `ArrayBuffer`, `DataView` and `Intl`. Generators, async functions and modules raise `NotImplementedError`. test262 passes 53,814 scenarios of `test/language`, `test/built-ins` and `test/annexB` (table under "Evaluation"), and every failure is listed with its cause.
 
-- `js.python.parser`: the lexer and parser for ES2025 and Annex B, with early errors. It passes every test262 `test/language/` file it runs (23,262, skipping 725 post-ES2025 features, at test262 `3bdf15a6`) and test262-parser-tests apart from its grouped expected failures.
-- `js.python.regexp`: the regular expression engine, compared with Node 26.15.0 on 8,322 `exec` cases.
-- `js.python.runtime`, `js.python.interpreter` and `js.python.builtins`: values, the object model, the abstract operations, realms, the driver loop with its limits, the microtask queue and a first set of built-ins.
-- `js.api`: values, errors, limits, the host hooks as data, the engine protocols and discovery. `realm.evaluate_script` and `compile_module` raise `NotImplementedError` until evaluation exists.
+- `js.python.parser`: the lexer and parser for ES2025 and Annex B, with early errors. It passes every test262 `test/language/` file it parses (23,262 at `3bdf15a6`) and test262-parser-tests apart from its grouped expected failures.
+- `js.python.regexp`: the regular expression engine, compared with Node 26.15.0 on 8,322 `exec` cases, behind the `RegExp` built-in.
+- `js.python.interpreter`: the driver loop and the evaluation of the AST on it (`tools/bench_js_eval.py`: a function call costs about 14 us, a loop turn of `s += i * 2` about 4 us on CPython 3.15).
+- `js.python.runtime` and `js.python.builtins`: the object model, the abstract operations, realms, environments, `Proxy`, and the built-ins.
+- `js.api`: values, errors with stack frames, limits, the host hooks as data, the engine protocols and discovery. `compile_module` raises `NotImplementedError`.
+- `js.test262`: the runner, for any engine of `js.api`.
 
 ## Roadmap
 
 1. ADRs 0040, 0041 and 0042 (accepted).
 2. Lexer and parser with ESTree-shaped nodes, tested against test262-parser-tests (done).
-3. The driver loop, object model and core built-ins, a first `js.api` (done); evaluation of the AST, `python -m fastenough.js -e`, and the test262 runner with grouped expected failures (next).
-4. Generators, async functions, promises, ES modules, the `RegExp` built-in (the matching engine and the microtask queue are done).
+3. The driver loop, object model and core built-ins, a first `js.api` (done); evaluation of the AST, the ES2025 built-ins without promises and typed arrays, `python -m fastenough.js -e`, and the test262 runner with grouped expected failures (done).
+4. Generators, async functions, promises, ES modules (next; the microtask queue is done).
 5. `js.node`, first set of modules, and the first milestone: `semver`, `minimist` and `marked` give the same output as Node.
 6. The API suite (`tests/js/api/`) complete, and an adapter for one native engine prototyped against `js.api` before it is called stable.
 7. `webapi`: the WebIDL parser, templates, the HTML event loop and page scripts in the sandboxed engine process. This needs `sandbox` (ADR 0021) and style and layout invalidation after DOM mutations in `css` and `renderer`.
-8. Workers, `SharedArrayBuffer`, `Intl`, the remaining Node modules.
+8. Typed arrays, `ArrayBuffer` and `DataView` with binary data in `js.api` (maybe earlier, for `js.node`'s `Buffer`), workers, `SharedArrayBuffer`, `Intl`, the remaining Node modules.
 
 ## Open questions
 

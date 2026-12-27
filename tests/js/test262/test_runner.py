@@ -226,3 +226,42 @@ def test_front_matter_with_other_line_endings(newline):
     source = newline.join(["/*---", "includes: [a.js]", "flags: [raw]", "---*/"])
     case = parse_test("t.js", source)
     assert (case.includes, case.flags) == (("a.js",), frozenset({"raw"}))
+
+
+def test_main_with_workers_and_expected_failures(checkout, capsys):
+    from fastenough.js.test262.run import main
+
+    write(checkout, "good.js")
+    write(checkout, "bad.js", body="throw new Error('no');\n")
+    expected = checkout / "expected.txt"
+    common = [str(checkout), "-j", "2", "--expected", str(expected)]
+    assert main([*common, "--update"]) == 0
+    assert "bad.js [strict]" in expected.read_text()
+    assert "good.js" not in expected.read_text()
+    assert main(common) == 0
+    assert "2 files: fail 2, pass 2" in capsys.readouterr().out
+
+
+def test_a_test_whose_worker_died_fails_in_each_scenario(checkout):
+    from fastenough.js.test262.run import _died
+
+    path = write(checkout, "a.js", "flags: [onlyStrict]")
+    assert [(r.key, r.outcome) for r in _died(checkout, path)] == [
+        ("test/language/a.js [strict]", "fail")
+    ]
+
+
+def test_workers_run_in_the_zone_asked_for():
+    import subprocess
+    import sys
+
+    code = (
+        "import os, time\n"
+        "from fastenough.js.test262.run import _settle_process\n"
+        "_settle_process(None, 'Asia/Kolkata')\n"
+        "print(os.environ['TZ'], time.localtime(0).tm_gmtoff)\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert out.stdout.split() == ["Asia/Kolkata", "19800"]
