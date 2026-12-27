@@ -65,9 +65,9 @@ Saving a page costs one engine call and no request for the document. Saving whil
 
 ## Checked
 
-A local test page and the English Wikipedia article on Python were saved both ways from the window and the terminal (2026-12-27). Our screenshot of each complete copy was the same as of the original, and Chrome 158's rendering of the Wikipedia copy matched the original in the top 2000 px (apart from faint antialiasing). Two differences show in Chrome on the test page, neither specific to Chrome's own saving:
+A local test page and the English Wikipedia article on Python were saved both ways from the window and the terminal (2026-12-27).
 
-- Fonts are not saved and a `file:` page may not load them from a server without CORS headers, so the copy uses a fallback font.
-- We apply a style sheet served with a wrong `Content-Type` and save it as `NAME.css`, so Chrome applies it in the copy although it ignored it in the original.
-
-The HTML-only copy of a page with protocol-relative addresses loses those images from disk, in Chrome as in ours.
+- Our screenshot (the first 1280x768) of each complete copy was the same as of the original.
+- Chrome 158 with no network (`--host-resolver-rules="MAP * ~NOTFOUND"`) showed the complete Wikipedia copy with its style and images. Missing in the top 2000 px were the icons that the style sheets name (left on the web, as decided above) and parts that scripts build, such as the choices under "Appearance".
+- The HTML-only Wikipedia copy opened from disk has no style and lacks images: its addresses are relative to the server. That is what "the document as it came" means.
+- On the test page Chrome used a fallback font in the copy (fonts are not saved, and a `file:` page may not load them from a server without CORS headers). It also applied a style sheet that it had ignored in the original for its `Content-Type`: we apply such a sheet and save it as `NAME.css`.
