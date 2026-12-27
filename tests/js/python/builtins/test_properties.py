@@ -19,6 +19,8 @@ FAMILIES = [
     "BigInt",
     "BigInt.prototype",
     "Math",
+    "String",
+    "String.prototype",
 ]
 
 
