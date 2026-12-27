@@ -46,7 +46,13 @@ def array_index(key: Any) -> int | None:
 class JSObject:
     """An ordinary object."""
 
-    __slots__ = ("__weakref__", "extensible", "properties", "prototype")
+    __slots__ = (
+        "__weakref__",
+        "extensible",
+        "private_elements",
+        "properties",
+        "prototype",
+    )
     builtin_tag = "Object"
     call: Any = None
     construct: Any = None
@@ -55,6 +61,8 @@ class JSObject:
         self.prototype = prototype
         self.properties: dict[Any, PropertyDescriptor] = {}
         self.extensible = True
+        #: ``[[PrivateElements]]`` (``runtime/private.py``), once there are any.
+        self.private_elements: dict[Any, Any] | None = None
 
     def define_hidden(self, key: Any, value: Any) -> None:
         """Set a writable, configurable, non-enumerable data property on a new

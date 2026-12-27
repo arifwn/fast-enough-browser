@@ -67,6 +67,27 @@ def bind(this: Any, args: list[Any], new_target: Any) -> Any:
     return function
 
 
+def throw_type_error_function(this: Any, args: list[Any], new_target: Any) -> Any:
+    """``%ThrowTypeError%`` (``sec-%throwtypeerror%``)."""
+    raise throw_type_error(
+        "'caller', 'callee', and 'arguments' properties may not be accessed on "
+        "strict mode functions or the arguments objects for calls to them"
+    )
+
+
+def _restricted_properties(realm: Any, prototype: Any) -> None:
+    """``%ThrowTypeError%`` and ``AddRestrictedFunctionProperties``."""
+    thrower = create_builtin_function(throw_type_error_function, 0, "", realm=realm)
+    thrower.properties["length"].configurable = False
+    thrower.properties["name"].configurable = False
+    thrower.extensible = False
+    realm.intrinsics["%ThrowTypeError%"] = thrower
+    for name in ("caller", "arguments"):
+        prototype.properties[name] = PropertyDescriptor(
+            get=thrower, set=thrower, enumerable=False, configurable=True
+        )
+
+
 def has_instance(this: Any, args: list[Any], new_target: Any) -> Any:
     """``sec-function.prototype-%symbol.hasinstance%``."""
     return operations.ordinary_has_instance(this, arg(args, 0))
@@ -74,6 +95,7 @@ def has_instance(this: Any, args: list[Any], new_target: Any) -> Any:
 
 def install(realm: Any) -> None:
     prototype = realm.intrinsics["%Function.prototype%"]
+    _restricted_properties(realm, prototype)
     constructor(realm, "Function", function_constructor, 1, prototype)
     method(realm, prototype, "apply", apply, 2)
     method(realm, prototype, "bind", bind, 1)

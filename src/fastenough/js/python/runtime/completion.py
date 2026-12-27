@@ -13,6 +13,9 @@ class JSThrow(Exception):
     JS ``catch`` and ``finally`` catch this class and nothing wider.
     """
 
+    #: ``StackFrame``s of where it was thrown, filled by the evaluator.
+    frames: tuple[Any, ...] | None = None
+
     def __init__(self, value: Any) -> None:
         super().__init__(value)
         self.value = value

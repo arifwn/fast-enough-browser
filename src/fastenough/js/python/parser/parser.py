@@ -301,6 +301,7 @@ class Parser:
             self.lexer.lines,
             sourceType="module" if self.module else "script",
             body=body,
+            strict=self.ctx.strict,
         )
 
     def directive_prologue(self, *, simple_params: bool) -> list[nodes.Node]:
@@ -879,6 +880,8 @@ class Parser:
             params=params,
             body=body,
             generator=generator,
+            source_start=start,
+            strict=ctx.strict,
             **{"async": is_async},
         )
 
@@ -1025,6 +1028,8 @@ class Parser:
             body=body,
             generator=False,
             expression=expression,
+            source_start=start,
+            strict=ctx.strict,
             **{"async": is_async},
         )
         self.arrow_node = node
@@ -1109,6 +1114,7 @@ class Parser:
                 static = True
                 if self.is_punct("{"):
                     return self.static_block(start)
+        method_start = self.tok.start
         is_async = generator = False
         kind = "method"
         if self.is_word("async") and self.modifier_ahead(same_line=True):
@@ -1159,6 +1165,8 @@ class Parser:
             params=params,
             body=body,
             generator=generator,
+            source_start=method_start,
+            strict=True,
             **{"async": is_async},
         )
         return self.node(
@@ -2351,6 +2359,8 @@ class Parser:
                 params=params,
                 body=body,
                 generator=generator,
+                source_start=start,
+                strict=ctx.strict,
                 **{"async": is_async},
             )
         elif self.eat(":"):

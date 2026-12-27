@@ -161,6 +161,7 @@ def get_function_realm(function: Any) -> Any:
     """``GetFunctionRealm`` (``sec-getfunctionrealm``)."""
     while isinstance(function, BoundFunction):
         function = function.target
-    if isinstance(function, BuiltinFunction):
-        return function.realm
-    return current_realm()
+    # Built-ins and ECMAScript functions have a ``realm``; a Python attribute
+    # of the engine's own classes, not a JS property.
+    realm = getattr(function, "realm", None)
+    return current_realm() if realm is None else realm
