@@ -151,6 +151,7 @@ Shell discovery, probing and fallback exist (`ui/__init__.py`), as does `fasteno
 | --- | --- |
 | `g`, Ctrl+L, a click in the address | edit the address: a URL, a short address or a file path ("What typed text becomes" below); no search |
 | `m`, F10, a click on `⋮` | the menu, with every display setting |
+| `s`, Ctrl+S | save the page ([below](#saving-the-page)) |
 | Ctrl+T / Ctrl+W | new tab / close tab (closing the last one quits) |
 | Alt+1 to Alt+9 | that tab, 9 being the last |
 | `]`, `[`, Ctrl+PageDown, Ctrl+PageUp | the next and the previous tab |
@@ -193,7 +194,7 @@ While a text field has the focus, keys type into it, with the terminal's cursor 
 - Each tab has its own `Navigator`, and so its own engine process; all share one `net.Session` (cookies and cache) and one page factory. At most 32 tabs. A tab keeps its last frame, so switching shows it at once; it is rendered again only if the size or a setting that changes its frame did ("Settings" below). A background tab keeps loading but draws nothing and runs no animations. Closing a tab closes its navigator and engine. One more tab costs one more engine process: measured on Linux (PSS), 48 MiB with a small page and 134 MiB with 283 KiB of HTML (5,000 paragraphs), so 32 large pages could take several GiB; the limit bounds the number, not the memory.
 - Engine calls block, for background tabs too: while a background page is parsed the status line names its tab, keys wait, and Escape or Ctrl+C stops that call.
 - Ctrl+W deletes a word while the address or find bar being edited has text, and closes the tab otherwise. `]` and `[` type into a focused text field, as `m` does.
-- **The menu** (`widgets.Menu`) opens under `⋮`: the actions (new tab, close tab, reload, find in page, copy page address, downloads, help, quit) with their keys, a separator, and one item per setting with its current value. Items that cannot run are dim and skipped. Enter or a click runs one or opens a setting's list, as Right does; the list takes the menu's place, under a title. Left, Escape, Backspace or a click on the title go back; Escape at the top, `q`, `m`, F10, Ctrl+C or a click outside close the menu. Choosing a value applies it and closes. The menu is as wide as its longest row, at most the screen, and scrolls when it is too tall; where it is too narrow, values and hints are cut short or left out. Without a UTF-8 locale it is drawn in ASCII (`* > <` for `✓ › ‹`, `+-|` for the box).
+- **The menu** (`widgets.Menu`) opens under `⋮`: the actions (new tab, close tab, reload, find in page, copy page address, save page as, downloads, help, quit) with their keys, a separator, and one item per setting with its current value. Items that cannot run are dim and skipped. Enter or a click runs one or opens a setting's list, as Right does; the list takes the menu's place, under a title. Left, Escape, Backspace or a click on the title go back; Escape at the top, `q`, `m`, F10, Ctrl+C or a click outside close the menu. Choosing a value applies it and closes. The menu is as wide as its longest row, at most the screen, and scrolls when it is too tall; where it is too narrow, values and hints are cut short or left out. Without a UTF-8 locale it is drawn in ASCII (`* > <` for `✓ › ‹`, `+-|` for the box).
 
 ### Downloads
 
@@ -204,6 +205,19 @@ One `driver.Downloads` serves every tab; its pipe is on the shell's loop, and fi
 `D`, or Downloads in the menu, opens the list (`ui/term/downloadlist.py`), the newest first, each with its name, state and size, and path. Up, Down, `j`, `k`, the wheel or a click select; `p` pauses or resumes (the state says `paused at …`, with `will start over` when it cannot go on from there; the status bar says `paused NAME` for 6 s), `c` cancels, `r` retries (from where it stopped, if the server allows), `x` or Delete takes a finished one off the list (the file stays), `y` copies the path through `OSC 52`, and Escape, `q` or `D` close. Nothing opens a file or a folder: that would mean the browser process starting other programs (`xdg-open`) on what a web server sent. (`D` because Ctrl+J, Chrome's key on Linux, is Enter in a terminal.)
 
 Quitting while a download runs (`q`, the menu, closing the last tab) says so and what will happen, and does nothing; a second time within 6 s quits. Resumable downloads are then paused and kept, the others cancelled and their partial files deleted. Paused ones do not make it ask. Asking, rather than only reporting, because a stray `q` would otherwise throw away a long download. `SIGTERM`, `SIGHUP` and a closed terminal quit at once.
+
+### Saving the page
+
+[ADR 0049](../adr/0049-saving-a-page.md), in both shells (`ui/_saving.py`).
+`s` or Ctrl+S in the terminal, Ctrl+S in the window, or "Save page as" in either
+menu, asks **HTML only** (the document as it came, without asking for it again)
+or **Complete** (`NAME.html` with a `NAME_files` folder of its style sheets,
+images and scripts); the last answer of the session is chosen, "Complete" at
+first. A page that is not HTML saves as its own file. There is no file chooser:
+it goes to the downloads folder, is listed with the downloads (where it can be
+cancelled, not paused or retried), and the status line says
+`Saved NAME to FOLDER`, with how many files were left on the web. An error page
+or `about:` says that it cannot be saved. Frames are not saved.
 
 ### Settings
 
@@ -275,12 +289,13 @@ The window has a tab strip when two or more tabs are open, a controls bar (back,
 | Ctrl+plus, Ctrl+minus, Ctrl+0 | zoom the tab in, out, back to 100% |
 | Ctrl+Q, the close button | quit |
 | Ctrl+J, Ctrl+Shift+Y, the downloads button | the list of downloads |
+| Ctrl+S | save the page |
 | Drag an empty part of the bar or strip / double click it | move / maximize |
 | Drag an edge or corner | resize |
 
 The cursor is a hand over links, a text cursor over fields and the arrow elsewhere, with resize cursors at the edges.
 
-**The menu** is drawn by the controls page over the top of the page, under the `⋮` button: new tab, close tab, reload, find, copy address, zoom, color scheme, fonts, animations, help and quit (`ui/wayland/_menu.py`; it uses the same list widget as a `<select>`, so it scrolls where the window is low). Up and Down move, Enter or a click chooses, Right opens a list, Left goes back, Escape goes back and then closes; the pointer highlights a row; a press outside closes the menu and, on the page, does nothing else. A new window size or switching tabs closes it. **Copy address** calls `WaylandBrowser.copy_text`, which only says "Copied" until there is a clipboard. **Help** is a fixed panel of the keys in the controls document, 600 by 342 px, cut in a smaller window; any key or a click closes it.
+**The menu** is drawn by the controls page over the top of the page, under the `⋮` button: new tab, close tab, reload, find, copy address, zoom, color scheme, fonts, animations, help, save page as, downloads and quit (`ui/wayland/_menu.py`; it uses the same list widget as a `<select>`, so it scrolls where the window is low). Up and Down move, Enter or a click chooses, Right opens a list, Left goes back, Escape goes back and then closes; the pointer highlights a row; a press outside closes the menu and, on the page, does nothing else. A new window size or switching tabs closes it. **Copy address** calls `WaylandBrowser.copy_text`, which only says "Copied" until there is a clipboard. **Help** is a fixed panel of the keys in the controls document, 600 by 342 px, cut in a smaller window; any key or a click closes it.
 
 **The context menu** ([ADR 0048](../adr/0048-the-context-menu.md)). A right press on the page, or the Menu key or Shift+F10 for the focused element, opens a list at the pointer (at the element for a key), kept inside the window, in the same list widget as the menu, with separators. It offers what Chrome 158 on Linux does that we can: on a link **Open link in new tab** (in the background), **Save link as**, **Copy link address** and **Copy link text**; on an image **Open image in new tab**, **Save image as** and **Copy image address**; **Copy** on selected text; **Cut**, **Copy**, **Paste** and **Select all** in a field; and on the page itself **Back**, **Forward**, **Reload** and **Select all**. What does not apply is greyed out. Saving goes to the downloads folder and shows in the downloads list; there is no file chooser, and a saved file is fetched again. A web page's `file:` link or image cannot be opened, saved or copied (`ui/_context.py`). Escape or a press outside closes it, and a right press elsewhere moves it; scrolling, a new page, a tab switch or a resize close it. A right press beside a text field takes the focus from it.
 

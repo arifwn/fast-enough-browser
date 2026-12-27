@@ -18,11 +18,13 @@ from importlib import resources
 from typing import TYPE_CHECKING, Any
 
 from fastenough.driver.downloads import Downloads
+from fastenough.driver.save import SaveError
 from fastenough.net import Session
 from fastenough.utils.frames import apply_moved
 
 from .._downloads import RUNNING, quit_warning
 from .._factory import MAX_TABS
+from .._saving import CHOICES, save_page, saved_text
 from ..loop import EventLoop, Timer
 from ._compose import Canvas
 from ._context import CONTEXT, ContextMenu
@@ -60,7 +62,7 @@ _RETRY = 0.02
 _BAR_TOP = TABS_HEIGHT
 _STATUS_TOP, _STATUS_HEIGHT = 84, 22
 _FIND_TOP, _FIND_WIDTH, _FIND_HEIGHT = 106, 360, 44
-_LIST_TOP, _LIST_WIDTH, _ITEM_HEIGHT, _ITEMS = 150, 320, 26, 12
+_LIST_TOP, _LIST_WIDTH, _ITEM_HEIGHT, _ITEMS = 150, 320, 26, 13
 _HELP_TOP, _HELP_WIDTH, _HELP_HEIGHT = 436, 600, 342
 _ZOOM_IN = frozenset({"plus", "equal", "KP_Add"})
 _ZOOM_OUT = frozenset({"minus", "underscore", "KP_Subtract"})
@@ -231,6 +233,8 @@ class WaylandBrowser:
         self._hover_next: dict[str, tuple[float, float]] = {}
         self.popup: dict[str, Any] | None = None  # a select's list, or the menu
         self.help_open = False
+        # The last answer to "Save page as".
+        self.save_choice = "complete"
         self._menu_dismissed = False  # by the press that is being handled
         self.copying = Copying(self)
         self.context_menu = ContextMenu(self)
@@ -819,9 +823,14 @@ class WaylandBrowser:
     def _downloads_ready(self) -> None:
         for event in self.downloads.handle():
             if event["type"] == "download_done":
-                self.say(f"Downloaded {event['name']}")
+                self.say(
+                    saved_text(event)
+                    if event["page"]
+                    else f"Downloaded {event['name']}"
+                )
             elif event["type"] == "download_failed":
-                self.say(f"Download failed: {event['name']}: {event['error']}")
+                what = "Saving" if event["page"] else "Download"
+                self.say(f"{what} failed: {event['name']}: {event['error']}")
         self.show_downloads()
 
     def show_downloads(self) -> None:
@@ -1968,6 +1977,27 @@ class WaylandBrowser:
             self._schedule_draw()
             self._pump()
 
+    def ask_to_save(self) -> None:
+        """Ctrl+S: the choice of how to save the page, the last one chosen."""
+        if not self.url:
+            return
+        self.open_menu("save-now", 1 + list(CHOICES).index(self.save_choice))
+
+    def save_page(self, choice: str) -> None:
+        """Save the page of the tab shown to the downloads folder."""
+        self.save_choice = choice
+        tab = self.tab
+        worker = tab.worker
+
+        def job() -> None:
+            try:
+                save_page(worker.navigator, self.downloads, choice)
+            except SaveError as error:
+                text = str(error)
+                self._from_tab(tab, "on_message", text[:1].upper() + text[1:])
+
+        worker.post(worker.run_job, job)
+
     def copy_text(self, text: str) -> None:
         """Copy ``text`` to the clipboard and say so."""
         self.copying.copy(text)
@@ -2017,6 +2047,8 @@ class WaylandBrowser:
         shift = bool(self._modifiers() & MOD_SHIFT)
         if control and letter == "q":
             self.request_quit()
+        elif control and not shift and not alt and letter == "s":
+            self.ask_to_save()
         elif control and letter == ("y" if shift else "j"):
             if self.popup is not None and self.popup["menu"] == "downloads":
                 self.close_popup()
@@ -2041,6 +2073,7 @@ class WaylandBrowser:
             "main",
             "downloads",
             CONTEXT,
+            "save-now",
         ):
             self._menu_back()
         elif self.popup is not None or self.help_open:
@@ -2071,7 +2104,7 @@ class WaylandBrowser:
             if self.popup["menu"] and self.popup["options"][current]["submenu"]:
                 self._choose(current)
         elif name == "Left":
-            if self.popup["menu"] not in (None, "main", CONTEXT):
+            if self.popup["menu"] not in (None, "main", CONTEXT, "save-now"):
                 self._menu_back()
         elif name in ("Tab", "ISO_Left_Tab"):
             self.close_popup()

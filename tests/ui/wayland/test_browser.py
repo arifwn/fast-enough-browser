@@ -2397,3 +2397,60 @@ def test_the_arrows_in_a_menu_with_nothing_highlighted(harness, context_site, tm
     for name in ("down", "up"):
         it.key(name)
         assert (it.browser.popup["current"], it.browser.popup["top"]) == (-1, 0)
+
+
+def test_saves_the_page_with_ctrl_s_and_the_menu(harness, server, tmp_path):
+    folder = tmp_path / "dl"
+    html = [("Content-Type", "text/html")]
+    body = b"<title>Keep me</title><link rel=stylesheet href=a.css><p>x"
+    server.reply("/", body, headers=html)
+    server.reply("/a.css", b"p{}", headers=[("Content-Type", "text/css")])
+    it = harness(server.url + "/", downloads=folder)
+    browser = it.browser
+    it.wait(lambda: browser.title == "Keep me")
+    it.settle()
+
+    it.key("s", CONTROL)
+    assert rows(it) == ["Save page as", "HTML only", "Complete"]
+    assert browser.popup["current"] == 2  # Chrome's default
+    it.key("esc")
+    assert browser.popup is None
+
+    it.key("s", CONTROL)
+    it.key("up")
+    it.key("return")
+    it.wait(lambda: browser.message.startswith("Saved "))
+    assert browser.message == f"Saved Keep me.html to {folder}"
+    assert (folder / "Keep me.html").read_bytes() == body
+    assert not (folder / "Keep me_files").exists()
+
+    # The menu, with the last answer chosen; this time with its files.
+    it.key("f10")
+    at = rows(it).index("Save page as")
+    for _ in range(at):
+        it.key("down")
+    it.key("right")
+    assert browser.popup["current"] == 1
+    it.key("down")
+    it.key("return")
+    it.wait(lambda: (folder / "Keep me (1).html").exists())
+    assert (folder / "Keep me (1)_files" / "a.css").exists()
+    assert browser.save_choice == "complete"
+    entries = browser.downloads.list()
+    assert [e["page"] for e in entries] == [True, True]
+    it.key("j", CONTROL)
+    it.key("down")
+    it.key("return")
+    offered = {o["label"]: o["disabled"] for o in browser.popup["options"]}
+    assert offered["Pause"] is True
+    assert offered["Retry"] is True
+
+
+def test_a_page_that_cannot_be_saved_says_so(harness, tmp_path):
+    it = harness("about:blank", downloads=tmp_path / "dl")
+    it.wait(lambda: not it.browser.loading)
+    it.settle()
+    it.key("s", CONTROL)
+    it.key("return")
+    it.wait(lambda: it.browser.message == "This page cannot be saved")
+    assert not (tmp_path / "dl").exists()

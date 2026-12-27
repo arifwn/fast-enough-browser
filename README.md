@@ -36,6 +36,7 @@ It needs Python 3.11 or newer (every CPython version the Python Software Foundat
 | drag, double or triple click, Ctrl+A | select text (a word, a paragraph, everything) |
 | `y` / `Y` | copy the selection, else the link's address, else the page's / the page's address |
 | right click, `c` (the focused link or field), Shift+F10 | a menu: open in a new tab, save a link or image, copy their addresses, edit a field |
+| `s`, Ctrl+S | save the page: HTML only, or complete with its style sheets and images |
 | `D` | downloads: progress, `p` pause or resume, cancel, retry, copy the path |
 | `?` | every key |
 | `q` | quit |
@@ -399,7 +400,7 @@ Or from a checkout: `python tools/render.py https://example.com/ --png page.png 
 - Keeping cookies or the cache on disk
 - A sandbox on macOS and Windows, and one engine process per site (today it is one per page). Calling the library directly runs the engine inside your process, so treat pages you do not trust with care, or use `fastenough.sandbox.SandboxPages`. Text output is safe to print to a terminal since 0.4.0
 
-The other UI shells (`macos`, `windows`, `android`) are placeholders. On Linux `fastenough` runs the terminal shell by default; `fastenough --shell wayland [URL]` opens a window, a pure Python Wayland client with tabs, downloads and a right-click menu (also the Menu key and Shift+F10) that saves images and links and copies their addresses ([keys and limits](https://github.com/arifwn/fast-enough-browser/blob/master/docs/modules/ui.md#the-wayland-shell)).
+The other UI shells (`macos`, `windows`, `android`) are placeholders. On Linux `fastenough` runs the terminal shell by default; `fastenough --shell wayland [URL]` opens a window, a pure Python Wayland client with tabs, downloads, Ctrl+S or "Save page as" in the menu to save the page, and a right-click menu (also the Menu key and Shift+F10) that saves images and links and copies their addresses ([keys and limits](https://github.com/arifwn/fast-enough-browser/blob/master/docs/modules/ui.md#the-wayland-shell)).
 
 ## Documentation
 

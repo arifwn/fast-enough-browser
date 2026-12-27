@@ -1368,3 +1368,46 @@ def test_the_context_menu_by_key_in_a_field(terminal, context_server, tmp_path):
     assert base64.b64decode(_COPIED.search(shell.pty.data, mark)[1]) == b"hello"
     shell.keys(TAB)
     shell.quit()
+
+
+def test_saves_the_page(terminal, server, tmp_path):
+    folder = tmp_path / "Downloads"
+    html = ("Content-Type", "text/html")
+    body = b"<title>Keep me</title><link rel=stylesheet href=a.css><p>Saved page"
+    server.reply("/", body, headers=[html])
+    server.reply("/a.css", b"p{}", headers=[("Content-Type", "text/css")])
+    shell = terminal(
+        "--no-sandbox",
+        server.url + "/",
+        rows=24,
+        columns=100,
+        env_extra={"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path)},
+    )
+    shell.wait("Saved page")
+    shell.keys("s")
+    shell.wait("HTML only", "Complete")
+    shell.keys(ESCAPE)
+    shell.wait(gone=["HTML only"])
+    shell.keys("s")
+    shell.wait("HTML only")
+    shell.keys("k", ENTER)  # from "Complete", the default
+    shell.wait("Saved Keep me.html to")
+    assert (folder / "Keep me.html").read_bytes() == body
+    assert not (folder / "Keep me_files").exists()
+
+    # The menu, with the last answer chosen; this time with its files.
+    shell.keys("m")
+    shell.wait("Save page as")
+    _click(shell, "Save page as")
+    shell.wait("HTML only")
+    shell.keys("j", ENTER)
+    shell.wait("Saved Keep me (1).html to")
+    assert (
+        folder / "Keep me (1)_files" / "a.css"
+    ).read_bytes() == b'@charset "UTF-8";p{}'
+    shell.keys("D")
+    shell.wait("Downloads", "Keep me (1).html")
+    shell.keys("p")
+    shell.wait("a saved page is not paused or saved again")
+    shell.keys(ESCAPE)
+    shell.quit()

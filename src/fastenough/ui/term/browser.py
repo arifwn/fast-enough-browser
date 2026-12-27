@@ -22,6 +22,7 @@ from typing import Any
 from urllib.parse import urldefrag
 
 from fastenough.driver import Downloads, Navigator
+from fastenough.driver.save import SaveError
 from fastenough.net import Session
 from fastenough.renderer.cellwidth import text_cell_width
 from fastenough.renderer.geometry import Rect
@@ -32,6 +33,7 @@ from fastenough.utils.progress import ProgressCancelled, ProgressEvent
 
 from .._context import act, entries
 from .._downloads import RUNNING, quit_warning, summary
+from .._saving import CHOICES, save_page, saved_text
 from .._text import one_line
 from ..dump import _refuse, _target
 from ..loop import EventLoop
@@ -111,6 +113,9 @@ HELP = (
     "  ], [, Ctrl+PageDown/PageUp    the next and the previous tab",
     "  Ctrl+Enter, middle click      open the link in a background tab",
     "  click a tab, its cross or +; middle click closes",
+    "",
+    "Saving",
+    "  s, Ctrl+S       save the page: HTML only, or with its files",
     "",
     "Downloads",
     "  D               the downloads: pause, cancel, retry, remove, copy the path",
@@ -261,6 +266,8 @@ class TerminalBrowser:
         self.menu: Menu | None = None
         # What the context menu that is open was made from.
         self._context: tuple[Any, str | None, dict[str, Any]] | None = None
+        # The last answer to "Save page as".
+        self.save_choice = "complete"
         # The bar as last drawn, and the button under the pointer.
         self._bar: NavBar | None = None
         self._bar_hover: str | None = None
@@ -568,11 +575,16 @@ class TerminalBrowser:
         for event in self.downloads.handle():
             kind = event["type"]
             if kind == "download_done":
-                self._notice(f"downloaded {event['name']}")
+                self._notice(
+                    saved_text(event)
+                    if event["page"]
+                    else f"downloaded {event['name']}"
+                )
             elif kind == "download_paused":
                 self._notice(f"paused {event['name']}")
             elif kind == "download_failed":
-                self._notice(f"download failed: {event['name']}: {event['error']}")
+                what = "saving" if event["page"] else "download"
+                self._notice(f"{what} failed: {event['name']}: {event['error']}")
         self._redraw()
 
     def _notice(self, text: str) -> None:
@@ -608,7 +620,9 @@ class TerminalBrowser:
         if found is None:
             return
         running = found["state"] in RUNNING
-        if action == "pause":
+        if found["page"] and action in ("pause", "retry"):
+            self.tab.message = "a saved page is not paused or saved again"
+        elif action == "pause":
             if found["state"] == "paused":
                 self.downloads.resume(number)
             elif not self.downloads.pause(number):
@@ -1407,6 +1421,13 @@ class TerminalBrowser:
             MenuItem("Reload", "r", "reload", history),
             MenuItem("Find in page", "/", "find", page),
             MenuItem("Copy page address", "Y", "copy", bool(tab.location)),
+            MenuItem(
+                "Save page as",
+                action="save",
+                enabled=page,
+                value="s",
+                submenu=self._save_items(),
+            ),
             MenuItem("Downloads", "D", "downloads"),
             MenuItem("Help", "?", "help"),
             MenuItem("Quit", "q", "quit"),
@@ -1414,6 +1435,33 @@ class TerminalBrowser:
             *self._settings_items(),
         ]
         self.menu = Menu(items, unicode=self.abilities.unicode)
+
+    def _save_items(self) -> tuple[MenuItem, ...]:
+        """The choices of "Save page as", the last one marked."""
+        return tuple(
+            MenuItem(label, action=f"save:{value}", checked=value == self.save_choice)
+            for value, label in CHOICES.items()
+        )
+
+    def _ask_to_save(self) -> None:
+        if self.tab.page is None:
+            return
+        self.editing = None
+        self.menu = Menu(self._save_items(), unicode=self.abilities.unicode)
+
+    def _save_page(self, choice: str) -> None:
+        """Save the page to the downloads folder."""
+        self.save_choice = choice
+        tab = self.tab
+        self.tab.message = ""
+
+        def save() -> None:
+            try:
+                save_page(tab.navigator, self.downloads, choice)
+            except SaveError as error:
+                tab.message = str(error)
+
+        self._work(tab, save)
 
     def _settings_items(self) -> list[MenuItem]:
         """One item for each setting, with its choices in a submenu."""
@@ -1642,6 +1690,8 @@ class TerminalBrowser:
         elif action.startswith("set:"):
             _, name, value = action.split(":")
             self.set_setting(name, value)
+        elif action.startswith("save:"):
+            self._save_page(action.partition(":")[2])
         elif action == "new":
             self.new_tab()
         elif action == "close":
@@ -1736,6 +1786,8 @@ class TerminalBrowser:
                     self.tab.message = "press q to quit"
             elif name == "y":
                 self._copy_field()
+            elif name == "s":
+                self._ask_to_save()
             elif name == "a":
                 if self.page is not None:
                     self.tab.message = ""
@@ -1822,6 +1874,8 @@ class TerminalBrowser:
             self._open_context()
         elif name == "d":
             self._switch_color_scheme()
+        elif name == "s":
+            self._ask_to_save()
         elif name == "r":
             self._navigate(self.tab, self.navigator.reload)
         elif name == "backspace":

@@ -23,7 +23,7 @@ What Chrome 158 on Linux does was measured by saving local test pages with its o
 
 ### Two kinds, no MHTML
 
-"HTML only" and "complete". For a page that is not HTML (an image, a text file) only its own file is offered.
+"HTML only" and "complete". A page that is not HTML (an image, a text file) saves as its own file, whichever is chosen.
 
 ### The document is not asked for again
 
