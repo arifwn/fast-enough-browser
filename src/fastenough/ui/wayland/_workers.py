@@ -194,6 +194,12 @@ class PageWorker(Worker):
         self._owns_pages = False
         self._timer: Timer | None = None
         self._painted: tuple[Any, str] | None = None  # the page and its scheme
+        self._page_number = 0  # of the pages delivered, as the browser counts
+        # A render cut short for a newer scroll: see interrupt().
+        self._renders = 0
+        self._rendering = 0
+        self._abort = 0
+        self._aborted = False
         # Animations: see animate().
         self._playing = False
         self._step_timer: Timer | None = None
@@ -248,6 +254,10 @@ class PageWorker(Worker):
             and time.monotonic() - self._started_step >= _PATIENCE
         ):
             self._interrupted = True
+            raise ProgressCancelled
+        if self._rendering and self._abort == self._rendering and event.work == "paint":
+            # Only painting: what layout made would be thrown away with it.
+            self._aborted = True
             raise ProgressCancelled
         super().progress(event)
 
@@ -324,6 +334,7 @@ class PageWorker(Worker):
         for event in events:
             kind = event["type"]
             if kind == "page":
+                self._page_number += 1
                 # The new page starts its animations without the old hold.
                 self._due, self._hold, self._interruptions = None, 0.0, 0
                 self._cost = self._last_cost = 0.0
@@ -472,6 +483,7 @@ class PageWorker(Worker):
             if page is not None:
                 reaction = getattr(page, method)(*args, **kwargs)
         finally:
+            self.deliver("on_input_done")
             self.deliver("on_page_reaction", reaction, tag)
         if reaction is None:
             return
@@ -486,22 +498,38 @@ class PageWorker(Worker):
         else:
             self._events(self.navigator.load(request))
 
+    def interrupt(self) -> None:
+        """Cut the render under way short if it is painting: it would show a
+        place the user has scrolled away from. Safe from the browser's
+        thread."""
+        self._abort = self._rendering
+
+    def scroll_to(self, x: float, y: float, page_number: int) -> None:
+        """Where the user has scrolled to, before an input that depends on it.
+        Ignored for a page other than the one that was shown then."""
+        page = self.navigator.page
+        if page is not None and page_number == self._page_number:
+            page.scroll_to(x, y)
+
     def render(
         self,
         width: int,
         height: int,
         scale: float,
-        scroll: tuple[float, float],
+        scroll: tuple[float, float] | None,
+        page_number: int,
         base: int | None = None,
         scrollbar: float = 0.0,
     ) -> None:
-        """A frame of the page, after scrolling by ``scroll``. Always answers.
+        """A frame of the page, at ``scroll`` if it is given. Always answers.
 
         ``base`` is the ``id`` of the frame the window holds, so that only what
         differs from it need be sent.
         """
         frame = None
         self.cancelled.clear()
+        self._renders += 1
+        self._rendering, self._aborted = self._renders, False
         try:
             page = self.navigator.page
             if page is not None:
@@ -509,13 +537,19 @@ class PageWorker(Worker):
                     # Made before the last change of scheme, or not told yet.
                     page.set_color_scheme(self._color_scheme)
                     self._painted = page, self._color_scheme
-                if scroll != (0, 0):
-                    page.scroll_by(*scroll)
+                if scroll is not None and page_number == self._page_number:
+                    page.scroll_to(*scroll)
                 frame = page.frame_pixels(
                     width, height, scale=scale, base=base, scrollbar=scrollbar
                 )
                 frame["base"] = base
+                frame["page"] = self._page_number
+        except ProgressCancelled:
+            if not self._aborted:
+                raise
+            self.deliver("on_render_interrupted")
         finally:
+            self._rendering = 0
             self.deliver("on_page_frame", frame)
         # With this page on screen, the next one's engine can warm up.
         self.post(self._prepare_next)

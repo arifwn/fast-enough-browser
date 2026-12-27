@@ -200,7 +200,15 @@ def _check_pixels(frame: dict[str, Any]) -> None:
         raise MessageError("pixels that do not match the size")
 
 
+def _check_fixed(frame: dict[str, Any]) -> None:
+    width, height = frame["width"], frame["height"]
+    for x, y, w, h, _axes in frame.get("fixed", ()):
+        if not (0 <= x < x + w <= width and 0 <= y < y + h <= height):
+            raise MessageError("a fixed rectangle out of the frame")
+
+
 def _check_frame(frame: dict[str, Any]) -> None:
+    _check_fixed(frame)
     if "moved" not in frame and "rects" not in frame:
         _check_pixels(frame)
         return
@@ -245,10 +253,16 @@ FRAME_PIXELS = Obj(
             List(Tup(_CARET_INT, _CARET_INT, _CARET_INT, _CARET_INT), _MAX_ITEMS)
         ),
         "bars": Tup(_NUMBER, _NUMBER),
+        "canvas": Tup(Int(0, 255), Int(0, 255), Int(0, 255)),
+        "fixed": List(
+            Tup(_CARET_INT, _CARET_INT, _CARET_INT, _CARET_INT, Int(1, 3)), _MAX_ITEMS
+        ),
         "moved": Tup(_CARET_INT, _CARET_INT),
         "rects": List(Tup(_CARET_INT, _CARET_INT, _CARET_INT, _CARET_INT), _MAX_ITEMS),
     },
-    optional=frozenset({"id", "caret", "damage", "bars", "moved", "rects"}),
+    optional=frozenset(
+        {"id", "caret", "damage", "bars", "canvas", "fixed", "moved", "rects"}
+    ),
     also=_check_frame,
 )
 

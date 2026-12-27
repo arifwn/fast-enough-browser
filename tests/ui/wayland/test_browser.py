@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -26,6 +27,7 @@ from fastenough.ui.wayland._tabs import TABS_HEIGHT
 from fastenough.ui.wayland._window import ToplevelState
 from fastenough.ui.wayland._workers import PageWorker
 from fastenough.ui.wayland.browser import BAR_HEIGHT, MARGIN, WaylandBrowser
+from fastenough.utils.progress import ProgressCancelled
 from tests.ui.wayland.conftest import DEFAULT_GLOBALS, FakeCompositor
 
 pytestmark = [
@@ -259,7 +261,7 @@ class Harness:
                 or browser._page_dirty
                 or browser._bar_dirty
                 or browser._draw_queued
-                or browser._scroll != [0.0, 0.0]
+                or browser.tab.moves != browser.tab.drawn
                 or browser.loading
             )
 
@@ -2482,3 +2484,171 @@ def test_a_page_that_cannot_be_saved_says_so(harness, tmp_path):
     assert not (tmp_path / "dl").exists()
 
     assert it.browser.page_frame["width"] == 600
+
+
+# Scroll 3: the window shows a scroll before the engine draws it (ADR 0051)
+
+
+@pytest.fixture
+def striped(tmp_path, monkeypatch):
+    """A tall page of 20 px stripes, each a grey of its own, under a fixed bar."""
+    stripes = "".join(
+        f'<div style="height:20px;background:rgb({n},{n},{n})"></div>'
+        for n in range(20, 220)
+    )
+    (tmp_path / "s.html").write_text(
+        "<!doctype html><title>S</title><body style='margin:0'>"
+        "<div style='position:fixed;top:0;left:0;width:100px;height:30px;"
+        "background:rgb(240,240,240)'></div>" + stripes
+    )
+    (tmp_path / "t.html").write_text(
+        "<!doctype html><title>T</title><body style='margin:0;background:#000'>"
+    )
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _grey(it: Harness, x: int, y: int) -> int:
+    """The grey at ``(x, y)`` of the page's area."""
+    return it.screen.pixel(MARGIN + x, MARGIN + it.browser._page_top() + y)[0]
+
+
+def test_a_scroll_is_shown_before_its_frame(harness, striped):
+    it = harness("s.html", pages=Slow(0.5))
+    it.settle()
+    assert _grey(it, 300, 0) == 20
+    assert _grey(it, 10, 0) == 240
+    it.move(300, 100)
+    it.wheel(1)
+    # Committed, and the engine has not answered.
+    assert it.browser.tab.busy
+    assert it.browser.page_frame["scroll_y"] == 0
+    assert _grey(it, 300, 0) == 20 + 53 // 20
+    assert _grey(it, 300, 7) == 20 + (53 + 7) // 20
+    # The fixed bar stays, and leaves nothing behind where it was moved to.
+    assert _grey(it, 10, 0) == 240
+    assert _grey(it, 10, 29) == 240
+    assert _grey(it, 10, 31) == 20 + (53 + 31) // 20
+    # What is not drawn yet is the canvas.
+    height = it.browser.page_frame["height"]
+    assert _grey(it, 300, height - 1) == 255
+    assert it.browser.shown_position() == (0.0, 53.0)
+    it.settle()
+    assert it.browser.page_frame["scroll_y"] == 53
+    assert _grey(it, 300, 0) == 22
+    assert _grey(it, 300, height - 1) == 20 + (53 + height - 1) // 20
+
+
+def test_frames_keep_coming_while_the_user_keeps_scrolling(harness, striped):
+    it = harness("s.html", pages=Slow(0.3))
+    it.settle()
+    frames: list[float] = []
+    original = it.browser.on_page_frame
+
+    def seen(tab, frame):
+        if frame is not None:
+            frames.append(it.browser.loop.time())
+        original(tab, frame)
+
+    it.browser.on_page_frame = seen
+    it.move(300, 100)
+    start = it.browser.loop.time()
+    while it.browser.loop.time() - start < 2.0:
+        it.wheel(1)  # one every 50 ms
+    assert len([t for t in frames if t - start < 2.0]) >= 3
+    it.settle()
+    assert it.browser.page_frame["scroll_y"] == it.browser.shown_position()[1]
+
+
+def test_nothing_moves_the_next_page_or_another_tab(harness, striped):
+    it = harness("s.html", pages=Slow(0.3))
+    it.settle()
+    it.move(300, 100)
+    it.wheel(3)
+    it.browser.open("t.html")  # while the frame for the scroll is on its way
+    it.settle()
+    assert it.browser.page_frame["scroll_y"] == 0
+    assert _grey(it, 300, 100) == 0
+    it.browser.new_tab()
+    it.browser.open("s.html")
+    it.settle()
+    it.wheel(1)
+    it.browser.show_tab(0)
+    it.settle()
+    assert _grey(it, 300, 100) == 0
+    it.browser.show_tab(1)
+    it.settle()
+    assert it.browser.page_frame["scroll_y"] == 53
+    assert _grey(it, 300, 0) == 22
+
+
+def test_a_press_on_what_is_not_drawn_does_nothing(harness, striped):
+    it = harness("s.html", pages=Slow(0.5))
+    it.settle()
+    it.move(300, 100)
+    it.wheel(4)  # 212 px: the bottom of the view is not drawn
+    height = it.browser.page_frame["height"]
+    it.move(300, BAR_HEIGHT + height - 5)
+    assert not it.browser._page_drawn()
+    it.button(True)
+    assert it.browser._pressed is None
+    it.button(False)
+    it.settle()
+    assert it.browser._page_drawn()
+
+
+def test_a_drag_of_the_bar_moves_the_page_at_once(harness, striped):
+    it = harness("s.html", pages=Slow(0.5))
+    it.settle()
+    it.move(it.browser.window.width - 6, BAR_HEIGHT + 3)
+    it.button(True)
+    it.move(it.browser.window.width - 6, BAR_HEIGHT + 100)
+    assert it.browser.tab.busy
+    assert it.browser.shown_position()[1] > 500
+    assert _grey(it, 300, 0) != 20
+    it.button(False)
+    it.settle()
+    assert it.browser.page_frame["scroll_y"] == it.browser.shown_position()[1]
+
+
+def test_only_the_painting_of_a_stale_render_is_cut_short(harness, striped):
+    it = harness("s.html")
+    it.settle()
+    worker = it.browser.page_worker
+    worker._rendering = 7
+    worker.interrupt()
+    event = SimpleNamespace(work="layout")
+    worker.progress(event)  # what layout made is kept
+    with pytest.raises(ProgressCancelled):
+        worker.progress(SimpleNamespace(work="paint"))
+    worker._rendering = 0
+    worker.progress(SimpleNamespace(work="paint"))  # the render is over
+
+
+def test_a_render_is_stopped_only_when_its_place_is_out_of_view(harness, striped):
+    it = harness("s.html", pages=Slow(0.5))
+    it.settle()
+    it.move(300, 100)
+    stopped = []
+    it.browser.page_worker.interrupt = lambda: stopped.append(True)
+    it.wheel(1)
+    it.wheel(1)  # still in view
+    assert not stopped
+    it.wheel(20)
+    assert stopped
+    it.settle()
+
+
+def test_the_view_never_goes_back_while_a_slow_render_is_said(harness, striped):
+    # Over half a second the status says the render is slow, which starts
+    # renders of its own.
+    it = harness("s.html", pages=Slow(0.6))
+    it.settle()
+    it.move(300, 100)
+    seen = [0.0]
+    for _ in range(40):
+        it.wheel(1)
+        seen.append(it.browser.shown_position()[1])
+    it.settle()
+    assert seen == sorted(seen)
+    assert it.browser.page_frame["scroll_y"] == it.browser.shown_position()[1]

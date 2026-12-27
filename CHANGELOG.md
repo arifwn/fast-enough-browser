@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The Wayland window scrolls at once** (ADR 0051): it moves the page it has, shows the parts not drawn yet in the background colour, and the engine's frames follow. A slow page no longer holds back the wheel, touchpad, keys or scroll bar.
 - What a style sheet names (backgrounds, fonts, `@import`) is fetched by the fetch threads, so a tab no longer waits for the network while it draws.
 - **The Wayland window's scroll bar no longer covers the page:** the page is laid out beside it, as in Chrome, so what is at the right edge can be read and clicked, and the window can be resized there. `frame_pixels(scrollbar=)`; `Page.set_viewport(scrollbars=)`, `Page.viewport_overflow`.
 - **A HiDPI or fractionally scaled window draws about as fast as an unscaled one** (times its pixels): text is rasterized at the device size instead of drawn small and resampled. A scrolled frame at scale 2 of a long page took 2 to 3 seconds and takes under 0.1.

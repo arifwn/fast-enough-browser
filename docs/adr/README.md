@@ -69,6 +69,7 @@ Statuses: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`
 | [0048](0048-the-context-menu.md) | The context menu | Accepted |
 | [0049](0049-saving-a-page.md) | Saving a page | Accepted |
 | [0050](0050-fixed-and-sticky-while-scrolling.md) | Fixed and sticky boxes while scrolling | Accepted |
+| [0051](0051-input-first-scrolling.md) | Input first scrolling | Accepted |
 
 ## Template
 

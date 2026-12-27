@@ -896,6 +896,18 @@ class PageSession:
         }
         if scrollbar:
             result["bars"] = list(self._bars)
+        if not full_page:
+            with self._unfocused():
+                result["canvas"] = list(page.canvas_color(self._width))
+            fixed = _fixed_rects(
+                scopes,
+                places,
+                (x, y),
+                (column, line),
+                (pixel_width, pixel_height, scale),
+            )
+            if fixed:
+                result["fixed"] = fixed
         area = sum(r[2] * r[3] for r in rects)
         if (
             holds
@@ -2749,6 +2761,52 @@ def _movement(before: tuple, after: tuple) -> tuple[int, int] | None:
     if abs(dx) >= width or abs(dy) >= height:
         return None
     return dx, dy
+
+
+# The most rectangles that stay in the view a frame names, and how far a probe
+# scrolls to see whether a box does, in device pixels.
+_MAX_FIXED = 32
+_PROBE = 4
+
+
+def _fixed_rects(
+    scopes: list[Any],
+    places: list[tuple[int, int]],
+    position: tuple[float, float],
+    offset: tuple[int, int],
+    frame: tuple[int, int, float],
+) -> list[list[int]]:
+    """The rectangles of the frame that stay in the view as the page scrolls on:
+    ``[x, y, width, height, axes]`` in device pixels, ``axes`` 1 for sideways,
+    2 for up and down, 3 for both.
+
+    A shell that moves the frame's pixels keeps these where they are (ADR 0051).
+    One that would cover most of the view is left out: moving it is less wrong
+    than a page that does not move at all.
+    """
+    width, height, scale = frame
+    x, y = position
+    step = _PROBE / scale
+    found: list[list[int]] = []
+    for scope, place in zip(scopes, places, strict=True):
+        if scope.area is None or scope.background:
+            continue
+        across = scope.shift(x + step, y, scale)[0] - place[0]
+        down = scope.shift(x, y + step, scale)[1] - place[1]
+        axes = (1 if across == _PROBE else 0) | (2 if down == _PROBE else 0)
+        if not axes:
+            continue
+        a = scope.area
+        left = max(0, math.floor(a[0] * scale) + place[0] - offset[0])
+        top = max(0, math.floor(a[1] * scale) + place[1] - offset[1])
+        right = min(width, math.ceil(a[2] * scale) + place[0] - offset[0])
+        bottom = min(height, math.ceil(a[3] * scale) + place[1] - offset[1])
+        if right <= left or bottom <= top:
+            continue
+        if (right - left) * (bottom - top) > width * height // 2:
+            continue
+        found.append([left, top, right - left, bottom - top, axes])
+    return found[:_MAX_FIXED]
 
 
 def _unmoved(marked: tuple[list[_Shifted], ...]) -> tuple[Any, ...]:

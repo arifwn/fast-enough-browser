@@ -8,7 +8,7 @@ message as they were.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from ._workers import PageWorker
@@ -53,7 +53,21 @@ class Tab:
     playing: bool = False  # what the worker was last told about animations
     unshown: bool = False  # patches applied and not yet on screen
     lost: bool = False  # a render was stopped: the engine may be ahead of frame
-    scroll: list[float] = field(default_factory=lambda: [0.0, 0.0])
+
+    # Scrolling (ADR 0051). The window shows the frame moved to where the user
+    # asked, until the engine's frame for it comes.
+    asked: tuple[float, float] | None = None  # None: where the frame is
+    early: tuple[float, float] = (0.0, 0.0)  # before the page's first frame
+    moves: int = 0  # the user's scrolls
+    told: int = 0  # ... the engine has been told of
+    drawn: int = 0  # ... a frame shows
+    page_number: int = 0  # the pages the worker has delivered
+    posted_moves: int = 0  # of the render under way
+    posted_at: float = 0.0
+    posted_from: tuple[float, float] = (0.0, 0.0)  # asked when it was posted
+    interrupted: bool = False  # the last render was cut short for a scroll
+    element: bool = False  # a page element has the keys
+    inputs: int = 0  # posted and not yet answered
 
     # Where keys go ("page", "address" or "find"), and the two fields.
     focus: str = "page"

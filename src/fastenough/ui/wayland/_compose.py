@@ -136,6 +136,24 @@ class Canvas:
             at = ((y + row) * self.width + x) * 4
             out[at : at + length] = view[start : start + length]
 
+    def fill(
+        self, x: int, y: int, width: int, height: int, color: tuple[int, int, int]
+    ) -> None:
+        """An opaque rectangle of ``color``: what a scrolled page has not been
+        drawn yet."""
+        x0, x1 = max(x, self.left), min(x + width, self.right)
+        y0, y1 = max(y, self.top), min(y + height, self.bottom)
+        if self.clip is not None:
+            x0, x1 = max(x0, self.clip[0]), min(x1, self.clip[2])
+            y0, y1 = max(y0, self.clip[1]), min(y1, self.clip[3])
+        if x1 <= x0:
+            return
+        piece = bytes((*color, 255)) * (x1 - x0)
+        length = len(piece)
+        for row in range(y0, y1):
+            start = (row * self.width + x0) * 4
+            self.pixels[start : start + length] = piece
+
     def invert(self, x: int, y: int, width: int, height: int) -> None:
         """Invert the colours of a rectangle: the caret."""
         x0, x1 = max(x, self.left), min(x + width, self.right)

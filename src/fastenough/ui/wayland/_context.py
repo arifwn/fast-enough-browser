@@ -72,6 +72,7 @@ class ContextMenu:
             worker.deliver("on_page_reaction", found["reaction"], None)
             worker.deliver("on_context", token, at, page, opener, found, menu)
 
+        browser._settle_scroll()
         worker = browser.tab.worker
         worker.post(worker.run_job, lambda: ask(worker))
 
@@ -101,10 +102,7 @@ class ContextMenu:
         ]
         current = -1
         if at is None:  # by a key: at the element, on the first item
-            frame = browser.page_frame
-            scroll = (0.0, 0.0)
-            if frame is not None:
-                scroll = frame["scroll_x"], frame["scroll_y"]
+            scroll = browser._position(tab)
             zoom = tab.zoom
             at = (
                 (found["x"] - scroll[0]) * zoom,

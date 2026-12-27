@@ -64,7 +64,10 @@ and keep it in an attribute of that name, for the pages made from then on.
   `scrollbar=` (a width in CSS pixels) `width` and `height` are the caller's
   whole view: the page is laid out and drawn beside the scroll bars it needs,
   media queries and viewport units still seeing the whole view, and `bars` says
-  what each takes.
+  what each takes. `canvas` is the colour behind everything and `fixed` the
+  rectangles that stay in the view as the page scrolls on, so that a shell can
+  show a scroll before the frame for it
+  ([ADR 0051](../adr/0051-input-first-scrolling.md)).
 - `frame_cells(columns, rows, scroll_row, ascii=, images=, overflow=, graphics=)`
   gives rows of `[char, fg, bg, flags, link]` cells, the page's `canvas` colour
   (`None` is white), the link table, the scroll

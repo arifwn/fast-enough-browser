@@ -860,6 +860,20 @@ class Page:
             found = self._animation_cache[key] = (display_list, scroll, placed)
         return found[2]
 
+    def canvas_color(self, width: float) -> tuple[int, int, int]:
+        """The colour behind everything on the canvas of ``width``: the root's
+        or body's background over white."""
+        from .display_list import FillCanvas
+
+        for command in self.display_list(width):
+            if type(command) is FillCanvas:
+                red, green, blue, alpha = command.color
+                return tuple(  # type: ignore[return-value]
+                    (part * alpha + 255 * (255 - alpha) + 127) // 255
+                    for part in (red, green, blue)
+                )
+        return 255, 255, 255
+
     def scroll_scopes(self, width: float) -> list[Any]:
         """What the display list of ``width`` keeps in the view: a
         :class:`~fastenough.renderer.backends._scrolled.Scope` for each pair of

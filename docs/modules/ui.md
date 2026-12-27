@@ -371,6 +371,17 @@ Not done:
 - A change of height alone lays the page out again.
 - Ctrl shortcuts need a keyboard layout with Latin letters.
 
+### Scrolling shows at once
+
+The window shows a scroll before the engine draws it
+([ADR 0051](../adr/0051-input-first-scrolling.md)): the frame it holds is
+moved, the parts it does not cover are the canvas colour, fixed and sticky
+boxes stay where they are, and the scroll bar follows. The engine is asked for
+the latest position only, and a render that is painting a place already out of
+view is cut short (never two in a row). A press on a part not drawn yet does
+nothing. Arrows, Page Up and Down, Space, Home and End scroll at once while no
+element of the page has the keys.
+
 ## Color schemes and colours
 
 These apply to the terminal shell and to `--dump`; `--color-scheme` also to `--screenshot`. The launcher passes them to a shell's `run(url, color_scheme=, colors=)` only when they are not the defaults.
