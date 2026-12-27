@@ -686,3 +686,19 @@ def test_context_of_the_focused_element():
     found = checked(page.context_at(cells=True))
     assert found["link"]["text"] == "the link"
     assert found["y"] > 0
+
+
+def test_the_context_menu_finds_a_fixed_header_after_a_scroll():
+    page = session(
+        "<body style='margin:0'><div style='position:fixed;top:0;left:0;"
+        "width:200px;height:40px'><a href=top style='display:block;"
+        "height:40px'>top</a></div><div style='height:5000px'></div>"
+    )
+    page.frame_pixels(400, 300)
+    assert checked(page.context_at(20, 20))["link"]["url"] == "http://h/dir/top"
+    page.scroll_to(0, 1000)
+    page.frame_pixels(400, 300)
+    # The header stays at the top of the view: the page point under it is 1020.
+    found = checked(page.context_at(20, 1020))
+    assert found["link"]["url"] == "http://h/dir/top"
+    assert checked(page.context_at(20, 20))["link"] is None
