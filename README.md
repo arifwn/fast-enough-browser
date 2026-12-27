@@ -10,7 +10,7 @@ Its parts are a library too: an HTML parser and DOM, a CSS engine and a page ren
 
 ![The Wikipedia main page in the fastenough terminal browser: text mode with images in block characters, text mode with real images in Ghostty, and pixel mode](https://raw.githubusercontent.com/arifwn/fast-enough-browser/master/docs/images/wikipedia-terminal-modes.jpg)
 
-*The same page in the terminal browser (`fbrowse`, Ghostty at 140 by 42 cells): text mode with images drawn in block characters (`--images sextants`; any terminal with colour gets half blocks by default), text mode with real images (terminals with the kitty, iTerm2 or sixel protocols), and pixel mode (`--pixels`, or the `p` key).*
+*The same page in the terminal browser (`fbrowse` in Ghostty): text mode with images drawn in block characters (`--images sextants`; any terminal with colour gets half blocks by default), text mode with real images (terminals with the kitty, iTerm2 or sixel protocols), and pixel mode (`--pixels`, or the `p` key).*
 
 ## Browse
 
