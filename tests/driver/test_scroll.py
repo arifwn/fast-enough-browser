@@ -412,3 +412,115 @@ def test_an_engine_process_scrolls_past_what_stays():
         page.close()
     finally:
         pages.close()
+
+
+# Frames that reach past the view (scroll 3, ADR 0051)
+
+MARGINS = (60.0, 100.0, 0.0)
+
+
+class Wide(Shell):
+    """A shell that holds frames with margins, and checks them."""
+
+    def __init__(self, page: PageSession, scale: float, margins=MARGINS) -> None:
+        super().__init__(page, scale)
+        self.margins = margins
+        self.size_held = (0, 0)
+        self.grew = 0
+
+    def frame(self, **options):
+        options.setdefault("margins", self.margins)
+        frame = self.page.frame_pixels(
+            *self.size, scale=self.scale, base=self.id, **options
+        )
+        if "moved" in frame:
+            old = tuple(frame.get("from", (frame["width"], frame["height"])))
+            assert old == self.size_held
+            self.grew += "from" in frame
+            self.pixels = apply_moved(self.pixels, frame)
+            self.moved += 1
+        else:
+            self.pixels = bytearray(frame["rgba"])
+        self.id, self.size_held = frame["id"], (frame["width"], frame["height"])
+        assert len(self.pixels) == frame["width"] * frame["height"] * 4
+        return frame
+
+    def check(self, frame: dict, note: str) -> None:
+        """What is held is what a full paint of the same frame gives."""
+        held, drawn = bytes(self.pixels), self.page._drawn
+        self.page._drawn = None
+        fresh = self.frame(extend="view" in frame)
+        assert (fresh["width"], fresh["height"]) == (frame["width"], frame["height"]), (
+            note
+        )
+        assert fresh.get("view") == frame.get("view"), note
+        where = _first_difference(held, fresh["rgba"], fresh["width"])
+        assert where is None, f"{note} at {where}"
+        assert drawn is not None
+        self.id = fresh["id"]
+
+
+@pytest.mark.parametrize("scale", [1.0, 1.5])
+@pytest.mark.parametrize("name", ["text", "positions", "boxes"])
+def test_a_wider_frame_is_a_full_paint(name, scale):
+    shell = Wide(session(PAGES[name]), scale)
+    first = shell.frame()
+    # Painted whole, a frame is only the view until there is time.
+    assert "view" not in first
+    grown = shell.frame(extend=True)
+    assert grown["height"] > first["height"]
+    assert grown["view"][3] == first["height"]
+    assert "from" in grown
+    shell.check(grown, "grown")
+    for dx, dy in [(0, 13), (0, 40), (0, -7), (0, 90), (0, -500), (0, 10**6), (0, -30)]:
+        shell.page.scroll_by(dx, dy)
+        frame = shell.frame()
+        shell.check(frame, f"{dy}")
+        if "view" not in frame:  # a jump past the frame: drawn again when idle
+            shell.check(shell.frame(extend=True), f"{dy} grown")
+    assert shell.moved >= 4
+
+
+def test_a_selection_moves_along_a_wider_frame():
+    page = session(PAGES["text"])
+    shell = Wide(page, 1.0)
+    shell.frame()
+    page.select_all()
+    shell.frame()
+    shell.frame(extend=True)
+    page.scroll_by(0, 40)
+    frame = shell.frame()
+    assert "moved" in frame
+    shell.check(frame, "selected")
+
+
+def test_growing_a_frame_paints_only_the_new_parts():
+    shell = Wide(session(PAGES["text"]), 1.0)
+    shell.frame()
+    grown = shell.frame(extend=True)
+    assert (
+        sum(w * h for _, _, w, h in grown["rects"])
+        < grown["width"] * grown["height"] * 0.6
+    )
+    assert len(grown["rgba"]) < grown["width"] * grown["height"] * 4 * 0.6
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs the sandbox")
+def test_an_engine_process_sends_wider_frames():
+    pages = SandboxPages()
+    try:
+        if not pages.report().sufficient:
+            pytest.skip("no sufficient lock here")
+        html = f"<!doctype html><title>t</title>{PAGES['text']}".encode()
+        headers = [("Content-Type", "text/html; charset=utf-8")]
+        page = pages("about:t", 200, headers, [html], lambda _url: None)
+        shell = Wide(page, 2.0)
+        shell.frame()
+        assert "from" in shell.frame(extend=True)
+        page.scroll_by(0, 30)
+        frame = shell.frame()
+        assert "moved" in frame
+        assert "view" in frame
+        page.close()
+    finally:
+        pages.close()

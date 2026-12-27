@@ -520,6 +520,8 @@ class PageWorker(Worker):
         page_number: int,
         base: int | None = None,
         scrollbar: float = 0.0,
+        margins: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        extend: bool = False,
     ) -> None:
         """A frame of the page, at ``scroll`` if it is given. Always answers.
 
@@ -540,7 +542,13 @@ class PageWorker(Worker):
                 if scroll is not None and page_number == self._page_number:
                     page.scroll_to(*scroll)
                 frame = page.frame_pixels(
-                    width, height, scale=scale, base=base, scrollbar=scrollbar
+                    width,
+                    height,
+                    scale=scale,
+                    base=base,
+                    scrollbar=scrollbar,
+                    margins=margins,
+                    extend=extend,
                 )
                 frame["base"] = base
                 frame["page"] = self._page_number

@@ -68,6 +68,11 @@ class Tab:
     interrupted: bool = False  # the last render was cut short for a scroll
     element: bool = False  # a page element has the keys
     inputs: int = 0  # posted and not yet answered
+    down: bool = True  # the way the user last scrolled
+    # Drawing more than the view, when there is time.
+    extend_due: bool = False
+    extending: bool = False  # the render under way
+    extensions: int = 0  # in a row
 
     # Where keys go ("page", "address" or "find"), and the two fields.
     focus: str = "page"

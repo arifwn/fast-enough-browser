@@ -165,7 +165,9 @@ def _pixel_bytes(args: dict[str, Any]) -> int:
             return MAX_BLOB
         height = max(height, args["max_height"])
     scale = args.get("scale", 1.0)
-    return 4 * (int(args["width"] * scale) + 2) * (int(height * scale) + 2)
+    above, below, sides = args.get("margins") or (0.0, 0.0, 0.0)
+    width = args["width"] + 2 * sides
+    return 4 * (int(width * scale) + 2) * (int((height + above + below) * scale) + 2)
 
 
 class EngineProcess:

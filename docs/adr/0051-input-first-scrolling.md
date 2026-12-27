@@ -59,6 +59,29 @@ What is wrong in this until the engine's frame comes:
   translucent fixed box carries what was under it,
 - only the first 32 boxes are named.
 
+### Frames reach past the view
+
+So that the canvas colour is rare, `frame_pixels(margins=[above, below,
+sides])` draws more than the view: half a view's height above and below on
+average, three quarters of it on the side the user last scrolled to (so the
+frame is twice the view high), and likewise sideways on a page wider than the
+view. The frame says where the view lies in it (`view`), layout, media queries
+and `vh` still see the view alone, and what stays in the view is placed for the
+view's position.
+
+A frame painted whole (a new page, a jump past the margins, a changed
+selection) is the view alone, so that the first paint costs what it did. Once
+nothing has happened for 80 ms the shell asks for the same frame with
+`extend`, in two steps; the engine grows it (`from`, its old size), painting
+only the new parts, and the next scrolls move it as before. A scroll within
+the margins needs no paint at all.
+
+Cost (system fonts): a 1100x700 view at scale 1 holds 2.9 MiB and grows to
+5.9 MiB; 2560x1440 (scale 2) holds 14 MiB and grows to 28 MiB, held by the
+engine and by the shell. Growing costs about as much as a scroll of half a
+view: 0.15 s on a simple long page, 0.5 to 0.7 s on a long Wikipedia article.
+A scroll that comes meanwhile is shown at once; its frame waits.
+
 ### A click on a part not drawn yet does nothing
 
 Hovering and clicking go by the frame shown. A press on the canvas-coloured

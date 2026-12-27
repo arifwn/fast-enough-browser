@@ -379,7 +379,9 @@ moved, the parts it does not cover are the canvas colour, fixed and sticky
 boxes stay where they are, and the scroll bar follows. The engine is asked for
 the latest position only, and a render that is painting a place already out of
 view is cut short (never two in a row). A press on a part not drawn yet does
-nothing. Arrows, Page Up and Down, Space, Home and End scroll at once while no
+nothing. When idle it has the engine draw half a view more above and below
+(mostly the way last scrolled), so that a step usually shows real pixels.
+Arrows, Page Up and Down, Space, Home and End scroll at once while no
 element of the page has the keys.
 
 ## Color schemes and colours

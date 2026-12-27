@@ -1572,6 +1572,7 @@ class Page:
         overlay: Sequence[DisplayCommand] = (),
         clip: Rect | None = None,
         cull: bool = False,
+        view: tuple[float, float] | None = None,
     ) -> None:
         """Lay out at ``target.width`` and draw onto ``target`` at ``(scroll_x, scroll_y)``.
 
@@ -1583,6 +1584,9 @@ class Page:
         again over what it holds; ``cull`` first picks, once for each
         rectangle, the commands that can reach it, so that drawing it again
         and again (an animation) costs what is in it, not what is on the page.
+
+        ``view`` is the scroll position of the viewport when ``target`` holds
+        more of the page than that: what stays in the view is placed for it.
         """
         if scale <= 0.0:
             raise ValueError(f"scale must be positive, got {scale!r}")
@@ -1595,10 +1599,8 @@ class Page:
             # which is a whole device pixel.
             scroll = (0.0, 0.0)
             if moves:
-                scroll = (
-                    round(scroll_x * scale) / scale,
-                    round(scroll_y * scale) / scale,
-                )
+                at_x, at_y = (scroll_x, scroll_y) if view is None else view
+                scroll = round(at_x * scale) / scale, round(at_y * scale) / scale
             if cull and clip is not None:
                 dl = self._culled(dl, clip, width, tick, scroll)
             offset = (scroll_x, scroll_y)

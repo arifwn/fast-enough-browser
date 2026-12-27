@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-__all__ = ["apply_moved", "move_pixels"]
+__all__ = ["apply_moved", "move_pixels", "resized_pixels"]
 
 
 def move_pixels(pixels: bytearray, width: int, height: int, dx: int, dy: int) -> None:
@@ -35,13 +35,41 @@ def move_pixels(pixels: bytearray, width: int, height: int, dx: int, dy: int) ->
         pixels[to : to + row] = pixels[at : at + row]
 
 
-def apply_moved(pixels: bytearray, frame: Mapping[str, Any]) -> None:
+def resized_pixels(
+    pixels: bytes | bytearray,
+    old: tuple[int, int],
+    size: tuple[int, int],
+    dx: int,
+    dy: int,
+) -> bytearray:
+    """A frame of ``size`` whose ``(x, y)`` is what ``(x + dx, y + dy)`` of
+    ``pixels``, of ``old`` size, held; the rest is zero."""
+    (old_width, old_height), (width, height) = old, size
+    out = bytearray(width * height * 4)
+    left, right = max(0, -dx), min(width, old_width - dx)
+    view = memoryview(pixels)
+    row = max(0, right - left) * 4
+    for y in range(max(0, -dy), min(height, old_height - dy)):
+        to = (y * width + left) * 4
+        at = ((y + dy) * old_width + left + dx) * 4
+        out[to : to + row] = view[at : at + row]
+    return out
+
+
+def apply_moved(pixels: bytearray, frame: Mapping[str, Any]) -> bytearray:
     """Bring ``pixels``, those of the frame that ``frame`` was made from, up to
     date: move them by ``frame["moved"]`` and write ``frame["rects"]``, whose
-    pixels ``frame["rgba"]`` holds one after the other.
+    pixels ``frame["rgba"]`` holds one after the other. A frame that grew has
+    ``from``, the size of the one before it.
+
+    Returns the pixels of ``frame``: ``pixels``, or new ones if it grew.
     """
     width, height = frame["width"], frame["height"]
-    move_pixels(pixels, width, height, *frame["moved"])
+    if "from" in frame:
+        old = tuple(frame["from"])
+        pixels = resized_pixels(pixels, old, (width, height), *frame["moved"])
+    else:
+        move_pixels(pixels, width, height, *frame["moved"])
     stride, data, at = width * 4, memoryview(frame["rgba"]), 0
     for x, y, w, h in frame["rects"]:
         row = w * 4
@@ -49,3 +77,4 @@ def apply_moved(pixels: bytearray, frame: Mapping[str, Any]) -> None:
             start = line * stride + x * 4
             pixels[start : start + row] = data[at : at + row]
             at += row
+    return pixels

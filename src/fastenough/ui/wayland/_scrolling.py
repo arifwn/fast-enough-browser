@@ -14,7 +14,7 @@ from typing import Any
 
 from ._compose import Canvas
 
-__all__ = ["Rect", "blit_moved", "drawn_at", "limits", "offset"]
+__all__ = ["Rect", "blit_moved", "drawn_at", "limits", "offset", "view_of"]
 
 # x, y, width, height
 Rect = tuple[int, int, int, int]
@@ -22,14 +22,21 @@ Rect = tuple[int, int, int, int]
 _FAR = 1e9  # past any page
 
 
+def view_of(frame: dict[str, Any]) -> Rect:
+    """Where the view is in ``frame``, which may hold more of the page."""
+    x, y, width, height = frame.get("view", (0, 0, frame["width"], frame["height"]))
+    return x, y, width, height
+
+
 def limits(frame: dict[str, Any] | None) -> tuple[float, float]:
     """How far the page of ``frame`` can be scrolled."""
     if frame is None:
         return _FAR, _FAR
     scale = frame["scale"]
+    _, _, width, height = view_of(frame)
     return (
-        max(0.0, frame["content_width"] - frame["width"] / scale),
-        max(0.0, frame["content_height"] - frame["height"] / scale),
+        max(0.0, frame["content_width"] - width / scale),
+        max(0.0, frame["content_height"] - height / scale),
     )
 
 
@@ -47,9 +54,11 @@ def offset(frame: dict[str, Any], asked: tuple[float, float] | None) -> tuple[in
 
 
 def _kept(frame: dict[str, Any], dx: int, dy: int) -> Iterator[tuple[Rect, Rect]]:
-    """Where each rectangle that stays is in the frame and where it is shown."""
+    """Where each rectangle that stays is in the frame and where it is shown,
+    in the view."""
+    vx, vy = view_of(frame)[:2]
     for x, y, width, height, axes in frame.get("fixed", ()):
-        at = x if axes & 1 else x - dx, y if axes & 2 else y - dy
+        at = x - vx - (0 if axes & 1 else dx), y - vy - (0 if axes & 2 else dy)
         yield (x, y, width, height), (*at, width, height)
 
 
@@ -66,41 +75,44 @@ def _cut(rect: Rect, width: int, height: int) -> Rect | None:
 def blit_moved(
     canvas: Canvas, frame: dict[str, Any], x: int, y: int, dx: int, dy: int
 ) -> None:
-    """Draw ``frame`` at ``(x, y)`` of ``canvas``, the view moved by ``(dx,
-    dy)`` in it."""
-    width, height = frame["width"], frame["height"]
+    """Draw the view of ``frame`` at ``(x, y)`` of ``canvas``, moved by ``(dx,
+    dy)``. What the frame does not hold there is the canvas colour."""
     pixels = frame["rgba"]
+    stride = frame["width"]
+    vx, vy, width, height = view_of(frame)
     if not (dx or dy):
-        canvas.blit(pixels, width, (0, 0, width, height), x, y)
+        canvas.blit(pixels, stride, (vx, vy, width, height), x, y)
         return
     color = tuple(frame.get("canvas", (255, 255, 255)))
     canvas.fill(x, y, width, height, color)
-    part = _cut((-dx, -dy, width, height), width, height)
-    if part is not None:
-        left, top, across, down = part
-        canvas.blit(
-            pixels, width, (left + dx, top + dy, across, down), x + left, y + top
-        )
+    # The part of the view that the frame holds.
+    held = _cut((-vx - dx, -vy - dy, stride, frame["height"]), width, height)
+    if held is not None:
+        left, top, across, down = held
+        source = left + vx + dx, top + vy + dy, across, down
+        canvas.blit(pixels, stride, source, x + left, y + top)
     kept = list(_kept(frame, dx, dy))
     # What stays was moved along with the rest: blank that first.
     for (rx, ry, w, h), shown in kept:
-        ghost = _cut((rx - dx, ry - dy, w, h), width, height)
-        if ghost is not None and (rx - dx, ry - dy, w, h) != shown:
+        at = (rx - vx - dx, ry - vy - dy, w, h)
+        ghost = _cut(at, width, height)
+        if ghost is not None and at != shown:
             canvas.fill(x + ghost[0], y + ghost[1], ghost[2], ghost[3], color)
     for (rx, ry, _, _), shown in kept:
         part = _cut(shown, width, height)
         if part is not None:
             left, top, across, down = part
             source = rx + left - shown[0], ry + top - shown[1], across, down
-            canvas.blit(pixels, width, source, x + left, y + top)
+            canvas.blit(pixels, stride, source, x + left, y + top)
 
 
 def drawn_at(frame: dict[str, Any], u: float, v: float, dx: int, dy: int) -> bool:
     """Whether the view's pixel ``(u, v)`` shows a part of ``frame``, not one
-    it does not cover."""
+    it does not hold."""
     if not (dx or dy):
         return True
-    if 0 <= u + dx < frame["width"] and 0 <= v + dy < frame["height"]:
+    vx, vy = view_of(frame)[:2]
+    if 0 <= u + vx + dx < frame["width"] and 0 <= v + vy + dy < frame["height"]:
         return True
     return any(
         x <= u < x + w and y <= v < y + h for _, (x, y, w, h) in _kept(frame, dx, dy)

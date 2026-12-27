@@ -941,7 +941,7 @@ class TerminalBrowser:
             pixels = previous["rgba"]
             if not isinstance(pixels, bytearray):
                 pixels = bytearray(pixels)
-            apply_moved(pixels, frame)
+            pixels = apply_moved(pixels, frame)
             frame["rgba"] = pixels
         self.tab.data = frame
         self.tab.notice = ()

@@ -32,7 +32,7 @@ from ._context import CONTEXT, ContextMenu
 from ._copying import Copying, Want
 from ._menu import items, zoom_step
 from ._scrollbar import STRIP, Bar, bars
-from ._scrolling import blit_moved, drawn_at, limits, offset
+from ._scrolling import blit_moved, drawn_at, limits, offset, view_of
 from ._seat import (
     AXIS_HORIZONTAL,
     AXIS_VERTICAL,
@@ -78,6 +78,12 @@ _BAR_KEYS = ("content_width", "content_height", "scroll_x", "scroll_y")
 _FAR = 1e9
 # A render running this long is stopped if what it draws is out of view.
 _PATIENCE = 0.03
+# How much of the page around the view frames are drawn with, as a part of the
+# view's height on average above and below; most of it ahead of the scroll.
+_MARGIN = 0.5
+_AHEAD = 1.5
+# How long after a frame, with nothing else going on, the margins are drawn.
+_IDLE = 0.08
 # Resize zones: this far inside the visible window and outside it.
 _GRAB_IN, _GRAB_OUT = 5, 8
 _DOUBLE_CLICK = 0.4
@@ -744,10 +750,24 @@ class WaylandBrowser:
         if slow:
             self._update_status()
         self._pump()
+        if (
+            frame is not None
+            and shown
+            and tab.extensions < 2
+            and not tab.busy
+            and not tab.lost
+            and self._reaches_further(frame)
+        ):
+            self._after("extend", _IDLE, self._extend)
+
+    def _reaches_further(self, frame: dict[str, Any]) -> bool:
+        """Whether there is more of the page than the view for margins."""
+        width, height = limits(frame)
+        return _MARGIN > 0.0 and (width > 0.0 or height > 0.0)
 
     def _damage_view(self, frame: dict[str, Any]) -> None:
         """All the page area and the bars have to be composed again."""
-        area = (0, 0, frame["width"], frame["height"])
+        area = (0, 0, *view_of(frame)[2:])
         if not self._damage_rects([area, *self._strips()]):
             self._schedule_draw()
 
@@ -789,8 +809,10 @@ class WaylandBrowser:
         at = self._clamped(frame, (x, y))
         if at == self._position(tab):
             return
+        tab.down = at[1] >= self._position(tab)[1]
         tab.asked = at
         tab.moves += 1
+        self._cancel_timer("extend")
         if tab is self.tab:
             self._damage_view(frame)
             self._interrupt_stale(tab, frame)
@@ -829,18 +851,17 @@ class WaylandBrowser:
         """
         if "moved" not in frame:
             return True
+        size = frame.get("from", (frame["width"], frame["height"]))
         if (
             previous is None
             or previous.get("id") != frame["base"]
-            or (previous["width"], previous["height"])
-            != (frame["width"], frame["height"])
+            or (previous["width"], previous["height"]) != tuple(size)
         ):
             return False
         pixels = previous["rgba"]
         if not isinstance(pixels, bytearray):
             pixels = bytearray(pixels)
-        apply_moved(pixels, frame)
-        frame["rgba"] = pixels
+        frame["rgba"] = apply_moved(pixels, frame)
         del frame["rects"]
         return True
 
@@ -1315,6 +1336,24 @@ class WaylandBrowser:
         scale = self.window.scale * self.tab.zoom
         return *self._page_size(), scale, self.color_scheme
 
+    def _margins(self, tab: Tab) -> tuple[float, float, float]:
+        """How much of the page around the view a frame of ``tab`` should hold:
+        ``(above, below, sides)`` CSS pixels, most of it the way the user last
+        scrolled. The first of two extensions asks for half."""
+        width, height = self._page_size()
+        part = _MARGIN * (0.5 if tab.extending and tab.extensions < 2 else 1.0)
+        ahead = height * part * _AHEAD
+        behind = height * part * (2.0 - _AHEAD)
+        above, below = (behind, ahead) if tab.down else (ahead, behind)
+        return above, below, width * part * 0.5
+
+    def _extend(self) -> None:
+        """Draw more of the page around the view, when nothing else is going on."""
+        tab = self.tab
+        if tab.moves == tab.drawn and not tab.busy and not tab.lost and tab.frame:
+            tab.extend_due = True
+            self._pump()
+
     def _pump(self) -> None:
         """Start the renders that are due and not under way."""
         self._flush()
@@ -1327,7 +1366,12 @@ class WaylandBrowser:
             worker = self.controls_worker
             worker.post(worker.render, self.window.width, self._bar_height(), scale)
         tab = self.tab
-        if (self._page_dirty or tab.moves != tab.drawn) and not self._page_busy:
+        wanted = self._page_dirty or tab.moves != tab.drawn
+        if (wanted or tab.extend_due) and not self._page_busy:
+            # An extension is drawn only when nothing else is waiting.
+            tab.extending = not wanted
+            tab.extend_due = False
+            tab.extensions = tab.extensions + 1 if tab.extending else 0
             self._page_dirty = False
             to = tab.asked if tab.moves != tab.told else None
             tab.told = tab.posted_moves = tab.moves
@@ -1341,7 +1385,18 @@ class WaylandBrowser:
             base = None if frame is None or self.tab.lost else frame.get("id")
             gutter = STRIP / self.tab.zoom
             size = self._page_size()
-            worker.post(worker.render, *size, zoomed, to, tab.page_number, base, gutter)
+            margins = self._margins(tab)
+            worker.post(
+                worker.render,
+                *size,
+                zoomed,
+                to,
+                tab.page_number,
+                base,
+                gutter,
+                margins,
+                tab.extending,
+            )
             self._after("slow", _SLOW, self._render_is_slow)
         self._tell_clock(self.tab, self._may_play(self.tab))
 
@@ -1404,13 +1459,14 @@ class WaylandBrowser:
         if tab is not self.tab:
             return
         if offset(frame, tab.asked) != (0, 0):
-            rects_of_view = [(0, 0, frame["width"], frame["height"])]
+            rects_of_view = [(0, 0, *view_of(frame)[2:])]
         else:
             rects_of_view = None
         # Drawn even where the clock has just stopped, as for typed input:
         # the engine counts these as painted, so no later damage names them.
         tab.unshown = tab.playing
-        rects = [(p["x"], p["y"], p["width"], p["height"]) for p in patches]
+        vx, vy = view_of(frame)[:2]
+        rects = [(p["x"] - vx, p["y"] - vy, p["width"], p["height"]) for p in patches]
         if not self._damage_rects(rects_of_view or rects):
             self._patches_shown()
 
@@ -1425,6 +1481,8 @@ class WaylandBrowser:
         top = canvas.top + round(self._page_top() * self.window.scale)
         found = False
         for x, y, width, height in rects:
+            width, x = width + min(x, 0), max(x, 0)
+            height, y = height + min(y, 0), max(y, 0)
             width = min(width, canvas.right - left - x)
             height = min(height, canvas.bottom - top - y)
             if width > 0 and height > 0:
@@ -1476,7 +1534,7 @@ class WaylandBrowser:
             and self._canvas is not None
         ):
             # All of the page has moved, and nothing around it.
-            area = (0, 0, frame["width"], frame["height"])
+            area = (0, 0, *view_of(frame)[2:])
             self._damage_rects([area, *self._strips()])
             return
         if (
@@ -1485,11 +1543,14 @@ class WaylandBrowser:
             or self._canvas is None
             or (previous["width"], previous["height"])
             != (frame["width"], frame["height"])
+            or view_of(previous) != view_of(frame)
         ):
             self._damage = None
         else:
             if previous["caret"] != frame["caret"]:
                 rects = rects + [c for c in (previous["caret"], frame["caret"]) if c]
+            vx, vy = view_of(frame)[:2]
+            rects = [(x - vx, y - vy, w, h) for x, y, w, h in rects]
             if any(previous[key] != frame[key] for key in _BAR_KEYS):
                 rects = [*rects, *self._strips()]
             if not rects:
@@ -1537,10 +1598,9 @@ class WaylandBrowser:
             blit_moved(canvas, page, left, top + page_top, dx, dy)
             if page["caret"] is not None and self.focus == "page":
                 x, y, width, height = page["caret"]
-                x, y = x - dx, y - dy
-                if not (dx or dy) or (
-                    0 <= x < page["width"] and 0 <= y < page["height"]
-                ):
+                vx, vy, across, down = view_of(page)
+                x, y = x - vx - dx, y - vy - dy
+                if 0 <= x < across and 0 <= y < down:
                     canvas.invert(left + x, top + page_top + y, width, height)
             for bar_of_page in self._scroll_bars():
                 x, y, width, height = (round(v * scale) for v in bar_of_page.thumb())

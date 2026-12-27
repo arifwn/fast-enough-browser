@@ -209,6 +209,14 @@ def _check_fixed(frame: dict[str, Any]) -> None:
 
 def _check_frame(frame: dict[str, Any]) -> None:
     _check_fixed(frame)
+    if "view" in frame:
+        x, y, w, h = frame["view"]
+        if not (
+            0 <= x <= x + w <= frame["width"] and 0 <= y <= y + h <= frame["height"]
+        ):
+            raise MessageError("a view out of the frame")
+    if "from" in frame and "moved" not in frame:
+        raise MessageError("part of a moved frame")
     if "moved" not in frame and "rects" not in frame:
         _check_pixels(frame)
         return
@@ -218,7 +226,10 @@ def _check_frame(frame: dict[str, Any]) -> None:
     if width * height > MAX_PIXELS:
         raise MessageError("a frame that is too large")
     dx, dy = frame["moved"]
-    if abs(dx) >= width or abs(dy) >= height:
+    old_width, old_height = frame.get("from", (width, height))
+    if old_width * old_height > MAX_PIXELS:
+        raise MessageError("a frame that is too large")
+    if not (-width < dx < old_width and -height < dy < old_height):
         raise MessageError("a move out of the frame")
     area = 0
     for x, y, w, h in frame["rects"]:
@@ -257,11 +268,24 @@ FRAME_PIXELS = Obj(
         "fixed": List(
             Tup(_CARET_INT, _CARET_INT, _CARET_INT, _CARET_INT, Int(1, 3)), _MAX_ITEMS
         ),
+        "view": Tup(_CARET_INT, _CARET_INT, _SIZE, _SIZE),
+        "from": Tup(_SIZE, _SIZE),
         "moved": Tup(_CARET_INT, _CARET_INT),
         "rects": List(Tup(_CARET_INT, _CARET_INT, _CARET_INT, _CARET_INT), _MAX_ITEMS),
     },
     optional=frozenset(
-        {"id", "caret", "damage", "bars", "canvas", "fixed", "moved", "rects"}
+        {
+            "id",
+            "caret",
+            "damage",
+            "bars",
+            "canvas",
+            "fixed",
+            "view",
+            "from",
+            "moved",
+            "rects",
+        }
     ),
     also=_check_frame,
 )
@@ -449,6 +473,13 @@ METHODS: dict[str, Method] = {
             _p("max_height", Opt(_COORDINATE), None, kw=True),
             _p("base", Opt(_FRAME_ID), None, kw=True),
             _p("scrollbar", Float(0.0, 1000.0), 0.0, kw=True),
+            _p(
+                "margins",
+                Tup(*(Float(0.0, 100_000.0),) * 3),
+                (0.0, 0.0, 0.0),
+                kw=True,
+            ),
+            _p("extend", Bool(), False, kw=True),
         ),
         FRAME_PIXELS,
     ),

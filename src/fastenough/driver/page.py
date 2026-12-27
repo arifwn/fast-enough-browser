@@ -51,7 +51,7 @@ from fastenough.renderer.backends.text import (
     edit_grid_control,
     refresh_animated_cells,
 )
-from fastenough.utils.frames import move_pixels
+from fastenough.utils.frames import move_pixels, resized_pixels
 from fastenough.utils.microsyntax import parse_non_negative_integer
 from fastenough.utils.progress import ProgressCancelled, ProgressEvent
 from fastenough.utils.resource import ResourcePending, mime_charset, mime_essence
@@ -718,6 +718,8 @@ class PageSession:
         max_height: float | None = None,
         base: int | None = None,
         scrollbar: float = 0.0,
+        margins: Sequence[float] = (0.0, 0.0, 0.0),
+        extend: bool = False,
     ) -> dict[str, Any]:
         """The view as RGBA bytes.
 
@@ -738,6 +740,15 @@ class PageSession:
         ``height`` are then the whole view, and the page is laid out and drawn
         beside the bars it needs, as browsers do. ``bars`` in the result says
         how much the vertical and the horizontal one take.
+
+        ``margins`` asks for more than the view: ``[above, below, sides]`` CSS
+        pixels of the page around it, so that a scroll can be shown before its
+        frame (ADR 0051). The frame then has ``view``, ``[x, y, width,
+        height]`` of the view in it, and its ``width`` and ``height`` are its
+        own. A frame painted whole is only the view unless ``extend``: a
+        caller draws the margins when it has time, and a moved frame keeps
+        them. A frame that grew says so with ``from``, the size of the frame it
+        was moved from.
         """
         outer = float(width), float(height)
         if full_page or not 0.0 < scrollbar < min(outer):
@@ -763,25 +774,85 @@ class PageSession:
             rows = max(rows, math.ceil(content_height))
             if max_height is not None:
                 rows = min(rows, max(height, max_height))
-        pixel_width = max(1, round(width * scale))
-        pixel_height = max(1, round(rows * scale))
-        if pixel_width * pixel_height > _MAX_PIXELS:
-            raise ValueError(f"a frame of {pixel_width}x{pixel_height} is too large")
+        view_width = max(1, round(width * scale))
+        view_height = max(1, round(rows * scale))
+        if view_width * view_height > _MAX_PIXELS:
+            raise ValueError(f"a frame of {view_width}x{view_height} is too large")
         # Drawn from a whole device pixel, so that a frame can be moved.
         column, line = math.floor(x * scale + 0.5), math.floor(y * scale + 0.5)
         x, y = column / scale, line / scale
+        view = view_width, view_height
+        content = (
+            math.floor(content_width * scale + 0.5),
+            math.floor(content_height * scale + 0.5),
+        )
+        above, below, sides = (
+            (0.0, 0.0, 0.0) if full_page else (max(0.0, float(m)) for m in margins)
+        )
+        wanted = (
+            _grown(view_width, sides + sides, scale, content[0]),
+            _grown(view_height, above + below, scale, content[1]),
+        )
+        if wanted[0] * wanted[1] > _MAX_PIXELS:
+            wanted = view
+        around = (round(sides * scale), round(above * scale))
+
+        def frame_at(size: tuple[int, int]) -> tuple[int, int]:
+            """The page's device pixel at the top left of a frame."""
+            left, top = (
+                max(
+                    min(max(0, min(at - margin, length - across)), at),
+                    at + shown - across,
+                )
+                for at, shown, across, length, margin in zip(
+                    (column, line), view, size, content, around, strict=True
+                )
+            )
+            return left, top
+
         marked = self._marked()
         page = self._ensure_page()
         self._sync_decoded()
         marks = overlay_commands(*([rect for rect, _ in group] for group in marked))
-        overlay = self._selection_overlay(Rect(x, y, width, rows)) + marks
-        # What the frame was drawn with, then what a moved frame must share:
-        # the selection's commands are cut to the view, so it is compared by
-        # what is selected, and a frame with a selection can still be moved.
-        key = (pixel_width, pixel_height, scale, x, y, tuple(overlay))
-        # The marks are compared where they are in the page: one on a box that
-        # stays in the view has not changed when the page scrolls under it.
-        key += (_unmoved(marked), self._selection_key())
+        # What a moved frame must share with the one it is made from: the
+        # marks are compared where they are in the page (one on a box that
+        # stays in the view has not changed when the page scrolls under it),
+        # and the selection, whose commands are cut to the frame, by what is
+        # selected, so that a frame with a selection can still be moved.
+        shared = (_unmoved(marked), self._selection_key(), view)
+        damage = self._damage
+        previous, self._drawn = self._drawn, None  # until it is drawn whole
+        compatible = (
+            previous is not None
+            and damage is not None
+            and previous[0][2] == scale
+            and previous[0][6:] == shared
+        )
+        size = view
+        if compatible:
+            held = previous[0][:2]
+            if all(v <= h <= w for v, h, w in zip(view, held, wanted, strict=True)):
+                size = held
+        if extend:
+            size = wanted
+        ox, oy = frame_at(size)
+        if not extend and size != view:
+            # A jump past the frame paints it whole: only the view then.
+            _, _, _, last_x, last_y = previous[0][:5]
+            if (
+                abs(ox - round(last_x * scale)) >= size[0]
+                or abs(oy - round(last_y * scale)) >= size[1]
+            ):
+                size, (ox, oy) = view, frame_at(view)
+        pixel_width, pixel_height = size
+        left_x, top_y = ox / scale, oy / scale
+        overlay = (
+            self._selection_overlay(
+                Rect(left_x, top_y, pixel_width / scale, pixel_height / scale)
+            )
+            + marks
+        )
+        key = (pixel_width, pixel_height, scale, left_x, top_y, tuple(overlay), *shared)
         with self._unfocused():
             scopes = page.scroll_scopes(self._width)
         places = [scope.shift(x, y, scale) for scope in scopes]
@@ -790,19 +861,18 @@ class PageSession:
             for group in marked
             for rect, (dx, dy) in group
         ]
-        damage = self._damage
         holds = base is not None and base == self._frame_id
         # What was done to the last frame's pixels: how far they were moved and
         # the device rectangles painted. ``None``: all was painted.
         moved: tuple[int, int] | None = None
         rects: list[tuple[int, int, int, int]] = []
-        previous, self._drawn = self._drawn, None  # until it is drawn whole
         # Numbered before the pixels change: a caller of a frame that fails
         # half way must not be taken to hold it.
         self._frame_id += 1
         with self._unfocused():
             stale: list[tuple[int, int, int, int]] = []
-            if previous is not None and damage is not None:
+            grown_from: tuple[int, int] | None = None
+            if compatible:
                 moved = _movement(previous[0], key)
             if moved is not None and (scopes or previous[2]):
                 found = None
@@ -812,47 +882,80 @@ class PageSession:
                         (previous[3], previous[4]),
                         (places, placed_marks),
                         moved,
-                        (column, line),
+                        (column, line) != previous[5],
+                        (ox, oy),
                         (pixel_width, pixel_height, scale),
                     )
                 if found is None:
                     moved = None
+                    if not extend and size != view:
+                        # Painted whole: only the view.
+                        size, (ox, oy) = view, frame_at(view)
+                        pixel_width, pixel_height = size
+                        left_x, top_y = ox / scale, oy / scale
+                        key = (*size, scale, left_x, top_y, key[5], *shared)
                 else:
                     stale = found
+            drawn = scopes, places, placed_marks, (column, line)
             if moved is None:
                 damage = None
                 backend = RasterBackend(pixel_width, pixel_height)
-                page.paint(backend, x, y, scale=scale, overlay=overlay)
+                page.paint(
+                    backend,
+                    left_x,
+                    top_y,
+                    scale=scale,
+                    overlay=overlay,
+                    view=(x, y),
+                )
                 self._painted = {image: image.shown for image in self._animations}
-                self._drawn = key, backend, scopes, places, placed_marks
+                self._drawn = key, backend, *drawn
             else:
                 backend = previous[1]
+                old = previous[0][:2]
                 dx, dy = moved
-                move_pixels(backend.rgba, pixel_width, pixel_height, dx, dy)
-                rects = _merged(_uncovered(pixel_width, pixel_height, dx, dy) + stale)
+                if old == size:
+                    move_pixels(backend.rgba, pixel_width, pixel_height, dx, dy)
+                else:
+                    grown_from = old
+                    pixels = resized_pixels(backend.rgba, old, size, dx, dy)
+                    backend = RasterBackend(pixel_width, pixel_height)
+                    backend.rgba[:] = pixels
+                rects = _merged(_uncovered(size, old, dx, dy) + stale)
                 for left, top, across, down in rects:
                     strip = Rect(
-                        x + left / scale,
-                        y + top / scale,
+                        left_x + left / scale,
+                        top_y + top / scale,
                         across / scale,
                         down / scale,
                     )
                     page.paint(
                         backend,
-                        x,
-                        y,
+                        left_x,
+                        top_y,
                         scale=scale,
                         overlay=overlay,
                         clip=strip,
                         cull=True,
+                        view=(x, y),
                     )
                 for rect in damage:
-                    page.paint(backend, x, y, scale=scale, overlay=overlay, clip=rect)
-                self._drawn = key, backend, scopes, places, placed_marks
+                    page.paint(
+                        backend,
+                        left_x,
+                        top_y,
+                        scale=scale,
+                        overlay=overlay,
+                        clip=rect,
+                        view=(x, y),
+                    )
+                self._drawn = key, backend, *drawn
                 if len(self._animations):
                     damage = [*damage, *self._repaint_animated()]
                 for rect in damage:
-                    shown = _device_rect(rect, x, y, scale, pixel_width, pixel_height)
+                    shown = _device_rect(
+                        rect, left_x, top_y, scale, pixel_width, pixel_height
+                    )
                     if shown is not None:
                         rects.append(shown)
         for image in self._visible_regions():
@@ -862,7 +965,7 @@ class PageSession:
         if self._caret is not None:
             rect = self._caret[0]
             sx, sy = self._shift_of(self._caret[2])
-            left, top = (rect.x + sx - x) * scale, (rect.y + sy - y) * scale
+            left, top = (rect.x + sx - left_x) * scale, (rect.y + sy - top_y) * scale
             if 0 <= left < pixel_width and -rect.height * scale < top < pixel_height:
                 caret = [
                     round(left),
@@ -874,8 +977,8 @@ class PageSession:
         if damage is not None and moved == (0, 0):
             damaged = [
                 [
-                    math.floor((r.x - x) * scale),
-                    math.floor((r.y - y) * scale),
+                    math.floor((r.x - left_x) * scale),
+                    math.floor((r.y - top_y) * scale),
                     math.ceil(r.width * scale) + 1,
                     math.ceil(r.height * scale) + 1,
                 ]
@@ -896,6 +999,8 @@ class PageSession:
         }
         if scrollbar:
             result["bars"] = list(self._bars)
+        if size != view:
+            result["view"] = [column - ox, line - oy, view_width, view_height]
         if not full_page:
             with self._unfocused():
                 result["canvas"] = list(page.canvas_color(self._width))
@@ -903,8 +1008,9 @@ class PageSession:
                 scopes,
                 places,
                 (x, y),
-                (column, line),
+                (ox, oy),
                 (pixel_width, pixel_height, scale),
+                view,
             )
             if fixed:
                 result["fixed"] = fixed
@@ -915,6 +1021,8 @@ class PageSession:
             and len(rects) <= _MAX_RECTS
             and area <= pixel_width * pixel_height // 2
         ):
+            if grown_from is not None:
+                result["from"] = list(grown_from)
             result["moved"] = list(moved)
             result["rects"] = [list(r) for r in rects]
             stride = pixel_width * 4
@@ -1217,6 +1325,7 @@ class PageSession:
         """Draw again, on the last pixel frame, the images in view whose frame
         is not the one painted. Returns the rectangles drawn."""
         (_, _, scale, x, y, overlay), backend = self._drawn[0][:6], self._drawn[1]
+        column, line = self._drawn[5]
         rects = [
             rect
             for image, found in self._visible_regions().items()
@@ -1234,6 +1343,7 @@ class PageSession:
                     overlay=list(overlay),
                     clip=rect,
                     cull=True,
+                    view=(column / scale, line / scale),
                 )
         for image in self._animations:
             self._painted[image] = image.shown
@@ -2754,11 +2864,11 @@ def _movement(before: tuple, after: tuple) -> tuple[int, int] | None:
     """How far, in device pixels, the frame drawn for ``before`` moves to be
     that for ``after``; ``None`` when only painting all of it will do."""
     width, height, scale, x, y = after[:5]
-    if before[:3] != (width, height, scale) or before[6:] != after[6:]:
+    if before[2] != scale or before[6:] != after[6:]:
         return None
     dx = round(x * scale) - round(before[3] * scale)
     dy = round(y * scale) - round(before[4] * scale)
-    if abs(dx) >= width or abs(dy) >= height:
+    if not (-width < dx < before[0] and -height < dy < before[1]):
         return None
     return dx, dy
 
@@ -2775,6 +2885,7 @@ def _fixed_rects(
     position: tuple[float, float],
     offset: tuple[int, int],
     frame: tuple[int, int, float],
+    view: tuple[int, int],
 ) -> list[list[int]]:
     """The rectangles of the frame that stay in the view as the page scrolls on:
     ``[x, y, width, height, axes]`` in device pixels, ``axes`` 1 for sideways,
@@ -2803,7 +2914,7 @@ def _fixed_rects(
         bottom = min(height, math.ceil(a[3] * scale) + place[1] - offset[1])
         if right <= left or bottom <= top:
             continue
-        if (right - left) * (bottom - top) > width * height // 2:
+        if (right - left) * (bottom - top) > view[0] * view[1] // 2:
             continue
         found.append([left, top, right - left, bottom - top, axes])
     return found[:_MAX_FIXED]
@@ -2830,6 +2941,7 @@ def _left_behind(
     before: tuple[list[tuple[int, int]], list[tuple[Rect, tuple[int, int]]]],
     after: tuple[list[tuple[int, int]], list[tuple[Rect, tuple[int, int]]]],
     moved: tuple[int, int],
+    scrolled: bool,
     offset: tuple[int, int],
     frame: tuple[int, int, float],
 ) -> list[tuple[int, int, int, int]] | None:
@@ -2856,7 +2968,7 @@ def _left_behind(
             found.append((left, top, right - left, bottom - top))
 
     for scope, old, new in zip(scopes, before[0], after[0], strict=True):
-        if old == new and not (scope.background and moved != (0, 0)):
+        if old == new and not (scope.background and scrolled):
             continue
         if scope.area is None:
             return None
@@ -2897,15 +3009,29 @@ def _merged(
 
 
 def _uncovered(
-    width: int, height: int, dx: int, dy: int
+    size: tuple[int, int], old: tuple[int, int], dx: int, dy: int
 ) -> list[tuple[int, int, int, int]]:
-    """The device rectangles that a move by ``(dx, dy)`` leaves to be painted."""
+    """The device rectangles of a frame of ``size`` that moving a frame of
+    ``old`` size by ``(dx, dy)`` leaves to be painted."""
+    width, height = size
+    left, top = max(0, -dx), max(0, -dy)
+    right, bottom = min(width, old[0] - dx), min(height, old[1] - dy)
     found = []
-    if dy:
-        found.append((0, height - dy if dy > 0 else 0, width, abs(dy)))
-    if dx:
-        found.append((width - dx if dx > 0 else 0, 0, abs(dx), height))
+    if top:
+        found.append((0, 0, width, top))
+    if bottom < height:
+        found.append((0, bottom, width, height - bottom))
+    if left:
+        found.append((0, top, left, bottom - top))
+    if right < width:
+        found.append((right, top, width - right, bottom - top))
     return found
+
+
+def _grown(view: int, margin: float, scale: float, length: int) -> int:
+    """How many device pixels a frame has along one axis of a page ``length``
+    long, for a view of ``view`` with ``margin`` CSS pixels more."""
+    return min(view + round(margin * scale), max(view, length))
 
 
 def _device_rect(

@@ -21,7 +21,9 @@ from fastenough.ui.dump import _refuse
 from fastenough.ui.loop import EventLoop
 from fastenough.ui.shells.wayland import _factories
 from fastenough.ui.wayland import BTN_LEFT, Connection, Display, ResizeEdge, _clipboard
+from fastenough.ui.wayland import browser as wayland_browser
 from fastenough.ui.wayland._protocol import INTERFACES
+from fastenough.ui.wayland._scrolling import view_of
 from fastenough.ui.wayland._seat import BTN_MIDDLE, BTN_RIGHT
 from fastenough.ui.wayland._tabs import TABS_HEIGHT
 from fastenough.ui.wayland._window import ToplevelState
@@ -353,7 +355,8 @@ class Slow:
             draw = page.frame_pixels
 
             def frame_pixels(width, height, *rest, **options):
-                self.frames.append((width, height))
+                if not options.get("extend"):  # not the margins, when idle
+                    self.frames.append((width, height))
                 time.sleep(self.delay)
                 return draw(width, height, *rest, **options)
 
@@ -2079,7 +2082,10 @@ def _engine_frame(it: Harness) -> bytes:
     return answer[0]
 
 
-def test_a_scrolled_frame_is_completed_from_the_one_before(harness, form_site):
+def test_a_scrolled_frame_is_completed_from_the_one_before(
+    harness, form_site, monkeypatch
+):
+    monkeypatch.setattr(wayland_browser, "_MARGIN", 0.0)  # frames of the view
     it = harness("form.html")
     it.wait(lambda: it.browser.title == "Form")
     it.settle()
@@ -2164,7 +2170,7 @@ def test_the_page_is_laid_out_beside_the_scroll_bar(harness, form_site):
     it.settle()
     frame = it.browser.page_frame
     assert (frame["width"], frame["bars"]) == (588, [12.0, 0.0])
-    assert it.browser._strips() == [(588, 0, 12, frame["height"])]
+    assert it.browser._strips() == [(588, 0, 12, view_of(frame)[3])]
     page_top = it.browser._page_top()
     # The strip is the bar's, and its outermost pixels are still the edge.
     it.move(590, page_top + 100)
@@ -2513,6 +2519,10 @@ def _grey(it: Harness, x: int, y: int) -> int:
     return it.screen.pixel(MARGIN + x, MARGIN + it.browser._page_top() + y)[0]
 
 
+def _view_height(it: Harness) -> int:
+    return view_of(it.browser.page_frame)[3]
+
+
 def test_a_scroll_is_shown_before_its_frame(harness, striped):
     it = harness("s.html", pages=Slow(0.5))
     it.settle()
@@ -2529,14 +2539,39 @@ def test_a_scroll_is_shown_before_its_frame(harness, striped):
     assert _grey(it, 10, 0) == 240
     assert _grey(it, 10, 29) == 240
     assert _grey(it, 10, 31) == 20 + (53 + 31) // 20
-    # What is not drawn yet is the canvas.
-    height = it.browser.page_frame["height"]
-    assert _grey(it, 300, height - 1) == 255
+    # The frame holds more than the view: real pixels at the bottom.
+    height = _view_height(it)
+    assert _grey(it, 300, height - 1) == 20 + (53 + height - 1) // 20
     assert it.browser.shown_position() == (0.0, 53.0)
     it.settle()
     assert it.browser.page_frame["scroll_y"] == 53
     assert _grey(it, 300, 0) == 22
     assert _grey(it, 300, height - 1) == 20 + (53 + height - 1) // 20
+
+
+def test_what_is_past_the_margins_is_the_canvas_until_drawn(harness, striped):
+    it = harness("s.html", pages=Slow(0.5))
+    it.settle()
+    it.move(300, 100)
+    it.wheel(30)  # further than the margins reach
+    assert it.browser.tab.busy
+    assert _grey(it, 300, _view_height(it) - 1) == 255
+    assert _grey(it, 10, 0) == 240
+    it.settle()
+    assert _grey(it, 300, 100) == 20 + (30 * 53 + 100) // 20
+
+
+def test_margins_are_drawn_when_idle(harness, striped):
+    it = harness("s.html")
+    it.settle()
+    frame = it.browser.page_frame
+    assert frame["height"] > _view_height(it)
+    assert view_of(frame)[1] == 0  # at the top of the page, all below
+    it.move(300, 100)
+    it.wheel(20)
+    it.settle()
+    frame = it.browser.page_frame
+    assert view_of(frame)[1] > 0
 
 
 def test_frames_keep_coming_while_the_user_keeps_scrolling(harness, striped):
@@ -2586,8 +2621,8 @@ def test_a_press_on_what_is_not_drawn_does_nothing(harness, striped):
     it = harness("s.html", pages=Slow(0.5))
     it.settle()
     it.move(300, 100)
-    it.wheel(4)  # 212 px: the bottom of the view is not drawn
-    height = it.browser.page_frame["height"]
+    it.wheel(30)  # past the margins: nothing drawn there
+    height = _view_height(it)
     it.move(300, BAR_HEIGHT + height - 5)
     assert not it.browser._page_drawn()
     it.button(True)
