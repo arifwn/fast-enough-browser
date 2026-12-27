@@ -72,6 +72,8 @@ class Agent:
         self._report_at = sys.maxsize
         self._microtasks: deque[tuple[Job, Any]] = deque()
         self._in_checkpoint = False
+        #: The GlobalSymbolRegistry of ``Symbol.for`` (``sec-symbol.for``).
+        self.symbol_registry: dict[str, Any] = {}
 
     @property
     def trace(self) -> Callable[[list[Any]], object] | None:

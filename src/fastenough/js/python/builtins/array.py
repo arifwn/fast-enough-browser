@@ -263,28 +263,20 @@ def values(this: Any, args: list[Any], new_target: Any) -> Any:
     return ArrayIterator(prototype, conversions.to_object(this))
 
 
-def _iter_result(value: Any, done: bool) -> Any:
-    """``CreateIteratorResultObject``."""
-    result = JSObject(current_realm().intrinsics["%Object.prototype%"])
-    yield operations.create_data_property(result, "value", value)
-    yield operations.create_data_property(result, "done", done)
-    return result
-
-
 def iterator_next(this: Any, args: list[Any], new_target: Any) -> Any:
     """``sec-%arrayiteratorprototype%.next``."""
     if not isinstance(this, ArrayIterator):
         raise throw_type_error("Not an array iterator")
     array = this.iterated
     if array is None:
-        return (yield _iter_result(Undefined, True))
+        return (yield operations.create_iter_result_object(Undefined, True))
     index = this.next_index
     if index >= (yield operations.length_of_array_like(array)):
         this.iterated = None
-        return (yield _iter_result(Undefined, True))
+        return (yield operations.create_iter_result_object(Undefined, True))
     this.next_index = index + 1
     value = yield operations.get(array, str(index))
-    return (yield _iter_result(value, False))
+    return (yield operations.create_iter_result_object(value, False))
 
 
 def iterator_self(this: Any, args: list[Any], new_target: Any) -> Any:

@@ -13,6 +13,7 @@ from typing import Any
 from fastenough.js.api.values import Null, Undefined
 
 from . import comparison, conversions, exotics, functions, objects
+from .completion import JSThrow
 from .descriptors import PropertyDescriptor
 from .errors import throw_range_error, throw_type_error
 from .surrounding import current_realm
@@ -354,6 +355,84 @@ def get_iterator(value: Any) -> Operation:
     if not isinstance(iterator, objects.JSObject):
         raise throw_type_error("Iterator is not an object")
     return IteratorRecord(iterator, (yield get(iterator, "next")))
+
+
+def iterator_next(record: IteratorRecord, value: Any = None) -> Operation:
+    """``IteratorNext`` (``sec-iteratornext``); ``value=None`` passes none.
+
+    A failing ``next`` or a result that is not an object marks the record done.
+    """
+    record.done = True
+    args = [] if value is None else [value]
+    result = yield call(record.next_method, record.iterator, args)
+    if not isinstance(result, objects.JSObject):
+        raise throw_type_error("Iterator result is not an object")
+    record.done = False
+    return result
+
+
+def iterator_complete(result: Any) -> Operation:
+    """``IteratorComplete`` (``sec-iteratorcomplete``)."""
+    return conversions.to_boolean((yield get(result, "done")))
+
+
+def iterator_value(result: Any) -> Operation:
+    """``IteratorValue`` (``sec-iteratorvalue``)."""
+    return get(result, "value")
+
+
+def iterator_step(record: IteratorRecord) -> Operation:
+    """``IteratorStep`` (``sec-iteratorstep``): the result object, or ``None``
+    when the iterator is done.
+    """
+    result = yield iterator_next(record)
+    try:
+        done = yield iterator_complete(result)
+    except JSThrow:
+        record.done = True
+        raise
+    if done:
+        record.done = True
+        return None
+    return result
+
+
+def iterator_close(record: IteratorRecord, thrown: JSThrow | None = None) -> Operation:
+    """``IteratorClose`` (``sec-iteratorclose``).
+
+    ``thrown`` is the throw completion that ends the iteration, or ``None``
+    for a normal one (``break``, ``return``, a destructuring that is done).
+    With a throw, any error from ``return`` is dropped and ``thrown`` is
+    raised; otherwise ``return``'s own error, or a result that is not an
+    object, is raised. A normal close returns ``None``: the caller goes on
+    with its own completion.
+    """
+    iterator = record.iterator
+    try:
+        method = yield get_method(iterator, "return")
+        if method is not Undefined:
+            result = yield call(method, iterator)
+        else:
+            result = None
+    except JSThrow as inner:
+        error: JSThrow | None = inner
+    else:
+        error = None
+    if thrown is not None:
+        raise thrown
+    if error is not None:
+        raise error
+    if result is not None and not isinstance(result, objects.JSObject):
+        raise throw_type_error("Iterator result is not an object")
+    return None
+
+
+def create_iter_result_object(value: Any, done: bool) -> Operation:
+    """``CreateIteratorResultObject`` (``sec-createiterresultobject``)."""
+    result = objects.JSObject(current_realm().intrinsics["%Object.prototype%"])
+    yield create_data_property(result, "value", value)
+    yield create_data_property(result, "done", done)
+    return result
 
 
 def iterator_step_value(record: IteratorRecord) -> Operation:

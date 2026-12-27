@@ -1,0 +1,9 @@
+"""Set objects (``sec-set-objects``)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+def install(realm: Any) -> None:
+    """Nothing yet (round 2 fills it in)."""
