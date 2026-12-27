@@ -33,6 +33,7 @@ from fastenough.js.python.parser import nodes
 from fastenough.js.python.parser.errors import JSSyntaxError
 from fastenough.js.python.parser.lexer import Lexer, Token
 from fastenough.js.python.parser.scopes import Context, PrivateNames, Scope
+from fastenough.js.python.regexp import validate_pattern
 
 __all__ = ["MAX_NESTING_DEPTH", "Parser", "parse_module", "parse_script"]
 
@@ -2159,7 +2160,10 @@ class Parser:
                 self.validate_regexp(token.value, token.flags)
             except Exception as error:  # noqa: BLE001 (the validator's choice)
                 message = error.args[0] if error.args else "invalid pattern"
-                self.error(f"invalid regular expression: {message}", token.start)
+                offset = getattr(error, "offset", None)
+                # The pattern starts after the literal's opening slash.
+                at = token.start if offset is None else token.start + 1 + offset
+                self.error(f"invalid regular expression: {message}", at)
         self.tok = token
         self.advance()
         return self.node(
@@ -2643,11 +2647,13 @@ def parse_script(
     source: str,
     *,
     strict: bool = False,
-    validate_regexp: ValidateRegExp | None = None,
+    validate_regexp: ValidateRegExp | None = validate_pattern,
 ) -> nodes.Program:
     """Parse an engine string as a Script (``sourceType`` ``"script"``).
 
-    Raises :class:`~.errors.JSSyntaxError`.
+    Regular expression literals are checked by ``validate_regexp``, the
+    regexp engine's :func:`validate_pattern` by default; ``None`` checks only
+    their flags. Raises :class:`~.errors.JSSyntaxError`.
     """
     return Parser(
         source, strict=strict, validate_regexp=validate_regexp
@@ -2655,9 +2661,12 @@ def parse_script(
 
 
 def parse_module(
-    source: str, *, validate_regexp: ValidateRegExp | None = None
+    source: str, *, validate_regexp: ValidateRegExp | None = validate_pattern
 ) -> nodes.Program:
-    """Parse an engine string as a Module (``sourceType`` ``"module"``)."""
+    """Parse an engine string as a Module (``sourceType`` ``"module"``).
+
+    ``validate_regexp`` is as for :func:`parse_script`.
+    """
     return Parser(source, module=True, validate_regexp=validate_regexp).parse_program()
 
 

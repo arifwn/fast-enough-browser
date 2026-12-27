@@ -120,11 +120,11 @@ program.to_dict()  # the ESTree JSON form
 - **Input** is an engine string (UTF-16 code units); offsets and columns count code units.
 - **Nodes** (`parser.nodes`) follow ESTree: `__slots__` classes with `type`, `start`, `end` and `loc` (lines from 1, columns from 0). Parentheses leave no node; `node.to_dict(positions=False)` drops the positions. A string literal's value is an engine string, a number a `float`, a BigInt an `int` with its digits in `bigint`, a regular expression `None` with `regex`. `TemplateElement.value["cooked"]` is `None` for an invalid escape in a tagged template.
 - **Errors** are `JSSyntaxError(message, offset, line, column)`.
-- **Regular expressions:** the parser checks the flags; `validate_regexp(pattern, flags)` checks the pattern when given.
+- **Regular expressions:** the parser checks the flags; `validate_regexp(pattern, flags)` checks the pattern, by default the regexp engine's `validate_pattern` (`None` checks the flags only).
 - **Depth:** the parser recurses, so `MAX_NESTING_DEPTH` (100) limits nested expressions, statements, patterns, parameter defaults, computed keys, classes and `new`. A level costs at most 7 Python frames on CPython 3.11, leaving room under the default recursion limit; `sys.setrecursionlimit` is never called. Long chains (`a=b=c`, `x?y:...`, `else if`, operators, labels) are loops. The deepest file in npm's sources reaches 24.
 - **Early errors** are reported while parsing (`parser.py`, with scope and context state in `scopes.py`): strict mode (`with`, legacy octal, `delete identifier`, `eval` and `arguments`, reserved words, duplicate parameters), redeclarations with Annex B.3's exceptions, labels, `break`, `continue`, `return`, `new.target`, `super`, class members and private names, `yield` and `await` in parameters, `arguments` in field initializers and static blocks, module export names, and invalid assignment targets and patterns.
 - **Testing:** `tests/js/python/parser/`, test262-parser-tests in `tests/data/test262-parser-tests/`, and `tools/js_test262_parse.py` over a test262 checkout. `tools/bench_js_parse.py` times it: about 0.3 s per MB to lex and 1 s per MB to parse on npm's sources.
-- **Known gaps:** regular expression patterns are unchecked without `validate_regexp`; identifier characters come from the running Python's `unicodedata`, so Python 3.11 knows an older Unicode; `accessor`, decorators and other proposals after ES2025 are not parsed.
+- **Known gaps:** identifier characters come from the running Python's `unicodedata`, so Python 3.11 knows an older Unicode; `accessor`, decorators and other proposals after ES2025 are not parsed.
 
 ## Security rules
 
@@ -184,7 +184,7 @@ A step is one instruction executed, one backtracking entry popped or one charact
 - Where the text of the specification and browsers differ: `\p{Lu}` is case folded under `vi` like `\p{gc=Lu}`, as V8 does; `\p{sc=Hrkt}` is an empty set, which V8 rejects.
 - Quantifier bounds above 2^53 are all 2^53; which of two bounds is larger is still decided exactly.
 
-## Internal structure (planned)
+## Internal structure (`__main__.py` and `node/` planned)
 
 ```
 fastenough/js/
@@ -192,6 +192,7 @@ fastenough/js/
   __main__.py         python -m fastenough.js (imports js.node lazily)
   api/                Engine, Agent, Realm, values, errors, templates, hooks, limits
   python/             the reference engine
+    engine.py         create_engine: js.api's protocols over the runtime
     parser/           lexer, parser, ESTree-shaped nodes
     interpreter/      the driver loop and evaluation generators
     runtime/          object model, abstract operations, environments, realms
@@ -221,14 +222,19 @@ print(realm.evaluate_script("[1, 2, 3].map(x => x * 2).join(',')"))  # 2,4,6
 
 ## Current state
 
-Not started. The package directory does not exist yet.
+Round 1 of the implementation (2026-12-27) gives the pieces evaluation will stand on, with no evaluation yet:
+
+- `js.python.parser`: the lexer and parser for ES2025 and Annex B, with early errors. It passes every test262 `test/language/` file it runs (23,262, skipping 725 post-ES2025 features, at test262 `3bdf15a6`) and test262-parser-tests apart from its grouped expected failures.
+- `js.python.regexp`: the regular expression engine, compared with Node 26.15.0 on 8,322 `exec` cases.
+- `js.python.runtime`, `js.python.interpreter` and `js.python.builtins`: values, the object model, the abstract operations, realms, the driver loop with its limits, the microtask queue and a first set of built-ins.
+- `js.api`: values, errors, limits, the host hooks as data, the engine protocols and discovery. `realm.evaluate_script` and `compile_module` raise `NotImplementedError` until evaluation exists.
 
 ## Roadmap
 
 1. ADRs 0040, 0041 and 0042 (accepted).
-2. Lexer and parser with ESTree-shaped nodes, tested against test262-parser-tests.
-3. The driver loop, object model and core built-ins, a first `js.api`, `python -m fastenough.js -e`, and the test262 runner with grouped expected failures.
-4. Generators, async functions, promises and the microtask queue, ES modules, the regular expression engine.
+2. Lexer and parser with ESTree-shaped nodes, tested against test262-parser-tests (done).
+3. The driver loop, object model and core built-ins, a first `js.api` (done); evaluation of the AST, `python -m fastenough.js -e`, and the test262 runner with grouped expected failures (next).
+4. Generators, async functions, promises, ES modules, the `RegExp` built-in (the matching engine and the microtask queue are done).
 5. `js.node`, first set of modules, and the first milestone: `semver`, `minimist` and `marked` give the same output as Node.
 6. The API suite (`tests/js/api/`) complete, and an adapter for one native engine prototyped against `js.api` before it is called stable.
 7. `webapi`: the WebIDL parser, templates, the HTML event loop and page scripts in the sandboxed engine process. This needs `sandbox` (ADR 0021) and style and layout invalidation after DOM mutations in `css` and `renderer`.

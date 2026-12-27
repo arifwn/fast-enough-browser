@@ -1,12 +1,5 @@
 # test262-parser-tests (May 2021) cases that currently fail, grouped by cause.
 
-# The regular expression pattern is wrong: needs validate_regexp (the regexp step).
-early/4de83a7417cd30dd.js
-fail/66e383bfd18e66ab.js
-fail/78c215fabdf13bae.js
-fail/bf49ec8d96884562.js
-fail/e4a43066905a597b.js
-
 # Valid since ES2022: class fields.
 fail/98204d734f8c72b3.js
 fail/ef81b93cf9bdb4ec.js
