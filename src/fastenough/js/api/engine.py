@@ -1,0 +1,135 @@
+"""Engines, agents and realms, and how engines are found (ADR 0040)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any, Protocol
+
+from fastenough.utils.progress import ProgressEvent
+
+from .hooks import HostHooks
+from .limits import Limits
+from .values import Object
+
+__all__ = ["Agent", "Engine", "Realm", "available_engines", "get_engine"]
+
+ENTRY_POINT_GROUP = "fastenough.js_engines"
+Progress = Callable[[ProgressEvent], object]
+
+
+class Realm(Protocol):
+    """A global object with its intrinsics and module map."""
+
+    @property
+    def global_object(self) -> Object:
+        """The global object."""
+        ...
+
+    def evaluate_script(
+        self,
+        source: str,
+        *,
+        url: str | None = None,
+        progress: Progress | None = None,
+    ) -> Any:
+        """Parse and run a script, giving the value of its last statement."""
+        ...
+
+    def compile_module(self, source: str, *, url: str | None = None) -> Any:
+        """Parse a module."""
+        ...
+
+    def host_function(
+        self, fn: Callable[..., Any], name: str | None = None, length: int = 0
+    ) -> Object:
+        """A JS function that calls ``fn`` with the arguments as API values.
+
+        ``this`` is not passed on. What ``fn`` returns is the result, ``None``
+        being ``undefined``; see :mod:`fastenough.js.api.errors` for how it
+        throws.
+        """
+        ...
+
+    def call(
+        self,
+        function: Object,
+        this: Any = None,
+        *args: Any,
+        progress: Progress | None = None,
+    ) -> Any:
+        """Call ``function``; like ``function.call`` with progress reports."""
+        ...
+
+
+class Agent(Protocol):
+    """One heap, one microtask queue, one thread of execution at a time."""
+
+    def create_realm(self) -> Realm:
+        """A new realm of this agent."""
+        ...
+
+    def enqueue_microtask(self, callback: Callable[[], Any] | Object) -> None:
+        """Queue a Python callable or a JS function as a microtask."""
+        ...
+
+    def perform_microtask_checkpoint(self, progress: Progress | None = None) -> None:
+        """Run queued microtasks, those they queue too, until none are left.
+
+        An uncaught exception goes to the error reporter and the rest run.
+        """
+        ...
+
+    def interrupt(self) -> None:
+        """Terminate the running script. May be called from any thread."""
+        ...
+
+    def set_error_reporter(
+        self, reporter: Callable[[BaseException], object] | None
+    ) -> None:
+        """Where uncaught exceptions of microtasks and of host functions go;
+        ``None`` for the ``fastenough.js`` logger.
+        """
+        ...
+
+
+class Engine(Protocol):
+    """A JavaScript engine."""
+
+    name: str
+    version: str
+    #: The optional parts it implements, such as ``"intl"``.
+    features: frozenset[str]
+
+    def create_agent(
+        self,
+        *,
+        limits: Limits | None = None,
+        hooks: HostHooks | None = None,
+        can_block: bool = False,
+    ) -> Agent:
+        """A new agent; ``can_block`` is ECMA-262's ``[[CanBlock]]``."""
+        ...
+
+
+def _entry_points() -> dict[str, Any]:
+    # ``importlib.metadata`` is slow to import and only needed here.
+    from importlib.metadata import entry_points
+
+    found: dict[str, Any] = {}
+    for entry_point in entry_points(group=ENTRY_POINT_GROUP):
+        found.setdefault(entry_point.name, entry_point)
+    return found
+
+
+def available_engines() -> list[str]:
+    """The names of the installed engines, sorted."""
+    return sorted(_entry_points())
+
+
+def get_engine(name: str = "python") -> Engine:
+    """Load the engine called ``name``. ``ValueError`` if it is not installed."""
+    try:
+        entry_point = _entry_points()[name]
+    except KeyError:
+        raise ValueError(f"unknown JavaScript engine {name!r}") from None
+    return entry_point.load()()

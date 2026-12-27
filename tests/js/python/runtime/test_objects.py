@@ -10,7 +10,7 @@ from fastenough.js.python.runtime.functions import (
     create_builtin_function,
 )
 from fastenough.js.python.runtime.objects import JSObject
-from fastenough.js.python.runtime.symbols import SPECIES, Symbol
+from fastenough.js.python.runtime.symbols import SPECIES, TO_STRING_TAG, Symbol
 
 D = PropertyDescriptor
 
@@ -410,3 +410,37 @@ def test_globals(realm, run):
     assert run(g.get("globalThis", g)) is g
     assert run(g.get("undefined", g)) is Undefined
     assert not run(g.set("undefined", 1.0, g))
+
+
+def test_to_string_tag(realm, run):
+    object_prototype = realm.intrinsics["%Object.prototype%"]
+    to_string = realm.intrinsics["%Object.prototype.toString%"]
+    obj = new(realm)
+    run(operations.create_data_property(obj, TO_STRING_TAG, "Thing"))
+    assert run(to_string.call(obj, [])) == "[object Thing]"
+    run(obj.set(TO_STRING_TAG, 1.0, obj))  # not a string: ignored
+    assert run(to_string.call(obj, [])) == "[object Object]"
+    array = lengths(realm, run)
+    values = run(operations.get(array, "values"))
+    iterator = run(values.call(array, []))
+    assert run(to_string.call(iterator, [])) == "[object Array Iterator]"
+    assert iterator.prototype.prototype.prototype is object_prototype
+
+
+def test_a_species_constructor_makes_the_result(realm, run):
+    made = []
+
+    def construct(this, args, new_target):
+        made.append(args)
+        return new(realm)
+
+    species_holder = new(realm)
+    species = create_builtin_function(construct, 1, "S", realm=realm, constructor=True)
+    run(operations.create_data_property(species_holder, SPECIES, species))
+    array = lengths(realm, run, 1.0, 2.0)
+    run(operations.create_data_property(array, "constructor", species_holder))
+    identity = function(realm, lambda this, args, new_target: args[0])
+    mapped = run(operations.invoke(array, "map", [identity]))
+    assert made == [[2.0]]
+    assert mapped.builtin_tag == "Object"
+    assert run(mapped.own_property_keys()) == ["0", "1"]

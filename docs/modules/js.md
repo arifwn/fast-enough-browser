@@ -33,7 +33,7 @@ Must not import `dom`, `css`, `webapi`, `renderer` or `ui`.
 
 ## Public API sketch
 
-Illustrative, not final. `js.api` is provisional until an adapter for one native engine has been prototyped against it.
+`js.api` is provisional until an adapter for one native engine has been prototyped against it. Scripts cannot be parsed yet (`evaluate_script` raises `NotImplementedError`), and interface templates and `realm.wrap` are not there yet.
 
 ```python
 from fastenough import js
@@ -43,19 +43,26 @@ engine = js.get_engine("python")
 
 agent = engine.create_agent(limits=js.Limits(steps=10_000_000, call_depth=10_000))
 realm = agent.create_realm()
-realm.evaluate_script("1 + 2")  # -> 3.0
-realm.evaluate_script(source, url="https://example.com/app.js")
 
 
-def log(*args):
-    print(*args)
+def double(value, index, array):
+    return value * 2
 
 
-realm.global_object.set("log", realm.host_function(log))
-realm.evaluate_script('log("hello from js")')
+array = realm.global_object.get("Array")
+numbers = array.get("of").call(None, 1, 2, 3)
+map_ = array.get("prototype").get("map")
+doubled = map_.call(numbers, realm.host_function(double))
+array.get("prototype").get("join").call(doubled, ",")  # -> "2,4,6"
+
+agent.enqueue_microtask(lambda: print("later"))
 agent.perform_microtask_checkpoint()
+```
 
-# Bindings are data: one template per WebIDL interface, built by webapi.
+Once there is a parser, `realm.evaluate_script(source, url=...)` runs source text, and `webapi` declares each WebIDL interface as data:
+
+```python
+# Not implemented yet.
 template = js.InterfaceTemplate(
     "Element",
     parent=node_template,
@@ -65,30 +72,37 @@ template = js.InterfaceTemplate(
 wrapper = realm.wrap(element, template)  # the same JS object every time
 ```
 
-Values: `undefined` is `js.Undefined` (and a Python `None` going in, so a host function that returns nothing returns `undefined`), `null` is `js.Null`, a Number is `float`, a BigInt `js.BigInt`, a string `str` (lone surrogates kept as surrogate code points); symbols and objects are handles valid only in their agent. JS exceptions arrive as `js.ThrownError` with structured stack frames; host functions throw with `js.ThrowError(value)` or `js.TypeError(...)` and the other native error types.
+Values: `undefined` is `js.Undefined` (and a Python `None` going in, so a host function that returns nothing returns `undefined`), `null` is `js.Null`, a Number is `float`, a BigInt `js.BigInt`, a string `str` (lone surrogates kept as surrogate code points); symbols and objects are handles valid only in their agent. JS exceptions arrive as `js.ThrownError` with structured stack frames; host functions throw with `js.ThrowError(value)` or `js.TypeError(...)` and the other native error types, and a `js.ThrownError` they let through is thrown on as the value it was. A script that runs past its step budget, or is interrupted, raises `js.Terminated`.
 
 ## Writing engine code
 
-Anything that may run JS is a generator that yields its requests to the driver loop (ADR 0041): evaluation, every internal method of an object, the conversions (`to_primitive`, `to_string`, `to_number`) and every built-in that takes a callback. Plain functions are for what can never run JS.
+Anything that may run JS is a generator that the driver loop runs (ADR 0041): evaluation, every internal method of an object, the conversions (`to_primitive`, `to_string`, `to_number`) and every built-in that takes a callback. Plain functions are for what can never run JS. The contract in full is the docstring of `js/python/interpreter/driver.py`:
+
+- **A yield is a call.** `value = yield get(o, key)` runs the generator that `get` returns and gives its return value, or throws its exception here. Yield only generators, and never call with `yield from`, which nests on the Python stack. An operation that is one internal method call is a plain function returning that generator (`get` returns `o.get(key, o)`).
+- **Throwing** is the exception `JSThrow`. A JS `catch` or `finally` is `except JSThrow` that records the completion, followed by ordinary code; never a Python `finally`, and never catch `BaseException`. Python `finally` is only for bookkeeping that must run on termination too.
+- **A step** is one resumption of a generator. The budget, `interrupt()`, progress reports and the trace hook are checked there, so every loop that can run long must yield in each turn.
+- **Current realm.** Operations take no realm; `raise throw_type_error("...")` and `to_object` use that of the running execution context.
+
+A built-in is called as `behaviour(this, args, new_target)` with `args` a list (`arg(args, i)` is `undefined` when missing):
 
 ```python
-def array_prototype_map(this, args):
-    o = yield ToObject(this)
-    length = yield LengthOfArrayLike(o)
-    callback = args.get(0)
+def array_map(this, args, new_target):
+    obj = to_object(this)
+    length = yield length_of_array_like(obj)
+    callback = arg(args, 0)
     if not is_callable(callback):
-        raise throw_type_error("callback is not a function")
-    a = yield ArraySpeciesCreate(o, length)
+        raise throw_type_error("Callback is not a function")
+    result = yield array_species_create(obj, length)
     for k in range(length):
-        key = to_string_index(k)
-        if (yield HasProperty(o, key)):
-            value = yield Get(o, key)
-            mapped = yield Call(callback, args.get(1), [value, float(k), o])
-            yield CreateDataPropertyOrThrow(a, key, mapped)
-    return a
+        key = str(k)
+        if (yield has_property(obj, key)):
+            value = yield get(obj, key)
+            mapped = yield call(callback, arg(args, 1), [value, float(k), obj])
+            yield create_data_property_or_throw(result, key, mapped)
+    return result
 ```
 
-Names follow the specification's abstract operations, and each function's docstring names its section id, so `tools/spec_section.py --page https://tc39.es/ecma262/ ID` prints the steps it implements.
+Names follow the specification's abstract operations, and each function's docstring names its section id, so `tools/spec_section.py --page https://tc39.es/ecma262/ ID` prints the steps it implements. A property key is a Python `str` of UTF-16 code units or a `Symbol`, and a property name is never looked up as a Python attribute.
 
 ## Security rules
 

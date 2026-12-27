@@ -14,7 +14,9 @@ from fastenough.js.api.values import BigInt
 from .errors import throw_range_error, throw_type_error
 from .numbers import _DIGITS, WHITESPACE
 
-MAX_BITS = 1 << 24
+#: Every operation on numbers this size takes under a second, on CPython 3.11
+#: too (16 times as many bits made one division take 95 s), so that Stop works.
+MAX_BITS = 1 << 20
 _CHUNK = 3000  # digits, well under Python's limit
 
 

@@ -139,6 +139,16 @@ class Agent:
             return result
         except BaseException as error:
             failure = error
+            stopped = self._abort
+            # A host function may have swallowed the termination, and the
+            # script then thrown: the run was still terminated.
+            if (
+                outermost
+                and stopped not in (None, error)
+                and isinstance(error, Exception)
+            ):
+                failure = stopped
+                raise stopped.with_traceback(None) from None
             raise
         finally:
             del self.contexts[base:]

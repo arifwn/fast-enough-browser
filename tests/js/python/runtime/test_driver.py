@@ -365,6 +365,21 @@ def test_swallowed_termination_in_the_last_step():
         engine.call(engine.function(host))
 
 
+def test_swallowed_termination_before_an_uncaught_throw():
+    engine = Engine(steps=500)
+
+    def host(this, args, new_target):
+        try:
+            engine.run(spin([]))
+        except Terminated:
+            pass
+        raise JSThrow("later")
+
+    with pytest.raises(Terminated):
+        engine.call(engine.function(host))
+    assert engine.is_clean()
+
+
 def job(engine, log, name, then=()):
     def run():
         yield leaf()
