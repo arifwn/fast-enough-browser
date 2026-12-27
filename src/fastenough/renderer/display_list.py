@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias
 
 from fastenough.css import values
 
+from ._scrolling import Anchor
 from .geometry import Edges, Point, Radii, Rect, Size
 from .images import Image
 from .vector import Path, Stroke, Transform
@@ -73,10 +74,12 @@ __all__ = [
     "PopClip",
     "PopGroup",
     "PopPathClip",
+    "PopScrolling",
     "PopTransform",
     "PushClip",
     "PushGroup",
     "PushPathClip",
+    "PushScrolling",
     "PushTransform",
     "TextShadow",
     "channel_byte",
@@ -486,6 +489,24 @@ class PopTransform:
     """End the innermost :class:`PushTransform`."""
 
 
+@dataclass(frozen=True, slots=True)
+class PushScrolling:
+    """What follows, until the matching :class:`PopScrolling`, stays in the view
+    while the page scrolls, as ``anchor`` says (ADR 0050).
+
+    The commands are where they are at scroll 0. ``Page.paint`` moves them for
+    the scroll position and takes the pair out; a backend that is given it
+    draws them where they are, as at scroll 0.
+    """
+
+    anchor: Anchor
+
+
+@dataclass(frozen=True, slots=True)
+class PopScrolling:
+    """End the innermost :class:`PushScrolling`."""
+
+
 DisplayCommand: TypeAlias = (
     FillCanvas
     | FillRect
@@ -506,6 +527,8 @@ DisplayCommand: TypeAlias = (
     | PopGroup
     | PushTransform
     | PopTransform
+    | PushScrolling
+    | PopScrolling
 )
 
 
@@ -611,6 +634,10 @@ def _dump_command(cmd: DisplayCommand) -> str:
         return f"PushTransform matrix({numbers})"
     if isinstance(cmd, PopTransform):
         return "PopTransform"
+    if isinstance(cmd, PushScrolling):
+        return f"PushScrolling {type(cmd.anchor).__name__}"
+    if isinstance(cmd, PopScrolling):
+        return "PopScrolling"
     raise TypeError(f"unknown display list command {type(cmd).__name__}")
 
 

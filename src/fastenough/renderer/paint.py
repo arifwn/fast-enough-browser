@@ -32,7 +32,7 @@ from __future__ import annotations
 import copy
 import math
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from fastenough.css import values
@@ -41,9 +41,11 @@ from fastenough.utils.progress import _stride, _Work
 from ._ellipsis import painted_fragments
 from ._gradient_geometry import GRADIENT_TYPES, resolve_gradient
 from ._marks import MarkList, mark
+from ._scrolling import BackgroundAnchor
 from ._stacking import (
     StackingContext,
     build_stacking_tree,
+    can_transform,
     creates_stacking_context,
     is_stacking_participant,
     is_transformed,
@@ -78,9 +80,11 @@ from .display_list import (
     PopClip,
     PopGroup,
     PopPathClip,
+    PopScrolling,
     PopTransform,
     PushClip,
     PushGroup,
+    PushScrolling,
     PushTransform,
     TextShadow,
     color_to_rgba,
@@ -610,6 +614,12 @@ class _ImageSource:
     resolution: float
     #: Gradients resolved so far, by value and tile size.
     gradients: dict[tuple[int, float, float], Any]
+    #: The viewport at scroll 0, what ``background-attachment: fixed`` is
+    #: positioned in; ``None`` draws it as ``scroll``.
+    viewport: Rect | None = None
+    #: How many transformed boxes are around the box being painted (a list so
+    #: that it can change): under one it is drawn as ``scroll``.
+    transformed: list[Box] = field(default_factory=list)
 
 
 def _resolve_bg_length(val: Any, basis: float) -> float:
@@ -699,7 +709,18 @@ def _emit_background_layers(
 
         origin_kw = origins[i % len(origins)]
         clip_kw = clips[i % len(clips)]
-        if pos_rects is not None:
+        attachments = style["background-attachment"]
+        # Under a transform it is as ``scroll``, as in Chrome, and text that
+        # clips it moves with the box, so it does too.
+        fixed = (
+            image_loader.viewport is not None
+            and attachments[i % len(attachments)] == "fixed"
+            and clip_kw != "text"
+            and not image_loader.transformed
+        )
+        if fixed:
+            pos_area = image_loader.viewport
+        elif pos_rects is not None:
             pos_area = _rect_for_area(
                 pos_rects[0], pos_rects[1], pos_rects[2], origin_kw
             )
@@ -719,6 +740,7 @@ def _emit_background_layers(
             paint_area.width <= 0.0 or paint_area.height <= 0.0
         ):
             continue
+        clipped = paint_area is not None
 
         layer_radii = None
         if radii is not None and paint_area is not None:
@@ -900,6 +922,12 @@ def _emit_background_layers(
             sp_y = 0.0
 
         start = len(commands)
+        if fixed:
+            # The clip moves with the box, the image with the view.
+            if paint_area is not None:
+                commands.append(PushClip(paint_area, layer_radii))
+            commands.append(PushScrolling(BackgroundAnchor(paint_area)))
+            paint_area = layer_radii = None
         if gradient is None:
             tile_img = svg_img if svg_img is not None else img
             assert tile_img is not None
@@ -929,6 +957,10 @@ def _emit_background_layers(
                     radii=layer_radii,
                 )
             )
+        if fixed:
+            commands.append(PopScrolling())
+            if clipped:
+                commands.append(PopClip())
         if clip_kw == "text" and text_mask is not None and not is_canvas:
             _clip_to_text(commands, start, text_mask)
 
@@ -2175,6 +2207,7 @@ def paint_box_tree(
     work: _Work | None = None,
     marks: bool = False,
     control_spans: dict[int, tuple[int, int, Any]] | None = None,
+    viewport: Size | None = None,
 ) -> DisplayList:
     """Paint the laid-out box tree rooted at ``root`` into a :class:`DisplayList`.
 
@@ -2185,7 +2218,9 @@ def paint_box_tree(
     ``marks``, the list also holds the private marks ``renderer.hit`` reads,
     which no backend draws. ``control_spans`` is filled, by the ``id`` of each
     text field's box, with where its text is in the list and what
-    :func:`paint_control_lines` needs to paint it again.
+    :func:`paint_control_lines` needs to paint it again. ``viewport`` is the
+    size of the view, where ``background-attachment: fixed`` images are placed;
+    without it they are drawn as ``scroll``.
     """
     # One pass, so that a <clipPath> with text that many elements refer to is
     # laid out once.
@@ -2200,6 +2235,7 @@ def paint_box_tree(
             work=work,
             marks=marks,
             control_spans=control_spans,
+            viewport=viewport,
         )
 
 
@@ -2232,10 +2268,15 @@ def _paint_box_tree(
     work: _Work | None = None,
     marks: bool = False,
     control_spans: dict[int, tuple[int, int, Any]] | None = None,
+    viewport: Size | None = None,
 ) -> DisplayList:
     """:func:`paint_box_tree` inside its SVG text pass."""
     images = _ImageSource(
-        image_loader or (lambda url, base: None), image_types, resolution, {}
+        image_loader or (lambda url, base: None),
+        image_types,
+        resolution,
+        {},
+        None if viewport is None else Rect(0.0, 0.0, viewport.width, viewport.height),
     )
     # Boxes painted, counted in line: a call for each would cost too much.
     painted = 0
@@ -2592,6 +2633,17 @@ def _paint_box_tree(
                 _pop_clip(commands)
                 continue
 
+            if kind == "pop_transformed":
+                images.transformed.pop()
+                continue
+
+            if kind == "pop_scrolling":
+                if commands[-1].__class__ is PushScrolling:
+                    del commands[-1]  # nothing to move
+                else:
+                    commands.append(PopScrolling())
+                continue
+
             if kind == "pop_path_clip":
                 commands.append(PopPathClip())
                 continue
@@ -2616,6 +2668,11 @@ def _paint_box_tree(
                 matrix = box_matrix(sbox) if is_transformed(sbox) else None
                 if matrix is HIDDEN:
                     continue  # nothing of it, or in it, is seen
+                if matrix is not None or (
+                    has_transform(sbox.style) and can_transform(sbox)
+                ):
+                    images.transformed.append(sbox)
+                    sc_stack.append(("pop_transformed",))
                 own = (
                     []
                     if sc.paint_clip is None
@@ -2635,6 +2692,11 @@ def _paint_box_tree(
                     for cmd in own:
                         _push_clip(commands, cmd)
                     sc_stack.extend((("pop_clip",),) * len(own))
+                # What holds the box in the view is inside the clips around it.
+                anchor = sbox.scroll_anchor
+                if anchor is not None and not escapes:
+                    commands.append(PushScrolling(anchor))
+                    sc_stack.append(("pop_scrolling",))
                 if sc.is_real_sc and 0.0 < sbox.style["opacity"] < 1.0:
                     # Everything of the stacking context is one group.
                     commands.append(PushGroup(float(sbox.style["opacity"])))
@@ -2642,6 +2704,9 @@ def _paint_box_tree(
                 if escapes:
                     for cmd in own:
                         _push_clip(commands, cmd)
+                    if anchor is not None:
+                        commands.append(PushScrolling(anchor))
+                        sc_stack.append(("pop_scrolling",))
                 if matrix is not None:
                     # Inside the group, whose opacity is that of the result.
                     commands.append(PushTransform(matrix))

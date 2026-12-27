@@ -18,6 +18,7 @@ from ._data_url import parse_data_url
 from ._edit import control_boxes, edit_control, field_index_at, field_rects
 from ._sources import ImageSources, corrected_size
 from .backends._page_scale import scale_commands
+from .backends._scrolled import resolve
 from .boxes import BlockBox, Box, InlineBox, ReplacedBox, build_box_tree
 from .display_list import (
     DisplayCommand,
@@ -26,6 +27,7 @@ from .display_list import (
     PopClip,
     PopTransform,
     PushClip,
+    PushScrolling,
     PushTransform,
 )
 from .fonts.bitmap import BitmapFontMeasurer
@@ -504,12 +506,14 @@ class Page:
         "_layouts",
         "_legacy_bitmap_font_sizes",
         "_loader",
+        "_moving",
         "_pending_fonts",
         "_pending_images",
         "_pending_uses",
         "_reporter",
         "_resolvers",
         "_scaled_list",
+        "_scopes",
         "_text_maps",
         "_web_budget",
         "_web_enabled",
@@ -550,7 +554,11 @@ class Page:
             )
         self.color_scheme = color_scheme
         self.animations = Animations() if animations is None else animations
-        self._animation_cache: dict[tuple[str, Any], tuple[DisplayList, Any]] = {}
+        self._animation_cache: dict[tuple[str, Any], tuple] = {}
+        # Of the display list last asked about: whether anything in it stays in
+        # the view, and its scopes.
+        self._moving: tuple[DisplayList, bool] | None = None
+        self._scopes: tuple[DisplayList, list] | None = None
         self.document = document
         self.viewport_width = float(viewport_width)
         self.viewport_height = float(viewport_height)
@@ -807,18 +815,82 @@ class Page:
                 self._report_image_error(url, image.failed)
         return changed
 
-    def image_regions(self, width: float) -> dict[Image, list[Rect | None]]:
-        """Where the display list of ``width`` draws each animated image, in
-        page coordinates (``None``: anywhere)."""
+    def image_regions(
+        self, width: float, scroll: tuple[float, float] = (0.0, 0.0)
+    ) -> dict[Image, list[Rect | None]]:
+        """Where the display list of ``width`` draws each animated image at the
+        scroll position, in page coordinates (``None``: anywhere)."""
         from .backends._animation import image_regions
 
         display_list = self.display_list(width)
+        if not self._moves(display_list):
+            scroll = (0.0, 0.0)
         key = ("regions", float(width))
         found = self._animation_cache.get(key)
-        if found is None or found[0] is not display_list:
-            found = (display_list, image_regions(display_list))
+        if found is None or found[0] is not display_list or found[1] != scroll:
+            found = (display_list, scroll, image_regions(display_list, scroll))
             self._animation_cache[key] = found
+        return found[2]
+
+    def _moves(self, display_list: DisplayList) -> bool:
+        """Whether anything of ``display_list`` stays in the view."""
+        found = self._moving
+        if found is None or found[0] is not display_list:
+            found = self._moving = (
+                display_list,
+                any(type(c) is PushScrolling for c in display_list),
+            )
         return found[1]
+
+    def display_list_at(
+        self, width: float, scroll_x: float, scroll_y: float
+    ) -> DisplayList:
+        """The display list of ``width`` with what stays in the view where it
+        is at the scroll position, as :meth:`paint` draws it."""
+        display_list = self.display_list(width)
+        if not self._moves(display_list):
+            return display_list
+        key = ("at", float(width))
+        found = self._animation_cache.get(key)
+        scroll = (scroll_x, scroll_y)
+        if found is None or found[0] is not display_list or found[1] != scroll:
+            placed = DisplayList(resolve(display_list, scroll_x, scroll_y))
+            found = self._animation_cache[key] = (display_list, scroll, placed)
+        return found[2]
+
+    def scroll_scopes(self, width: float) -> list[Any]:
+        """What the display list of ``width`` keeps in the view: a
+        :class:`~fastenough.renderer.backends._scrolled.Scope` for each pair of
+        scrolling commands, empty for a page that all moves as one."""
+        display_list = self.display_list(width)
+        if not self._moves(display_list):
+            return []
+        found = self._scopes
+        if found is None or found[0] is not display_list:
+            from .backends._scrolled import scopes
+
+            bounds, fonts = self._command_bounds(display_list, width)
+            found = self._scopes = (display_list, scopes(display_list, bounds, fonts))
+        return found[1]
+
+    def _command_bounds(
+        self,
+        display_list: DisplayList,
+        width: float,
+        tick: Callable[[], object] | None = None,
+    ) -> tuple[list, Any]:
+        from .backends._animation import command_bounds
+
+        # With web fonts it is not ``self.measurer``.
+        measurer = self._effective_measurer(width, self.measurer)
+        fonts = (
+            measurer.font_mapping if isinstance(measurer, MatchingMeasurer) else None
+        )
+        bounds = self._bounds
+        if bounds is None or bounds[0] is not display_list:
+            bounds = display_list, command_bounds(display_list, fonts, tick)
+            self._bounds = bounds
+        return bounds[1], fonts
 
     def _scaled(
         self,
@@ -843,29 +915,25 @@ class Page:
         clip: Rect,
         width: float,
         tick: Callable[[], object] | None = None,
+        scroll: tuple[float, float] = (0.0, 0.0),
     ) -> DisplayList:
-        """The commands of ``display_list`` that can draw inside ``clip``."""
-        from .backends._animation import command_bounds, commands_in
+        """The commands of ``display_list`` that can draw inside ``clip`` at
+        the ``scroll`` position."""
+        from .backends._animation import commands_in
 
         key = ("culled", clip)
         found = self._animation_cache.get(key)
-        if found is None or found[0] is not display_list:
+        if found is None or found[0] is not display_list or found[1] != scroll:
             if len(self._animation_cache) >= 256:
                 self._animation_cache.clear()
-            bounds = self._bounds
-            if bounds is None or bounds[0] is not display_list:
-                # With web fonts it is not ``self.measurer``.
-                measurer = self._effective_measurer(width, self.measurer)
-                fonts = (
-                    measurer.font_mapping
-                    if isinstance(measurer, MatchingMeasurer)
-                    else None
-                )
-                bounds = display_list, command_bounds(display_list, fonts, tick)
-                self._bounds = bounds
-            found = (display_list, commands_in(display_list, clip, bounds[1]))
+            bounds = self._command_bounds(display_list, width, tick)[0]
+            found = (
+                display_list,
+                scroll,
+                commands_in(display_list, clip, bounds, scroll),
+            )
             self._animation_cache[key] = found
-        return found[1]
+        return found[2]
 
     def _finish_image(
         self,
@@ -1002,6 +1070,7 @@ class Page:
         self._hit_indexes.clear()
         self._text_maps.clear()
         self._scaled_list = None
+        self._moving = self._scopes = None
         self._control_spans.clear()
         self._animation_cache.clear()
 
@@ -1220,6 +1289,7 @@ class Page:
                 resolution=self.resolver_for_width(w).media.resolution,
                 work=work,
                 control_spans=spans,
+                viewport=Size(w, m.snap_block(self.viewport_height)),
             )
             self._display_lists[cache_key] = dl
             self._control_spans[cache_key] = spans
@@ -1391,6 +1461,7 @@ class Page:
                 resolution=self.resolver_for_width(w).media.resolution,
                 work=work,
                 marks=True,
+                viewport=Size(w, m.snap_block(self.viewport_height)),
             )
             index = self._hit_indexes[cache_key] = HitIndex(root, commands, m)
         return index
@@ -1482,15 +1553,26 @@ class Page:
             raise ValueError(f"scale must be positive, got {scale!r}")
         width = target.width / scale
         dl = self.display_list(width=width)
+        moves = self._moves(dl)
         with _work(self._reporter, "paint", self.url) as work:
             tick = None if work is None else work.tick
+            # What stays in the view is placed for the scroll position drawn,
+            # which is a whole device pixel.
+            scroll = (0.0, 0.0)
+            if moves:
+                scroll = (
+                    round(scroll_x * scale) / scale,
+                    round(scroll_y * scale) / scale,
+                )
             if cull and clip is not None:
-                dl = self._culled(dl, clip, width, tick)
+                dl = self._culled(dl, clip, width, tick, scroll)
             offset = (scroll_x, scroll_y)
             if scale != 1.0:
                 # Drawn in device pixels, from a whole one.
                 offset = (round(scroll_x * scale), round(scroll_y * scale))
                 commands = self._scaled(dl, scale, keep=not (cull and clip), tick=tick)
+                if moves:
+                    commands = resolve(commands, *scroll, scale, tick)
                 dl = DisplayList([*commands, *scale_commands(overlay, scale)])
                 if clip is not None:
                     clip = Rect(
@@ -1499,8 +1581,9 @@ class Page:
                         clip.width * scale,
                         clip.height * scale,
                     )
-            elif overlay:
-                dl = DisplayList([*dl, *overlay])
+            elif moves or overlay:
+                commands = resolve(dl, *scroll, tick=tick) if moves else dl
+                dl = DisplayList([*commands, *overlay])
             if clip is not None:
                 white = (255, 255, 255, 255)
                 dl = DisplayList(

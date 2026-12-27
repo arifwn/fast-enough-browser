@@ -59,7 +59,7 @@ PAGES = {
     ),
     "positions": "<style>body{margin:0;background:#eef url(data:image/gif;base64,"
     + GIF
-    + ") repeat fixed}"
+    + ") repeat}"
     "header{position:sticky;top:0;background:#333;color:#fff}"
     "aside{position:fixed;right:4px;top:40px;background:#f80}"
     "section{overflow:auto;height:60px;border:1px solid}"
@@ -89,6 +89,67 @@ PAGES = {
     + "</table>",
 }
 
+#: Pages with what stays in the view (scroll 2, ADR 0050).
+STAYS = {
+    "header": "<style>body{margin:0;width:420px}header{position:fixed;top:0;left:0;"
+    "right:0;height:22px;background:#334;color:#fff;box-shadow:0 2px 5px #0008}"
+    "aside{position:fixed;bottom:5px;right:5px;border:2px solid;border-radius:8px;"
+    "background:#fd8;opacity:.8}</style><header>a fixed header</header>"
+    "<aside>aside <input value=typed></aside>"
+    + _rows(12, lambda i: f"<p>{i} {WORDS * 2}<a href=#>link</a></p>"),
+    "sticky": "<style>body{margin:4px}h3{position:sticky;top:0;background:#cde;"
+    "margin:3px 0}footer{position:sticky;bottom:0;background:#333;color:#eee}"
+    "</style>"
+    + _rows(5, lambda i: f"<section><h3>Title {i}</h3><p>{WORDS * 4}</p></section>")
+    + "<footer>stuck to the bottom</footer><p>after</p>",
+    "table": "<style>th,td{border:1px solid #777;padding:2px;background:#fff}"
+    "thead th{position:sticky;top:0;background:#abc}"
+    "tbody th{position:sticky;left:0;background:#cba}table{width:520px}</style>"
+    "<p>above</p><table><thead><tr><th>one<th>two<th>three</thead><tbody>"
+    + _rows(40, lambda i: f"<tr><th>row {i}<td>{i * 3}<td>{WORDS[:20]}")
+    + "</tbody></table>"
+    + f"<p>{WORDS * 9}</p>",
+    "row_group": "<style>thead{position:sticky;top:5px;background:#9c9}"
+    "table{border-collapse:collapse;width:200px}td,th{border:2px solid}</style>"
+    "<table><thead><tr><th>head<th>more</thead>"
+    + _rows(30, lambda i: f"<tr><td>{i}<td>cell")
+    + "</table>",
+    "backgrounds": "<style>body{margin:8px}div{height:90px;margin:12px 0;"
+    "border-radius:14px;border:2px solid}"
+    f".a{{background:url(data:image/gif;base64,{GIF}) fixed}}"
+    ".b{background:linear-gradient(45deg,#f00,#00f) fixed}"
+    ".c{background:radial-gradient(circle,#ff0,#060) center/80px 60px no-repeat "
+    "fixed}</style>"
+    + _rows(
+        5, lambda i: "<div class=a></div><div class=b>text</div><div class=c>more</div>"
+    ),
+    "canvas": "<body style='background:linear-gradient(#fff,#88f) fixed'>"
+    + _rows(9, lambda i: f"<p>{WORDS * 2}</p>"),
+    "transformed": "<style>aside{position:fixed;top:30px;left:60px;width:90px;"
+    "background:#9f9;transform:rotate(12deg)}"
+    "div{transform:translate(3px,0);border:1px solid}"
+    "div b{position:fixed;top:4px}</style><aside>turned<br>box</aside>"
+    "<div><b>moves with it</b>"
+    + WORDS
+    + "</div>"
+    + _rows(9, lambda i: f"<p>{WORDS * 2}</p>"),
+    "nested": "<style>.s{position:sticky;top:0;background:#eea;height:120px;"
+    "overflow:visible}.t{position:sticky;top:18px;background:#aee;height:20px}"
+    "nav{position:fixed;top:60px;right:0;height:60px;width:80px;overflow:hidden;"
+    "background:#f9c}nav p{position:sticky;top:0;margin:0}"
+    ".u{position:sticky;top:30px;opacity:.6;background:#c9f}</style><nav><p>in a "
+    "nav</p>text</nav><article style='height:400px'><div class=s>outer"
+    "<div style='height:90px'><div class=t>inner</div></div></div></article>"
+    + _rows(
+        4, lambda i: f"<div><div class=u>see-through {i}</div><p>{WORDS * 4}</p></div>"
+    ),
+    "clipped": "<style>article{overflow:clip;border:3px solid;height:300px}"
+    "h4{position:sticky;top:0;background:#fcc;margin:0}"
+    "main{opacity:.7}main i{position:fixed;top:2px;right:2px;background:#ff0}"
+    "</style><main><i>fixed in a group</i>"
+    + _rows(4, lambda i: f"<article><h4>held {i}</h4><p>{WORDS * 9}</p></article>")
+    + "</main>",
+}
 MOVES = [(0, 40), (0, 40), (0, 3), (0, -17), (0, 131), (25, 0), (-9, 13), (0, 0.4)]
 SCALES = [0.5, 0.67, 0.9, 1.0, 1.25, 1.5, 2.0]
 
@@ -107,15 +168,17 @@ def session(body: str, **options) -> PageSession:
 class Shell:
     """Holds a frame's pixels as a window does."""
 
-    def __init__(self, page: PageSession, scale: float) -> None:
-        self.page, self.scale = page, scale
+    def __init__(
+        self, page: PageSession, scale: float, size: tuple[int, int] = (WIDTH, HEIGHT)
+    ) -> None:
+        self.page, self.scale, self.size = page, scale, size
         self.pixels = bytearray()
         self.id = None
         self.moved = 0
 
     def frame(self, **scroll):
         frame = self.page.frame_pixels(
-            WIDTH, HEIGHT, scale=self.scale, base=self.id, **scroll
+            *self.size, scale=self.scale, base=self.id, **scroll
         )
         if "moved" in frame:
             apply_moved(self.pixels, frame)
@@ -139,7 +202,7 @@ class Shell:
         self.frame()
         held, drawn = bytes(self.pixels), self.page._drawn
         self.page._drawn = None
-        fresh = self.page.frame_pixels(WIDTH, HEIGHT, scale=self.scale)
+        fresh = self.page.frame_pixels(*self.size, scale=self.scale)
         self.id = fresh["id"]
         where = _first_difference(held, fresh["rgba"], fresh["width"])
         assert where is None, f"{note} {(dx, dy)} at {where}"
@@ -296,3 +359,56 @@ def test_move_pixels(dx, dy):
             at = ((y + dy) * width + x + dx) if inside else y * width + x
             assert pixels[(y * width + x) * 4 :][:4] == old[at * 4 :][:4]
     assert len(pixels) == len(old)
+
+
+#: A view large enough that what stays is less than half of it.
+LARGE = 400, 320
+#: These have so much that stays that all is painted.
+WHOLE = {"canvas", "backgrounds"}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("scale", SCALES)
+@pytest.mark.parametrize("name", list(STAYS))
+def test_scrolling_past_what_stays(name, scale):
+    """Forth and back over the page."""
+    shell = Shell(session(STAYS[name]), scale, LARGE)
+    shell.frame()
+    for step, dy in enumerate([1, 11, 23, 3, 37, 61, 89, 144, -55, -7, 200, -301]):
+        shell.scroll(0, dy, f"{name} step {step}")
+    for step, dx in enumerate([7, 30, -12]):
+        shell.scroll(dx, 5, f"{name} across {step}")
+    assert shell.moved or name in WHOLE
+
+
+@pytest.mark.parametrize("name", [name for name in STAYS if name not in WHOLE])
+def test_only_parts_are_sent_past_what_stays(name):
+    shell = Shell(session(STAYS[name]), 1.0, LARGE)
+    shell.frame(scroll_y=40)
+    shell.page.scroll_by(0, 6)
+    frame = shell.frame()
+    assert "moved" in frame
+    assert len(frame["rgba"]) <= len(shell.pixels) // 2
+    shell.check(name)
+
+
+def test_an_engine_process_scrolls_past_what_stays():
+    pages = SandboxPages()
+    try:
+        if not pages.report().sufficient:
+            pytest.skip("no sufficient lock here")
+        html = f"<!doctype html><title>t</title>{STAYS['table']}".encode()
+        headers = [("Content-Type", "text/html; charset=utf-8")]
+        page = pages("about:t", 200, headers, [html], lambda _url: None)
+        shell = Shell(page, 2.0)
+        shell.frame()
+        page.scroll_by(0, 31)
+        assert "moved" in shell.frame()
+        here = session(STAYS["table"])
+        here.scroll_by(0, 31)
+        assert (
+            bytes(shell.pixels) == here.frame_pixels(WIDTH, HEIGHT, scale=2.0)["rgba"]
+        )
+        page.close()
+    finally:
+        pages.close()

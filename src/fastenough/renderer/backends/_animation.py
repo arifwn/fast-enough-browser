@@ -29,6 +29,7 @@ from ..fonts.truetype import VectorFont
 from ..geometry import Rect
 from ..images import AnimatedImage, Image
 from ..vector import Transform
+from ._scrolled import with_shifts
 from .raster import _command_bounds
 
 __all__ = ["command_bounds", "commands_in", "image_regions"]
@@ -66,12 +67,14 @@ def _mapped(matrix: Transform, rect: Rect) -> Rect:
     return Rect(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
 
 
-def image_regions(display_list: DisplayList) -> dict[Image, list[Rect | None]]:
-    """The page rectangles where each :class:`AnimatedImage` is drawn
-    (``None``: a background that may be anywhere)."""
+def image_regions(
+    display_list: DisplayList, scroll: tuple[float, float] = (0.0, 0.0)
+) -> dict[Image, list[Rect | None]]:
+    """The page rectangles where each :class:`AnimatedImage` is drawn at the
+    scroll position (``None``: a background that may be anywhere)."""
     found: dict[Image, list[Rect | None]] = {}
     matrices: list[Transform] = []
-    for command in display_list:
+    for command, (dx, dy) in with_shifts(display_list, *scroll):
         kind = type(command)
         if kind is PushTransform:
             matrices.append(
@@ -98,6 +101,8 @@ def image_regions(display_list: DisplayList) -> dict[Image, list[Rect | None]]:
                 rect = command.clip_rect
             if rect is not None and matrices:
                 rect = _mapped(matrices[-1], rect)
+            if rect is not None and (dx or dy):
+                rect = Rect(rect.x + dx, rect.y + dy, rect.width, rect.height)
             found.setdefault(command.image, []).append(rect)
     return found
 
@@ -123,17 +128,21 @@ def commands_in(
     display_list: DisplayList,
     clip: Rect,
     bounds: list[tuple[float, float, float, float] | None],
+    scroll: tuple[float, float] = (0.0, 0.0),
 ) -> DisplayList:
     """``display_list`` without the commands that cannot draw inside ``clip``.
 
     Whatever is under a transform is kept: its bounds are not in page
-    coordinates.
+    coordinates. ``clip`` is where things are at the ``scroll`` position, and
+    the scrolling pairs are kept for ``resolve``.
     """
     kept: list = []
     # Where each open scope begins in ``kept``, and whether it is a transform.
     scopes: list[tuple[int, bool]] = []
     turned = 0
-    for command, box in zip(display_list, bounds, strict=True):
+    for (command, (dx, dy)), box in zip(
+        with_shifts(display_list, *scroll), bounds, strict=True
+    ):
         kind = type(command)
         if kind in _PUSH:
             scopes.append((len(kept), kind is PushTransform))
@@ -150,10 +159,10 @@ def commands_in(
             not turned
             and box is not None
             and (
-                box[0] >= clip.right
-                or box[2] <= clip.x
-                or box[1] >= clip.bottom
-                or box[3] <= clip.y
+                box[0] + dx >= clip.right
+                or box[2] + dx <= clip.x
+                or box[1] + dy >= clip.bottom
+                or box[3] + dy <= clip.y
             )
         ):
             continue

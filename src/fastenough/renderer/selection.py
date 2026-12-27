@@ -134,6 +134,27 @@ class TextMap:
     def __bool__(self) -> bool:
         return bool(self._pieces)
 
+    def at_scroll(self, index: HitIndex) -> TextMap:
+        """This text where ``index`` (a :meth:`HitIndex.at` of the one the map
+        was built on) has it."""
+        if index is self._index:
+            return self
+        view = object.__new__(TextMap)
+        view.__dict__.update(self.__dict__)
+        view._index = index
+        view._pieces = [
+            _Piece(
+                p.node,
+                p.ordinal,
+                p.fragment,
+                p.offsets,
+                index._by_fragment[id(p.fragment)],
+            )
+            for p in self._pieces
+        ]
+        view._by_top, view._tallest, view._lines = None, 0.0, None
+        return view
+
     # The document
 
     def _may_select(self, element: Any) -> bool:
@@ -593,7 +614,13 @@ class TextMap:
                 if rect is None:
                     continue
             if rect.width > 0 and rect.height > 0:
-                found.append((rect, piece.node.parent_element, piece.fragment.baseline))
+                found.append(
+                    (
+                        rect,
+                        piece.node.parent_element,
+                        piece.fragment.baseline + piece.entry.shift[1],
+                    )
+                )
         return found
 
 

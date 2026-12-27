@@ -8,6 +8,7 @@ from typing import Any
 
 from fastenough.css import values
 
+from .._scrolling import VIEWPORT, StickyAnchor
 from .._transforms import has_transform
 from ..boxes import (
     BlockBox,
@@ -28,6 +29,7 @@ __all__ = ["ClipRect", "clip_reference", "layout_positioned_tree", "overflow_cli
 ClipRect = tuple[float | None, float | None, float | None, float | None]
 
 _SCROLLABLE_OVERFLOWS = frozenset({"hidden", "scroll", "auto"})
+_TABLE_PARTS = frozenset({"row-group", "header-group", "footer-group", "row", "cell"})
 
 
 def _resolve_length_pct(val: Any, basis: float | None) -> float | None:
@@ -168,57 +170,37 @@ def _relative_offset(
     return dx, dy
 
 
-def _sticky_offset(
+def _sticky_anchor(
     box: Box,
-    cb_rect: Rect,
-    view_rect: Rect,
+    block: Rect,
+    view: Rect,
     measurer: TextMeasurer,
-) -> tuple[float, float]:
-    """Compute CSS Position 3 sticky offset at scroll position 0."""
+) -> StickyAnchor | None:
+    """What a sticky box is held by, ``None`` when all its insets are ``auto``."""
     style = box.style
-    bb = box.border_box
-    dx = 0.0
-    dy = 0.0
 
-    raw_top = style["top"]
-    raw_bottom = style["bottom"]
-    if raw_top != "auto":
-        top_v = _resolve_length_pct(raw_top, view_rect.height)
-        if top_v is not None:
-            top_px = measurer.snap_block(top_v)
-            need = (view_rect.y + top_px) - bb.y
-            if need > 0.0:
-                room = max(0.0, cb_rect.bottom - bb.bottom)
-                dy = min(need, room)
-    elif raw_bottom != "auto":
-        bot_v = _resolve_length_pct(raw_bottom, view_rect.height)
-        if bot_v is not None:
-            bot_px = measurer.snap_block(bot_v)
-            need = bb.bottom - (view_rect.bottom - bot_px)
-            if need > 0.0:
-                room = max(0.0, bb.y - cb_rect.y)
-                dy = -min(need, room)
+    def inset(name: str, basis: float, snap: Callable[[float], float]) -> float | None:
+        raw = style[name]
+        if raw == "auto":
+            return None
+        value = _resolve_length_pct(raw, basis)
+        return None if value is None else snap(value)
 
-    raw_left = style["left"]
-    raw_right = style["right"]
-    if raw_left != "auto":
-        left_v = _resolve_length_pct(raw_left, view_rect.width)
-        if left_v is not None:
-            left_px = measurer.snap_inline(left_v)
-            need = (view_rect.x + left_px) - bb.x
-            if need > 0.0:
-                room = max(0.0, cb_rect.right - bb.right)
-                dx = min(need, room)
-    elif raw_right != "auto":
-        right_v = _resolve_length_pct(raw_right, view_rect.width)
-        if right_v is not None:
-            right_px = measurer.snap_inline(right_v)
-            need = bb.right - (view_rect.right - right_px)
-            if need > 0.0:
-                room = max(0.0, bb.x - cb_rect.x)
-                dx = -min(need, room)
-
-    return dx, dy
+    top = inset("top", view.height, measurer.snap_block)
+    bottom = inset("bottom", view.height, measurer.snap_block)
+    left = inset("left", view.width, measurer.snap_inline)
+    right = inset("right", view.width, measurer.snap_inline)
+    if top is None and bottom is None and left is None and right is None:
+        return None
+    margin = box.margin
+    if margin.top or margin.right or margin.bottom or margin.left:
+        block = Rect(
+            block.x + margin.left,
+            block.y + margin.top,
+            max(0.0, block.width - margin.left - margin.right),
+            max(0.0, block.height - margin.top - margin.bottom),
+        )
+    return StickyAnchor(box.border_box, block, view, top, right, bottom, left)
 
 
 def _shift_box_geometry(
@@ -811,6 +793,9 @@ def layout_positioned_tree(
         return
 
     inline_cb_rects: dict[int, Rect] = {}
+    #: A table's content box, by the ``id`` of its row groups, rows and cells:
+    #: it is what holds them when they are sticky.
+    table_blocks: dict[int, Rect] = {}
     ib_extra_offsets: dict[int, tuple[float, float]] = {}
 
     # work_queue entries: (subtree_root, acc_dx, acc_dy, abs_cb, abs_dir, abs_clip, fixed_cb, fixed_clip, sticky_view, parent_block_cb)
@@ -1022,7 +1007,19 @@ def layout_positioned_tree(
                             box.style, cb_w, cb_h, abs_dir, measurer
                         )
                     elif pos == "sticky":
-                        odx, ody = _sticky_offset(box, parent_cb, sticky_view, measurer)
+                        anchor = _sticky_anchor(
+                            box,
+                            table_blocks.get(id(box), parent_cb),
+                            sticky_view,
+                            measurer,
+                        )
+                        if anchor is not None:
+                            # The view at scroll 0 is where it starts.
+                            odx, ody = anchor.offset(0.0, 0.0)
+                            # Only the viewport scrolls, and only what is not
+                            # transformed is moved with it.
+                            if sticky_view is icb_rect and fixed_cb is icb_rect:
+                                box.scroll_anchor = anchor
                 elif is_doc_root and pos == "relative":
                     odx, ody = _relative_offset(
                         box.style,
@@ -1054,6 +1051,13 @@ def layout_positioned_tree(
 
                 if isinstance(box, ReplacedBox):
                     continue
+
+                if box.table_role == "table" or id(box) in table_blocks:
+                    block = table_blocks.get(id(box), box.content_box)
+                    if box.table_role != "cell":
+                        for child in box.children:
+                            if getattr(child, "table_role", None) in _TABLE_PARTS:
+                                table_blocks[id(child)] = block
 
                 # What a transformed box clips is in its own coordinates, and
                 # the clips around it stay around its transform.
@@ -1127,6 +1131,8 @@ def layout_positioned_tree(
             abs_queue.popleft()
         )
         abox.paint_clip = p_clip
+        if abox.style["position"] == "fixed" and f_cb is icb_rect:
+            abox.scroll_anchor = VIEWPORT
         if (
             flex_parent is not None
             and flex_parent.is_grid

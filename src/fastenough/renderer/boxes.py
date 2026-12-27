@@ -371,6 +371,7 @@ class Box:
         "margin",
         "padding",
         "paint_clip",
+        "scroll_anchor",
         "style",
     )
 
@@ -408,6 +409,9 @@ class Box:
         self.paint_clip: (
             tuple[float | None, float | None, float | None, float | None] | None
         ) = None
+        #: What holds the box in the view while the page scrolls
+        #: (:mod:`~fastenough.renderer._scrolling`), set by positioning.
+        self.scroll_anchor: Any = None
         self.block_align: str | None = None
 
     @property

@@ -8,7 +8,7 @@ layout or painting.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -255,6 +255,7 @@ class TextGrid:
         "control_areas",
         "images",
         "rows",
+        "scrolled",
         "truncated",
         "width",
     )
@@ -287,6 +288,9 @@ class TextGrid:
         self.control_areas: dict[int, tuple[int, int, int, int, int, int]] = {}
         # The animated images drawn as cells, filled by ``TextBackend``.
         self.animated: list[AnimatedCells] = []
+        # ``TextBackend.render(detach=True)``: the grid at a scroll position,
+        # ``None`` when nothing in it stays in the view.
+        self.scrolled: Callable[[float, float, int, int], TextGrid] | None = None
 
     def cell_data(self, row: int, column: int) -> list[Any]:
         """One cell as :meth:`to_data` gives it."""

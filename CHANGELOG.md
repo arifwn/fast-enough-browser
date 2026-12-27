@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A scroll bar in the Wayland window,** which can be dragged.
 - **A right-click menu in the Wayland window** (also the Menu key and Shift+F10): open a link or image in a new tab, save it, copy its address or a link's text; cut, copy, paste and select all; back, forward, reload (ADR 0048). `PageSession.context_at` and `context_url`, `Navigator.refusal`, `Page.image_source`.
 - **The same menu in the terminal browser,** on a right click, `c` or Shift+F10.
+- **`position: fixed` and `sticky` boxes and `background-attachment: fixed` stay in the view while scrolling** (ADR 0050), in the window, the terminal and `Page.paint`, without a new layout. Links, find, the caret and the selection follow them.
 
 ### Changed
 

@@ -83,3 +83,7 @@ that painting a strip does not look at the whole page's text. Every new command
 kind has to be drawn the same whatever part of the frame is painted;
 `tests/driver/test_scroll.py` compares moved frames with whole paints byte for
 byte.
+
+Fixed and sticky boxes and fixed backgrounds stay in the view since
+[ADR 0050](0050-fixed-and-sticky-while-scrolling.md), which says how the moved
+frame paints them again.

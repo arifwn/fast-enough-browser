@@ -20,12 +20,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from fastenough import dom
 
 from ._marks import Mark
+from ._scrolling import VIEWPORT, Anchor, chain_shift
 from .boxes import BlockBox, Box, InlineBox, TextBox
 from .display_list import (
     DisplayCommand,
@@ -33,8 +34,10 @@ from .display_list import (
     DrawBorder,
     FillRect,
     PopClip,
+    PopScrolling,
     PopTransform,
     PushClip,
+    PushScrolling,
     PushTransform,
 )
 from .fonts.metrics import TextMeasurer
@@ -74,10 +77,15 @@ class HitResult:
 @dataclass(frozen=True, slots=True)
 class TextMatch:
     """One occurrence of a searched string: where it is drawn, and the element
-    that holds its first character."""
+    that holds its first character. ``shifts`` says for each rectangle how far
+    scrolling has moved it from its place in the page, ``(0, 0)`` for what
+    moves with the page."""
 
     rects: tuple[Rect, ...]
     element: Any
+    shifts: tuple[tuple[float, float], ...] = field(default=(), compare=False)
+    # The entry and the rectangle in its coordinates of each of ``rects``.
+    places: tuple[tuple[int, Rect], ...] = field(default=(), compare=False, repr=False)
 
 
 def _invert(matrix: Transform) -> Transform | None:
@@ -113,16 +121,35 @@ def _intersect(a: Rect, b: Rect) -> Rect | None:
     return Rect(x0, y0, x1 - x0, y1 - y0) if x1 > x0 and y1 > y0 else None
 
 
+#: A clip: its rectangle, the matrix around it and that one inverted, and the
+#: scroll anchors it is inside.
+_Clip = tuple[Rect, Transform | None, Transform | None, tuple[Anchor, ...]]
+
+
 class _Entry:
-    __slots__ = ("box", "clips", "fragment", "inverse", "matrix", "rect")
+    __slots__ = (
+        "box",
+        "chain",
+        "clips",
+        "fragment",
+        "inverse",
+        "matrix",
+        "rect",
+        "shift",
+    )
 
     def __init__(
         self,
         mark: Mark,
         matrix: Transform | None,
         inverse: Transform | None,
-        clips: tuple[tuple[Rect, Transform | None, Transform | None], ...],
+        clips: tuple[_Clip, ...],
+        chain: tuple[Anchor, ...] = (),
     ) -> None:
+        # The anchors that hold the entry in the view, and how far they have
+        # moved it.
+        self.chain = chain
+        self.shift = (0.0, 0.0)
         self.box = mark.box
         self.rect = mark.rect
         self.fragment = mark.fragment
@@ -132,7 +159,7 @@ class _Entry:
 
     def contains(self, x: float, y: float) -> tuple[float, float] | None:
         """The point in the entry's own coordinates if it is on the entry."""
-        for rect, inverse, _ in self.clips:
+        for rect, inverse, _, _ in self.clips:
             cx, cy = (x, y) if inverse is None else inverse.apply(x, y)
             if not (rect.x <= cx < rect.right and rect.y <= cy < rect.bottom):
                 return None
@@ -146,7 +173,7 @@ class _Entry:
     def page_rect(self, rect: Rect) -> Rect | None:
         """``rect`` (in the entry's coordinates) as drawn, clipped."""
         result: Rect | None = _bounds(self.matrix, rect)
-        for clip, _, matrix in self.clips:
+        for clip, _, matrix, _ in self.clips:
             if result is None:
                 return None
             result = _intersect(result, _bounds(matrix, clip))
@@ -157,17 +184,18 @@ def _entries(commands: DisplayList) -> list[_Entry]:
     entries: list[_Entry] = []
     # (matrix, inverse) stack, and (clip rect, inverse, matrix) stack.
     transforms: list[tuple[Transform | None, Transform | None]] = [(None, None)]
-    clips: tuple[tuple[Rect, Transform | None, Transform | None], ...] = ()
-    saved: list[tuple[tuple[Rect, Transform | None, Transform | None], ...]] = []
+    clips: tuple[_Clip, ...] = ()
+    saved: list[tuple[_Clip, ...]] = []
+    chain: tuple[Anchor, ...] = ()
     for command in commands:
         kind = command.__class__
         if kind is Mark:
             matrix, inverse = transforms[-1]
-            entries.append(_Entry(command, matrix, inverse, clips))  # type: ignore[arg-type]
+            entries.append(_Entry(command, matrix, inverse, clips, chain))  # type: ignore[arg-type]
         elif kind is PushClip:
             matrix, inverse = transforms[-1]
             saved.append(clips)
-            clips = (*clips, (command.rect, inverse, matrix))  # type: ignore[union-attr]
+            clips = (*clips, (command.rect, inverse, matrix, chain))  # type: ignore[union-attr]
         elif kind is PopClip:
             clips = saved.pop()
         elif kind is PushTransform:
@@ -178,7 +206,22 @@ def _entries(commands: DisplayList) -> list[_Entry]:
             transforms.append((matrix, inverse))
         elif kind is PopTransform:
             transforms.pop()
+        elif kind is PushScrolling:
+            chain = (*chain, command.anchor)  # type: ignore[union-attr]
+        elif kind is PopScrolling:
+            chain = chain[:-1]
     return entries
+
+
+def _moved(
+    matrix: Transform | None, shift: tuple[float, float]
+) -> tuple[Transform | None, Transform | None]:
+    """``matrix`` and then ``shift``, and the inverse of that."""
+    if shift == (0.0, 0.0):
+        return matrix, None if matrix is None else _invert(matrix)
+    move = Transform.translate(*shift)
+    matrix = move if matrix is None else move @ matrix
+    return matrix, _invert(matrix)
 
 
 def _is_link(element: Any) -> bool:
@@ -299,7 +342,17 @@ def _fold(text: str) -> str:
 class HitIndex:
     """The painted boxes and text of one layout of a page."""
 
-    __slots__ = ("_by_fragment", "_entries", "_measurer", "_offsets", "_root")
+    __slots__ = (
+        "_by_fragment",
+        "_entries",
+        "_measurer",
+        "_moving",
+        "_offsets",
+        "_positions",
+        "_root",
+        "_view",
+        "scroll",
+    )
 
     def __init__(
         self, root: BlockBox, commands: DisplayList, measurer: TextMeasurer
@@ -313,6 +366,130 @@ class HitIndex:
             if entry.fragment is not None
         }
         self._offsets: dict[int, list[int]] | None = None
+        self._positions: dict[int, int] | None = None
+        #: The scroll position the boxes are placed for.
+        self.scroll = (0.0, 0.0)
+        # The entries that scrolling can move, and the last index :meth:`at`
+        # made.
+        self._moving = [
+            number
+            for number, entry in enumerate(self._entries)
+            if entry.chain or any(clip[3] for clip in entry.clips)
+        ]
+        self._view: HitIndex | None = None
+
+    @property
+    def moves(self) -> bool:
+        """Whether anything here stays in the view while the page scrolls."""
+        return bool(self._moving)
+
+    def at(self, scroll_x: float, scroll_y: float) -> HitIndex:
+        """The same boxes where they are at a scroll position: fixed and
+        sticky ones in their places then, the rest where they were. The
+        coordinates stay those of the page."""
+        scroll = (scroll_x, scroll_y)
+        if not self._moving or scroll == self.scroll:
+            return self
+        view = self._view
+        if view is None or view.scroll != scroll:
+            self._fragment_offsets()
+            view = self._view = object.__new__(HitIndex)
+            view._root = self._root
+            view._measurer = self._measurer
+            view._offsets = self._offsets
+            view._moving = self._moving
+            view._view = view._positions = None
+            view.scroll = scroll
+            entries = view._entries = list(self._entries)
+            by_fragment = view._by_fragment = dict(self._by_fragment)
+            shifts: dict[tuple[Anchor, ...], tuple[float, float]] = {(): (0.0, 0.0)}
+
+            def shift_of(chain: tuple[Anchor, ...]) -> tuple[float, float]:
+                found = shifts.get(chain)
+                if found is None:
+                    x, y = chain_shift(chain, *scroll)
+                    measurer = self._measurer
+                    found = shifts[chain] = (
+                        measurer.snap_inline(x),
+                        measurer.snap_block(y),
+                    )
+                return found
+
+            for number in self._moving:
+                entry = self._entries[number]
+                moved = object.__new__(_Entry)
+                moved.box, moved.rect = entry.box, entry.rect
+                moved.fragment, moved.chain = entry.fragment, entry.chain
+                moved.shift = shift_of(entry.chain)
+                moved.matrix, moved.inverse = _moved(entry.matrix, moved.shift)
+                clips = []
+                for rect, inverse, matrix, chain in entry.clips:
+                    if chain:
+                        matrix, inverse = _moved(matrix, shift_of(chain))
+                    clips.append((rect, inverse, matrix, chain))
+                moved.clips = tuple(clips)
+                entries[number] = moved
+                if moved.fragment is not None:
+                    by_fragment[id(moved.fragment)] = moved
+        return view
+
+    def shift_of(self, element: Any) -> tuple[float, float]:
+        """How far scrolling has moved ``element`` from its place in the page."""
+        if self._moving:
+            for entry in self._entries:
+                if _element_of(entry.box) is element:
+                    return entry.shift
+        return 0.0, 0.0
+
+    def is_fixed(self, element: Any) -> bool:
+        """Whether ``element`` is in a ``position: fixed`` box, which no scroll
+        brings into view."""
+        if self._moving:
+            for entry in self._entries:
+                if _element_of(entry.box) is element:
+                    return VIEWPORT in entry.chain
+        return False
+
+    def match_is_fixed(self, match: TextMatch) -> bool:
+        """:meth:`is_fixed` for a match found on this index."""
+        return bool(self._moving) and any(
+            VIEWPORT in self._entries[number].chain for number, _ in match.places
+        )
+
+    def moved_rects_of(self, element: Any) -> list[tuple[Rect, tuple[float, float]]]:
+        """:meth:`rects_of` with each rectangle's shift."""
+        found = []
+        for entry in self._entries:
+            if entry.fragment is None and entry.box.element is element:
+                rect = entry.page_rect(entry.rect)
+                if rect is not None:
+                    found.append((rect, entry.shift))
+        if found:
+            return found
+        # No box of its own (``display: contents``): what its content covers.
+        for entry in self._entries:
+            node = _element_of(entry.box)
+            while node is not None and node is not element:
+                node = node.parent_element
+            if node is element:
+                rect = entry.page_rect(entry.rect)
+                if rect is not None:
+                    found.append((rect, entry.shift))
+        return found
+
+    def placed(self, match: TextMatch) -> TextMatch:
+        """``match``, found on any view of this layout, where it is on this
+        one."""
+        if not self._moving:
+            return match
+        rects, shifts = [], []
+        for number, local in match.places:
+            entry = self._entries[number]
+            rect = entry.page_rect(local)
+            if rect is not None:
+                rects.append(rect)
+                shifts.append(entry.shift)
+        return TextMatch(tuple(rects), match.element, tuple(shifts), match.places)
 
     def _fragment_offsets(self) -> dict[int, list[int]]:
         """For each text fragment, the DOM offset of each of its characters."""
@@ -389,24 +566,7 @@ class HitIndex:
 
     def rects_of(self, element: Any) -> list[Rect]:
         """The border boxes ``element`` is drawn as, one per line for an inline."""
-        rects = []
-        for entry in self._entries:
-            if entry.fragment is None and entry.box.element is element:
-                rect = entry.page_rect(entry.rect)
-                if rect is not None:
-                    rects.append(rect)
-        if rects:
-            return rects
-        # No box of its own (``display: contents``): what its content covers.
-        for entry in self._entries:
-            node = _element_of(entry.box)
-            while node is not None and node is not element:
-                node = node.parent_element
-            if node is element:
-                rect = entry.page_rect(entry.rect)
-                if rect is not None:
-                    rects.append(rect)
-        return rects
+        return [rect for rect, _ in self.moved_rects_of(element)]
 
     def _search_runs(self) -> Iterator[tuple[str, list[tuple[Any, int] | None]]]:
         """Each block's visible text, and the (fragment, index) of each character."""
@@ -474,19 +634,32 @@ class HitIndex:
                 fragment, index = source
                 span = spans.setdefault(id(fragment), [fragment, index, index])
                 span[2] = index
-        rects = []
+        rects: list[Rect] = []
+        shifts = []
+        places = []
         element = None
+        numbers = self._numbers()
         for key, (fragment, first, last) in spans.items():
             entry = self._by_fragment[key]
             left = self._advance(fragment, first)
             right = self._advance(fragment, last + 1)
             box = fragment.rect
-            rect = entry.page_rect(Rect(box.x + left, box.y, right - left, box.height))
+            local = Rect(box.x + left, box.y, right - left, box.height)
+            rect = entry.page_rect(local)
             if rect is not None:
                 rects.append(rect)
+                shifts.append(entry.shift)
+                places.append((numbers[id(entry)], local))
                 if element is None:
                     element = _element_of(fragment.box)
-        return TextMatch(tuple(rects), element) if rects else None
+        if not rects:
+            return None
+        return TextMatch(tuple(rects), element, tuple(shifts), tuple(places))
+
+    def _numbers(self) -> dict[int, int]:
+        if self._positions is None:
+            self._positions = {id(e): n for n, e in enumerate(self._entries)}
+        return self._positions
 
 
 def overlay_commands(

@@ -97,6 +97,8 @@ _ACTIVATABLE = frozenset(
 )
 # A frame with more painted rectangles is sent whole.
 _MAX_RECTS = 64
+#: A rectangle and how far scrolling has moved it.
+_Shifted = tuple[Rect, tuple[float, float]]
 _MAX_PIXELS = 100_000_000
 # The longest text ``selected_text`` gives (the sandbox's limit on a string).
 _MAX_SELECTED = 4 * 1024 * 1024
@@ -207,6 +209,8 @@ class PageSession:
         self._width = float(width)
         self._height = float(height)
         self._cell_options = (80, False, "halfblocks", "grow")
+        #: Whether the last cell frame was of the whole page.
+        self._whole = False
         self._scroll_x = 0.0
         self._scroll_y = 0.0
         self._page: Page | None = None
@@ -246,11 +250,15 @@ class PageSession:
         # frame), and in cells the grid, the rows and columns of the view and
         # the pictures sent with it, each with its frame.
         self._painted: dict[Any, int] = {}
-        self._cell_view: tuple[Any, int, int, int] | None = None
+        # The grid shown, its rows and columns, and the grid it was made from.
+        self._cell_view: tuple[Any, int, int, int, Any] | None = None
         self._sent: list[tuple[Any, int]] = []
         self._damage: list[Rect] | None = []
         self._query = ""
         self._matches: list[Any] | None = None
+        # The matches and the selectable text placed for a scroll position.
+        self._placed: tuple[Any, Any, list[Any]] | None = None
+        self._text_view: tuple[Any, Any, TextMap] | None = None
         self._current = -1
         # The full URLs under the point ``context_at`` was last asked about.
         self._context: dict[str, str] = {}
@@ -473,19 +481,23 @@ class PageSession:
                 rect, scroll, box, damage = done
                 self._field_scroll[key] = scroll
                 if element is focus:
-                    self._caret = rect, box
+                    self._caret = rect, box, element
                 if grid is not None:
                     edit_grid_control(grid, box, view["measurer"])
                 elif damage is None:
                     self._damage = None
                 elif self._damage is not None:
-                    self._damage.append(damage)
+                    dx, dy = self._shift_of(element)
+                    self._damage.append(
+                        Rect(damage.x + dx, damage.y + dy, damage.width, damage.height)
+                    )
         # Only the focused field has to be done again for the next frame.
         self._stale.clear()
         if self._follow_caret:
             self._follow_caret = False
-            if self._caret is not None:
-                self._reveal(self._caret[0])
+            caret = self._caret
+            if caret is not None and not self._base_index().is_fixed(caret[2]):
+                self._reveal(caret[0])
 
     def _set_view(self, mode: str, width: float, height: float) -> None:
         if (width, height) != (self._width, self._height):
@@ -502,7 +514,14 @@ class PageSession:
             self._matches = None
 
     def _index(self) -> Any:
-        """The hit index of the layout the last frame drew."""
+        """The hit index of the layout the last frame drew, with what stays in
+        the view where it is at the scroll position."""
+        index = self._base_index()
+        with self._unfocused():
+            return index.at(self._scroll_x, self._scroll_y)
+
+    def _base_index(self) -> Any:
+        """:meth:`_index` with everything where layout put it."""
         page = self._ensure_page()
         with self._unfocused():
             if self._mode == "cells":
@@ -522,8 +541,16 @@ class PageSession:
             page = self._ensure_page()
             backend = TextBackend(columns, ascii, overflow, images=images)
             with self._unfocused():
-                self._grid = backend.render(page)
+                # A whole page is drawn in its own order; a view of it draws
+                # what stays in the view over the rows that are shown.
+                self._grid = backend.render(page, detach=not self._whole)
         return self._grid
+
+    def _shown_grid(self) -> Any:
+        """The grid as the last cell frame showed it."""
+        grid = self._render_grid()
+        view = self._cell_view
+        return view[0] if view is not None and view[4] is grid else grid
 
     def _content_size(self) -> tuple[float, float]:
         if self._mode == "cells":
@@ -561,16 +588,36 @@ class PageSession:
         if intent != (None, None):
             self._anchor = (*intent, (self._scroll_x, self._scroll_y))
 
-    def _overlays(self) -> tuple[list[Rect], list[Rect], list[Rect]]:
-        """The focus ring, the other find matches and the current one."""
-        focus: list[Rect] = []
-        others: list[Rect] = []
-        current: list[Rect] = []
+    def _marked(self) -> tuple[list[_Shifted], list[_Shifted], list[_Shifted]]:
+        """The focus ring, the other find matches and the current one, each
+        rectangle with how far scrolling has moved it."""
+        focus: list[_Shifted] = []
+        others: list[_Shifted] = []
+        current: list[_Shifted] = []
         if self._focus is not None and self._focus_shown:
-            focus = self._index().rects_of(self._focus)
+            focus = self._index().moved_rects_of(self._focus)
         for number, match in enumerate(self._found()):
-            (current if number == self._current else others).extend(match.rects)
+            shifts = match.shifts or ((0.0, 0.0),) * len(match.rects)
+            (current if number == self._current else others).extend(
+                zip(match.rects, shifts, strict=True)
+            )
         return focus, others, current
+
+    def _overlays(self) -> tuple[list[Rect], list[Rect], list[Rect]]:
+        """:meth:`_marked` without the shifts."""
+        focus, others, current = self._marked()
+        return (
+            [rect for rect, _ in focus],
+            [rect for rect, _ in others],
+            [rect for rect, _ in current],
+        )
+
+    def _shift_of(self, element: Any) -> tuple[float, float]:
+        """How far scrolling has moved ``element`` from where layout put it, in
+        a pixel view. (A cell grid keeps its own account: ``control_areas``.)"""
+        if self._mode == "cells" or not self._ensure_page().scroll_scopes(self._width):
+            return 0.0, 0.0
+        return self._index().shift_of(element)
 
     # Frames
 
@@ -623,16 +670,26 @@ class PageSession:
         # Drawn from a whole device pixel, so that a frame can be moved.
         column, line = math.floor(x * scale + 0.5), math.floor(y * scale + 0.5)
         x, y = column / scale, line / scale
-        focus, others, current = self._overlays()
+        marked = self._marked()
         page = self._ensure_page()
         self._sync_decoded()
-        marks = overlay_commands(focus, others, current)
+        marks = overlay_commands(*([rect for rect, _ in group] for group in marked))
         overlay = self._selection_overlay(Rect(x, y, width, rows)) + marks
         # What the frame was drawn with, then what a moved frame must share:
         # the selection's commands are cut to the view, so it is compared by
         # what is selected, and a frame with a selection can still be moved.
         key = (pixel_width, pixel_height, scale, x, y, tuple(overlay))
-        key += (tuple(marks), self._selection_key())
+        # The marks are compared where they are in the page: one on a box that
+        # stays in the view has not changed when the page scrolls under it.
+        key += (_unmoved(marked), self._selection_key())
+        with self._unfocused():
+            scopes = page.scroll_scopes(self._width)
+        places = [scope.shift(x, y, scale) for scope in scopes]
+        placed_marks = [
+            (rect, (round(dx * scale), round(dy * scale)))
+            for group in marked
+            for rect, (dx, dy) in group
+        ]
         damage = self._damage
         holds = base is not None and base == self._frame_id
         # What was done to the last frame's pixels: how far they were moved and
@@ -644,19 +701,35 @@ class PageSession:
         # half way must not be taken to hold it.
         self._frame_id += 1
         with self._unfocused():
+            stale: list[tuple[int, int, int, int]] = []
             if previous is not None and damage is not None:
                 moved = _movement(previous[0], key)
+            if moved is not None and (scopes or previous[2]):
+                found = None
+                if previous[2] is scopes:
+                    found = _left_behind(
+                        scopes,
+                        (previous[3], previous[4]),
+                        (places, placed_marks),
+                        moved,
+                        (column, line),
+                        (pixel_width, pixel_height, scale),
+                    )
+                if found is None:
+                    moved = None
+                else:
+                    stale = found
             if moved is None:
                 damage = None
                 backend = RasterBackend(pixel_width, pixel_height)
                 page.paint(backend, x, y, scale=scale, overlay=overlay)
                 self._painted = {image: image.shown for image in self._animations}
-                self._drawn = key, backend
+                self._drawn = key, backend, scopes, places, placed_marks
             else:
                 backend = previous[1]
                 dx, dy = moved
                 move_pixels(backend.rgba, pixel_width, pixel_height, dx, dy)
-                rects = _uncovered(pixel_width, pixel_height, dx, dy)
+                rects = _merged(_uncovered(pixel_width, pixel_height, dx, dy) + stale)
                 for left, top, across, down in rects:
                     strip = Rect(
                         x + left / scale,
@@ -675,7 +748,7 @@ class PageSession:
                     )
                 for rect in damage:
                     page.paint(backend, x, y, scale=scale, overlay=overlay, clip=rect)
-                self._drawn = key, backend
+                self._drawn = key, backend, scopes, places, placed_marks
                 if len(self._animations):
                     damage = [*damage, *self._repaint_animated()]
                 for rect in damage:
@@ -688,7 +761,8 @@ class PageSession:
         caret = None
         if self._caret is not None:
             rect = self._caret[0]
-            left, top = (rect.x - x) * scale, (rect.y - y) * scale
+            sx, sy = self._shift_of(self._caret[2])
+            left, top = (rect.x + sx - x) * scale, (rect.y + sy - y) * scale
             if 0 <= left < pixel_width and -rect.height * scale < top < pixel_height:
                 caret = [
                     round(left),
@@ -761,8 +835,8 @@ class PageSession:
         image protocols). ``images`` is one of ``TextBackend``'s image modes.
         """
         options = (columns, ascii, images, overflow)
-        if options != self._cell_options:
-            self._cell_options = options
+        if options != self._cell_options or self._whole != (not rows):
+            self._cell_options, self._whole = options, not rows
             self._grid = None
             self._matches = None
         height = 16.0 * rows if rows else 720.0
@@ -777,11 +851,15 @@ class PageSession:
         start = max(0, min(scroll_row, total - rows)) if rows else 0
         stop = start + rows if rows else total
         self._scroll_y = start * 16.0
-        self._cell_view = self._render_grid(), start, stop, columns
+        grid = shown = self._render_grid()
+        if grid.scrolled is not None:
+            with self._unfocused():
+                shown = grid.scrolled(self._scroll_x, self._scroll_y, start, stop)
+        self._cell_view = shown, start, stop, columns, grid
         for record in self._visible_records():
             record.image.start()
-            refresh_animated_cells(self._cell_view[0], record)
-        data = self._render_grid().to_data(start, stop)
+            refresh_animated_cells(shown, record)
+        data = shown.to_data(start, stop)
         focus, others, current = self._overlays()
         selected = self._cell_selection(start, stop)
         if _text_field(self._focus):
@@ -804,7 +882,7 @@ class PageSession:
         rects = [rect for rect, *_ in self._selection_rects(view)]
         if not _text_field(self._focus) or self._caret is None:
             return rects
-        area = self._render_grid().control_areas.get(id(self._caret[1]))
+        area = self._shown_grid().control_areas.get(id(self._caret[1]))
         if area is None:
             return []
         c0, r0, c1, r1, dc, dr = area
@@ -822,8 +900,8 @@ class PageSession:
         """``[row, column]`` of the caret in the frame."""
         if self._caret is None:
             return None
-        rect, box = self._caret
-        area = self._render_grid().control_areas.get(id(box))
+        rect, box, _ = self._caret
+        area = self._shown_grid().control_areas.get(id(box))
         if area is None:
             return None
         column = round(rect.x / 8.0) + area[4]
@@ -838,7 +916,7 @@ class PageSession:
         numbers: dict[int, int] = {}
         pictures: list[dict[str, Any]] = []
         placements = []
-        for placement in self._render_grid().images:
+        for placement in self._shown_grid().images:
             top = max(placement.row, start)
             bottom = min(placement.row + placement.rows, stop)
             if bottom <= top:
@@ -927,9 +1005,9 @@ class PageSession:
 
     def _visible_records(self) -> list[Any]:
         """The animated cells in the view of the last cell frame."""
-        if self._cell_view is None or self._cell_view[0] is not self._grid:
+        if self._cell_view is None or self._cell_view[4] is not self._grid:
             return []
-        grid, start, stop, columns = self._cell_view
+        grid, start, stop, columns, _ = self._cell_view
         left = round(self._scroll_x / 8.0)
         return [
             r
@@ -945,7 +1023,7 @@ class PageSession:
         visible = {record.image for record in records}
         if not records:
             return visible
-        grid, start, stop, _ = self._cell_view
+        grid, start, stop = self._cell_view[:3]
         self._sync_animations(visible)
         runs = []
         for record in records:
@@ -1005,11 +1083,11 @@ class PageSession:
         coordinates, inside the view)."""
         if self._drawn is None or not len(self._animations):
             return {}
-        (width, height, scale, x, y, _), _ = self._drawn[0][:6], None
+        width, height, scale, x, y = self._drawn[0][:5]
         right, bottom = x + width / scale, y + height / scale
         found: dict[Any, list[Rect]] = {}
         with self._unfocused():
-            regions = self._ensure_page().image_regions(self._width)
+            regions = self._ensure_page().image_regions(self._width, (x, y))
         for image, rects in regions.items():
             for rect in rects:
                 if rect is None:
@@ -1052,7 +1130,8 @@ class PageSession:
         if not visible:
             return visible
         self._sync_animations(visible)
-        (width, height, scale, x, y, _), backend = self._drawn[0][:6], self._drawn[1]
+        width, height, scale, x, y = self._drawn[0][:5]
+        backend = self._drawn[1]
         stride = width * 4
         for rect in self._repaint_animated():
             left = max(0, math.floor((rect.x - x) * scale) - 1)
@@ -1333,10 +1412,13 @@ class PageSession:
             if cell is not None:
                 # A field in a scrolled box is not drawn where it was laid out.
                 box = page.field_box(element, **view)
-                area = self._render_grid().control_areas.get(id(box))
+                area = self._shown_grid().control_areas.get(id(box))
                 if area is not None:
                     x -= area[4] * 8.0
                     y -= area[5] * 16.0
+            else:
+                dx, dy = self._shift_of(element)
+                x, y = x - dx, y - dy
             return page.field_index_at(element, x, y, under=under, **view)
 
     def _press_field(
@@ -1881,7 +1963,18 @@ class PageSession:
             return resolver.computed_style(element, pseudo_element)
 
     def _text_map(self) -> TextMap:
-        """The selectable text of the layout the last frame drew."""
+        """The selectable text of the layout the last frame drew, where it is
+        at the scroll position."""
+        text = self._base_text_map()
+        index = self._index()
+        if not index.moves:
+            return text
+        found = self._text_view
+        if found is None or found[0] is not text or found[1] is not index:
+            found = self._text_view = text, index, text.at_scroll(index)
+        return found[2]
+
+    def _base_text_map(self) -> TextMap:
         page = self._ensure_page()
         with self._unfocused():
             if self._mode == "cells":
@@ -1969,6 +2062,9 @@ class PageSession:
             page = self._ensure_page()
             with self._unfocused():
                 found = page.field_rects(element, start, end, **self._field_view())
+            dx, dy = self._shift_of(element)
+            if dx or dy:
+                found = [Rect(r.x + dx, r.y + dy, r.width, r.height) for r in found]
             return [
                 (rect, element, None)
                 for rect in found
@@ -1998,15 +2094,32 @@ class PageSession:
             return []
         text = self._text_map()
         with self._unfocused():
-            display_list = self._ensure_page().display_list(self._width)
+            display_list = self._ensure_page().display_list_at(
+                self._width, view.x, view.y
+            )
             return text.overlay(rects, display_list)
 
     # Find
 
     def _found(self) -> list[Any]:
+        """The matches where they are at the scroll position."""
         if self._matches is None:
-            self._matches = self._index().find(self._query) if self._query else []
-        return self._matches
+            index = self._base_index()
+            self._matches = index.find(self._query) if self._query else []
+        if not self._matches:
+            return self._matches
+        index = self._index()
+        if not index.moves:
+            return self._matches
+        found = self._placed
+        if found is None or found[0] is not self._matches or found[1] is not index:
+            placed = [index.placed(match) for match in self._matches]
+            found = self._placed = self._matches, index, placed
+        return found[2]
+
+    def _reveal_match(self, match: Any) -> None:
+        if match.rects and not self._base_index().match_is_fixed(match):
+            self._reveal(match.rects[0])
 
     def find(self, query: str, *, backwards: bool = False) -> dict[str, Any]:
         """Highlight every ``query`` and scroll to the first one from the view.
@@ -2023,12 +2136,12 @@ class PageSession:
             below = [
                 number
                 for number, match in enumerate(matches)
-                if match.rects[0].y >= self._scroll_y
+                if match.rects and match.rects[0].y >= self._scroll_y
             ]
             self._current = below[0] if below else 0
             if backwards:
                 self._current = (self._current - 1) % len(matches)
-            self._reveal(matches[self._current].rects[0])
+            self._reveal_match(matches[self._current])
         return self._reaction(changed=True)
 
     def find_next(self, *, backwards: bool = False) -> dict[str, Any]:
@@ -2037,7 +2150,7 @@ class PageSession:
         if not matches:
             return self._reaction(changed=False)
         self._current = (self._current + (-1 if backwards else 1)) % len(matches)
-        self._reveal(matches[self._current].rects[0])
+        self._reveal_match(matches[self._current])
         return self._reaction(changed=True)
 
     # Internal behaviour
@@ -2513,7 +2626,10 @@ class PageSession:
             dom.set_target_element(self.document, target)
             self._dirty()
         if target is not None:
-            rects = self._index().rects_of(target)
+            # As Chrome: where it is drawn now, so a sticky heading that is
+            # stuck does not scroll back; a fixed box is in view anywhere.
+            index = self._index()
+            rects = [] if index.is_fixed(target) else index.rects_of(target)
             if rects:
                 self._clamp_scroll(self._scroll_x, rects[0].y)
         elif top:
@@ -2531,6 +2647,93 @@ def _movement(before: tuple, after: tuple) -> tuple[int, int] | None:
     if abs(dx) >= width or abs(dy) >= height:
         return None
     return dx, dy
+
+
+def _unmoved(marked: tuple[list[_Shifted], ...]) -> tuple[Any, ...]:
+    """The marked rectangles where they are in the page, to compare frames by."""
+    return tuple(
+        tuple(
+            (
+                round(rect.x - dx, 2),
+                round(rect.y - dy, 2),
+                round(rect.width, 2),
+                round(rect.height, 2),
+            )
+            for rect, (dx, dy) in group
+        )
+        for group in marked
+    )
+
+
+def _left_behind(
+    scopes: list[Any],
+    before: tuple[list[tuple[int, int]], list[tuple[Rect, tuple[int, int]]]],
+    after: tuple[list[tuple[int, int]], list[tuple[Rect, tuple[int, int]]]],
+    moved: tuple[int, int],
+    offset: tuple[int, int],
+    frame: tuple[int, int, float],
+) -> list[tuple[int, int, int, int]] | None:
+    """What moving a frame by ``moved`` leaves wrong besides the strips: the
+    old and the new places of everything that did not move with the page. In
+    device pixels of the new frame, whose top left is ``offset``; ``None``
+    when only painting all of it will do.
+
+    ``before`` and ``after`` are the device shift of each of ``scopes`` and of
+    each marked rectangle. A pixel is right after the move if what it shows has
+    the same shift as before.
+    """
+    width, height, scale = frame
+    margin = math.ceil(3.0 * scale) + 1  # focus rings and anti-aliasing
+    found: list[tuple[int, int, int, int]] = []
+
+    def add(box: tuple[float, float, float, float], shift: tuple[int, int]) -> None:
+        dx, dy = shift[0] - offset[0], shift[1] - offset[1]
+        left = max(0, math.floor(box[0] * scale) + dx - margin)
+        top = max(0, math.floor(box[1] * scale) + dy - margin)
+        right = min(width, math.ceil(box[2] * scale) + dx + margin)
+        bottom = min(height, math.ceil(box[3] * scale) + dy + margin)
+        if right > left and bottom > top:
+            found.append((left, top, right - left, bottom - top))
+
+    for scope, old, new in zip(scopes, before[0], after[0], strict=True):
+        if old == new and not (scope.background and moved != (0, 0)):
+            continue
+        if scope.area is None:
+            return None
+        add(scope.area, old)
+        add(scope.area, new)
+    for (old_rect, old), (new_rect, new) in zip(before[1], after[1], strict=True):
+        if old != new:
+            # These rectangles are where they are drawn: no shift to add.
+            for rect in (old_rect, new_rect):
+                add((rect.x, rect.y, rect.right, rect.bottom), (0, 0))
+    found = _merged(found)
+    area = sum(r[2] * r[3] for r in found)
+    area += abs(moved[0]) * height + abs(moved[1]) * width
+    return None if area > width * height // 2 else found
+
+
+def _merged(
+    rects: list[tuple[int, int, int, int]],
+) -> list[tuple[int, int, int, int]]:
+    """``rects`` with those that one rectangle holds about as well made one."""
+    found: list[tuple[int, int, int, int]] = []
+    for rect in rects:
+        left, top, across, down = rect
+        right, bottom = left + across, top + down
+        number = 0
+        while number < len(found):
+            a, b, w, h = found[number]
+            x0, y0 = min(left, a), min(top, b)
+            x1, y1 = max(right, a + w), max(bottom, b + h)
+            if (x1 - x0) * (y1 - y0) <= (right - left) * (bottom - top) + w * h:
+                left, top, right, bottom = x0, y0, x1, y1
+                del found[number]
+                number = 0
+            else:
+                number += 1
+        found.append((left, top, right - left, bottom - top))
+    return found
 
 
 def _uncovered(

@@ -57,7 +57,10 @@ and keep it in an attribute of that name, for the pages made from then on.
   device pixel. A scroll moves the last frame's pixels and paints the uncovered
   strip; with `base` set to the `id` of the frame the caller holds, only the
   painted `rects` are sent, with `moved`, for `utils.frames.apply_moved`
-  ([ADR 0045](../adr/0045-scrolling.md)).
+  ([ADR 0045](../adr/0045-scrolling.md)). Fixed and sticky boxes and fixed
+  backgrounds are painted again after a move, and hit testing, find, the caret
+  and the selection use where they are drawn
+  ([ADR 0050](../adr/0050-fixed-and-sticky-while-scrolling.md)).
 - `frame_cells(columns, rows, scroll_row, ascii=, images=, overflow=, graphics=)`
   gives rows of `[char, fg, bg, flags, link]` cells, the page's `canvas` colour
   (`None` is white), the link table, the scroll
@@ -378,7 +381,8 @@ drives `sandbox.EngineProcess` asynchronously, which is later work.
 - A click in a text field puts the caret at its end.
 - The content of a closed `<details>` other than elements (bare text) still
   shows, and iframes are not shown as links.
-- `position: fixed` boxes scroll with the page.
+- A sticky box inside an `overflow: scroll` box does not move (there is no
+  inner scrolling).
 - File inputs choose nothing, and `<input type=color>` and ranges have no
   editing keys.
 - `:checked` of a control without recorded state is still its attribute, so
