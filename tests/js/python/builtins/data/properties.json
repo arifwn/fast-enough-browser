@@ -1,0 +1,1354 @@
+{
+ "Boolean": {
+  "length": {
+   "flags": "c"
+  },
+  "name": {
+   "flags": "c"
+  },
+  "prototype": {
+   "flags": ""
+  }
+ },
+ "Boolean.prototype": {
+  "constructor": {
+   "flags": "wc",
+   "name": "Boolean",
+   "length": 1
+  },
+  "toString": {
+   "flags": "wc",
+   "name": "toString",
+   "length": 0
+  },
+  "valueOf": {
+   "flags": "wc",
+   "name": "valueOf",
+   "length": 0
+  }
+ },
+ "Number": {
+  "length": {
+   "flags": "c"
+  },
+  "name": {
+   "flags": "c"
+  },
+  "prototype": {
+   "flags": ""
+  },
+  "isFinite": {
+   "flags": "wc",
+   "name": "isFinite",
+   "length": 1
+  },
+  "isInteger": {
+   "flags": "wc",
+   "name": "isInteger",
+   "length": 1
+  },
+  "isNaN": {
+   "flags": "wc",
+   "name": "isNaN",
+   "length": 1
+  },
+  "isSafeInteger": {
+   "flags": "wc",
+   "name": "isSafeInteger",
+   "length": 1
+  },
+  "parseFloat": {
+   "flags": "wc",
+   "name": "parseFloat",
+   "length": 1
+  },
+  "parseInt": {
+   "flags": "wc",
+   "name": "parseInt",
+   "length": 2
+  },
+  "MAX_VALUE": {
+   "flags": ""
+  },
+  "MIN_VALUE": {
+   "flags": ""
+  },
+  "NaN": {
+   "flags": ""
+  },
+  "NEGATIVE_INFINITY": {
+   "flags": ""
+  },
+  "POSITIVE_INFINITY": {
+   "flags": ""
+  },
+  "MAX_SAFE_INTEGER": {
+   "flags": ""
+  },
+  "MIN_SAFE_INTEGER": {
+   "flags": ""
+  },
+  "EPSILON": {
+   "flags": ""
+  }
+ },
+ "Number.prototype": {
+  "constructor": {
+   "flags": "wc",
+   "name": "Number",
+   "length": 1
+  },
+  "toExponential": {
+   "flags": "wc",
+   "name": "toExponential",
+   "length": 1
+  },
+  "toFixed": {
+   "flags": "wc",
+   "name": "toFixed",
+   "length": 1
+  },
+  "toPrecision": {
+   "flags": "wc",
+   "name": "toPrecision",
+   "length": 1
+  },
+  "toString": {
+   "flags": "wc",
+   "name": "toString",
+   "length": 1
+  },
+  "valueOf": {
+   "flags": "wc",
+   "name": "valueOf",
+   "length": 0
+  },
+  "toLocaleString": {
+   "flags": "wc",
+   "name": "toLocaleString",
+   "length": 0
+  }
+ },
+ "BigInt": {
+  "length": {
+   "flags": "c"
+  },
+  "name": {
+   "flags": "c"
+  },
+  "prototype": {
+   "flags": ""
+  },
+  "asUintN": {
+   "flags": "wc",
+   "name": "asUintN",
+   "length": 2
+  },
+  "asIntN": {
+   "flags": "wc",
+   "name": "asIntN",
+   "length": 2
+  }
+ },
+ "BigInt.prototype": {
+  "constructor": {
+   "flags": "wc",
+   "name": "BigInt",
+   "length": 1
+  },
+  "toLocaleString": {
+   "flags": "wc",
+   "name": "toLocaleString",
+   "length": 0
+  },
+  "toString": {
+   "flags": "wc",
+   "name": "toString",
+   "length": 0
+  },
+  "valueOf": {
+   "flags": "wc",
+   "name": "valueOf",
+   "length": 0
+  },
+  "[Symbol.toStringTag]": {
+   "flags": "c"
+  }
+ },
+ "Math": {
+  "abs": {
+   "flags": "wc",
+   "name": "abs",
+   "length": 1
+  },
+  "acos": {
+   "flags": "wc",
+   "name": "acos",
+   "length": 1
+  },
+  "acosh": {
+   "flags": "wc",
+   "name": "acosh",
+   "length": 1
+  },
+  "asin": {
+   "flags": "wc",
+   "name": "asin",
+   "length": 1
+  },
+  "asinh": {
+   "flags": "wc",
+   "name": "asinh",
+   "length": 1
+  },
+  "atan": {
+   "flags": "wc",
+   "name": "atan",
+   "length": 1
+  },
+  "atanh": {
+   "flags": "wc",
+   "name": "atanh",
+   "length": 1
+  },
+  "atan2": {
+   "flags": "wc",
+   "name": "atan2",
+   "length": 2
+  },
+  "ceil": {
+   "flags": "wc",
+   "name": "ceil",
+   "length": 1
+  },
+  "cbrt": {
+   "flags": "wc",
+   "name": "cbrt",
+   "length": 1
+  },
+  "expm1": {
+   "flags": "wc",
+   "name": "expm1",
+   "length": 1
+  },
+  "clz32": {
+   "flags": "wc",
+   "name": "clz32",
+   "length": 1
+  },
+  "cos": {
+   "flags": "wc",
+   "name": "cos",
+   "length": 1
+  },
+  "cosh": {
+   "flags": "wc",
+   "name": "cosh",
+   "length": 1
+  },
+  "exp": {
+   "flags": "wc",
+   "name": "exp",
+   "length": 1
+  },
+  "floor": {
+   "flags": "wc",
+   "name": "floor",
+   "length": 1
+  },
+  "f16round": {
+   "flags": "wc",
+   "name": "f16round",
+   "length": 1
+  },
+  "fround": {
+   "flags": "wc",
+   "name": "fround",
+   "length": 1
+  },
+  "hypot": {
+   "flags": "wc",
+   "name": "hypot",
+   "length": 2
+  },
+  "imul": {
+   "flags": "wc",
+   "name": "imul",
+   "length": 2
+  },
+  "log": {
+   "flags": "wc",
+   "name": "log",
+   "length": 1
+  },
+  "log1p": {
+   "flags": "wc",
+   "name": "log1p",
+   "length": 1
+  },
+  "log2": {
+   "flags": "wc",
+   "name": "log2",
+   "length": 1
+  },
+  "log10": {
+   "flags": "wc",
+   "name": "log10",
+   "length": 1
+  },
+  "max": {
+   "flags": "wc",
+   "name": "max",
+   "length": 2
+  },
+  "min": {
+   "flags": "wc",
+   "name": "min",
+   "length": 2
+  },
+  "pow": {
+   "flags": "wc",
+   "name": "pow",
+   "length": 2
+  },
+  "random": {
+   "flags": "wc",
+   "name": "random",
+   "length": 0
+  },
+  "round": {
+   "flags": "wc",
+   "name": "round",
+   "length": 1
+  },
+  "sign": {
+   "flags": "wc",
+   "name": "sign",
+   "length": 1
+  },
+  "sin": {
+   "flags": "wc",
+   "name": "sin",
+   "length": 1
+  },
+  "sinh": {
+   "flags": "wc",
+   "name": "sinh",
+   "length": 1
+  },
+  "sqrt": {
+   "flags": "wc",
+   "name": "sqrt",
+   "length": 1
+  },
+  "tan": {
+   "flags": "wc",
+   "name": "tan",
+   "length": 1
+  },
+  "tanh": {
+   "flags": "wc",
+   "name": "tanh",
+   "length": 1
+  },
+  "trunc": {
+   "flags": "wc",
+   "name": "trunc",
+   "length": 1
+  },
+  "E": {
+   "flags": ""
+  },
+  "LN10": {
+   "flags": ""
+  },
+  "LN2": {
+   "flags": ""
+  },
+  "LOG10E": {
+   "flags": ""
+  },
+  "LOG2E": {
+   "flags": ""
+  },
+  "PI": {
+   "flags": ""
+  },
+  "SQRT1_2": {
+   "flags": ""
+  },
+  "SQRT2": {
+   "flags": ""
+  },
+  "[Symbol.toStringTag]": {
+   "flags": "c"
+  }
+ },
+ "String": {
+  "length": {
+   "flags": "c"
+  },
+  "name": {
+   "flags": "c"
+  },
+  "prototype": {
+   "flags": ""
+  },
+  "fromCharCode": {
+   "flags": "wc",
+   "name": "fromCharCode",
+   "length": 1
+  },
+  "fromCodePoint": {
+   "flags": "wc",
+   "name": "fromCodePoint",
+   "length": 1
+  },
+  "raw": {
+   "flags": "wc",
+   "name": "raw",
+   "length": 1
+  }
+ },
+ "String.prototype": {
+  "length": {
+   "flags": ""
+  },
+  "constructor": {
+   "flags": "wc",
+   "name": "String",
+   "length": 1
+  },
+  "anchor": {
+   "flags": "wc",
+   "name": "anchor",
+   "length": 1
+  },
+  "at": {
+   "flags": "wc",
+   "name": "at",
+   "length": 1
+  },
+  "big": {
+   "flags": "wc",
+   "name": "big",
+   "length": 0
+  },
+  "blink": {
+   "flags": "wc",
+   "name": "blink",
+   "length": 0
+  },
+  "bold": {
+   "flags": "wc",
+   "name": "bold",
+   "length": 0
+  },
+  "charAt": {
+   "flags": "wc",
+   "name": "charAt",
+   "length": 1
+  },
+  "charCodeAt": {
+   "flags": "wc",
+   "name": "charCodeAt",
+   "length": 1
+  },
+  "codePointAt": {
+   "flags": "wc",
+   "name": "codePointAt",
+   "length": 1
+  },
+  "concat": {
+   "flags": "wc",
+   "name": "concat",
+   "length": 1
+  },
+  "endsWith": {
+   "flags": "wc",
+   "name": "endsWith",
+   "length": 1
+  },
+  "fontcolor": {
+   "flags": "wc",
+   "name": "fontcolor",
+   "length": 1
+  },
+  "fontsize": {
+   "flags": "wc",
+   "name": "fontsize",
+   "length": 1
+  },
+  "fixed": {
+   "flags": "wc",
+   "name": "fixed",
+   "length": 0
+  },
+  "includes": {
+   "flags": "wc",
+   "name": "includes",
+   "length": 1
+  },
+  "indexOf": {
+   "flags": "wc",
+   "name": "indexOf",
+   "length": 1
+  },
+  "isWellFormed": {
+   "flags": "wc",
+   "name": "isWellFormed",
+   "length": 0
+  },
+  "italics": {
+   "flags": "wc",
+   "name": "italics",
+   "length": 0
+  },
+  "lastIndexOf": {
+   "flags": "wc",
+   "name": "lastIndexOf",
+   "length": 1
+  },
+  "link": {
+   "flags": "wc",
+   "name": "link",
+   "length": 1
+  },
+  "localeCompare": {
+   "flags": "wc",
+   "name": "localeCompare",
+   "length": 1
+  },
+  "normalize": {
+   "flags": "wc",
+   "name": "normalize",
+   "length": 0
+  },
+  "padEnd": {
+   "flags": "wc",
+   "name": "padEnd",
+   "length": 1
+  },
+  "padStart": {
+   "flags": "wc",
+   "name": "padStart",
+   "length": 1
+  },
+  "repeat": {
+   "flags": "wc",
+   "name": "repeat",
+   "length": 1
+  },
+  "slice": {
+   "flags": "wc",
+   "name": "slice",
+   "length": 2
+  },
+  "small": {
+   "flags": "wc",
+   "name": "small",
+   "length": 0
+  },
+  "strike": {
+   "flags": "wc",
+   "name": "strike",
+   "length": 0
+  },
+  "sub": {
+   "flags": "wc",
+   "name": "sub",
+   "length": 0
+  },
+  "substr": {
+   "flags": "wc",
+   "name": "substr",
+   "length": 2
+  },
+  "substring": {
+   "flags": "wc",
+   "name": "substring",
+   "length": 2
+  },
+  "sup": {
+   "flags": "wc",
+   "name": "sup",
+   "length": 0
+  },
+  "startsWith": {
+   "flags": "wc",
+   "name": "startsWith",
+   "length": 1
+  },
+  "toString": {
+   "flags": "wc",
+   "name": "toString",
+   "length": 0
+  },
+  "toWellFormed": {
+   "flags": "wc",
+   "name": "toWellFormed",
+   "length": 0
+  },
+  "trim": {
+   "flags": "wc",
+   "name": "trim",
+   "length": 0
+  },
+  "trimStart": {
+   "flags": "wc",
+   "name": "trimStart",
+   "length": 0
+  },
+  "trimLeft": {
+   "flags": "wc",
+   "name": "trimStart",
+   "length": 0
+  },
+  "trimEnd": {
+   "flags": "wc",
+   "name": "trimEnd",
+   "length": 0
+  },
+  "trimRight": {
+   "flags": "wc",
+   "name": "trimEnd",
+   "length": 0
+  },
+  "toLocaleLowerCase": {
+   "flags": "wc",
+   "name": "toLocaleLowerCase",
+   "length": 0
+  },
+  "toLocaleUpperCase": {
+   "flags": "wc",
+   "name": "toLocaleUpperCase",
+   "length": 0
+  },
+  "toLowerCase": {
+   "flags": "wc",
+   "name": "toLowerCase",
+   "length": 0
+  },
+  "toUpperCase": {
+   "flags": "wc",
+   "name": "toUpperCase",
+   "length": 0
+  },
+  "valueOf": {
+   "flags": "wc",
+   "name": "valueOf",
+   "length": 0
+  },
+  "[Symbol.iterator]": {
+   "flags": "wc",
+   "name": "[Symbol.iterator]",
+   "length": 0
+  }
+ },
+ "Object": {
+  "length": {
+   "flags": "c"
+  },
+  "name": {
+   "flags": "c"
+  },
+  "prototype": {
+   "flags": ""
+  },
+  "assign": {
+   "flags": "wc",
+   "name": "assign",
+   "length": 2
+  },
+  "getOwnPropertyDescriptor": {
+   "flags": "wc",
+   "name": "getOwnPropertyDescriptor",
+   "length": 2
+  },
+  "getOwnPropertyDescriptors": {
+   "flags": "wc",
+   "name": "getOwnPropertyDescriptors",
+   "length": 1
+  },
+  "getOwnPropertyNames": {
+   "flags": "wc",
+   "name": "getOwnPropertyNames",
+   "length": 1
+  },
+  "getOwnPropertySymbols": {
+   "flags": "wc",
+   "name": "getOwnPropertySymbols",
+   "length": 1
+  },
+  "hasOwn": {
+   "flags": "wc",
+   "name": "hasOwn",
+   "length": 2
+  },
+  "is": {
+   "flags": "wc",
+   "name": "is",
+   "length": 2
+  },
+  "preventExtensions": {
+   "flags": "wc",
+   "name": "preventExtensions",
+   "length": 1
+  },
+  "seal": {
+   "flags": "wc",
+   "name": "seal",
+   "length": 1
+  },
+  "create": {
+   "flags": "wc",
+   "name": "create",
+   "length": 2
+  },
+  "defineProperties": {
+   "flags": "wc",
+   "name": "defineProperties",
+   "length": 2
+  },
+  "defineProperty": {
+   "flags": "wc",
+   "name": "defineProperty",
+   "length": 3
+  },
+  "freeze": {
+   "flags": "wc",
+   "name": "freeze",
+   "length": 1
+  },
+  "getPrototypeOf": {
+   "flags": "wc",
+   "name": "getPrototypeOf",
+   "length": 1
+  },
+  "setPrototypeOf": {
+   "flags": "wc",
+   "name": "setPrototypeOf",
+   "length": 2
+  },
+  "isExtensible": {
+   "flags": "wc",
+   "name": "isExtensible",
+   "length": 1
+  },
+  "isFrozen": {
+   "flags": "wc",
+   "name": "isFrozen",
+   "length": 1
+  },
+  "isSealed": {
+   "flags": "wc",
+   "name": "isSealed",
+   "length": 1
+  },
+  "keys": {
+   "flags": "wc",
+   "name": "keys",
+   "length": 1
+  },
+  "entries": {
+   "flags": "wc",
+   "name": "entries",
+   "length": 1
+  },
+  "fromEntries": {
+   "flags": "wc",
+   "name": "fromEntries",
+   "length": 1
+  },
+  "values": {
+   "flags": "wc",
+   "name": "values",
+   "length": 1
+  },
+  "groupBy": {
+   "flags": "wc",
+   "name": "groupBy",
+   "length": 2
+  }
+ },
+ "Object.prototype": {
+  "constructor": {
+   "flags": "wc",
+   "name": "Object",
+   "length": 1
+  },
+  "__defineGetter__": {
+   "flags": "wc",
+   "name": "__defineGetter__",
+   "length": 2
+  },
+  "__defineSetter__": {
+   "flags": "wc",
+   "name": "__defineSetter__",
+   "length": 2
+  },
+  "hasOwnProperty": {
+   "flags": "wc",
+   "name": "hasOwnProperty",
+   "length": 1
+  },
+  "__lookupGetter__": {
+   "flags": "wc",
+   "name": "__lookupGetter__",
+   "length": 1
+  },
+  "__lookupSetter__": {
+   "flags": "wc",
+   "name": "__lookupSetter__",
+   "length": 1
+  },
+  "isPrototypeOf": {
+   "flags": "wc",
+   "name": "isPrototypeOf",
+   "length": 1
+  },
+  "propertyIsEnumerable": {
+   "flags": "wc",
+   "name": "propertyIsEnumerable",
+   "length": 1
+  },
+  "toString": {
+   "flags": "wc",
+   "name": "toString",
+   "length": 0
+  },
+  "valueOf": {
+   "flags": "wc",
+   "name": "valueOf",
+   "length": 0
+  },
+  "toLocaleString": {
+   "flags": "wc",
+   "name": "toLocaleString",
+   "length": 0
+  }
+ },
+ "Array": {
+  "length": {
+   "flags": "c"
+  },
+  "name": {
+   "flags": "c"
+  },
+  "prototype": {
+   "flags": ""
+  },
+  "isArray": {
+   "flags": "wc",
+   "name": "isArray",
+   "length": 1
+  },
+  "from": {
+   "flags": "wc",
+   "name": "from",
+   "length": 1
+  },
+  "of": {
+   "flags": "wc",
+   "name": "of",
+   "length": 0
+  },
+  "[Symbol.species]": {
+   "flags": "c",
+   "name": "get [Symbol.species]",
+   "length": 0,
+   "accessor": true
+  }
+ },
+ "Array.prototype": {
+  "length": {
+   "flags": "w"
+  },
+  "constructor": {
+   "flags": "wc",
+   "name": "Array",
+   "length": 1
+  },
+  "at": {
+   "flags": "wc",
+   "name": "at",
+   "length": 1
+  },
+  "concat": {
+   "flags": "wc",
+   "name": "concat",
+   "length": 1
+  },
+  "copyWithin": {
+   "flags": "wc",
+   "name": "copyWithin",
+   "length": 2
+  },
+  "fill": {
+   "flags": "wc",
+   "name": "fill",
+   "length": 1
+  },
+  "find": {
+   "flags": "wc",
+   "name": "find",
+   "length": 1
+  },
+  "findIndex": {
+   "flags": "wc",
+   "name": "findIndex",
+   "length": 1
+  },
+  "findLast": {
+   "flags": "wc",
+   "name": "findLast",
+   "length": 1
+  },
+  "findLastIndex": {
+   "flags": "wc",
+   "name": "findLastIndex",
+   "length": 1
+  },
+  "lastIndexOf": {
+   "flags": "wc",
+   "name": "lastIndexOf",
+   "length": 1
+  },
+  "pop": {
+   "flags": "wc",
+   "name": "pop",
+   "length": 0
+  },
+  "push": {
+   "flags": "wc",
+   "name": "push",
+   "length": 1
+  },
+  "reverse": {
+   "flags": "wc",
+   "name": "reverse",
+   "length": 0
+  },
+  "shift": {
+   "flags": "wc",
+   "name": "shift",
+   "length": 0
+  },
+  "unshift": {
+   "flags": "wc",
+   "name": "unshift",
+   "length": 1
+  },
+  "slice": {
+   "flags": "wc",
+   "name": "slice",
+   "length": 2
+  },
+  "sort": {
+   "flags": "wc",
+   "name": "sort",
+   "length": 1
+  },
+  "splice": {
+   "flags": "wc",
+   "name": "splice",
+   "length": 2
+  },
+  "includes": {
+   "flags": "wc",
+   "name": "includes",
+   "length": 1
+  },
+  "indexOf": {
+   "flags": "wc",
+   "name": "indexOf",
+   "length": 1
+  },
+  "join": {
+   "flags": "wc",
+   "name": "join",
+   "length": 1
+  },
+  "keys": {
+   "flags": "wc",
+   "name": "keys",
+   "length": 0
+  },
+  "entries": {
+   "flags": "wc",
+   "name": "entries",
+   "length": 0
+  },
+  "values": {
+   "flags": "wc",
+   "name": "values",
+   "length": 0
+  },
+  "forEach": {
+   "flags": "wc",
+   "name": "forEach",
+   "length": 1
+  },
+  "filter": {
+   "flags": "wc",
+   "name": "filter",
+   "length": 1
+  },
+  "flat": {
+   "flags": "wc",
+   "name": "flat",
+   "length": 0
+  },
+  "flatMap": {
+   "flags": "wc",
+   "name": "flatMap",
+   "length": 1
+  },
+  "map": {
+   "flags": "wc",
+   "name": "map",
+   "length": 1
+  },
+  "every": {
+   "flags": "wc",
+   "name": "every",
+   "length": 1
+  },
+  "some": {
+   "flags": "wc",
+   "name": "some",
+   "length": 1
+  },
+  "reduce": {
+   "flags": "wc",
+   "name": "reduce",
+   "length": 1
+  },
+  "reduceRight": {
+   "flags": "wc",
+   "name": "reduceRight",
+   "length": 1
+  },
+  "toReversed": {
+   "flags": "wc",
+   "name": "toReversed",
+   "length": 0
+  },
+  "toSorted": {
+   "flags": "wc",
+   "name": "toSorted",
+   "length": 1
+  },
+  "toSpliced": {
+   "flags": "wc",
+   "name": "toSpliced",
+   "length": 2
+  },
+  "with": {
+   "flags": "wc",
+   "name": "with",
+   "length": 2
+  },
+  "toLocaleString": {
+   "flags": "wc",
+   "name": "toLocaleString",
+   "length": 0
+  },
+  "toString": {
+   "flags": "wc",
+   "name": "toString",
+   "length": 0
+  },
+  "[Symbol.iterator]": {
+   "flags": "wc",
+   "name": "values",
+   "length": 0
+  },
+  "[Symbol.unscopables]": {
+   "flags": "c"
+  }
+ },
+ "JSON": {
+  "parse": {
+   "flags": "wc",
+   "name": "parse",
+   "length": 2
+  },
+  "stringify": {
+   "flags": "wc",
+   "name": "stringify",
+   "length": 3
+  },
+  "[Symbol.toStringTag]": {
+   "flags": "c"
+  }
+ },
+ "Date": {
+  "length": {
+   "flags": "c"
+  },
+  "name": {
+   "flags": "c"
+  },
+  "prototype": {
+   "flags": ""
+  },
+  "now": {
+   "flags": "wc",
+   "name": "now",
+   "length": 0
+  },
+  "parse": {
+   "flags": "wc",
+   "name": "parse",
+   "length": 1
+  },
+  "UTC": {
+   "flags": "wc",
+   "name": "UTC",
+   "length": 7
+  }
+ },
+ "Date.prototype": {
+  "constructor": {
+   "flags": "wc",
+   "name": "Date",
+   "length": 7
+  },
+  "toString": {
+   "flags": "wc",
+   "name": "toString",
+   "length": 0
+  },
+  "toDateString": {
+   "flags": "wc",
+   "name": "toDateString",
+   "length": 0
+  },
+  "toTimeString": {
+   "flags": "wc",
+   "name": "toTimeString",
+   "length": 0
+  },
+  "toISOString": {
+   "flags": "wc",
+   "name": "toISOString",
+   "length": 0
+  },
+  "toUTCString": {
+   "flags": "wc",
+   "name": "toUTCString",
+   "length": 0
+  },
+  "toGMTString": {
+   "flags": "wc",
+   "name": "toUTCString",
+   "length": 0
+  },
+  "getDate": {
+   "flags": "wc",
+   "name": "getDate",
+   "length": 0
+  },
+  "setDate": {
+   "flags": "wc",
+   "name": "setDate",
+   "length": 1
+  },
+  "getDay": {
+   "flags": "wc",
+   "name": "getDay",
+   "length": 0
+  },
+  "getFullYear": {
+   "flags": "wc",
+   "name": "getFullYear",
+   "length": 0
+  },
+  "setFullYear": {
+   "flags": "wc",
+   "name": "setFullYear",
+   "length": 3
+  },
+  "getHours": {
+   "flags": "wc",
+   "name": "getHours",
+   "length": 0
+  },
+  "setHours": {
+   "flags": "wc",
+   "name": "setHours",
+   "length": 4
+  },
+  "getMilliseconds": {
+   "flags": "wc",
+   "name": "getMilliseconds",
+   "length": 0
+  },
+  "setMilliseconds": {
+   "flags": "wc",
+   "name": "setMilliseconds",
+   "length": 1
+  },
+  "getMinutes": {
+   "flags": "wc",
+   "name": "getMinutes",
+   "length": 0
+  },
+  "setMinutes": {
+   "flags": "wc",
+   "name": "setMinutes",
+   "length": 3
+  },
+  "getMonth": {
+   "flags": "wc",
+   "name": "getMonth",
+   "length": 0
+  },
+  "setMonth": {
+   "flags": "wc",
+   "name": "setMonth",
+   "length": 2
+  },
+  "getSeconds": {
+   "flags": "wc",
+   "name": "getSeconds",
+   "length": 0
+  },
+  "setSeconds": {
+   "flags": "wc",
+   "name": "setSeconds",
+   "length": 2
+  },
+  "getTime": {
+   "flags": "wc",
+   "name": "getTime",
+   "length": 0
+  },
+  "setTime": {
+   "flags": "wc",
+   "name": "setTime",
+   "length": 1
+  },
+  "getTimezoneOffset": {
+   "flags": "wc",
+   "name": "getTimezoneOffset",
+   "length": 0
+  },
+  "getUTCDate": {
+   "flags": "wc",
+   "name": "getUTCDate",
+   "length": 0
+  },
+  "setUTCDate": {
+   "flags": "wc",
+   "name": "setUTCDate",
+   "length": 1
+  },
+  "getUTCDay": {
+   "flags": "wc",
+   "name": "getUTCDay",
+   "length": 0
+  },
+  "getUTCFullYear": {
+   "flags": "wc",
+   "name": "getUTCFullYear",
+   "length": 0
+  },
+  "setUTCFullYear": {
+   "flags": "wc",
+   "name": "setUTCFullYear",
+   "length": 3
+  },
+  "getUTCHours": {
+   "flags": "wc",
+   "name": "getUTCHours",
+   "length": 0
+  },
+  "setUTCHours": {
+   "flags": "wc",
+   "name": "setUTCHours",
+   "length": 4
+  },
+  "getUTCMilliseconds": {
+   "flags": "wc",
+   "name": "getUTCMilliseconds",
+   "length": 0
+  },
+  "setUTCMilliseconds": {
+   "flags": "wc",
+   "name": "setUTCMilliseconds",
+   "length": 1
+  },
+  "getUTCMinutes": {
+   "flags": "wc",
+   "name": "getUTCMinutes",
+   "length": 0
+  },
+  "setUTCMinutes": {
+   "flags": "wc",
+   "name": "setUTCMinutes",
+   "length": 3
+  },
+  "getUTCMonth": {
+   "flags": "wc",
+   "name": "getUTCMonth",
+   "length": 0
+  },
+  "setUTCMonth": {
+   "flags": "wc",
+   "name": "setUTCMonth",
+   "length": 2
+  },
+  "getUTCSeconds": {
+   "flags": "wc",
+   "name": "getUTCSeconds",
+   "length": 0
+  },
+  "setUTCSeconds": {
+   "flags": "wc",
+   "name": "setUTCSeconds",
+   "length": 2
+  },
+  "valueOf": {
+   "flags": "wc",
+   "name": "valueOf",
+   "length": 0
+  },
+  "getYear": {
+   "flags": "wc",
+   "name": "getYear",
+   "length": 0
+  },
+  "setYear": {
+   "flags": "wc",
+   "name": "setYear",
+   "length": 1
+  },
+  "toJSON": {
+   "flags": "wc",
+   "name": "toJSON",
+   "length": 1
+  },
+  "toLocaleString": {
+   "flags": "wc",
+   "name": "toLocaleString",
+   "length": 0
+  },
+  "toLocaleDateString": {
+   "flags": "wc",
+   "name": "toLocaleDateString",
+   "length": 0
+  },
+  "toLocaleTimeString": {
+   "flags": "wc",
+   "name": "toLocaleTimeString",
+   "length": 0
+  },
+  "[Symbol.toPrimitive]": {
+   "flags": "c",
+   "name": "[Symbol.toPrimitive]",
+   "length": 1
+  }
+ }
+}
