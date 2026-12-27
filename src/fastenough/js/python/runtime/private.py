@@ -17,6 +17,7 @@ from .objects import JSObject
 
 __all__ = [
     "PrivateElement",
+    "PrivateEnvironment",
     "PrivateName",
     "private_add",
     "private_get",
@@ -31,6 +32,28 @@ class PrivateName:
     def __init__(self, description: str) -> None:
         #: With its ``#``, as an engine string.
         self.description = description
+
+
+class PrivateEnvironment:
+    """A PrivateEnvironment Record (``sec-privateenvironment-records``):
+    the private names of one class body, by their source names without ``#``.
+    """
+
+    __slots__ = ("names", "outer")
+
+    def __init__(self, outer: PrivateEnvironment | None) -> None:
+        self.outer = outer
+        self.names: dict[str, PrivateName] = {}
+
+    def resolve(self, name: str) -> PrivateName:
+        """``ResolvePrivateIdentifier``; the parser has checked it exists."""
+        env: PrivateEnvironment | None = self
+        while env is not None:
+            found = env.names.get(name)
+            if found is not None:
+                return found
+            env = env.outer
+        raise LookupError(f"undeclared private name {name!r}")
 
 
 class PrivateElement:
