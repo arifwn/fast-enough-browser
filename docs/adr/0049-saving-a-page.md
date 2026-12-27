@@ -57,7 +57,7 @@ Short of Chrome: **frames are not saved** (`iframe src` stays a link; this engin
 
 ### Shells
 
-Ctrl+S in the window, or "Save page as" in the menu; `S` in the terminal browser, or "Save page as" in its menu. There is no file chooser yet (a portal chooser is a later step): a small choice asks HTML only or complete, with the last answer of the session chosen. The file goes to the downloads folder and the shell says where.
+Ctrl+S in the window, or "Save page as" in the menu; `s` or Ctrl+S in the terminal browser, or "Save page as" in its menu. There is no file chooser yet (a portal chooser is a later step): a small choice asks HTML only or complete, with the last answer of the session chosen. The file goes to the downloads folder and the shell says where.
 
 ## Consequences
 

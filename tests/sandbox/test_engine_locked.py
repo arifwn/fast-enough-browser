@@ -199,17 +199,16 @@ def test_hostile_lazy_import_fails_cleanly_with_import_error() -> None:
         "import json, sys\n"
         "from fastenough import dom, sandbox\n"
         "sandbox.prepare_engine()\n"
-        "assert 'fastenough.dom.serialize' not in sys.modules\n"
+        "assert 'fastenough.net' not in sys.modules\n"
         "assert 'fastenough.renderer.terminal' not in sys.modules\n"
         "report = sandbox.lock(keep_fds=(0, 1, 2))\n"
         "assert report.sufficient is True\n"
-        "doc = dom.parse('<p>hostile</p>')\n"
         "outcomes = {}\n"
         "try:\n"
-        "    _ = doc.document_element.outer_html\n"
-        "    outcomes['dom_serialize'] = 'ALLOWED'\n"
+        "    import fastenough.net\n"
+        "    outcomes['net'] = 'ALLOWED'\n"
         "except ImportError as exc:\n"
-        "    outcomes['dom_serialize'] = f'{type(exc).__name__}:{exc}'\n"
+        "    outcomes['net'] = f'{type(exc).__name__}:{exc}'\n"
         "try:\n"
         "    import fastenough.renderer.terminal\n"
         "    outcomes['terminal'] = 'ALLOWED'\n"
@@ -229,9 +228,7 @@ def test_hostile_lazy_import_fails_cleanly_with_import_error() -> None:
 
     assert proc.returncode == 0, proc.stderr
     outcomes = json.loads(proc.stdout)
-    assert outcomes["dom_serialize"].startswith(
-        ("ModuleNotFoundError:", "ImportError:")
-    )
+    assert outcomes["net"].startswith(("ModuleNotFoundError:", "ImportError:"))
     assert outcomes["terminal"].startswith(("ModuleNotFoundError:", "ImportError:"))
 
 
