@@ -42,6 +42,8 @@ except ImportError:  # Windows: the last browser to write wins
 __all__ = [
     "MAX_ACTIVE",
     "Downloads",
+    "SaveTarget",
+    "clean_filename",
     "download_directory",
     "download_state_file",
     "safe_filename",
@@ -210,6 +212,33 @@ def safe_filename(
     return name or "download"
 
 
+#: Names Windows keeps for devices, with any ending.
+_DEVICES = re.compile(r"(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?")
+_RESERVED = re.compile(r'[/\\:*?"<>|]')
+
+
+def clean_filename(stem: str, ext: str = "", limit: int = _MAX_NAME_BYTES) -> str:
+    """``stem + ext`` as one plain file name: no separators, control or
+    reserved characters, not hidden, not a device, at most ``limit`` bytes of
+    UTF-8 (the stem is cut). Unlike :func:`safe_filename` nothing before a
+    ``/`` is dropped, since a title may hold one."""
+    stem = _RESERVED.sub("_", stem)
+    stem = "".join(c if c.isprintable() else "_" for c in stem).strip()
+    ext = _RESERVED.sub("_", ext)
+    ext = "".join(c for c in ext if c.isprintable()).rstrip(". ")
+    if len(ext.encode("utf-8", "replace")) > 20:
+        ext = ""
+    if stem.startswith("."):
+        stem = "_" + stem[1:]
+    if _DEVICES.fullmatch(stem):
+        stem = "_" + stem
+    room = limit - len(ext.encode("utf-8", "replace"))
+    stem = stem.encode("utf-8", "replace")[:room].decode("utf-8", "ignore")
+    if not ext:
+        stem = stem.rstrip(". ")
+    return (stem or "saved") + ext
+
+
 def _numbered(name: str) -> Iterator[str]:
     """``name``, ``name (1)``, ... with the number before the extension."""
     stem, dot, ext = name.rpartition(".")
@@ -269,6 +298,29 @@ def _append(part: Path, size: int) -> int:
     return fd
 
 
+def _reserve_folder(directory: Path, name: str) -> tuple[Path, int, Path]:
+    """:func:`_reserve`, with a new folder ``STEM_files`` beside the file."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for candidate in _numbered(name):
+        path = directory / candidate
+        folder = directory / f"{candidate.rpartition('.')[0] or candidate}_files"
+        if os.path.lexists(path) or os.path.lexists(f"{path}{_PART}"):
+            continue
+        try:
+            os.mkdir(folder)  # fails on whatever is there, a link included
+        except FileExistsError:
+            continue
+        try:
+            fd = os.open(f"{path}{_PART}", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        except OSError as error:
+            os.rmdir(folder)
+            if isinstance(error, FileExistsError):
+                continue
+            raise
+        return path, fd, folder
+    raise FileExistsError(f"too many files named {name!r}")
+
+
 def _finish(part: Path, path: Path) -> Path:
     """Give the partial file its name, or the next free one, and return it."""
     for candidate in _numbered(path.name):
@@ -310,6 +362,11 @@ class _Download:
         stream: ResponseStream | None,
     ) -> None:
         self.id = number
+        # A page being saved (ADR 0049): its method is "SAVE", which is never
+        # requested, paused or retried.
+        self.writer: Callable[[SaveTarget], None] | None = None
+        self.folder = False
+        self.missing = 0
         self.url = url
         self.name = name
         self.referrer = referrer
@@ -354,6 +411,8 @@ class _Download:
             "error": self.error,
             "resumable": self.resumable,
             "deleted": self.deleted,
+            "page": self.method == "SAVE",
+            "missing": self.missing,
         }
 
     def record(self) -> dict[str, Any]:
@@ -395,6 +454,57 @@ class _Writer:
         if self._cancel.is_set():
             raise ProgressCancelled
         self._file.write(data)
+
+
+class SaveTarget:
+    """What a saved page is written into (:meth:`Downloads.save`).
+
+    :meth:`write` writes the file itself and :meth:`add` a new file in the
+    folder beside it (:attr:`folder`, ``None`` without one). :meth:`check`
+    raises ``ProgressCancelled`` when the download was stopped, and
+    :attr:`missing` is how many of the page's files could not be saved.
+    """
+
+    def __init__(
+        self,
+        file: Any,
+        folder: Path | None,
+        cancel: threading.Event,
+        progress: Callable[[ProgressEvent], None],
+    ) -> None:
+        self.folder = folder
+        self.progress = progress
+        self.missing = 0
+        self.files: list[Path] = []
+        self._file = file
+        self._cancel = cancel
+        self._bytes = 0
+
+    def check(self) -> None:
+        if self._cancel.is_set():
+            raise ProgressCancelled
+
+    def write(self, data: bytes) -> None:
+        self.check()
+        self._file.write(data)
+        self._count(len(data))
+
+    def add(self, name: str, data: bytes) -> None:
+        """Write a new file ``name`` in the folder. ``name`` is a plain name
+        (:func:`clean_filename`), never one that is there already."""
+        self.check()
+        assert self.folder is not None
+        if os.path.basename(name) != name or name in ("", ".", ".."):
+            raise ValueError(f"not a file name: {name!r}")
+        path = self.folder / name
+        with open(path, "xb") as file:
+            self.files.append(path)
+            file.write(data)
+        self._count(len(data))
+
+    def _count(self, size: int) -> None:
+        self._bytes += size
+        self.progress(ProgressEvent("step", "fetch", None, self._bytes, None, 0))
 
 
 class Downloads:
@@ -655,6 +765,35 @@ class Downloads:
             self._schedule()
         return download.id
 
+    def save(
+        self,
+        url: str,
+        name: str,
+        write: Callable[[SaveTarget], None],
+        *,
+        folder: bool = False,
+    ) -> int:
+        """Save a page from what ``write`` puts in its :class:`SaveTarget`,
+        run on a download's thread, and return the download's id.
+
+        The file is named ``name`` or the next free name, and with ``folder``
+        has a new folder ``STEM_files`` beside it. It is listed as a
+        download of ``url`` whose ``page`` is true; it can be cancelled but
+        not paused or retried. A save that fails leaves nothing behind.
+        """
+        if self._closed:
+            raise RuntimeError("the downloads are closed")
+        with self._lock:
+            self._last_id += 1
+            download = _Download(self._last_id, url, name, None, None, "SAVE", None)
+            download.writer = write
+            download.folder = folder
+            self._downloads[download.id] = download
+            self._queue.append(download)
+            self._post("started", download)
+            self._schedule()
+        return download.id
+
     def cancel(self, number: int) -> bool:
         """Stop a download and delete its partial file."""
         with self._lock:
@@ -857,7 +996,55 @@ class Downloads:
                         self._post("failed", download)
                 self._schedule()
 
+    def _save_page(self, download: _Download, cancel: threading.Event) -> None:
+        assert download.writer is not None
+        folder = None
+        with self._lock:
+            if cancel.is_set():
+                return
+            directory = self._directory or download_directory()
+            if download.folder:
+                download.path, fd, folder = _reserve_folder(directory, download.name)
+            else:
+                download.path, fd = _reserve(directory, download.name)
+            download.name = download.path.name
+            download.part = Path(f"{download.path}{_PART}")
+            self._save()
+            self._post("progress", download)
+        target = None
+        done = False
+        try:
+            with os.fdopen(fd, "wb") as file:
+                progress = self._progress(download, cancel)
+                target = SaveTarget(file, folder, cancel, progress)
+                download.writer(target)
+            with self._lock:
+                if cancel.is_set():
+                    return
+                assert download.part is not None
+                download.path = _finish(download.part, download.path)
+                download.name = download.path.name
+                download.part = None
+                download.missing = target.missing
+                download.received = target._bytes
+                done = True
+        finally:
+            if not done:
+                if target is not None:
+                    for path in target.files:
+                        path.unlink(missing_ok=True)
+                if folder is not None:
+                    try:
+                        folder.rmdir()
+                    except OSError:
+                        pass  # someone put something there
+                with self._lock:
+                    self._discard_part(download)
+
     def _attempt(self, download: _Download, cancel: threading.Event) -> None:
+        if download.writer is not None:
+            self._save_page(download, cancel)
+            return
         with self._lock:
             stream, download.stream = download.stream, None
         progress = self._progress(download, cancel)

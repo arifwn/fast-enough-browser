@@ -47,6 +47,7 @@ from .downloads import (
     download_directory,
     safe_filename,
 )
+from .save import PageSource, SaveError
 
 __all__ = ["Navigator", "download_directory", "safe_filename"]
 
@@ -427,6 +428,29 @@ class Navigator:
         if shown is None or shown.response is None:
             return None
         return shown.response.url
+
+    def page_source(self) -> PageSource:
+        """What was received for the page shown, to save it (ADR 0049).
+
+        Raises :class:`~fastenough.driver.save.SaveError` when there is none:
+        no page, an error page or ``about:``.
+        """
+        shown = self._shown
+        if shown is None or shown.response is None or self.page is None:
+            raise SaveError("there is no page to save")
+        response = shown.response
+        url = response.url
+        if shown.failed or urlsplit(url).scheme.lower() == "about":
+            raise SaveError("this page cannot be saved")
+        session = self._session
+        return PageSource(
+            url,
+            response.content_type,
+            self.page.info()["title"],
+            response.body,
+            self._check,
+            lambda progress: session.loader(url, progress=progress),
+        )
 
     def load(
         self,

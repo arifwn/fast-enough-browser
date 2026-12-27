@@ -62,6 +62,7 @@ DRIVER_IMPORTS = {
     "navigator.py": {"net", "utils"},
     "page.py": {"css", "dom", "renderer", "utils"},
     "pages.py": set(),
+    "save.py": {"utils"},
 }
 
 
