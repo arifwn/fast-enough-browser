@@ -88,6 +88,7 @@ def entries(
                 Entry("forward", "Forward", at + 1 < count),
                 Entry("reload", "Reload", opener is not None),
             ],
+            [Entry("save-page", "Save page as", opener is not None)],
             [Entry("select-all", "Select all")],
         ]
     menu: list[Entry] = []

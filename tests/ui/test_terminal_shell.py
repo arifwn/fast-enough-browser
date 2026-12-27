@@ -1323,7 +1323,11 @@ def test_the_context_menu_copies_saves_and_opens(terminal, context_server, tmp_p
     shell.wait("opened in a new tab", "Next")
 
     _right_click(shell, "words here")
-    shell.wait("Back", "Reload", "Select all", gone=("Copy link address",))
+    shell.wait(
+        "Back", "Reload", "Save page as", "Select all", gone=("Copy link address",)
+    )
+    _menu_item(shell, "Save page as")
+    shell.wait("HTML only", "Complete")
     shell.keys(ESCAPE)
     shell.quit()
 

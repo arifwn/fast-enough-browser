@@ -121,6 +121,8 @@ class ContextMenu:
         def run() -> None:
             if action in ("back", "forward", "reload"):
                 browser.command(action)
+            elif action == "save-page":
+                browser.ask_to_save()
             elif action == "select-all":
                 browser._page("select_all")
             elif action in ("cut", "copy"):

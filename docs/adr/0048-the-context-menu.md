@@ -25,7 +25,7 @@ The URLs come from the engine, so the shell judges them again, with the address 
 
 ### The menu
 
-The items and their order are Chrome 158's on Linux, without what we cannot do: link items (Open link in new tab, Save link as, Copy link address, Copy link text), image items (Open image in new tab, Save image as, Copy image address), then Copy for a selection, or Cut, Copy, Paste and Select all in a field, and Back, Forward, Reload and Select all on the page itself. Items that do not apply are greyed out. `ui/_context.py` builds the list for both shells.
+The items and their order are Chrome 158's on Linux, without what we cannot do: link items (Open link in new tab, Save link as, Copy link address, Copy link text), image items (Open image in new tab, Save image as, Copy image address), then Copy for a selection, or Cut, Copy, Paste and Select all in a field, and Back, Forward, Reload, Save page as (ADR 0049) and Select all on the page itself. Items that do not apply are greyed out. `ui/_context.py` builds the list for both shells.
 
 ## Consequences
 

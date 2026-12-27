@@ -2335,8 +2335,13 @@ def test_the_context_menu_of_a_field_a_selection_and_the_page(
     assert _clip(it) == "words"
 
     _right(it, 400, 350)
-    assert rows(it) == ["Back", "Forward", "Reload", "", "Select all"]
-    assert _enabled(it) == ["Reload", "Select all"]
+    page_rows = ["Back", "Forward", "Reload", "", "Save page as", "", "Select all"]
+    assert rows(it) == page_rows
+    assert _enabled(it) == ["Reload", "Save page as", "Select all"]
+    _pick(it, "Save page as")
+    assert rows(it) == ["Save page as", "HTML only", "Complete"]
+    it.key("esc")
+    _right(it, 400, 350)
     _pick(it, "Select all")
     it.settle()
     _right(it, 10, _row(it, 3) - 12)

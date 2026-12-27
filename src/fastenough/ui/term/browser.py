@@ -1638,6 +1638,8 @@ class TerminalBrowser:
             self._navigate(tab, command)
         elif action == "reload":
             self._navigate(tab, tab.navigator.reload)
+        elif action == "save-page":
+            self._ask_to_save()
         elif action == "select-all":
             self._react(page.select_all)
         elif action == "copy":
