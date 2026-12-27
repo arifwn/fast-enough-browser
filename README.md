@@ -4,9 +4,9 @@ A web browser written in pure Python, with **no dependencies outside the standar
 
 Its parts are a library too: an HTML parser and DOM, a CSS engine and a page renderer to PNG and to the terminal (`fastenough.dom`, `fastenough.css`, `fastenough.renderer`, `fastenough.net`, `fastenough.driver`), see [Use it from Python](#use-it-from-python).
 
-![The Wikipedia main page rendered by fastenough 0.6.0 (left) and by Google Chrome (right)](https://raw.githubusercontent.com/arifwn/fast-enough-browser/master/docs/images/wikipedia-fastenough-vs-chrome.jpg)
+![The Wikipedia main page rendered by fastenough 0.10.1 (left) and by Google Chrome (right)](https://raw.githubusercontent.com/arifwn/fast-enough-browser/master/docs/images/wikipedia-fastenough-vs-chrome.jpg)
 
-*`https://en.wikipedia.com/` at 1280 by 900: left, fastenough with the installed fonts (`fastenough --screenshot URL`; in 0.6.0, `tools/render.py URL --fonts system`); right, Google Chrome. fastenough runs no JavaScript yet, and Wikipedia shows its "Appearance" sidebar only when JavaScript runs (Firefox with JavaScript off shows none either).*
+*`https://en.wikipedia.org/` at 1280 by 900: left, fastenough with the installed fonts (`fastenough --screenshot FILE --width 1280 --height 900 URL`); right, Google Chrome. fastenough runs no JavaScript yet, and Wikipedia shows its "Appearance" sidebar only when JavaScript runs (Firefox with JavaScript off shows none either).*
 
 ![The Wikipedia main page in the fastenough terminal browser: text mode with images in block characters, text mode with real images in Ghostty, and pixel mode](https://raw.githubusercontent.com/arifwn/fast-enough-browser/master/docs/images/wikipedia-terminal-modes.jpg)
 
