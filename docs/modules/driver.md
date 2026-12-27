@@ -60,7 +60,11 @@ and keep it in an attribute of that name, for the pages made from then on.
   ([ADR 0045](../adr/0045-scrolling.md)). Fixed and sticky boxes and fixed
   backgrounds are painted again after a move, and hit testing, find, the caret
   and the selection use where they are drawn
-  ([ADR 0050](../adr/0050-fixed-and-sticky-while-scrolling.md)).
+  ([ADR 0050](../adr/0050-fixed-and-sticky-while-scrolling.md)). With
+  `scrollbar=` (a width in CSS pixels) `width` and `height` are the caller's
+  whole view: the page is laid out and drawn beside the scroll bars it needs,
+  media queries and viewport units still seeing the whole view, and `bars` says
+  what each takes.
 - `frame_cells(columns, rows, scroll_row, ascii=, images=, overflow=, graphics=)`
   gives rows of `[char, fg, bg, flags, link]` cells, the page's `canvas` colour
   (`None` is white), the link table, the scroll

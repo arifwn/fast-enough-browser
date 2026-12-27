@@ -665,7 +665,8 @@ def test_paints_at_the_compositors_scale(harness, form_site):
     it.wait(lambda: it.browser.title == "Form")
     it.settle()
     it.screen.send_event(it.screen.fraction, "preferred_scale", 180)
-    it.wait(lambda: it.browser.page_frame["width"] == 900)
+    # 600 logical pixels less the 12 of the scroll bar, one and a half times.
+    it.wait(lambda: it.browser.page_frame["width"] == 882)
     it.settle()
     assert it.screen.size == (972, 672)
     assert it.browser.bar_frame["width"] == 900
@@ -2066,7 +2067,9 @@ def _engine_frame(it: Harness) -> bytes:
 
     def ask() -> None:
         page = worker.navigator.page
-        frame = page.frame_pixels(*size, scale=scale)
+        frame = page.frame_pixels(
+            *size, scale=scale, scrollbar=12 / it.browser.tab.zoom
+        )
         it.loop.call_soon_threadsafe(answer.append, frame["rgba"])
 
     worker.post(ask)
@@ -2091,7 +2094,8 @@ def test_a_scrolled_frame_is_completed_from_the_one_before(harness, form_site):
     it.screen.damage.clear()
     it.wheel(1)
     it.settle()
-    assert moved == [([0, 53], 600 * 53 * 4)]
+    # Beside the strip of the scroll bar.
+    assert moved == [([0, 53], 588 * 53 * 4)]
     # The page's area is damaged, and nothing above it.
     top = MARGIN + it.browser._page_top()
     assert it.screen.damage
@@ -2128,18 +2132,18 @@ def test_the_scroll_bar_is_drawn_and_dragged(harness, form_site):
     assert it.screen.pixel(bar_x, top + 5) != background
     assert it.screen.pixel(bar_x, top + 200) == background
     page_top = it.browser._page_top()
-    it.move(595, page_top + 5)
+    it.move(593, page_top + 5)
     it.button(True)
-    it.move(595, page_top + 105)
+    it.move(593, page_top + 105)
     it.settle()
     first = scroll(it)
     assert first > 500
-    it.move(595, page_top + 55)
+    it.move(593, page_top + 55)
     it.settle()
     assert 0 < scroll(it) < first
     it.button(False)
     at = scroll(it)
-    it.move(595, page_top + 200)
+    it.move(593, page_top + 200)
     it.settle()
     assert scroll(it) == at
     # A press below the thumb brings it there.
@@ -2150,6 +2154,23 @@ def test_the_scroll_bar_is_drawn_and_dragged(harness, form_site):
     it.key("home")
     it.settle()
     assert scroll(it) == 0
+
+
+def test_the_page_is_laid_out_beside_the_scroll_bar(harness, form_site):
+    it = harness("form.html")
+    it.wait(lambda: it.browser.title == "Form")
+    it.settle()
+    frame = it.browser.page_frame
+    assert (frame["width"], frame["bars"]) == (588, [12.0, 0.0])
+    assert it.browser._strips() == [(588, 0, 12, frame["height"])]
+    page_top = it.browser._page_top()
+    # The strip is the bar's, and its outermost pixels are still the edge.
+    it.move(590, page_top + 100)
+    assert it.browser._region()[0] == "scrollbar"
+    it.move(597, page_top + 100)
+    assert it.browser._region()[0] == "edge"
+    it.move(580, page_top + 100)
+    assert it.browser._region()[0] == "page"
 
 
 def test_a_page_that_fits_has_no_scroll_bar(harness, form_site):
@@ -2459,3 +2480,5 @@ def test_a_page_that_cannot_be_saved_says_so(harness, tmp_path):
     it.key("return")
     it.wait(lambda: it.browser.message == "This page cannot be saved")
     assert not (tmp_path / "dl").exists()
+
+    assert it.browser.page_frame["width"] == 600

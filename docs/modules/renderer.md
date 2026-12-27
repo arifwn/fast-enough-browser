@@ -148,7 +148,7 @@ While pending:
 | A style sheet for this viewport | style sheets collected again (decoded images are kept), then everything |
 | A style sheet for another medium | style sheets and resolvers only |
 
-`Page.set_viewport(width, height)` changes the viewport without collecting the style sheets again.
+`Page.set_viewport(width, height, scrollbars=)` changes the viewport without collecting the style sheets again; `scrollbars` is what classic scroll bars take beside it, which media queries and viewport units see and layout does not (`viewport_overflow()` says what the root asks for).
 
 ## Custom image decoders
 

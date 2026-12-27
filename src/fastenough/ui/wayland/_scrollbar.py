@@ -1,4 +1,5 @@
-"""The window's scroll bars: thin ones over the page's right and bottom edges.
+"""The window's scroll bars: thin thumbs in strips of their own at the right
+and bottom of the page, which is laid out beside them (ADR 0050).
 
 Lengths are pixels of the window's surface (logical ones) unless said
 otherwise; scroll positions and content sizes are the page's CSS pixels.
@@ -8,13 +9,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-__all__ = ["BAR_WIDTH", "HIT_WIDTH", "Bar", "bars"]
+__all__ = ["BAR_WIDTH", "STRIP", "Bar", "bars"]
 
-#: How wide a bar is drawn, and how far from the edge a press finds it.
+#: How wide a thumb is drawn, and the strip it takes from the page.
 BAR_WIDTH = 6
-HIT_WIDTH = 12
+STRIP = 12
 _MIN_THUMB = 24
-_GAP = 2
+_GAP = (STRIP - BAR_WIDTH) // 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,7 +59,7 @@ class Bar:
 
     def hit(self, x: float, y: float) -> bool:
         along, over = (y, x) if self.vertical else (x, y)
-        return 0 <= along < self.view and self.across - HIT_WIDTH <= over < self.across
+        return 0 <= along < self.view and self.across - STRIP <= over < self.across
 
     def scroll_at(self, start: float) -> float:
         """The scroll position that puts the thumb's beginning at ``start``."""
@@ -73,12 +74,16 @@ def bars(
     zoom: float,
     content: tuple[float, float],
     scroll: tuple[float, float],
+    strips: tuple[bool, bool],
 ) -> list[Bar]:
-    """The bars of a ``width`` x ``height`` view: one for each direction the
-    page is longer than it, by a CSS pixel or more."""
+    """The bars of a ``width`` x ``height`` view, ``strips`` saying whether the
+    vertical and the horizontal one have their strip."""
+    vertical, horizontal = strips
     found = []
-    if content[1] - height / zoom >= 1.0:
-        found.append(Bar(True, height, width, content[1], scroll[1], zoom))
-    if content[0] - width / zoom >= 1.0:
-        found.append(Bar(False, width, height, content[0], scroll[0], zoom))
+    if vertical:
+        view = height - (STRIP if horizontal else 0)
+        found.append(Bar(True, view, width, content[1], scroll[1], zoom))
+    if horizontal:
+        view = width - (STRIP if vertical else 0)
+        found.append(Bar(False, view, height, content[0], scroll[0], zoom))
     return found

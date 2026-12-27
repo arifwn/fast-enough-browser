@@ -493,6 +493,7 @@ class PageWorker(Worker):
         scale: float,
         scroll: tuple[float, float],
         base: int | None = None,
+        scrollbar: float = 0.0,
     ) -> None:
         """A frame of the page, after scrolling by ``scroll``. Always answers.
 
@@ -510,7 +511,9 @@ class PageWorker(Worker):
                     self._painted = page, self._color_scheme
                 if scroll != (0, 0):
                     page.scroll_by(*scroll)
-                frame = page.frame_pixels(width, height, scale=scale, base=base)
+                frame = page.frame_pixels(
+                    width, height, scale=scale, base=base, scrollbar=scrollbar
+                )
                 frame["base"] = base
         finally:
             self.deliver("on_page_frame", frame)

@@ -53,7 +53,7 @@ from .images import (
 from .images.animation import AnimatedImage, Animations, animation_timing
 from .images.decoder import _DEFAULT_MAX_PIXELS, BUILTIN_MIME_TYPES
 from .layout._ratio import style_ratio, style_ratio_is_auto
-from .layout.block import layout_block_tree
+from .layout.block import _resolve_overflow_propagation, layout_block_tree
 from .paint import paint_box_tree, paint_control_lines
 from .selection import TextMap
 from .svg import SvgImage, is_svg_bytes, parse_svg_document
@@ -514,6 +514,7 @@ class Page:
         "_resolvers",
         "_scaled_list",
         "_scopes",
+        "_scrollbars",
         "_text_maps",
         "_web_budget",
         "_web_enabled",
@@ -561,6 +562,7 @@ class Page:
         self._scopes: tuple[DisplayList, list] | None = None
         self.document = document
         self.viewport_width = float(viewport_width)
+        self._scrollbars = 0.0, 0.0
         self.viewport_height = float(viewport_height)
         self.url = url
         if fonts is not None and measurer is not None:
@@ -986,8 +988,8 @@ class Page:
         if self._author_sheets is None:
             return []
         media = MediaContext(
-            width=self.viewport_width,
-            height=self.viewport_height,
+            width=self.viewport_width + self._scrollbars[0],
+            height=self.viewport_height + self._scrollbars[1],
             prefers_color_scheme=self.color_scheme,
         )
         found: dict[str, None] = {}
@@ -1086,9 +1088,21 @@ class Page:
             self._container_sizes.clear()
             self._layout_size_key.clear()
 
-    def set_viewport(self, width: float, height: float) -> None:
-        """Change the viewport of a page, keeping its style sheets."""
+    def set_viewport(
+        self,
+        width: float,
+        height: float,
+        *,
+        scrollbars: tuple[float, float] = (0.0, 0.0),
+    ) -> None:
+        """Change the viewport of a page, keeping its style sheets.
+
+        ``scrollbars`` are how much the vertical and the horizontal scroll bar
+        take beside ``width`` and ``height``: as in browsers, media queries and
+        viewport units see the viewport with them, layout without.
+        """
         self.viewport_width, self.viewport_height = float(width), float(height)
+        self._scrollbars = float(scrollbars[0]), float(scrollbars[1])
         self._drop_layouts()
         self._resolvers.clear()
         self._container_sizes.clear()
@@ -1116,8 +1130,8 @@ class Page:
                 user_agent=css.default_stylesheet(),
                 author=self._author_sheets,
                 media=MediaContext(
-                    width=w,
-                    height=self.viewport_height,
+                    width=w + self._scrollbars[0],
+                    height=self.viewport_height + self._scrollbars[1],
                     prefers_color_scheme=self.color_scheme,
                 ),
                 document_mode=getattr(self.document, "mode", "no-quirks"),
@@ -1260,6 +1274,13 @@ class Page:
         m = self._effective_measurer(w, m)
         root = self.layout(width=w, measurer=m, force_wrap=force_wrap)
         return _content_size(root, w, m, self.viewport_height)
+
+    def viewport_overflow(self, width: float | None = None) -> tuple[str, str]:
+        """``overflow-x`` and ``overflow-y`` of the viewport (CSS Overflow 3
+        §3.1.4): the root element's, or the body's in its place."""
+        root = self.layout(width)
+        style = _resolve_overflow_propagation(root).style
+        return str(style["overflow-x"]), str(style["overflow-y"])
 
     def display_list(
         self,

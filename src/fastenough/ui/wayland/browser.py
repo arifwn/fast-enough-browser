@@ -12,6 +12,7 @@ window shows the last frames, cut or padded to its size.
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable
 from importlib import resources
@@ -30,7 +31,7 @@ from ._compose import Canvas
 from ._context import CONTEXT, ContextMenu
 from ._copying import Copying, Want
 from ._menu import items, zoom_step
-from ._scrollbar import Bar, bars
+from ._scrollbar import STRIP, Bar, bars
 from ._seat import (
     AXIS_HORIZONTAL,
     AXIS_VERTICAL,
@@ -71,6 +72,8 @@ _SENTINEL = bytes((1, 2, 3))  # the document's background, around the bubble
 # Scrolling, in CSS pixels.
 _LINE = 40.0
 _NOTCH = 53.0  # one step of a wheel
+# What of a frame the scroll bars show.
+_BAR_KEYS = ("content_width", "content_height", "scroll_x", "scroll_y")
 _FAR = 1e9
 # Resize zones: this far inside the visible window and outside it.
 _GRAB_IN, _GRAB_OUT = 5, 8
@@ -1210,7 +1213,9 @@ class WaylandBrowser:
             zoomed = scale * self.tab.zoom
             frame = self.tab.frame
             base = None if frame is None or self.tab.lost else frame.get("id")
-            worker.post(worker.render, *self._page_size(), zoomed, scroll, base)
+            gutter = STRIP / self.tab.zoom
+            size = self._page_size()
+            worker.post(worker.render, *size, zoomed, scroll, base, gutter)
             self._after("slow", _SLOW, self._render_is_slow)
         self._tell_clock(self.tab, self._may_play(self.tab))
 
@@ -1341,7 +1346,8 @@ class WaylandBrowser:
             and self._canvas is not None
         ):
             # All of the page has moved, and nothing around it.
-            self._damage_rects([(0, 0, frame["width"], frame["height"])])
+            area = (0, 0, frame["width"], frame["height"])
+            self._damage_rects([area, *self._strips()])
             return
         if (
             rects is None
@@ -1354,6 +1360,8 @@ class WaylandBrowser:
         else:
             if previous["caret"] != frame["caret"]:
                 rects = rects + [c for c in (previous["caret"], frame["caret"]) if c]
+            if any(previous[key] != frame[key] for key in _BAR_KEYS):
+                rects = [*rects, *self._strips()]
             if not rects:
                 return
             if self._damage is not None:
@@ -1433,13 +1441,32 @@ class WaylandBrowser:
         if frame is None:
             return []
         width, height = self.window.width, self.window.height - self._page_top()
+        vertical, horizontal = frame.get("bars", (0.0, 0.0))
         return bars(
             width,
             height,
             self.tab.zoom,
             (frame["content_width"], frame["content_height"]),
             (frame["scroll_x"], frame["scroll_y"]),
+            (vertical > 0, horizontal > 0),
         )
+
+    def _strips(self) -> list[tuple[int, int, int, int]]:
+        """The strips of the scroll bars in the page's area, in device
+        pixels."""
+        width, height = self.window.width, self.window.height - self._page_top()
+        scale = self.window.scale
+        found = []
+        for bar in self._scroll_bars():
+            x, y, w, h = (
+                (width - STRIP, 0, STRIP, height)
+                if bar.vertical
+                else (0, height - STRIP, width, STRIP)
+            )
+            left, top = math.floor(x * scale), math.floor(y * scale)
+            right, bottom = math.ceil((x + w) * scale), math.ceil((y + h) * scale)
+            found.append((left, top, right - left, bottom - top))
+        return found
 
     def _drag_scroll(self) -> None:
         """Scroll as the thumb being dragged says."""
@@ -1595,10 +1622,9 @@ class WaylandBrowser:
             and y < self.window.height
             and any(bar.hit(x, below) for bar in self._scroll_bars())
         )
-        # Inside the window a scroll bar is not an edge; its shadow still is.
-        if edge is not None and not (
-            on_bar and edge in (ResizeEdge.RIGHT, ResizeEdge.BOTTOM)
-        ):
+        # A scroll bar's strip is an edge like any other side of the window,
+        # its thumb apart from the outermost pixels.
+        if edge is not None:
             return "edge", (x, y)
         if not (0 <= x < self.window.width and 0 <= y < self.window.height):
             return None, (x, y)

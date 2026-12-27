@@ -244,10 +244,11 @@ FRAME_PIXELS = Obj(
         "damage": Opt(
             List(Tup(_CARET_INT, _CARET_INT, _CARET_INT, _CARET_INT), _MAX_ITEMS)
         ),
+        "bars": Tup(_NUMBER, _NUMBER),
         "moved": Tup(_CARET_INT, _CARET_INT),
         "rects": List(Tup(_CARET_INT, _CARET_INT, _CARET_INT, _CARET_INT), _MAX_ITEMS),
     },
-    optional=frozenset({"id", "caret", "damage", "moved", "rects"}),
+    optional=frozenset({"id", "caret", "damage", "bars", "moved", "rects"}),
     also=_check_frame,
 )
 
@@ -433,6 +434,7 @@ METHODS: dict[str, Method] = {
             _p("full_page", Bool(), False, kw=True),
             _p("max_height", Opt(_COORDINATE), None, kw=True),
             _p("base", Opt(_FRAME_ID), None, kw=True),
+            _p("scrollbar", Float(0.0, 1000.0), 0.0, kw=True),
         ),
         FRAME_PIXELS,
     ),

@@ -208,6 +208,11 @@ class PageSession:
         self._mode = "pixels"
         self._width = float(width)
         self._height = float(height)
+        #: What the scroll bars take beside them, the width a bar was asked to
+        #: have, and the layout they were last fitted to.
+        self._bars = 0.0, 0.0
+        self._bar_width = 0.0
+        self._fitted: tuple[Any, ...] | None = None
         self._cell_options = (80, False, "halfblocks", "grow")
         #: Whether the last cell frame was of the whole page.
         self._whole = False
@@ -407,6 +412,8 @@ class PageSession:
                     color_scheme=self._color_scheme,
                     animations=self._animations,
                 )
+                if self._bars != (0.0, 0.0):
+                    page.set_viewport(self._width, self._height, scrollbars=self._bars)
             self._page = page
             self._grid = None
             self._matches = None
@@ -499,15 +506,93 @@ class PageSession:
             if caret is not None and not self._base_index().is_fixed(caret[2]):
                 self._reveal(caret[0])
 
-    def _set_view(self, mode: str, width: float, height: float) -> None:
-        if (width, height) != (self._width, self._height):
+    def _bars_for(self, scrollbar: float) -> tuple[float, float]:
+        """The scroll bars to lay the next frame out with, until it is seen
+        what it needs. A new page is taken to be long, so that a long page is
+        laid out once."""
+        if not scrollbar:
+            return 0.0, 0.0
+        if self._bar_width != scrollbar:
+            return scrollbar, 0.0
+        return self._bars
+
+    def _set_bars(
+        self,
+        outer: tuple[float, float],
+        scrollbar: float,
+        bars: tuple[float, float],
+    ) -> None:
+        self._bar_width = scrollbar
+        self._set_view("pixels", outer[0] - bars[0], outer[1] - bars[1], bars)
+
+    def _fit_bars(self, outer: tuple[float, float], scrollbar: float) -> None:
+        """Give the view the scroll bars its page needs, as Chrome does: a bar
+        that is added because the page overflows without it stays, even if the
+        page fits beside it, so this does not go round in circles."""
+        with self._unfocused():
+            tree = self._ensure_page().layout(self._width)
+        if self._fitted == (outer, scrollbar, tree):
+            return
+        width, height = outer
+        bw, bh = self._bars
+
+        def measure() -> tuple[float, float]:
+            self._set_bars(outer, scrollbar, (bw, bh))
+            return self._content_size()
+
+        content_width, content_height = measure()
+        with self._unfocused():
+            across, down = self._ensure_page().viewport_overflow(self._width)
+        no_down = down in ("hidden", "clip")
+        no_across = across in ("hidden", "clip")
+
+        def too_tall() -> bool:
+            return not no_down and content_height > height - bh + 0.5
+
+        if no_down or down == "scroll":
+            bw = 0.0 if no_down else scrollbar
+            content_width, content_height = measure()
+        elif not bw:
+            if too_tall():
+                bw = scrollbar
+                content_width, content_height = measure()
+        elif content_height <= 2.0 * (height - bh):
+            # A short page: see whether it fits without the bar. A long one is
+            # not laid out twice for this.
+            bw = 0.0
+            content_width, content_height = measure()
+            if too_tall():
+                bw = scrollbar
+                content_width, content_height = measure()
+        sideways = across == "scroll" or (
+            not no_across and content_width > width - bw + 0.5
+        )
+        if sideways != bool(bh):
+            bh = scrollbar if sideways else 0.0
+            content_width, content_height = measure()
+            if not bw and too_tall():
+                bw = scrollbar
+                measure()
+        with self._unfocused():
+            tree = self._ensure_page().layout(self._width)
+        self._fitted = outer, scrollbar, tree
+
+    def _set_view(
+        self,
+        mode: str,
+        width: float,
+        height: float,
+        bars: tuple[float, float] = (0.0, 0.0),
+    ) -> None:
+        if (width, height, bars) != (self._width, self._height, self._bars):
             self._width, self._height = float(width), float(height)
+            self._bars = bars
             # The style sheets stay: only what depends on the size is redone.
             page = self._page
             self._dirty()
             if page is not None:
                 with self._unfocused():
-                    page.set_viewport(self._width, self._height)
+                    page.set_viewport(self._width, self._height, scrollbars=bars)
                 self._page = page
         if mode != self._mode:
             self._mode = mode
@@ -632,6 +717,7 @@ class PageSession:
         full_page: bool = False,
         max_height: float | None = None,
         base: int | None = None,
+        scrollbar: float = 0.0,
     ) -> dict[str, Any]:
         """The view as RGBA bytes.
 
@@ -647,22 +733,33 @@ class PageSession:
         ``moved`` (``[dx, dy]`` in device pixels) and ``rects``, with in
         ``rgba`` the pixels of those rectangles only (see
         :func:`fastenough.utils.frames.apply_moved`).
+
+        ``scrollbar`` is the width of the caller's scroll bars: ``width`` and
+        ``height`` are then the whole view, and the page is laid out and drawn
+        beside the bars it needs, as browsers do. ``bars`` in the result says
+        how much the vertical and the horizontal one take.
         """
-        self._set_view("pixels", float(width), float(height))
+        outer = float(width), float(height)
+        if full_page or not 0.0 < scrollbar < min(outer):
+            scrollbar = 0.0
+        self._set_bars(outer, scrollbar, self._bars_for(scrollbar))
         self._settle()
         self._damage = []
         self._update_fields()
+        if scrollbar:
+            self._fit_bars(outer, scrollbar)
         self._clamp_scroll(
             self._scroll_x if scroll_x is None else scroll_x,
             self._scroll_y if scroll_y is None else scroll_y,
         )
         content_width, content_height = self._content_size()
-        x, y, rows = self._scroll_x, self._scroll_y, float(height)
+        width, height = self._width, self._height
+        x, y, rows = self._scroll_x, self._scroll_y, height
         if full_page:
             x = y = 0.0
             rows = max(rows, math.ceil(content_height))
             if max_height is not None:
-                rows = min(rows, max(float(height), max_height))
+                rows = min(rows, max(height, max_height))
         pixel_width = max(1, round(width * scale))
         pixel_height = max(1, round(rows * scale))
         if pixel_width * pixel_height > _MAX_PIXELS:
@@ -794,6 +891,8 @@ class PageSession:
             # After a move all of it has changed.
             "damage": damaged,
         }
+        if scrollbar:
+            result["bars"] = list(self._bars)
         area = sum(r[2] * r[3] for r in rects)
         if (
             holds
