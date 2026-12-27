@@ -8,7 +8,7 @@ from typing import Any
 
 from fastenough.js.api.values import BigInt, Null, Undefined
 
-from . import bigints, conversions, objects
+from . import bigints, conversions, objects, surrounding
 from .samevalue import same_value, same_value_non_number
 from .symbols import Symbol
 
@@ -39,7 +39,18 @@ def is_constructor(value: Any) -> bool:
 
 
 def is_array(value: Any) -> bool:
-    """``IsArray`` (``sec-isarray``). Proxies come later."""
+    """``IsArray`` (``sec-isarray``); ``TypeError`` for a revoked proxy.
+
+    It sees through a chain of proxies with a loop, charged to the budget.
+    """
+    from . import proxy  # it imports this module
+
+    links = 0
+    while isinstance(value, proxy.ProxyObject):
+        value = value.validate()[0]
+        links += 1
+    if links >= 1000:
+        surrounding.current_agent().charge(links)
     return isinstance(value, objects.JSObject) and value.builtin_tag == "Array"
 
 
