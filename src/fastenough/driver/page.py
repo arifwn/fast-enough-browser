@@ -862,6 +862,7 @@ class PageSession:
             for rect, (dx, dy) in group
         ]
         holds = base is not None and base == self._frame_id
+        backend: RasterBackend | None = None
         # What was done to the last frame's pixels: how far they were moved and
         # the device rectangles painted. ``None``: all was painted.
         moved: tuple[int, int] | None = None
@@ -869,95 +870,103 @@ class PageSession:
         # Numbered before the pixels change: a caller of a frame that fails
         # half way must not be taken to hold it.
         self._frame_id += 1
-        with self._unfocused():
-            stale: list[tuple[int, int, int, int]] = []
-            grown_from: tuple[int, int] | None = None
-            if compatible:
-                moved = _movement(previous[0], key)
-            if moved is not None and (scopes or previous[2]):
-                found = None
-                if previous[2] is scopes:
-                    found = _left_behind(
-                        scopes,
-                        (previous[3], previous[4]),
-                        (places, placed_marks),
-                        moved,
-                        (column, line) != previous[5],
-                        (ox, oy),
-                        (pixel_width, pixel_height, scale),
-                    )
-                if found is None:
-                    moved = None
-                    if not extend and size != view:
-                        # Painted whole: only the view.
-                        size, (ox, oy) = view, frame_at(view)
-                        pixel_width, pixel_height = size
-                        left_x, top_y = ox / scale, oy / scale
-                        key = (*size, scale, left_x, top_y, key[5], *shared)
-                else:
-                    stale = found
-            drawn = scopes, places, placed_marks, (column, line)
-            if moved is None:
-                damage = None
-                backend = RasterBackend(pixel_width, pixel_height)
-                page.paint(
-                    backend,
-                    left_x,
-                    top_y,
-                    scale=scale,
-                    overlay=overlay,
-                    view=(x, y),
-                )
-                self._painted = {image: image.shown for image in self._animations}
-                self._drawn = key, backend, *drawn
-            else:
-                backend = previous[1]
-                old = previous[0][:2]
-                dx, dy = moved
-                if old == size:
-                    move_pixels(backend.rgba, pixel_width, pixel_height, dx, dy)
-                else:
-                    grown_from = old
-                    pixels = resized_pixels(backend.rgba, old, size, dx, dy)
+        try:
+            with self._unfocused():
+                stale: list[tuple[int, int, int, int]] = []
+                grown_from: tuple[int, int] | None = None
+                if compatible:
+                    moved = _movement(previous[0], key)
+                if moved is not None and (scopes or previous[2]):
+                    found = None
+                    if previous[2] is scopes:
+                        found = _left_behind(
+                            scopes,
+                            (previous[3], previous[4]),
+                            (places, placed_marks),
+                            moved,
+                            (column, line) != previous[5],
+                            (ox, oy),
+                            (pixel_width, pixel_height, scale),
+                        )
+                    if found is None:
+                        moved = None
+                        if not extend and size != view:
+                            # Painted whole: only the view.
+                            size, (ox, oy) = view, frame_at(view)
+                            pixel_width, pixel_height = size
+                            left_x, top_y = ox / scale, oy / scale
+                            key = (*size, scale, left_x, top_y, key[5], *shared)
+                    else:
+                        stale = found
+                drawn = scopes, places, placed_marks, (column, line)
+                if moved is None:
+                    damage = None
                     backend = RasterBackend(pixel_width, pixel_height)
-                    backend.rgba[:] = pixels
-                rects = _merged(_uncovered(size, old, dx, dy) + stale)
-                for left, top, across, down in rects:
-                    strip = Rect(
-                        left_x + left / scale,
-                        top_y + top / scale,
-                        across / scale,
-                        down / scale,
-                    )
                     page.paint(
                         backend,
                         left_x,
                         top_y,
                         scale=scale,
                         overlay=overlay,
-                        clip=strip,
-                        cull=True,
                         view=(x, y),
                     )
-                for rect in damage:
-                    page.paint(
-                        backend,
-                        left_x,
-                        top_y,
-                        scale=scale,
-                        overlay=overlay,
-                        clip=rect,
-                        view=(x, y),
-                    )
-                self._drawn = key, backend, *drawn
-                if len(self._animations):
-                    damage = [*damage, *self._repaint_animated()]
-                for rect in damage:
-                    shown = _device_rect(
-                        rect, left_x, top_y, scale, pixel_width, pixel_height
-                    )
-                    if shown is not None:
-                        rects.append(shown)
+                    self._painted = {image: image.shown for image in self._animations}
+                    self._drawn = key, backend, *drawn
+                else:
+                    backend = previous[1]
+                    old = previous[0][:2]
+                    dx, dy = moved
+                    if old == size:
+                        move_pixels(backend.rgba, pixel_width, pixel_height, dx, dy)
+                    else:
+                        grown_from = old
+                        pixels = resized_pixels(backend.rgba, old, size, dx, dy)
+                        backend = RasterBackend(pixel_width, pixel_height)
+                        backend.rgba[:] = pixels
+                    rects = _merged(_uncovered(size, old, dx, dy) + stale)
+                    for left, top, across, down in rects:
+                        strip = Rect(
+                            left_x + left / scale,
+                            top_y + top / scale,
+                            across / scale,
+                            down / scale,
+                        )
+                        page.paint(
+                            backend,
+                            left_x,
+                            top_y,
+                            scale=scale,
+                            overlay=overlay,
+                            clip=strip,
+                            cull=True,
+                            view=(x, y),
+                        )
+                    for rect in damage:
+                        page.paint(
+                            backend,
+                            left_x,
+                            top_y,
+                            scale=scale,
+                            overlay=overlay,
+                            clip=rect,
+                            view=(x, y),
+                        )
+                    self._drawn = key, backend, *drawn
+                    if len(self._animations):
+                        damage = [*damage, *self._repaint_animated()]
+                    for rect in damage:
+                        shown = _device_rect(
+                            rect, left_x, top_y, scale, pixel_width, pixel_height
+                        )
+                        if shown is not None:
+                            rects.append(shown)
+        except BaseException:
+            # An extension that only painted into a new buffer: the last
+            # frame and its number still stand, to be moved as before.
+            if extend and previous is not None and backend is not previous[1]:
+                self._drawn = previous
+                self._frame_id -= 1
+            raise
         for image in self._visible_regions():
             image.start()
         self._damage = []

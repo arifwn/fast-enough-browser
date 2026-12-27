@@ -709,6 +709,13 @@ class WaylandBrowser:
         if shown:
             self._cancel_timer("slow")
             slow, tab.slow = tab.slow, False
+        if frame is None and tab.extending and tab.interrupted:
+            # An extension that gave way: what is held stays, on both sides.
+            tab.interrupted = tab.extending = False
+            if slow:
+                self._update_status()
+            self._pump()
+            return
         lost, tab.lost = tab.lost, frame is None
         cut, tab.interrupted = tab.interrupted, frame is None and tab.interrupted
         if frame is None:
@@ -815,7 +822,10 @@ class WaylandBrowser:
         self._cancel_timer("extend")
         if tab is self.tab:
             self._damage_view(frame)
-            self._interrupt_stale(tab, frame)
+            if tab.busy and tab.extending:
+                tab.worker.interrupt()
+            else:
+                self._interrupt_stale(tab, frame)
         self._pump()
 
     def _interrupt_stale(self, tab: Tab, frame: dict[str, Any]) -> None:

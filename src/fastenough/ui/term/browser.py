@@ -2197,7 +2197,11 @@ class TerminalBrowser:
             return
         if not tab.closed:
             self._take_scroll(job)
-        self._resume_waiting()
+        if again:
+            self._resume_waiting()
+        else:
+            # Asked from inside another call, whose page must not change.
+            self.loop.call_soon(self._resume_waiting)
         if (
             tab.ahead
             and again

@@ -387,8 +387,7 @@ element of the page has the keys.
 
 Not done: a sticky box does not start or stop sticking until its frame; a
 transformed box, a fixed background and a box over half the frame move with the
-page; an extension under way is only cut short by a scroll that leaves the
-frame; animated images in the margins may be stale until their next step; keys
+page; an extension is cut short only while it paints; animated images in the margins may be stale until their next step; keys
 that go to a focused element wait for the engine.
 
 ## Color schemes and colours

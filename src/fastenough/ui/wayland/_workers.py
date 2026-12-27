@@ -200,6 +200,7 @@ class PageWorker(Worker):
         self._rendering = 0
         self._abort = 0
         self._aborted = False
+        self._extending = False  # the render only draws past the view
         # Animations: see animate().
         self._playing = False
         self._step_timer: Timer | None = None
@@ -255,7 +256,12 @@ class PageWorker(Worker):
         ):
             self._interrupted = True
             raise ProgressCancelled
-        if self._rendering and self._abort == self._rendering and event.work == "paint":
+        if (
+            self._rendering
+            and event.work == "paint"
+            # An extension gives way to any job the user waits for.
+            and (self._abort == self._rendering or (self._extending and self._urgent))
+        ):
             # Only painting: what layout made would be thrown away with it.
             self._aborted = True
             raise ProgressCancelled
@@ -532,6 +538,7 @@ class PageWorker(Worker):
         self.cancelled.clear()
         self._renders += 1
         self._rendering, self._aborted = self._renders, False
+        self._extending = extend
         try:
             page = self.navigator.page
             if page is not None:

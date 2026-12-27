@@ -29,7 +29,7 @@ from fastenough.ui.wayland._tabs import TABS_HEIGHT
 from fastenough.ui.wayland._window import ToplevelState
 from fastenough.ui.wayland._workers import PageWorker
 from fastenough.ui.wayland.browser import BAR_HEIGHT, MARGIN, WaylandBrowser
-from fastenough.utils.progress import ProgressCancelled
+from fastenough.utils.progress import ProgressCancelled, ProgressEvent
 from tests.ui.wayland.conftest import DEFAULT_GLOBALS, FakeCompositor
 
 pytestmark = [
@@ -2687,3 +2687,63 @@ def test_the_view_never_goes_back_while_a_slow_render_is_said(harness, striped):
     it.settle()
     assert seen == sorted(seen)
     assert it.browser.page_frame["scroll_y"] == it.browser.shown_position()[1]
+
+
+class _LongExtension(Slow):
+    """Extensions paint for seconds, reporting as they go."""
+
+    def __init__(self) -> None:
+        super().__init__(0.0)
+        self.cut = self.extending = 0
+
+    def __call__(self, progress):
+        factory, why = _factories(False, "light")[0](progress)
+
+        def make(*args):
+            page = factory(*args)
+            draw = page.frame_pixels
+
+            def frame_pixels(width, height, *rest, **options):
+                if options.get("extend"):
+                    self.extending += 1
+                    end = time.monotonic() + 8.0
+                    try:
+                        while time.monotonic() < end:
+                            progress(ProgressEvent("step", "paint", 1, None, None))
+                            time.sleep(0.01)
+                    except ProgressCancelled:
+                        self.cut += 1
+                        raise
+                return draw(width, height, *rest, **options)
+
+            return Page(page, frame_pixels)
+
+        return make, why
+
+
+def test_a_click_does_not_wait_for_an_extension(harness, striped):
+    (striped / "l.html").write_text(
+        "<!doctype html><title>L</title><body style='margin:0'>"
+        "<a href=t.html style='display:block;height:2000px'>on</a>"
+    )
+    pages = _LongExtension()
+    it = harness("l.html", pages=pages)
+    it.wait(lambda: pages.extending)
+    started = time.monotonic()
+    it.click(100, BAR_HEIGHT + 100)
+    it.wait(lambda: it.browser.title == "T")
+    assert time.monotonic() - started < 4.0
+    assert pages.cut == 1
+    assert it.browser.tab.lost is False
+
+
+def test_a_scroll_cuts_an_extension(harness, striped):
+    pages = _LongExtension()
+    it = harness("s.html", pages=pages)
+    it.wait(lambda: pages.extending)
+    started = time.monotonic()
+    it.move(300, 100)
+    it.wheel(30)  # past what is held: needs a frame
+    it.wait(lambda: it.browser.page_frame["scroll_y"] > 0)
+    assert time.monotonic() - started < 4.0
+    assert pages.cut >= 1

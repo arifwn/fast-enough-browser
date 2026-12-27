@@ -17,6 +17,7 @@ from fastenough.driver.page import PageSession
 from fastenough.renderer import SystemFontSource
 from fastenough.sandbox import SandboxPages
 from fastenough.utils.frames import apply_moved, move_pixels
+from fastenough.utils.progress import ProgressCancelled
 
 WIDTH, HEIGHT = 240, 160
 GIF = base64.b64encode(
@@ -524,3 +525,27 @@ def test_an_engine_process_sends_wider_frames():
         page.close()
     finally:
         pages.close()
+
+
+@pytest.mark.parametrize("scale", [1.0, 1.5])
+def test_a_cut_extension_leaves_the_frame_to_be_moved(scale):
+    cut = []
+
+    def progress(event):
+        if cut and event.work == "paint":
+            cut.append(event)
+            raise ProgressCancelled
+
+    page = session(PAGES["text"], progress=progress)
+    shell = Wide(page, scale)
+    shell.frame()
+    cut.append(True)
+    with pytest.raises(ProgressCancelled):
+        shell.frame(extend=True)
+    assert len(cut) == 2  # it was painting
+    cut.clear()
+    page.scroll_by(0, 30)
+    frame = shell.frame()
+    assert "moved" in frame  # from the frame held before the extension
+    shell.check(frame, "after a cut extension")
+    shell.check(shell.frame(extend=True), "grown after all")

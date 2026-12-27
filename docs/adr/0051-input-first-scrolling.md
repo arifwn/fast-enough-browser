@@ -80,7 +80,10 @@ Cost (system fonts): a 1100x700 view at scale 1 holds 2.9 MiB and grows to
 5.9 MiB; 2560x1440 (scale 2) holds 14 MiB and grows to 28 MiB, held by the
 engine and by the shell. Growing costs about as much as a scroll of half a
 view: 0.15 s on a simple long page, 0.5 to 0.7 s on a long Wikipedia article.
-A scroll that comes meanwhile is shown at once; its frame waits.
+A scroll that comes meanwhile is shown at once, and it, a click, a key or a
+command cuts the extension short at its next paint report: the engine drops
+the new buffer and keeps the frame it had, under the same id, so the next
+scroll still moves it.
 
 ### A click on a part not drawn yet does nothing
 
