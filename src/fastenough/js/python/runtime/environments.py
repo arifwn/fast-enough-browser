@@ -131,6 +131,15 @@ class DeclarativeEnvironment(Environment):
         return True
 
 
+class CatchEnvironment(DeclarativeEnvironment):
+    """The scope of a ``catch`` parameter that is a plain identifier, which
+    ``var`` in an ``eval`` may name again (``sec-variablestatements-in-catch-
+    blocks``).
+    """
+
+    __slots__ = ()
+
+
 class ObjectEnvironment(Environment):
     """``sec-object-environment-records``."""
 

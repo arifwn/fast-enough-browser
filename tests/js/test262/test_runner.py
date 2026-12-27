@@ -219,3 +219,10 @@ def test_api_executor_runs_on_the_reference_engine():
     )
     assert (execution.outcome, execution.threw) == (None, False)
     assert execution.output == ["1.0 a", "object"]
+
+
+@pytest.mark.parametrize("newline", ["\r", "\r\n"])
+def test_front_matter_with_other_line_endings(newline):
+    source = newline.join(["/*---", "includes: [a.js]", "flags: [raw]", "---*/"])
+    case = parse_test("t.js", source)
+    assert (case.includes, case.flags) == (("a.js",), frozenset({"raw"}))

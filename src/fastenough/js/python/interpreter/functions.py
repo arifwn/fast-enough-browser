@@ -207,16 +207,17 @@ class ESConstructor(ESFunction):
                 return result
             if base:
                 return this
-            if result is not Undefined:
-                raise throw_type_error(
-                    "Derived constructors may only return object or undefined"
-                )
-            return env.get_this_binding()
         except JSThrow as thrown:
             capture_frames(agent, thrown)
             raise
         finally:  # bookkeeping: must run on termination too
             agent.pop_context()
+        # A derived constructor: these errors are of the caller's realm.
+        if result is not Undefined:
+            raise throw_type_error(
+                "Derived constructors may only return object or undefined"
+            )
+        return env.get_this_binding()
 
     def _default_derived(
         self, env: FunctionEnvironment, args: list[Any], new_target: Any
@@ -280,7 +281,7 @@ def _instantiate(
     if not function.strict and info.has_expressions:
         # A scope of their own for what a direct eval in a default declares.
         env = DeclarativeEnvironment(env)
-        cx.lexical_environment = cx.variable_environment = env
+        cx.lexical_environment = env  # ``var`` still goes to the outer one
     for name in info.param_names:
         if name not in env.bindings:
             env.create_mutable_binding(name)

@@ -3,27 +3,74 @@
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 from typing import Any
 
 from fastenough.js.api.values import Null, Undefined
+from fastenough.js.python.interpreter.core import ScriptRecord
+from fastenough.js.python.interpreter.functions import (
+    ESConstructor,
+    ESFunction,
+    make_constructor,
+)
+from fastenough.js.python.interpreter.static import function_info
+from fastenough.js.python.parser.errors import JSSyntaxError
+from fastenough.js.python.parser.parser import parse_dynamic_function
 from fastenough.js.python.runtime import comparison, conversions, operations
 from fastenough.js.python.runtime.descriptors import PropertyDescriptor
-from fastenough.js.python.runtime.errors import throw_eval_error, throw_type_error
+from fastenough.js.python.runtime.errors import throw_syntax_error, throw_type_error
 from fastenough.js.python.runtime.functions import (
+    BuiltinFunction,
     arg,
     bound_function_create,
     create_builtin_function,
     set_function_length,
     set_function_name,
 )
+from fastenough.js.python.runtime.operations import get_prototype_from_constructor
+from fastenough.js.python.runtime.strings import check_string_length
+from fastenough.js.python.runtime.surrounding import current_realm
 from fastenough.js.python.runtime.symbols import HAS_INSTANCE
 
 from ._install import constructor, method
 
 
 def function_constructor(this: Any, args: list[Any], new_target: Any) -> Any:
-    """``sec-function-p1-p2-pn-body``: needs evaluation (round 2)."""
-    raise throw_eval_error("Function() is not supported yet")
+    """``sec-function-p1-p2-pn-body``, ``CreateDynamicFunction``."""
+    realm = current_realm()
+    texts = []
+    for value in args:
+        texts.append((yield conversions.to_string(value)))
+    body = texts.pop() if texts else ""
+    parameters = ",".join(texts)
+    check_string_length(len(parameters) + len(body))
+    realm.agent.charge(1 + (len(parameters) + len(body)) // 64)
+    try:
+        source, node = parse_dynamic_function(parameters, body)
+    except JSSyntaxError as error:
+        raise throw_syntax_error(error.message) from None
+    if new_target is Undefined:
+        new_target = realm.intrinsics["%Function%"]
+    prototype = yield get_prototype_from_constructor(new_target, "%Function.prototype%")
+    cx = SimpleNamespace(realm=realm, script=ScriptRecord(realm, source, ""))
+    env = realm.intrinsics["%GlobalEnv%"]
+    function = ESConstructor(prototype, node, cx, env, None)
+    set_function_length(function, function_info(node).length)
+    set_function_name(function, "anonymous")
+    make_constructor(function)
+    return function
+
+
+def to_source(this: Any, args: list[Any], new_target: Any) -> Any:
+    """``sec-function.prototype.tostring``."""
+    if isinstance(this, ESFunction):
+        return this.source_text()
+    if comparison.is_callable(this):
+        name = this.initial_name if isinstance(this, BuiltinFunction) else ""
+        return f"function {name}() {{ [native code] }}"
+    raise throw_type_error(
+        "Function.prototype.toString requires that 'this' be a Function"
+    )
 
 
 def _require_callable(value: Any) -> None:
@@ -100,6 +147,7 @@ def install(realm: Any) -> None:
     method(realm, prototype, "apply", apply, 2)
     method(realm, prototype, "bind", bind, 1)
     method(realm, prototype, "call", call, 1)
+    method(realm, prototype, "toString", to_source, 0)
     function = create_builtin_function(has_instance, 1, HAS_INSTANCE, realm=realm)
     prototype.properties[HAS_INSTANCE] = PropertyDescriptor(
         function, False, False, False

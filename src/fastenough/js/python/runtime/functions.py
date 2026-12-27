@@ -47,12 +47,14 @@ class FunctionObject(JSObject):
 class BuiltinFunction(FunctionObject):
     """A built-in function object that is not a constructor."""
 
-    __slots__ = ("behaviour", "realm")
+    __slots__ = ("behaviour", "initial_name", "realm")
 
     def __init__(self, prototype: Any, behaviour: Callable[..., Any], realm: Any):
         super().__init__(prototype)
         self.behaviour = behaviour
         self.realm = realm
+        #: The name it was made with, for ``Function.prototype.toString``.
+        self.initial_name = ""
 
     def call(self, this: Any, args: list[Any]) -> Internal:
         """``sec-built-in-function-objects-call-thisargument-argumentslist``."""
@@ -104,6 +106,7 @@ def create_builtin_function(
     function = kind(prototype, behaviour, realm)
     set_function_length(function, length)
     set_function_name(function, name, prefix)
+    function.initial_name = function.properties["name"].value
     return function
 
 

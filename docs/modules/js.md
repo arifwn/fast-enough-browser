@@ -33,7 +33,7 @@ Must not import `dom`, `css`, `webapi`, `renderer` or `ui`.
 
 ## Public API sketch
 
-`js.api` is provisional until an adapter for one native engine has been prototyped against it. Scripts cannot be parsed yet (`evaluate_script` raises `NotImplementedError`), and interface templates and `realm.wrap` are not there yet.
+`js.api` is provisional until an adapter for one native engine has been prototyped against it. `realm.evaluate_script(source, url=...)` runs a script and gives its completion value; `compile_module`, interface templates and `realm.wrap` are not there yet.
 
 ```python
 from fastenough import js
@@ -59,7 +59,15 @@ agent.enqueue_microtask(lambda: print("later"))
 agent.perform_microtask_checkpoint()
 ```
 
-Once there is a parser, `realm.evaluate_script(source, url=...)` runs source text, and `webapi` declares each WebIDL interface as data:
+```python
+realm.evaluate_script("var a = 1; a + 2")  # -> 3.0
+try:
+    realm.evaluate_script("function f() { null.x } f()", url="a.js")
+except js.ThrownError as error:
+    print(error.name, error.message, error.frames[0])
+```
+
+A syntax error is a `ThrownError` named `SyntaxError` with one frame at its place. The frames of an uncaught exception list each active JS call, innermost first, with the function's name, the script's url, and the line and column (from 1, in UTF-16 code units). `webapi` will declare each WebIDL interface as data:
 
 ```python
 # Not implemented yet.
@@ -76,7 +84,7 @@ Values: `undefined` is `js.Undefined` (and a Python `None` going in, so a host f
 
 ## Writing engine code
 
-Anything that may run JS is a generator that the driver loop runs (ADR 0041): evaluation, every internal method of an object, the conversions (`to_primitive`, `to_string`, `to_number`) and every built-in that takes a callback. Plain functions are for what can never run JS. The contract in full is the docstring of `js/python/interpreter/driver.py`:
+Evaluating a node is described under "Evaluation". Anything that may run JS is a generator that the driver loop runs (ADR 0041): evaluation, every internal method of an object, the conversions (`to_primitive`, `to_string`, `to_number`) and every built-in that takes a callback. Plain functions are for what can never run JS. The contract in full is the docstring of `js/python/interpreter/driver.py`:
 
 - **A yield is a call.** `value = yield get(o, key)` runs the generator that `get` returns and gives its return value, or throws its exception here. Yield only generators, and never call with `yield from`, which nests on the Python stack. An operation that is one internal method call is a plain function returning that generator (`get` returns `o.get(key, o)`).
 - **Throwing** is the exception `JSThrow`. A JS `catch` or `finally` is `except JSThrow` that records the completion, followed by ordinary code; never a Python `finally`, and never catch `BaseException`. Python `finally` is only for bookkeeping that must run on termination too.
@@ -104,6 +112,68 @@ def array_map(this, args, new_target):
 
 Names follow the specification's abstract operations, and each function's docstring names its section id, so `tools/spec_section.py --page https://tc39.es/ecma262/ ID` prints the steps it implements. A property key is a Python `str` of UTF-16 code units or a `Symbol`, and a property name is never looked up as a Python attribute.
 
+## Evaluation
+
+`js.python.interpreter` walks the parser's AST on the driver loop. Its files:
+
+| File | What it holds |
+| --- | --- |
+| `core.py` | the dispatch table `EVAL`, completions, `ScriptRecord`, stack frames |
+| `expressions.py`, `operators.py`, `references.py` | expressions, the operators, identifier and property references |
+| `statements.py`, `patterns.py`, `iteration.py` | statements, destructuring, `for-in`, `for-of`, spread, templates |
+| `functions.py`, `classes.py` | function objects and their instantiation, classes and `super` |
+| `script.py` | `ScriptEvaluation` and `GlobalDeclarationInstantiation` |
+| `static.py` | the static semantics |
+
+Environment records, private names and the arguments objects are in `js.python.runtime`; `eval` is in `builtins/global_eval.py` and `Function()` in `builtins/function.py`.
+
+**Calling convention.** `evaluate(node, cx)` is `EVAL[type(node)](node, cx)` and returns either a value or a generator, told apart by `type(result) is GeneratorType`. Every node that evaluates another node is a generator, so the depth of an expression never becomes Python recursion.
+
+**Completions.** A normal completion is the value itself, `None` standing for *empty*. `break`, `continue` and `return` are an immutable `Abrupt(kind, value, target)` returned by statements. Only `throw` is an exception (`JSThrow`), and an engine exception never stands for a JS completion.
+
+**What is inlined, and why.** Literals, `this`, identifiers bound in declarative environments, the global object's own data properties, number arithmetic and comparisons, and `++`/`--` of a declarative number are done without a generator: no script can observe the difference, and each skipped generator is a skipped step (ADR 0041, "Steps"). Anything that can reach a getter, a proxy or a conversion yields. Every turn of a loop yields or calls `agent.charge`, so the step budget and `interrupt()` stop any loop.
+
+**Static semantics** (declared names, Annex B candidates, whether a function needs `arguments`, whether a loop body can capture its environment) are computed once and cached on the node (`Node.info`). The tree is otherwise never written: the same tree runs in many realms (`engine.py` keeps a bounded cache of parsed scripts), and per-realm state such as template objects is in the `ScriptRecord`.
+
+**Not implemented yet.** Generators and async functions raise `NotImplementedError("generators")` and `("async functions")` when their function object would be made, and modules when compiled. Proper tail calls are not implemented, as in V8.
+
+**test262** (commit `3bdf15a6`, scenarios, before the other round 2 built-ins were merged; almost every failure is a missing built-in):
+
+| Directory under `test/` | pass | fail | unsupported | skip |
+| --- | --- | --- | --- | --- |
+| `annexB/language` | 754 | 72 | 17 | 52 |
+| `built-ins/Function` | 642 | 197 | 54 | 0 |
+| `built-ins/eval` | 14 | 6 | 0 | 0 |
+| `language/arguments-object` | 199 | 31 | 230 | 0 |
+| `language/asi` | 204 | 0 | 0 | 0 |
+| `language/block-scope` | 287 | 0 | 0 | 0 |
+| `language/comments` | 74 | 4 | 2 | 1 |
+| `language/computed-property-names` | 78 | 8 | 10 | 0 |
+| `language/destructuring` | 30 | 3 | 4 | 0 |
+| `language/directive-prologue` | 62 | 0 | 0 | 0 |
+| `language/eval-code` | 287 | 19 | 144 | 4 |
+| `language/export` | 0 | 0 | 0 | 3 |
+| `language/expressions` | 10302 | 3376 | 7067 | 818 |
+| `language/function-code` | 270 | 11 | 0 | 0 |
+| `language/future-reserved-words` | 85 | 0 | 0 | 0 |
+| `language/global-code` | 61 | 14 | 0 | 0 |
+| `language/identifier-resolution` | 22 | 0 | 0 | 0 |
+| `language/identifiers` | 535 | 0 | 0 | 0 |
+| `language/import` | 0 | 0 | 0 | 135 |
+| `language/keywords` | 50 | 0 | 0 | 0 |
+| `language/line-terminators` | 82 | 0 | 0 | 0 |
+| `language/literals` | 947 | 42 | 52 | 0 |
+| `language/module-code` | 2 | 2 | 0 | 600 |
+| `language/punctuators` | 22 | 0 | 0 | 0 |
+| `language/reserved-words` | 52 | 0 | 0 | 1 |
+| `language/rest-parameters` | 34 | 0 | 8 | 0 |
+| `language/source-text` | 0 | 2 | 0 | 0 |
+| `language/statementList` | 128 | 0 | 32 | 0 |
+| `language/statements` | 8485 | 2368 | 6972 | 409 |
+| `language/types` | 166 | 45 | 0 | 0 |
+| `language/white-space` | 84 | 0 | 50 | 0 |
+| all | 23958 | 6200 | 14642 | 2023 |
+
 ## The parser
 
 `fastenough.js.python.parser` is a hand-written lexer and recursive descent parser (precedence climbing for the binary operators) for ECMAScript 2025 and Annex B's syntax for web browsers. It is part of the reference engine and works without it.
@@ -120,6 +190,7 @@ program.to_dict()  # the ESTree JSON form
 - **Input** is an engine string (UTF-16 code units); offsets and columns count code units.
 - **Nodes** (`parser.nodes`) follow ESTree: `__slots__` classes with `type`, `start`, `end` and `loc` (lines from 1, columns from 0). Parentheses leave no node; `node.to_dict(positions=False)` drops the positions. A string literal's value is an engine string, a number a `float`, a BigInt an `int` with its digits in `bigint`, a regular expression `None` with `regex`. `TemplateElement.value["cooked"]` is `None` for an invalid escape in a tagged template.
 - **Errors** are `JSSyntaxError(message, offset, line, column)`.
+- **Code made at run time:** `parser.parser.parse_eval` takes what a direct `eval`'s caller allows (strictness, `new.target`, `super`, `arguments`, private names), and `parse_dynamic_function` parses the parts of `Function()` each by itself and then together.
 - **Regular expressions:** the parser checks the flags; `validate_regexp(pattern, flags)` checks the pattern, by default the regexp engine's `validate_pattern` (`None` checks the flags only).
 - **Depth:** the parser recurses, so `MAX_NESTING_DEPTH` (100) limits nested expressions, statements, patterns, parameter defaults, computed keys, classes and `new`. A level costs at most 7 Python frames on CPython 3.11, leaving room under the default recursion limit; `sys.setrecursionlimit` is never called. Long chains (`a=b=c`, `x?y:...`, `else if`, operators, labels) are loops. The deepest file in npm's sources reaches 24.
 - **Early errors** are reported while parsing (`parser.py`, with scope and context state in `scopes.py`): strict mode (`with`, legacy octal, `delete identifier`, `eval` and `arguments`, reserved words, duplicate parameters), redeclarations with Annex B.3's exceptions, labels, `break`, `continue`, `return`, `new.target`, `super`, class members and private names, `yield` and `await` in parameters, `arguments` in field initializers and static blocks, module export names, and invalid assignment targets and patterns.

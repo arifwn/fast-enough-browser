@@ -2,6 +2,8 @@
 object literals.
 """
 
+import threading
+
 import pytest
 
 from fastenough import js
@@ -141,16 +143,47 @@ def test_errors(run, source, error):
     assert run.throws(source) == error
 
 
-@pytest.mark.parametrize(
-    "source",
-    [
-        "var o = {}; for (var i = 0; i < 100000; i++) o[i] = 1; for (var k in o);",
-        ENDLESS + "for (var x of it);",
-        ENDLESS + "[...it]",
-        ENDLESS + "var [...a] = it",
-        ENDLESS + "(function () {})(...it)",
-    ],
-)
+#: Loops whose setup needs no script run of its own.
+ENDLESS_LOOPS = [
+    ENDLESS + "for (var x of it);",
+    ENDLESS + "[...it]",
+    ENDLESS + "var [...a] = it",
+    ENDLESS + "(function () {})(...it)",
+]
+
+
+@pytest.mark.parametrize("source", ENDLESS_LOOPS)
 def test_the_step_budget_stops_iteration(make_run, source):
     with pytest.raises(js.Terminated):
         make_run(steps=100_000)(source)
+
+
+def huge_object(run, keys=200_000):
+    """A global ``o`` with many keys, made from Python: no script steps."""
+    run("var o = {}")
+    handle = run("o")
+    for i in range(keys):
+        handle.set(str(i), 1.0)
+
+
+@pytest.mark.slow
+def test_the_step_budget_stops_for_in_over_a_huge_object(make_run):
+    run = make_run(steps=5000)
+    huge_object(run, 20_000)
+    with pytest.raises(js.Terminated):
+        run("for (var k in o);")
+    assert run("k") != "19999"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("source", ["for (var k in o) for (;;) break;", *ENDLESS_LOOPS])
+def test_interrupt_stops_iteration(run, source):
+    if "in o" in source:
+        huge_object(run)
+    timer = threading.Timer(0.05, run.agent.interrupt)
+    timer.start()
+    try:
+        with pytest.raises(js.Terminated):
+            run(source)
+    finally:
+        timer.cancel()

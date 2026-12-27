@@ -16,6 +16,7 @@ from fastenough.js.python.runtime.comparison import is_strictly_equal
 from fastenough.js.python.runtime.completion import JSThrow
 from fastenough.js.python.runtime.environments import (
     Binding,
+    CatchEnvironment,
     DeclarativeEnvironment,
     ObjectEnvironment,
 )
@@ -260,7 +261,8 @@ def _catch(handler: Any, value: Any, cx: Any) -> Any:
     if param is None:
         return (yield _run(handler.body, cx))
     outer = cx.lexical_environment
-    env = DeclarativeEnvironment(outer)
+    simple = type(param) is nodes.Identifier
+    env = CatchEnvironment(outer) if simple else DeclarativeEnvironment(outer)
     for name in bound_names(param):
         env.create_mutable_binding(name)
     cx.lexical_environment = env

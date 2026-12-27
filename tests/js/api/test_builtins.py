@@ -405,9 +405,8 @@ def test_global_functions(s, function, args, expected):
     assert type(result) is type(expected)
 
 
-def test_function_constructor_throws(s):
-    with pytest.raises(js.ThrownError, match="EvalError"):
-        s("Function").call(None, "return 1")
+def test_function_constructor(s):
+    assert s("Function").call(None, "a", "return a + 1").call(None, 1) == 2.0
 
 
 def test_map_of_another_realms_array_stays_in_its_own_realm(s):

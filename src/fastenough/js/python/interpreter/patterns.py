@@ -17,7 +17,7 @@ from fastenough.js.api.values import Null, Undefined
 from fastenough.js.python.parser import nodes
 from fastenough.js.python.runtime import conversions, operations
 from fastenough.js.python.runtime.completion import JSThrow
-from fastenough.js.python.runtime.errors import throw_type_error
+from fastenough.js.python.runtime.errors import throw_range_error, throw_type_error
 from fastenough.js.python.runtime.objects import JSObject
 
 from .core import evaluate
@@ -144,9 +144,9 @@ def _array_elements(elements: list[Any], record: Any, cx: Any, env: Any) -> Any:
                 if item is None:
                     record.done = True
                     break
+                if len(values) >= operations.MAX_ARGUMENTS * 16:
+                    raise throw_range_error("Invalid array length")
                 values.append(item)
-                if len(values) > operations.MAX_ARGUMENTS:
-                    raise throw_type_error("Too many elements to destructure")
             rest = operations.create_array_from_list(values, cx.realm)
             yield _store(argument, reference, rest, cx, env)
             continue

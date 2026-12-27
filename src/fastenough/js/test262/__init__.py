@@ -143,6 +143,8 @@ def parse_test(path: str, source: str) -> Case:
     """Read the front matter of a test; ``path`` is relative to the checkout."""
     match = _FRONT_MATTER.search(source)
     header = match.group(1) if match else ""
+    # Some tests are about CR and CRLF line endings, front matter included.
+    header = header.replace("\r\n", "\n").replace("\r", "\n")
     return Case(
         path=path,
         source=source,
