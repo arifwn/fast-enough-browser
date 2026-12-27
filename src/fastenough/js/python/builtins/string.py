@@ -24,9 +24,10 @@ from fastenough.js.python.runtime.functions import arg
 from fastenough.js.python.runtime.objects import JSObject
 from fastenough.js.python.runtime.strings import check_string_length
 from fastenough.js.python.runtime.surrounding import current_agent, current_realm
-from fastenough.js.python.runtime.symbols import ITERATOR, MATCH, TO_STRING_TAG, Symbol
+from fastenough.js.python.runtime.symbols import ITERATOR, TO_STRING_TAG, Symbol
 
 from ._install import constructor, method
+from .regexp import is_regexp
 
 #: The trimmed characters: ``WhiteSpace`` and ``LineTerminator``.
 _SPACE = numbers.WHITESPACE
@@ -191,19 +192,9 @@ def concat(this: Any, args: list[Any], new_target: Any) -> Any:
     return result.result()
 
 
-def _is_regexp(value: Any) -> Any:
-    """``IsRegExp`` (``sec-isregexp``)."""
-    if not isinstance(value, JSObject):
-        return False
-    matcher = yield operations.get(value, MATCH)
-    if matcher is not Undefined:
-        return conversions.to_boolean(matcher)
-    return value.builtin_tag == "RegExp"
-
-
 def _search_string(value: Any) -> Any:
     """The argument of ``includes``, ``startsWith`` and ``endsWith``."""
-    if (yield _is_regexp(value)):
+    if (yield is_regexp(value)):
         raise throw_type_error("First argument must not be a regular expression")
     return (yield conversions.to_string(value))
 
