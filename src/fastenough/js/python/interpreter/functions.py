@@ -29,11 +29,13 @@ from fastenough.js.python.runtime.functions import (
 from fastenough.js.python.runtime.objects import JSObject
 
 from .core import EVAL, RETURN, Abrupt, capture_frames, evaluate
+from .generators import GeneratorObject, generator_body
 from .static import block_declarations, function_info
 
 __all__ = [
     "ESConstructor",
     "ESFunction",
+    "ESGeneratorFunction",
     "block_instantiation",
     "define_method_function",
     "instantiate_function",
@@ -231,6 +233,38 @@ class ESConstructor(ESFunction):
         yield initialize_instance_elements(result, self)
 
 
+class ESGeneratorFunction(ESFunction):
+    """A generator function or method; it has no ``[[Construct]]``."""
+
+    __slots__ = ()
+
+    def call(self, this: Any, args: list[Any]) -> Any:
+        """``EvaluateGeneratorBody``
+        (``sec-runtime-semantics-evaluategeneratorbody``): the parameters now,
+        the body when the generator is first resumed.
+        """
+        agent = self.realm.agent
+        cx = agent.push_context(self, self.realm)
+        try:
+            env = self._prepare(cx, Undefined)
+            self._bind_this(env, this)
+            node = self.node
+            info = node.info or function_info(node)
+            if info.simple:
+                _instantiate_simple(self, cx, env, info, args)
+            else:
+                yield _instantiate(self, cx, env, info, args)
+            prototype = yield operations.get_prototype_from_constructor(
+                self, "%GeneratorPrototype%"
+            )
+            return GeneratorObject(prototype, cx, generator_body(node, cx))
+        except JSThrow as thrown:
+            capture_frames(agent, thrown)
+            raise
+        finally:  # bookkeeping: must run on termination too
+            agent.pop_context()
+
+
 def initialize_instance_elements(obj: JSObject, function: ESFunction) -> Any:
     """``InitializeInstanceElements`` (``sec-initializeinstanceelements``);
     classes fill the two lists.
@@ -372,8 +406,6 @@ def block_instantiation(declarations: tuple[Any, ...], cx: Any, env: Any) -> Non
 
 
 def _reject_unsupported(node: Any) -> None:
-    if node.generator:
-        raise NotImplementedError("generators")
     if getattr(node, "async"):
         raise NotImplementedError("async functions")
 
@@ -388,6 +420,14 @@ def make_constructor(
     function.properties["prototype"] = PropertyDescriptor(
         prototype, writable_prototype, False, False
     )
+
+
+def make_generator_prototype(function: ESFunction) -> None:
+    """The ``prototype`` of a generator function: what its generators inherit
+    from. It has no ``constructor``.
+    """
+    prototype = JSObject(function.realm.intrinsics["%GeneratorPrototype%"])
+    function.properties["prototype"] = PropertyDescriptor(prototype, True, False, False)
 
 
 def make_method(function: ESFunction, home_object: JSObject) -> None:
@@ -412,12 +452,20 @@ def instantiate_function(
         if type(node) is nodes.FunctionExpression:
             scope = DeclarativeEnvironment(scope)
             scope.create_immutable_binding(name, False)
-    kind = ESFunction if arrow else ESConstructor
+    generator = not arrow and node.generator
+    if generator:
+        kind = ESGeneratorFunction
+        prototype = cx.realm.intrinsics["%GeneratorFunction.prototype%"]
+    else:
+        kind = ESFunction if arrow else ESConstructor
     function = kind(prototype, node, cx, scope, cx.private_environment)
     set_function_length(function, info.length)
     set_function_name(function, name or "")
     if not arrow:
-        make_constructor(function)
+        if generator:
+            make_generator_prototype(function)
+        else:
+            make_constructor(function)
         if ident is not None and type(node) is nodes.FunctionExpression:
             scope.initialize_binding(name, function)
     return function
@@ -436,15 +484,20 @@ def define_method_function(
     ``key`` is ``None`` when the name is set by the caller.
     """
     _reject_unsupported(node)
+    kind = ESGeneratorFunction if node.generator else ESFunction
     if prototype is None:
-        prototype = cx.realm.intrinsics["%Function.prototype%"]
-    function = ESFunction(
-        prototype, node, cx, cx.lexical_environment, cx.private_environment
-    )
+        prototype = cx.realm.intrinsics[
+            "%GeneratorFunction.prototype%"
+            if node.generator
+            else "%Function.prototype%"
+        ]
+    function = kind(prototype, node, cx, cx.lexical_environment, cx.private_environment)
     make_method(function, home_object)
     set_function_length(function, function_info(node).length)
     if key is not None:
         set_function_name(function, key, prefix)
+    if node.generator:
+        make_generator_prototype(function)
     return function
 
 

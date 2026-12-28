@@ -13,7 +13,7 @@ from fastenough.js.api.values import Undefined
 from fastenough.js.python.parser import nodes
 from fastenough.js.python.runtime import conversions
 from fastenough.js.python.runtime.comparison import is_strictly_equal
-from fastenough.js.python.runtime.completion import JSThrow
+from fastenough.js.python.runtime.completion import GeneratorReturn, JSThrow
 from fastenough.js.python.runtime.environments import (
     Binding,
     CatchEnvironment,
@@ -224,6 +224,9 @@ def _try(node: Any, cx: Any) -> Any:
         result = yield _run(node.block, cx)
     except JSThrow as error:
         thrown = error
+    except GeneratorReturn as signal:  # ``return`` through a ``yield``
+        cx.lexical_environment = env
+        result = Abrupt(RETURN, signal.value)
     handler = node.handler
     finalizer = node.finalizer
     if thrown is not None:
@@ -235,6 +238,8 @@ def _try(node: Any, cx: Any) -> Any:
                 result = yield _catch(handler, value, cx)
             except JSThrow as error:
                 thrown = error
+            except GeneratorReturn as signal:
+                result = Abrupt(RETURN, signal.value)
             cx.lexical_environment = env
     if finalizer is not None:
         if thrown is not None:

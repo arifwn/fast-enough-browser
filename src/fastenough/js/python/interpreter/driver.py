@@ -9,8 +9,29 @@ engine code:
 sends its return value back as the value of the ``yield``. If it raises, the
 exception is thrown into the caller at the ``yield``. Never use ``yield from``
 to call, since that nests on the Python stack and depth would be limited by
-Python's recursion limit. Yield only generators; :class:`Request` is reserved
-for requests that are not calls (a JS generator suspending, ``await``).
+Python's recursion limit. Yield only generators and :class:`Request` objects, the
+requests that are not calls.
+
+**Suspending.** A slice is the part of the stack that belongs to one suspended
+computation: a generator body's evaluators (and, with ``await``, an async
+function's). :func:`run_slice` runs a slice and stays below it. A frame in the
+slice suspends it with ``sent = yield Suspend(value)``: the driver cuts the
+frames above the nearest ``run_slice`` off its stack into ``Suspend.frames``
+and ``run_slice`` returns that ``Suspend``. Resuming is another
+``run_slice(frames, value, error)``: the driver puts the frames back and sends
+``value`` into the top one, or throws ``error`` into it. The frames are plain
+Python generators, so any run of the same agent can resume them: a nested one,
+a microtask checkpoint, a later call from Python. If the slice finishes,
+``run_slice`` returns what its bottom frame returned, or raises what it raised.
+
+**A frame that can be inside a slice must never change agent state** (the
+execution context stack, the call depth, the microtask queue) in a Python
+``finally``. A suspended slice that nothing references is collected at any
+moment, in the middle of another script, and Python then raises
+``GeneratorExit`` in its frames, which runs those blocks. Restoring the
+environments of the slice's own execution context is fine. The context itself
+is pushed and popped by the caller of ``run_slice``, which is not in the slice.
+JS ``finally`` blocks of a collected slice never run.
 
 **Throwing** is the exception :class:`~..runtime.completion.JSThrow`, which
 carries the JS value. JS ``catch`` and ``finally`` are completion handling
@@ -70,17 +91,92 @@ from collections.abc import Generator
 from types import GeneratorType
 from typing import Any
 
-from fastenough.js.python.runtime.completion import JSThrow
+from fastenough.js.python.runtime.completion import GeneratorReturn, JSThrow
 
-__all__ = ["JSThrow", "Request", "drive", "stack_dump"]
+__all__ = [
+    "JSThrow",
+    "Request",
+    "Resume",
+    "Suspend",
+    "close_frame",
+    "drive",
+    "run_slice",
+    "stack_dump",
+]
 
 _log = logging.getLogger("fastenough.js")
 
 
 class Request:
-    """A request to the driver that is not a call. Reserved: there is none yet."""
+    """A request to the driver that is not a call."""
 
     __slots__ = ()
+
+
+class Suspend(Request):
+    """Suspend the slice; ``value`` is for whoever resumed it. The driver
+    fills ``frames`` with the slice, bottom first. A subclass can say why
+    (``await``).
+    """
+
+    __slots__ = ("frames", "value")
+
+    def __init__(self, value: Any) -> None:
+        self.value = value
+        self.frames: list[Generator[Any, Any, Any]] = []
+
+
+class Resume(Request):
+    """Put a slice on the stack; only :func:`run_slice` yields this."""
+
+    __slots__ = ("error", "frames", "value")
+
+    def __init__(
+        self,
+        frames: list[Generator[Any, Any, Any]],
+        value: Any,
+        error: Exception | None,
+    ) -> None:
+        self.frames = frames
+        self.value = value
+        self.error = error
+
+
+def run_slice(
+    frames: list[Generator[Any, Any, Any]],
+    value: Any = None,
+    error: Exception | None = None,
+) -> Generator[Any, Any, Any]:
+    """Run the slice ``frames`` (bottom first) until it suspends, giving the
+    :class:`Suspend`, or finishes, giving what its bottom frame gave. ``value``
+    is sent into the top frame, or ``error`` thrown into it. A slice that has
+    not started is a list of one unstarted generator, and ``value`` is
+    ``None``.
+    """
+    return (yield Resume(frames, value, error))
+
+
+#: How the driver finds where a slice begins.
+_SLICE_BASE = run_slice.__code__
+
+
+def _handle(
+    stack: list[Generator[Any, Any, Any]], request: Any
+) -> tuple[Any, Exception | None]:
+    """Do a request that is not a call: what to send, or throw, next."""
+    if isinstance(request, Suspend):
+        base = len(stack) - 1
+        while stack[base].gi_code is not _SLICE_BASE:
+            base -= 1
+            if base < 0:
+                raise RuntimeError("suspended outside a slice")
+        request.frames = stack[base + 1 :]
+        del stack[base + 1 :]
+        return request, None
+    if type(request) is Resume:
+        stack.extend(request.frames)
+        return request.value, request.error
+    raise RuntimeError(f"engine generator yielded {request!r}")
 
 
 def stack_dump(stack: list[Generator[Any, Any, Any]]) -> list[str]:
@@ -88,7 +184,8 @@ def stack_dump(stack: list[Generator[Any, Any, Any]]) -> list[str]:
     return [generator.gi_code.co_qualname for generator in stack]
 
 
-def _close(generator: Generator[Any, Any, Any]) -> None:
+def close_frame(generator: Generator[Any, Any, Any]) -> None:
+    """Close an engine generator that will not be run again."""
     try:
         generator.close()
     except Exception:  # noqa: BLE001 - must not hide why the run stopped
@@ -124,14 +221,15 @@ def drive(agent: Any, generator: Generator[Any, Any, Any]) -> Any:
                 if not stack:
                     raise
                 error = raised
-                if type(raised) is JSThrow:
+                if type(raised) is JSThrow or type(raised) is GeneratorReturn:
                     # Or the traceback would grow with every frame it crosses.
                     raised.__traceback__ = raised.__context__ = None
             else:
-                if type(request) is not GeneratorType:
-                    raise RuntimeError(f"engine generator yielded {request!r}")
-                stack.append(request)
-                value = None
+                if type(request) is GeneratorType:
+                    stack.append(request)
+                    value = None
+                else:
+                    value, error = _handle(stack, request)
     finally:
         while stack:
-            _close(stack.pop())
+            close_frame(stack.pop())

@@ -37,6 +37,7 @@ from .functions import (
     instantiate_function,
     is_anonymous_function_definition,
 )
+from .generators import yield_expression
 from .operators import BINARY
 from .references import (
     ENV,
@@ -819,10 +820,6 @@ def _await(node: Any, cx: Any) -> Any:
     raise NotImplementedError("async functions")
 
 
-def _yield(node: Any, cx: Any) -> Any:
-    raise NotImplementedError("generators")
-
-
 def _import(node: Any, cx: Any) -> Any:
     raise NotImplementedError("modules")
 
@@ -849,7 +846,7 @@ EVAL.update(
         nodes.TemplateLiteral: _template,
         nodes.TaggedTemplateExpression: _tagged_template,
         nodes.AwaitExpression: _await,
-        nodes.YieldExpression: _yield,
+        nodes.YieldExpression: yield_expression,
         nodes.ImportExpression: _import,
     }
 )

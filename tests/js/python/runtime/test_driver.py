@@ -13,7 +13,13 @@ from fastenough.js.api.errors import Terminated
 from fastenough.js.api.limits import Limits
 from fastenough.js.api.values import Undefined
 from fastenough.js.python.interpreter.agent import REPORT_EVERY, Agent
-from fastenough.js.python.interpreter.driver import JSThrow, Request, stack_dump
+from fastenough.js.python.interpreter.driver import (
+    JSThrow,
+    Request,
+    Suspend,
+    run_slice,
+    stack_dump,
+)
 from fastenough.js.python.runtime import surrounding
 from fastenough.js.python.runtime.functions import arg, create_builtin_function
 from fastenough.js.python.runtime.realm import create_realm
@@ -664,3 +670,58 @@ def test_regexp_backtracking_is_charged_to_the_run():
 def _value(value):
     return value
     yield
+
+
+# Slices
+
+
+def counter(log):
+    """A slice two frames deep that suspends twice and then returns."""
+
+    def inner(first):
+        sent = yield Suspend(first)
+        log.append(sent)
+        try:
+            yield Suspend("second")
+        except JSThrow as thrown:
+            log.append(("caught", thrown.value))
+        return "inner done"
+
+    def body():
+        return (yield inner("first"))
+
+    return body()
+
+
+def test_a_slice_is_suspended_and_resumed_in_another_run():
+    engine = Engine()
+    log = []
+    first = engine.run(run_slice([counter(log)]))
+    assert (first.value, len(first.frames)) == ("first", 2)
+    assert engine.is_clean()
+    second = engine.run(run_slice(first.frames, "sent"))
+    assert second.value == "second"
+    done = engine.run(run_slice(second.frames, error=JSThrow("boom")))
+    assert done == "inner done"
+    assert log == ["sent", ("caught", "boom")]
+    assert engine.is_clean()
+
+
+def test_a_throw_out_of_a_slice_reaches_the_resumer():
+    engine = Engine()
+
+    def body():
+        yield Suspend(1.0)
+
+    suspended = engine.run(run_slice([body()]))
+    with pytest.raises(JSThrow) as caught:
+        engine.run(run_slice(suspended.frames, error=JSThrow("out")))
+    assert caught.value.value == "out"
+
+
+def test_suspending_outside_a_slice_is_a_bug():
+    def body():
+        yield Suspend(None)
+
+    with pytest.raises(RuntimeError, match="outside a slice"):
+        Engine().run(body())
