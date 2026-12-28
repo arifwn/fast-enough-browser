@@ -181,6 +181,9 @@ def _run(runtime: Runtime, options: Options, source: str, url: str) -> int:
         return runtime.run_loop()
     except ProcessExit as exit_:
         return exit_.code
+    except KeyboardInterrupt:  # Ctrl+C: Node says nothing
+        runtime.stdout.flush()
+        return 130
     except js.Terminated:
         print("the script was terminated", file=sys.stderr)
         return 1

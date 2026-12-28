@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 
@@ -225,3 +226,21 @@ def test_no_traceback(code):
     assert status == 1
     assert "Traceback" not in err
     assert err.endswith("Node.js v26.15.0\n")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_ctrl_c_ends_quietly():
+    code = "console.log('ready'); setInterval(() => {}, 100)"
+    with subprocess.Popen(
+        [sys.executable, "-u", "-m", "fastenough.js", "-e", code],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as process:
+        try:
+            assert process.stdout.readline() == "ready\n"
+            process.send_signal(signal.SIGINT)
+            _, err = process.communicate(timeout=30)
+        finally:
+            process.kill()
+    assert (process.returncode, err) == (130, "")

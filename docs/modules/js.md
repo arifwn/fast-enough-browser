@@ -321,7 +321,7 @@ Known gaps: `Intl`, what ES2026 adds (`Math.sumPrecise`, `JSON.rawJSON`, the rev
 
 **Host API** (on `Realm`): `create_promise()` returns a promise, `resolve(value)` and `reject(reason)`. `reject` also takes a `ThrowError` such as `js.TypeError("...")`. `promise_state(promise)` is `"pending"`, `"fulfilled"` or `"rejected"`, and `promise_result(promise)` the value or reason; neither marks a rejection handled. None of them runs the queue: the embedder calls `agent.perform_microtask_checkpoint()`.
 
-**The command line** (`python -m fastenough.js`) runs a checkpoint after the script, unless the script threw. `-p` prints after it, as Node does, and shows promises as `Promise { 1 }`. It adds `queueMicrotask`. As Node, it stops at the first uncaught throw of a microtask, and after the checkpoint reports the first rejection that nothing handles (both exit 1). For an error it prints `Name: message` and its own enumerable properties; for another value, Node's `UnhandledPromiseRejection: ...` message and `code`. Unlike Node there is no source excerpt, stack or `Node.js v...` line: a rejection carries no throw frames.
+**The command line** (`python -m fastenough.js`) is `js.node`'s: after the script it runs Node's event loop, with microtask checkpoints after the script and after each callback, and reports an uncaught throw or a rejection nothing handles as Node does (see "js.node: runtime, console and process").
 
 A job keeps the script or module that was active when it was queued (`HostEnqueuePromiseJob`), which only `import()` can see. `Promise.try` returns a promise that its callback returns, as the current specification and test262 do, where Node v26.15.0 still wraps it.
 
@@ -537,9 +537,7 @@ python -m fastenough.js -p "2 ** 10"                                            
 python -m fastenough.js --test262 CHECKOUT [PATHS]                               # tools/js_test262.py
 ```
 
-Microtasks run after the script, and an uncaught throw in one or a rejection nothing handles exits with status 1 (see "Promises and jobs").
-
-Today `console.log`, `console.error`, `print` and `queueMicrotask` are minimal stand-ins, and a script gets no arguments; `js.node` brings Node's `console`, `process.argv` and the REPL (roadmap step 5).
+A script has Node's `console`, `process` (with `argv`, `env`, `exit` and the rest), timers and event loop (see "js.node: runtime, console and process"). `-p` prints the value with `util.inspect` after the `nextTick`s and microtasks of the script. An uncaught exception, or a rejection nothing handles, is written to standard error as Node writes it, with status 1. The REPL is still missing (round 4, wave 2), and so is I/O in the loop.
 
 ```python
 from fastenough import js
@@ -574,6 +572,33 @@ Differences from Node 26.15.0:
 - A value nested more than 1000 levels deep is cut with Node's "Inspection interrupted" text.
 - `util.inspect` takes about a millisecond for each array element or property on the reference engine.
 - A built-in takes the intrinsics it uses when it is first loaded, not when the program starts, so a program that replaces them first can change it.
+
+### The event loop and timers
+
+`loop.py` is Node's loop in Python, without an I/O phase: the timers that are due, then the immediates queued before that phase, sleeping until the next timer when there is nothing else to do. After the script and after each callback it runs the `process.nextTick` queue, then a microtask checkpoint, until both are empty, and then deals with the rejections nothing handled. The loop ends when nothing referenced is left; if `process` is loaded it emits `beforeExit` (which may add work) and `exit`. The timer queue is in Python and the callbacks are called from it, so that no host function calls JS that calls back into it. `EventLoop.clock` and `EventLoop.sleep` (milliseconds) can be replaced, so tests of timers take no time.
+
+`setTimeout`, `setInterval`, `setImmediate`, their `clear*`, `Timeout` and `Immediate` objects, `timers` and `timers/promises` work, with Node's `TimeoutOverflowWarning`, `TimeoutNegativeWarning` and `TimeoutNaNWarning`. `queueMicrotask` checks its argument as Node does.
+
+### `process`
+
+`process` is an `EventEmitter` (`lib/internal/process/main.js`), loaded when first used. It has `argv`, `argv0`, `execPath` (the Python interpreter), `execArgv`, `env` (writes go to `Runtime.env` as strings), `exit`, `exitCode`, `cwd`, `chdir` (on `Runtime.cwd`, never the host process), `platform`, `arch`, `pid`, `ppid`, `version` (`v26.15.0`), `versions`, `release`, `hrtime`, `uptime`, `memoryUsage`, `nextTick`, `stdout`, `stderr`, `stdin`, `emitWarning`, `title`, `features`, `config`, and the events `beforeExit`, `exit`, `warning`, `uncaughtException`, `uncaughtExceptionMonitor` and `unhandledRejection` (Node's default `throw` mode).
+
+Differences from Node 26.15.0:
+
+- No I/O phase, so no close callbacks, sockets or watchers.
+- No `rejectionHandled` event.
+- A `process.nextTick` costs about 0.2 ms on the reference engine.
+- `process.stdin` has only `fd` and `isTTY`: nothing can be read. `stdout` and `stderr` are `EventEmitter`s with `write` and `end`, not streams; a write is done at once and always returns true.
+- `versions` holds `node`, `unicode` and `fastenough`, `release` has only `name` and `lts`, `features` and `config` are minimal, and `process.title` does not rename the process.
+- `memoryUsage()` gives the peak resident size as `rss` (0 on Windows) and 0 for everything else.
+- Timers are kept by time of expiry, not in Node's lists per duration. A callback here takes longer than in V8, so which of a short timer and an immediate comes first can differ, as it can in Node under load.
+- `AbortController` does not exist yet; the `signal` option of `timers/promises` takes any object shaped like a signal.
+- `structuredClone` does not exist.
+- A stack frame of a timer callback is not named `Timeout._onTimeout`, and the frames under `[eval]` that are Node's own (`[eval]-wrapper`) are not there.
+- The report of an uncaught exception has no source lines of Node's own files (Node shows them for an error thrown inside `node:`), and no `--trace-uncaught` or `--trace-warnings` flags, though their hints are printed.
+- A syntax error's message is this engine's wording.
+- An `ERR_` code is shown in the header of a stack by `util.inspect` and the report, but is not part of `error.stack`.
+- `ERR_INVALID_ARG_TYPE` for `emitWarning` says "one of type Error or string" where Node says "of type string or an instance of Error".
 
 ## Current state
 
