@@ -204,4 +204,8 @@ E('ERR_UNSUPPORTED_ESM_URL_SCHEME', '%s');
 E('ERR_INVALID_URL', '%s', TypeError);
 E('ERR_EVAL_ESM_CANNOT_PRINT', '%s');
 
+// js-node-interop.
+E('ERR_REQUIRE_ASYNC_MODULE', '%s');
+E('ERR_REQUIRE_CYCLE_MODULE', '%s');
+
 module.exports = { codes, E, describeReceived };

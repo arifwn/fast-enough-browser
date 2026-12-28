@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any, Protocol
 
 from fastenough.utils.progress import ProgressEvent
@@ -155,6 +155,29 @@ class Realm(Protocol):
     def is_detached_buffer(self, buffer: Object) -> bool:
         """Whether an ``ArrayBuffer`` is detached; ``TypeError`` as for
         :meth:`detach_array_buffer`.
+        """
+        ...
+
+    # Compiled functions (JS round 4 wave 2, js-node-interop step): add below.
+
+    def compile_function(
+        self,
+        parameters: Sequence[str],
+        body: str,
+        *,
+        url: str | None = None,
+    ) -> Object:
+        """A function, not called, with the parameters named and ``body`` as
+        its *FunctionBody*, parsed by itself: nothing in it can close the
+        function around it (``node:vm``'s ``compileFunction``, CommonJS
+        wrappers).
+
+        The function is sloppy unless ``body`` starts with ``"use strict"``,
+        closes over the global scope only, and has ``url`` in its frames.
+        Lines and columns are ``body``'s own: line 1, column 1 is its first
+        character. A hashbang line is not allowed. A ``ThrownError`` (a
+        ``SyntaxError``) if a parameter is not a binding identifier or the
+        body does not parse.
         """
         ...
 

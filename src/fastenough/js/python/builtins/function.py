@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from fastenough.js.api.values import Null, Undefined
+from fastenough.js.python.interpreter.core import ScriptRecord
 from fastenough.js.python.interpreter.dynamic_import import EvalRecord
 from fastenough.js.python.interpreter.functions import (
     ESAsyncFunction,
@@ -19,7 +20,10 @@ from fastenough.js.python.interpreter.functions import (
 )
 from fastenough.js.python.interpreter.static import function_info
 from fastenough.js.python.parser.errors import JSSyntaxError
-from fastenough.js.python.parser.parser import parse_dynamic_function
+from fastenough.js.python.parser.parser import (
+    parse_dynamic_function,
+    parse_function_body,
+)
 from fastenough.js.python.runtime import comparison, conversions, operations
 from fastenough.js.python.runtime.descriptors import PropertyDescriptor
 from fastenough.js.python.runtime.errors import throw_syntax_error, throw_type_error
@@ -110,6 +114,37 @@ def _create_dynamic_function(args: list[Any], new_target: Any, kind: str) -> Any
         make_generator_prototype(function)
     elif kind == "normal":
         make_constructor(function)
+    return function
+
+
+class _CompiledFunction(ESConstructor):
+    """A function made by :func:`compile_function`, whose source text is its
+    body alone.
+    """
+
+    __slots__ = ("header",)
+
+    def source_text(self) -> str:
+        return f"{self.header}{self.script.source}\n}}"
+
+
+def compile_function(
+    realm: Any, parameters: list[str], body: str, url: str | None
+) -> ESFunction:
+    """A function in ``realm``'s global scope with these parameters and this
+    body, all engine strings; a ``JSSyntaxError`` if the body does not parse
+    by itself. The embedder's ``Realm.compile_function``, not ``Function``:
+    frames and positions are those of ``body``, under ``url``.
+    """
+    node = parse_function_body(parameters, body)
+    cx = SimpleNamespace(realm=realm, script=ScriptRecord(realm, body, url))
+    env = realm.intrinsics["%GlobalEnv%"]
+    prototype = realm.intrinsics["%Function.prototype%"]
+    function = _CompiledFunction(prototype, node, cx, env, None)
+    function.header = f"function ({', '.join(parameters)}) {{\n"
+    set_function_length(function, function_info(node).length)
+    set_function_name(function, "")
+    make_constructor(function)
     return function
 
 
