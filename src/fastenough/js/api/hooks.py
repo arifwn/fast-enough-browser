@@ -3,9 +3,36 @@
 An engine calls the hooks it implements; the reference engine calls
 ``make_job_callback(callback)`` (returning any host-defined value),
 ``call_job_callback(host_defined, callback, this, *args)`` (which must call
-``callback`` and return its result) and
+``callback`` and return its result),
 ``promise_rejection_tracker(promise, operation)`` (``"reject"`` or
-``"handle"``). ``None`` means the specification's default.
+``"handle"``), and the module hooks below. ``None`` means the
+specification's default.
+
+The module hooks are called so (``js.api.modules``):
+
+``load_imported_module(referrer, specifier, attributes, host_value, finish)``
+    ``referrer`` is the importing :class:`~.modules.Module`, ``specifier`` a
+    ``str``, ``attributes`` a ``dict`` of ``str`` and ``host_value`` what
+    ``load`` was given. Return the :class:`~.modules.Module` to use (of the
+    same agent), or ``None`` and call ``finish(result)`` later, on the
+    agent's thread, with the module or with an exception (``ThrowError``,
+    ``ThrownError``) that the load fails with. Raising works as returning a
+    failure: what a host function may raise is what the script gets, any
+    other exception goes to the error reporter and the load fails with a
+    plain ``Error``. The same ``(referrer, specifier, attributes)`` must give
+    the same module, so keep a map; only the first ``finish`` counts. A
+    module imported with ``type: "json"`` must be one from
+    ``create_json_module``.
+
+``get_supported_import_attributes() -> Iterable[str]``
+    The keys of ``with`` the host takes, such as ``["type"]``. The default is
+    none, so that any attribute is a ``SyntaxError``.
+
+``get_import_meta_properties(module) -> Mapping[str, value]``
+    The properties of the module's ``import.meta``, when first read.
+
+``finalize_import_meta(meta, module)``
+    Called after that with the ``js.Object`` itself.
 """
 
 from __future__ import annotations

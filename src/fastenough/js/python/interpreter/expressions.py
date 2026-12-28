@@ -442,7 +442,9 @@ def _new(node: Any, cx: Any) -> Any:
 def _meta_property(node: Any, cx: Any) -> Any:
     if node.meta.name == to_code_units("new"):
         return this_environment(cx).new_target
-    raise NotImplementedError("modules")
+    from .modules import import_meta  # the module imports this one
+
+    return import_meta(cx)
 
 
 # Unary and update operators

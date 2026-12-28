@@ -6,6 +6,11 @@ and compares the results with a file of expected failures grouped by cause.
 Only ``js.api`` is used, so every engine runs the same way; the engine is the
 :class:`Executor` (:class:`ApiExecutor` for a ``js.api`` engine).
 
+A test flagged ``module`` is compiled as a module whose URL is its path in
+the checkout; what it imports is loaded from the checkout, relative to the
+importer, with one module map for each scenario. A test that needs top-level
+``await`` or ``import()`` is ``unsupported`` until the engine has them.
+
 A test runs in one or two *scenarios*: ``sloppy`` and ``strict`` (with
 ``"use strict";`` before the test's source), or one of them as its flags
 say. Each scenario gets a new agent and realm, evaluates the harness files
@@ -17,13 +22,14 @@ test's ``includes``) as separate scripts, then the test. A result is one of
 - ``unsupported``: the engine raised ``NotImplementedError`` (a feature it
   does not have yet, such as generators while they are not written);
 - ``timeout``: the step budget or the time limit stopped the test;
-- ``skip``: the runner does not run it (a feature after ES2025, modules, a
-  host capability ``$262`` lacks); skipped tests are not results of the
+- ``skip``: the runner does not run it (a feature after ES2025, a host
+  capability ``$262`` lacks); skipped tests are not results of the
   engine, so they are never listed as expected failures.
 """
 
 from __future__ import annotations
 
+import posixpath
 import re
 import threading
 from collections.abc import Iterable, Iterator
@@ -124,8 +130,6 @@ class Case:
 
     def skip_reason(self) -> str | None:
         """Why the runner does not run this test, or ``None``."""
-        if "module" in self.flags:
-            return "module"
         if "CanBlockIsTrue" in self.flags:
             return "CanBlockIsTrue"
         late = self.features & NOT_ES2025
@@ -158,10 +162,14 @@ def parse_test(path: str, source: str) -> Case:
 
 @dataclass(frozen=True)
 class Script:
-    """One script to evaluate: its source and the URL errors name."""
+    """One script to evaluate: its source and the URL errors name. For the
+    test of a ``module`` test, ``module_root`` is the checkout, and ``url``
+    the path of the test in it, which imports are resolved against.
+    """
 
     source: str
     url: str
+    module_root: Path | None = None
 
 
 @dataclass
@@ -174,7 +182,9 @@ class Execution:
     ``None`` for a thrown value without one. ``outcome`` is ``None`` when the scripts ran (with or without a
     JS exception), else ``"unsupported"``, ``"timeout"`` or ``"crash"`` (a
     Python exception from the engine, with its text in ``message``).
-    ``output`` holds what the scripts passed to ``print``.
+    ``output`` holds what the scripts passed to ``print``. ``phase`` is when
+    a module test's exception was thrown (``parse``, ``resolution`` or
+    ``runtime``), ``None`` for scripts.
     """
 
     threw: bool = False
@@ -182,6 +192,7 @@ class Execution:
     message: str = ""
     outcome: str | None = None
     output: list[str] = field(default_factory=list)
+    phase: str | None = None
 
 
 class Executor(Protocol):
@@ -242,8 +253,9 @@ def _harness(root: Path) -> _Harness:
 
 
 def _scripts(test: Case, scenario: str, root: Path) -> list[Script]:
+    module_root = root if "module" in test.flags else None
     if "raw" in test.flags:
-        return [Script(test.source, test.path)]
+        return [Script(test.source, test.path, module_root)]
     harness = _harness(root)
     names = ["assert.js", "sta.js"]
     if "async" in test.flags:
@@ -253,7 +265,7 @@ def _scripts(test: Case, scenario: str, root: Path) -> list[Script]:
     source = test.source
     if scenario == "strict":
         source = '"use strict";\n' + source
-    scripts.append(Script(source, test.path))
+    scripts.append(Script(source, test.path, module_root))
     return scripts
 
 
@@ -264,6 +276,11 @@ def _judge(test: Case, execution: Execution) -> tuple[str, str]:
     if test.negative_phase is not None:
         if not execution.threw:
             return "fail", f"expected {test.negative_type}, nothing was thrown"
+        if execution.phase not in (None, test.negative_phase):
+            return "fail", (
+                f"expected the error in the {test.negative_phase} phase, got "
+                f"it in {execution.phase}: {execution.message}"
+            )
         if execution.error_name != test.negative_type:
             return "fail", (
                 f"expected {test.negative_type}, got "
@@ -332,15 +349,22 @@ class ApiExecutor:
         from fastenough.js.api.limits import Limits
 
         execution = Execution()
-        agent = self.engine.create_agent(limits=Limits(steps=self.steps))
+        modules = _ModuleLoader(scripts)
+        agent = self.engine.create_agent(
+            limits=Limits(steps=self.steps), hooks=modules.hooks()
+        )
         agent.set_error_reporter(lambda error: None)
         timer = threading.Timer(self.seconds, agent.interrupt)
         timer.start()
         try:
             realm = agent.create_realm()
             _install_host(agent, realm, execution.output)
+            modules.realm = realm
             for script in scripts:
-                realm.evaluate_script(script.source, url=script.url)
+                if script.module_root is None:
+                    realm.evaluate_script(script.source, url=script.url)
+                else:
+                    modules.run(script, execution)
             if is_async:
                 agent.perform_microtask_checkpoint()
         except ThrownError as thrown:
@@ -359,6 +383,72 @@ class ApiExecutor:
         finally:
             timer.cancel()
         return execution
+
+
+class _ModuleLoader:
+    """The module hooks of one scenario: imports are files of the checkout,
+    relative to the importer, kept in one module map by path and ``type``.
+    """
+
+    def __init__(self, scripts: list[Script]) -> None:
+        self.root = next((s.module_root for s in scripts if s.module_root), None)
+        self.modules: dict[tuple[str, str], Any] = {}
+        self.realm: Any = None
+
+    def hooks(self) -> Any:
+        from fastenough.js.api.hooks import HostHooks
+
+        if self.root is None:
+            return None
+        return HostHooks(
+            load_imported_module=self.load,
+            get_supported_import_attributes=lambda: ("type",),
+        )
+
+    def load(
+        self,
+        referrer: Any,
+        specifier: str,
+        attributes: dict[str, str],
+        host_value: Any,
+        finish: Any,
+    ) -> Any:
+        from fastenough.js.api import errors
+
+        kind = attributes.get("type", "")
+        if kind not in ("", "json"):
+            raise errors.TypeError(f"Unsupported module type {kind!r}")
+        path = posixpath.normpath(
+            posixpath.join(posixpath.dirname(referrer.url), specifier)
+        )
+        module = self.modules.get((path, kind))
+        if module is None:
+            if not specifier.startswith(".") or path.startswith(".."):
+                raise errors.TypeError(f"Cannot resolve module {specifier!r}")
+            try:
+                source = _read(self.root / path)
+            except OSError:
+                raise errors.TypeError(f"Cannot find module {specifier!r}") from None
+            make = self.realm.create_json_module if kind else self.realm.compile_module
+            module = self.modules[path, kind] = make(source, url=path)
+        return module
+
+    def run(self, script: Script, execution: Execution) -> None:
+        """Load, link and evaluate the test, noting the phase of what it
+        throws.
+        """
+        execution.phase = "parse"
+        module = self.realm.compile_module(script.source, url=script.url)
+        self.modules[script.url, ""] = module  # many tests import themselves
+        execution.phase = "resolution"
+        module.load()
+        if module.load_error is not None:
+            raise module.load_error
+        module.link()
+        execution.phase = "runtime"
+        module.evaluate()
+        if module.error is not None:
+            raise module.error
 
 
 def _constructor_name(thrown: Any) -> str | None:

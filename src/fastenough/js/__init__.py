@@ -25,6 +25,7 @@ from .api.errors import (
 )
 from .api.hooks import HostHooks
 from .api.limits import Limits
+from .api.modules import Module, ModuleRequest
 from .api.values import BigInt, Null, Object, Symbol, Undefined
 
 __all__ = [
@@ -35,6 +36,8 @@ __all__ = [
     "EvalError",
     "HostHooks",
     "Limits",
+    "Module",
+    "ModuleRequest",
     "Null",
     "Object",
     "RangeError",

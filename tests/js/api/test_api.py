@@ -83,11 +83,6 @@ def test_a_syntax_error_is_a_syntax_error_of_the_realm(s):
     assert [(f.url, f.line, f.column) for f in caught.value.frames] == [("b.js", 2, 5)]
 
 
-def test_modules_are_not_supported_yet(s):
-    with pytest.raises(NotImplementedError, match="modules"):
-        s.realm.compile_module("export default 1")
-
-
 # Values
 
 

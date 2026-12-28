@@ -178,6 +178,29 @@ Environment records, private names and the arguments objects are in `js.python.r
 | `language/white-space` | 134 | 0 | 0 | 0 |
 | `all` | 53814 | 7693 | 17280 | 15284 |
 
+## Modules
+
+ES2025 modules, with import attributes and JSON modules. Top-level `await` and `import()` are wave 2's: a module whose own code has an `await` (`[[HasTLA]]`) raises `NotImplementedError("async functions")` when it is evaluated, and `import()` raises `NotImplementedError("modules")`.
+
+| File | What it holds |
+| --- | --- |
+| `runtime/modules.py` | Module, Cyclic Module and Synthetic Module Records, the module environment, loading, `Link`, `Evaluate`, `ResolveExport`, `GetExportedNames` |
+| `runtime/namespace.py` | the module namespace exotic object |
+| `interpreter/modules.py` | the Source Text Module Record (`ParseModule`, `InitializeEnvironment`, `ExecuteModule`), `ParseJSONModule`, `import.meta`, the `import` and `export` declarations |
+| `api_modules.py` | the `js.api` handles and the adapter from `HostHooks` |
+
+**Records.** A source text record holds its requests (specifier and attributes, without repeats), import entries and the three kinds of export entry, and `cx.script` in its code is a `ModuleScript`, a `ScriptRecord` with the module, so stack frames, template objects and `import.meta` work as for scripts. A synthetic record has its environment from the start, so a host may set its exports at any time, and runs its evaluation steps once and keeps the result.
+
+**Imports are live** because an import binding is a `Binding` whose `value` reads the exporter's binding (`ImportBinding`), looked up on each read since in a cycle the exporter's environment does not exist yet when the import is made. The evaluator reads `binding.value` as for any declarative binding, and the binding is not mutable, so assigning is a `TypeError`.
+
+**Loading** is the specification's `LoadRequestedModules` with a plain completion callback where it has a promise (`js.api` makes the promise). `InnerModuleLoading` keeps a stack of frames of its own, so a host that finishes a load at once only pushes a frame, in the specification's depth-first order, and a host may finish later, in any order. A referrer asks once for each request (its `[[LoadedModules]]`); giving the same module for the same specifier from different referrers is the host's module map. An import attribute the host does not list is a `SyntaxError`.
+
+**Nothing recurses on a module graph**: linking, evaluation, `ResolveExport` and `GetExportedNames` each have a stack, and count against the step budget. `ResolveExport` remembers the results reached through local and indirect entries only (which no cycle can change), so a chain of re-exports is walked once. A chain of `export *` is still walked for each name asked through it.
+
+**Evaluation** is `InnerModuleEvaluation` with the spec's fields for asynchronous evaluation (`[[AsyncEvaluationOrder]]`, `[[PendingAsyncDependencies]]`, `[[AsyncParentModules]]`, `[[CycleRoot]]`), and the steps that need no `await`. Wave 2 adds `ExecuteAsyncModule` and its callbacks where `_inner_module_evaluation` now raises, `execute_module` for a module with `await`, and `import()`, which needs a promise from `load_requested_modules`. An `Evaluate` run from inside another (a host's synthetic module doing what `require()` of an ES module does) gets a JS `Error` if it reaches a module the outer one is still evaluating. A `NotImplementedError` or a termination is not a rejection: the modules on the stack are left failed with an `Error`.
+
+**The API** (`js.api.modules`, [api.md](../api.md#fastenoughjs)). `compile_module`, `create_json_module` and `create_synthetic_module` give a `Module`; `load`, `link` and `evaluate` are separate steps. The evaluation promise has no host API yet, so `status`, `error` and `load_error` tell how it went. A rejection nobody handles reaches `promise_rejection_tracker` as any other does. The host resolves with `load_imported_module(referrer, specifier, attributes, host_value, finish)` (`js/api/hooks.py`). For `js.node` (ADR 0042): its built-in modules are synthetic modules whose exports it may set again later, a CommonJS file imported with `import` is a synthetic module whose evaluation runs the file and sets `default` and the names its scan found, `.json` is `create_json_module`, ES files are `compile_module`, `import.meta.url`, `dirname` and `filename` come from `get_import_meta_properties`, and `require()` of an ES module is `load`, `link` and `evaluate` in one go with a hook that finishes at once.
+
 ## The parser
 
 `fastenough.js.python.parser` is a hand-written lexer and recursive descent parser (precedence climbing for the binary operators) for ECMAScript 2025 and Annex B's syntax for web browsers. It is part of the reference engine and works without it.
@@ -336,13 +359,17 @@ A step is one instruction executed, one backtracking entry popped or one charact
 
 ## test262
 
-`fastenough.js.test262` runs test262 on any engine of `js.api`, as test262's `INTERPRETING.md` says: each test in a new agent and realm, sloppy and strict as its flags ask, with the harness files as separate scripts before it, `print` and a `$262` with `createRealm`, `evalScript` and `global`. Each scenario's result is `pass`, `fail`, `unsupported` (the engine raised `NotImplementedError`), `timeout` (a step budget of 20 million; 120 seconds is only a safety net, so that the outcome does not depend on the machine's load), or `skip` (modules, features after ES2025 including the `regexp-buffer-boundaries` proposal, and the host features `$262` lacks: `host-gc-required`, `IsHTMLDDA`, `SharedArrayBuffer`, `Atomics`, and `$262.detachArrayBuffer`). It uses only `js.api`, so it imports nothing else (`tests/test_dependencies.py`).
+`fastenough.js.test262` runs test262 on any engine of `js.api`, as test262's `INTERPRETING.md` says: each test in a new agent and realm, sloppy and strict as its flags ask, with the harness files as separate scripts before it, `print` and a `$262` with `createRealm`, `evalScript` and `global`. Each scenario's result is `pass`, `fail`, `unsupported` (the engine raised `NotImplementedError`), `timeout` (a step budget of 20 million; 120 seconds is only a safety net, so that the outcome does not depend on the machine's load), or `skip` (features after ES2025 including the `regexp-buffer-boundaries` proposal, and the host features `$262` lacks: `host-gc-required`, `IsHTMLDDA`, `SharedArrayBuffer`, `Atomics`, and `$262.detachArrayBuffer`). It uses only `js.api`, so it imports nothing else (`tests/test_dependencies.py`).
 
 ```sh
 .venv/bin/python tools/fetch_test262.py              # ~/.cache/fastenough/test262 at TEST262_COMMIT
 .venv/bin/python tools/js_test262.py ~/.cache/fastenough/test262 test/language/expressions -j 4
 .venv/bin/python tools/js_test262.py ~/.cache/fastenough/test262 --update
 ```
+
+**Module tests** (`flags: [module]`) are compiled with `compile_module`, the URL being the path in the checkout. A load hook resolves `./` specifiers against the importer, inside the checkout, with one module map for each scenario (the test itself in it, since many tests import themselves), and takes the attribute `type: "json"`. A negative test's error must also come in its phase: `parse` from `compile_module`, `resolution` from loading or linking, `runtime` from evaluation. A test that needs top-level `await` or `import()` is `unsupported`.
+
+On `test/language/{module-code,import,export}` and `expressions/import.meta` (755 files) after JS round 3's modules step: 376 pass, 3 fail (`Promise.withResolvers`), 124 skip (features after ES2025) and 266 unsupported (top-level `await` and async functions 242, generators 20, `import()` 4). The 78 module tests elsewhere in `test/language` are in the same state: every one that needs none of generators, async functions or `import()` passes.
 
 The expected failures of the reference engine are `tests/js/conformance/test262_expected_failures.txt`, `path [scenario]` lines in groups, each under `#` lines that name the cause. With `-j N` the tests run in N worker processes, each limited to 4 GiB of address space (`--memory`, so a runaway test is a `MemoryError` rather than a visit from the out-of-memory killer) and in UTC (`--tz`, so that the expected failures are the same everywhere; `Date` tests fail in zones whose old offsets have seconds, such as Asia/Jakarta before 1924, in V8 too). A worker that dies anyway has its unfinished files run again one at a time, and the one it dies on fails. A run prints the unexpected failures and the tests that now pass, and exits with status 1 if there are any; `--update` rewrites the file for the paths run, keeping every entry that still fails in its group and adding new ones under `# Not sorted yet`. The runner was checked with Node 26.15.0 as the executor (a throwaway `vm` host): 77,510 scenarios passed and 1,539 failed, all from known V8 deviations (tail calls, `with` assignment order, call expressions as assignment targets) or from the `vm` host (dynamic `import()`, `detachArrayBuffer`).
 
