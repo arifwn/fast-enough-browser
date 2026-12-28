@@ -89,5 +89,35 @@ E('ERR_NOT_SUPPORTED_YET',
 // js-node-runtime.
 
 // js-node-lib.
+E('ERR_UNHANDLED_ERROR', (err = undefined) => {
+  let text;
+  if (err === undefined) text = 'undefined';
+  else if (err === null) text = 'null';
+  else if (typeof err === 'string') text = `'${err}'`;
+  else if (typeof err === 'bigint') text = `${String(err)}n`;
+  else if (typeof err === 'object') {
+    try {
+      const util = require('util');
+      text = util.inspect(err);
+    } catch {
+      text = String(err);
+    }
+  } else {
+    text = String(err);
+  }
+  return `Unhandled error. (${text})`;
+});
+E('ERR_BUFFER_OUT_OF_BOUNDS', (name) => {
+  if (name) return `"${name}" is outside of buffer bounds`;
+  return 'Attempt to access memory outside buffer bounds';
+}, RangeError);
+E('ERR_UNKNOWN_ENCODING', 'Unknown encoding: %s', TypeError);
+E('ERR_INVALID_BUFFER_SIZE', 'Buffer size must be a multiple of %s', RangeError);
+E('ERR_INVALID_URL_SCHEME', 'The URL must be of scheme %s', TypeError);
+E('ERR_INVALID_FILE_URL_HOST', 'File URL host must be "localhost" or empty on %s', TypeError);
+E('ERR_INVALID_FILE_URL_PATH', 'File URL path %s', TypeError);
+E('ERR_FS_EISDIR', (syscall, path) =>
+  `Path is a directory: ${syscall} returned EISDIR (is a directory) ${path}`
+);
 
 module.exports = { codes, E, describeReceived };
