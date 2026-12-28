@@ -57,7 +57,7 @@ where = ["src"]
 include = ["fastenough*"]
 
 [tool.setuptools.package-data]
-fastenough = ["py.typed", "js/node/lib/*.js", "js/node/lib/internal/*.js", "css/data/default_css/*.css", "renderer/fonts/data/*.bdf.gz", "net/data/*.gz", "ui/wayland/data/*.gz", "ui/wayland/data/*.html", "js/python/regexp/data/*.gz"]
+fastenough = ["py.typed", "js/node/lib/**/*.js", "css/data/default_css/*.css", "renderer/fonts/data/*.bdf.gz", "net/data/*.gz", "ui/wayland/data/*.gz", "ui/wayland/data/*.html", "js/python/regexp/data/*.gz"]
 
 [dependency-groups]
 test = ["pytest==9.2.0", "pytest-xdist==3.9.0"]

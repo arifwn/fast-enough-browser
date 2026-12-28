@@ -96,3 +96,9 @@ def test_system_error(runtime):
 def test_unknown_binding(runtime):
     with pytest.raises(js.TypeError):
         runtime.binding("nope")
+
+
+def test_host_binding(runtime):
+    host = runtime.binding("host")
+    assert runtime.realm.call(host.get("cwd"), None) == runtime.cwd
+    assert host.get("platform") in ("linux", "darwin", "win32")
