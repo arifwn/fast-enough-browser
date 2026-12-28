@@ -22,8 +22,14 @@ from fastenough.js.api.values import Undefined
 
 from .completion import JSThrow
 from .environments import Binding, DeclarativeEnvironment, uninitialized
-from .errors import throw_reference_error, throw_syntax_error, throw_type_error
+from .errors import (
+    throw_error,
+    throw_reference_error,
+    throw_syntax_error,
+    throw_type_error,
+)
 from .namespace import ModuleNamespace
+from .promises import fulfill_promise, new_intrinsic_promise_capability, reject_promise
 
 __all__ = [
     "ALL",
@@ -41,6 +47,7 @@ __all__ = [
     "ResolvedBinding",
     "SyntheticModuleRecord",
     "binding_value",
+    "evaluate_module",
     "get_imported_module",
     "get_module_namespace",
     "link",
@@ -688,3 +695,169 @@ def _link_other(module: ModuleRecord) -> None:
     """``Link`` of a Synthetic Module Record: its environment exists."""
     if module.status == "unlinked":
         module.status = "linked"
+
+
+# Evaluation
+
+
+def _evaluate_synthetic(module: ModuleRecord) -> None:
+    """``EvaluateModuleSync`` of a Synthetic Module Record. The specification
+    runs the steps once for each importer; running them once and keeping the
+    result is the same for the steps the specification has, and is what a
+    host's module (a CommonJS file) needs.
+    """
+    assert isinstance(module, SyntheticModuleRecord)
+    if module.evaluated:
+        if module.evaluation_error is not None:
+            raise module.evaluation_error
+        return
+    module.evaluated = True
+    ok = False
+    try:
+        if module.evaluation_steps is not None:
+            module.evaluation_steps(module)
+        ok = True
+    except JSThrow as thrown:
+        module.evaluation_error = thrown
+        ok = True
+        raise
+    finally:  # bookkeeping: must run on termination too
+        module.status = "evaluated"
+        if not ok:
+            module.evaluation_error = _unfinished(module)
+
+
+def _unfinished(module: ModuleRecord) -> JSThrow:
+    """The error of a module whose evaluation was cut short."""
+    return throw_error("Error", "The module's evaluation did not finish", module.realm)
+
+
+def evaluate_module(module: ModuleRecord) -> Generator[Any, Any, Any]:
+    """``Evaluate`` (``sec-moduleevaluation``): a driver call that gives the
+    promise of the module's evaluation. ``NotImplementedError`` and
+    termination are not rejections; they leave the modules being evaluated
+    failed.
+    """
+    yield from ()
+    if isinstance(module, CyclicModuleRecord):
+        if module.status not in ("linked", "evaluating-async", "evaluated"):
+            raise throw_type_error(f"Cannot evaluate a module that is {module.status}")
+        if module.status != "linked" and module.cycle_root is not None:
+            module = module.cycle_root
+        if module.top_level_capability is not None:
+            return module.top_level_capability.promise
+        capability = new_intrinsic_promise_capability(module.realm)
+        module.top_level_capability = capability
+        stack: list[CyclicModuleRecord] = []
+        failed = None
+        finished = False
+        try:
+            yield _inner_module_evaluation(module, stack)
+            finished = True
+        except JSThrow as thrown:
+            failed = thrown
+            finished = True
+        finally:  # bookkeeping: must run on termination too
+            if not finished:
+                module.top_level_capability = None
+                _fail(stack, _unfinished(module))
+        if failed is not None:
+            _fail(stack, failed)
+            if module.status != "evaluated" or module.evaluation_error is None:
+                module.status = "evaluated"
+                module.evaluation_error = failed
+            reject_promise(capability.promise, failed.value)
+        elif module.status == "evaluated":
+            fulfill_promise(capability.promise, Undefined)
+        return capability.promise
+    capability = new_intrinsic_promise_capability(module.realm)
+    try:
+        _evaluate_synthetic(module)
+    except JSThrow as thrown:
+        reject_promise(capability.promise, thrown.value)
+    else:
+        fulfill_promise(capability.promise, Undefined)
+    return capability.promise
+
+
+def _fail(stack: list[CyclicModuleRecord], error: JSThrow) -> None:
+    for required in stack:
+        required.status = "evaluated"
+        required.evaluation_error = error
+    stack.clear()
+
+
+def _inner_module_evaluation(
+    module: CyclicModuleRecord, stack: list[CyclicModuleRecord]
+) -> Generator[Any, Any, None]:
+    """``InnerModuleEvaluation`` with a stack of its own. ``stack`` is the
+    specification's, which ``Evaluate`` reads after a throw.
+    """
+    agent = module.realm.agent
+    frames: list[tuple[CyclicModuleRecord, int, Any]] = []
+    index = 0
+
+    def enter(found: CyclicModuleRecord) -> bool:
+        nonlocal index
+        if found.status in ("evaluating-async", "evaluated"):
+            if found.evaluation_error is not None:
+                raise found.evaluation_error
+            return False
+        if found.status == "evaluating":
+            return False
+        assert found.status == "linked"
+        found.status = "evaluating"
+        found.dfs_ancestor_index = index
+        found.pending_async_dependencies = 0
+        frames.append((found, index, iter(found.requested_modules)))
+        index += 1
+        stack.append(found)
+        return True
+
+    enter(module)
+    while frames:
+        agent.charge(1)
+        current, current_index, requests = frames[-1]
+        request = next(requests, None)
+        if request is None:
+            frames.pop()
+            if current.has_tla or current.pending_async_dependencies:
+                # Wave 2: [[AsyncEvaluationOrder]] and ExecuteAsyncModule.
+                raise NotImplementedError("async functions")
+            yield current.execute_module()
+            if current.dfs_ancestor_index == current_index:
+                while True:
+                    done = stack.pop()
+                    done.status = (
+                        "evaluated"
+                        if done.async_evaluation_order is None
+                        else "evaluating-async"
+                    )
+                    done.cycle_root = current
+                    if done is current:
+                        break
+            if frames:
+                _required_evaluated(frames[-1][0], current)
+            continue
+        required = current.loaded_modules[request]
+        if not isinstance(required, CyclicModuleRecord):
+            _evaluate_synthetic(required)
+        elif not enter(required):
+            _required_evaluated(current, required)
+
+
+def _required_evaluated(
+    module: CyclicModuleRecord, required: CyclicModuleRecord
+) -> None:
+    """The steps after a required module's evaluation."""
+    if required.status == "evaluating":
+        module.dfs_ancestor_index = min(
+            module.dfs_ancestor_index, required.dfs_ancestor_index
+        )
+        return
+    required = required.cycle_root or required
+    if required.evaluation_error is not None:
+        raise required.evaluation_error
+    if required.async_evaluation_order is not None:
+        module.pending_async_dependencies += 1
+        required.async_parent_modules.append(module)

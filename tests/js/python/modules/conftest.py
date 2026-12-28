@@ -6,13 +6,17 @@ import pytest
 
 from fastenough.js.api.strings import from_code_units, to_code_units
 from fastenough.js.python.interpreter.agent import Agent
+from fastenough.js.python.interpreter.core import ScriptRecord
 from fastenough.js.python.interpreter.modules import (
     parse_json_module,
     parse_source_text_module,
 )
+from fastenough.js.python.interpreter.script import script_evaluation
+from fastenough.js.python.parser import parse_script
 from fastenough.js.python.runtime.completion import JSThrow
 from fastenough.js.python.runtime.modules import (
     ModuleHost,
+    evaluate_module,
     get_module_namespace,
     link,
     load_requested_modules,
@@ -34,6 +38,7 @@ class Loader(ModuleHost):
         self.modules = {}
         self.pending = []
         self.calls = []
+        self.script("globalThis.log = []")
 
     def supported_attributes(self):
         return self.attributes
@@ -94,6 +99,21 @@ class Loader(ModuleHost):
         assert results == [None], results and results[0].value
         self.run(link, module)
         return module
+
+    def script(self, source):
+        """Evaluate a script in the same realm; strings come out as ``str``."""
+        record = ScriptRecord(self.realm, to_code_units(source), "script")
+        program = parse_script(record.source)
+        result = self.agent.run(script_evaluation(program, record), realm=self.realm)
+        return from_code_units(result) if type(result) is str else result
+
+    def evaluate(self, module):
+        """The promise of ``module.Evaluate()``."""
+        return self.agent.run(evaluate_module(module), realm=self.realm)
+
+    def log(self):
+        """The strings modules pushed to ``globalThis.log``, joined."""
+        return self.script("globalThis.log.join(' ')")
 
     def namespace(self, module):
         return self.run(get_module_namespace, module)
