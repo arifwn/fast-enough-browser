@@ -479,7 +479,14 @@ def test_fs_errors_and_order_match_node_oracle(tmp_path):
         else:
             assert actual == expected, key
 
-    assert got["order"] == ORACLE["order"]
+    # Where a 0 ms timer falls among the fs callbacks depends on timing, in
+    # Node too (real I/O there, immediates here), and moved under load: compare
+    # the order without it.
+    def without_timer(order):
+        return [item for item in order if item != "top setTimeout 0"]
+
+    assert without_timer(got["order"]) == without_timer(ORACLE["order"])
+    assert "top setTimeout 0" in got["order"]
 
 
 def test_fs_close_without_callback_throws_in_loop_on_bad_fd(tmp_path):
