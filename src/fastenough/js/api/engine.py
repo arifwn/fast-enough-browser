@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any, Protocol
 
 from fastenough.utils.progress import ProgressEvent
 
 from .hooks import HostHooks
 from .limits import Limits
+from .modules import Module
 from .values import Object
 
 __all__ = ["Agent", "Engine", "Realm", "available_engines", "get_engine"]
@@ -35,8 +36,10 @@ class Realm(Protocol):
         """Parse and run a script, giving the value of its last statement."""
         ...
 
-    def compile_module(self, source: str, *, url: str | None = None) -> Any:
-        """Parse a module."""
+    def compile_module(self, source: str, *, url: str | None = None) -> Module:
+        """Parse a module; a ``ThrownError`` (a ``SyntaxError``) if it does
+        not parse.
+        """
         ...
 
     def host_function(
@@ -63,6 +66,26 @@ class Realm(Protocol):
     # Promises (JS round 3, js-promises step): add below, never above.
 
     # Modules (JS round 3, js-modules step): add below, never above.
+
+    def create_json_module(self, source: str, *, url: str | None = None) -> Module:
+        """A module whose default export is the parsed JSON
+        (``ParseJSONModule``); a ``ThrownError`` for bad JSON.
+        """
+        ...
+
+    def create_synthetic_module(
+        self,
+        export_names: Iterable[str],
+        evaluate: Callable[[Module], object] | None = None,
+        *,
+        url: str | None = None,
+    ) -> Module:
+        """A module made by the host, with these exports, all ``undefined``
+        until :meth:`~.modules.Module.set_export`. ``evaluate(module)`` runs
+        once, when a module that imports it is evaluated; what it raises is
+        what a host function's raising is.
+        """
+        ...
 
 
 class Agent(Protocol):

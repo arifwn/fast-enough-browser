@@ -18,6 +18,7 @@ from .errors import (
 )
 from .hooks import HostHooks
 from .limits import Limits
+from .modules import Module, ModuleRequest
 from .values import BigInt, Null, Object, Symbol, Undefined
 
 __all__ = [
@@ -28,6 +29,8 @@ __all__ = [
     "EvalError",
     "HostHooks",
     "Limits",
+    "Module",
+    "ModuleRequest",
     "Null",
     "Object",
     "RangeError",

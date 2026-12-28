@@ -287,7 +287,9 @@ class _HostRealm:
         return to_api(result, realm)
 
     def compile_module(self, source: str, *, url: str | None = None) -> Any:
-        raise NotImplementedError("modules")
+        from .api_modules import compile_module
+
+        return compile_module(self._realm, source, url)
 
     def host_function(
         self, fn: Callable[..., Any], name: str | None = None, length: int = 0
@@ -321,6 +323,22 @@ class _HostRealm:
     # Promises (JS round 3, js-promises step): add below, never above.
 
     # Modules (JS round 3, js-modules step): add below, never above.
+
+    def create_json_module(self, source: str, *, url: str | None = None) -> Any:
+        from .api_modules import create_json_module
+
+        return create_json_module(self._realm, source, url)
+
+    def create_synthetic_module(
+        self,
+        export_names: Any,
+        evaluate: Callable[[Any], object] | None = None,
+        *,
+        url: str | None = None,
+    ) -> Any:
+        from .api_modules import create_synthetic_module
+
+        return create_synthetic_module(self._realm, export_names, evaluate, url)
 
 
 def _thrown_value(error: errors.ThrowError, realm: Realm) -> Any:
