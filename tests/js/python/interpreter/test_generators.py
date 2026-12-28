@@ -70,16 +70,10 @@ def results(*values, done=None):
             ),
             results(3),
         ),
+        ("(function () { var yield = 4; return String(yield + 1) })()", "5"),
         (
-            "take((function* () { var yield_ = 1; yield yield_ })())",
-            results(1),
-        ),
-        (
-            (
-                "(function () { var yield = 4; return take((function () "
-                "{ return yield })[Symbol.iterator] ?? count()) })()"
-            ),
-            results(0),
+            "take((function* () { yield eval('var yield = 5; yield') })())",
+            results(5),
         ),
         (
             (
@@ -350,6 +344,79 @@ def test_a_throw_closes_the_iterator_and_wins(run):
         "var it = f(); it.next(); try { it.throw(1) } catch (e) { [e, log].join() }"
     )
     assert run(PRELUDE + ITERABLE + source) == "1,next,return"
+
+
+#: Expressions with a ``yield`` where an evaluator takes another's result.
+POSITIONS = [
+    "[yield, ...(yield), yield]",
+    "({[yield]: yield, ...(yield), a: yield})",
+    "`a${yield}b${yield}`",
+    "String.raw`a${yield}b`",
+    "(yield) ? yield : yield",
+    "((yield) && (yield)) || ((yield) ?? (yield))",
+    "((yield), (yield))",
+    "-(yield) + +(yield) + !(yield) + ~(yield) + typeof (yield) + void (yield)",
+    "((yield) ** (yield)) < ((yield) in {a: yield})",
+    "(yield) instanceof Object",
+    "(yield)?.a?.[yield]",
+    "Math.max(yield, ...(yield))",
+    "new Array(yield, yield)",
+    "new (yield)(yield)",
+    "delete (yield)[yield]",
+    "++(yield).a + (yield)[yield]--",
+    "(yield).a += yield",
+    "(yield)[yield] ||= yield",
+    "(x = yield, x += yield, x **= yield, x &&= yield)",
+    "([x, o[yield] = yield] = yield, x)",
+    "({[yield]: x = yield, ...o[yield]} = yield, x)",
+    "new (class extends (yield) { static [yield] = 1 })(yield).constructor.name",
+    "yield yield yield",
+]
+
+
+@pytest.mark.parametrize("expression", POSITIONS)
+def test_yield_in_every_position(run, expression):
+    # Every yield is sent the same kind of thing: a function that is also
+    # iterable, so that it serves as whatever it is used as.
+    source = f"""
+    var x, o = {{}};
+    function Thing() {{ this.a = 1 }}
+    Thing.a = 1;
+    Thing[Symbol.iterator] = function* () {{ yield Thing }};
+    function* f() {{ return {expression} }}
+    var it = f(), r = it.next(), n = 0;
+    while (!r.done) {{ r = it.next(Thing); n++ }}
+    n > 0
+    """
+    assert run(source) is True
+
+
+@pytest.mark.parametrize("expression", POSITIONS)
+def test_return_and_throw_at_every_position(run, expression):
+    source = f"""
+    var x, o = {{}};
+    function Thing() {{ this.a = 1 }}
+    Thing.a = 1;
+    Thing[Symbol.iterator] = function* () {{ yield Thing }};
+    function* f() {{ return {expression} }}
+    var bad = [], points = 0;
+    for (;; points++) {{
+      var it = f(), other = f(), r = it.next(), s = other.next();
+      for (let i = 0; i < points && !r.done; i++) {{
+        r = it.next(Thing); s = other.next(Thing)
+      }}
+      if (r.done) break;
+      r = it.return(9);
+      if (!r.done || r.value !== 9 || !it.next().done) bad.push('return ' + points);
+      try {{ other.throw(8); bad.push('no throw ' + points) }}
+      catch (e) {{ if (e !== 8) bad.push('throw ' + points + ' ' + e) }}
+      if (!other.next().done) bad.push('alive ' + points);
+    }}
+    points + ':' + bad.join()
+    """
+    points, _, bad = run(source).partition(":")
+    assert int(points) > 0
+    assert bad == ""
 
 
 # yield*
