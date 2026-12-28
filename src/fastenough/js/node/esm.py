@@ -41,8 +41,10 @@ _DATA_FORMATS = {"text/javascript": "module", "application/json": "json"}
 class EsmLoader:
     """The ES module loader and module map of one runtime."""
 
-    #: The ``host_value`` of ``Module.load`` for a graph that ``require`` loads.
+    #: The ``host_value`` of ``Module.load`` for a graph that ``require`` loads,
+    #: and for the module that adds ``__esModule`` to one of the map.
     FOR_REQUIRE = "require"
+    FOR_FACADE = "facade"
 
     def __init__(self, runtime: Runtime) -> None:
         self.runtime = runtime
@@ -56,6 +58,8 @@ class EsmLoader:
         #: CommonJS modules whose synthetic module is being evaluated, which
         #: the engine does not show in their ``status``.
         self._running: set[str] = set()
+        #: The ``package.json`` files warned about for having no ``type``.
+        self._warned: set[str] = set()
 
     # The hooks ----------------------------------------------------------
 
@@ -67,6 +71,9 @@ class EsmLoader:
         host_value: Any,
         finish: Any,
     ) -> js.Module:
+        if host_value == self.FOR_FACADE:
+            # A URL of the map, which need not name a file (``_compile``).
+            return self._modules[specifier][0]
         url = self.resolve(specifier, self.base_url(referrer.url))
         if host_value == self.FOR_REQUIRE:
             self._check_cycle(url, specifier, referrer.url)
@@ -167,7 +174,7 @@ class EsmLoader:
             format_ = self._format(url)
             self._check_attributes(url, format_, attributes or {})
             try:
-                module = self._create(url, format_)
+                module, format_ = self._create(url, format_)
             except (js.ThrowError, js.ThrownError) as error:
                 self._failed[url] = error
                 raise
@@ -240,9 +247,10 @@ class EsmLoader:
                 f'Module "{url}" is not of type "json"',
             )
 
-    def _create(self, url: str, format_: str) -> js.Module:
+    def _create(self, url: str, format_: str) -> tuple[js.Module, str]:
+        """A new module and its format, which detection may change."""
         if format_ == "builtin":
-            return self._builtin(url)
+            return self._builtin(url), format_
         if url.startswith("data:"):
             text = parse_data_url(url).body.decode("utf-8", "replace")
         else:
@@ -250,19 +258,21 @@ class EsmLoader:
         if format_ == "commonjs":
             path = url_to_path(url)
             detected = self._probe(url, path, text)
-            return detected or self._commonjs(url, path, text)
+            if detected is not None:
+                return detected, "module"
+            return self._commonjs(url, path, text), format_
         self.runtime.loop.sources[url] = text
         realm = self.runtime.realm
         if format_ == "json":
             try:
-                return realm.create_json_module(text, url=url)
+                return realm.create_json_module(text, url=url), format_
             except js.ThrownError as error:
                 # Node names the file.
                 if url.startswith("file:") and isinstance(error.value, js.Object):
                     path = url_to_path(url)
                     error.value.set("message", f"{path}: {error.message}")
                 raise
-        return self.compile(url, text)
+        return self.compile(url, text), format_
 
     def compile(self, url: str, source: str) -> js.Module:
         """``source`` as an ES module, keeping where a syntax error is."""
@@ -317,7 +327,10 @@ class EsmLoader:
                 ),
             )
         except js.ThrownError as error:
-            return self.parse_if_module(url, source, error)
+            module = self.parse_if_module(url, source, error)
+            if module is not None:
+                self._warn_typeless(url, path)
+            return module
         self.runtime.precompiled[path, source] = compiled
         return None
 
@@ -338,6 +351,34 @@ class EsmLoader:
             self.runtime.remember_syntax_error(error)
             raise error from None
 
+    def detect_required(self, path: str, source: str, failure: js.ThrownError) -> bool:
+        """Whether ``require`` of ``path``, which failed to parse as CommonJS,
+        loads it as an ES module; the module is then in the module map. As
+        Node, without a warning. As ``parse_if_module``, raises the module's
+        syntax error for a failure over module syntax.
+        """
+        url = file_url(path)
+        found = self._modules.get(url)
+        if found is not None:
+            return found[1] == "module"
+        module = self.parse_if_module(url, source, failure)
+        if module is None:
+            return False
+        self._modules[url] = module, "module"
+        return True
+
+    def warn_not_module(self, path: str, source: str, failure: js.ThrownError) -> None:
+        """Node's warning for a file that has to be CommonJS by its name or
+        ``package.json``, did not parse, and looks like a module.
+        """
+        if not any(text in failure.message for text in _MODULE_SYNTAX):
+            try:
+                self.runtime.realm.compile_module(source, url=file_url(path))
+            except js.ThrownError:
+                return
+        loader = self.runtime.require_builtin("internal/modules/cjs/loader")
+        self.runtime.realm.call(loader.get("warnNotModule"), None, path)
+
     def detect_main(self, path: str, error: js.ThrownError) -> js.Module | None:
         """The main file as an ES module, when ``error`` says it did not
         parse as CommonJS and it is one.
@@ -357,11 +398,14 @@ class EsmLoader:
 
     def _warn_typeless(self, url: str, path: str) -> None:
         """Node's warning, for a ``package.json`` without ``type`` outside
-        ``node_modules``.
+        ``node_modules``, once for each.
         """
         package = self.resolver.scope(os.path.dirname(path))
         if package is None or f"{os.sep}node_modules{os.sep}" in path:
             return
+        if package.path in self._warned:
+            return
+        self._warned.add(package.path)
         message = (
             f"Module type of {url} is not specified and it doesn't parse as "
             "CommonJS.\nReparsing as ES module because module syntax was "

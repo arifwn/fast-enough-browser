@@ -62,8 +62,17 @@ def create(runtime: Runtime) -> js.Object:
         return f"{found.format}\0{found.path}"
 
     def format_of(filename: str) -> str:
+        """The format that the ``.js`` handler compiles ``filename`` as:
+        ``"module"``, ``"commonjs"`` or ``""``, for the syntax to decide.
+        """
+        path = os.path.join(runtime.cwd, filename)
+        extension = os.path.splitext(path)[1]
+        if extension in (".cjs", ".mjs"):
+            return "commonjs" if extension == ".cjs" else "module"
+        if extension not in (".js", ""):
+            return ""
         try:
-            return resolver.format_of(os.path.join(runtime.cwd, filename))
+            return resolver.package_type(path) or ""
         except ResolveError as error:
             raise _invalid_config(runtime, error) from None
 
@@ -75,16 +84,19 @@ def create(runtime: Runtime) -> js.Object:
             throw_system_error(runtime, error, "open", filename)
         return data.decode("utf-8", "replace").removeprefix("\ufeff")
 
-    def compile_module(source: str, filename: str) -> Any:
+    def compile_module(source: str, filename: str, format_: str, main: bool) -> Any:
+        """The wrapper function; ``null`` for a file that only ``require(esm)``
+        can load. ``format_`` is as ``format_of`` gives it. The main file's
+        syntax is detected by ``Runtime.run_main``.
+        """
         # Compiled already, to find the file's format (js-node-esm).
         ready = runtime.precompiled.pop((filename, source), None)
         if ready is not None:
             return ready
-        if source.startswith("#!"):
-            source = "//" + source[2:]
+        body = "//" + source[2:] if source.startswith("#!") else source
         try:
             return runtime.compile_function(
-                source,
+                body,
                 url=filename,
                 parameters=(
                     "exports",
@@ -95,6 +107,13 @@ def create(runtime: Runtime) -> js.Object:
                 ),
             )
         except js.ThrownError as error:
+            path = os.path.join(runtime.cwd, filename)
+            if format_ == "commonjs":
+                runtime.esm_loader.warn_not_module(path, source, error)
+            elif not (format_ or main) and runtime.esm_loader.detect_required(
+                path, source, error
+            ):
+                return js.Null
             runtime.remember_syntax_error(error)
             raise
 
@@ -114,7 +133,7 @@ def create(runtime: Runtime) -> js.Object:
         ("resolve", resolve, 6),
         ("format", format_of, 1),
         ("readFile", read_file, 1),
-        ("compile", compile_module, 2),
+        ("compile", compile_module, 4),
         ("requireModule", require_module, 1),
         ("lookupPaths", lookup_paths, 1),
         ("dirname", dirname, 1),
@@ -166,7 +185,7 @@ def _require_module(runtime: Runtime) -> Callable[[str], Any]:
                 "export const __esModule = true;",
                 url=url,
             )
-            link(module)
+            link(module, runtime.esm_loader.FOR_FACADE)
             evaluate(module)
             found = facades[url] = module.namespace
         return found
