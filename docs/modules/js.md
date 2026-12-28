@@ -394,7 +394,7 @@ A view covers what the object covered when it was asked for. After a resize, ask
 | `annexB` | 1228 | 0 | 0 | 1 | 124 |
 | `built-ins` without `RegExp/property-escapes` | 33490 | 21 | 24 | 322 | 12620 |
 
-Skipped are `SharedArrayBuffer`, `Atomics` and features after ES2025; unsupported are async functions and `import()`, which other steps of this round write. The six timeouts of this step are `TypedArray/prototype/copyWithin/coerced-values-*-detached*.js`: they build hundreds of 10,000-element arrays and pass with a larger step budget. The other failures and timeouts were expected before (tail calls, `.caller`, step limit).
+Skipped are `SharedArrayBuffer`, `Atomics` and features after ES2025; unsupported were async functions and `import()`, written in the same round (none is unsupported after the merge). The six timeouts of this step are `TypedArray/prototype/copyWithin/coerced-values-*-detached*.js`: they build hundreds of 10,000-element arrays and pass with a larger step budget. The other failures and timeouts were expected before (tail calls, `.caller`, step limit).
 
 ## Security rules
 
@@ -501,16 +501,16 @@ A step is one instruction executed, one backtracking entry popped or one charact
 
 **Module tests** (`flags: [module]`) are compiled with `compile_module`, the URL being the path in the checkout. A load hook, for `import` and for `import()` (from a script too), resolves `./` specifiers against the importer (the test's own path for code without a URL, such as `$262.evalScript`'s), inside the checkout, with one module map for each scenario (the test itself in it, since many tests import themselves), and takes the attribute `type: "json"`. A negative test's error must also come in its phase: `parse` from `compile_module`, `resolution` from loading or linking, `runtime` from evaluation.
 
-On `test/language/{module-code,import,export}`, `expressions/import.meta` and `expressions/dynamic-import` (1,760 files, scenarios) after `import()`, top-level `await` and async functions: 1,729 pass, none fail, 859 skip (features after ES2025) and 81 are unsupported (async generators 63, `for await` 18). Those 81 pass once async generators are merged. The runner performs a microtask checkpoint after a module test's evaluation, so that a top-level `await` finishes before the module's error is read.
+On `test/language/{module-code,import,export}`, `expressions/import.meta` and `expressions/dynamic-import` (1,760 files, scenarios) after `import()`, top-level `await` and async functions: 1,729 pass, none fail, 859 skip (features after ES2025) and 81 are unsupported (async generators 63, `for await` 18). Those 81 pass since async generators were merged. The runner performs a microtask checkpoint after a module test's evaluation, so that a top-level `await` finishes before the module's error is read.
 
 The expected failures of the reference engine are `tests/js/conformance/test262_expected_failures.txt`, `path [scenario]` lines in groups, each under `#` lines that name the cause. With `-j N` the tests run in N worker processes, each limited to 4 GiB of address space (`--memory`, so a runaway test is a `MemoryError` rather than a visit from the out-of-memory killer) and in UTC (`--tz`, so that the expected failures are the same everywhere; `Date` tests fail in zones whose old offsets have seconds, such as Asia/Jakarta before 1924, in V8 too). A worker that dies anyway has its unfinished files run again one at a time, and the one it dies on fails. A run prints the unexpected failures and the tests that now pass, and exits with status 1 if there are any; `--update` rewrites the file for the paths run, keeping every entry that still fails in its group and adding new ones under `# Not sorted yet`. The runner was checked with Node 26.15.0 as the executor (a throwaway `vm` host): 77,510 scenarios passed and 1,539 failed, all from known V8 deviations (tail calls, `with` assignment order, call expressions as assignment targets) or from the `vm` host (dynamic `import()`, `detachArrayBuffer`).
 
-## Internal structure (`node/` planned)
+## Internal structure
 
 ```
 fastenough/js/
   __init__.py         get_engine, available_engines, re-exports from api
-  __main__.py         python -m fastenough.js (a minimal console until js.node)
+  __main__.py         python -m fastenough.js: --test262 here, the rest to node/cli.py
   api/                Engine, Agent, Realm, values, errors, templates, hooks, limits
   python/             the reference engine
     engine.py         create_engine: js.api's protocols over the runtime
@@ -520,11 +520,12 @@ fastenough/js/
     builtins/         one file per built-in family
     regexp/           the regular expression engine
   test262/            the test262 runner, for any engine of js.api
-  node/               the Node-compatible runtime
-    cli.py            command line and REPL
-    loop.py           Node's event loop
-    modules/          CommonJS and ES module loading, resolution
-    builtins/         path, fs, process, events, util, buffer, ...
+  node/               the Node-compatible runtime (round 4)
+    cli.py            the command line, read as Node reads its own
+    runtime.py        Runtime: the agent, realm, built-ins and bindings
+    errors.py         Node's system errors (ENOENT and the like) for bindings
+    bindings/         NAME.py: the host functions internalBinding('NAME') gives
+    lib/              Node's built-in modules in JS (path.js, internal/*.js)
 ```
 
 ## Standalone usage
@@ -578,4 +579,4 @@ Round 3's second wave (2026-12-28) adds `await`, async functions, async generato
 - How many Python frames the parser uses per nesting level, and so its nesting limit (ADR 0041).
 - Which `Intl` locales and services to ship, and how big the CLDR data may be.
 - Whether the web-standard globals Node shares with browsers (`URL`, `TextEncoder`, `console`, `EventTarget`) move into a DOM-free part of `webapi` (ADR 0042).
-- The Node version whose behaviour `js.node` follows, and the list of differences from it.
+- The list of differences from Node 26.15.0, the version `js.node` follows (`NODE_VERSION` in `node/runtime.py`).

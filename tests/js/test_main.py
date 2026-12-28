@@ -82,7 +82,7 @@ def test_a_missing_file():
 
 @pytest.mark.parametrize("args", [(), ("--engine", "nope", "-e", "1")])
 def test_usage_errors(args):
-    assert run(*args)[0] == 2
+    assert run(*args)[0] == 9  # Node's status for a bad command line
 
 
 def test_help_names_the_stand_ins():

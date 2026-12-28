@@ -1,0 +1,210 @@
+"""One Node program: an agent, its realm, the built-in modules and the
+bindings they call (ADR 0042).
+
+The runtime uses only ``js.api``, so it runs on every engine. Node's
+built-in modules are JS files in ``lib/`` (``lib/path.js`` is
+``require('path')``, ``lib/internal/errors.js`` the internal
+``internal/errors``), compiled on first use: the reference parser reads
+about 1 MB a second, so nothing is loaded before something needs it.
+
+Python does what JS cannot: file system calls, the clock, standard output.
+That is a *binding*, an object of host functions that built-ins get with
+``internalBinding(name)``; ``bindings/NAME.py`` makes it with
+``create(runtime)``. Built-ins wrap bindings; programs never see them.
+
+Nesting rule. A host function that evaluates JS which calls host functions
+again stacks Python frames, and the engine stops that after about 18
+levels. So whatever recurses with the program (``require`` inside a
+module, a built-in requiring another) is JS: the host only compiles a
+wrapper function and returns it, and JS calls it (``compile_function``,
+``compileBuiltin`` in ``lib/internal/bootstrap.js``).
+
+Strings cross ``js.api`` as Python ``str`` (the engine converts from UTF-16
+code units; a lone surrogate stays one), and numbers as ``float``.
+"""
+
+from __future__ import annotations
+
+import importlib
+import os
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from importlib.resources import files
+from typing import Any, TextIO
+
+import fastenough.js.api as js
+
+__all__ = ["NODE_VERSION", "ProcessExit", "Runtime"]
+
+#: The Node version whose behaviour ``js.node`` follows (``process.version``
+#: without the ``v``). Move it on deliberately, with the expected outputs.
+NODE_VERSION = "26.15.0"
+
+
+class ProcessExit(BaseException):
+    """``process.exit(code)``: raised by a host function, it unwinds the
+    whole program. A ``BaseException`` from a host function passes through
+    the engine without running any JS ``catch`` or ``finally``, as in Node.
+    """
+
+    def __init__(self, code: int = 0) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+class Runtime:
+    """An agent and realm with Node's built-ins.
+
+    ``argv`` is ``process.argv`` from its second entry on (the script and
+    its arguments), ``exec_argv`` the Node options before the script.
+    ``cwd``, ``env`` and the three streams default to this process's; tests
+    pass their own. Text streams take ``str`` (a lone surrogate is written
+    as U+FFFD).
+    """
+
+    def __init__(
+        self,
+        *,
+        engine: str = "python",
+        argv: Sequence[str] = (),
+        exec_argv: Sequence[str] = (),
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+        stdin: TextIO | None = None,
+        stdout: TextIO | None = None,
+        stderr: TextIO | None = None,
+        limits: js.Limits | None = None,
+    ) -> None:
+        self.argv = list(argv)
+        self.exec_argv = list(exec_argv)
+        self.cwd = cwd if cwd is not None else os.getcwd()
+        self.env = dict(env if env is not None else os.environ)
+        self.stdin = stdin if stdin is not None else sys.stdin
+        self.stdout = stdout if stdout is not None else sys.stdout
+        self.stderr = stderr if stderr is not None else sys.stderr
+        #: Rejected promises without a handler, in order (the CLI reports
+        #: them; ``process``'s ``unhandledRejection`` takes this over).
+        self.unhandled: dict[Any, None] = {}
+        self.hooks = js.HostHooks(promise_rejection_tracker=self._track)
+        self.agent = js.get_engine(engine).create_agent(limits=limits, hooks=self.hooks)
+        self.realm = self.agent.create_realm()
+        self._bindings: dict[str, js.Object] = {}
+        self._internal = self._bootstrap()
+
+    # Bindings and built-ins -------------------------------------------
+
+    def binding(self, name: str) -> js.Object:
+        """The binding ``name``: ``bindings/NAME.py``'s ``create(self)``,
+        made once.
+        """
+        found = self._bindings.get(name)
+        if found is None:
+            if not name.isidentifier():
+                raise js.TypeError(f"No such binding: {name}")
+            try:
+                module = importlib.import_module(f"fastenough.js.node.bindings.{name}")
+            except ModuleNotFoundError:
+                raise js.TypeError(f"No such binding: {name}") from None
+            found = self._bindings[name] = module.create(self)
+        return found
+
+    def require_builtin(self, name: str) -> Any:
+        """The exports of built-in module ``name`` (``"path"``,
+        ``"internal/errors"``), loaded on first use. For Python code that
+        needs a built-in; JS uses ``require``.
+        """
+        return self.realm.call(self._internal.get("requireBuiltin"), None, name)
+
+    def compile_function(
+        self, source: str, *, url: str, parameters: Sequence[str]
+    ) -> js.Object:
+        """``source`` as the body of a function with ``parameters``, not
+        called: CommonJS modules and built-ins are run this way. Lines
+        keep their numbers (the wrapper adds nothing before the first line;
+        columns of the first line move by the wrapper's length). A hashbang
+        line is the caller's to remove. A ``ThrownError`` (a
+        ``SyntaxError``) if it does not parse.
+        """
+        head = f"(function ({', '.join(parameters)}) {{"
+        # The newline ends a last line that is a `//` comment.
+        return self.realm.evaluate_script(f"{head}{source}\n}})", url=url)
+
+    def _builtin_source(self, name: str) -> str | None:
+        parts = name.split("/")
+        if not all(part.replace("_", "a").isalnum() for part in parts):
+            return None
+        resource = files("fastenough.js.node").joinpath("lib", *parts[:-1])
+        resource = resource.joinpath(f"{parts[-1]}.js")
+        if not resource.is_file():
+            return None
+        return resource.read_text(encoding="utf-8")
+
+    def _bootstrap(self) -> js.Object:
+        """Run ``lib/internal/bootstrap.js``; its internal object."""
+        realm = self.realm
+
+        def compile_builtin(name: Any) -> Any:
+            source = self._builtin_source(name) if isinstance(name, str) else None
+            if source is None:
+                return None
+            return self.compile_function(
+                source,
+                url=f"node:{name}",
+                parameters=("exports", "require", "module", "internalBinding"),
+            )
+
+        def internal_binding(name: Any) -> Any:
+            return self.binding(str(name))
+
+        source = self._builtin_source("internal/bootstrap")
+        assert source is not None
+        start = self.compile_function(
+            source,
+            url="node:internal/bootstrap",
+            parameters=("compileBuiltin", "internalBinding"),
+        )
+        return realm.call(
+            start,
+            None,
+            realm.host_function(compile_builtin, "compileBuiltin", 1),
+            realm.host_function(internal_binding, "internalBinding", 1),
+        )
+
+    # Running ------------------------------------------------------------
+
+    def run_script(self, source: str, *, url: str) -> Any:
+        """Run ``source`` as a classic script (``-e``, ``-p``, standard
+        input); its completion value.
+        """
+        return self.realm.evaluate_script(source, url=url)
+
+    def run_main(self, path: str) -> None:
+        """Run the program's main file. Until the CommonJS loader exists
+        (js-node-modules), the file runs as a classic script.
+        """
+        with open(path, encoding="utf-8") as file:
+            source = file.read()
+        if source.startswith("#!"):
+            source = "//" + source[2:]
+        self.realm.evaluate_script(source, url=path)
+
+    def run_loop(self) -> None:
+        """Run until there is nothing left to do. Until Node's event loop
+        exists (js-node-process), that is one microtask checkpoint.
+        """
+        self.agent.perform_microtask_checkpoint()
+
+    # Host hooks ---------------------------------------------------------
+
+    def _track(self, promise: Any, operation: str) -> None:
+        if operation == "reject":
+            self.unhandled[promise] = None
+        else:
+            self.unhandled.pop(promise, None)
+
+
+def host_function(
+    runtime: Runtime, fn: Callable[..., Any], name: str, length: int = 0
+) -> js.Object:
+    """A shorthand for bindings: ``runtime.realm.host_function``."""
+    return runtime.realm.host_function(fn, name, length)

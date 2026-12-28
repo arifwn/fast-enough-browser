@@ -1,0 +1,7 @@
+{"_":["foo","bar","baz"],"x":3,"y":4,"n":5,"a":true,"b":true,"c":true,"beep":"boop"}
+{"1":true,"2":true,"_":["--not-an-option"],"color":false,"flag":true,"num":true}
+{"_":["positional"],"v":true,"name":["a","b"]}
+{"_":[],"a":{"b":{"c":"deep"}},"x":16,"T":"true"}
+{"_":[],"q":true,"port":"80","h":"host","host":"host","verbose":false}
+{"_":[],"x":"y","--":["z"]}
+{"_":["file.txt"],"watch":true,"p":8080}

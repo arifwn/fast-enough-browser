@@ -65,7 +65,12 @@ ALLOWED_IMPORTS = {
 JS_IMPORTS = {
     "api": {"fastenough.utils", "fastenough.js.api"},
     "python": {"fastenough.utils", "fastenough.js.api", "fastenough.js.python"},
-    "node": {"fastenough.utils", "fastenough.js.api", "fastenough.net"},
+    "node": {
+        "fastenough.utils",
+        "fastenough.js.api",
+        "fastenough.js.node",
+        "fastenough.net",
+    },
     "test262": {"fastenough.utils", "fastenough.js.api", "fastenough.js.test262"},
 }
 

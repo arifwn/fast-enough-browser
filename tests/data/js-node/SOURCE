@@ -1,0 +1,15 @@
+The js.node milestone (ADR 0042): small npm packages run by
+tests/js/node/test_milestone.py, with the output of Node 26.15.0 beside
+each driver.
+
+milestone/node_modules/ holds copies from the npm registry, fetched with
+`npm pack NAME@VERSION --ignore-scripts` on 2026-12-28 and trimmed to the
+files that run (README files, tests, source maps, type declarations and
+the UMD build of marked left out). Each keeps its own LICENSE:
+
+- semver 7.8.6 (ISC License), https://github.com/npm/node-semver
+- minimist 1.2.8 (MIT License), https://github.com/minimistjs/minimist
+- marked 18.4.4 (MIT License), https://github.com/markedjs/marked
+
+milestone/*.js and *.mjs are our drivers; milestone/*.out their output
+under Node, rebuilt by tools/update_js_node_milestone.py.

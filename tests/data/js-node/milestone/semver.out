@@ -1,0 +1,26 @@
+"1.2.3" 1.2.3 1.2.3 1.2.3
+"v2.0.0-beta.1" 2.0.0-beta.1 2.0.0-beta.1 2.0.0
+"1.2" null null 1.2.0
+" =1.2.3 " null 1.2.3 1.2.3
+"x.y.z" null null null
+"10.0.0+build.5" 10.0.0 10.0.0 10.0.0
+0.9.9 1.2.0-alpha 1.2.0-rc.1 1.2.0 1.10.0
+3.0.0 3.0.0-0 2.99.99
+^1.2.0 => >=1.2.0 <2.0.0-0 true,true,false,false,false
+  max 1.3.0 min 1.2.0
+~1.2.3 => >=1.2.3 <1.3.0-0 true,false,false,false,false
+  max 1.2.3 min 1.2.3
+>=1.0.0 <2.0.0 || 3.x => >=1.0.0 <2.0.0||>=3.0.0 <4.0.0-0 true,true,false,true,false
+  max 3.4.5 min 1.0.0
+1.x => >=1.0.0 <2.0.0-0 true,true,false,false,false
+  max 1.3.0 min 1.0.0
+* => * true,true,true,true,false
+  max 3.4.5 min 0.0.0
+<1.2.3-beta => <1.2.3-beta false,false,false,false,true
+  max 1.2.3-alpha min 0.0.0
+1.3.0 1.2.3-beta.1 2.0.0-rc.0
+major prepatch
+true 0 -1
+true true
+1 2 3 [ 'rc', 4 ] [ 'sha', '5' ] 1.2.3-rc.4
+TypeError Invalid Version: nope
