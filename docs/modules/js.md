@@ -144,41 +144,41 @@ Environment records, private names and the arguments objects are in `js.python.r
 
 **Not implemented yet.** Proper tail calls, as in V8.
 
-**test262** (commit `3bdf15a6`, scenarios, after round 3's first wave; a timeout counts as a failure). Every failure has a cause in `tests/js/conformance/test262_expected_failures.txt`: typed arrays, `ArrayBuffer` and `DataView` (5,368) are not written yet, 900 tests need more than 20 million steps (the RegExp property escape tests match every code point), 34 need proper tail calls and 23 V8's `.caller` on sloppy functions. Unsupported are async functions, async generators, `for await` and top-level `await` (10,445) and `import()` (496). Round 2 passed 53,814.
+**test262** (commit `3bdf15a6`, scenarios, after round 3's second wave; a timeout counts as a failure). Nothing is unsupported, and every failure has a cause in `tests/js/conformance/test262_expected_failures.txt`: 906 tests need more than 20 million steps (the RegExp property escape tests match every code point, and six `copyWithin` tests build hundreds of 10,000-element typed arrays), 34 need proper tail calls and 23 V8's `.caller` on sloppy functions. Skipped are features after ES2025, `SharedArrayBuffer`, `Atomics` and the host features `$262` lacks. The first wave passed 62,210, round 2 53,814.
 
 | Directory under `test/` | pass | fail | unsupported | skip |
 | --- | --- | --- | --- | --- |
-| `annexB` | 1228 | 0 | 1 | 124 |
-| `built-ins` | 28022 | 6171 | 322 | 13188 |
-| `language/arguments-object` | 338 | 2 | 120 | 0 |
+| `annexB` | 1229 | 0 | 0 | 124 |
+| `built-ins` | 34156 | 927 | 0 | 12620 |
+| `language/arguments-object` | 458 | 2 | 0 | 0 |
 | `language/asi` | 204 | 0 | 0 | 0 |
 | `language/block-scope` | 287 | 0 | 0 | 0 |
-| `language/comments` | 79 | 0 | 2 | 0 |
+| `language/comments` | 81 | 0 | 0 | 0 |
 | `language/computed-property-names` | 96 | 0 | 0 | 0 |
-| `language/destructuring` | 31 | 2 | 4 | 0 |
+| `language/destructuring` | 37 | 0 | 0 | 0 |
 | `language/directive-prologue` | 62 | 0 | 0 | 0 |
-| `language/eval-code` | 358 | 0 | 96 | 0 |
+| `language/eval-code` | 454 | 0 | 0 | 0 |
 | `language/export` | 3 | 0 | 0 | 0 |
-| `language/expressions` | 15810 | 42 | 4953 | 758 |
+| `language/expressions` | 20789 | 16 | 0 | 758 |
 | `language/function-code` | 281 | 0 | 0 | 0 |
 | `language/future-reserved-words` | 85 | 0 | 0 | 0 |
 | `language/global-code` | 75 | 0 | 0 | 0 |
 | `language/identifier-resolution` | 22 | 0 | 0 | 0 |
 | `language/identifiers` | 535 | 0 | 0 | 0 |
-| `language/import` | 15 | 0 | 1 | 119 |
+| `language/import` | 16 | 0 | 0 | 119 |
 | `language/keywords` | 50 | 0 | 0 | 0 |
 | `language/line-terminators` | 82 | 0 | 0 | 0 |
 | `language/literals` | 1041 | 0 | 0 | 0 |
-| `language/module-code` | 352 | 0 | 247 | 5 |
+| `language/module-code` | 599 | 0 | 0 | 5 |
 | `language/punctuators` | 22 | 0 | 0 | 0 |
 | `language/reserved-words` | 53 | 0 | 0 | 0 |
-| `language/rest-parameters` | 36 | 0 | 6 | 0 |
+| `language/rest-parameters` | 42 | 0 | 0 | 0 |
 | `language/source-text` | 2 | 0 | 0 | 0 |
 | `language/statementList` | 160 | 0 | 0 | 0 |
-| `language/statements` | 12536 | 108 | 5189 | 401 |
+| `language/statements` | 17815 | 18 | 0 | 401 |
 | `language/types` | 211 | 0 | 0 | 0 |
 | `language/white-space` | 134 | 0 | 0 | 0 |
-| `all` | 62210 | 6325 | 10941 | 14595 |
+| `all` | 79081 | 963 | 0 | 14027 |
 
 ## Generators
 
@@ -491,7 +491,7 @@ A step is one instruction executed, one backtracking entry popped or one charact
 
 ## test262
 
-`fastenough.js.test262` runs test262 on any engine of `js.api`, as test262's `INTERPRETING.md` says: each test in a new agent and realm, sloppy and strict as its flags ask, with the harness files as separate scripts before it, `print` and a `$262` with `createRealm`, `evalScript` and `global`. Each scenario's result is `pass`, `fail`, `unsupported` (the engine raised `NotImplementedError`), `timeout` (a step budget of 20 million; 120 seconds is only a safety net, so that the outcome does not depend on the machine's load), or `skip` (features after ES2025 including the `regexp-buffer-boundaries` proposal, and the host features `$262` lacks: `host-gc-required`, `IsHTMLDDA`, `SharedArrayBuffer`, `Atomics`, and `$262.detachArrayBuffer`). It uses only `js.api`, so it imports nothing else (`tests/test_dependencies.py`).
+`fastenough.js.test262` runs test262 on any engine of `js.api`, as test262's `INTERPRETING.md` says: each test in a new agent and realm, sloppy and strict as its flags ask, with the harness files as separate scripts before it, `print` and a `$262` with `createRealm`, `evalScript`, `global` and `detachArrayBuffer`. Each scenario's result is `pass`, `fail`, `unsupported` (the engine raised `NotImplementedError`), `timeout` (a step budget of 20 million; 120 seconds is only a safety net, so that the outcome does not depend on the machine's load), or `skip` (features after ES2025 including the `regexp-buffer-boundaries` proposal, and the host features `$262` lacks: `host-gc-required`, `IsHTMLDDA`, `SharedArrayBuffer` and `Atomics`). It uses only `js.api`, so it imports nothing else (`tests/test_dependencies.py`).
 
 ```sh
 .venv/bin/python tools/fetch_test262.py              # ~/.cache/fastenough/test262 at TEST262_COMMIT
@@ -501,7 +501,7 @@ A step is one instruction executed, one backtracking entry popped or one charact
 
 **Module tests** (`flags: [module]`) are compiled with `compile_module`, the URL being the path in the checkout. A load hook, for `import` and for `import()` (from a script too), resolves `./` specifiers against the importer (the test's own path for code without a URL, such as `$262.evalScript`'s), inside the checkout, with one module map for each scenario (the test itself in it, since many tests import themselves), and takes the attribute `type: "json"`. A negative test's error must also come in its phase: `parse` from `compile_module`, `resolution` from loading or linking, `runtime` from evaluation.
 
-On `test/language/{module-code,import,export}`, `expressions/import.meta` and `expressions/dynamic-import` (1,760 files, scenarios) after `import()`, top-level `await` and async functions: 1,729 pass, none fail, 859 skip (features after ES2025) and 81 are unsupported (async generators 63, `for await` 18). The runner performs a microtask checkpoint after a module test's evaluation, so that a top-level `await` finishes before the module's error is read.
+On `test/language/{module-code,import,export}`, `expressions/import.meta` and `expressions/dynamic-import` (1,760 files, scenarios) after `import()`, top-level `await` and async functions: 1,729 pass, none fail, 859 skip (features after ES2025) and 81 are unsupported (async generators 63, `for await` 18). Those 81 pass once async generators are merged. The runner performs a microtask checkpoint after a module test's evaluation, so that a top-level `await` finishes before the module's error is read.
 
 The expected failures of the reference engine are `tests/js/conformance/test262_expected_failures.txt`, `path [scenario]` lines in groups, each under `#` lines that name the cause. With `-j N` the tests run in N worker processes, each limited to 4 GiB of address space (`--memory`, so a runaway test is a `MemoryError` rather than a visit from the out-of-memory killer) and in UTC (`--tz`, so that the expected failures are the same everywhere; `Date` tests fail in zones whose old offsets have seconds, such as Asia/Jakarta before 1924, in V8 too). A worker that dies anyway has its unfinished files run again one at a time, and the one it dies on fails. A run prints the unexpected failures and the tests that now pass, and exits with status 1 if there are any; `--update` rewrites the file for the paths run, keeping every entry that still fails in its group and adding new ones under `# Not sorted yet`. The runner was checked with Node 26.15.0 as the executor (a throwaway `vm` host): 77,510 scenarios passed and 1,539 failed, all from known V8 deviations (tail calls, `with` assignment order, call expressions as assignment targets) or from the `vm` host (dynamic `import()`, `detachArrayBuffer`).
 
@@ -553,6 +553,8 @@ Round 2 (2026-12-28) adds evaluation. Scripts run: `realm.evaluate_script`, `eva
 
 Round 3's first wave (2026-12-28) adds generators, promises with the host's job queue, and ES modules (source text, JSON and synthetic modules, loaded, linked and evaluated through `js.api`). test262 passes 62,210 scenarios; what is left needs async functions and `import()` (the second wave) or typed arrays.
 
+Round 3's second wave (2026-12-28) adds `await`, async functions, async generators and `for await`, `import()` and top-level `await`, and `ArrayBuffer`, the twelve typed arrays and `DataView` with binary data in `js.api`. test262 passes 79,081 scenarios with none unsupported; the 963 failures are the step budget, proper tail calls and V8's `.caller`.
+
 - `js.python.parser`: the lexer and parser for ES2025 and Annex B, with early errors. It passes every test262 `test/language/` file it parses (23,262 at `3bdf15a6`) and test262-parser-tests apart from its grouped expected failures.
 - `js.python.regexp`: the regular expression engine, compared with Node 26.15.0 on 8,322 `exec` cases, behind the `RegExp` built-in.
 - `js.python.interpreter`: the driver loop and the evaluation of the AST on it (`tools/bench_js_eval.py`: a function call costs about 14 us, a loop turn of `s += i * 2` about 4 us on CPython 3.15).
@@ -565,11 +567,11 @@ Round 3's first wave (2026-12-28) adds generators, promises with the host's job 
 1. ADRs 0040, 0041 and 0042 (accepted).
 2. Lexer and parser with ESTree-shaped nodes, tested against test262-parser-tests (done).
 3. The driver loop, object model and core built-ins, a first `js.api` (done); evaluation of the AST, the ES2025 built-ins without promises and typed arrays, `python -m fastenough.js -e`, and the test262 runner with grouped expected failures (done).
-4. Generators, promises and ES modules (done); async functions, async generators, `for await`, top-level `await` and `import()` (next).
+4. Generators, promises and ES modules (done); async functions, async generators, `for await`, top-level `await` and `import()`, and typed arrays, `ArrayBuffer` and `DataView` with binary data in `js.api` (done).
 5. `js.node`, first set of modules, and the first milestone: `semver`, `minimist` and `marked` give the same output as Node.
 6. The API suite (`tests/js/api/`) complete, and an adapter for one native engine prototyped against `js.api` before it is called stable.
 7. `webapi`: the WebIDL parser, templates, the HTML event loop and page scripts in the sandboxed engine process. This needs `sandbox` (ADR 0021) and style and layout invalidation after DOM mutations in `css` and `renderer`.
-8. Typed arrays, `ArrayBuffer` and `DataView` with binary data in `js.api` (maybe earlier, for `js.node`'s `Buffer`), workers, `SharedArrayBuffer`, `Intl`, the remaining Node modules.
+8. Workers, `SharedArrayBuffer`, `Intl`, the remaining Node modules.
 
 ## Open questions
 
