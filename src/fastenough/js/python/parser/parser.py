@@ -25,7 +25,7 @@ reaches 24.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from typing import NoReturn
 
 from fastenough.js.api.strings import from_code_units
@@ -2741,6 +2741,50 @@ def parse_dynamic_function(
     return source, program.body[0]
 
 
+def parse_function_body(
+    parameters: Sequence[str],
+    body: str,
+    *,
+    validate_regexp: ValidateRegExp | None = validate_pattern,
+) -> nodes.Node:
+    """The node of a sloppy function whose parameters are the identifiers
+    ``parameters`` and whose *FunctionBody* is ``body``, parsed by itself, so
+    that it cannot close what is around it. Positions are those of ``body``;
+    all strings are engine strings. Raises :class:`~.errors.JSSyntaxError`.
+    """
+    identifiers = []
+    for text in parameters:
+        parser = Parser(text, validate_regexp=validate_regexp)
+        parser.ctx = parser.function_context(is_async=False, generator=False)
+        ident = parser.identifier(binding=True)
+        if parser.tok.kind != "eof" or ident.start != 0 or ident.end != len(text):
+            parser.error("a parameter name must be an identifier", 0)
+        ident.start = ident.end = 0
+        identifiers.append(ident)
+    parser = Parser(body, validate_regexp=validate_regexp)
+    context = parser.ctx = parser.function_context(is_async=False, generator=False)
+    parser.scopes.append(Scope(is_var_scope=True))
+    names = parser.declare_params(identifiers)
+    statements = parser.directive_prologue(simple_params=True)
+    while parser.tok.kind != "eof":
+        statements.append(parser.statement("list"))
+    parser.check_params(names, None, False)
+    lines = parser.lexer.lines
+    block = nodes.BlockStatement(0, len(body), lines, body=statements)
+    return nodes.FunctionExpression(
+        0,
+        len(body),
+        lines,
+        id=None,
+        params=identifiers,
+        body=block,
+        generator=False,
+        source_start=0,
+        strict=context.strict,
+        **{"async": False},
+    )
+
+
 def parse_module(
     source: str, *, validate_regexp: ValidateRegExp | None = validate_pattern
 ) -> nodes.Program:
@@ -2751,4 +2795,4 @@ def parse_module(
     return Parser(source, module=True, validate_regexp=validate_regexp).parse_program()
 
 
-__all__ += ["JSSyntaxError"]
+__all__ += ["JSSyntaxError", "parse_function_body"]

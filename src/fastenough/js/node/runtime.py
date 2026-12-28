@@ -158,15 +158,12 @@ class Runtime:
         self, source: str, *, url: str, parameters: Sequence[str]
     ) -> js.Object:
         """``source`` as the body of a function with ``parameters``, not
-        called: CommonJS modules and built-ins are run this way. Lines
-        keep their numbers (the wrapper adds nothing before the first line;
-        columns of the first line move by the wrapper's length). A hashbang
-        line is the caller's to remove. A ``ThrownError`` (a
+        called: CommonJS modules and built-ins are run this way. The body is
+        parsed by itself, and lines and columns are ``source``'s own. A
+        hashbang line is the caller's to remove. A ``ThrownError`` (a
         ``SyntaxError``) if it does not parse.
         """
-        head = f"(function ({', '.join(parameters)}) {{"
-        # The newline ends a last line that is a `//` comment.
-        return self.realm.evaluate_script(f"{head}{source}\n}})", url=url)
+        return self.realm.compile_function(parameters, source, url=url)
 
     def _builtin_source(self, name: str) -> str | None:
         parts = name.split("/")

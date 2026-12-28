@@ -7,7 +7,7 @@ equal and hash alike. Objects of one agent are refused by another.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from typing import Any
 
 from fastenough import __version__
@@ -446,6 +446,34 @@ class _HostRealm:
 
     def is_detached_buffer(self, buffer: api_values.Object) -> bool:
         return self._array_buffer(buffer).data is None
+
+    # Compiled functions (JS round 4 wave 2, js-node-interop step).
+
+    def compile_function(
+        self,
+        parameters: Sequence[str],
+        body: str,
+        *,
+        url: str | None = None,
+    ) -> api_values.Object:
+        """``body`` as the *FunctionBody* of a function, parsed by itself
+        (``js.api.Realm.compile_function``).
+        """
+        from .builtins.function import compile_function
+
+        realm = self._realm
+        try:
+            function = compile_function(
+                realm,
+                [to_code_units(name) for name in parameters],
+                to_code_units(body),
+                url,
+            )
+        except JSSyntaxError as error:
+            value = make_error("SyntaxError", error.message, realm)
+            frame = errors.StackFrame("", url, error.line, error.column + 1)
+            raise realm.agent.thrown_exception(realm, value, (frame,)) from None
+        return ObjectHandle(function, realm)
 
 
 def _thrown_value(error: errors.ThrowError, realm: Realm) -> Any:
