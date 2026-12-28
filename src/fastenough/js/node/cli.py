@@ -22,12 +22,13 @@ usage: python -m fastenough.js [options] [script.js | -] [arguments]
        python -m fastenough.js --test262 CHECKOUT [PATHS] [runner options]
 
 options:
-  -e, --eval CODE    run CODE
-  -p, --print CODE   run CODE and print its value
-  --engine NAME      the engine (available: {engines})
-  -h, --help         show this help
-  -v, --version      print the Node version this runtime follows
-  --                 end of options; the next argument is the script
+  -e, --eval CODE        run CODE
+  -p, --print CODE       run CODE and print its value
+  -i, --interactive      always enter the REPL even if stdin is not a terminal
+  --engine NAME          the engine (available: {engines})
+  -h, --help             show this help
+  -v, --version          print the Node version this runtime follows
+  --                     end of options; the next argument is the script
 
 js.node runs the program with Node's globals and its event loop, without
 I/O yet. An uncaught exception, or a rejection nothing handles, is written
@@ -45,6 +46,7 @@ class Options:
 
     code: str | None = None
     print_value: bool = False
+    interactive: bool = False
     script: str | None = None
     #: ``process.argv`` after the script (or after ``-e CODE``).
     arguments: list[str] = field(default_factory=list)
@@ -87,6 +89,9 @@ def parse_arguments(argv: Sequence[str]) -> Options:
             else:
                 options.code = value
                 options.print_value = name in ("-p", "--print")
+        elif name in ("-i", "--interactive"):
+            options.interactive = True
+            options.exec_argv.append(arg)
         elif name in ("-h", "--help"):
             options.action = "help"
         elif name in ("-v", "--version"):
@@ -121,12 +126,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 9
     if options.code is None and options.script is None:
-        # Node starts its REPL here (js.node's second wave).
-        print(
-            "python -m fastenough.js: give -e CODE, -p CODE, a script or -",
-            file=sys.stderr,
-        )
-        return 9
+        if options.interactive or sys.stdin.isatty():
+            from .repl import start_repl
+
+            return start_repl(engine=options.engine, exec_argv=options.exec_argv)
+        options.script = "-"
     try:
         if options.code is not None:
             source, url = options.code, "[eval]"

@@ -93,9 +93,13 @@ def test_a_missing_file():
     assert "code: 'MODULE_NOT_FOUND'" in err
 
 
-@pytest.mark.parametrize("args", [(), ("--engine", "nope", "-e", "1")])
+@pytest.mark.parametrize("args", [("--bad-flag",), ("--engine", "nope", "-e", "1")])
 def test_usage_errors(args):
     assert run(*args)[0] == 9  # Node's status for a bad command line
+
+
+def test_piped_stdin_without_dash_runs_as_script():
+    assert run(stdin="console.log(1)") == (0, "1\n", "")
 
 
 def test_help():
