@@ -308,8 +308,9 @@ def test_link_before_loading(make_loader, describe):
         loader.run(link, loader.module("main"))
 
 
-def test_generator_at_link_leaves_modules_unlinked(make_loader):
-    loader = make_loader({"main": "import './a'", "a": "export function* g() {}"})
+def test_unsupported_function_at_link_leaves_modules_unlinked(make_loader):
+    # Async functions are wave 2's: until then instantiating one fails.
+    loader = make_loader({"main": "import './a'", "a": "export async function f() {}"})
     module, _ = loader.load_all()
     with pytest.raises(NotImplementedError):
         loader.run(link, module)
