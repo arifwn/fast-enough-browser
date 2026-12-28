@@ -1,0 +1,756 @@
+{
+ "files": {
+  "tree": {
+   "a.js": "",
+   "b.json": "{}",
+   "c.node": "",
+   "d": "",
+   "d.js": "",
+   "e/index.js": "",
+   "f/index.json": "{}",
+   "g/index.node": "",
+   "x.js/index.js": "",
+   "h.cjs": "",
+   "i.mjs": "",
+   "j/lib/index.js": "",
+   "j/package.json": "{\"main\": \"lib\"}",
+   "k/package.json": "{\"main\": \"main\"}",
+   "k/main.js": "",
+   "l/package.json": "{\"main\": \"./m.json\"}",
+   "l/m.json": "1",
+   "m/package.json": "{\"main\": \"nope.js\"}",
+   "m/index.js": "",
+   "n/package.json": "{\"main\": \"nope.js\"}",
+   "o/package.json": "{\"main\": 5}",
+   "o/index.json": "1",
+   "p/package.json": "{bad",
+   "p/index.js": "",
+   "q/r.js": "",
+   "s.js": "",
+   "s/index.js": "",
+   "sub/z.js": "",
+   "sub/index.js": "",
+   "t/package.json": "{\"main\": \"../s.js\"}"
+  },
+  "requests": [
+   [
+    "run.js",
+    "./a"
+   ],
+   [
+    "run.js",
+    "./a.js"
+   ],
+   [
+    "run.js",
+    "./b"
+   ],
+   [
+    "run.js",
+    "./b.json"
+   ],
+   [
+    "run.js",
+    "./c"
+   ],
+   [
+    "run.js",
+    "./d"
+   ],
+   [
+    "run.js",
+    "./e"
+   ],
+   [
+    "run.js",
+    "./e/"
+   ],
+   [
+    "run.js",
+    "./f"
+   ],
+   [
+    "run.js",
+    "./g"
+   ],
+   [
+    "run.js",
+    "./x.js"
+   ],
+   [
+    "run.js",
+    "./x"
+   ],
+   [
+    "run.js",
+    "./x.js/"
+   ],
+   [
+    "run.js",
+    "./h"
+   ],
+   [
+    "run.js",
+    "./h.cjs"
+   ],
+   [
+    "run.js",
+    "./i.mjs"
+   ],
+   [
+    "run.js",
+    "./i"
+   ],
+   [
+    "run.js",
+    "./j"
+   ],
+   [
+    "run.js",
+    "./k"
+   ],
+   [
+    "run.js",
+    "./l"
+   ],
+   [
+    "run.js",
+    "./m"
+   ],
+   [
+    "run.js",
+    "./n"
+   ],
+   [
+    "run.js",
+    "./o"
+   ],
+   [
+    "run.js",
+    "./p"
+   ],
+   [
+    "run.js",
+    "./q"
+   ],
+   [
+    "run.js",
+    "./q/r"
+   ],
+   [
+    "run.js",
+    "./s"
+   ],
+   [
+    "run.js",
+    "./s/"
+   ],
+   [
+    "run.js",
+    "./t"
+   ],
+   [
+    "run.js",
+    "./none"
+   ],
+   [
+    "run.js",
+    "../up"
+   ],
+   [
+    "run.js",
+    "./a.js/"
+   ],
+   [
+    "run.js",
+    "node:nope"
+   ],
+   [
+    "run.js",
+    "none"
+   ],
+   [
+    "run.js",
+    "@s"
+   ],
+   [
+    "run.js",
+    "@s/"
+   ],
+   [
+    "run.js",
+    ""
+   ],
+   [
+    "run.js",
+    "fs"
+   ],
+   [
+    "run.js",
+    "node:fs"
+   ],
+   [
+    "run.js",
+    "node:test"
+   ],
+   [
+    "run.js",
+    "test"
+   ],
+   [
+    "run.js",
+    "zlib"
+   ],
+   [
+    "run.js",
+    "fs/promises"
+   ],
+   [
+    "sub/z.js",
+    "."
+   ],
+   [
+    "sub/z.js",
+    "./"
+   ],
+   [
+    "sub/z.js",
+    ".."
+   ],
+   [
+    "sub/z.js",
+    "../"
+   ],
+   [
+    "sub/z.js",
+    "./."
+   ],
+   [
+    "sub/z.js",
+    "../sub"
+   ],
+   [
+    "sub/z.js",
+    "../a"
+   ]
+  ]
+ },
+ "exports": {
+  "tree": {
+   "node_modules/p/package.json": "{\"name\": \"p\", \"exports\": {\".\": {\"node\": {\"require\": \"./n.js\"}, \"default\": \"./d.js\"}, \"./feat/*\": \"./f/*.js\", \"./feat/special/*\": \"./s/*.js\", \"./feat/x*.js\": \"./t/*.js\", \"./trail/*.js\": \"./f/*.js\", \"./feat/private/*\": null, \"./arr\": [\"nope:x\", \"./d.js\"], \"./arr2\": [null, \"./d.js\"], \"./arr3\": [], \"./arr4\": [\"../bad\", \"also\"], \"./dir/\": \"./f/\", \"./cond\": {\"import\": \"./d.js\"}, \"./enc\": \"./f%2fx.js\", \"./miss\": \"./nothing.js\", \"./dirt\": \"./f\", \"./space\": \"./a%20b.js\", \"./nest\": [{\"x\": \"./d.js\"}, {\"require\": [{\"node\": \"./n.js\"}]}]}, \"imports\": {\"#a\": \"./d.js\", \"#dep\": \"m\", \"#dep/*\": \"m/*\", \"#x/*\": \"./f/*.js\", \"#n\": null, \"#bad\": \"../x\", \"#ex\": \"node:path\", \"#miss\": \"nopkg\", \"#sc\": \"@sc/pk/q\", \"#self\": \"p/feat/a\"}}",
+   "node_modules/p/n.js": "",
+   "node_modules/p/d.js": "",
+   "node_modules/p/f/a.js": "",
+   "node_modules/p/s/a.js": "",
+   "node_modules/p/t/a.js": "",
+   "node_modules/p/a b.js": "",
+   "node_modules/m/package.json": "{\"main\": \"./main\", \"exports\": null}",
+   "node_modules/m/main.js": "",
+   "node_modules/m/z.js": "",
+   "node_modules/n/package.json": "{\"exports\": {\".\": \"./a.js\", \"require\": \"./a.js\"}}",
+   "node_modules/@sc/pk/package.json": "{\"name\": \"@sc/pk\", \"exports\": {\"./*\": \"./lib/*.js\"}}",
+   "node_modules/@sc/pk/lib/q.js": "",
+   "sub/x.js": ""
+  },
+  "requests": [
+   [
+    "run.js",
+    "p"
+   ],
+   [
+    "run.js",
+    "p/feat/a"
+   ],
+   [
+    "run.js",
+    "p/feat/special/a"
+   ],
+   [
+    "run.js",
+    "p/feat/xa.js"
+   ],
+   [
+    "run.js",
+    "p/trail/a.js"
+   ],
+   [
+    "run.js",
+    "p/feat/private/a"
+   ],
+   [
+    "run.js",
+    "p/arr"
+   ],
+   [
+    "run.js",
+    "p/arr2"
+   ],
+   [
+    "run.js",
+    "p/arr3"
+   ],
+   [
+    "run.js",
+    "p/arr4"
+   ],
+   [
+    "run.js",
+    "p/dir/a.js"
+   ],
+   [
+    "run.js",
+    "p/cond"
+   ],
+   [
+    "run.js",
+    "p/enc"
+   ],
+   [
+    "run.js",
+    "p/miss"
+   ],
+   [
+    "run.js",
+    "p/dirt"
+   ],
+   [
+    "run.js",
+    "p/space"
+   ],
+   [
+    "run.js",
+    "p/nest"
+   ],
+   [
+    "run.js",
+    "p/feat/../d"
+   ],
+   [
+    "run.js",
+    "p/feat/node_modules/k"
+   ],
+   [
+    "run.js",
+    "p/"
+   ],
+   [
+    "run.js",
+    "p/feat/"
+   ],
+   [
+    "run.js",
+    "p/index"
+   ],
+   [
+    "run.js",
+    "m"
+   ],
+   [
+    "run.js",
+    "m/z"
+   ],
+   [
+    "run.js",
+    "n"
+   ],
+   [
+    "run.js",
+    "@sc/pk/q"
+   ],
+   [
+    "run.js",
+    "@sc/pk"
+   ],
+   [
+    "run.js",
+    "@sc/nothing"
+   ],
+   [
+    "run.js",
+    "#a"
+   ],
+   [
+    "node_modules/p/d.js",
+    "#a"
+   ],
+   [
+    "node_modules/p/d.js",
+    "#dep"
+   ],
+   [
+    "node_modules/p/d.js",
+    "#dep/z"
+   ],
+   [
+    "node_modules/p/d.js",
+    "#x/a"
+   ],
+   [
+    "node_modules/p/d.js",
+    "#n"
+   ],
+   [
+    "node_modules/p/d.js",
+    "#bad"
+   ],
+   [
+    "node_modules/p/d.js",
+    "#ex"
+   ],
+   [
+    "node_modules/p/d.js",
+    "#miss"
+   ],
+   [
+    "node_modules/p/d.js",
+    "#sc"
+   ],
+   [
+    "node_modules/p/d.js",
+    "#self"
+   ],
+   [
+    "node_modules/p/d.js",
+    "#zz"
+   ],
+   [
+    "node_modules/p/d.js",
+    "#"
+   ],
+   [
+    "node_modules/p/d.js",
+    "#/x"
+   ],
+   [
+    "node_modules/p/d.js",
+    "p"
+   ],
+   [
+    "node_modules/p/d.js",
+    "p/feat/a"
+   ],
+   [
+    "node_modules/p/d.js",
+    "./d"
+   ],
+   [
+    "node_modules/p/d.js",
+    "../a"
+   ]
+  ]
+ },
+ "more": {
+  "tree": {
+   "node_modules/q1/package.json": "{\"exports\": \"nope.js\"}",
+   "node_modules/q2/package.json": "{\"exports\": 5}",
+   "node_modules/q3/package.json": "{\"exports\": {\"./a/*\": \"../*.js\", \"./b/*\": \"./node_modules/*.js\", \"./c\": {\"x\": 1}, \"./d\": \"./x/../y.js\", \"./e\": true, \"./f/*\": \"./z/*\", \"./g\": 7, \"./h\": {\"require\": {\"x\": 1}, \"default\": \"./ok.js\"}, \"./i\": [\"./a/../b\", {\"x\": 1}], \"./k\": {\"0\": \"./a.js\"}}}",
+   "node_modules/q4/package.json": "{\"exports\": {\".\": {\"nomatch\": \"./a.js\"}}}",
+   "node_modules/q5/package.json": "{\"exports\": [\"./nope\"]}",
+   "node_modules/q6/package.json": "{\"exports\": {\"require\": \"./r.js\", \"default\": \"./d.js\"}}",
+   "node_modules/q7/package.json": "{\"exports\": {\"default\": \"./d.js\", \"require\": \"./r.js\"}}",
+   "node_modules/q8/package.json": "{\"name\": \"q8\", \"exports\": {\"0\": \"./a.js\"}}",
+   "node_modules/q3/ok.js": "",
+   "node_modules/q3/z/a": "",
+   "node_modules/q6/r.js": "",
+   "node_modules/q6/d.js": "",
+   "node_modules/q7/r.js": "",
+   "node_modules/q7/d.js": "",
+   "node_modules/dm/package.json": "[1]",
+   "node_modules/dm/index.js": "",
+   "node_modules/trav/index.js": "",
+   "node_modules/trav/x.js": "",
+   "node_modules/trav/y": "",
+   "node_modules/lone.js": "",
+   "node_modules/scope/package.json": "{\"type\": \"module\"}",
+   "node_modules/scope/a.js": "",
+   "node_modules/scope/b.cjs": "",
+   "node_modules/scope/c.json": "1",
+   "self/package.json": "{\"name\": \"selfpkg\", \"exports\": {\".\": \"./main.js\", \"./u\": \"./lib/u.js\"}}",
+   "self/main.js": "",
+   "self/lib/u.js": "",
+   "self/lib/a.js": ""
+  },
+  "requests": [
+   [
+    "run.js",
+    "q1"
+   ],
+   [
+    "run.js",
+    "q2"
+   ],
+   [
+    "run.js",
+    "q3/a/k"
+   ],
+   [
+    "run.js",
+    "q3/b/k"
+   ],
+   [
+    "run.js",
+    "q3/c"
+   ],
+   [
+    "run.js",
+    "q3/d"
+   ],
+   [
+    "run.js",
+    "q3/e"
+   ],
+   [
+    "run.js",
+    "q3/f/.."
+   ],
+   [
+    "run.js",
+    "q3/f/a"
+   ],
+   [
+    "run.js",
+    "q3/g"
+   ],
+   [
+    "run.js",
+    "q3/h"
+   ],
+   [
+    "run.js",
+    "q3/i"
+   ],
+   [
+    "run.js",
+    "q3/k"
+   ],
+   [
+    "run.js",
+    "q4"
+   ],
+   [
+    "run.js",
+    "q5"
+   ],
+   [
+    "run.js",
+    "q6"
+   ],
+   [
+    "run.js",
+    "q7"
+   ],
+   [
+    "run.js",
+    "q8"
+   ],
+   [
+    "run.js",
+    "dm"
+   ],
+   [
+    "run.js",
+    "trav/"
+   ],
+   [
+    "run.js",
+    "trav/x"
+   ],
+   [
+    "run.js",
+    "trav/y"
+   ],
+   [
+    "run.js",
+    "trav/./x"
+   ],
+   [
+    "run.js",
+    "lone"
+   ],
+   [
+    "run.js",
+    "lone.js"
+   ],
+   [
+    "run.js",
+    "@x"
+   ],
+   [
+    "run.js",
+    "scope/a"
+   ],
+   [
+    "run.js",
+    "scope/b"
+   ],
+   [
+    "run.js",
+    "scope/c"
+   ],
+   [
+    "run.js",
+    "scope"
+   ],
+   [
+    "self/lib/a.js",
+    "selfpkg"
+   ],
+   [
+    "self/lib/a.js",
+    "selfpkg/u"
+   ],
+   [
+    "self/lib/a.js",
+    "selfpkg/lib/u.js"
+   ],
+   [
+    "self/lib/a.js",
+    "selfpkg/nope"
+   ]
+  ]
+ },
+ "walk": {
+  "tree": {
+   "node_modules/a/index.js": "",
+   "node_modules/b/index.js": "",
+   "x/node_modules/a/index.js": "",
+   "x/node_modules/b/package.json": "{}",
+   "x/node_modules/c/node_modules/d/index.js": "",
+   "x/node_modules/c/index.js": "",
+   "x/y/z.js": "",
+   "node_modules/node_modules/e/index.js": ""
+  },
+  "requests": [
+   [
+    "x/y/z.js",
+    "a"
+   ],
+   [
+    "x/y/z.js",
+    "b"
+   ],
+   [
+    "x/y/z.js",
+    "c"
+   ],
+   [
+    "x/y/z.js",
+    "d"
+   ],
+   [
+    "x/y/z.js",
+    "e"
+   ],
+   [
+    "x/node_modules/c/index.js",
+    "d"
+   ],
+   [
+    "x/node_modules/c/index.js",
+    "a"
+   ],
+   [
+    "x/node_modules/c/index.js",
+    "b"
+   ]
+  ]
+ },
+ "symlinks": {
+  "tree": {
+   "packages/a/package.json": "{\"name\": \"a\", \"main\": \"lib.js\"}",
+   "packages/a/lib.js": "",
+   "packages/a/node_modules/dep/index.js": "",
+   "node_modules/a": {
+    "symlink": "../packages/a"
+   },
+   "node_modules/dep/index.js": "",
+   "store/e@1/node_modules/e/index.js": "",
+   "store/e@1/node_modules/f/index.js": "",
+   "node_modules/e": {
+    "symlink": "../store/e@1/node_modules/e"
+   },
+   "loop1": {
+    "symlink": "loop2"
+   },
+   "loop2": {
+    "symlink": "loop1"
+   },
+   "node_modules/cyc": {
+    "symlink": "cyc"
+   },
+   "dirlink": {
+    "symlink": "."
+   },
+   "node_modules/filelink.js": {
+    "symlink": "../packages/a/lib.js"
+   },
+   "ex/package.json": "{\"exports\": \"./x.js\"}",
+   "ex/x.js": "",
+   "node_modules/ex": {
+    "symlink": "../ex"
+   }
+  },
+  "requests": [
+   [
+    "run.js",
+    "a"
+   ],
+   [
+    "run.js",
+    "e"
+   ],
+   [
+    "run.js",
+    "cyc"
+   ],
+   [
+    "run.js",
+    "./loop1"
+   ],
+   [
+    "run.js",
+    "filelink"
+   ],
+   [
+    "run.js",
+    "./dirlink/dirlink/run"
+   ],
+   [
+    "run.js",
+    "ex"
+   ],
+   [
+    "run.js",
+    "./node_modules/a"
+   ],
+   [
+    "run.js",
+    "./node_modules/ex"
+   ],
+   [
+    "packages/a/lib.js",
+    "dep"
+   ],
+   [
+    "store/e@1/node_modules/e/index.js",
+    "f"
+   ]
+  ]
+ },
+ "broken_main": {
+  "tree": {
+   "node_modules/b/package.json": "{\"main\":\"missing.js\"}",
+   "run.js": ""
+  },
+  "requests": [
+   [
+    "run.js",
+    "b"
+   ],
+   [
+    "run.js",
+    "./node_modules/b"
+   ]
+  ]
+ }
+}

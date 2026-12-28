@@ -134,9 +134,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif options.script == "-":
             source, url = sys.stdin.read(), "[stdin]"
         else:
-            url = os.path.abspath(options.script)
-            with open(url, encoding="utf-8") as file:
-                source = file.read()
+            # The loader reads the main file (run_main).
+            source, url = "", options.script
     except (OSError, UnicodeError) as error:
         print(f"cannot read the script: {error}", file=sys.stderr)
         return 1

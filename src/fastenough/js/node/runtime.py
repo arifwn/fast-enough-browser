@@ -35,12 +35,45 @@ from typing import Any, TextIO
 import fastenough.js.api as js
 
 from .loop import EventLoop
+from .resolve import ResolveError, Resolver
 
 __all__ = ["NODE_VERSION", "ProcessExit", "Runtime"]
 
 #: The Node version whose behaviour ``js.node`` follows (``process.version``
 #: without the ``v``). Move it on deliberately, with the expected outputs.
 NODE_VERSION = "26.15.0"
+
+
+_EVAL_GLOBALS = """(requireBuiltin, name) => {
+  const define = (key, value) => Object.defineProperty(globalThis, key, {
+    configurable: true, enumerable: false, writable: true, value,
+  });
+  let loader, module;
+  const current = () => {
+    loader ??= requireBuiltin('internal/modules/cjs/loader');
+    return module ??= loader.makeEvalModule(name);
+  };
+  const getters = {
+    require: () => (current(), loader.makeRequireFunction(module)),
+    module: current,
+    exports: () => current().exports,
+  };
+  for (const key of ['require', 'module', 'exports']) {
+    Object.defineProperty(globalThis, key, {
+      configurable: true,
+      enumerable: false,
+      get() {
+        const value = getters[key]();
+        define(key, value);
+        return value;
+      },
+      set(value) { define(key, value); },
+    });
+  }
+  define('__filename', name);
+  define('__dirname', '.');
+}
+"""
 
 
 class ProcessExit(BaseException):
@@ -91,6 +124,8 @@ class Runtime:
         self.agent = js.get_engine(engine).create_agent(limits=limits, hooks=self.hooks)
         self.realm = self.agent.create_realm()
         self._bindings: dict[str, js.Object] = {}
+        self._resolver: Resolver | None = None
+        self._syntax_frames: dict[Any, Any] = {}
         self._internal = self._bootstrap()
         self.loop = EventLoop(self)
         self.agent.set_error_reporter(self.loop.report_error)
@@ -178,19 +213,33 @@ class Runtime:
 
     def run_script(self, source: str, *, url: str) -> Any:
         """Run ``source`` as a classic script (``-e``, ``-p``, standard
-        input); its completion value.
+        input); its completion value. As in Node, it has ``require``,
+        ``module``, ``exports``, ``__filename`` (``url``) and ``__dirname``
+        (``.``) as globals.
         """
-        return self.realm.evaluate_script(source, url=url)
+        self._define_eval_globals(url)
+        try:
+            return self.realm.evaluate_script(source, url=url)
+        except js.ThrownError as error:
+            raise self._with_syntax_frames(error) from None
 
     def run_main(self, path: str) -> None:
-        """Run the program's main file. Until the CommonJS loader exists
-        (js-node-modules), the file runs as a classic script.
+        """Run the program's main file as CommonJS, resolved as ``node
+        path`` resolves it. ``argv[0]`` becomes its file name before anything
+        runs.
         """
-        with open(path, encoding="utf-8") as file:
-            source = file.read()
-        if source.startswith("#!"):
-            source = "//" + source[2:]
-        self.realm.evaluate_script(source, url=path)
+        request = os.path.normpath(os.path.join(self.cwd, path))
+        try:
+            found = self.module_resolver().resolve_require(request, self.cwd)
+            filename = found.path
+        except ResolveError:
+            filename = request  # the loader reports it
+        self.argv[:1] = [filename]
+        loader = self.require_builtin("internal/modules/cjs/loader")
+        try:
+            self.realm.call(loader.get("runMain"), None, request)
+        except js.ThrownError as error:
+            raise self._with_syntax_frames(error) from None
 
     def run_loop(self) -> int:
         """Run Node's event loop until there is nothing left to do; the exit
@@ -205,6 +254,43 @@ class Runtime:
             self.unhandled[promise] = None
         else:
             self.unhandled.pop(promise, None)
+
+    # Modules (js-node-modules) ------------------------------------------
+
+    @property
+    def internal(self) -> js.Object:
+        """What ``lib/internal/bootstrap.js`` returns, for bindings."""
+        return self._internal
+
+    def module_resolver(self) -> Resolver:
+        """The resolver of this program, which reads each ``package.json``
+        once.
+        """
+        if self._resolver is None:
+            self._resolver = Resolver()
+        return self._resolver
+
+    def remember_syntax_error(self, error: js.ThrownError) -> None:
+        """Keep where a module did not parse: the frames are lost when the
+        error passes through the loader.
+        """
+        self._syntax_frames[error.value] = error.frames
+
+    def _with_syntax_frames(self, error: js.ThrownError) -> js.ThrownError:
+        value = error.value
+        if isinstance(value, js.Object) and value in self._syntax_frames:
+            frames = self._syntax_frames[value]
+            return js.ThrownError(value, error.message, frames, error.name)
+        return error
+
+    def _define_eval_globals(self, name: str) -> None:
+        """``require``, ``module`` and the rest for ``-e`` code. The first
+        two load the loader only when read.
+        """
+        define = self.realm.evaluate_script(
+            _EVAL_GLOBALS, url="node:internal/eval_globals"
+        )
+        self.realm.call(define, None, self._internal.get("requireBuiltin"), name)
 
 
 def host_function(

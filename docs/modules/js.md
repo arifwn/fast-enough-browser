@@ -546,6 +546,35 @@ realm = js.get_engine().create_agent().create_realm()
 print(realm.evaluate_script("[1, 2, 3].map(x => x * 2).join(',')"))  # 2,4,6
 ```
 
+## js.node: modules
+
+CommonJS as Node 26.15.0 has it: `require`, `require.resolve`, `require.cache`, `require.main`, `require.extensions`, `module`, `exports`, `__filename`, `__dirname`, JSON files, cycles, and the `module` built-in (`Module`, `createRequire`, `builtinModules`, `isBuiltin`). The main file is resolved as `node FILE` resolves it, and `-e`, `-p` and standard input get `require`, `module`, `exports`, `__filename` (`[eval]` or `[stdin]`) and `__dirname` (`.`).
+
+How it is built:
+
+- `js/node/resolve.py` is Node's resolution in Python (relative and absolute paths, `node_modules` lookup, `package.json` `main`, `exports`, `imports`, self-reference, `type`), over a small file system interface and with no `js` import, so that the ES module resolver can reuse it. It reads each `package.json` once per program. Its failures carry Node's codes and messages.
+- `js/node/bindings/modules.py` (`internalBinding('modules')`) resolves, reads and compiles. Only strings and functions cross.
+- `lib/internal/modules/cjs/loader.js` is the loader, in JS so that a `require` inside a module nests only in the program. `lib/module.js` exports its `Module`. `Module._load`, `Module._resolveFilename` and `Module._extensions` are looked up at call time, so packages can patch them. The loader is loaded on first use; `-e` defines `require`, `module` and `exports` as lazy accessors.
+- A module that does not parse keeps the parser's frames (`Runtime.remember_syntax_error`), which would otherwise be lost on the way through the loader.
+
+The expected behaviour is Node's: `tests/data/js-node/modules/` holds the programs, the trees and what Node prints for them, with the scripts that remake it.
+
+Differences from Node:
+
+- ES modules from files are not supported yet: `require` or a main file that is `.mjs`, or `.js` under `"type": "module"`, is `ERR_NOT_SUPPORTED_YET`. A `.js` file with ES module syntax and no `type` is a `SyntaxError` (Node detects it and loads it as a module).
+- The default conditions are `require`, `node` and `default`; Node also has `module-sync` and `node-addons`.
+- Native addons are refused.
+- `NODE_PATH` and the global folders (`~/.node_modules`, `~/.node_libraries`, the install's `lib/node`) are not searched; `Module.globalPaths` is empty and `require.resolve.paths` does not list them.
+- A `package.json` `main` that does not exist falls back to `index.js` without Node's deprecation warning. No deprecation warnings at all (`module.parent`, trailing-slash `exports`).
+- An `imports` entry naming a built-in (`"#fs": "fs"`) loads it; Node 26 fails with `ERR_INVALID_URL_SCHEME`.
+- `process.argv[1]` will be the resolved file name of the main module (`runtime.argv[0]`); Node keeps the absolute path as typed (`node c` for `c.js`, or a symlink).
+- A JSON `SyntaxError` is the file name and our `JSON.parse` message, not V8's.
+- A module's syntax error has its file and line but no source line with a caret; columns on a file's first line are offset by the wrapper's length, and an error at a stray `}` may be reported a line late. The wrapper is made by joining text, so a source such as `}); (function () {` parses where Node refuses it.
+- `Module.wrapper` and `Module.wrap` can be read, but changing them does not change how modules are compiled. Of the `module` built-in's properties, `_stat`, `_pathCache`, `_readPackage`, `_findPath`, `_initPaths`, `_preloadModules`, `runMain`, `register`, `registerHooks`, `syncBuiltinESMExports`, `findPackageJSON`, `findSourceMap`, `SourceMap`, `getSourceMapsSupport`, `setSourceMapsSupport`, `constants`, `enableCompileCache`, `flushCompileCache`, `getCompileCacheDir` and `stripTypeScriptTypes` are missing, as is `-r`/`--require`.
+- Each `require` resolves again (only `package.json` files are cached), so a file removed after it was first required no longer resolves.
+- About 1,250 `require` calls can be nested before the `RangeError` (each takes several of the 10,000 JS frames).
+- The loader takes the intrinsics it needs when it is first loaded, which may be after a program changed them, and `requireBuiltin` uses `Map.prototype` methods.
+
 ## js.node: runtime, console and process
 
 ### `error.stack`

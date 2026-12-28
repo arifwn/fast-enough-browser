@@ -85,6 +85,11 @@ E('ERR_NOT_SUPPORTED_YET',
   (name) => `${name} is not supported yet by fastenough.js`);
 
 // js-node-modules.
+E('ERR_INVALID_MODULE_SPECIFIER', '%s', TypeError);
+E('ERR_INVALID_PACKAGE_CONFIG', '%s');
+E('ERR_INVALID_PACKAGE_TARGET', '%s');
+E('ERR_PACKAGE_IMPORT_NOT_DEFINED', '%s', TypeError);
+E('ERR_PACKAGE_PATH_NOT_EXPORTED', '%s');
 
 // js-node-runtime.
 E('ERR_CONSOLE_WRITABLE_STREAM',
