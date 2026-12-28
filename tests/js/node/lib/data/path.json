@@ -1,0 +1,7571 @@
+{
+  "cwd": "/tmp",
+  "rows": [
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        ""
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        ""
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        ""
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        ""
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        ""
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "",
+        "ext": "",
+        "name": ""
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        ""
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "."
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "."
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "."
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": ".",
+        "ext": "",
+        "name": "."
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        ".."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        ".."
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        ".."
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        ".."
+      ],
+      "result": ".."
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        ".."
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "..",
+        "ext": "",
+        "name": ".."
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        ".."
+      ],
+      "result": ".."
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "./"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "./"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "./"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "./"
+      ],
+      "result": "./"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "./"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": ".",
+        "ext": "",
+        "name": "."
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "./"
+      ],
+      "result": "./"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "../"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "../"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "../"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "../"
+      ],
+      "result": "../"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "../"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "..",
+        "ext": "",
+        "name": ".."
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "../"
+      ],
+      "result": "../"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "/"
+      ],
+      "result": "/"
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "/"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "/"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "/"
+      ],
+      "result": "/"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "/"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "/",
+        "base": "",
+        "ext": "",
+        "name": ""
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "/"
+      ],
+      "result": "/"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "//"
+      ],
+      "result": "/"
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "//"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "//"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "//"
+      ],
+      "result": "/"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "//"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "/",
+        "base": "",
+        "ext": "",
+        "name": ""
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "//"
+      ],
+      "result": "//"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "///"
+      ],
+      "result": "/"
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "///"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "///"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "///"
+      ],
+      "result": "/"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "///"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "/",
+        "base": "",
+        "ext": "",
+        "name": ""
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "///"
+      ],
+      "result": "///"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "\\"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "\\"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "\\"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "\\"
+      ],
+      "result": "\\"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "\\"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "\\",
+        "ext": "",
+        "name": "\\"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\"
+      ],
+      "result": "\\"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "\\\\"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "\\\\"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "\\\\"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "\\\\"
+      ],
+      "result": "\\\\"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "\\\\"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "\\\\",
+        "ext": "",
+        "name": "\\\\"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\\\"
+      ],
+      "result": "\\\\"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "\\\\\\"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "\\\\\\"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "\\\\\\"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "\\\\\\"
+      ],
+      "result": "\\\\\\"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "\\\\\\"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "\\\\\\",
+        "ext": "",
+        "name": "\\\\\\"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\\\\\"
+      ],
+      "result": "\\\\\\"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "/foo/bar/baz/asdf/quux.html"
+      ],
+      "result": "/foo/bar/baz/asdf"
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "/foo/bar/baz/asdf/quux.html"
+      ],
+      "result": ".html"
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "/foo/bar/baz/asdf/quux.html"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "/foo/bar/baz/asdf/quux.html"
+      ],
+      "result": "/foo/bar/baz/asdf/quux.html"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "/foo/bar/baz/asdf/quux.html"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "/foo/bar/baz/asdf",
+        "base": "quux.html",
+        "ext": ".html",
+        "name": "quux"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "/foo/bar/baz/asdf/quux.html"
+      ],
+      "result": "/foo/bar/baz/asdf/quux.html"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "/foo/bar/baz/asdf/quux"
+      ],
+      "result": "/foo/bar/baz/asdf"
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "/foo/bar/baz/asdf/quux"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "/foo/bar/baz/asdf/quux"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "/foo/bar/baz/asdf/quux"
+      ],
+      "result": "/foo/bar/baz/asdf/quux"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "/foo/bar/baz/asdf/quux"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "/foo/bar/baz/asdf",
+        "base": "quux",
+        "ext": "",
+        "name": "quux"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "/foo/bar/baz/asdf/quux"
+      ],
+      "result": "/foo/bar/baz/asdf/quux"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "/foo/bar/baz/asdf/quux/"
+      ],
+      "result": "/foo/bar/baz/asdf"
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "/foo/bar/baz/asdf/quux/"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "/foo/bar/baz/asdf/quux/"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "/foo/bar/baz/asdf/quux/"
+      ],
+      "result": "/foo/bar/baz/asdf/quux/"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "/foo/bar/baz/asdf/quux/"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "/foo/bar/baz/asdf",
+        "base": "quux",
+        "ext": "",
+        "name": "quux"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "/foo/bar/baz/asdf/quux/"
+      ],
+      "result": "/foo/bar/baz/asdf/quux/"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "/foo//bar///baz/./asdf/../quux.html"
+      ],
+      "result": "/foo//bar///baz/./asdf/.."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "/foo//bar///baz/./asdf/../quux.html"
+      ],
+      "result": ".html"
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "/foo//bar///baz/./asdf/../quux.html"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "/foo//bar///baz/./asdf/../quux.html"
+      ],
+      "result": "/foo/bar/baz/quux.html"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "/foo//bar///baz/./asdf/../quux.html"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "/foo//bar///baz/./asdf/..",
+        "base": "quux.html",
+        "ext": ".html",
+        "name": "quux"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "/foo//bar///baz/./asdf/../quux.html"
+      ],
+      "result": "/foo//bar///baz/./asdf/../quux.html"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "foo/bar/baz/"
+      ],
+      "result": "foo/bar"
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "foo/bar/baz/"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "foo/bar/baz/"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "foo/bar/baz/"
+      ],
+      "result": "foo/bar/baz/"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "foo/bar/baz/"
+      ],
+      "result": {
+        "root": "",
+        "dir": "foo/bar",
+        "base": "baz",
+        "ext": "",
+        "name": "baz"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "foo/bar/baz/"
+      ],
+      "result": "foo/bar/baz/"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "a/.."
+      ],
+      "result": "a"
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "a/.."
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "a/.."
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "a/.."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "a/.."
+      ],
+      "result": {
+        "root": "",
+        "dir": "a",
+        "base": "..",
+        "ext": "",
+        "name": ".."
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "a/.."
+      ],
+      "result": "a/.."
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "a/../"
+      ],
+      "result": "a"
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "a/../"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "a/../"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "a/../"
+      ],
+      "result": "./"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "a/../"
+      ],
+      "result": {
+        "root": "",
+        "dir": "a",
+        "base": "..",
+        "ext": "",
+        "name": ".."
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "a/../"
+      ],
+      "result": "a/../"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "a/../.."
+      ],
+      "result": "a/.."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "a/../.."
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "a/../.."
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "a/../.."
+      ],
+      "result": ".."
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "a/../.."
+      ],
+      "result": {
+        "root": "",
+        "dir": "a/..",
+        "base": "..",
+        "ext": "",
+        "name": ".."
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "a/../.."
+      ],
+      "result": "a/../.."
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "/a/../.."
+      ],
+      "result": "/a/.."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "/a/../.."
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "/a/../.."
+      ],
+      "result": true
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "/a/../.."
+      ],
+      "result": "/"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "/a/../.."
+      ],
+      "result": {
+        "root": "/",
+        "dir": "/a/..",
+        "base": "..",
+        "ext": "",
+        "name": ".."
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "/a/../.."
+      ],
+      "result": "/a/../.."
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "../../a/b"
+      ],
+      "result": "../../a"
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "../../a/b"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "../../a/b"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "../../a/b"
+      ],
+      "result": "../../a/b"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "../../a/b"
+      ],
+      "result": {
+        "root": "",
+        "dir": "../../a",
+        "base": "b",
+        "ext": "",
+        "name": "b"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "../../a/b"
+      ],
+      "result": "../../a/b"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "/.."
+      ],
+      "result": "/"
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "/.."
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "/.."
+      ],
+      "result": true
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "/.."
+      ],
+      "result": "/"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "/.."
+      ],
+      "result": {
+        "root": "/",
+        "dir": "/",
+        "base": "..",
+        "ext": ".",
+        "name": "."
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "/.."
+      ],
+      "result": "/.."
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "//a"
+      ],
+      "result": "//"
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "//a"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "//a"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "//a"
+      ],
+      "result": "/a"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "//a"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "/",
+        "base": "a",
+        "ext": "",
+        "name": "a"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "//a"
+      ],
+      "result": "//a"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "///a"
+      ],
+      "result": "//"
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "///a"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "///a"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "///a"
+      ],
+      "result": "/a"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "///a"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "//",
+        "base": "a",
+        "ext": "",
+        "name": "a"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "///a"
+      ],
+      "result": "///a"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "//a/b"
+      ],
+      "result": "//a"
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "//a/b"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "//a/b"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "//a/b"
+      ],
+      "result": "/a/b"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "//a/b"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "//a",
+        "base": "b",
+        "ext": "",
+        "name": "b"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "//a/b"
+      ],
+      "result": "//a/b"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "//a//b/"
+      ],
+      "result": "//a/"
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "//a//b/"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "//a//b/"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "//a//b/"
+      ],
+      "result": "/a/b/"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "//a//b/"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "//a/",
+        "base": "b",
+        "ext": "",
+        "name": "b"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "//a//b/"
+      ],
+      "result": "//a//b/"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "index.html"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "index.html"
+      ],
+      "result": ".html"
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "index.html"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "index.html"
+      ],
+      "result": "index.html"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "index.html"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "index.html",
+        "ext": ".html",
+        "name": "index"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "index.html"
+      ],
+      "result": "index.html"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "index.coffee.md"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "index.coffee.md"
+      ],
+      "result": ".md"
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "index.coffee.md"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "index.coffee.md"
+      ],
+      "result": "index.coffee.md"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "index.coffee.md"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "index.coffee.md",
+        "ext": ".md",
+        "name": "index.coffee"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "index.coffee.md"
+      ],
+      "result": "index.coffee.md"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "index."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "index."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "index."
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "index."
+      ],
+      "result": "index."
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "index."
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "index.",
+        "ext": ".",
+        "name": "index"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "index."
+      ],
+      "result": "index."
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "index"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "index"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "index"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "index"
+      ],
+      "result": "index"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "index"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "index",
+        "ext": "",
+        "name": "index"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "index"
+      ],
+      "result": "index"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        ".index"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        ".index"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        ".index"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        ".index"
+      ],
+      "result": ".index"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        ".index"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": ".index",
+        "ext": "",
+        "name": ".index"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        ".index"
+      ],
+      "result": ".index"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        ".bashrc"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        ".bashrc"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        ".bashrc"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        ".bashrc"
+      ],
+      "result": ".bashrc"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        ".bashrc"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": ".bashrc",
+        "ext": "",
+        "name": ".bashrc"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        ".bashrc"
+      ],
+      "result": ".bashrc"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        ".bashrc.bak"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        ".bashrc.bak"
+      ],
+      "result": ".bak"
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        ".bashrc.bak"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        ".bashrc.bak"
+      ],
+      "result": ".bashrc.bak"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        ".bashrc.bak"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": ".bashrc.bak",
+        "ext": ".bak",
+        "name": ".bashrc"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        ".bashrc.bak"
+      ],
+      "result": ".bashrc.bak"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "..a"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "..a"
+      ],
+      "result": ".a"
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "..a"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "..a"
+      ],
+      "result": "..a"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "..a"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "..a",
+        "ext": ".a",
+        "name": "."
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "..a"
+      ],
+      "result": "..a"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "..."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "..."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "..."
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "..."
+      ],
+      "result": "..."
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "..."
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "...",
+        "ext": ".",
+        "name": ".."
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "..."
+      ],
+      "result": "..."
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "a."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "a."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "a."
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "a."
+      ],
+      "result": "a."
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "a."
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "a.",
+        "ext": ".",
+        "name": "a"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "a."
+      ],
+      "result": "a."
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "a.b/c"
+      ],
+      "result": "a.b"
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "a.b/c"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "a.b/c"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "a.b/c"
+      ],
+      "result": "a.b/c"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "a.b/c"
+      ],
+      "result": {
+        "root": "",
+        "dir": "a.b",
+        "base": "c",
+        "ext": "",
+        "name": "c"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "a.b/c"
+      ],
+      "result": "a.b/c"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "C:"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "C:"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "C:"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "C:"
+      ],
+      "result": "C:"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "C:"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "C:",
+        "ext": "",
+        "name": "C:"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "C:"
+      ],
+      "result": "C:"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "C:."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "C:."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "C:."
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "C:."
+      ],
+      "result": "C:."
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "C:."
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "C:.",
+        "ext": ".",
+        "name": "C:"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "C:."
+      ],
+      "result": "C:."
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "C:foo"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "C:foo"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "C:foo"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "C:foo"
+      ],
+      "result": "C:foo"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "C:foo"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "C:foo",
+        "ext": "",
+        "name": "C:foo"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "C:foo"
+      ],
+      "result": "C:foo"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "C:foo\\bar"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "C:foo\\bar"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "C:foo\\bar"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "C:foo\\bar"
+      ],
+      "result": "C:foo\\bar"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "C:foo\\bar"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "C:foo\\bar",
+        "ext": "",
+        "name": "C:foo\\bar"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "C:foo\\bar"
+      ],
+      "result": "C:foo\\bar"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "C:/"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "C:/"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "C:/"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "C:/"
+      ],
+      "result": "C:/"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "C:/"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "C:",
+        "ext": "",
+        "name": "C:"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "C:/"
+      ],
+      "result": "C:/"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "C:\\"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "C:\\"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "C:\\"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "C:\\"
+      ],
+      "result": "C:\\"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "C:\\"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "C:\\",
+        "ext": "",
+        "name": "C:\\"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "C:\\"
+      ],
+      "result": "C:\\"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "C:\\temp\\\\foo\\bar\\..\\"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "C:\\temp\\\\foo\\bar\\..\\"
+      ],
+      "result": ".\\"
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "C:\\temp\\\\foo\\bar\\..\\"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "C:\\temp\\\\foo\\bar\\..\\"
+      ],
+      "result": "C:\\temp\\\\foo\\bar\\..\\"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "C:\\temp\\\\foo\\bar\\..\\"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "C:\\temp\\\\foo\\bar\\..\\",
+        "ext": ".\\",
+        "name": "C:\\temp\\\\foo\\bar\\."
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "C:\\temp\\\\foo\\bar\\..\\"
+      ],
+      "result": "C:\\temp\\\\foo\\bar\\..\\"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "C:\\\\foo\\\\bar"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "C:\\\\foo\\\\bar"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "C:\\\\foo\\\\bar"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "C:\\\\foo\\\\bar"
+      ],
+      "result": "C:\\\\foo\\\\bar"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "C:\\\\foo\\\\bar"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "C:\\\\foo\\\\bar",
+        "ext": "",
+        "name": "C:\\\\foo\\\\bar"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "C:\\\\foo\\\\bar"
+      ],
+      "result": "C:\\\\foo\\\\bar"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "c:\\a\\b\\c.txt"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "c:\\a\\b\\c.txt"
+      ],
+      "result": ".txt"
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "c:\\a\\b\\c.txt"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "c:\\a\\b\\c.txt"
+      ],
+      "result": "c:\\a\\b\\c.txt"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "c:\\a\\b\\c.txt"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "c:\\a\\b\\c.txt",
+        "ext": ".txt",
+        "name": "c:\\a\\b\\c"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "c:\\a\\b\\c.txt"
+      ],
+      "result": "c:\\a\\b\\c.txt"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "D:/a/b/"
+      ],
+      "result": "D:/a"
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "D:/a/b/"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "D:/a/b/"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "D:/a/b/"
+      ],
+      "result": "D:/a/b/"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "D:/a/b/"
+      ],
+      "result": {
+        "root": "",
+        "dir": "D:/a",
+        "base": "b",
+        "ext": "",
+        "name": "b"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "D:/a/b/"
+      ],
+      "result": "D:/a/b/"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "\\\\server\\share"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "\\\\server\\share"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "\\\\server\\share"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "\\\\server\\share"
+      ],
+      "result": "\\\\server\\share"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "\\\\server\\share"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "\\\\server\\share",
+        "ext": "",
+        "name": "\\\\server\\share"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\\\server\\share"
+      ],
+      "result": "\\\\server\\share"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "\\\\server\\share\\"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "\\\\server\\share\\"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "\\\\server\\share\\"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "\\\\server\\share\\"
+      ],
+      "result": "\\\\server\\share\\"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "\\\\server\\share\\"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "\\\\server\\share\\",
+        "ext": "",
+        "name": "\\\\server\\share\\"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\\\server\\share\\"
+      ],
+      "result": "\\\\server\\share\\"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "\\\\server\\share\\x"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "\\\\server\\share\\x"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "\\\\server\\share\\x"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "\\\\server\\share\\x"
+      ],
+      "result": "\\\\server\\share\\x"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "\\\\server\\share\\x"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "\\\\server\\share\\x",
+        "ext": "",
+        "name": "\\\\server\\share\\x"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\\\server\\share\\x"
+      ],
+      "result": "\\\\server\\share\\x"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "\\\\server\\share\\foo\\bar\\..\\baz"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "\\\\server\\share\\foo\\bar\\..\\baz"
+      ],
+      "result": ".\\baz"
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "\\\\server\\share\\foo\\bar\\..\\baz"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "\\\\server\\share\\foo\\bar\\..\\baz"
+      ],
+      "result": "\\\\server\\share\\foo\\bar\\..\\baz"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "\\\\server\\share\\foo\\bar\\..\\baz"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "\\\\server\\share\\foo\\bar\\..\\baz",
+        "ext": ".\\baz",
+        "name": "\\\\server\\share\\foo\\bar\\."
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\\\server\\share\\foo\\bar\\..\\baz"
+      ],
+      "result": "\\\\server\\share\\foo\\bar\\..\\baz"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "\\\\server\\share\\..\\y"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "\\\\server\\share\\..\\y"
+      ],
+      "result": ".\\y"
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "\\\\server\\share\\..\\y"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "\\\\server\\share\\..\\y"
+      ],
+      "result": "\\\\server\\share\\..\\y"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "\\\\server\\share\\..\\y"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "\\\\server\\share\\..\\y",
+        "ext": ".\\y",
+        "name": "\\\\server\\share\\."
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\\\server\\share\\..\\y"
+      ],
+      "result": "\\\\server\\share\\..\\y"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "\\\\?\\C:\\foo\\bar"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "\\\\?\\C:\\foo\\bar"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "\\\\?\\C:\\foo\\bar"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "\\\\?\\C:\\foo\\bar"
+      ],
+      "result": "\\\\?\\C:\\foo\\bar"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "\\\\?\\C:\\foo\\bar"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "\\\\?\\C:\\foo\\bar",
+        "ext": "",
+        "name": "\\\\?\\C:\\foo\\bar"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\\\?\\C:\\foo\\bar"
+      ],
+      "result": "\\\\?\\C:\\foo\\bar"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "\\\\.\\C:\\foo\\bar"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "\\\\.\\C:\\foo\\bar"
+      ],
+      "result": ".\\C:\\foo\\bar"
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "\\\\.\\C:\\foo\\bar"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "\\\\.\\C:\\foo\\bar"
+      ],
+      "result": "\\\\.\\C:\\foo\\bar"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "\\\\.\\C:\\foo\\bar"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "\\\\.\\C:\\foo\\bar",
+        "ext": ".\\C:\\foo\\bar",
+        "name": "\\\\"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\\\.\\C:\\foo\\bar"
+      ],
+      "result": "\\\\.\\C:\\foo\\bar"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "\\\\?\\UNC\\server\\share\\a"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "\\\\?\\UNC\\server\\share\\a"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "\\\\?\\UNC\\server\\share\\a"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "\\\\?\\UNC\\server\\share\\a"
+      ],
+      "result": "\\\\?\\UNC\\server\\share\\a"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "\\\\?\\UNC\\server\\share\\a"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "\\\\?\\UNC\\server\\share\\a",
+        "ext": "",
+        "name": "\\\\?\\UNC\\server\\share\\a"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\\\?\\UNC\\server\\share\\a"
+      ],
+      "result": "\\\\?\\UNC\\server\\share\\a"
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        "//server/share/file.ext"
+      ],
+      "result": "//server/share"
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        "//server/share/file.ext"
+      ],
+      "result": ".ext"
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        "//server/share/file.ext"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        "//server/share/file.ext"
+      ],
+      "result": "/server/share/file.ext"
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "//server/share/file.ext"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "//server/share",
+        "base": "file.ext",
+        "ext": ".ext",
+        "name": "file"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        "//server/share/file.ext"
+      ],
+      "result": "//server/share/file.ext"
+    },
+    {
+      "flavour": "posix",
+      "method": "basename",
+      "args": [
+        "/foo/bar/baz/asdf/quux.html"
+      ],
+      "result": "quux.html"
+    },
+    {
+      "flavour": "posix",
+      "method": "basename",
+      "args": [
+        "/foo/bar/baz/asdf/quux.html",
+        ".html"
+      ],
+      "result": "quux"
+    },
+    {
+      "flavour": "posix",
+      "method": "basename",
+      "args": [
+        "/foo/bar/baz/asdf/quux.html",
+        ".md"
+      ],
+      "result": "quux.html"
+    },
+    {
+      "flavour": "posix",
+      "method": "basename",
+      "args": [
+        "/foo/bar/baz/asdf/quux.HTML",
+        ".html"
+      ],
+      "result": "quux.HTML"
+    },
+    {
+      "flavour": "posix",
+      "method": "basename",
+      "args": [
+        "/a/b/",
+        "/"
+      ],
+      "result": "b"
+    },
+    {
+      "flavour": "posix",
+      "method": "basename",
+      "args": [
+        "/a/b.js/",
+        ".js"
+      ],
+      "result": "b"
+    },
+    {
+      "flavour": "posix",
+      "method": "basename",
+      "args": [
+        ".js",
+        ".js"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "basename",
+      "args": [
+        "C:\\temp\\myfile.html"
+      ],
+      "result": "C:\\temp\\myfile.html"
+    },
+    {
+      "flavour": "posix",
+      "method": "basename",
+      "args": [
+        "C:\\temp\\myfile.html",
+        ".html"
+      ],
+      "result": "C:\\temp\\myfile"
+    },
+    {
+      "flavour": "posix",
+      "method": "basename",
+      "args": [
+        "C:"
+      ],
+      "result": "C:"
+    },
+    {
+      "flavour": "posix",
+      "method": "basename",
+      "args": [
+        "C:\\"
+      ],
+      "result": "C:\\"
+    },
+    {
+      "flavour": "posix",
+      "method": "basename",
+      "args": [
+        "C:foo"
+      ],
+      "result": "C:foo"
+    },
+    {
+      "flavour": "posix",
+      "method": "basename",
+      "args": [
+        "\\\\server\\share"
+      ],
+      "result": "\\\\server\\share"
+    },
+    {
+      "flavour": "posix",
+      "method": "basename",
+      "args": [
+        "\\\\server\\share\\"
+      ],
+      "result": "\\\\server\\share\\"
+    },
+    {
+      "flavour": "posix",
+      "method": "basename",
+      "args": [
+        "\\\\server\\share\\a.txt",
+        ".txt"
+      ],
+      "result": "\\\\server\\share\\a"
+    },
+    {
+      "flavour": "posix",
+      "method": "basename",
+      "args": [
+        "",
+        ".txt"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "basename",
+      "args": [
+        "",
+        ""
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "join",
+      "args": [],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "join",
+      "args": [
+        ""
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "join",
+      "args": [
+        "",
+        ""
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "posix",
+      "method": "join",
+      "args": [
+        "/foo",
+        "bar",
+        "baz/asdf",
+        "quux",
+        ".."
+      ],
+      "result": "/foo/bar/baz/asdf"
+    },
+    {
+      "flavour": "posix",
+      "method": "join",
+      "args": [
+        "foo",
+        {},
+        "bar"
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"path\" argument must be of type string. Received an instance of Object"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "join",
+      "args": [
+        "/",
+        "a",
+        "../b/"
+      ],
+      "result": "/b/"
+    },
+    {
+      "flavour": "posix",
+      "method": "join",
+      "args": [
+        "//a",
+        "b"
+      ],
+      "result": "/a/b"
+    },
+    {
+      "flavour": "posix",
+      "method": "join",
+      "args": [
+        "a",
+        "../.."
+      ],
+      "result": ".."
+    },
+    {
+      "flavour": "posix",
+      "method": "join",
+      "args": [
+        "C:",
+        "a"
+      ],
+      "result": "C:/a"
+    },
+    {
+      "flavour": "posix",
+      "method": "join",
+      "args": [
+        "C:/",
+        "a"
+      ],
+      "result": "C:/a"
+    },
+    {
+      "flavour": "posix",
+      "method": "join",
+      "args": [
+        "C:\\",
+        "a",
+        "b\\.."
+      ],
+      "result": "C:\\/a/b\\.."
+    },
+    {
+      "flavour": "posix",
+      "method": "join",
+      "args": [
+        "\\\\server",
+        "share",
+        "a"
+      ],
+      "result": "\\\\server/share/a"
+    },
+    {
+      "flavour": "posix",
+      "method": "join",
+      "args": [
+        "\\\\server\\share",
+        "a"
+      ],
+      "result": "\\\\server\\share/a"
+    },
+    {
+      "flavour": "posix",
+      "method": "join",
+      "args": [
+        "/",
+        "//a"
+      ],
+      "result": "/a"
+    },
+    {
+      "flavour": "posix",
+      "method": "resolve",
+      "args": [],
+      "result": "/tmp"
+    },
+    {
+      "flavour": "posix",
+      "method": "resolve",
+      "args": [
+        ""
+      ],
+      "result": "/tmp"
+    },
+    {
+      "flavour": "posix",
+      "method": "resolve",
+      "args": [
+        "/foo/bar",
+        "./baz"
+      ],
+      "result": "/foo/bar/baz"
+    },
+    {
+      "flavour": "posix",
+      "method": "resolve",
+      "args": [
+        "/foo/bar",
+        "/tmp/file/"
+      ],
+      "result": "/tmp/file"
+    },
+    {
+      "flavour": "posix",
+      "method": "resolve",
+      "args": [
+        "wwwroot",
+        "static_files/png/",
+        "../gif/image.gif"
+      ],
+      "result": "/tmp/wwwroot/static_files/gif/image.gif"
+    },
+    {
+      "flavour": "posix",
+      "method": "resolve",
+      "args": [
+        "a",
+        "../.."
+      ],
+      "result": "/"
+    },
+    {
+      "flavour": "posix",
+      "method": "resolve",
+      "args": [
+        "C:",
+        "foo"
+      ],
+      "result": "/tmp/C:/foo"
+    },
+    {
+      "flavour": "posix",
+      "method": "resolve",
+      "args": [
+        "C:foo"
+      ],
+      "result": "/tmp/C:foo"
+    },
+    {
+      "flavour": "posix",
+      "method": "resolve",
+      "args": [
+        "C:\\foo"
+      ],
+      "result": "/tmp/C:\\foo"
+    },
+    {
+      "flavour": "posix",
+      "method": "resolve",
+      "args": [
+        "/foo"
+      ],
+      "result": "/foo"
+    },
+    {
+      "flavour": "posix",
+      "method": "resolve",
+      "args": [
+        "D:/bar",
+        "C:foo"
+      ],
+      "result": "/tmp/D:/bar/C:foo"
+    },
+    {
+      "flavour": "posix",
+      "method": "resolve",
+      "args": [
+        "\\\\server\\share\\x"
+      ],
+      "result": "/tmp/\\\\server\\share\\x"
+    },
+    {
+      "flavour": "posix",
+      "method": "resolve",
+      "args": [
+        "\\\\server\\share",
+        "..",
+        "y"
+      ],
+      "result": "/tmp/y"
+    },
+    {
+      "flavour": "posix",
+      "method": "relative",
+      "args": [
+        "/data/orandea/test/aaa",
+        "/data/orandea/impl/bbb"
+      ],
+      "result": "../../impl/bbb"
+    },
+    {
+      "flavour": "posix",
+      "method": "relative",
+      "args": [
+        "/a/b",
+        "/a/b"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "relative",
+      "args": [
+        "",
+        ""
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "relative",
+      "args": [
+        "/a/b",
+        "/a/b/c"
+      ],
+      "result": "c"
+    },
+    {
+      "flavour": "posix",
+      "method": "relative",
+      "args": [
+        "/a/b/c",
+        "/a/b"
+      ],
+      "result": ".."
+    },
+    {
+      "flavour": "posix",
+      "method": "relative",
+      "args": [
+        "C:\\orandea\\test\\aaa",
+        "C:\\orandea\\impl\\bbb"
+      ],
+      "result": "../C:\\orandea\\impl\\bbb"
+    },
+    {
+      "flavour": "posix",
+      "method": "relative",
+      "args": [
+        "C:\\a\\b",
+        "D:\\a\\b"
+      ],
+      "result": "../D:\\a\\b"
+    },
+    {
+      "flavour": "posix",
+      "method": "relative",
+      "args": [
+        "c:\\a\\b",
+        "C:\\a\\B"
+      ],
+      "result": "../C:\\a\\B"
+    },
+    {
+      "flavour": "posix",
+      "method": "relative",
+      "args": [
+        "\\\\server\\share\\a",
+        "\\\\server\\share\\b"
+      ],
+      "result": "../\\\\server\\share\\b"
+    },
+    {
+      "flavour": "posix",
+      "method": "relative",
+      "args": [
+        "\\\\server\\share\\a",
+        "\\\\server\\other\\b"
+      ],
+      "result": "../\\\\server\\other\\b"
+    },
+    {
+      "flavour": "posix",
+      "method": "relative",
+      "args": [
+        "C:",
+        "C:\\a"
+      ],
+      "result": "../C:\\a"
+    },
+    {
+      "flavour": "posix",
+      "method": "format",
+      "args": [
+        {
+          "root": "/ignored",
+          "dir": "/home/user/dir",
+          "base": "file.txt"
+        }
+      ],
+      "result": "/home/user/dir/file.txt"
+    },
+    {
+      "flavour": "posix",
+      "method": "format",
+      "args": [
+        {
+          "root": "/",
+          "base": "file.txt",
+          "ext": "ignored"
+        }
+      ],
+      "result": "/file.txt"
+    },
+    {
+      "flavour": "posix",
+      "method": "format",
+      "args": [
+        {
+          "root": "/",
+          "name": "file",
+          "ext": ".txt"
+        }
+      ],
+      "result": "/file.txt"
+    },
+    {
+      "flavour": "posix",
+      "method": "format",
+      "args": [
+        {
+          "root": "/",
+          "name": "file",
+          "ext": "txt"
+        }
+      ],
+      "result": "/file.txt"
+    },
+    {
+      "flavour": "posix",
+      "method": "format",
+      "args": [
+        {
+          "dir": "C:\\path\\dir",
+          "base": "file.txt"
+        }
+      ],
+      "result": "C:\\path\\dir/file.txt"
+    },
+    {
+      "flavour": "posix",
+      "method": "format",
+      "args": [
+        {
+          "root": "C:\\",
+          "name": "file",
+          "ext": ".txt"
+        }
+      ],
+      "result": "C:\\file.txt"
+    },
+    {
+      "flavour": "posix",
+      "method": "format",
+      "args": [
+        {
+          "name": "justname"
+        }
+      ],
+      "result": "justname"
+    },
+    {
+      "flavour": "posix",
+      "method": "format",
+      "args": [
+        {}
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "posix",
+      "method": "basename",
+      "args": [
+        123
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"path\" argument must be of type string. Received type number (123)"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "basename",
+      "args": [
+        "a",
+        123
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"suffix\" argument must be of type string. Received type number (123)"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "dirname",
+      "args": [
+        null
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"path\" argument must be of type string. Received null"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "extname",
+      "args": [
+        false
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"path\" argument must be of type string. Received type boolean (false)"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "format",
+      "args": [
+        123
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"pathObject\" argument must be of type object. Received type number (123)"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "format",
+      "args": [
+        null
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"pathObject\" argument must be of type object. Received null"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "format",
+      "args": [
+        []
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"pathObject\" argument must be of type object. Received an instance of Array"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "parse",
+      "args": [
+        "__UNDEF__"
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"path\" argument must be of type string. Received undefined"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "isAbsolute",
+      "args": [
+        123
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"path\" argument must be of type string. Received type number (123)"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "join",
+      "args": [
+        "a",
+        123
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"path\" argument must be of type string. Received type number (123)"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "normalize",
+      "args": [
+        123
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"path\" argument must be of type string. Received type number (123)"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "relative",
+      "args": [
+        123,
+        "a"
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"from\" argument must be of type string. Received type number (123)"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "relative",
+      "args": [
+        "a",
+        123
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"to\" argument must be of type string. Received type number (123)"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "resolve",
+      "args": [
+        "a",
+        123
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"paths[1]\" argument must be of type string. Received type number (123)"
+      }
+    },
+    {
+      "flavour": "posix",
+      "method": "toNamespacedPath",
+      "args": [
+        123
+      ],
+      "result": 123
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        ""
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        ""
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        ""
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        ""
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        ""
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "",
+        "ext": "",
+        "name": ""
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        ""
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "."
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "."
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "."
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": ".",
+        "ext": "",
+        "name": "."
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "."
+      ],
+      "result": "\\tmp"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        ".."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        ".."
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        ".."
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        ".."
+      ],
+      "result": ".."
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        ".."
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "..",
+        "ext": "",
+        "name": ".."
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        ".."
+      ],
+      "result": ".."
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "./"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "./"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "./"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "./"
+      ],
+      "result": ".\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "./"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": ".",
+        "ext": "",
+        "name": "."
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "./"
+      ],
+      "result": "\\tmp"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "../"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "../"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "../"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "../"
+      ],
+      "result": "..\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "../"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "..",
+        "ext": "",
+        "name": ".."
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "../"
+      ],
+      "result": "../"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "/"
+      ],
+      "result": "/"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "/"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "/"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "/"
+      ],
+      "result": "\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "/"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "/",
+        "base": "",
+        "ext": "",
+        "name": ""
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "/"
+      ],
+      "result": "/"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "//"
+      ],
+      "result": "/"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "//"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "//"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "//"
+      ],
+      "result": "\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "//"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "/",
+        "base": "",
+        "ext": "",
+        "name": ""
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "//"
+      ],
+      "result": "//"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "///"
+      ],
+      "result": "/"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "///"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "///"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "///"
+      ],
+      "result": "\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "///"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "/",
+        "base": "",
+        "ext": "",
+        "name": ""
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "///"
+      ],
+      "result": "///"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "\\"
+      ],
+      "result": "\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "\\"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "\\"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "\\"
+      ],
+      "result": "\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "\\"
+      ],
+      "result": {
+        "root": "\\",
+        "dir": "\\",
+        "base": "",
+        "ext": "",
+        "name": ""
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\"
+      ],
+      "result": "\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "\\\\"
+      ],
+      "result": "\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "\\\\"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "\\\\"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "\\\\"
+      ],
+      "result": "\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "\\\\"
+      ],
+      "result": {
+        "root": "\\",
+        "dir": "\\",
+        "base": "",
+        "ext": "",
+        "name": ""
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\\\"
+      ],
+      "result": "\\\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "\\\\\\"
+      ],
+      "result": "\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "\\\\\\"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "\\\\\\"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "\\\\\\"
+      ],
+      "result": "\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "\\\\\\"
+      ],
+      "result": {
+        "root": "\\",
+        "dir": "\\",
+        "base": "",
+        "ext": "",
+        "name": ""
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\\\\\"
+      ],
+      "result": "\\\\\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "/foo/bar/baz/asdf/quux.html"
+      ],
+      "result": "/foo/bar/baz/asdf"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "/foo/bar/baz/asdf/quux.html"
+      ],
+      "result": ".html"
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "/foo/bar/baz/asdf/quux.html"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "/foo/bar/baz/asdf/quux.html"
+      ],
+      "result": "\\foo\\bar\\baz\\asdf\\quux.html"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "/foo/bar/baz/asdf/quux.html"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "/foo/bar/baz/asdf",
+        "base": "quux.html",
+        "ext": ".html",
+        "name": "quux"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "/foo/bar/baz/asdf/quux.html"
+      ],
+      "result": "\\foo\\bar\\baz\\asdf\\quux.html"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "/foo/bar/baz/asdf/quux"
+      ],
+      "result": "/foo/bar/baz/asdf"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "/foo/bar/baz/asdf/quux"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "/foo/bar/baz/asdf/quux"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "/foo/bar/baz/asdf/quux"
+      ],
+      "result": "\\foo\\bar\\baz\\asdf\\quux"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "/foo/bar/baz/asdf/quux"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "/foo/bar/baz/asdf",
+        "base": "quux",
+        "ext": "",
+        "name": "quux"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "/foo/bar/baz/asdf/quux"
+      ],
+      "result": "\\foo\\bar\\baz\\asdf\\quux"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "/foo/bar/baz/asdf/quux/"
+      ],
+      "result": "/foo/bar/baz/asdf"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "/foo/bar/baz/asdf/quux/"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "/foo/bar/baz/asdf/quux/"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "/foo/bar/baz/asdf/quux/"
+      ],
+      "result": "\\foo\\bar\\baz\\asdf\\quux\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "/foo/bar/baz/asdf/quux/"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "/foo/bar/baz/asdf",
+        "base": "quux",
+        "ext": "",
+        "name": "quux"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "/foo/bar/baz/asdf/quux/"
+      ],
+      "result": "\\foo\\bar\\baz\\asdf\\quux"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "/foo//bar///baz/./asdf/../quux.html"
+      ],
+      "result": "/foo//bar///baz/./asdf/.."
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "/foo//bar///baz/./asdf/../quux.html"
+      ],
+      "result": ".html"
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "/foo//bar///baz/./asdf/../quux.html"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "/foo//bar///baz/./asdf/../quux.html"
+      ],
+      "result": "\\foo\\bar\\baz\\quux.html"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "/foo//bar///baz/./asdf/../quux.html"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "/foo//bar///baz/./asdf/..",
+        "base": "quux.html",
+        "ext": ".html",
+        "name": "quux"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "/foo//bar///baz/./asdf/../quux.html"
+      ],
+      "result": "\\foo\\bar\\baz\\quux.html"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "foo/bar/baz/"
+      ],
+      "result": "foo/bar"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "foo/bar/baz/"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "foo/bar/baz/"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "foo/bar/baz/"
+      ],
+      "result": "foo\\bar\\baz\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "foo/bar/baz/"
+      ],
+      "result": {
+        "root": "",
+        "dir": "foo/bar",
+        "base": "baz",
+        "ext": "",
+        "name": "baz"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "foo/bar/baz/"
+      ],
+      "result": "\\tmp\\foo\\bar\\baz"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "a/.."
+      ],
+      "result": "a"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "a/.."
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "a/.."
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "a/.."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "a/.."
+      ],
+      "result": {
+        "root": "",
+        "dir": "a",
+        "base": "..",
+        "ext": "",
+        "name": ".."
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "a/.."
+      ],
+      "result": "\\tmp"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "a/../"
+      ],
+      "result": "a"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "a/../"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "a/../"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "a/../"
+      ],
+      "result": ".\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "a/../"
+      ],
+      "result": {
+        "root": "",
+        "dir": "a",
+        "base": "..",
+        "ext": "",
+        "name": ".."
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "a/../"
+      ],
+      "result": "\\tmp"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "a/../.."
+      ],
+      "result": "a/.."
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "a/../.."
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "a/../.."
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "a/../.."
+      ],
+      "result": ".."
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "a/../.."
+      ],
+      "result": {
+        "root": "",
+        "dir": "a/..",
+        "base": "..",
+        "ext": "",
+        "name": ".."
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "a/../.."
+      ],
+      "result": "a/../.."
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "/a/../.."
+      ],
+      "result": "/a/.."
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "/a/../.."
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "/a/../.."
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "/a/../.."
+      ],
+      "result": "\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "/a/../.."
+      ],
+      "result": {
+        "root": "/",
+        "dir": "/a/..",
+        "base": "..",
+        "ext": "",
+        "name": ".."
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "/a/../.."
+      ],
+      "result": "/a/../.."
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "../../a/b"
+      ],
+      "result": "../../a"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "../../a/b"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "../../a/b"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "../../a/b"
+      ],
+      "result": "..\\..\\a\\b"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "../../a/b"
+      ],
+      "result": {
+        "root": "",
+        "dir": "../../a",
+        "base": "b",
+        "ext": "",
+        "name": "b"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "../../a/b"
+      ],
+      "result": "\\a\\b"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "/.."
+      ],
+      "result": "/"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "/.."
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "/.."
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "/.."
+      ],
+      "result": "\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "/.."
+      ],
+      "result": {
+        "root": "/",
+        "dir": "/",
+        "base": "..",
+        "ext": "",
+        "name": ".."
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "/.."
+      ],
+      "result": "/.."
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "//a"
+      ],
+      "result": "/"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "//a"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "//a"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "//a"
+      ],
+      "result": "\\a"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "//a"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "/",
+        "base": "a",
+        "ext": "",
+        "name": "a"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "//a"
+      ],
+      "result": "//a"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "///a"
+      ],
+      "result": "//"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "///a"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "///a"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "///a"
+      ],
+      "result": "\\a"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "///a"
+      ],
+      "result": {
+        "root": "/",
+        "dir": "//",
+        "base": "a",
+        "ext": "",
+        "name": "a"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "///a"
+      ],
+      "result": "///a"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "//a/b"
+      ],
+      "result": "//a/b"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "//a/b"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "//a/b"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "//a/b"
+      ],
+      "result": "\\\\a\\b\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "//a/b"
+      ],
+      "result": {
+        "root": "//a/b",
+        "dir": "//a/b",
+        "base": "",
+        "ext": "",
+        "name": ""
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "//a/b"
+      ],
+      "result": "\\\\?\\UNC\\a\\b\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "//a//b/"
+      ],
+      "result": "//a//b/"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "//a//b/"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "//a//b/"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "//a//b/"
+      ],
+      "result": "\\\\a\\b\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "//a//b/"
+      ],
+      "result": {
+        "root": "//a//b/",
+        "dir": "//a//b/",
+        "base": "",
+        "ext": "",
+        "name": ""
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "//a//b/"
+      ],
+      "result": "\\\\?\\UNC\\a\\b\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "index.html"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "index.html"
+      ],
+      "result": ".html"
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "index.html"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "index.html"
+      ],
+      "result": "index.html"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "index.html"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "index.html",
+        "ext": ".html",
+        "name": "index"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "index.html"
+      ],
+      "result": "\\tmp\\index.html"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "index.coffee.md"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "index.coffee.md"
+      ],
+      "result": ".md"
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "index.coffee.md"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "index.coffee.md"
+      ],
+      "result": "index.coffee.md"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "index.coffee.md"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "index.coffee.md",
+        "ext": ".md",
+        "name": "index.coffee"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "index.coffee.md"
+      ],
+      "result": "\\tmp\\index.coffee.md"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "index."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "index."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "index."
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "index."
+      ],
+      "result": "index."
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "index."
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "index.",
+        "ext": ".",
+        "name": "index"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "index."
+      ],
+      "result": "\\tmp\\index."
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "index"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "index"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "index"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "index"
+      ],
+      "result": "index"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "index"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "index",
+        "ext": "",
+        "name": "index"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "index"
+      ],
+      "result": "\\tmp\\index"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        ".index"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        ".index"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        ".index"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        ".index"
+      ],
+      "result": ".index"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        ".index"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": ".index",
+        "ext": "",
+        "name": ".index"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        ".index"
+      ],
+      "result": "\\tmp\\.index"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        ".bashrc"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        ".bashrc"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        ".bashrc"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        ".bashrc"
+      ],
+      "result": ".bashrc"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        ".bashrc"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": ".bashrc",
+        "ext": "",
+        "name": ".bashrc"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        ".bashrc"
+      ],
+      "result": "\\tmp\\.bashrc"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        ".bashrc.bak"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        ".bashrc.bak"
+      ],
+      "result": ".bak"
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        ".bashrc.bak"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        ".bashrc.bak"
+      ],
+      "result": ".bashrc.bak"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        ".bashrc.bak"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": ".bashrc.bak",
+        "ext": ".bak",
+        "name": ".bashrc"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        ".bashrc.bak"
+      ],
+      "result": "\\tmp\\.bashrc.bak"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "..a"
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "..a"
+      ],
+      "result": ".a"
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "..a"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "..a"
+      ],
+      "result": "..a"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "..a"
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "..a",
+        "ext": ".a",
+        "name": "."
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "..a"
+      ],
+      "result": "\\tmp\\..a"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "..."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "..."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "..."
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "..."
+      ],
+      "result": "..."
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "..."
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "...",
+        "ext": ".",
+        "name": ".."
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "..."
+      ],
+      "result": "\\tmp\\..."
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "a."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "a."
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "a."
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "a."
+      ],
+      "result": "a."
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "a."
+      ],
+      "result": {
+        "root": "",
+        "dir": "",
+        "base": "a.",
+        "ext": ".",
+        "name": "a"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "a."
+      ],
+      "result": "\\tmp\\a."
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "a.b/c"
+      ],
+      "result": "a.b"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "a.b/c"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "a.b/c"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "a.b/c"
+      ],
+      "result": "a.b\\c"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "a.b/c"
+      ],
+      "result": {
+        "root": "",
+        "dir": "a.b",
+        "base": "c",
+        "ext": "",
+        "name": "c"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "a.b/c"
+      ],
+      "result": "\\tmp\\a.b\\c"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "C:"
+      ],
+      "result": "C:"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "C:"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "C:"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "C:"
+      ],
+      "result": "C:."
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "C:"
+      ],
+      "result": {
+        "root": "C:",
+        "dir": "C:",
+        "base": "",
+        "ext": "",
+        "name": ""
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "C:"
+      ],
+      "result": "\\\\?\\C:\\tmp"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "C:."
+      ],
+      "result": "C:"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "C:."
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "C:."
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "C:."
+      ],
+      "result": "C:."
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "C:."
+      ],
+      "result": {
+        "root": "C:",
+        "dir": "C:",
+        "base": ".",
+        "ext": "",
+        "name": "."
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "C:."
+      ],
+      "result": "\\\\?\\C:\\tmp"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "C:foo"
+      ],
+      "result": "C:"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "C:foo"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "C:foo"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "C:foo"
+      ],
+      "result": "C:foo"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "C:foo"
+      ],
+      "result": {
+        "root": "C:",
+        "dir": "C:",
+        "base": "foo",
+        "ext": "",
+        "name": "foo"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "C:foo"
+      ],
+      "result": "\\\\?\\C:\\tmp\\foo"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "C:foo\\bar"
+      ],
+      "result": "C:foo"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "C:foo\\bar"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "C:foo\\bar"
+      ],
+      "result": false
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "C:foo\\bar"
+      ],
+      "result": "C:foo\\bar"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "C:foo\\bar"
+      ],
+      "result": {
+        "root": "C:",
+        "dir": "C:foo",
+        "base": "bar",
+        "ext": "",
+        "name": "bar"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "C:foo\\bar"
+      ],
+      "result": "\\\\?\\C:\\tmp\\foo\\bar"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "C:/"
+      ],
+      "result": "C:/"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "C:/"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "C:/"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "C:/"
+      ],
+      "result": "C:\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "C:/"
+      ],
+      "result": {
+        "root": "C:/",
+        "dir": "C:/",
+        "base": "",
+        "ext": "",
+        "name": ""
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "C:/"
+      ],
+      "result": "\\\\?\\C:\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "C:\\"
+      ],
+      "result": "C:\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "C:\\"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "C:\\"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "C:\\"
+      ],
+      "result": "C:\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "C:\\"
+      ],
+      "result": {
+        "root": "C:\\",
+        "dir": "C:\\",
+        "base": "",
+        "ext": "",
+        "name": ""
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "C:\\"
+      ],
+      "result": "\\\\?\\C:\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "C:\\temp\\\\foo\\bar\\..\\"
+      ],
+      "result": "C:\\temp\\\\foo\\bar"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "C:\\temp\\\\foo\\bar\\..\\"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "C:\\temp\\\\foo\\bar\\..\\"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "C:\\temp\\\\foo\\bar\\..\\"
+      ],
+      "result": "C:\\temp\\foo\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "C:\\temp\\\\foo\\bar\\..\\"
+      ],
+      "result": {
+        "root": "C:\\",
+        "dir": "C:\\temp\\\\foo\\bar",
+        "base": "..",
+        "ext": "",
+        "name": ".."
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "C:\\temp\\\\foo\\bar\\..\\"
+      ],
+      "result": "\\\\?\\C:\\temp\\foo"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "C:\\\\foo\\\\bar"
+      ],
+      "result": "C:\\\\foo\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "C:\\\\foo\\\\bar"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "C:\\\\foo\\\\bar"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "C:\\\\foo\\\\bar"
+      ],
+      "result": "C:\\foo\\bar"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "C:\\\\foo\\\\bar"
+      ],
+      "result": {
+        "root": "C:\\",
+        "dir": "C:\\\\foo\\",
+        "base": "bar",
+        "ext": "",
+        "name": "bar"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "C:\\\\foo\\\\bar"
+      ],
+      "result": "\\\\?\\C:\\foo\\bar"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "c:\\a\\b\\c.txt"
+      ],
+      "result": "c:\\a\\b"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "c:\\a\\b\\c.txt"
+      ],
+      "result": ".txt"
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "c:\\a\\b\\c.txt"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "c:\\a\\b\\c.txt"
+      ],
+      "result": "c:\\a\\b\\c.txt"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "c:\\a\\b\\c.txt"
+      ],
+      "result": {
+        "root": "c:\\",
+        "dir": "c:\\a\\b",
+        "base": "c.txt",
+        "ext": ".txt",
+        "name": "c"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "c:\\a\\b\\c.txt"
+      ],
+      "result": "\\\\?\\c:\\a\\b\\c.txt"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "D:/a/b/"
+      ],
+      "result": "D:/a"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "D:/a/b/"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "D:/a/b/"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "D:/a/b/"
+      ],
+      "result": "D:\\a\\b\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "D:/a/b/"
+      ],
+      "result": {
+        "root": "D:/",
+        "dir": "D:/a",
+        "base": "b",
+        "ext": "",
+        "name": "b"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "D:/a/b/"
+      ],
+      "result": "\\\\?\\D:\\a\\b"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "\\\\server\\share"
+      ],
+      "result": "\\\\server\\share"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "\\\\server\\share"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "\\\\server\\share"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "\\\\server\\share"
+      ],
+      "result": "\\\\server\\share\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "\\\\server\\share"
+      ],
+      "result": {
+        "root": "\\\\server\\share",
+        "dir": "\\\\server\\share",
+        "base": "",
+        "ext": "",
+        "name": ""
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\\\server\\share"
+      ],
+      "result": "\\\\?\\UNC\\server\\share\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "\\\\server\\share\\"
+      ],
+      "result": "\\\\server\\share\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "\\\\server\\share\\"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "\\\\server\\share\\"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "\\\\server\\share\\"
+      ],
+      "result": "\\\\server\\share\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "\\\\server\\share\\"
+      ],
+      "result": {
+        "root": "\\\\server\\share\\",
+        "dir": "\\\\server\\share\\",
+        "base": "",
+        "ext": "",
+        "name": ""
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\\\server\\share\\"
+      ],
+      "result": "\\\\?\\UNC\\server\\share\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "\\\\server\\share\\x"
+      ],
+      "result": "\\\\server\\share\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "\\\\server\\share\\x"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "\\\\server\\share\\x"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "\\\\server\\share\\x"
+      ],
+      "result": "\\\\server\\share\\x"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "\\\\server\\share\\x"
+      ],
+      "result": {
+        "root": "\\\\server\\share\\",
+        "dir": "\\\\server\\share\\",
+        "base": "x",
+        "ext": "",
+        "name": "x"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\\\server\\share\\x"
+      ],
+      "result": "\\\\?\\UNC\\server\\share\\x"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "\\\\server\\share\\foo\\bar\\..\\baz"
+      ],
+      "result": "\\\\server\\share\\foo\\bar\\.."
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "\\\\server\\share\\foo\\bar\\..\\baz"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "\\\\server\\share\\foo\\bar\\..\\baz"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "\\\\server\\share\\foo\\bar\\..\\baz"
+      ],
+      "result": "\\\\server\\share\\foo\\baz"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "\\\\server\\share\\foo\\bar\\..\\baz"
+      ],
+      "result": {
+        "root": "\\\\server\\share\\",
+        "dir": "\\\\server\\share\\foo\\bar\\..",
+        "base": "baz",
+        "ext": "",
+        "name": "baz"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\\\server\\share\\foo\\bar\\..\\baz"
+      ],
+      "result": "\\\\?\\UNC\\server\\share\\foo\\baz"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "\\\\server\\share\\..\\y"
+      ],
+      "result": "\\\\server\\share\\.."
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "\\\\server\\share\\..\\y"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "\\\\server\\share\\..\\y"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "\\\\server\\share\\..\\y"
+      ],
+      "result": "\\\\server\\share\\y"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "\\\\server\\share\\..\\y"
+      ],
+      "result": {
+        "root": "\\\\server\\share\\",
+        "dir": "\\\\server\\share\\..",
+        "base": "y",
+        "ext": "",
+        "name": "y"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\\\server\\share\\..\\y"
+      ],
+      "result": "\\\\?\\UNC\\server\\share\\y"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "\\\\?\\C:\\foo\\bar"
+      ],
+      "result": "\\\\?\\C:\\foo"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "\\\\?\\C:\\foo\\bar"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "\\\\?\\C:\\foo\\bar"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "\\\\?\\C:\\foo\\bar"
+      ],
+      "result": "\\\\?\\C:\\foo\\bar"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "\\\\?\\C:\\foo\\bar"
+      ],
+      "result": {
+        "root": "\\\\?\\C:\\",
+        "dir": "\\\\?\\C:\\foo",
+        "base": "bar",
+        "ext": "",
+        "name": "bar"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\\\?\\C:\\foo\\bar"
+      ],
+      "result": "\\\\?\\C:\\foo\\bar"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "\\\\.\\C:\\foo\\bar"
+      ],
+      "result": "\\\\.\\C:\\foo"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "\\\\.\\C:\\foo\\bar"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "\\\\.\\C:\\foo\\bar"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "\\\\.\\C:\\foo\\bar"
+      ],
+      "result": "\\\\.\\C:\\foo\\bar"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "\\\\.\\C:\\foo\\bar"
+      ],
+      "result": {
+        "root": "\\\\.\\C:\\",
+        "dir": "\\\\.\\C:\\foo",
+        "base": "bar",
+        "ext": "",
+        "name": "bar"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\\\.\\C:\\foo\\bar"
+      ],
+      "result": "\\\\.\\C:\\foo\\bar"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "\\\\?\\UNC\\server\\share\\a"
+      ],
+      "result": "\\\\?\\UNC\\server\\share"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "\\\\?\\UNC\\server\\share\\a"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "\\\\?\\UNC\\server\\share\\a"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "\\\\?\\UNC\\server\\share\\a"
+      ],
+      "result": "\\\\?\\UNC\\server\\share\\a"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "\\\\?\\UNC\\server\\share\\a"
+      ],
+      "result": {
+        "root": "\\\\?\\UNC\\",
+        "dir": "\\\\?\\UNC\\server\\share",
+        "base": "a",
+        "ext": "",
+        "name": "a"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "\\\\?\\UNC\\server\\share\\a"
+      ],
+      "result": "\\\\?\\UNC\\server\\share\\a"
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        "//server/share/file.ext"
+      ],
+      "result": "//server/share/"
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        "//server/share/file.ext"
+      ],
+      "result": ".ext"
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        "//server/share/file.ext"
+      ],
+      "result": true
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        "//server/share/file.ext"
+      ],
+      "result": "\\\\server\\share\\file.ext"
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "//server/share/file.ext"
+      ],
+      "result": {
+        "root": "//server/share/",
+        "dir": "//server/share/",
+        "base": "file.ext",
+        "ext": ".ext",
+        "name": "file"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        "//server/share/file.ext"
+      ],
+      "result": "\\\\?\\UNC\\server\\share\\file.ext"
+    },
+    {
+      "flavour": "win32",
+      "method": "basename",
+      "args": [
+        "/foo/bar/baz/asdf/quux.html"
+      ],
+      "result": "quux.html"
+    },
+    {
+      "flavour": "win32",
+      "method": "basename",
+      "args": [
+        "/foo/bar/baz/asdf/quux.html",
+        ".html"
+      ],
+      "result": "quux"
+    },
+    {
+      "flavour": "win32",
+      "method": "basename",
+      "args": [
+        "/foo/bar/baz/asdf/quux.html",
+        ".md"
+      ],
+      "result": "quux.html"
+    },
+    {
+      "flavour": "win32",
+      "method": "basename",
+      "args": [
+        "/foo/bar/baz/asdf/quux.HTML",
+        ".html"
+      ],
+      "result": "quux.HTML"
+    },
+    {
+      "flavour": "win32",
+      "method": "basename",
+      "args": [
+        "/a/b/",
+        "/"
+      ],
+      "result": "b"
+    },
+    {
+      "flavour": "win32",
+      "method": "basename",
+      "args": [
+        "/a/b.js/",
+        ".js"
+      ],
+      "result": "b"
+    },
+    {
+      "flavour": "win32",
+      "method": "basename",
+      "args": [
+        ".js",
+        ".js"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "basename",
+      "args": [
+        "C:\\temp\\myfile.html"
+      ],
+      "result": "myfile.html"
+    },
+    {
+      "flavour": "win32",
+      "method": "basename",
+      "args": [
+        "C:\\temp\\myfile.html",
+        ".html"
+      ],
+      "result": "myfile"
+    },
+    {
+      "flavour": "win32",
+      "method": "basename",
+      "args": [
+        "C:"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "basename",
+      "args": [
+        "C:\\"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "basename",
+      "args": [
+        "C:foo"
+      ],
+      "result": "foo"
+    },
+    {
+      "flavour": "win32",
+      "method": "basename",
+      "args": [
+        "\\\\server\\share"
+      ],
+      "result": "share"
+    },
+    {
+      "flavour": "win32",
+      "method": "basename",
+      "args": [
+        "\\\\server\\share\\"
+      ],
+      "result": "share"
+    },
+    {
+      "flavour": "win32",
+      "method": "basename",
+      "args": [
+        "\\\\server\\share\\a.txt",
+        ".txt"
+      ],
+      "result": "a"
+    },
+    {
+      "flavour": "win32",
+      "method": "basename",
+      "args": [
+        "",
+        ".txt"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "basename",
+      "args": [
+        "",
+        ""
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "join",
+      "args": [],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "join",
+      "args": [
+        ""
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "join",
+      "args": [
+        "",
+        ""
+      ],
+      "result": "."
+    },
+    {
+      "flavour": "win32",
+      "method": "join",
+      "args": [
+        "/foo",
+        "bar",
+        "baz/asdf",
+        "quux",
+        ".."
+      ],
+      "result": "\\foo\\bar\\baz\\asdf"
+    },
+    {
+      "flavour": "win32",
+      "method": "join",
+      "args": [
+        "foo",
+        {},
+        "bar"
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"path\" argument must be of type string. Received an instance of Object"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "join",
+      "args": [
+        "/",
+        "a",
+        "../b/"
+      ],
+      "result": "\\b\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "join",
+      "args": [
+        "//a",
+        "b"
+      ],
+      "result": "\\\\a\\b\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "join",
+      "args": [
+        "a",
+        "../.."
+      ],
+      "result": ".."
+    },
+    {
+      "flavour": "win32",
+      "method": "join",
+      "args": [
+        "C:",
+        "a"
+      ],
+      "result": "C:\\a"
+    },
+    {
+      "flavour": "win32",
+      "method": "join",
+      "args": [
+        "C:/",
+        "a"
+      ],
+      "result": "C:\\a"
+    },
+    {
+      "flavour": "win32",
+      "method": "join",
+      "args": [
+        "C:\\",
+        "a",
+        "b\\.."
+      ],
+      "result": "C:\\a"
+    },
+    {
+      "flavour": "win32",
+      "method": "join",
+      "args": [
+        "\\\\server",
+        "share",
+        "a"
+      ],
+      "result": "\\\\server\\share\\a"
+    },
+    {
+      "flavour": "win32",
+      "method": "join",
+      "args": [
+        "\\\\server\\share",
+        "a"
+      ],
+      "result": "\\\\server\\share\\a"
+    },
+    {
+      "flavour": "win32",
+      "method": "join",
+      "args": [
+        "/",
+        "//a"
+      ],
+      "result": "\\a"
+    },
+    {
+      "flavour": "win32",
+      "method": "resolve",
+      "args": [],
+      "result": "\\tmp"
+    },
+    {
+      "flavour": "win32",
+      "method": "resolve",
+      "args": [
+        ""
+      ],
+      "result": "\\tmp"
+    },
+    {
+      "flavour": "win32",
+      "method": "resolve",
+      "args": [
+        "/foo/bar",
+        "./baz"
+      ],
+      "result": "\\foo\\bar\\baz"
+    },
+    {
+      "flavour": "win32",
+      "method": "resolve",
+      "args": [
+        "/foo/bar",
+        "/tmp/file/"
+      ],
+      "result": "\\tmp\\file"
+    },
+    {
+      "flavour": "win32",
+      "method": "resolve",
+      "args": [
+        "wwwroot",
+        "static_files/png/",
+        "../gif/image.gif"
+      ],
+      "result": "\\tmp\\wwwroot\\static_files\\gif\\image.gif"
+    },
+    {
+      "flavour": "win32",
+      "method": "resolve",
+      "args": [
+        "a",
+        "../.."
+      ],
+      "result": "\\"
+    },
+    {
+      "flavour": "win32",
+      "method": "resolve",
+      "args": [
+        "C:",
+        "foo"
+      ],
+      "result": "C:\\tmp\\foo"
+    },
+    {
+      "flavour": "win32",
+      "method": "resolve",
+      "args": [
+        "C:foo"
+      ],
+      "result": "C:\\tmp\\foo"
+    },
+    {
+      "flavour": "win32",
+      "method": "resolve",
+      "args": [
+        "C:\\foo"
+      ],
+      "result": "C:\\foo"
+    },
+    {
+      "flavour": "win32",
+      "method": "resolve",
+      "args": [
+        "/foo"
+      ],
+      "result": "\\foo"
+    },
+    {
+      "flavour": "win32",
+      "method": "resolve",
+      "args": [
+        "D:/bar",
+        "C:foo"
+      ],
+      "result": "C:\\tmp\\foo"
+    },
+    {
+      "flavour": "win32",
+      "method": "resolve",
+      "args": [
+        "\\\\server\\share\\x"
+      ],
+      "result": "\\\\server\\share\\x"
+    },
+    {
+      "flavour": "win32",
+      "method": "resolve",
+      "args": [
+        "\\\\server\\share",
+        "..",
+        "y"
+      ],
+      "result": "\\\\server\\share\\y"
+    },
+    {
+      "flavour": "win32",
+      "method": "relative",
+      "args": [
+        "/data/orandea/test/aaa",
+        "/data/orandea/impl/bbb"
+      ],
+      "result": "..\\..\\impl\\bbb"
+    },
+    {
+      "flavour": "win32",
+      "method": "relative",
+      "args": [
+        "/a/b",
+        "/a/b"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "relative",
+      "args": [
+        "",
+        ""
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "relative",
+      "args": [
+        "/a/b",
+        "/a/b/c"
+      ],
+      "result": "c"
+    },
+    {
+      "flavour": "win32",
+      "method": "relative",
+      "args": [
+        "/a/b/c",
+        "/a/b"
+      ],
+      "result": ".."
+    },
+    {
+      "flavour": "win32",
+      "method": "relative",
+      "args": [
+        "C:\\orandea\\test\\aaa",
+        "C:\\orandea\\impl\\bbb"
+      ],
+      "result": "..\\..\\impl\\bbb"
+    },
+    {
+      "flavour": "win32",
+      "method": "relative",
+      "args": [
+        "C:\\a\\b",
+        "D:\\a\\b"
+      ],
+      "result": "D:\\a\\b"
+    },
+    {
+      "flavour": "win32",
+      "method": "relative",
+      "args": [
+        "c:\\a\\b",
+        "C:\\a\\B"
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "relative",
+      "args": [
+        "\\\\server\\share\\a",
+        "\\\\server\\share\\b"
+      ],
+      "result": "..\\b"
+    },
+    {
+      "flavour": "win32",
+      "method": "relative",
+      "args": [
+        "\\\\server\\share\\a",
+        "\\\\server\\other\\b"
+      ],
+      "result": "..\\..\\other\\b"
+    },
+    {
+      "flavour": "win32",
+      "method": "relative",
+      "args": [
+        "C:",
+        "C:\\a"
+      ],
+      "result": "..\\a"
+    },
+    {
+      "flavour": "win32",
+      "method": "format",
+      "args": [
+        {
+          "root": "/ignored",
+          "dir": "/home/user/dir",
+          "base": "file.txt"
+        }
+      ],
+      "result": "/home/user/dir\\file.txt"
+    },
+    {
+      "flavour": "win32",
+      "method": "format",
+      "args": [
+        {
+          "root": "/",
+          "base": "file.txt",
+          "ext": "ignored"
+        }
+      ],
+      "result": "/file.txt"
+    },
+    {
+      "flavour": "win32",
+      "method": "format",
+      "args": [
+        {
+          "root": "/",
+          "name": "file",
+          "ext": ".txt"
+        }
+      ],
+      "result": "/file.txt"
+    },
+    {
+      "flavour": "win32",
+      "method": "format",
+      "args": [
+        {
+          "root": "/",
+          "name": "file",
+          "ext": "txt"
+        }
+      ],
+      "result": "/file.txt"
+    },
+    {
+      "flavour": "win32",
+      "method": "format",
+      "args": [
+        {
+          "dir": "C:\\path\\dir",
+          "base": "file.txt"
+        }
+      ],
+      "result": "C:\\path\\dir\\file.txt"
+    },
+    {
+      "flavour": "win32",
+      "method": "format",
+      "args": [
+        {
+          "root": "C:\\",
+          "name": "file",
+          "ext": ".txt"
+        }
+      ],
+      "result": "C:\\file.txt"
+    },
+    {
+      "flavour": "win32",
+      "method": "format",
+      "args": [
+        {
+          "name": "justname"
+        }
+      ],
+      "result": "justname"
+    },
+    {
+      "flavour": "win32",
+      "method": "format",
+      "args": [
+        {}
+      ],
+      "result": ""
+    },
+    {
+      "flavour": "win32",
+      "method": "basename",
+      "args": [
+        123
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"path\" argument must be of type string. Received type number (123)"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "basename",
+      "args": [
+        "a",
+        123
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"suffix\" argument must be of type string. Received type number (123)"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "dirname",
+      "args": [
+        null
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"path\" argument must be of type string. Received null"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "extname",
+      "args": [
+        false
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"path\" argument must be of type string. Received type boolean (false)"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "format",
+      "args": [
+        123
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"pathObject\" argument must be of type object. Received type number (123)"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "format",
+      "args": [
+        null
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"pathObject\" argument must be of type object. Received null"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "format",
+      "args": [
+        []
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"pathObject\" argument must be of type object. Received an instance of Array"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "parse",
+      "args": [
+        "__UNDEF__"
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"path\" argument must be of type string. Received undefined"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "isAbsolute",
+      "args": [
+        123
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"path\" argument must be of type string. Received type number (123)"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "join",
+      "args": [
+        "a",
+        123
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"path\" argument must be of type string. Received type number (123)"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "normalize",
+      "args": [
+        123
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"path\" argument must be of type string. Received type number (123)"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "relative",
+      "args": [
+        123,
+        "a"
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"from\" argument must be of type string. Received type number (123)"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "relative",
+      "args": [
+        "a",
+        123
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"to\" argument must be of type string. Received type number (123)"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "resolve",
+      "args": [
+        "a",
+        123
+      ],
+      "error": {
+        "code": "ERR_INVALID_ARG_TYPE",
+        "name": "TypeError",
+        "message": "The \"paths[1]\" argument must be of type string. Received type number (123)"
+      }
+    },
+    {
+      "flavour": "win32",
+      "method": "toNamespacedPath",
+      "args": [
+        123
+      ],
+      "result": 123
+    }
+  ]
+}
