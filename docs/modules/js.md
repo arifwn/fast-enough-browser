@@ -339,7 +339,7 @@ ES2025 modules, with import attributes, JSON modules, `import()` and top-level `
 | `interpreter/dynamic_import.py` | `import()`: `EvaluateImportCall`, the referrer and `ContinueDynamicImport` |
 | `api_modules.py` | the `js.api` handles and the adapter from `HostHooks` |
 
-`js.api.Realm.compile_function(parameters, body, url=)` makes a function from a body parsed by itself (`parser.parse_function_body`), so no body can close the function and no wrapper shifts its lines and columns; `js.node` compiles CommonJS files with it.
+`js.api.Realm.compile_function(parameters, body, url=)` makes a function from a body parsed by itself (`parser.parse_function_body`), so no body can close the function and no wrapper shifts its lines and columns; `js.node` compiles CommonJS files with it. Unlike V8's `compileFunction`, a strict body with a parameter named `eval` or a repeated parameter is a `SyntaxError`, as for `Function()`.
 
 **Records.** A source text record holds its requests (specifier and attributes, without repeats), import entries and the three kinds of export entry, and `cx.script` in its code is a `ModuleScript`, a `ScriptRecord` with the module, so stack frames, template objects and `import.meta` work as for scripts. A synthetic record has its environment from the start, so a host may set its exports at any time, and runs its evaluation steps once and keeps the result.
 
@@ -566,15 +566,14 @@ The expected behaviour is Node's: `tests/data/js-node/modules/` holds the progra
 
 Differences from Node:
 
-- ES modules from files are not supported yet: `require` or a main file that is `.mjs`, or `.js` under `"type": "module"`, is `ERR_NOT_SUPPORTED_YET`. A `.js` file with ES module syntax and no `type` is a `SyntaxError` (Node detects it and loads it as a module).
+- `require()` of a `.js` file with ES module syntax and no `type` is a `SyntaxError`; Node detects it and loads it as a module (the main file and `import` are detected, see "ES modules").
 - The default conditions are `require`, `node` and `default`; Node also has `module-sync` and `node-addons`.
 - Native addons are refused.
 - `NODE_PATH` and the global folders (`~/.node_modules`, `~/.node_libraries`, the install's `lib/node`) are not searched; `Module.globalPaths` is empty and `require.resolve.paths` does not list them.
 - A `package.json` `main` that does not exist falls back to `index.js` without Node's deprecation warning. No deprecation warnings at all (`module.parent`, trailing-slash `exports`).
 - An `imports` entry naming a built-in (`"#fs": "fs"`) loads it; Node 26 fails with `ERR_INVALID_URL_SCHEME`.
-- `process.argv[1]` will be the resolved file name of the main module (`runtime.argv[0]`); Node keeps the absolute path as typed (`node c` for `c.js`, or a symlink).
 - A JSON `SyntaxError` is the file name and our `JSON.parse` message, not V8's.
-- A module's syntax error has its file and line but no source line with a caret; columns on a file's first line are offset by the wrapper's length, and an error at a stray `}` may be reported a line late. The wrapper is made by joining text, so a source such as `}); (function () {` parses where Node refuses it.
+- A syntax error has Node's file, line, source line and caret, but our parser's message (`unexpected ';'` where V8 says `Unexpected token ';'`).
 - `Module.wrapper` and `Module.wrap` can be read, but changing them does not change how modules are compiled. Of the `module` built-in's properties, `_stat`, `_pathCache`, `_readPackage`, `_findPath`, `_initPaths`, `_preloadModules`, `runMain`, `register`, `registerHooks`, `syncBuiltinESMExports`, `findPackageJSON`, `findSourceMap`, `SourceMap`, `getSourceMapsSupport`, `setSourceMapsSupport`, `constants`, `enableCompileCache`, `flushCompileCache`, `getCompileCacheDir` and `stripTypeScriptTypes` are missing, as is `-r`/`--require`.
 - Each `require` resolves again (only `package.json` files are cached), so a file removed after it was first required no longer resolves.
 - About 1,250 `require` calls can be nested before the `RangeError` (each takes several of the 10,000 JS frames).
@@ -728,7 +727,7 @@ Round 3's second wave (2026-12-28) adds `await`, async functions, async generato
 - `js.python.runtime` and `js.python.builtins`: the object model, the abstract operations, realms, environments, `Proxy`, and the built-ins.
 - `js.api`: values, errors with stack frames, limits, the host hooks as data, the engine protocols and discovery, promises seen from the host (`create_promise`, `promise_state`, `promise_result`), and modules (`compile_module`, `create_json_module`, `create_synthetic_module`, the load hook).
 - `js.test262`: the runner, for any engine of `js.api`.
-- `js.node` (round 4, wave 1): CommonJS `require` with Node's resolution, `util`, `console`, `process`, timers and the event loop, `events`, `path`, `Buffer`, synchronous `fs` and `os`; `semver` and `minimist` give Node 26.15.0's output. ES modules from files, `require()` of ES modules, the REPL and `marked` are wave 2.
+- `js.node` (round 4): CommonJS `require` with Node's resolution, ES modules from files (syntax detection, `import.meta`, top-level `await`), `import` of CommonJS with its named exports and `require()` of ES modules, the REPL, `util`, `console`, `process`, timers and the event loop, `events`, `path`, `Buffer`, synchronous `fs`, `os`, `assert`, `string_decoder`, `TextEncoder` and `TextDecoder`; `semver`, `minimist` and `marked` give Node 26.15.0's output. Missing next: `crypto`, `tty`, `fs.promises`, streams, I/O in the loop.
 
 ## Roadmap
 
@@ -736,7 +735,7 @@ Round 3's second wave (2026-12-28) adds `await`, async functions, async generato
 2. Lexer and parser with ESTree-shaped nodes, tested against test262-parser-tests (done).
 3. The driver loop, object model and core built-ins, a first `js.api` (done); evaluation of the AST, the ES2025 built-ins without promises and typed arrays, `python -m fastenough.js -e`, and the test262 runner with grouped expected failures (done).
 4. Generators, promises and ES modules (done); async functions, async generators, `for await`, top-level `await` and `import()`, and typed arrays, `ArrayBuffer` and `DataView` with binary data in `js.api` (done).
-5. `js.node`, first set of modules (wave 1 done: CommonJS, `util`, `console`, `process`, the loop, `events`, `path`, `Buffer`, `fs`, `os`; wave 2: ES modules from files, the REPL), and the first milestone: `semver`, `minimist` and `marked` give the same output as Node.
+5. `js.node`, first set of modules (done in round 4: CommonJS and ES modules, the REPL, `util`, `console`, `process`, the loop, `events`, `path`, `Buffer`, `fs`, `os`, `assert`, text encoding), and the first milestone (reached): `semver`, `minimist` and `marked` give the same output as Node.
 6. The API suite (`tests/js/api/`) complete, and an adapter for one native engine prototyped against `js.api` before it is called stable.
 7. `webapi`: the WebIDL parser, templates, the HTML event loop and page scripts in the sandboxed engine process. This needs `sandbox` (ADR 0021) and style and layout invalidation after DOM mutations in `css` and `renderer`.
 8. Workers, `SharedArrayBuffer`, `Intl`, the remaining Node modules.
