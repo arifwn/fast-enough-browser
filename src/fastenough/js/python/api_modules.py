@@ -36,7 +36,13 @@ from .runtime.promises import (
 __all__ = ["compile_module", "create_json_module", "create_synthetic_module"]
 
 
-def _run(realm: Any, function: Callable[[], Any], steps: Any = None) -> Any:
+def _run(
+    realm: Any,
+    function: Callable[[], Any],
+    steps: Any = None,
+    progress: Any = None,
+    resource: str | None = None,
+) -> Any:
     """Run ``function``, or the driver call ``steps``, in a run of the realm's
     agent; what it throws comes out as a ``ThrownError``.
     """
@@ -49,7 +55,7 @@ def _run(realm: Any, function: Callable[[], Any], steps: Any = None) -> Any:
         steps = call()
     agent = realm.agent
     try:
-        return agent.run(steps, realm=realm)
+        return agent.run(steps, realm=realm, progress=progress, resource=resource)
     except JSThrow as thrown:
         raise agent.thrown_exception(realm, thrown.value, thrown.frames) from None
     except NotImplementedError as error:
@@ -64,7 +70,9 @@ def _as_throw(error: BaseException, realm: Any) -> JSThrow:
     if isinstance(error, errors.ThrowError):
         return JSThrow(_thrown_value(error, realm))
     if isinstance(error, errors.ThrownError):
-        return JSThrow(to_engine(error.value, realm.agent))
+        thrown = JSThrow(to_engine(error.value, realm.agent))
+        thrown.frames = error.frames or None
+        return thrown
     realm.agent.report_error(error)
     return JSThrow(make_error("Error", "Host function failed", realm))
 
@@ -122,7 +130,11 @@ class _Host(ModuleHost):
         try:
             found = hook(referrer.handle, specifier, attributes, host_defined, settle)
         except Exception as error:
-            if self.agent.is_stopping(error) or getattr(error, "from_engine", False):
+            if (
+                settled[0]  # it was ``finish`` that raised
+                or self.agent.is_stopping(error)
+                or getattr(error, "from_engine", False)
+            ):
                 raise
             settle(error)
             return
@@ -219,9 +231,11 @@ class _Module:
         record = self._record
         _run(record.realm, lambda: link(record))
 
-    def evaluate(self) -> ObjectHandle:
+    def evaluate(self, progress: Any = None) -> ObjectHandle:
         record = self._record
-        promise = _run(record.realm, None, evaluate_module(record))
+        promise = _run(
+            record.realm, None, evaluate_module(record), progress, record.url
+        )
         return ObjectHandle(promise, record.realm)
 
     @property
@@ -273,10 +287,14 @@ def create_synthetic_module(
     names = [to_code_units(name) for name in export_names]
 
     def steps(record: SyntheticModuleRecord) -> None:
-        def call() -> None:
+        # Not ``_call_host``, which would drop the frames of a script's error.
+        agent = record.realm.agent
+        try:
             evaluate(record.handle)
-
-        _call_host(record.realm, call, [])
+        except Exception as error:
+            if agent.is_stopping(error) or getattr(error, "from_engine", False):
+                raise
+            raise _as_throw(error, record.realm) from None
 
     record = SyntheticModuleRecord(
         realm, names, None if evaluate is None else steps, url, _Host(realm.agent)

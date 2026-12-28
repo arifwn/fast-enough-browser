@@ -32,7 +32,6 @@ from .namespace import ModuleNamespace
 from .promises import fulfill_promise, new_intrinsic_promise_capability, reject_promise
 
 __all__ = [
-    "ALL",
     "ALL_BUT_DEFAULT",
     "AMBIGUOUS",
     "NAMESPACE",
@@ -73,7 +72,6 @@ NAMESPACE = _Sentinel("namespace")
 ALL_BUT_DEFAULT = _Sentinel("all-but-default")
 #: The result of ``ResolveExport`` for conflicting ``export *``.
 AMBIGUOUS = _Sentinel("ambiguous")
-ALL = _Sentinel("all")
 
 
 @dataclass(frozen=True, slots=True)
@@ -444,9 +442,9 @@ class SourceExports(CyclicModuleRecord):
         star: ResolvedBinding | None = None
         for entry in self.star_exports:
             imported = self.loaded_modules[entry.request]
-            resolution = yield imported.resolve_export_steps(
-                name, resolve_set, circular
-            )
+            # Meeting a module again here is a diamond or a cycle of stars,
+            # which are not the "cycle" of an error message.
+            resolution = yield imported.resolve_export_steps(name, resolve_set, [])
             if resolution is AMBIGUOUS:
                 return AMBIGUOUS
             if resolution is not None:
@@ -646,7 +644,14 @@ def link(module: ModuleRecord) -> None:
         if not isinstance(found, CyclicModuleRecord):
             _link_other(found)
             return False
-        if found.status in ("linking", "linked", "evaluating-async", "evaluated"):
+        # "evaluating": linked from inside an evaluation, as require() does.
+        if found.status in (
+            "linking",
+            "linked",
+            "evaluating",
+            "evaluating-async",
+            "evaluated",
+        ):
             return False
         found.status = "linking"
         found.dfs_ancestor_index = index
@@ -796,6 +801,7 @@ def _inner_module_evaluation(
     agent = module.realm.agent
     frames: list[tuple[CyclicModuleRecord, int, Any]] = []
     index = 0
+    entered: set[CyclicModuleRecord] = set()
 
     def enter(found: CyclicModuleRecord) -> bool:
         nonlocal index
@@ -804,6 +810,15 @@ def _inner_module_evaluation(
                 raise found.evaluation_error
             return False
         if found.status == "evaluating":
+            if found not in entered:
+                # An Evaluate inside an Evaluate reached a module of the
+                # outer one (a require() cycle), which the spec never does.
+                raise throw_error(
+                    "Error",
+                    f"Cannot require the module {found.url}, which is being "
+                    "evaluated, in a cycle",
+                    found.realm,
+                )
             return False
         assert found.status == "linked"
         found.status = "evaluating"
@@ -812,6 +827,7 @@ def _inner_module_evaluation(
         frames.append((found, index, iter(found.requested_modules)))
         index += 1
         stack.append(found)
+        entered.add(found)
         return True
 
     enter(module)

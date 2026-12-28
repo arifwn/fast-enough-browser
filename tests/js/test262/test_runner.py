@@ -149,7 +149,6 @@ def test_outcomes(checkout, execution, outcome):
 @pytest.mark.parametrize(
     ("extra", "reason"),
     [
-        ("flags: [module]", "module"),
         ("features: [Temporal]", "feature Temporal"),
         ("features: [IsHTMLDDA]", "host IsHTMLDDA"),
         ("includes: [detachArrayBuffer.js]", "host detachArrayBuffer"),
@@ -265,3 +264,79 @@ def test_workers_run_in_the_zone_asked_for():
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     )
     assert out.stdout.split() == ["Asia/Kolkata", "19800"]
+
+
+def run_module_test(checkout, extra, body, **files):
+    from fastenough.js import get_engine
+    from fastenough.js.test262 import ApiExecutor
+
+    (checkout / "harness" / "doneprintHandle.js").write_text(
+        "function $DONE(e) { print(e ? 'Test262:AsyncTestFailure:' + e "
+        ": 'Test262:AsyncTestComplete'); }\n"
+    )
+    for name, text in files.items():
+        path = checkout / "test" / "language" / name.replace("_json", ".json")
+        path.with_suffix(path.suffix or ".js").write_text(text)
+    path = write(checkout, "m.js", f"flags: [module{extra[0]}]{extra[1]}", body)
+    (result,) = run_test(checkout, path, ApiExecutor(get_engine()))
+    return result
+
+
+def test_module_imports_fixtures_and_itself(checkout):
+    result = run_module_test(
+        checkout,
+        ("", ""),
+        "import {b} from './b_FIXTURE.js';\nimport * as self from './m.js';\n"
+        "export const a = 1;\nif (b !== 2 || self.a !== 1) throw new Error('bad');\n"
+        "if (this !== undefined) throw new Error('this');\n",
+        b_FIXTURE="export const b = 2;\n",
+    )
+    assert (result.outcome, result.message) == ("pass", "")
+
+
+def test_module_json_import(checkout):
+    result = run_module_test(
+        checkout,
+        ("", ""),
+        "import v from './d.json' with {type: 'json'};\n"
+        "if (v.a !== 1) throw new Error('bad');\n",
+        d_json='{"a": 1}',
+    )
+    assert (result.outcome, result.message) == ("pass", "")
+
+
+@pytest.mark.parametrize(
+    ("phase", "body", "outcome"),
+    [
+        ("parse", "export x;", "pass"),
+        ("resolution", "export x;", "fail"),
+        ("resolution", "import {zz} from './b_FIXTURE.js';", "pass"),
+        ("resolution", "import './c_FIXTURE.js';", "pass"),
+        ("runtime", "import {zz} from './b_FIXTURE.js';", "fail"),
+        ("runtime", "null.x;", "fail"),
+    ],
+)
+def test_module_negative_phases(checkout, phase, body, outcome):
+    result = run_module_test(
+        checkout,
+        ("", f"\nnegative:\n  phase: {phase}\n  type: SyntaxError"),
+        body + "\n",
+        b_FIXTURE="export const b = 2;\n",
+        c_FIXTURE="export x;\n",
+    )
+    assert result.outcome == outcome, result.message
+
+
+def test_module_async(checkout):
+    result = run_module_test(
+        checkout,
+        (", async", ""),
+        "Promise.resolve().then(() => $DONE());\n",
+    )
+    assert (result.outcome, result.message) == ("pass", "")
+
+
+@pytest.mark.parametrize("body", ["await 1;", "import('./x.js');"])
+def test_module_tests_of_wave_2_are_unsupported(checkout, body):
+    result = run_module_test(checkout, ("", ""), body + "\n")
+    assert result.outcome == "unsupported"

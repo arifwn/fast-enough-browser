@@ -83,6 +83,21 @@ def test_cycle(make_loader):
             "The requested module './b' contains conflicting star exports for name 'a'",
         ),
         (
+            "import {zz} from './b'",
+            {
+                "b": "export * from './c'; export * from './d'",
+                "c": "export * from './a'",
+                "d": "export * from './a'",
+                "a": "export let a",
+            },
+            "The requested module './b' does not provide an export named 'zz'",
+        ),
+        (
+            "import {zz} from './e'",
+            {"e": "export * from './f'", "f": "export * from './e'"},
+            "The requested module './e' does not provide an export named 'zz'",
+        ),
+        (
             "export {x} from './main'",
             {},
             "Detected cycle while resolving name 'x' in './main'",

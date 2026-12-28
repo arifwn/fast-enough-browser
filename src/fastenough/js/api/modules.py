@@ -9,9 +9,11 @@ a method: ``load``, then ``link``, then ``evaluate``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+
+from fastenough.utils.progress import ProgressEvent
 
 from .errors import ThrownError
 from .values import Object
@@ -76,10 +78,13 @@ class Module(Protocol):
         """
         ...
 
-    def evaluate(self) -> Object:
+    def evaluate(
+        self, progress: Callable[[ProgressEvent], object] | None = None
+    ) -> Object:
         """``Evaluate``: run the module and what it imports, and give the
         promise of that. A script error rejects the promise and is
         :attr:`error`; it is not raised. ``Terminated`` is raised.
+        ``progress`` is as for ``evaluate_script``.
         """
         ...
 

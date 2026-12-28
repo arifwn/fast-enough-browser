@@ -343,3 +343,98 @@ def test_limits_stop_evaluation():
     with pytest.raises(js.Terminated):
         module.evaluate()
     assert module.status == "evaluated"
+
+
+def require_from_synthetic(tmp_path, other):
+    """``main`` imports a built-in whose evaluation loads, links and evaluates
+    ``other.mjs``, as ``require()`` of an ES module does.
+    """
+    write(tmp_path, other_mjs=other)
+    loader = Loader(tmp_path)
+    seen = []
+
+    def evaluate(module):
+        required = loader.realm.compile_module(
+            loader.file(str(tmp_path / "other.mjs")), url=str(tmp_path / "other.mjs")
+        )
+        required.load()
+        required.link()
+        required.evaluate()
+        seen.append(required)
+
+    loader.modules["node:require"] = loader.realm.create_synthetic_module([], evaluate)
+    module = loader.main("import 'node:require'; log.push('main')")
+    loader.modules[str(tmp_path / "other.mjs")] = None
+    module.load()
+    module.link()
+    module.evaluate()
+    return loader, module, seen[0]
+
+
+def test_evaluating_a_module_from_a_synthetic_one(tmp_path):
+    loader, module, required = require_from_synthetic(tmp_path, "log.push('other')")
+    assert (module.error, required.error) == (None, None)
+    assert loader.log() == "other main"
+
+
+def test_requiring_a_module_that_is_being_evaluated(tmp_path):
+    write(tmp_path, a_mjs="import './other.mjs'")
+    loader = Loader(tmp_path)
+    seen = []
+
+    def evaluate(module):
+        required = loader.realm.compile_module(
+            "import './main.mjs'; log.push('other')",
+            url=str(tmp_path / "other.mjs"),
+        )
+        required.load()
+        required.link()
+        required.evaluate()
+        seen.append(required)
+
+    loader.modules["node:require"] = loader.realm.create_synthetic_module([], evaluate)
+    module = loader.main("import 'node:require'; log.push('main')")
+    module.load()
+    module.link()
+    module.evaluate()
+    (required,) = seen
+    assert (required.status, module.status) == ("evaluated", "evaluated")
+    assert "is being evaluated" in required.error.message
+    assert module.error is None
+    assert loader.log() == "main"
+
+
+def test_errors_of_an_imported_file_keep_their_frames(tmp_path):
+    write(tmp_path, a_mjs="1;\nexport x")
+    loader = Loader(tmp_path)
+    module = loader.main("import './a.mjs'")
+    module.load()
+    (frame,) = module.load_error.frames
+    assert frame.url.endswith("a.mjs")
+    assert frame.line == 2
+
+
+def test_errors_of_a_synthetic_module_keep_their_frames():
+    agent = js.get_engine().create_agent()
+    realm = agent.create_realm()
+
+    def evaluate(module):
+        realm.evaluate_script("1;\nnull.x", url="cjs.js")
+
+    builtin = realm.create_synthetic_module([], evaluate)
+    builtin.load()
+    builtin.link()
+    builtin.evaluate()
+    assert [(f.url, f.line) for f in builtin.error.frames] == [("cjs.js", 2)]
+
+
+def test_evaluation_reports_progress():
+    agent = js.get_engine().create_agent()
+    module = agent.create_realm().compile_module(
+        "for (let i = 0; i < 5000; i++) {}", url="slow.mjs"
+    )
+    module.load()
+    module.link()
+    events = []
+    module.evaluate(progress=events.append)
+    assert {(e.work, e.resource) for e in events} == {("script", "slow.mjs")}
