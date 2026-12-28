@@ -208,4 +208,8 @@ E('ERR_EVAL_ESM_CANNOT_PRINT', '%s');
 E('ERR_REQUIRE_ASYNC_MODULE', '%s');
 E('ERR_REQUIRE_CYCLE_MODULE', '%s');
 
+// js-node-crypto.
+E('ERR_CRYPTO_HASH_FINALIZED', 'Digest already called');
+E('ERR_CRYPTO_INVALID_DIGEST', 'Invalid digest: %s', TypeError);
+
 module.exports = { codes, E, describeReceived };
