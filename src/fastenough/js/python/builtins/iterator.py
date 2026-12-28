@@ -2,10 +2,11 @@
 ``sec-iterator.prototype``); ``%IteratorPrototype%`` itself is made in
 ``array.py``.
 
-The specification writes each helper as a generator. There are no JS
-generators yet, so an :class:`IteratorHelper` is a state machine: ``step`` is
-the body of the closure between two ``Yield``\\ s, and ``next`` and ``return``
-do what ``GeneratorResume`` and ``GeneratorResumeAbrupt`` do.
+The specification writes each helper as a generator. An
+:class:`IteratorHelper` is a state machine instead, written before the engine
+had JS generators and kept since no script can tell: ``step`` is the body of
+the closure between two ``Yield``\\ s, and ``next`` and ``return`` do what
+``GeneratorResume`` and ``GeneratorResumeAbrupt`` do.
 """
 
 from __future__ import annotations

@@ -142,43 +142,43 @@ Environment records, private names and the arguments objects are in `js.python.r
 
 **Static semantics** (declared names, Annex B candidates, whether a function needs `arguments`, whether a loop body can capture its environment) are computed once and cached on the node (`Node.info`). The tree is otherwise never written: the same tree runs in many realms (`engine.py` keeps a bounded cache of parsed scripts), and per-realm state such as template objects is in the `ScriptRecord`.
 
-**Not implemented yet.** Generators and async functions raise `NotImplementedError("generators")` and `("async functions")` when their function object would be made, and modules when compiled. Proper tail calls are not implemented, as in V8.
+**Not implemented yet.** Async functions, async arrows and async generators raise `NotImplementedError("async functions")` when their function object would be made, as do `for await` and a module with a top-level `await` when evaluated, and `import()` raises `NotImplementedError("modules")` (round 3's second wave). Proper tail calls are not implemented, as in V8.
 
-**test262** (commit `3bdf15a6`, scenarios, after round 2; a timeout counts as a failure). Every failure has a cause in `tests/js/conformance/test262_expected_failures.txt`: typed arrays, `ArrayBuffer` and `DataView` (5,368) and `Promise` (1,368) are not written yet, 900 tests need more than 20 million steps (the RegExp property escape tests match every code point), 34 need proper tail calls and 23 V8's `.caller` on sloppy functions. Unsupported are generators (14,381), async functions (2,456) and modules (443).
+**test262** (commit `3bdf15a6`, scenarios, after round 3's first wave; a timeout counts as a failure). Every failure has a cause in `tests/js/conformance/test262_expected_failures.txt`: typed arrays, `ArrayBuffer` and `DataView` (5,368) are not written yet, 900 tests need more than 20 million steps (the RegExp property escape tests match every code point), 34 need proper tail calls and 23 V8's `.caller` on sloppy functions. Unsupported are async functions, async generators, `for await` and top-level `await` (10,445) and `import()` (496). Round 2 passed 53,814.
 
 | Directory under `test/` | pass | fail | unsupported | skip |
 | --- | --- | --- | --- | --- |
-| `annexB` | 1224 | 0 | 5 | 124 |
-| `built-ins` | 26191 | 7467 | 856 | 13189 |
-| `language/arguments-object` | 228 | 2 | 230 | 0 |
+| `annexB` | 1228 | 0 | 1 | 124 |
+| `built-ins` | 28022 | 6171 | 322 | 13188 |
+| `language/arguments-object` | 338 | 2 | 120 | 0 |
 | `language/asi` | 204 | 0 | 0 | 0 |
 | `language/block-scope` | 287 | 0 | 0 | 0 |
-| `language/comments` | 78 | 0 | 2 | 1 |
-| `language/computed-property-names` | 86 | 0 | 10 | 0 |
+| `language/comments` | 79 | 0 | 2 | 0 |
+| `language/computed-property-names` | 96 | 0 | 0 | 0 |
 | `language/destructuring` | 31 | 2 | 4 | 0 |
 | `language/directive-prologue` | 62 | 0 | 0 | 0 |
-| `language/eval-code` | 306 | 0 | 144 | 4 |
-| `language/export` | 0 | 0 | 0 | 3 |
-| `language/expressions` | 12644 | 90 | 8011 | 818 |
+| `language/eval-code` | 358 | 0 | 96 | 0 |
+| `language/export` | 3 | 0 | 0 | 0 |
+| `language/expressions` | 15810 | 42 | 4953 | 758 |
 | `language/function-code` | 281 | 0 | 0 | 0 |
 | `language/future-reserved-words` | 85 | 0 | 0 | 0 |
 | `language/global-code` | 75 | 0 | 0 | 0 |
 | `language/identifier-resolution` | 22 | 0 | 0 | 0 |
 | `language/identifiers` | 535 | 0 | 0 | 0 |
-| `language/import` | 0 | 0 | 0 | 135 |
+| `language/import` | 15 | 0 | 1 | 119 |
 | `language/keywords` | 50 | 0 | 0 | 0 |
 | `language/line-terminators` | 82 | 0 | 0 | 0 |
 | `language/literals` | 1041 | 0 | 0 | 0 |
-| `language/module-code` | 2 | 2 | 0 | 600 |
+| `language/module-code` | 352 | 0 | 247 | 5 |
 | `language/punctuators` | 22 | 0 | 0 | 0 |
-| `language/reserved-words` | 52 | 0 | 0 | 1 |
-| `language/rest-parameters` | 34 | 0 | 8 | 0 |
+| `language/reserved-words` | 53 | 0 | 0 | 0 |
+| `language/rest-parameters` | 36 | 0 | 6 | 0 |
 | `language/source-text` | 2 | 0 | 0 | 0 |
 | `language/statementList` | 160 | 0 | 0 | 0 |
-| `language/statements` | 9685 | 130 | 8010 | 409 |
+| `language/statements` | 12536 | 108 | 5189 | 401 |
 | `language/types` | 211 | 0 | 0 | 0 |
 | `language/white-space` | 134 | 0 | 0 | 0 |
-| `all` | 53814 | 7693 | 17280 | 15284 |
+| `all` | 62210 | 6325 | 10941 | 14595 |
 
 ## Generators
 
@@ -307,7 +307,7 @@ ES2025 modules, with import attributes and JSON modules. Top-level `await` and `
 
 **Evaluation** is `InnerModuleEvaluation` with the spec's fields for asynchronous evaluation (`[[AsyncEvaluationOrder]]`, `[[PendingAsyncDependencies]]`, `[[AsyncParentModules]]`, `[[CycleRoot]]`), and the steps that need no `await`. Wave 2 adds `ExecuteAsyncModule` and its callbacks where `_inner_module_evaluation` now raises, `execute_module` for a module with `await`, and `import()`, which needs a promise from `load_requested_modules`. An `Evaluate` run from inside another (a host's synthetic module doing what `require()` of an ES module does) gets a JS `Error` if it reaches a module the outer one is still evaluating. A `NotImplementedError` or a termination is not a rejection: the modules on the stack are left failed with an `Error`.
 
-**The API** (`js.api.modules`, [api.md](../api.md#fastenoughjs)). `compile_module`, `create_json_module` and `create_synthetic_module` give a `Module`; `load`, `link` and `evaluate` are separate steps. The evaluation promise has no host API yet, so `status`, `error` and `load_error` tell how it went. A rejection nobody handles reaches `promise_rejection_tracker` as any other does. The host resolves with `load_imported_module(referrer, specifier, attributes, host_value, finish)` (`js/api/hooks.py`). For `js.node` (ADR 0042): its built-in modules are synthetic modules whose exports it may set again later, a CommonJS file imported with `import` is a synthetic module whose evaluation runs the file and sets `default` and the names its scan found, `.json` is `create_json_module`, ES files are `compile_module`, `import.meta.url`, `dirname` and `filename` come from `get_import_meta_properties`, and `require()` of an ES module is `load`, `link` and `evaluate` in one go with a hook that finishes at once.
+**The API** (`js.api.modules`, [api.md](../api.md#fastenoughjs)). `compile_module`, `create_json_module` and `create_synthetic_module` give a `Module`; `load`, `link` and `evaluate` are separate steps. `realm.promise_state` and `promise_result` read the promises `load` and `evaluate` give, and `status`, `error` and `load_error` tell how it went too. A rejection nobody handles reaches `promise_rejection_tracker` as any other does. The host resolves with `load_imported_module(referrer, specifier, attributes, host_value, finish)` (`js/api/hooks.py`). For `js.node` (ADR 0042): its built-in modules are synthetic modules whose exports it may set again later, a CommonJS file imported with `import` is a synthetic module whose evaluation runs the file and sets `default` and the names its scan found, `.json` is `create_json_module`, ES files are `compile_module`, `import.meta.url`, `dirname` and `filename` come from `get_import_meta_properties`, and `require()` of an ES module is `load`, `link` and `evaluate` in one go with a hook that finishes at once.
 
 ## Security rules
 
@@ -344,7 +344,7 @@ A global match, replace or split calls `exec` once for each result, so the step 
 
 ### Iterator helpers
 
-The specification's helpers are generators. Until the engine has JS generators, an `IteratorHelper` is a state machine (`suspended-start`, `suspended-yield`, `executing`, `completed`) whose step function is the closure's body between two yields. A termination completes the helper, so that it is not left running.
+The specification's helpers are generators. An `IteratorHelper` is a state machine (`suspended-start`, `suspended-yield`, `executing`, `completed`) whose step function is the closure's body between two yields. It was written before the engine had JS generators, and it stays since no script can tell. A termination completes the helper, so that it is not left running.
 
 ### Known gaps
 
@@ -464,11 +464,13 @@ print(realm.evaluate_script("[1, 2, 3].map(x => x * 2).join(',')"))  # 2,4,6
 
 Round 2 (2026-12-28) adds evaluation. Scripts run: `realm.evaluate_script`, `eval`, `Function()` and `python -m fastenough.js`, with every ES2025 built-in except `Promise`, typed arrays, `ArrayBuffer`, `DataView` and `Intl`. Generators, async functions and modules raise `NotImplementedError`. test262 passes 53,814 scenarios of `test/language`, `test/built-ins` and `test/annexB` (table under "Evaluation"), and every failure is listed with its cause.
 
+Round 3's first wave (2026-12-28) adds generators, promises with the host's job queue, and ES modules (source text, JSON and synthetic modules, loaded, linked and evaluated through `js.api`). test262 passes 62,210 scenarios; what is left needs async functions and `import()` (the second wave) or typed arrays.
+
 - `js.python.parser`: the lexer and parser for ES2025 and Annex B, with early errors. It passes every test262 `test/language/` file it parses (23,262 at `3bdf15a6`) and test262-parser-tests apart from its grouped expected failures.
 - `js.python.regexp`: the regular expression engine, compared with Node 26.15.0 on 8,322 `exec` cases, behind the `RegExp` built-in.
 - `js.python.interpreter`: the driver loop and the evaluation of the AST on it (`tools/bench_js_eval.py`: a function call costs about 14 us, a loop turn of `s += i * 2` about 4 us on CPython 3.15).
 - `js.python.runtime` and `js.python.builtins`: the object model, the abstract operations, realms, environments, `Proxy`, and the built-ins.
-- `js.api`: values, errors with stack frames, limits, the host hooks as data, the engine protocols and discovery. `compile_module` raises `NotImplementedError`.
+- `js.api`: values, errors with stack frames, limits, the host hooks as data, the engine protocols and discovery, promises seen from the host (`create_promise`, `promise_state`, `promise_result`), and modules (`compile_module`, `create_json_module`, `create_synthetic_module`, the load hook).
 - `js.test262`: the runner, for any engine of `js.api`.
 
 ## Roadmap
@@ -476,7 +478,7 @@ Round 2 (2026-12-28) adds evaluation. Scripts run: `realm.evaluate_script`, `eva
 1. ADRs 0040, 0041 and 0042 (accepted).
 2. Lexer and parser with ESTree-shaped nodes, tested against test262-parser-tests (done).
 3. The driver loop, object model and core built-ins, a first `js.api` (done); evaluation of the AST, the ES2025 built-ins without promises and typed arrays, `python -m fastenough.js -e`, and the test262 runner with grouped expected failures (done).
-4. Generators, async functions, promises, ES modules (next; the microtask queue is done).
+4. Generators, promises and ES modules (done); async functions, async generators, `for await`, top-level `await` and `import()` (next).
 5. `js.node`, first set of modules, and the first milestone: `semver`, `minimist` and `marked` give the same output as Node.
 6. The API suite (`tests/js/api/`) complete, and an adapter for one native engine prototyped against `js.api` before it is called stable.
 7. `webapi`: the WebIDL parser, templates, the HTML event loop and page scripts in the sandboxed engine process. This needs `sandbox` (ADR 0021) and style and layout invalidation after DOM mutations in `css` and `renderer`.

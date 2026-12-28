@@ -214,8 +214,8 @@ nox -s tests-3.11                        # one session (planned)
 
 The whole suite takes about 25 minutes on one core, almost all of it in the few hundred tests marked `slow`, so it is not run after every change:
 
-- **During work and before a change is done:** the test files of the code you changed (slow ones included), `pytest -m "not slow"`, `ruff check .` and `ruff format --check .`.
-- **At checkpoints** (reviewing a commit or a batch of them, before a push): the whole suite, `pytest -n auto`. Scaling tests assert wall-clock limits, and parallel workers slow each other down, so rerun a timing failure alone (`pytest --lf`) before treating it as a bug.
+- **During work, before a change is done and when commits are reviewed:** the tests of the module you changed (slow ones included), the tests of every module that imports it (ADR 0003's allowed-dependency table), the four package-wide files (`tests/test_dependencies.py`, `tests/test_public_api.py`, `tests/test_readme.py`, `tests/test_package.py`), `ruff check .` and `ruff format --check .`. A self-contained module such as `js` needs nothing more; its engine changes also get the full test262 run. A change to shared code (`utils`, `pyproject.toml`, a `conftest.py`) or to several modules adds `pytest -m "not slow"`.
+- **Before a usability test of the browser:** the whole suite, `pytest -n auto`. Scaling tests assert wall-clock limits, and parallel workers slow each other down, so rerun a timing failure alone (`pytest --lf`) before treating it as a bug.
 - **When a release is cut:** the whole suite on each supported Python version, one process at a time (`CONTRIBUTING.md`, "Releasing").
 
 A new test that takes about a second or more gets `@pytest.mark.slow`; `pytest --durations=20` shows the slowest ones.
