@@ -285,6 +285,28 @@ class Agent:
         """The exception that stands for an uncaught throw of ``value``."""
         return JSThrow(value)
 
+    # The host's part of promises (``sec-jobcallback-records``,
+    # ``sec-host-promise-rejection-tracker``). These are the specification's
+    # defaults; an embedder's agent overrides them.
+
+    def make_job_callback(self, callback: Any) -> Any:
+        """``HostMakeJobCallback``: the ``[[HostDefined]]`` of a JobCallback."""
+        return None
+
+    def call_job_callback(
+        self, host_defined: Any, callback: Any, this: Any, args: list[Any]
+    ) -> Generator[Any, Any, Any]:
+        """``HostCallJobCallback``."""
+        # Imported here: the runtime modules import each other in a cycle.
+        from fastenough.js.python.runtime import operations
+
+        return operations.call(callback, this, args)
+
+    def track_promise_rejection(self, promise: Any, operation: str) -> None:
+        """``HostPromiseRejectionTracker``; ``operation`` is ``"reject"`` or
+        ``"handle"``.
+        """
+
     # Jobs
 
     def enqueue_job(self, job: Job, realm: Any) -> None:
