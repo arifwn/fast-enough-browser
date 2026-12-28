@@ -108,14 +108,3 @@ def test_a_failed_declaration_check_declares_nothing(run):
 )
 def test_block_functions(run, source, expected):
     assert run(source) == expected
-
-
-@pytest.mark.parametrize(
-    "source",
-    [
-        "import('a')",
-    ],
-)
-def test_import_is_not_supported(run, source):
-    with pytest.raises(NotImplementedError):
-        run(source)

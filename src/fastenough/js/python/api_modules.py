@@ -12,7 +12,7 @@ from fastenough.js.api.modules import ModuleRequest
 from fastenough.js.api.strings import from_code_units, to_code_units
 from fastenough.js.api.values import Undefined
 
-from .engine import ObjectHandle, _call_host, _thrown_value, to_engine
+from .engine import ObjectHandle, _call_host, _HostRealm, _thrown_value, to_engine
 from .interpreter.modules import parse_json_module, parse_source_text_module
 from .parser import JSSyntaxError
 from .runtime.completion import JSThrow
@@ -21,6 +21,7 @@ from .runtime.errors import make_error
 from .runtime.modules import (
     CyclicModuleRecord,
     ModuleHost,
+    ScriptReferrer,
     SyntheticModuleRecord,
     evaluate_module,
     get_module_namespace,
@@ -101,6 +102,8 @@ class _Host(ModuleHost):
             super().load(referrer, request, host_defined, finish)
             return
         realm = referrer.realm
+        if referrer.handle is None:  # a script or the realm, for ``import()``
+            referrer.handle = _Script(referrer)
         settled = [False]
 
         def settle(result: Any) -> None:
@@ -159,6 +162,35 @@ class _Host(ModuleHost):
 
         if properties is not None or finalize is not None:
             _call_host(realm, fill, [])
+
+
+class _Script:
+    """``js.api.Script``: handles of one script are equal."""
+
+    def __init__(self, referrer: ScriptReferrer) -> None:
+        self._referrer = referrer
+
+    def __repr__(self) -> str:
+        return f"<js.Script {self.url}>"
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, _Script):
+            return NotImplemented
+        return self._key() == other._key()
+
+    def __hash__(self) -> int:
+        return hash(self._key())
+
+    def _key(self) -> tuple[int, int]:
+        return id(self._referrer.record), id(self._referrer.realm)
+
+    @property
+    def url(self) -> str | None:
+        return self._referrer.url
+
+    @property
+    def realm(self) -> _HostRealm:
+        return _HostRealm(self._referrer.realm)
 
 
 class _Module:

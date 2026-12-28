@@ -11,14 +11,17 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from fastenough.utils.progress import ProgressEvent
 
 from .errors import ThrownError
 from .values import Object
 
-__all__ = ["Module", "ModuleRequest"]
+if TYPE_CHECKING:
+    from .engine import Realm
+
+__all__ = ["Module", "ModuleRequest", "Script"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +32,27 @@ class ModuleRequest:
 
     specifier: str
     attributes: Mapping[str, str] = field(default_factory=dict)
+
+
+class Script(Protocol):
+    """The referrer of an ``import()`` that is not in module code, as the load
+    hook gets it: a script (from ``evaluate_script``, or the script that called
+    ``eval``) or, with a ``url`` of ``None``, a realm with no script or module
+    running (an ``import()`` in a job that the host queued). Handles
+    of one script are equal and hash alike.
+    """
+
+    @property
+    def url(self) -> str | None:
+        """What ``evaluate_script`` was given, to resolve the specifier
+        against.
+        """
+        ...
+
+    @property
+    def realm(self) -> Realm:
+        """The realm to make the module in."""
+        ...
 
 
 class Module(Protocol):

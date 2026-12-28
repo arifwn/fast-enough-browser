@@ -25,7 +25,7 @@ from .api.errors import (
 )
 from .api.hooks import HostHooks
 from .api.limits import Limits
-from .api.modules import Module, ModuleRequest
+from .api.modules import Module, ModuleRequest, Script
 from .api.values import BigInt, Null, Object, Symbol, Undefined
 
 __all__ = [
@@ -43,6 +43,7 @@ __all__ = [
     "RangeError",
     "Realm",
     "ReferenceError",
+    "Script",
     "StackFrame",
     "Symbol",
     "SyntaxError",
