@@ -1,0 +1,1054 @@
+{
+  "encoderMeta": {
+    "encoding": "utf-8",
+    "tag": "TextEncoder",
+    "length": 0
+  },
+  "encodeCases": [
+    [],
+    [
+      110,
+      117,
+      108,
+      108
+    ],
+    [],
+    [
+      104,
+      101,
+      108,
+      108,
+      111
+    ],
+    [
+      49,
+      50,
+      51
+    ],
+    [
+      116,
+      114,
+      117,
+      101
+    ],
+    [
+      99,
+      97,
+      102,
+      195,
+      169,
+      32,
+      226,
+      130,
+      172,
+      32,
+      240,
+      159,
+      152,
+      128
+    ],
+    [
+      97,
+      239,
+      191,
+      189,
+      98,
+      239,
+      191,
+      189,
+      99
+    ],
+    [
+      240,
+      159,
+      152,
+      128
+    ],
+    [
+      239,
+      191,
+      189,
+      239,
+      191,
+      189
+    ]
+  ],
+  "encodeIntoCases": [
+    {
+      "src": [
+        97,
+        98,
+        99
+      ],
+      "total": 5,
+      "off": 0,
+      "len": 5,
+      "res": {
+        "read": 3,
+        "written": 3
+      },
+      "buf": [
+        97,
+        98,
+        99,
+        0,
+        0
+      ]
+    },
+    {
+      "src": [
+        97,
+        98,
+        99
+      ],
+      "total": 2,
+      "off": 0,
+      "len": 2,
+      "res": {
+        "read": 2,
+        "written": 2
+      },
+      "buf": [
+        97,
+        98
+      ]
+    },
+    {
+      "src": [
+        55357,
+        56832,
+        97,
+        98
+      ],
+      "total": 3,
+      "off": 0,
+      "len": 3,
+      "res": {
+        "read": 0,
+        "written": 0
+      },
+      "buf": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "src": [
+        55357,
+        56832,
+        97,
+        98
+      ],
+      "total": 4,
+      "off": 0,
+      "len": 4,
+      "res": {
+        "read": 2,
+        "written": 4
+      },
+      "buf": [
+        240,
+        159,
+        152,
+        128
+      ]
+    },
+    {
+      "src": [
+        55357,
+        56832,
+        97,
+        98
+      ],
+      "total": 6,
+      "off": 0,
+      "len": 6,
+      "res": {
+        "read": 4,
+        "written": 6
+      },
+      "buf": [
+        240,
+        159,
+        152,
+        128,
+        97,
+        98
+      ]
+    },
+    {
+      "src": [
+        97,
+        8364,
+        98
+      ],
+      "total": 3,
+      "off": 0,
+      "len": 3,
+      "res": {
+        "read": 1,
+        "written": 1
+      },
+      "buf": [
+        97,
+        0,
+        0
+      ]
+    },
+    {
+      "src": [
+        97,
+        8364,
+        98
+      ],
+      "total": 4,
+      "off": 0,
+      "len": 4,
+      "res": {
+        "read": 2,
+        "written": 4
+      },
+      "buf": [
+        97,
+        226,
+        130,
+        172
+      ]
+    },
+    {
+      "src": [
+        55296,
+        97
+      ],
+      "total": 2,
+      "off": 0,
+      "len": 2,
+      "res": {
+        "read": 0,
+        "written": 0
+      },
+      "buf": [
+        0,
+        0
+      ]
+    },
+    {
+      "src": [
+        55296,
+        97
+      ],
+      "total": 3,
+      "off": 0,
+      "len": 3,
+      "res": {
+        "read": 1,
+        "written": 3
+      },
+      "buf": [
+        239,
+        191,
+        189
+      ]
+    },
+    {
+      "src": [
+        55296,
+        97
+      ],
+      "total": 10,
+      "off": 0,
+      "len": 10,
+      "res": {
+        "read": 2,
+        "written": 4
+      },
+      "buf": [
+        239,
+        191,
+        189,
+        97,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "src": [
+        97,
+        98,
+        99,
+        100,
+        101
+      ],
+      "total": 10,
+      "off": 3,
+      "len": 4,
+      "res": {
+        "read": 4,
+        "written": 4
+      },
+      "buf": [
+        0,
+        0,
+        0,
+        97,
+        98,
+        99,
+        100,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "src": [],
+      "total": 0,
+      "off": 0,
+      "len": 0,
+      "res": {
+        "read": 0,
+        "written": 0
+      },
+      "buf": []
+    },
+    {
+      "src": [
+        97,
+        98,
+        99
+      ],
+      "total": 0,
+      "off": 0,
+      "len": 0,
+      "res": {
+        "read": 0,
+        "written": 0
+      },
+      "buf": []
+    }
+  ],
+  "labels": [
+    [
+      null,
+      "utf-8"
+    ],
+    [
+      "utf-8",
+      "utf-8"
+    ],
+    [
+      "UTF8",
+      "utf-8"
+    ],
+    [
+      "  utf-8\t\n",
+      "utf-8"
+    ],
+    [
+      "latin1",
+      "windows-1252"
+    ],
+    [
+      "ascii",
+      "windows-1252"
+    ],
+    [
+      "iso-8859-1",
+      "windows-1252"
+    ],
+    [
+      "windows-1252",
+      "windows-1252"
+    ],
+    [
+      "utf-16",
+      "utf-16le"
+    ],
+    [
+      "utf-16le",
+      "utf-16le"
+    ],
+    [
+      "utf-16be",
+      "utf-16be"
+    ],
+    [
+      "ucs-2",
+      "utf-16le"
+    ],
+    [
+      "ibm866",
+      "ibm866"
+    ],
+    [
+      "iso-8859-2",
+      "iso-8859-2"
+    ],
+    [
+      "iso-8859-3",
+      "iso-8859-3"
+    ],
+    [
+      "iso-8859-4",
+      "iso-8859-4"
+    ],
+    [
+      "iso-8859-5",
+      "iso-8859-5"
+    ],
+    [
+      "iso-8859-6",
+      "iso-8859-6"
+    ],
+    [
+      "iso-8859-7",
+      "iso-8859-7"
+    ],
+    [
+      "iso-8859-8",
+      "iso-8859-8"
+    ],
+    [
+      "iso-8859-8-i",
+      "iso-8859-8-i"
+    ],
+    [
+      "iso-8859-10",
+      "iso-8859-10"
+    ],
+    [
+      "iso-8859-13",
+      "iso-8859-13"
+    ],
+    [
+      "iso-8859-14",
+      "iso-8859-14"
+    ],
+    [
+      "iso-8859-15",
+      "iso-8859-15"
+    ],
+    [
+      "iso-8859-16",
+      "iso-8859-16"
+    ],
+    [
+      "koi8-r",
+      "koi8-r"
+    ],
+    [
+      "koi8-u",
+      "koi8-u"
+    ],
+    [
+      "macintosh",
+      "macintosh"
+    ],
+    [
+      "windows-874",
+      "windows-874"
+    ],
+    [
+      "windows-1250",
+      "windows-1250"
+    ],
+    [
+      "windows-1251",
+      "windows-1251"
+    ],
+    [
+      "windows-1253",
+      "windows-1253"
+    ],
+    [
+      "windows-1254",
+      "windows-1254"
+    ],
+    [
+      "windows-1255",
+      "windows-1255"
+    ],
+    [
+      "windows-1256",
+      "windows-1256"
+    ],
+    [
+      "windows-1257",
+      "windows-1257"
+    ],
+    [
+      "windows-1258",
+      "windows-1258"
+    ],
+    [
+      "x-mac-cyrillic",
+      "x-mac-cyrillic"
+    ],
+    [
+      "gbk",
+      "gbk"
+    ],
+    [
+      "gb18030",
+      "gb18030"
+    ],
+    [
+      "big5",
+      "big5"
+    ],
+    [
+      "shift_jis",
+      "shift_jis"
+    ],
+    [
+      "euc-jp",
+      "euc-jp"
+    ],
+    [
+      "euc-kr",
+      "euc-kr"
+    ],
+    [
+      "iso-2022-jp",
+      "iso-2022-jp"
+    ],
+    [
+      "x-user-defined",
+      "x-user-defined"
+    ]
+  ],
+  "decodeCases": [
+    {
+      "enc": "utf-8",
+      "opts": {},
+      "bytes": [
+        97,
+        195,
+        169,
+        226,
+        130,
+        172,
+        240,
+        159,
+        152,
+        128
+      ],
+      "units": [
+        97,
+        233,
+        8364,
+        55357,
+        56832
+      ]
+    },
+    {
+      "enc": "utf-8",
+      "opts": {},
+      "bytes": [
+        239,
+        187,
+        191,
+        104,
+        105
+      ],
+      "units": [
+        104,
+        105
+      ]
+    },
+    {
+      "enc": "utf-8",
+      "opts": {
+        "ignoreBOM": true
+      },
+      "bytes": [
+        239,
+        187,
+        191,
+        104,
+        105
+      ],
+      "units": [
+        65279,
+        104,
+        105
+      ]
+    },
+    {
+      "enc": "utf-8",
+      "opts": {},
+      "bytes": [
+        255,
+        254,
+        65
+      ],
+      "units": [
+        65533,
+        65533,
+        65
+      ]
+    },
+    {
+      "enc": "utf-8",
+      "opts": {},
+      "bytes": [
+        226,
+        130
+      ],
+      "units": [
+        65533
+      ]
+    },
+    {
+      "enc": "utf-16le",
+      "opts": {},
+      "bytes": [
+        97,
+        0,
+        61,
+        216,
+        0,
+        222,
+        98,
+        0
+      ],
+      "units": [
+        97,
+        55357,
+        56832,
+        98
+      ]
+    },
+    {
+      "enc": "utf-16le",
+      "opts": {},
+      "bytes": [
+        255,
+        254,
+        97,
+        0
+      ],
+      "units": [
+        97
+      ]
+    },
+    {
+      "enc": "utf-16le",
+      "opts": {
+        "ignoreBOM": true
+      },
+      "bytes": [
+        255,
+        254,
+        97,
+        0
+      ],
+      "units": [
+        65279,
+        97
+      ]
+    },
+    {
+      "enc": "utf-16le",
+      "opts": {},
+      "bytes": [
+        0,
+        216
+      ],
+      "units": [
+        65533
+      ]
+    },
+    {
+      "enc": "utf-16le",
+      "opts": {},
+      "bytes": [
+        0,
+        220
+      ],
+      "units": [
+        65533
+      ]
+    },
+    {
+      "enc": "utf-16le",
+      "opts": {},
+      "bytes": [
+        97
+      ],
+      "units": [
+        65533
+      ]
+    },
+    {
+      "enc": "utf-16le",
+      "opts": {},
+      "bytes": [
+        0,
+        216,
+        97
+      ],
+      "units": [
+        65533
+      ]
+    },
+    {
+      "enc": "utf-16be",
+      "opts": {},
+      "bytes": [
+        254,
+        255,
+        0,
+        97
+      ],
+      "units": [
+        97
+      ]
+    },
+    {
+      "enc": "utf-16be",
+      "opts": {
+        "ignoreBOM": true
+      },
+      "bytes": [
+        254,
+        255,
+        0,
+        97
+      ],
+      "units": [
+        65279,
+        97
+      ]
+    },
+    {
+      "enc": "utf-16be",
+      "opts": {},
+      "bytes": [
+        0,
+        97,
+        216,
+        61,
+        222,
+        0
+      ],
+      "units": [
+        97,
+        55357,
+        56832
+      ]
+    },
+    {
+      "enc": "utf-16be",
+      "opts": {},
+      "bytes": [
+        216,
+        0
+      ],
+      "units": [
+        65533
+      ]
+    },
+    {
+      "enc": "windows-1252",
+      "opts": {},
+      "bytes": [
+        65,
+        128,
+        129,
+        153,
+        233,
+        255
+      ],
+      "units": [
+        65,
+        8364,
+        129,
+        8482,
+        233,
+        255
+      ]
+    },
+    {
+      "enc": "koi8-u",
+      "opts": {},
+      "bytes": [
+        128,
+        164,
+        180,
+        166,
+        182,
+        255
+      ],
+      "units": [
+        9472,
+        1108,
+        1028,
+        1110,
+        1030,
+        1066
+      ]
+    },
+    {
+      "enc": "windows-874",
+      "opts": {},
+      "bytes": [
+        128,
+        161,
+        219,
+        223
+      ],
+      "units": [
+        8364,
+        3585,
+        65533,
+        3647
+      ]
+    },
+    {
+      "enc": "gb18030",
+      "opts": {},
+      "bytes": [
+        128,
+        214,
+        208,
+        206,
+        196
+      ],
+      "units": [
+        8364,
+        20013,
+        25991
+      ]
+    },
+    {
+      "enc": "shift_jis",
+      "opts": {},
+      "bytes": [
+        130,
+        160,
+        129,
+        64
+      ],
+      "units": [
+        12354,
+        12288
+      ]
+    },
+    {
+      "enc": "euc-jp",
+      "opts": {},
+      "bytes": [
+        164,
+        162,
+        97
+      ],
+      "units": [
+        12354,
+        97
+      ]
+    },
+    {
+      "enc": "euc-kr",
+      "opts": {},
+      "bytes": [
+        176,
+        161,
+        97
+      ],
+      "units": [
+        44032,
+        97
+      ]
+    },
+    {
+      "enc": "big5",
+      "opts": {},
+      "bytes": [
+        164,
+        64,
+        97
+      ],
+      "units": [
+        19968,
+        97
+      ]
+    },
+    {
+      "enc": "x-user-defined",
+      "opts": {},
+      "bytes": [
+        65,
+        128,
+        255
+      ],
+      "units": [
+        65,
+        63360,
+        63487
+      ]
+    }
+  ],
+  "streamCases": {
+    "utf8BomSplit": [
+      [],
+      [],
+      [],
+      [
+        55357,
+        56832,
+        65279,
+        97
+      ],
+      [],
+      [
+        98
+      ]
+    ],
+    "utf8PartialBomAbort": [
+      [],
+      [
+        65533,
+        97
+      ]
+    ],
+    "utf16leStream": [
+      [],
+      [],
+      [],
+      [
+        55357,
+        56832
+      ],
+      []
+    ],
+    "utf16leHighThenAscii": [
+      [],
+      [
+        65533,
+        97
+      ],
+      []
+    ]
+  },
+  "errors": {
+    "teNoNew": {
+      "err": true,
+      "name": "TypeError",
+      "code": null,
+      "message": "Class constructor TextEncoder cannot be invoked without 'new'"
+    },
+    "teEncodeThis": {
+      "err": true,
+      "name": "TypeError",
+      "code": null,
+      "message": "Receiver must be an instance of class TextEncoder"
+    },
+    "teEncodeIntoSrcNum": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"src\" argument must be of type string. Received type number (123)"
+    },
+    "teEncodeIntoDestArr": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"dest\" argument must be an instance of Uint8Array. Received an instance of Array"
+    },
+    "teEncodeIntoDestAb": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"dest\" argument must be an instance of Uint8Array. Received an instance of ArrayBuffer"
+    },
+    "teEncodeIntoDestDv": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"dest\" argument must be an instance of Uint8Array. Received an instance of DataView"
+    },
+    "tdNoNew": {
+      "err": true,
+      "name": "TypeError",
+      "code": null,
+      "message": "Class constructor TextDecoder cannot be invoked without 'new'"
+    },
+    "tdBadLabel": {
+      "err": true,
+      "name": "RangeError",
+      "code": "ERR_ENCODING_NOT_SUPPORTED",
+      "message": "The \"nope-encoding\" encoding is not supported"
+    },
+    "tdReplacement": {
+      "err": true,
+      "name": "RangeError",
+      "code": "ERR_ENCODING_NOT_SUPPORTED",
+      "message": "The \"replacement\" encoding is not supported"
+    },
+    "tdHz": {
+      "err": true,
+      "name": "RangeError",
+      "code": "ERR_ENCODING_NOT_SUPPORTED",
+      "message": "The \"replacement\" encoding is not supported"
+    },
+    "tdBadOpts": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"options\" argument must be of type object. Received type number (123)"
+    },
+    "tdBadDecodeOpts": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"options\" argument must be of type object. Received type string ('abc')"
+    },
+    "tdBadInput": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_ARG_TYPE",
+      "message": "The \"list\" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView."
+    },
+    "tdDecodeThis": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_INVALID_THIS",
+      "message": "Value of \"this\" must be of type TextDecoder"
+    },
+    "tdFatalUtf8": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_ENCODING_INVALID_ENCODED_DATA",
+      "message": "The encoded data was not valid for encoding utf-8"
+    },
+    "tdFatalUtf8Trunc": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_ENCODING_INVALID_ENCODED_DATA",
+      "message": "The encoded data was not valid for encoding utf-8"
+    },
+    "tdFatalUtf16Lone": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_ENCODING_INVALID_ENCODED_DATA",
+      "message": "The encoded data was not valid for encoding utf-16le"
+    },
+    "tdFatalUtf16Odd": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_ENCODING_INVALID_ENCODED_DATA",
+      "message": "The encoded data was not valid for encoding utf-16be"
+    },
+    "tdFatalSingleByte": {
+      "err": true,
+      "name": "TypeError",
+      "code": "ERR_ENCODING_INVALID_ENCODED_DATA",
+      "message": "The encoded data was not valid for encoding iso-8859-3"
+    }
+  }
+}

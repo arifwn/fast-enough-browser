@@ -98,6 +98,9 @@ const lazyGlobals = [
   ['Buffer', 'buffer', 'Buffer'],
   ['atob', 'buffer', 'atob'],
   ['btoa', 'buffer', 'btoa'],
+  // js-node-repl: TextEncoder, TextDecoder.
+  ['TextEncoder', 'internal/encoding', 'TextEncoder'],
+  ['TextDecoder', 'internal/encoding', 'TextDecoder'],
 ];
 
 for (const [name, builtin, key] of lazyGlobals) {

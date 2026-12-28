@@ -181,4 +181,10 @@ E('ERR_FS_EISDIR', (syscall, path) =>
   `Path is a directory: ${syscall} returned EISDIR (is a directory) ${path}`
 );
 
+// js-node-repl.
+E('ERR_ENCODING_NOT_SUPPORTED', 'The "%s" encoding is not supported', RangeError);
+E('ERR_ENCODING_INVALID_ENCODED_DATA',
+  'The encoded data was not valid for encoding %s', TypeError);
+E('ERR_INVALID_THIS', 'Value of "this" must be of type %s', TypeError);
+
 module.exports = { codes, E, describeReceived };
