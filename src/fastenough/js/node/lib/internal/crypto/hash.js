@@ -19,6 +19,8 @@ const BufferFrom = Buffer.from;
 const { apply: ReflectApply } = Reflect;
 const { toString: BufferToString } = Buffer.prototype;
 const SymbolCtor = Symbol;
+const ErrorCtor = Error;
+const ArrayBufferCtor = ArrayBuffer;
 
 const kHandle = SymbolCtor('kHandle');
 const kFinalized = SymbolCtor('kFinalized');
@@ -73,7 +75,7 @@ function xofLength(name) {
 function findDigest(algorithm) {
   const name = binding.resolve(algorithm);
   if (name === '') throw unsupported();
-  if (name === undefined) throw new Error('Digest method not supported');
+  if (name === undefined) throw new ErrorCtor('Digest method not supported');
   return name;
 }
 
@@ -161,7 +163,7 @@ function newHmac(object, algorithm, key, options) {
   }
   if (name === 'shake_128' || name === 'shake_256') {
     // What Node says: OpenSSL has no HMAC over an XOF and gives no reason.
-    throw new Error('error:00000000:lib(0)::reason(0)');
+    throw new ErrorCtor('error:00000000:lib(0)::reason(0)');
   }
   object[kHandle] = binding.createHmac(name, bytes);
   object[kFinalized] = false;
@@ -182,7 +184,7 @@ Hmac.prototype.update = update;
 
 Hmac.prototype.digest = function digest(encoding) {
   // A second digest is empty, as in Node.
-  if (this[kFinalized]) return encode(new ArrayBuffer(0), encoding);
+  if (this[kFinalized]) return encode(new ArrayBufferCtor(0), encoding);
   const bytes = this[kHandle].digest(0);
   this[kFinalized] = true;
   return encode(bytes, encoding);
@@ -215,7 +217,7 @@ function hash(algorithm, data, options) {
   const name = binding.resolve(algorithm);
   if (name === '') throw unsupported();
   if (name === undefined) {
-    throw new Error(`Digest method ${algorithm} is not supported`);
+    throw new ErrorCtor(`Digest method ${algorithm} is not supported`);
   }
   const handle = binding.createHash(name);
   if (handle.size === 0) {
@@ -224,7 +226,7 @@ function hash(algorithm, data, options) {
       length = xofLength(name);
     }
   } else if (length !== undefined && length !== handle.size) {
-    throw new Error(`Output length ${length} is invalid for ${algorithm}, ` +
+    throw new ErrorCtor(`Output length ${length} is invalid for ${algorithm}, ` +
                     'which does not support XOF');
   }
   handle.update(typeof data === 'string' ? BufferFrom(data, 'utf8') : data);

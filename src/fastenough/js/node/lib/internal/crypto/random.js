@@ -17,6 +17,8 @@ const {
 } = Number;
 const { trunc: MathTrunc } = Math;
 const BufferAlloc = Buffer.alloc;
+const ErrorCtor = Error;
+const { defineProperty: ObjectDefineProperty } = Object;
 const uncurry = Function.prototype.bind.bind(Function.prototype.call);
 const NumberToString = uncurry(Number.prototype.toString);
 const StringPadStart = uncurry(String.prototype.padStart);
@@ -163,10 +165,10 @@ function domException(message, name, code) {
   if (typeof Global === 'function') return new Global(message, name);
   const constructorName =
     name === 'QuotaExceededError' ? name : 'DOMException';
-  const holder = { [constructorName]: class extends Error {} };
+  const holder = { [constructorName]: class extends ErrorCtor {} };
   const error = new holder[constructorName](message);
   for (const [key, value] of [['name', name], ['code', code]]) {
-    Object.defineProperty(error, key, {
+    ObjectDefineProperty(error, key, {
       value, enumerable: false, writable: true, configurable: true,
     });
   }

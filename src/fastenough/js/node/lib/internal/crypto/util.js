@@ -11,6 +11,7 @@ const { abs: MathAbs } = Math;
 const uncurry = Function.prototype.bind.bind(Function.prototype.call);
 const StringSlice = uncurry(String.prototype.slice);
 const { apply: ReflectApply } = Reflect;
+const ErrorCtor = Error;
 const { toLowerCase: StringToLowerCase } = String.prototype;
 const { defineProperty: ObjectDefineProperty } = Object;
 const BufferFrom = Buffer.from;
@@ -54,7 +55,7 @@ function validateInteger(value, name, min, max) {
 // An Error with the properties Node gives an OpenSSL failure.
 function opensslError(code, hex, reason) {
   const library = 'digital envelope routines';
-  const error = new Error(`error:${hex}:${library}::${reason}`);
+  const error = new ErrorCtor(`error:${hex}:${library}::${reason}`);
   for (const [key, value] of [
     ['library', library], ['reason', reason], ['code', code],
   ]) {
@@ -115,7 +116,7 @@ function invalidArgType(message) {
 
 // Call `callback` in a later turn of the loop.
 function later(callback, ...args) {
-  require('timers').setImmediate(() => callback(...args));
+  require('internal/timers/main').setImmediate(() => callback(...args));
 }
 
 // A warning Node gives once for something deprecated.

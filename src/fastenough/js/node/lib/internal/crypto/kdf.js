@@ -13,6 +13,7 @@ const { isKeyObject, keyBytes } = require('internal/crypto/keys');
 
 const BufferFrom = Buffer.from;
 const { defineProperty: ObjectDefineProperty } = Object;
+const ErrorCtor = Error;
 
 const kMaxInt32 = 2 ** 31 - 1;
 const kMaxUint32 = 2 ** 32 - 1;
@@ -38,7 +39,7 @@ function digestName(digest) {
 }
 
 function derivationFailed(name) {
-  return new Error(`${name} derivation failed`);
+  return new ErrorCtor(`${name} derivation failed`);
 }
 
 // PBKDF2 ----------------------------------------------------------------

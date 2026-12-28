@@ -713,6 +713,29 @@ Known differences from Node 26.15.0:
 - **`assert`**: `assert.partialDeepStrictEqual`, `assert.Assert` and `CallTracker` are omitted. When `assert.ok(falsy)` fails without a message inside `[eval]`, `node:...` or an unreadable path, it falls back to `assert.ok(<inspect(value)>)` / `assert(<inspect(value)>)` instead of reading the call expression from engine source. `AssertionError` object/array diffs reflect `util.inspect` differences (`FastBuffer` constructor name for `Buffer` instances, stack frames included in `Error` diffs, and `ERR_INVALID_ARG_VALUE` formatting `{}` as `[object Object]`), and `deepStrictEqual` shares `internal/util/equal`'s inability to distinguish a `Proxy` from its target.
 - **The REPL**: `require('repl')` remains `ERR_NOT_SUPPORTED_YET` (`lib/repl.js` is not provided). Blocking `input()` / `readline` cannot run timers while idle at a prompt, so due timers fire when the next line is entered. Top-level `await` hoisting declares `let` before the async body, so a rejected `const x = await ...` leaves `x` declared as `undefined`. Uncaught REPL errors include the top-level `REPLn` stack frame rather than stripping it. There is no tab completion or eager preview evaluation.
 
+## js.node: crypto
+
+`require('crypto')` (also `node:crypto` and `import`) is `lib/crypto.js`, with its parts in `lib/internal/crypto/` and the byte work in `bindings/crypto.py`, which uses only the standard library (`hashlib`, `hmac`, `secrets`, `os.urandom`). The JS has Node's names, argument checks and errors. Bytes cross through `realm.buffer_view` and `realm.create_array_buffer`; a hash in progress is a `hashlib` object held by host functions on a JS handle. Nothing loads before a program uses it.
+
+- **Hashes and HMAC** (`hash.js`): `createHash`, `createHmac`, `Hash` (`update`, `digest`, `copy`, `outputLength` for `shake128` and `shake256`), `Hmac`, the one-shot `hash` and `getHashes`. Digest names are Node's, its aliases and OIDs included, ignoring ASCII case: MD5, SHA-1, SHA-2 (with SHA-512/224 and /256), SHA-3, SHAKE, BLAKE2, RIPEMD-160, SM3 and MD5-SHA1, as far as Python's OpenSSL has them.
+- **Random values** (`random.js`): `randomBytes` (and its old names `pseudoRandomBytes`, `prng`, `rng`), `randomFill`, `randomFillSync`, `randomInt`, `randomUUID`, `getRandomValues` and `timingSafeEqual`.
+- **The Web Crypto object** (`webcrypto.js`): `globalThis.crypto` and `crypto.webcrypto` are one object of class `Crypto` with `getRandomValues` and `randomUUID`, which check their `this`. Reading the global does not load `lib/crypto.js`.
+- **Key derivation** (`kdf.js`): `pbkdf2`, `scrypt` and `hkdf`, each with its `Sync` form. A callback is called with `setImmediate`, after the work has been done in the calling thread.
+- **Secret keys** (`keys.js`): `createSecretKey` and a `KeyObject` of type `secret` (`type`, `symmetricKeySize`, `export` as bytes or JWK, `equals`), which `createHmac` and `hkdf` accept.
+
+Measured on CPython 3.15.2: `-e 'console.log(1)'` takes 0.20 s and loads no crypto file, `require('crypto')` adds about 0.17 s, SHA-256 of 10 MiB through `createHash` takes 25 ms after the first run (44 ms; Node 22 ms), and one small `createHash`, `update` and `digest` costs about 1.2 ms of interpreted JS (Node: 3 us).
+
+Known differences from Node 26.15.0:
+
+- **No streams**: `Hash` and `Hmac` have no `write`, `end`, `read` or `pipe`, since `js.node` has no streams yet.
+- **No `subtle`**: `crypto.subtle` and `crypto.webcrypto.subtle` are `undefined`, and there are no `Crypto`, `CryptoKey` or `SubtleCrypto` globals.
+- **Blocking work**: there is no thread pool, so `pbkdf2`, `scrypt` and `hkdf` with a callback block the program while they run, and the order of their callbacks relative to other work differs.
+- **Missing functions**: ciphers, asymmetric keys, signatures, Diffie-Hellman, primes, MACs, Argon2, certificates, `KeyObject.from`, `toCryptoKey`, `getCurves`, `randomUUIDv7`, `secureHeapUsed`, `setEngine` and `setFips` exist and throw `ERR_NOT_SUPPORTED_YET` with their name; their `length` is 0. `constants` is empty (Node's are all OpenSSL flags), `getCiphers()` is empty, `getFips()` is 0 and there is no `crypto.fips`. `util.types.isKeyObject` and `isCryptoKey` are missing.
+- **Digests**: Keccak, KMAC and the truncated SHA-256/192 are missing from `getHashes` and are unknown names. OpenSSL's errors have no `opensslErrorStack`, and names with a trailing space or NUL, which OpenSSL takes, are unknown.
+- **Size limits**: an XOF output above 2^29 - 1 bytes, a derived key above 1 GiB and `scrypt` parameters needing more than 2 GiB throw a `RangeError`; `randomBytes` is bounded by the agent's memory limit.
+- **Errors of `getRandomValues`**: there is no `DOMException` global, so `TypeMismatchError` and `QuotaExceededError` have Node's names, messages and codes but are plain `Error` subclasses.
+- **The `crypto` global**: it is not enumerable and can be assigned (Node's is an enumerable getter without a setter). Under `-e` and `-p` it is the Web Crypto object, where Node gives the module; in the REPL it is the module, where Node gives the Web Crypto object.
+
 ## Current state
 
 Round 2 (2026-12-28) adds evaluation. Scripts run: `realm.evaluate_script`, `eval`, `Function()` and `python -m fastenough.js`, with every ES2025 built-in except `Promise`, typed arrays, `ArrayBuffer`, `DataView` and `Intl`. Generators, async functions and modules raise `NotImplementedError`. test262 passes 53,814 scenarios of `test/language`, `test/built-ins` and `test/annexB` (table under "Evaluation"), and every failure is listed with its cause.

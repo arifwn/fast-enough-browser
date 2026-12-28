@@ -30,6 +30,7 @@ def test_case(node_cases, case):
     assert got[case] == expected[case]
 
 
+@pytest.mark.slow
 def test_shapes(run_program, tmp_path):
     program = tmp_path / "main.js"
     program.write_text(
