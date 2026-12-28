@@ -638,6 +638,7 @@ This part is in the engine (`runtime/error_stack.py` and `builtins/error.py`), s
 
 Differences from Node 26.15.0:
 
+- `-e` and `-p` code does not have the built-in modules as globals (`fs`, `path`, ...; Node defines them, and there the bare name `crypto` is the module while `globalThis.crypto` stays Web Crypto). The REPL has them.
 - No `Error.prepareStackTrace` and no CallSite objects.
 - No frames of built-ins (`at Array.map (<anonymous>)`, `at gen.next (<anonymous>)`), no `at async f` frames of awaiting async functions, no `[as name]`, and `eval` and `Function` code is named by its script URL without `eval at ...`.
 - V8 infers a name for a function from what it is assigned to (`Foo.prototype.run = function () {}` gives `at Foo.run`); here it is `at Foo.<anonymous>`.
@@ -769,7 +770,7 @@ Round 3's second wave (2026-12-28) adds `await`, async functions, async generato
 - `js.python.runtime` and `js.python.builtins`: the object model, the abstract operations, realms, environments, `Proxy`, and the built-ins.
 - `js.api`: values, errors with stack frames, limits, the host hooks as data, the engine protocols and discovery, promises seen from the host (`create_promise`, `promise_state`, `promise_result`), and modules (`compile_module`, `create_json_module`, `create_synthetic_module`, the load hook).
 - `js.test262`: the runner, for any engine of `js.api`.
-- `js.node` (round 4): CommonJS `require` with Node's resolution, ES modules from files (syntax detection, `import.meta`, top-level `await`), `import` of CommonJS with its named exports and `require()` of ES modules, the REPL, `util`, `console`, `process`, timers and the event loop, `events`, `path`, `Buffer`, synchronous `fs`, `os`, `assert`, `string_decoder`, `TextEncoder` and `TextDecoder`; `semver`, `minimist` and `marked` give Node 26.15.0's output. Missing next: `crypto`, `tty`, `fs.promises`, streams, I/O in the loop.
+- `js.node` (round 4): CommonJS `require` with Node's resolution, ES modules from files (syntax detection, `import.meta`, top-level `await`), `import` of CommonJS with its named exports and `require()` of ES modules, the REPL, `util`, `console`, `process`, timers and the event loop, `events`, `path`, `Buffer`, synchronous `fs`, `os`, `assert`, `string_decoder`, `TextEncoder` and `TextDecoder`, `crypto` (hashes, HMAC, random values, key derivation), `tty`, and `fs` callbacks and promises; `semver`, `minimist`, `marked`, `chalk`, `nanoid` and `uuid` give Node 26.15.0's output. Missing next: streams, I/O in the loop, `crypto.subtle` and ciphers, built-in modules as globals in `-e`.
 
 ## Roadmap
 
