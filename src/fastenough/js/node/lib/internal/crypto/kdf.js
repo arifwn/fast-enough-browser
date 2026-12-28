@@ -9,6 +9,7 @@ const {
   later, opensslError, outOfRange, validateFunction, validateInteger,
   validateString, isAnyArrayBuffer, isArrayBufferView,
 } = require('internal/crypto/util');
+const { isKeyObject, keyBytes } = require('internal/crypto/keys');
 
 const BufferFrom = Buffer.from;
 const { defineProperty: ObjectDefineProperty } = Object;
@@ -187,7 +188,8 @@ function digestSize(name) {
 
 function hkdfCheck(digest, ikm, salt, info, length) {
   validateString(digest, 'digest');
-  const key = byteSource(ikm, 'ikm', kKeyTypes);
+  const key = isKeyObject(ikm)
+    ? keyBytes(ikm) : byteSource(ikm, 'ikm', kKeyTypes);
   salt = byteSource(salt, 'salt', kByteTypes);
   info = byteSource(info, 'info', kByteTypes);
   validateInteger(length, 'length', 0, kMaxSafe);

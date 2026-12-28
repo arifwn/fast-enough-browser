@@ -1,0 +1,192 @@
+{
+ "shape": {
+  "value": [
+   "secret",
+   5,
+   [],
+   "[object KeyObject]",
+   "SecretKeyObject",
+   true,
+   "{}"
+  ]
+ },
+ "export": {
+  "value": {
+   "buffer": "68656c6c6f"
+  }
+ },
+ "export buffer": {
+  "value": {
+   "buffer": "68656c6c6f"
+  }
+ },
+ "export jwk": {
+  "value": {
+   "kty": "oct",
+   "k": "aGVsbG8"
+  }
+ },
+ "export null": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"options\" argument must be of type object. Received null"
+ },
+ "export number": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"options\" argument must be of type object. Received type number (1)"
+ },
+ "export pem": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_VALUE",
+  "message": "The property 'options.format' must be one of: undefined, 'buffer', 'jwk'. Received 'pem'"
+ },
+ "export is a copy": {
+  "value": {
+   "buffer": "68656c6c6f"
+  }
+ },
+ "source is copied": {
+  "value": {
+   "buffer": "616263"
+  }
+ },
+ "createSecretKey 0": {
+  "value": {
+   "buffer": "6162"
+  }
+ },
+ "createSecretKey 1": {
+  "value": {
+   "buffer": "68c3a96c6c6f"
+  }
+ },
+ "createSecretKey 2": {
+  "error": "TypeError",
+  "code": "ERR_UNKNOWN_ENCODING",
+  "message": "Unknown encoding: nope"
+ },
+ "createSecretKey 3": {
+  "value": {
+   "buffer": "6162"
+  }
+ },
+ "createSecretKey 4": {
+  "value": {
+   "buffer": "6162"
+  }
+ },
+ "createSecretKey 5": {
+  "value": {
+   "buffer": ""
+  }
+ },
+ "createSecretKey 6": {
+  "value": {
+   "buffer": "0000"
+  }
+ },
+ "createSecretKey 7": {
+  "value": {
+   "buffer": "000000"
+  }
+ },
+ "createSecretKey 8": {
+  "value": {
+   "buffer": "0102"
+  }
+ },
+ "createSecretKey 9": {
+  "value": {
+   "buffer": "0203"
+  }
+ },
+ "createSecretKey 10": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"key\" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received type number (1)"
+ },
+ "createSecretKey 11": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"key\" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received undefined"
+ },
+ "createSecretKey 12": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"key\" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received null"
+ },
+ "createSecretKey 13": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"key\" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received an instance of Object"
+ },
+ "createSecretKey 14": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"key\" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received an instance of SecretKeyObject"
+ },
+ "equals": {
+  "value": [
+   true,
+   false,
+   false,
+   true
+  ]
+ },
+ "equals string": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"otherKeyObject\" argument must be an instance of KeyObject. Received type string ('hello')"
+ },
+ "equals nothing": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"otherKeyObject\" argument must be an instance of KeyObject. Received undefined"
+ },
+ "hmac": {
+  "value": "e491fdd8307a30cdbb173959c6099fa8d9c2d1e8"
+ },
+ "hmac encoding": {
+  "value": "f0779069bc6870453951e14d5a28be6031c2f9a0"
+ },
+ "hkdf": {
+  "value": {
+   "buffer": "cf37dd67"
+  }
+ },
+ "pbkdf2": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"password\" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received an instance of SecretKeyObject"
+ },
+ "scrypt": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"password\" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received an instance of SecretKeyObject"
+ },
+ "hash": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"data\" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of SecretKeyObject"
+ },
+ "new KeyObject": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_TYPE",
+  "message": "The \"handle\" argument must be of type object. Received an instance of Object"
+ },
+ "new KeyObject nothing": {
+  "error": "TypeError",
+  "code": "ERR_INVALID_ARG_VALUE",
+  "message": "The argument 'type' is invalid. Received undefined"
+ },
+ "getFips": {
+  "value": 0
+ },
+ "lengths": {
+  "value": [
+   2,
+   2
+  ]
+ }
+}

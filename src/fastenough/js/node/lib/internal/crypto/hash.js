@@ -9,6 +9,8 @@ const {
   deprecated, namedEncoding, opensslError, toBytes, validateInteger,
   validateObject, validateString, isAnyArrayBuffer, isArrayBufferView,
 } = require('internal/crypto/util');
+const { isKeyObject, keyBytes: secretBytes } =
+  require('internal/crypto/keys');
 
 const {
   create: ObjectCreate,
@@ -137,6 +139,7 @@ function keyBytes(key, encoding) {
     return BufferFrom(key, found ?? 'utf8');
   }
   if (isArrayBufferView(key) || isAnyArrayBuffer(key)) return key;
+  if (isKeyObject(key)) return secretBytes(key);
   throw new codes.ERR_INVALID_ARG_TYPE(
     'key',
     ['string', 'ArrayBuffer', 'Buffer', 'TypedArray', 'DataView', 'KeyObject',
