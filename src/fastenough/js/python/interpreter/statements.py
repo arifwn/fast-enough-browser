@@ -21,6 +21,7 @@ from fastenough.js.python.runtime.environments import (
     ObjectEnvironment,
 )
 
+from .async_functions import await_value
 from .core import (
     BREAK,
     CONTINUE,
@@ -189,9 +190,19 @@ def _return(node: Any, cx: Any) -> Any:
     if argument is None:
         return Abrupt(RETURN, Undefined)
     value = evaluate(argument, cx)
+    if cx.function.async_generator:
+        return _return_awaited(value, cx, node)
     if type(value) is GeneratorType:
         return _return_after(value)
     return Abrupt(RETURN, value)
+
+
+def _return_awaited(value: Any, cx: Any, node: Any) -> Any:
+    """``return`` with a value in an async generator awaits it first."""
+    if type(value) is GeneratorType:
+        value = yield value
+    cx.node = node
+    return Abrupt(RETURN, (yield await_value(value)))
 
 
 def _return_after(pending: Any) -> Any:

@@ -113,11 +113,9 @@ def test_block_functions(run, source, expected):
 @pytest.mark.parametrize(
     "source",
     [
-        "async function* f() {}",
-        "({async *m() {}})",
         "import('a')",
     ],
 )
-def test_async_and_modules_are_not_supported(run, source):
+def test_import_is_not_supported(run, source):
     with pytest.raises(NotImplementedError):
         run(source)

@@ -10,6 +10,7 @@ from fastenough.js.api.values import Null, Undefined
 from fastenough.js.python.interpreter.core import ScriptRecord
 from fastenough.js.python.interpreter.functions import (
     ESAsyncFunction,
+    ESAsyncGeneratorFunction,
     ESConstructor,
     ESFunction,
     ESGeneratorFunction,
@@ -53,6 +54,13 @@ def async_function_constructor(this: Any, args: list[Any], new_target: Any) -> A
     return _create_dynamic_function(args, new_target, "async")
 
 
+def async_generator_function_constructor(
+    this: Any, args: list[Any], new_target: Any
+) -> Any:
+    """``sec-asyncgeneratorfunction``."""
+    return _create_dynamic_function(args, new_target, "async generator")
+
+
 #: The constructor, the fallback prototype and the class of each kind.
 _KINDS = {
     "normal": ("%Function%", "%Function.prototype%", ESConstructor),
@@ -62,6 +70,11 @@ _KINDS = {
         ESGeneratorFunction,
     ),
     "async": ("%AsyncFunction%", "%AsyncFunction.prototype%", ESAsyncFunction),
+    "async generator": (
+        "%AsyncGeneratorFunction%",
+        "%AsyncGeneratorFunction.prototype%",
+        ESAsyncGeneratorFunction,
+    ),
 }
 
 
@@ -79,8 +92,8 @@ def _create_dynamic_function(args: list[Any], new_target: Any, kind: str) -> Any
         source, node = parse_dynamic_function(
             parameters,
             body,
-            generator=kind == "generator",
-            asynchronous=kind == "async",
+            generator=kind.endswith("generator"),
+            asynchronous=kind.startswith("async"),
         )
     except JSSyntaxError as error:
         raise throw_syntax_error(error.message) from None
@@ -93,7 +106,7 @@ def _create_dynamic_function(args: list[Any], new_target: Any, kind: str) -> Any
     function = function_class(prototype, node, cx, env, None)
     set_function_length(function, function_info(node).length)
     set_function_name(function, "anonymous")
-    if kind == "generator":
+    if kind.endswith("generator"):
         make_generator_prototype(function)
     elif kind == "normal":
         make_constructor(function)
