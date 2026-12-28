@@ -1,0 +1,409 @@
+"""Node's ES module loader (js-node-esm) over ``js.api``'s module records.
+
+The engine asks for one module at a time through the ``load_imported_module``
+hook. The hook only resolves, reads and compiles, and never evaluates what it
+made, so a module graph of any depth nests no host calls (the nesting rule of
+``runtime.py``). The engine runs the graph; a CommonJS or built-in module is a
+synthetic module whose evaluation step runs the CommonJS loader.
+
+A module is one URL. Its source goes to ``loop.sources``, so that error
+reports can show the line of a ``file:`` URL.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
+
+import fastenough.js.api as js
+from fastenough.js.node import cjs_lexer
+from fastenough.js.node.resolve import (
+    EsmResolver,
+    ResolveError,
+    file_url,
+    is_builtin,
+    url_to_path,
+)
+from fastenough.utils.data_url import parse_data_url
+
+if TYPE_CHECKING:
+    from fastenough.js.node.runtime import Runtime
+
+__all__ = ["EsmLoader"]
+
+_DATA_FORMATS = {"text/javascript": "module", "application/json": "json"}
+
+
+class EsmLoader:
+    """The ES module loader and module map of one runtime."""
+
+    def __init__(self, runtime: Runtime) -> None:
+        self.runtime = runtime
+        self.resolver = EsmResolver(runtime.module_resolver())
+        #: The URL of the main module, when it is an ES module.
+        self.main_url: str | None = None
+        self._modules: dict[str, tuple[js.Module, str]] = {}
+        #: Loads that failed, so that they fail again with the same error.
+        self._failed: dict[str, Exception] = {}
+        self._pending: tuple[js.Object, str] | None = None
+
+    # The hooks ----------------------------------------------------------
+
+    def load_hook(
+        self,
+        referrer: Any,
+        specifier: str,
+        attributes: dict[str, str],
+        host_value: Any,
+        finish: Any,
+    ) -> js.Module:
+        url = self.resolve(specifier, self.base_url(referrer.url))
+        return self.module_for(url, attributes)
+
+    def import_meta(self, module: js.Module) -> dict[str, Any]:
+        url = module.url
+        assert url is not None
+        realm = self.runtime.realm
+
+        def resolve(specifier: Any = js.Undefined) -> str:
+            if not isinstance(specifier, str):
+                raise self._error(
+                    "ERR_INVALID_ARG_TYPE", "specifier", "string", specifier
+                )
+            return self.resolve(specifier, url, missing_is_url=True)
+
+        properties: dict[str, Any] = {}
+        if url.startswith("file:"):
+            path = url_to_path(url)
+            properties["dirname"] = os.path.dirname(path)
+            properties["filename"] = path
+            properties["main"] = url == self.main_url
+        properties["resolve"] = realm.host_function(resolve, "resolve", 1)
+        properties["url"] = url
+        return properties
+
+    # Resolution ---------------------------------------------------------
+
+    def base_url(self, referrer_url: str | None) -> str:
+        """The URL specifiers are resolved against: a module's own, a CommonJS
+        module's file, else (``-e``, the REPL) a file of ``cwd``.
+        """
+        url = referrer_url
+        if url is not None:
+            if url.startswith(("file:", "data:")):
+                return url
+            if os.path.isabs(url):
+                return file_url(url)
+        return file_url(os.path.join(self.runtime.cwd, url or "[eval]"))
+
+    def resolve(
+        self, specifier: str, base: str, *, missing_is_url: bool = False
+    ) -> str:
+        """The URL of ``specifier``, or a ``ThrowError`` with Node's error.
+        With ``missing_is_url``, as ``import.meta.resolve``, a missing file or
+        a directory gives its URL.
+        """
+        try:
+            return self.resolver.resolve_import(specifier, base)
+        except ResolveError as error:
+            url = error.props.get("url")
+            if missing_is_url and url is not None:
+                return url
+            message = error.message
+            if error.code == "ERR_INVALID_FILE_URL_HOST":
+                message = "linux"  # its message is the table's
+            raise self._error(error.code, message, properties=error.props) from None
+
+    # Modules ------------------------------------------------------------
+
+    def module_for(
+        self, url: str, attributes: dict[str, str] | None = None
+    ) -> js.Module:
+        """The module of ``url``, made on first use. Raises what the import
+        fails with.
+        """
+        found = self._modules.get(url)
+        if found is None:
+            failed = self._failed.get(url)
+            if failed is not None:
+                raise failed
+            format_ = self._format(url)
+            self._check_attributes(url, format_, attributes or {})
+            try:
+                module = self._create(url, format_)
+            except (js.ThrowError, js.ThrownError) as error:
+                self._failed[url] = error
+                raise
+            self._modules[url] = module, format_
+            return module
+        module, format_ = found
+        self._check_attributes(url, format_, attributes or {})
+        return module
+
+    def _format(self, url: str) -> str:
+        if url.startswith("node:"):
+            return "builtin"
+        if url.startswith("data:"):
+            try:
+                mime = parse_data_url(url).mime_type.partition(";")[0]
+            except ValueError:
+                raise self._error("ERR_INVALID_URL", "Invalid URL") from None
+            format_ = _DATA_FORMATS.get(mime)
+            if format_ is None:
+                raise self._error(
+                    "ERR_UNKNOWN_MODULE_FORMAT",
+                    f"Unknown module format: {mime} for URL {url}",
+                )
+            return format_
+        if not url.startswith("file:"):
+            scheme = urlsplit(url).scheme
+            supported = (
+                "file and data"
+                if scheme in ("http", "https")
+                else "file, data, and node"
+            )
+            raise self._error(
+                "ERR_UNSUPPORTED_ESM_URL_SCHEME",
+                f"Only URLs with a scheme in: {supported} are supported by the "
+                f"default ESM loader. Received protocol '{scheme}:'",
+            )
+        path = url_to_path(url)
+        try:
+            format_ = self.resolver.esm_format(path)
+        except ResolveError as error:
+            raise self._error(error.code, error.message) from None
+        if format_ is None:
+            extension = os.path.splitext(path)[1]
+            raise self._error(
+                "ERR_UNKNOWN_FILE_EXTENSION",
+                f'Unknown file extension "{extension}" for {path}',
+            )
+        if format_ == "addon":
+            raise self._error("ERR_NOT_SUPPORTED_YET", f"A native addon ({path})")
+        return format_
+
+    def _check_attributes(
+        self, url: str, format_: str, attributes: dict[str, str]
+    ) -> None:
+        kind = attributes.get("type")
+        if kind is not None and kind != "json":
+            raise self._error(
+                "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED",
+                f'Import attribute "type" with value "{kind}" is not supported '
+                f"in {url}",
+            )
+        if kind is None and format_ == "json":
+            raise self._error(
+                "ERR_IMPORT_ATTRIBUTE_MISSING",
+                f'Module "{url}" needs an import attribute of "type: json"',
+            )
+        if kind == "json" and format_ != "json":
+            raise self._error(
+                "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE",
+                f'Module "{url}" is not of type "json"',
+            )
+
+    def _create(self, url: str, format_: str) -> js.Module:
+        if format_ == "builtin":
+            return self._builtin(url)
+        if url.startswith("data:"):
+            text = parse_data_url(url).body.decode("utf-8", "replace")
+        else:
+            text = self._read(url_to_path(url))
+        if format_ == "commonjs":
+            return self._commonjs(url, url_to_path(url), text)
+        self.runtime.loop.sources[url] = text
+        realm = self.runtime.realm
+        if format_ == "json":
+            return realm.create_json_module(text, url=url)
+        return self.compile(url, text)
+
+    def compile(self, url: str, source: str) -> js.Module:
+        """``source`` as an ES module, keeping where a syntax error is."""
+        self.runtime.loop.sources[url] = source
+        try:
+            return self.runtime.realm.compile_module(source, url=url)
+        except js.ThrownError as error:
+            self.runtime.remember_syntax_error(error)
+            raise
+
+    def _read(self, path: str) -> str:
+        try:
+            with open(path, "rb") as file:
+                data = file.read()
+        except OSError as error:
+            from fastenough.js.node.errors import throw_system_error
+
+            throw_system_error(self.runtime, error, "open", path)
+        return data.decode("utf-8", "replace").removeprefix("\ufeff")
+
+    # CommonJS and built-ins ---------------------------------------------
+
+    def _builtin(self, url: str) -> js.Module:
+        # Only Node's own names: never an internal built-in.
+        if not is_builtin(url):
+            raise self._error("ERR_UNKNOWN_BUILTIN_MODULE", url, properties={})
+        exports = self.runtime.require_builtin(url)
+        keys = exports.keys()  # Object.keys, not a dict
+        names = [n for n in keys if n != "default"]
+
+        def evaluate(module: js.Module) -> None:
+            module.set_export("default", exports)
+            self._export(module, exports, names)
+
+        return self.runtime.realm.create_synthetic_module(
+            ["default", *names], evaluate, url=url
+        )
+
+    def _commonjs(self, url: str, path: str, source: str) -> js.Module:
+        """A CommonJS file: ``default`` is ``module.exports``, and the names
+        its scan finds are exported too.
+        """
+        names = [
+            n
+            for n in self._cjs_names(path, source)
+            if n not in ("default", "module.exports")
+        ]
+
+        def evaluate(module: js.Module) -> None:
+            realm = self.runtime.realm
+            loader = self.runtime.require_builtin("internal/modules/cjs/loader")
+            cjs = loader.get("Module")
+            exports = realm.call(cjs.get("_load"), cjs, path, js.Null, False)
+            module.set_export("default", exports)
+            module.set_export("module.exports", exports)
+            self._export(module, exports, names)
+
+        return self.runtime.realm.create_synthetic_module(
+            ["default", "module.exports", *names], evaluate, url=url
+        )
+
+    def _export(self, module: js.Module, value: Any, names: list[str]) -> None:
+        """Set ``names`` from the properties of ``value``; one whose getter
+        throws stays ``undefined``.
+        """
+        if not isinstance(value, js.Object):
+            return
+        for name in names:
+            try:
+                module.set_export(name, value.get(name))
+            except js.ThrownError:
+                pass
+
+    def _cjs_names(self, path: str, source: str) -> list[str]:
+        """What ``cjs_lexer`` finds in the file and in those it re-exports."""
+        names: dict[str, None] = {}
+        seen = {path}
+        stack = [(path, source)]
+        commonjs = self.runtime.module_resolver()
+        while stack:
+            path, source = stack.pop()
+            found = cjs_lexer.scan(source)
+            names.update(dict.fromkeys(found.names))
+            for request in found.reexports:
+                try:
+                    target = commonjs.resolve_require(request, os.path.dirname(path))
+                    if target.format != "commonjs" or target.path in seen:
+                        continue
+                    seen.add(target.path)
+                    with open(target.path, "rb") as file:
+                        text = file.read().decode("utf-8", "replace")
+                except (ResolveError, OSError):
+                    continue
+                stack.append((target.path, text))
+        return list(names)
+
+    # The main module ----------------------------------------------------
+
+    def run_main(self, filename: str) -> None:
+        """Run ``filename`` as the program's ES module. What fails before the
+        first ``await`` is raised as ``ThrownError``, as for a CommonJS main.
+        """
+        url = file_url(filename)
+        self.main_url = url
+        try:
+            module = self.module_for(url)
+        except js.ThrowError as error:
+            raise _thrown(error.value) from None
+        self.run_entry(module, url)
+
+    def run_entry(self, module: js.Module, url: str) -> None:
+        """Load, link and evaluate the program's entry module."""
+        realm = self.runtime.realm
+        unhandled = self.runtime.unhandled
+        promise = module.load()
+        if realm.promise_state(promise) == "rejected":
+            unhandled.pop(promise, None)
+            assert module.load_error is not None
+            raise module.load_error
+        module.link()
+        promise = module.evaluate()
+        if realm.promise_state(promise) == "pending":
+            self._await_entry(module, promise, url)
+        elif realm.promise_state(promise) == "rejected":
+            unhandled.pop(promise, None)
+            error = module.error
+            assert error is not None
+            raise error
+
+    def _await_entry(self, module: js.Module, promise: js.Object, url: str) -> None:
+        """An entry module with top-level ``await``: as in Node, its
+        continuation runs before the first ``nextTick``, a failure is an
+        uncaught exception that ``unhandledRejection`` does not see, and one
+        that never settles ends the program with status 13.
+        """
+        realm = self.runtime.realm
+        loop = self.runtime.loop
+
+        def failed(reason: Any) -> None:
+            error = module.error
+            loop.uncaught(
+                reason,
+                error.frames if error is not None else (),
+                origin="unhandledRejection",
+            )
+
+        attach = realm.evaluate_script(
+            "(promise, failed) => { promise.then(undefined, failed); }",
+            url="node:internal/modules/esm/attach",
+        )
+        realm.call(attach, None, promise, realm.host_function(failed, "failed", 1))
+        self._pending = promise, url
+        loop.at_end = self._unsettled
+        self.runtime.agent.perform_microtask_checkpoint()
+
+    def _unsettled(self) -> int | None:
+        """What the loop asks when nothing is left to do: status 13 if the
+        entry module still waits.
+        """
+        assert self._pending is not None
+        promise, url = self._pending
+        if self.runtime.realm.promise_state(promise) != "pending":
+            return None
+        self.runtime.stdout.flush()
+        self.runtime.stderr.write(
+            f"Warning: Detected unsettled top-level await at {url}\n\n\n"
+        )
+        self.runtime.stderr.flush()
+        if self.runtime.loop.process is not None:
+            process = self.runtime.require_builtin("process")
+            if process.get("exitCode") in (js.Undefined, 0):
+                process.set("exitCode", 13.0)
+        return 13
+
+    # Errors -------------------------------------------------------------
+
+    def _error(
+        self, code: str, *args: Any, properties: dict[str, str] | None = None
+    ) -> js.ThrowError:
+        errors = self.runtime.require_builtin("internal/errors")
+        value = errors.get("codes").get(code).construct(*args)
+        for key, item in (properties or {}).items():
+            value.set(key, item)
+        return js.ThrowError(value)
+
+
+def _thrown(value: Any) -> js.ThrownError:
+    message = value.get("message") if isinstance(value, js.Object) else str(value)
+    return js.ThrownError(value, str(message))

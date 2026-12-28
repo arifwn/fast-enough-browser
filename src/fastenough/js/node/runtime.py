@@ -30,12 +30,15 @@ import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from importlib.resources import files
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
 import fastenough.js.api as js
 
 from .loop import EventLoop
 from .resolve import ResolveError, Resolver
+
+if TYPE_CHECKING:
+    from .esm import EsmLoader
 
 __all__ = ["NODE_VERSION", "ProcessExit", "Runtime"]
 
@@ -120,12 +123,18 @@ class Runtime:
         #: Rejected promises without a handler, in order (the loop reports
         #: them, or gives them to ``unhandledRejection``).
         self.unhandled: dict[Any, None] = {}
-        self.hooks = js.HostHooks(promise_rejection_tracker=self._track)
+        self.hooks = js.HostHooks(
+            promise_rejection_tracker=self._track,
+            load_imported_module=self._load_module,
+            get_import_meta_properties=self._import_meta,
+            get_supported_import_attributes=lambda: ("type",),
+        )
         self.agent = js.get_engine(engine).create_agent(limits=limits, hooks=self.hooks)
         self.realm = self.agent.create_realm()
         self._bindings: dict[str, js.Object] = {}
         self._resolver: Resolver | None = None
         self._syntax_frames: dict[Any, Any] = {}
+        self._esm: EsmLoader | None = None
         self._internal = self._bootstrap()
         self.loop = EventLoop(self)
         self.agent.set_error_reporter(self.loop.report_error)
@@ -224,19 +233,21 @@ class Runtime:
             raise self._with_syntax_frames(error) from None
 
     def run_main(self, path: str) -> None:
-        """Run the program's main file as CommonJS, resolved as ``node
-        path`` resolves it. ``argv[0]`` becomes its file name before anything
-        runs.
+        """Run the program's main file, resolved as ``node path`` resolves it:
+        as an ES module or as CommonJS. ``argv[0]`` becomes its absolute name,
+        as written, before anything runs.
         """
         request = os.path.normpath(os.path.join(self.cwd, path))
+        self.argv[:1] = [request]
         try:
             found = self.module_resolver().resolve_require(request, self.cwd)
-            filename = found.path
         except ResolveError:
-            filename = request  # the loader reports it
-        self.argv[:1] = [filename]
-        loader = self.require_builtin("internal/modules/cjs/loader")
+            found = None  # the loader reports it
         try:
+            if found is not None and self._is_es_module(found.path):
+                self.esm_loader.run_main(found.path)
+                return
+            loader = self.require_builtin("internal/modules/cjs/loader")
             self.realm.call(loader.get("runMain"), None, request)
         except js.ThrownError as error:
             raise self._with_syntax_frames(error) from None
@@ -291,6 +302,29 @@ class Runtime:
             _EVAL_GLOBALS, url="node:internal/eval_globals"
         )
         self.realm.call(define, None, self._internal.get("requireBuiltin"), name)
+
+    # ES modules (js-node-esm) --------------------------------------------
+
+    @property
+    def esm_loader(self) -> EsmLoader:
+        """The ES module loader, made on first use."""
+        if self._esm is None:
+            from .esm import EsmLoader
+
+            self._esm = EsmLoader(self)
+        return self._esm
+
+    def _is_es_module(self, filename: str) -> bool:
+        try:
+            return self.esm_loader.resolver.esm_format(filename) == "module"
+        except ResolveError:  # a bad package.json: CommonJS reports it
+            return False
+
+    def _load_module(self, *arguments: Any) -> js.Module:
+        return self.esm_loader.load_hook(*arguments)
+
+    def _import_meta(self, module: js.Module) -> dict[str, Any]:
+        return self.esm_loader.import_meta(module)
 
 
 def host_function(
