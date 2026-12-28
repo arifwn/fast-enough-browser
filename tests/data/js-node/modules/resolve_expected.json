@@ -1,0 +1,964 @@
+{
+ "files": [
+  {
+   "from": "run.js",
+   "request": "./a",
+   "result": "<root>/a.js"
+  },
+  {
+   "from": "run.js",
+   "request": "./a.js",
+   "result": "<root>/a.js"
+  },
+  {
+   "from": "run.js",
+   "request": "./b",
+   "result": "<root>/b.json"
+  },
+  {
+   "from": "run.js",
+   "request": "./b.json",
+   "result": "<root>/b.json"
+  },
+  {
+   "from": "run.js",
+   "request": "./c",
+   "result": "<root>/c.node"
+  },
+  {
+   "from": "run.js",
+   "request": "./d",
+   "result": "<root>/d"
+  },
+  {
+   "from": "run.js",
+   "request": "./e",
+   "result": "<root>/e/index.js"
+  },
+  {
+   "from": "run.js",
+   "request": "./e/",
+   "result": "<root>/e/index.js"
+  },
+  {
+   "from": "run.js",
+   "request": "./f",
+   "result": "<root>/f/index.json"
+  },
+  {
+   "from": "run.js",
+   "request": "./g",
+   "result": "<root>/g/index.node"
+  },
+  {
+   "from": "run.js",
+   "request": "./x.js",
+   "result": "<root>/x.js/index.js"
+  },
+  {
+   "from": "run.js",
+   "request": "./x",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module './x'",
+   "stack": true
+  },
+  {
+   "from": "run.js",
+   "request": "./x.js/",
+   "result": "<root>/x.js/index.js"
+  },
+  {
+   "from": "run.js",
+   "request": "./h",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module './h'",
+   "stack": true
+  },
+  {
+   "from": "run.js",
+   "request": "./h.cjs",
+   "result": "<root>/h.cjs"
+  },
+  {
+   "from": "run.js",
+   "request": "./i.mjs",
+   "result": "<root>/i.mjs"
+  },
+  {
+   "from": "run.js",
+   "request": "./i",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module './i'",
+   "stack": true
+  },
+  {
+   "from": "run.js",
+   "request": "./j",
+   "result": "<root>/j/lib/index.js"
+  },
+  {
+   "from": "run.js",
+   "request": "./k",
+   "result": "<root>/k/main.js"
+  },
+  {
+   "from": "run.js",
+   "request": "./l",
+   "result": "<root>/l/m.json"
+  },
+  {
+   "from": "run.js",
+   "request": "./m",
+   "result": "<root>/m/index.js"
+  },
+  {
+   "from": "run.js",
+   "request": "./n",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module '<root>/n/nope.js'. Please verify that the package.json has a valid \"main\" entry",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "./o",
+   "result": "<root>/o/index.json"
+  },
+  {
+   "from": "run.js",
+   "request": "./p",
+   "code": "ERR_INVALID_PACKAGE_CONFIG",
+   "name": "Error",
+   "message": "Invalid package config <root>/p/package.json.",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "./q",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module './q'",
+   "stack": true
+  },
+  {
+   "from": "run.js",
+   "request": "./q/r",
+   "result": "<root>/q/r.js"
+  },
+  {
+   "from": "run.js",
+   "request": "./s",
+   "result": "<root>/s.js"
+  },
+  {
+   "from": "run.js",
+   "request": "./s/",
+   "result": "<root>/s/index.js"
+  },
+  {
+   "from": "run.js",
+   "request": "./t",
+   "result": "<root>/s.js"
+  },
+  {
+   "from": "run.js",
+   "request": "./none",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module './none'",
+   "stack": true
+  },
+  {
+   "from": "run.js",
+   "request": "../up",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module '../up'",
+   "stack": true
+  },
+  {
+   "from": "run.js",
+   "request": "./a.js/",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module './a.js/'",
+   "stack": true
+  },
+  {
+   "from": "run.js",
+   "request": "node:nope",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module 'node:nope'",
+   "stack": true
+  },
+  {
+   "from": "run.js",
+   "request": "none",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module 'none'",
+   "stack": true
+  },
+  {
+   "from": "run.js",
+   "request": "@s",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module '@s'",
+   "stack": true
+  },
+  {
+   "from": "run.js",
+   "request": "@s/",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module '@s/'",
+   "stack": true
+  },
+  {
+   "from": "run.js",
+   "request": "",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module ''",
+   "stack": true
+  },
+  {
+   "from": "run.js",
+   "request": "fs",
+   "result": "fs"
+  },
+  {
+   "from": "run.js",
+   "request": "node:fs",
+   "result": "node:fs"
+  },
+  {
+   "from": "run.js",
+   "request": "node:test",
+   "result": "node:test"
+  },
+  {
+   "from": "run.js",
+   "request": "test",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module 'test'",
+   "stack": true
+  },
+  {
+   "from": "run.js",
+   "request": "zlib",
+   "result": "zlib"
+  },
+  {
+   "from": "run.js",
+   "request": "fs/promises",
+   "result": "fs/promises"
+  },
+  {
+   "from": "sub/z.js",
+   "request": ".",
+   "result": "<root>/sub/index.js"
+  },
+  {
+   "from": "sub/z.js",
+   "request": "./",
+   "result": "<root>/sub/index.js"
+  },
+  {
+   "from": "sub/z.js",
+   "request": "..",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module '..'",
+   "stack": true
+  },
+  {
+   "from": "sub/z.js",
+   "request": "../",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module '../'",
+   "stack": true
+  },
+  {
+   "from": "sub/z.js",
+   "request": "./.",
+   "result": "<root>/sub/index.js"
+  },
+  {
+   "from": "sub/z.js",
+   "request": "../sub",
+   "result": "<root>/sub/index.js"
+  },
+  {
+   "from": "sub/z.js",
+   "request": "../a",
+   "result": "<root>/a.js"
+  }
+ ],
+ "exports": [
+  {
+   "from": "run.js",
+   "request": "p",
+   "result": "<root>/node_modules/p/n.js"
+  },
+  {
+   "from": "run.js",
+   "request": "p/feat/a",
+   "result": "<root>/node_modules/p/f/a.js"
+  },
+  {
+   "from": "run.js",
+   "request": "p/feat/special/a",
+   "result": "<root>/node_modules/p/s/a.js"
+  },
+  {
+   "from": "run.js",
+   "request": "p/feat/xa.js",
+   "result": "<root>/node_modules/p/t/a.js"
+  },
+  {
+   "from": "run.js",
+   "request": "p/trail/a.js",
+   "result": "<root>/node_modules/p/f/a.js"
+  },
+  {
+   "from": "run.js",
+   "request": "p/feat/private/a",
+   "code": "ERR_PACKAGE_PATH_NOT_EXPORTED",
+   "name": "Error",
+   "message": "Package subpath './feat/private/a' is not defined by \"exports\" in <root>/node_modules/p/package.json",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "p/arr",
+   "result": "<root>/node_modules/p/d.js"
+  },
+  {
+   "from": "run.js",
+   "request": "p/arr2",
+   "result": "<root>/node_modules/p/d.js"
+  },
+  {
+   "from": "run.js",
+   "request": "p/arr3",
+   "code": "ERR_PACKAGE_PATH_NOT_EXPORTED",
+   "name": "Error",
+   "message": "Package subpath './arr3' is not defined by \"exports\" in <root>/node_modules/p/package.json",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "p/arr4",
+   "code": "ERR_INVALID_PACKAGE_TARGET",
+   "name": "Error",
+   "message": "Invalid \"exports\" target \"also\" defined for './arr4' in the package config <root>/node_modules/p/package.json; targets must start with \"./\"",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "p/dir/a.js",
+   "code": "ERR_PACKAGE_PATH_NOT_EXPORTED",
+   "name": "Error",
+   "message": "Package subpath './dir/a.js' is not defined by \"exports\" in <root>/node_modules/p/package.json",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "p/cond",
+   "code": "ERR_PACKAGE_PATH_NOT_EXPORTED",
+   "name": "Error",
+   "message": "Package subpath './cond' is not defined by \"exports\" in <root>/node_modules/p/package.json",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "p/enc",
+   "code": "ERR_INVALID_MODULE_SPECIFIER",
+   "name": "TypeError",
+   "message": "Invalid module \"file://<root>/node_modules/p/f%2fx.js\" must not include encoded \"/\" or \"\\\" characters",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "p/miss",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module '<root>/node_modules/p/nothing.js'",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "p/dirt",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module '<root>/node_modules/p/f'",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "p/space",
+   "result": "<root>/node_modules/p/a b.js"
+  },
+  {
+   "from": "run.js",
+   "request": "p/nest",
+   "result": "<root>/node_modules/p/n.js"
+  },
+  {
+   "from": "run.js",
+   "request": "p/feat/../d",
+   "code": "ERR_INVALID_MODULE_SPECIFIER",
+   "name": "TypeError",
+   "message": "Invalid module \"./feat/../d\" request is not a valid match in pattern \"./feat/*\" for the \"exports\" resolution of <root>/node_modules/p/package.json",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "p/feat/node_modules/k",
+   "code": "ERR_INVALID_MODULE_SPECIFIER",
+   "name": "TypeError",
+   "message": "Invalid module \"./feat/node_modules/k\" request is not a valid match in pattern \"./feat/*\" for the \"exports\" resolution of <root>/node_modules/p/package.json",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "p/",
+   "code": "ERR_PACKAGE_PATH_NOT_EXPORTED",
+   "name": "Error",
+   "message": "Package subpath './' is not defined by \"exports\" in <root>/node_modules/p/package.json",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "p/feat/",
+   "code": "ERR_PACKAGE_PATH_NOT_EXPORTED",
+   "name": "Error",
+   "message": "Package subpath './feat/' is not defined by \"exports\" in <root>/node_modules/p/package.json",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "p/index",
+   "code": "ERR_PACKAGE_PATH_NOT_EXPORTED",
+   "name": "Error",
+   "message": "Package subpath './index' is not defined by \"exports\" in <root>/node_modules/p/package.json",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "m",
+   "result": "<root>/node_modules/m/main.js"
+  },
+  {
+   "from": "run.js",
+   "request": "m/z",
+   "result": "<root>/node_modules/m/z.js"
+  },
+  {
+   "from": "run.js",
+   "request": "n",
+   "code": "ERR_INVALID_PACKAGE_CONFIG",
+   "name": "Error",
+   "message": "Invalid package config <root>/node_modules/n/package.json. \"exports\" cannot contain some keys starting with '.' and some not. The exports object must either be an object of package subpath keys or an object of main entry condition name keys only.",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "@sc/pk/q",
+   "result": "<root>/node_modules/@sc/pk/lib/q.js"
+  },
+  {
+   "from": "run.js",
+   "request": "@sc/pk",
+   "code": "ERR_PACKAGE_PATH_NOT_EXPORTED",
+   "name": "Error",
+   "message": "No \"exports\" main defined in <root>/node_modules/@sc/pk/package.json",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "@sc/nothing",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module '@sc/nothing'",
+   "stack": true
+  },
+  {
+   "from": "run.js",
+   "request": "#a",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module '#a'",
+   "stack": true
+  },
+  {
+   "from": "node_modules/p/d.js",
+   "request": "#a",
+   "result": "<root>/node_modules/p/d.js"
+  },
+  {
+   "from": "node_modules/p/d.js",
+   "request": "#dep",
+   "result": "<root>/node_modules/m/main.js"
+  },
+  {
+   "from": "node_modules/p/d.js",
+   "request": "#dep/z",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module '<root>/node_modules/m/z'",
+   "stack": false
+  },
+  {
+   "from": "node_modules/p/d.js",
+   "request": "#x/a",
+   "result": "<root>/node_modules/p/f/a.js"
+  },
+  {
+   "from": "node_modules/p/d.js",
+   "request": "#n",
+   "code": "ERR_PACKAGE_IMPORT_NOT_DEFINED",
+   "name": "TypeError",
+   "message": "Package import specifier \"#n\" is not defined in package <root>/node_modules/p/package.json imported from <root>/node_modules/p/d.js",
+   "stack": false
+  },
+  {
+   "from": "node_modules/p/d.js",
+   "request": "#bad",
+   "code": "ERR_INVALID_PACKAGE_TARGET",
+   "name": "Error",
+   "message": "Invalid \"imports\" target \"../x\" defined for '#bad' in the package config <root>/node_modules/p/package.json imported from <root>/node_modules/p/d.js",
+   "stack": false
+  },
+  {
+   "from": "node_modules/p/d.js",
+   "request": "#ex",
+   "code": "ERR_INVALID_PACKAGE_TARGET",
+   "name": "Error",
+   "message": "Invalid \"imports\" target \"node:path\" defined for '#ex' in the package config <root>/node_modules/p/package.json imported from <root>/node_modules/p/d.js",
+   "stack": false
+  },
+  {
+   "from": "node_modules/p/d.js",
+   "request": "#miss",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module '#miss'",
+   "stack": false
+  },
+  {
+   "from": "node_modules/p/d.js",
+   "request": "#sc",
+   "result": "<root>/node_modules/@sc/pk/lib/q.js"
+  },
+  {
+   "from": "node_modules/p/d.js",
+   "request": "#self",
+   "result": "<root>/node_modules/p/f/a.js"
+  },
+  {
+   "from": "node_modules/p/d.js",
+   "request": "#zz",
+   "code": "ERR_PACKAGE_IMPORT_NOT_DEFINED",
+   "name": "TypeError",
+   "message": "Package import specifier \"#zz\" is not defined in package <root>/node_modules/p/package.json imported from <root>/node_modules/p/d.js",
+   "stack": false
+  },
+  {
+   "from": "node_modules/p/d.js",
+   "request": "#",
+   "code": "ERR_INVALID_MODULE_SPECIFIER",
+   "name": "TypeError",
+   "message": "Invalid module \"#\" is not a valid internal imports specifier name imported from <root>/node_modules/p/d.js",
+   "stack": false
+  },
+  {
+   "from": "node_modules/p/d.js",
+   "request": "#/x",
+   "code": "ERR_PACKAGE_IMPORT_NOT_DEFINED",
+   "name": "TypeError",
+   "message": "Package import specifier \"#/x\" is not defined in package <root>/node_modules/p/package.json imported from <root>/node_modules/p/d.js",
+   "stack": false
+  },
+  {
+   "from": "node_modules/p/d.js",
+   "request": "p",
+   "result": "<root>/node_modules/p/n.js"
+  },
+  {
+   "from": "node_modules/p/d.js",
+   "request": "p/feat/a",
+   "result": "<root>/node_modules/p/f/a.js"
+  },
+  {
+   "from": "node_modules/p/d.js",
+   "request": "./d",
+   "result": "<root>/node_modules/p/d.js"
+  },
+  {
+   "from": "node_modules/p/d.js",
+   "request": "../a",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module '../a'",
+   "stack": true
+  }
+ ],
+ "more": [
+  {
+   "from": "run.js",
+   "request": "q1",
+   "code": "ERR_INVALID_PACKAGE_TARGET",
+   "name": "Error",
+   "message": "Invalid \"exports\" main target \"nope.js\" defined in the package config <root>/node_modules/q1/package.json; targets must start with \"./\"",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "q2",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module 'q2'",
+   "stack": true
+  },
+  {
+   "from": "run.js",
+   "request": "q3/a/k",
+   "code": "ERR_INVALID_PACKAGE_TARGET",
+   "name": "Error",
+   "message": "Invalid \"exports\" target \"../*.js\" defined for './a/*' in the package config <root>/node_modules/q3/package.json; targets must start with \"./\"",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "q3/b/k",
+   "code": "ERR_INVALID_PACKAGE_TARGET",
+   "name": "Error",
+   "message": "Invalid \"exports\" target \"./node_modules/*.js\" defined for './b/*' in the package config <root>/node_modules/q3/package.json",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "q3/c",
+   "code": "ERR_PACKAGE_PATH_NOT_EXPORTED",
+   "name": "Error",
+   "message": "Package subpath './c' is not defined by \"exports\" in <root>/node_modules/q3/package.json",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "q3/d",
+   "code": "ERR_INVALID_PACKAGE_TARGET",
+   "name": "Error",
+   "message": "Invalid \"exports\" target \"./x/../y.js\" defined for './d' in the package config <root>/node_modules/q3/package.json",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "q3/e",
+   "code": "ERR_INVALID_PACKAGE_TARGET",
+   "name": "Error",
+   "message": "Invalid \"exports\" target \"true\" defined for './e' in the package config <root>/node_modules/q3/package.json; targets must start with \"./\"",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "q3/f/..",
+   "code": "ERR_INVALID_MODULE_SPECIFIER",
+   "name": "TypeError",
+   "message": "Invalid module \"./f/..\" request is not a valid match in pattern \"./f/*\" for the \"exports\" resolution of <root>/node_modules/q3/package.json",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "q3/f/a",
+   "result": "<root>/node_modules/q3/z/a"
+  },
+  {
+   "from": "run.js",
+   "request": "q3/g",
+   "code": "ERR_INVALID_PACKAGE_TARGET",
+   "name": "Error",
+   "message": "Invalid \"exports\" target \"7\" defined for './g' in the package config <root>/node_modules/q3/package.json; targets must start with \"./\"",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "q3/h",
+   "result": "<root>/node_modules/q3/ok.js"
+  },
+  {
+   "from": "run.js",
+   "request": "q3/i",
+   "code": "ERR_INVALID_PACKAGE_TARGET",
+   "name": "Error",
+   "message": "Invalid \"exports\" target \"./a/../b\" defined for './i' in the package config <root>/node_modules/q3/package.json",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "q3/k",
+   "code": "ERR_INVALID_PACKAGE_CONFIG",
+   "name": "Error",
+   "message": "Invalid package config <root>/node_modules/q3/package.json. \"exports\" cannot contain numeric property keys.",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "q4",
+   "code": "ERR_PACKAGE_PATH_NOT_EXPORTED",
+   "name": "Error",
+   "message": "No \"exports\" main defined in <root>/node_modules/q4/package.json",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "q5",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module '<root>/node_modules/q5/nope'",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "q6",
+   "result": "<root>/node_modules/q6/r.js"
+  },
+  {
+   "from": "run.js",
+   "request": "q7",
+   "result": "<root>/node_modules/q7/d.js"
+  },
+  {
+   "from": "run.js",
+   "request": "q8",
+   "code": "ERR_INVALID_PACKAGE_CONFIG",
+   "name": "Error",
+   "message": "Invalid package config <root>/node_modules/q8/package.json. \"exports\" cannot contain numeric property keys.",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "dm",
+   "code": "ERR_INVALID_PACKAGE_CONFIG",
+   "name": "Error",
+   "message": "Invalid package config <root>/node_modules/dm/package.json.",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "trav/",
+   "result": "<root>/node_modules/trav/index.js"
+  },
+  {
+   "from": "run.js",
+   "request": "trav/x",
+   "result": "<root>/node_modules/trav/x.js"
+  },
+  {
+   "from": "run.js",
+   "request": "trav/y",
+   "result": "<root>/node_modules/trav/y"
+  },
+  {
+   "from": "run.js",
+   "request": "trav/./x",
+   "result": "<root>/node_modules/trav/x.js"
+  },
+  {
+   "from": "run.js",
+   "request": "lone",
+   "result": "<root>/node_modules/lone.js"
+  },
+  {
+   "from": "run.js",
+   "request": "lone.js",
+   "result": "<root>/node_modules/lone.js"
+  },
+  {
+   "from": "run.js",
+   "request": "@x",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module '@x'",
+   "stack": true
+  },
+  {
+   "from": "run.js",
+   "request": "scope/a",
+   "result": "<root>/node_modules/scope/a.js"
+  },
+  {
+   "from": "run.js",
+   "request": "scope/b",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module 'scope/b'",
+   "stack": true
+  },
+  {
+   "from": "run.js",
+   "request": "scope/c",
+   "result": "<root>/node_modules/scope/c.json"
+  },
+  {
+   "from": "run.js",
+   "request": "scope",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module 'scope'",
+   "stack": true
+  },
+  {
+   "from": "self/lib/a.js",
+   "request": "selfpkg",
+   "result": "<root>/self/main.js"
+  },
+  {
+   "from": "self/lib/a.js",
+   "request": "selfpkg/u",
+   "result": "<root>/self/lib/u.js"
+  },
+  {
+   "from": "self/lib/a.js",
+   "request": "selfpkg/lib/u.js",
+   "code": "ERR_PACKAGE_PATH_NOT_EXPORTED",
+   "name": "Error",
+   "message": "Package subpath './lib/u.js' is not defined by \"exports\" in <root>/self/package.json imported from <root>/self/lib/a.js",
+   "stack": false
+  },
+  {
+   "from": "self/lib/a.js",
+   "request": "selfpkg/nope",
+   "code": "ERR_PACKAGE_PATH_NOT_EXPORTED",
+   "name": "Error",
+   "message": "Package subpath './nope' is not defined by \"exports\" in <root>/self/package.json imported from <root>/self/lib/a.js",
+   "stack": false
+  }
+ ],
+ "walk": [
+  {
+   "from": "x/y/z.js",
+   "request": "a",
+   "result": "<root>/x/node_modules/a/index.js"
+  },
+  {
+   "from": "x/y/z.js",
+   "request": "b",
+   "result": "<root>/node_modules/b/index.js"
+  },
+  {
+   "from": "x/y/z.js",
+   "request": "c",
+   "result": "<root>/x/node_modules/c/index.js"
+  },
+  {
+   "from": "x/y/z.js",
+   "request": "d",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module 'd'",
+   "stack": true
+  },
+  {
+   "from": "x/y/z.js",
+   "request": "e",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module 'e'",
+   "stack": true
+  },
+  {
+   "from": "x/node_modules/c/index.js",
+   "request": "d",
+   "result": "<root>/x/node_modules/c/node_modules/d/index.js"
+  },
+  {
+   "from": "x/node_modules/c/index.js",
+   "request": "a",
+   "result": "<root>/x/node_modules/a/index.js"
+  },
+  {
+   "from": "x/node_modules/c/index.js",
+   "request": "b",
+   "result": "<root>/node_modules/b/index.js"
+  }
+ ],
+ "symlinks": [
+  {
+   "from": "run.js",
+   "request": "a",
+   "result": "<root>/packages/a/lib.js"
+  },
+  {
+   "from": "run.js",
+   "request": "e",
+   "result": "<root>/store/e@1/node_modules/e/index.js"
+  },
+  {
+   "from": "run.js",
+   "request": "cyc",
+   "code": "ERR_INVALID_PACKAGE_CONFIG",
+   "name": "Error",
+   "message": "Cannot read package config <root>/node_modules/cyc/package.json: too many symbolic links encountered.",
+   "stack": false
+  },
+  {
+   "from": "run.js",
+   "request": "./loop1",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module './loop1'",
+   "stack": true
+  },
+  {
+   "from": "run.js",
+   "request": "filelink",
+   "result": "<root>/packages/a/lib.js"
+  },
+  {
+   "from": "run.js",
+   "request": "./dirlink/dirlink/run",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module './dirlink/dirlink/run'",
+   "stack": true
+  },
+  {
+   "from": "run.js",
+   "request": "ex",
+   "result": "<root>/ex/x.js"
+  },
+  {
+   "from": "run.js",
+   "request": "./node_modules/a",
+   "result": "<root>/packages/a/lib.js"
+  },
+  {
+   "from": "run.js",
+   "request": "./node_modules/ex",
+   "code": "MODULE_NOT_FOUND",
+   "name": "Error",
+   "message": "Cannot find module './node_modules/ex'",
+   "stack": true
+  },
+  {
+   "from": "packages/a/lib.js",
+   "request": "dep",
+   "result": "<root>/packages/a/node_modules/dep/index.js"
+  },
+  {
+   "from": "store/e@1/node_modules/e/index.js",
+   "request": "f",
+   "result": "<root>/store/e@1/node_modules/f/index.js"
+  }
+ ]
+}
