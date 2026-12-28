@@ -7,6 +7,9 @@ const { Buffer } = require('buffer');
 const { isAnyArrayBuffer, isArrayBufferView } = require('internal/util/types');
 
 const { isInteger: NumberIsInteger } = Number;
+const { abs: MathAbs } = Math;
+const uncurry = Function.prototype.bind.bind(Function.prototype.call);
+const StringSlice = uncurry(String.prototype.slice);
 const { apply: ReflectApply } = Reflect;
 const { toLowerCase: StringToLowerCase } = String.prototype;
 const { defineProperty: ObjectDefineProperty } = Object;
@@ -41,10 +44,10 @@ function validateFunction(value, name) {
 function validateInteger(value, name, min, max) {
   validateNumber(value, name);
   if (!NumberIsInteger(value)) {
-    throw new codes.ERR_OUT_OF_RANGE(name, 'an integer', value);
+    throw outOfRange(name, 'an integer', value);
   }
   if (value < min || value > max) {
-    throw new codes.ERR_OUT_OF_RANGE(name, `>= ${min} && <= ${max}`, value);
+    throw outOfRange(name, `>= ${min} && <= ${max}`, value);
   }
 }
 
@@ -87,6 +90,34 @@ function toBytes(data, encoding, name) {
   return data;
 }
 
+// An ERR_OUT_OF_RANGE, with Node's digit separators for a large integer.
+function outOfRange(name, range, received) {
+  let shown = `${received}`;
+  if (NumberIsInteger(received) && MathAbs(received) > 2 ** 32) {
+    let tail = '';
+    while (shown.length > (shown[0] === '-' ? 4 : 3)) {
+      tail = `_${StringSlice(shown, -3)}${tail}`;
+      shown = StringSlice(shown, 0, -3);
+    }
+    shown += tail;
+  }
+  return new codes.ERR_OUT_OF_RANGE(name, range, shown);
+}
+
+// An ERR_INVALID_ARG_TYPE with a message of its own, as Node's C++ makes.
+function invalidArgType(message) {
+  const error = new codes.ERR_INVALID_ARG_TYPE('value', 'object', 0);
+  ObjectDefineProperty(error, 'message', {
+    value: message, enumerable: false, writable: true, configurable: true,
+  });
+  return error;
+}
+
+// Call `callback` in a later turn of the loop.
+function later(callback, ...args) {
+  require('timers').setImmediate(() => callback(...args));
+}
+
 // A warning Node gives once for something deprecated.
 const warned = Object.create(null);
 function deprecated(message, code) {
@@ -96,7 +127,7 @@ function deprecated(message, code) {
 }
 
 module.exports = {
-  deprecated, namedEncoding, opensslError, toBytes, validateFunction,
-  validateInteger, validateNumber, validateObject, validateString,
-  isAnyArrayBuffer, isArrayBufferView,
+  deprecated, invalidArgType, later, namedEncoding, opensslError, outOfRange,
+  toBytes, validateFunction, validateInteger, validateNumber, validateObject,
+  validateString, isAnyArrayBuffer, isArrayBufferView,
 };

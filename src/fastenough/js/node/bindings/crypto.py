@@ -1,5 +1,5 @@
 """``internalBinding('crypto')``: the byte work of ``node:crypto``, with the
-standard library's ``hashlib`` and ``hmac``. Names, argument checks and
+standard library's ``hashlib``, ``hmac``, ``secrets`` and ``os.urandom``. Names, argument checks and
 errors are the JS's (``lib/internal/crypto/``).
 """
 
@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
+import secrets
 from typing import TYPE_CHECKING, Any
 
 import fastenough.js.api as js
@@ -73,6 +75,22 @@ sm3WithRSAEncryption ssl3-md5 ssl3-sha1
 
 #: The longest XOF output ``hashlib`` makes.
 _MAX_XOF = 2**29 - 1
+#: The longest derived key made here: more would only run out of memory.
+_MAX_DERIVED = 2**30
+#: ``hashlib.scrypt`` takes its memory limit as a C int.
+_MAX_SCRYPT_MEMORY = 2**31 - 1
+
+
+def _hkdf(name: str, key: bytes, salt: bytes, info: bytes, length: int) -> bytes:
+    """HKDF (RFC 5869)."""
+    size = hashlib.new(name).digest_size
+    extracted = hmac.digest(salt or bytes(size), key, name)
+    output = bytearray()
+    block = b""
+    for counter in range(1, (length + size - 1) // size + 1):
+        block = hmac.digest(extracted, block + info + bytes((counter,)), name)
+        output += block
+    return bytes(output[:length])
 
 
 def create(runtime: Runtime) -> js.Object:
@@ -137,7 +155,73 @@ def create(runtime: Runtime) -> js.Object:
     def create_hmac(name: Any, key: Any) -> Any:
         return handle(hmac.new(bytes(bytes_of(key)), digestmod=str(name)))
 
+    def random_fill(view: Any, offset: Any, size: Any) -> None:
+        start, count = int(offset), int(size)
+        if count:
+            bytes_of(view)[start : start + count] = os.urandom(count)
+
+    def random_below(limit: Any) -> float:
+        return float(secrets.randbelow(int(limit)))
+
+    def timing_safe_equal(first: Any, second: Any) -> bool:
+        return hmac.compare_digest(bytes_of(first), bytes_of(second))
+
+    def derived(length: Any) -> int:
+        count = int(length)
+        if count > _MAX_DERIVED:
+            raise js.RangeError("Array buffer allocation failed")
+        return count
+
+    def pbkdf2(
+        name: Any, password: Any, salt: Any, iterations: Any, length: Any
+    ) -> js.Object:
+        key = hashlib.pbkdf2_hmac(
+            str(name),
+            bytes(bytes_of(password)),
+            bytes(bytes_of(salt)),
+            int(iterations),
+            derived(length),
+        )
+        return realm.create_array_buffer(key)
+
+    def scrypt(
+        password: Any, salt: Any, n: Any, r: Any, p: Any, length: Any
+    ) -> js.Object:
+        count = derived(length)
+        if not count:
+            return realm.create_array_buffer(b"")
+        # What OpenSSL counts; the JS checked it against ``maxmem``.
+        needed = 128 * int(r) * (int(n) + int(p) + 2)
+        if needed > _MAX_SCRYPT_MEMORY:
+            raise js.RangeError("Array buffer allocation failed")
+        key = hashlib.scrypt(
+            bytes(bytes_of(password)),
+            salt=bytes(bytes_of(salt)),
+            n=int(n),
+            r=int(r),
+            p=int(p),
+            maxmem=needed,
+            dklen=count,
+        )
+        return realm.create_array_buffer(key)
+
+    def hkdf(name: Any, key: Any, salt: Any, info: Any, length: Any) -> js.Object:
+        output = _hkdf(
+            str(name),
+            bytes(bytes_of(key)),
+            bytes(bytes_of(salt)),
+            bytes(bytes_of(info)),
+            int(length),
+        )
+        return realm.create_array_buffer(output)
+
     for name, function, length in (
+        ("randomFill", random_fill, 3),
+        ("randomBelow", random_below, 1),
+        ("timingSafeEqual", timing_safe_equal, 2),
+        ("pbkdf2", pbkdf2, 5),
+        ("scrypt", scrypt, 6),
+        ("hkdf", hkdf, 5),
         ("resolve", resolve, 1),
         ("getHashes", hashes, 0),
         ("createHash", create_hash, 1),

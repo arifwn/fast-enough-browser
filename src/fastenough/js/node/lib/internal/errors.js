@@ -211,5 +211,14 @@ E('ERR_REQUIRE_CYCLE_MODULE', '%s');
 // js-node-crypto.
 E('ERR_CRYPTO_HASH_FINALIZED', 'Digest already called');
 E('ERR_CRYPTO_INVALID_DIGEST', 'Invalid digest: %s', TypeError);
+E('ERR_CRYPTO_INVALID_KEYLEN', 'Invalid key length', RangeError);
+E('ERR_CRYPTO_INVALID_SCRYPT_PARAMS',
+  (detail) => (detail ? `Invalid scrypt params: ${detail}`
+    : 'Invalid scrypt params'), RangeError);
+E('ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH',
+  'Input buffers must have the same byte length', RangeError);
+E('ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor', TypeError);
+E('ERR_INCOMPATIBLE_OPTION_PAIR',
+  'Option "%s" cannot be used in combination with option "%s"', TypeError);
 
 module.exports = { codes, E, describeReceived };

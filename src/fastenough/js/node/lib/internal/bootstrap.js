@@ -101,6 +101,8 @@ const lazyGlobals = [
   // js-node-repl: TextEncoder, TextDecoder.
   ['TextEncoder', 'internal/encoding', 'TextEncoder'],
   ['TextDecoder', 'internal/encoding', 'TextDecoder'],
+  // js-node-crypto.
+  ['crypto', 'internal/crypto/webcrypto', 'crypto'],
 ];
 
 for (const [name, builtin, key] of lazyGlobals) {
