@@ -12,6 +12,7 @@ entries hold engine strings. ``status`` is one of the specification's words.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from typing import Any
@@ -28,8 +29,14 @@ from .errors import (
     throw_syntax_error,
     throw_type_error,
 )
+from .functions import arg, create_builtin_function
 from .namespace import ModuleNamespace
-from .promises import fulfill_promise, new_intrinsic_promise_capability, reject_promise
+from .promises import (
+    fulfill_promise,
+    new_intrinsic_promise_capability,
+    perform_promise_then,
+    reject_promise,
+)
 
 __all__ = [
     "ALL_BUT_DEFAULT",
@@ -73,6 +80,12 @@ NAMESPACE = _Sentinel("namespace")
 ALL_BUT_DEFAULT = _Sentinel("all-but-default")
 #: The result of ``ResolveExport`` for conflicting ``export *``.
 AMBIGUOUS = _Sentinel("ambiguous")
+#: An ``[[AsyncEvaluationOrder]]`` of an asynchronous evaluation that is over.
+DONE = _Sentinel("done")
+
+#: ``IncrementModuleAsyncEvaluationCount``: only the order within one agent
+#: matters, so one counter serves them all.
+_async_order = itertools.count()
 
 
 @dataclass(frozen=True, slots=True)
@@ -371,7 +384,8 @@ class SyntheticModuleRecord(ModuleRecord):
 
 class CyclicModuleRecord(ModuleRecord):
     """``sec-cyclic-module-records``. A subclass gives the export entries and
-    ``initialize_environment`` and ``execute_module`` (a driver call).
+    ``initialize_environment`` and ``execute_module(capability=None)`` (a
+    driver call; with a capability, for a module with top-level ``await``).
     """
 
     cyclic = True
@@ -383,8 +397,8 @@ class CyclicModuleRecord(ModuleRecord):
         self.dfs_ancestor_index = 0
         self.cycle_root: CyclicModuleRecord | None = None
         self.has_tla = False
-        #: ``[[AsyncEvaluationOrder]]``: ``None`` for unset. The steps that
-        #: need ``await`` are not written (wave 2).
+        #: ``[[AsyncEvaluationOrder]]``: ``None`` for unset, an ``int``, or
+        #: :data:`DONE`.
         self.async_evaluation_order: Any = None
         self.pending_async_dependencies = 0
         self.async_parent_modules: list[CyclicModuleRecord] = []
@@ -393,7 +407,7 @@ class CyclicModuleRecord(ModuleRecord):
     def initialize_environment(self) -> None:
         raise NotImplementedError
 
-    def execute_module(self) -> Generator[Any, Any, None]:
+    def execute_module(self, capability: Any = None) -> Generator[Any, Any, None]:
         raise NotImplementedError
 
 
@@ -856,9 +870,11 @@ def _inner_module_evaluation(
         if request is None:
             frames.pop()
             if current.has_tla or current.pending_async_dependencies:
-                # Wave 2: [[AsyncEvaluationOrder]] and ExecuteAsyncModule.
-                raise NotImplementedError("async functions")
-            yield current.execute_module()
+                current.async_evaluation_order = next(_async_order)
+                if not current.pending_async_dependencies:
+                    yield _execute_async_module(current)
+            else:
+                yield current.execute_module()
             if current.dfs_ancestor_index == current_index:
                 while True:
                     done = stack.pop()
@@ -888,10 +904,117 @@ def _required_evaluated(
         module.dfs_ancestor_index = min(
             module.dfs_ancestor_index, required.dfs_ancestor_index
         )
-        return
-    required = required.cycle_root or required
-    if required.evaluation_error is not None:
-        raise required.evaluation_error
-    if required.async_evaluation_order is not None:
+    else:
+        required = required.cycle_root or required
+        if required.evaluation_error is not None:
+            raise required.evaluation_error
+    if type(required.async_evaluation_order) is int:
         module.pending_async_dependencies += 1
         required.async_parent_modules.append(module)
+
+
+# Asynchronous evaluation (modules with top-level ``await``)
+
+
+def _execute_async_module(module: CyclicModuleRecord) -> Generator[Any, Any, None]:
+    """``ExecuteAsyncModule`` (``sec-execute-async-module``)."""
+    realm = module.realm
+    capability = new_intrinsic_promise_capability(realm)
+
+    def fulfilled(this: Any, args: list[Any], new_target: Any) -> Any:
+        yield _async_module_execution_fulfilled(module)
+        return Undefined
+
+    def rejected(this: Any, args: list[Any], new_target: Any) -> Any:
+        _async_module_execution_rejected(module, arg(args, 0))
+        return Undefined
+
+    perform_promise_then(
+        capability.promise,
+        create_builtin_function(fulfilled, 0, "", realm=realm),
+        create_builtin_function(rejected, 0, "", realm=realm),
+    )
+    yield module.execute_module(capability)
+
+
+def _gather_available_ancestors(
+    module: CyclicModuleRecord,
+) -> list[CyclicModuleRecord]:
+    """``GatherAvailableAncestors`` (``sec-gather-available-ancestors``): the
+    importers that can run now that ``module`` has, with a list of its own for
+    the recursion. The order does not matter: the caller sorts them.
+    """
+    agent = module.realm.agent
+    found: dict[CyclicModuleRecord, None] = {}
+    pending = [module]
+    while pending:
+        for ancestor in pending.pop().async_parent_modules:
+            agent.charge(1)
+            root = ancestor.cycle_root or ancestor
+            if ancestor in found or root.evaluation_error is not None:
+                continue
+            ancestor.pending_async_dependencies -= 1
+            if not ancestor.pending_async_dependencies:
+                found[ancestor] = None
+                if not ancestor.has_tla:
+                    pending.append(ancestor)
+    return list(found)
+
+
+def _evaluated_asynchronously(module: CyclicModuleRecord) -> None:
+    module.async_evaluation_order = DONE
+    module.status = "evaluated"
+    if module.top_level_capability is not None:
+        fulfill_promise(module.top_level_capability.promise, Undefined)
+
+
+def _async_module_execution_fulfilled(
+    module: CyclicModuleRecord,
+) -> Generator[Any, Any, None]:
+    """``AsyncModuleExecutionFulfilled``
+    (``sec-async-module-execution-fulfilled``).
+    """
+    if module.status == "evaluated":  # it failed
+        return
+    _evaluated_asynchronously(module)
+    agent = module.realm.agent
+    ancestors = _gather_available_ancestors(module)
+    for ancestor in sorted(ancestors, key=lambda m: m.async_evaluation_order):
+        agent.charge(1)
+        if ancestor.status == "evaluated":
+            continue
+        if ancestor.has_tla:
+            yield _execute_async_module(ancestor)
+            continue
+        failed = None
+        try:
+            yield ancestor.execute_module()
+        except JSThrow as thrown:
+            failed = thrown
+        if failed is None:
+            _evaluated_asynchronously(ancestor)
+        else:
+            _async_module_execution_rejected(ancestor, failed.value)
+
+
+def _async_module_execution_rejected(module: CyclicModuleRecord, error: Any) -> None:
+    """``AsyncModuleExecutionRejected``
+    (``sec-async-module-execution-rejected``): the module, then its importers,
+    depth first, with a stack of its own.
+    """
+    agent = module.realm.agent
+    stack = [iter((module,))]
+    while stack:
+        current = next(stack[-1], None)
+        if current is None:
+            stack.pop()
+            continue
+        agent.charge(1)
+        if current.status == "evaluated":  # it has failed already
+            continue
+        current.evaluation_error = JSThrow(error)
+        current.status = "evaluated"
+        current.async_evaluation_order = DONE
+        if current.top_level_capability is not None:
+            reject_promise(current.top_level_capability.promise, error)
+        stack.append(iter(current.async_parent_modules))

@@ -346,8 +346,15 @@ def test_what_is_not_written_is_not_a_rejection(first, hooked):
     hooks = js.HostHooks(call_job_callback=call_job if hooked else None)
     agent = js.get_engine().create_agent(hooks=hooks)
     realm = agent.create_realm()
+
+    def missing():
+        error = NotImplementedError("a feature")
+        error.from_engine = True  # as the engine's own is
+        raise error
+
+    realm.global_object.set("missing", realm.host_function(missing))
     before = "" if first else "await 0;"
-    source = f"var log = []; (async () => {{ {before} await import('x') }})()"
+    source = f"var log = []; (async () => {{ {before} missing() }})()"
     source += ".catch(() => log.push('rejected'))"
     if first:
         with pytest.raises(NotImplementedError):

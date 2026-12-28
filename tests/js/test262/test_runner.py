@@ -336,6 +336,6 @@ def test_module_async(checkout):
     assert (result.outcome, result.message) == ("pass", "")
 
 
-def test_top_level_await_is_unsupported(checkout):
+def test_top_level_await(checkout):
     result = run_module_test(checkout, ("", ""), "await 1;\n")
-    assert result.outcome == "unsupported"
+    assert (result.outcome, result.message) == ("pass", "")

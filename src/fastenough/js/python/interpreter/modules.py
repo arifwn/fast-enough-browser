@@ -32,6 +32,8 @@ from fastenough.js.python.runtime.objects import JSObject
 
 # The imports fill the dispatch table ``core.EVAL``.
 from . import classes, statements  # noqa: F401
+from .agent import ExecutionContext
+from .async_functions import async_block_start
 from .classes import class_definition
 from .core import EVAL, ScriptRecord, capture_frames, evaluate
 from .expressions import evaluate_named
@@ -321,22 +323,40 @@ class SourceTextModuleRecord(SourceExports):
         finally:  # bookkeeping: must run on termination too
             agent.pop_context()
 
-    def execute_module(self) -> Generator[Any, Any, None]:
-        """``ExecuteModule`` of a module without top-level ``await``."""
-        if self.has_tla:
-            raise NotImplementedError("async functions")
+    def execute_module(self, capability: Any = None) -> Generator[Any, Any, None]:
+        """``ExecuteModule``. A module with top-level ``await`` takes a
+        ``capability``, which its body settles: it runs as an async slice
+        (``AsyncBlockStart``) in an execution context of its own.
+        """
+        if capability is not None:
+            context = ExecutionContext(None, self.realm)
+            self._enter(context)
+            yield async_block_start(capability, self._async_body(context), context)
+            return
         agent = self.realm.agent
         cx = agent.push_context(None, self.realm)
         try:
-            cx.lexical_environment = cx.variable_environment = self.environment
-            cx.script = self.script
-            cx.strict = True
+            self._enter(cx)
             yield statements.statement_list(self.program.body, cx)
         except JSThrow as thrown:
             capture_frames(agent, thrown)
             raise
         finally:  # bookkeeping: must run on termination too
             agent.pop_context()
+
+    def _enter(self, cx: Any) -> None:
+        """Set up ``cx`` to run the module's code."""
+        cx.lexical_environment = cx.variable_environment = self.environment
+        cx.script = self.script
+        cx.strict = True
+
+    def _async_body(self, cx: Any) -> Generator[Any, Any, Any]:
+        try:
+            yield statements.statement_list(self.program.body, cx)
+        except JSThrow as thrown:
+            capture_frames(self.realm.agent, thrown)
+            raise
+        return Undefined
 
 
 def parse_source_text_module(

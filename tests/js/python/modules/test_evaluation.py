@@ -215,14 +215,6 @@ def test_error_in_a_cycle(make_loader):
     assert loader.evaluate(a).result == "boom"
 
 
-def test_top_level_await_is_wave_2(make_loader):
-    loader = make_loader({"main": "import './a'", "a": "await 1"})
-    module = loader.linked()
-    with pytest.raises(NotImplementedError):
-        loader.evaluate(module)
-    assert loader.evaluate(module).state == REJECTED
-
-
 @pytest.mark.parametrize("source", ["await 1", "for await (const x of []) {}"])
 def test_has_tla(make_loader, source):
     loader = make_loader({"main": source})
