@@ -1,0 +1,613 @@
+{
+ "cases": [
+  {
+   "name": "babel",
+   "source": "\"use strict\";\n\nObject.defineProperty(exports, \"__esModule\", {\n  value: true\n});\nvar _exportNames = {\n  x: true,\n  y: true,\n  f: true,\n  a: true,\n  c: true\n};\nObject.defineProperty(exports, \"a\", {\n  enumerable: true,\n  get: function () {\n    return _third.a;\n  }\n});\nObject.defineProperty(exports, \"c\", {\n  enumerable: true,\n  get: function () {\n    return _third.b;\n  }\n});\nexports.default = void 0;\nexports.f = f;\nexports.y = exports.x = void 0;\nvar _dep = require(\"./dep\");\nObject.keys(_dep).forEach(function (key) {\n  if (key === \"default\" || key === \"__esModule\") return;\n  if (Object.prototype.hasOwnProperty.call(_exportNames, key)) return;\n  if (key in exports && exports[key] === _dep[key]) return;\n  Object.defineProperty(exports, key, {\n    enumerable: true,\n    get: function () {\n      return _dep[key];\n    }\n  });\n});\nvar _third = require(\"./third\");\nconst x = exports.x = 1,\n  y = exports.y = 2;\nfunction f() {\n  return x / y;\n}\nclass K {}\nexports.default = K;",
+   "names": [
+    "__esModule",
+    "a",
+    "c",
+    "f",
+    "x",
+    "y"
+   ],
+   "reexports": [
+    "./dep"
+   ]
+  },
+  {
+   "name": "typescript",
+   "source": "\"use strict\";\nvar __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {\n    if (k2 === undefined) k2 = k;\n    var desc = Object.getOwnPropertyDescriptor(m, k);\n    if (!desc || (\"get\" in desc ? !m.__esModule : desc.writable || desc.configurable)) {\n      desc = { enumerable: true, get: function() { return m[k]; } };\n    }\n    Object.defineProperty(o, k2, desc);\n}) : (function(o, m, k, k2) {\n    if (k2 === undefined) k2 = k;\n    o[k2] = m[k];\n}));\nvar __exportStar = (this && this.__exportStar) || function(m, exports) {\n    for (var p in m) if (p !== \"default\" && !Object.prototype.hasOwnProperty.call(exports, p)) __createBinding(exports, m, p);\n};\nObject.defineProperty(exports, \"__esModule\", { value: true });\nexports.y = exports.x = exports.c = exports.a = void 0;\nexports.f = f;\n__exportStar(require(\"./dep\"), exports);\nvar third_1 = require(\"./third\");\nObject.defineProperty(exports, \"a\", { enumerable: true, get: function () { return third_1.a; } });\nObject.defineProperty(exports, \"c\", { enumerable: true, get: function () { return third_1.b; } });\nexports.x = 1, exports.y = 2;\nfunction f() { return exports.x / exports.y; }\nclass K {\n}\nexports.default = K;\n",
+   "names": [
+    "__esModule",
+    "a",
+    "c",
+    "f",
+    "x",
+    "y"
+   ],
+   "reexports": [
+    "./dep"
+   ]
+  },
+  {
+   "name": "typescript-tslib",
+   "source": "\"use strict\";\nObject.defineProperty(exports, \"__esModule\", { value: true });\nexports.y = exports.x = exports.c = exports.a = void 0;\nexports.f = f;\nconst tslib_1 = require(\"tslib\");\ntslib_1.__exportStar(require(\"./dep\"), exports);\nvar third_1 = require(\"./third\");\nObject.defineProperty(exports, \"a\", { enumerable: true, get: function () { return third_1.a; } });\nObject.defineProperty(exports, \"c\", { enumerable: true, get: function () { return third_1.b; } });\nexports.x = 1, exports.y = 2;\nfunction f() { return exports.x / exports.y; }\nclass K {\n}\nexports.default = K;\n",
+   "names": [
+    "__esModule",
+    "a",
+    "c",
+    "f",
+    "x",
+    "y"
+   ],
+   "reexports": [
+    "./dep"
+   ]
+  },
+  {
+   "name": "esbuild",
+   "source": "var __defProp = Object.defineProperty;\nvar __getOwnPropDesc = Object.getOwnPropertyDescriptor;\nvar __getOwnPropNames = Object.getOwnPropertyNames;\nvar __hasOwnProp = Object.prototype.hasOwnProperty;\nvar __export = (target, all) => {\n  for (var name in all)\n    __defProp(target, name, { get: all[name], enumerable: true });\n};\nvar __copyProps = (to, from, except, desc) => {\n  if (from && typeof from === \"object\" || typeof from === \"function\") {\n    for (let key of __getOwnPropNames(from))\n      if (!__hasOwnProp.call(to, key) && key !== except)\n        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });\n  }\n  return to;\n};\nvar __reExport = (target, mod, secondTarget) => (__copyProps(target, mod, \"default\"), secondTarget && __copyProps(secondTarget, mod, \"default\"));\nvar __toCommonJS = (mod) => __copyProps(__defProp({}, \"__esModule\", { value: true }), mod);\nvar stdin_exports = {};\n__export(stdin_exports, {\n  a: () => import_third.a,\n  c: () => import_third.b,\n  default: () => K,\n  f: () => f,\n  x: () => x,\n  y: () => y\n});\nmodule.exports = __toCommonJS(stdin_exports);\n__reExport(stdin_exports, require(\"./dep\"), module.exports);\nvar import_third = require(\"./third\");\nconst x = 1, y = 2;\nfunction f() {\n  return x / y;\n}\nclass K {\n}\n",
+   "names": [],
+   "reexports": []
+  },
+  {
+   "name": "babel-minified",
+   "source": "\"use strict\";Object.defineProperty(exports,\"__esModule\",{value:!0});var _exportNames={x:!0,y:!0,f:!0,a:!0,c:!0};Object.defineProperty(exports,\"a\",{enumerable:!0,get:function(){return _third.a}}),Object.defineProperty(exports,\"c\",{enumerable:!0,get:function(){return _third.b}}),exports.default=void 0,exports.f=f,exports.y=exports.x=void 0;var _dep=require(\"./dep\");Object.keys(_dep).forEach(function(e){\"default\"!==e&&\"__esModule\"!==e&&(Object.prototype.hasOwnProperty.call(_exportNames,e)||e in exports&&exports[e]===_dep[e]||Object.defineProperty(exports,e,{enumerable:!0,get:function(){return _dep[e]}}))});var _third=require(\"./third\");const x=exports.x=1,y=exports.y=2;function f(){return x/y}class K{}exports.default=K;",
+   "names": [
+    "__esModule",
+    "f",
+    "x",
+    "y"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "typescript-minified",
+   "source": "\"use strict\";var __createBinding=this&&this.__createBinding||(Object.create?function(e,t,r,o){void 0===o&&(o=r);var i=Object.getOwnPropertyDescriptor(t,r);i&&!(\"get\"in i?!t.__esModule:i.writable||i.configurable)||(i={enumerable:!0,get:function(){return t[r]}}),Object.defineProperty(e,o,i)}:function(e,t,r,o){void 0===o&&(o=r),e[o]=t[r]}),__exportStar=this&&this.__exportStar||function(e,t){for(var r in e)\"default\"===r||Object.prototype.hasOwnProperty.call(t,r)||__createBinding(t,e,r)};Object.defineProperty(exports,\"__esModule\",{value:!0}),exports.y=exports.x=exports.c=exports.a=void 0,exports.f=f,__exportStar(require(\"./dep\"),exports);var third_1=require(\"./third\");function f(){return exports.x/exports.y}Object.defineProperty(exports,\"a\",{enumerable:!0,get:function(){return third_1.a}}),Object.defineProperty(exports,\"c\",{enumerable:!0,get:function(){return third_1.b}}),exports.x=1,exports.y=2;class K{}exports.default=K;",
+   "names": [
+    "__esModule",
+    "a",
+    "c",
+    "f",
+    "x",
+    "y"
+   ],
+   "reexports": [
+    "./dep"
+   ]
+  },
+  {
+   "name": "readme-usage",
+   "source": "module.exports.a = 'a';\n(function () { exports.b = 'b'; })();\nObject.defineProperty(exports, 'c', { value: 'c' });\n/* exports.d = 'not detected'; */\nif (maybe) module.exports = require('./dep1');\nif (another) module.exports = require('./dep2');\nmodule.exports = { a, b: c, d, 'e': f }\nObject.defineProperty(module.exports, '__esModule', { value: true })",
+   "names": [
+    "__esModule",
+    "a",
+    "b",
+    "c",
+    "d",
+    "e"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "readme-scope",
+   "source": "(function (exports, Object) {\n  exports.a = 'a';\n  exports['b'] = 'b';\n  if (false) exports.c = 'c';\n})(NOT_EXPORTS, NOT_OBJECT);",
+   "names": [
+    "a",
+    "b",
+    "c"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "readme-renamed",
+   "source": "(function (e) { e.a = 'a'; e['b'] = 'b'; })(exports);",
+   "names": [],
+   "reexports": []
+  },
+  {
+   "name": "readme-getters",
+   "source": "Object.defineProperty(exports, 'a', {\n  enumerable: true, get: function () { return q.p; } });\nObject.defineProperty(exports, 'b', {\n  enumerable: true, get: function () { return q['p']; } });\nObject.defineProperty(exports, 'c', { enumerable: true, get () { return b; } });\nObject.defineProperty(exports, 'd', { value: 'd' });\nObject.defineProperty(exports, '__esModule', { value: true });",
+   "names": [
+    "__esModule",
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "readme-getters-rejected",
+   "source": "Object.defineProperty(exports, 'a', { enumerable: false, get () { return p; } });\nObject.defineProperty(exports, 'b', { configurable: true, get () { return p; } });\nObject.defineProperty(exports, 'c', { get: () => p });\nObject.defineProperty(exports, 'd', { enumerable: true, get: function () { return dynamic(); } });\nObject.defineProperty(exports, 'e', { enumerable: true, get () { return 'str'; } });\nObject.defineProperties(exports, { f: { value: 1 } });",
+   "names": [],
+   "reexports": []
+  },
+  {
+   "name": "readme-object",
+   "source": "module.exports = { a, 'b': b, c: c, ...d };",
+   "names": [
+    "a",
+    "b",
+    "c"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "readme-object-bails",
+   "source": "module.exports = { a, ...d, b: require('c'), c: \"no\" };",
+   "names": [
+    "a",
+    "b"
+   ],
+   "reexports": [
+    "c"
+   ]
+  },
+  {
+   "name": "readme-reexport-last",
+   "source": "module.exports = require('a');\n(module => module.exports = require('b'))(NOT_MODULE);\nif (false) module.exports = require('c');",
+   "names": [],
+   "reexports": [
+    "c"
+   ]
+  },
+  {
+   "name": "readme-reexport-spread",
+   "source": "module.exports = require('ignored');\nmodule.exports = { ...require('a'), ...require('b') };",
+   "names": [],
+   "reexports": [
+    "a",
+    "b"
+   ]
+  },
+  {
+   "name": "readme-babel",
+   "source": "\"use strict\";\nexports.__esModule = true;\nvar _x = require(\"external\");\nObject.keys(_x).forEach(function (key) {\n  if (key === \"default\" || key === \"__esModule\") return;\n  exports[key] = _x[key];\n});",
+   "names": [
+    "__esModule"
+   ],
+   "reexports": [
+    "external"
+   ]
+  },
+  {
+   "name": "readme-typescript",
+   "source": "\"use strict\";\nfunction __export(m) { for (var p in m) if (!exports.hasOwnProperty(p)) exports[p] = m[p]; }\nObject.defineProperty(exports, \"__esModule\", { value: true });\n__export(require(\"external\"));",
+   "names": [
+    "__esModule"
+   ],
+   "reexports": [
+    "external"
+   ]
+  },
+  {
+   "name": "escapes",
+   "source": "exports['\\u0061b'] = 1; exports[\"c\\x41d\"] = 2; exports['\\u{1F600}'] = 3;\nexports['e\\nf'] = 4; exports['\\101'] = 5; exports['g\\\nh'] = 6; exports['\\uD83D\\uDE01'] = 7; exports['\\uD800'] = 8; exports['\\z'] = 9;\nexports.\\u0062 = 10; module.exports = { '\\u0069': j, \"k\\tl\": m };",
+   "names": [
+    "101",
+    "ab",
+    "cAd",
+    "e\nf",
+    "g\nh",
+    "i",
+    "k\tl",
+    "z",
+    "😀",
+    "😁"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "literal",
+   "source": "module.exports = { a, b: c, 'd': e, \"f\": g, h: require('./h'), i };",
+   "names": [
+    "a",
+    "b",
+    "d",
+    "f",
+    "h"
+   ],
+   "reexports": [
+    "./h"
+   ]
+  },
+  {
+   "name": "literal-bails",
+   "source": "module.exports = { a, b: 1, c };",
+   "names": [
+    "a"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "literal-method",
+   "source": "module.exports = { a, b() {}, c };",
+   "names": [
+    "a",
+    "b"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "literal-nested",
+   "source": "module.exports = { a, b: { c: 1 }, d };",
+   "names": [
+    "a"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "literal-member",
+   "source": "module.exports = { a: b.c, d };",
+   "names": [
+    "a"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "literal-spread",
+   "source": "module.exports = { ...a, b, ...require('./x'), c, ...d.e, f };",
+   "names": [
+    "b",
+    "c"
+   ],
+   "reexports": [
+    "./x"
+   ]
+  },
+  {
+   "name": "reexport-reset",
+   "source": "module.exports = require('./a'); module.exports = 1;",
+   "names": [],
+   "reexports": []
+  },
+  {
+   "name": "reexport-comment",
+   "source": "module.exports = /* c */ require ( // c\n  './a' );",
+   "names": [],
+   "reexports": [
+    "./a"
+   ]
+  },
+  {
+   "name": "reexport-variable",
+   "source": "module.exports = require(name); module.exports = require('./a' + 1);",
+   "names": [],
+   "reexports": []
+  },
+  {
+   "name": "define-second",
+   "source": "Object.defineProperty(exports, 'a', { value: 1 });\nObject.defineProperty(exports, 'a', { get: () => 2 });\nObject.defineProperty(exports, 'b', { get: () => 2 });",
+   "names": [
+    "a"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "define-computed",
+   "source": "Object.defineProperty(exports, key, { value: 1 });\nObject.defineProperty(other, 'a', { value: 1 });",
+   "names": [],
+   "reexports": []
+  },
+  {
+   "name": "star-copy",
+   "source": "var _x = require(\"./s\");\nObject.keys(_x).forEach(function (key) {\n  if (key === \"default\" || key === \"__esModule\") return;\n  exports[key] = _x[key];\n});",
+   "names": [],
+   "reexports": [
+    "./s"
+   ]
+  },
+  {
+   "name": "star-getter",
+   "source": "var _x = require(\"./s\");\nObject.keys(_x).forEach(function (key) {\n  if (key === \"default\" || key === \"__esModule\") return;\n  Object.defineProperty(exports, key, { enumerable: true, get: function () { return _x[key]; } });\n});",
+   "names": [],
+   "reexports": [
+    "./s"
+   ]
+  },
+  {
+   "name": "star-has-own",
+   "source": "var _x = require(\"./s\");\nObject.keys(_x).forEach(function (key) {\n  if (key === \"default\" || key === \"__esModule\") return;\n  if (Object.prototype.hasOwnProperty.call(_names, key)) return;\n  if (key in exports && exports[key] === _x[key]) return;\n  Object.defineProperty(exports, key, { enumerable: true, get: function () { return _x[key]; } });\n});",
+   "names": [],
+   "reexports": [
+    "./s"
+   ]
+  },
+  {
+   "name": "star-not-default",
+   "source": "var _x = require(\"./s\");\nObject.keys(_x).forEach(function (key) {\n  if (key !== \"default\") exports[key] = _x[key];\n});",
+   "names": [],
+   "reexports": [
+    "./s"
+   ]
+  },
+  {
+   "name": "star-not-default-own",
+   "source": "var _x = require(\"./s\");\nObject.keys(_x).forEach(function (key) {\n  if (key !== 'default' && !_names.hasOwnProperty(key)) exports[key] = _x[key];\n});",
+   "names": [],
+   "reexports": [
+    "./s"
+   ]
+  },
+  {
+   "name": "star-not-default-object",
+   "source": "var _x = require(\"./s\");\nObject.keys(_x).forEach(function (key) {\n  if (key !== 'default' && !Object.hasOwnProperty.call(n, key)) exports[key] = _x[key];\n});",
+   "names": [],
+   "reexports": [
+    "./s"
+   ]
+  },
+  {
+   "name": "star-other-key",
+   "source": "var _x = require(\"./s\");\nObject.keys(_x).forEach(function (key) {\n  if (key !== \"default\") exports[k] = _x[key];\n});",
+   "names": [],
+   "reexports": []
+  },
+  {
+   "name": "star-other-body",
+   "source": "var _x = require(\"./s\");\nObject.keys(_x).forEach(function (key) {\n  if (key !== \"default\") other[key] = _x[key];\n});",
+   "names": [],
+   "reexports": []
+  },
+  {
+   "name": "star-interop",
+   "source": "var _x = _interopRequireWildcard(require(\"./s\"));\nObject.keys(_x).forEach(function (k) { if (k !== \"default\") exports[k] = _x[k]; });",
+   "names": [],
+   "reexports": [
+    "./s"
+   ]
+  },
+  {
+   "name": "star-nested",
+   "source": "function f() { var _x = require(\"./s\");\nObject.keys(_x).forEach(function (k) { if (k !== \"default\") exports[k] = _x[k]; }); }",
+   "names": [],
+   "reexports": []
+  },
+  {
+   "name": "star-helpers",
+   "source": "__exportStar(require('./a'), exports); tslib.__export(require('./b'));\n__export(require('./c')); if (x) { __exportStar(require('./d'), exports); }",
+   "names": [],
+   "reexports": [
+    "./a",
+    "./b",
+    "./c"
+   ]
+  },
+  {
+   "name": "in-strings",
+   "source": "'exports.a = 1'; \"module.exports = require('./no')\"; '/*'; exports.b = 1; \"*/\";",
+   "names": [
+    "b"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "in-comments",
+   "source": "// exports.a = 1\n/* exports.b = 1; module.exports = require('./no') */ exports.c = 1; // \"",
+   "names": [
+    "c"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "in-regexps",
+   "source": "var r = /exports.a = 1/; var s = /[/]exports.b = 2/g; if (x) /'/.test(y);\nexports.c = 1; var t = a / 2; var u = \"/\"; exports.d = x++ / 2; exports.e = (1) / 2;\nexports.f = 1. / 2; exports.g = a[0] / 2 / b; return /\"/.test(s); exports.h = 1;",
+   "names": [
+    "c",
+    "d",
+    "e",
+    "f",
+    "g",
+    "h"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "regexp-after-block",
+   "source": "if (x) {} /'/.test(y); exports.a = 1; (() => {}); x = {} / 2;\nfunction f() {} /'/.test(z); exports.b = 1;",
+   "names": [
+    "a",
+    "b"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "templates",
+   "source": "`exports.a = 1 ${exports.b = 2} ${`${\"}\"} exports.c = 3`} {`; exports.d = `\\``;",
+   "names": [
+    "b",
+    "d"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "template-braces",
+   "source": "({ a: `${ { b: `}` }.b }` }); exports.a = 1;",
+   "names": [
+    "a"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "hashbang",
+   "source": "#!/usr/bin/env node exports.no = 1\nexports.a = 1;",
+   "names": [
+    "a"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "crlf",
+   "source": "exports.a = 1;\r\n// c\rexports.b = 2;\r\n",
+   "names": [
+    "a",
+    "b"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "no-break-space",
+   "source": "exports .a = 1; exports.b = 2; exports.c = 3;",
+   "names": [
+    "b ",
+    "c"
+   ],
+   "reexports": []
+  }
+ ],
+ "quirks": [
+  {
+   "name": "block-at-start",
+   "source": "{} /'/; exports.a = 1;",
+   "names": [
+    "a"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "division-after-block",
+   "source": "x\n{} /'/; exports.a = 1;",
+   "names": [],
+   "reexports": []
+  },
+  {
+   "name": "keyword-suffix",
+   "source": "exports.a = 1; bif (a) /'/; x",
+   "names": [],
+   "reexports": []
+  },
+  {
+   "name": "var-suffix",
+   "source": "xvar _x = require(\"./s\");\nObject.keys(_x).forEach(function (k) { if (k !== \"default\") exports[k] = _x[k]; });",
+   "names": [],
+   "reexports": []
+  },
+  {
+   "name": "literal-require",
+   "source": "module.exports = { a: require('x'), b };",
+   "names": [
+    "a"
+   ],
+   "reexports": [
+    "x"
+   ]
+  },
+  {
+   "name": "spread-then-require",
+   "source": "module.exports = { ...require('y'), a: require('x').z };",
+   "names": [
+    "a"
+   ],
+   "reexports": [
+    "x",
+    "y"
+   ]
+  },
+  {
+   "name": "define-rejected-later",
+   "source": "exports.a = 1; Object.defineProperty(exports, 'a', { nope });",
+   "names": [
+    "a"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "module-exports-name",
+   "source": "exports['module.exports'] = 1; exports.default = 2;",
+   "names": [
+    "default",
+    "module.exports"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "import-metadata",
+   "source": "exports.a = 1; import.metadata;",
+   "names": [
+    "a"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "members",
+   "source": "exports.a = 1; exports['b-c'] = 2; exports[\"d e\"] = 3; exports /* c */ . // c\n  f = 4; module . exports . g = 5; module.exports[\"h\"] = 6; exports.i == 1;\nexports.j += 1; exports.k(); foo.exports.l = 1; myexports.m = 1; exports[n] = 1;\nexports['o' + p] = 1; x=exports.q=exports.r=void 0; (exports.s = 1); !exports.t=1;",
+   "names": [
+    "a",
+    "b-c",
+    "d e",
+    "f",
+    "g",
+    "h",
+    "i",
+    "q",
+    "r",
+    "s",
+    "t"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "unicode",
+   "source": "exports.é = 1; exports.π2 = 2; exports.$_ = 3; exports.a—b = 4; exports.ﬁ = 5;\nexports.𝒳 = 6; module.exports = { ü, 'é è': x };",
+   "names": [
+    "$_",
+    "a—b",
+    "é",
+    "é è",
+    "ü",
+    "π2",
+    "𝒳",
+    "ﬁ"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "literal-string-only",
+   "source": "module.exports = { 'a', b };",
+   "names": [
+    "b"
+   ],
+   "reexports": []
+  },
+  {
+   "name": "unterminated",
+   "source": "exports.a = 1; var s = 'x",
+   "names": [],
+   "reexports": []
+  },
+  {
+   "name": "unbalanced",
+   "source": "exports.a = 1; )",
+   "names": [],
+   "reexports": []
+  },
+  {
+   "name": "esm-import",
+   "source": "exports.a = 1; import x from 'y';",
+   "names": [],
+   "reexports": []
+  },
+  {
+   "name": "esm-export",
+   "source": "exports.a = 1; export default 1;",
+   "names": [],
+   "reexports": []
+  },
+  {
+   "name": "esm-meta",
+   "source": "exports.a = 1; import.meta.url;",
+   "names": [],
+   "reexports": []
+  },
+  {
+   "name": "dynamic-import",
+   "source": "import('x'); import.foo; exports.a = 1; obj.import(); obj.export;",
+   "names": [
+    "a"
+   ],
+   "reexports": []
+  }
+ ]
+}
