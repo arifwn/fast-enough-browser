@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import io
 import os
-import pty
 import select
 import subprocess
 import sys
@@ -218,6 +217,16 @@ def test_in_process_start_repl_piped_streams():
     )
 
 
+# The child takes the pseudo-terminal as its controlling terminal (so that
+# Ctrl+C is SIGINT), then runs the command line as ``python -m`` does.
+_TAKE_TERMINAL = (
+    "import fcntl, runpy, sys, termios; "
+    "fcntl.ioctl(0, termios.TIOCSCTTY, 0); "
+    "sys.argv[0] = 'fastenough.js'; "
+    "runpy.run_module('fastenough.js', run_name='__main__', alter_sys=True)"
+)
+
+
 def _run_pty(
     inputs: list[bytes],
     *,
@@ -230,9 +239,18 @@ def _run_pty(
     env.setdefault("NODE_REPL_HISTORY", "")
     if env_extra:
         env.update(env_extra)
-    pid, master = pty.fork()
-    if pid == 0:
-        os.execvpe(sys.executable, [sys.executable, "-m", "fastenough.js", *args], env)
+    # os.openpty and Popen, not pty.fork: forking a threaded process (an
+    # xdist worker) warns, and warnings are errors here.
+    master, slave = os.openpty()
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _TAKE_TERMINAL, *args],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        env=env,
+        start_new_session=True,
+    )
+    os.close(slave)
 
     out = bytearray()
 
@@ -250,28 +268,36 @@ def _run_pty(
                 out.extend(chunk)
                 end = time.monotonic() + 0.15
 
-    status = 0
+    def wait_for_prompt(timeout: float) -> None:
+        # Under load the REPL may start or answer late: wait for a prompt
+        # (or, inside .editor, which prints none, for the timeout).
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if out.endswith((b"> ", b"... ")):
+                return
+            drain(0.1)
+
     try:
-        drain(1.5)
+        wait_for_prompt(15.0)
         for item in inputs:
             os.write(master, item)
-            drain(0.6)
+            drain(0.3)
+            wait_for_prompt(2.0)
         deadline = time.monotonic() + 5.0
         while True:
-            done_pid, status = os.waitpid(pid, os.WNOHANG)
-            if done_pid == pid:
+            if proc.poll() is not None:
                 break
             if time.monotonic() >= deadline:
                 raise TimeoutError("REPL subprocess timed out")
             drain(0.1)
         drain(0.2)
     except Exception:
-        os.kill(pid, 9)
-        os.waitpid(pid, 0)
+        proc.kill()
+        proc.wait()
         raise
     finally:
         os.close(master)
-    rc = os.waitstatus_to_exitcode(status)
+    rc = proc.returncode
     return rc, out.decode("utf-8", "replace")
 
 

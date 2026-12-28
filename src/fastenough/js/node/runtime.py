@@ -347,7 +347,7 @@ class Runtime:
 
     def _is_es_module(self, filename: str) -> bool:
         try:
-            return self.esm_loader.resolver.esm_format(filename) == "module"
+            return self.module_resolver().esm_format(filename) == "module"
         except ResolveError:  # a bad package.json: CommonJS reports it
             return False
 

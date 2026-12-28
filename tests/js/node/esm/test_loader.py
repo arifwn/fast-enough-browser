@@ -150,7 +150,6 @@ def test_builtins_json_and_commonjs(tree):
     assert run(root) == (0, "true / /\n1 cjs true\n", "")
 
 
-@pytest.mark.xfail(strict=False, reason="cjs_lexer is interop's")
 def test_commonjs_named_exports(tree):
     root = tree(
         {

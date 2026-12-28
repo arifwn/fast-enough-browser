@@ -325,6 +325,23 @@ class Resolver:
 
     # require ---------------------------------------------------------------
 
+    def esm_format(self, filename: str) -> str | None:
+        """``ESM_FILE_FORMAT``: ``"module"``, ``"commonjs"``, ``"json"``,
+        ``"addon"`` or ``None`` for an unknown extension.
+        """
+        extension = os.path.splitext(filename)[1]
+        fixed = {
+            ".mjs": "module",
+            ".cjs": "commonjs",
+            ".json": "json",
+            ".node": "addon",
+        }
+        if extension in fixed:
+            return fixed[extension]
+        if extension not in (".js", ""):
+            return None
+        return "module" if self.package_type(filename) == "module" else "commonjs"
+
     def resolve_require(
         self,
         request: str,
@@ -1023,20 +1040,3 @@ class EsmResolver(Resolver):
         return self._import_package(
             request, where.package.directory, base, where.conditions
         )
-
-    def esm_format(self, filename: str) -> str | None:
-        """``ESM_FILE_FORMAT``: ``"module"``, ``"commonjs"``, ``"json"``,
-        ``"addon"`` or ``None`` for an unknown extension.
-        """
-        extension = os.path.splitext(filename)[1]
-        fixed = {
-            ".mjs": "module",
-            ".cjs": "commonjs",
-            ".json": "json",
-            ".node": "addon",
-        }
-        if extension in fixed:
-            return fixed[extension]
-        if extension not in (".js", ""):
-            return None
-        return "module" if self.package_type(filename) == "module" else "commonjs"
