@@ -193,4 +193,8 @@ E('ERR_UNKNOWN_MODULE_FORMAT', '%s', RangeError);
 E('ERR_UNSUPPORTED_ESM_URL_SCHEME', '%s');
 E('ERR_INVALID_URL', '%s', TypeError);
 
+// js-node-interop.
+E('ERR_REQUIRE_ASYNC_MODULE', '%s');
+E('ERR_REQUIRE_CYCLE_MODULE', '%s');
+
 module.exports = { codes, E, describeReceived };

@@ -59,27 +59,12 @@ def test_frames_name_the_file_and_line(program, tree, frame):
     assert (first.url, first.line) == (f"{app.root}/{frame[0]}", frame[1])
 
 
-@pytest.mark.parametrize(
-    ("request_", "file"),
-    [
-        ("./a.mjs", "a.mjs"),
-        ("./esm/a", "esm/a.js"),
-        ("./a.node", "a.node"),
-    ],
-)
-def test_es_modules_and_addons_are_refused(program, request_, file):
-    app = program(
-        {
-            "a.mjs": "",
-            "a.node": "",
-            "esm/a.js": "",
-            "esm/package.json": '{"type":"module"}',
-        }
-    )
+def test_addons_are_refused(program):
+    app = program({"a.node": ""})
     with pytest.raises(js.ThrownError) as thrown:
-        app.evaluate(f"require('{request_}')")
+        app.evaluate("require('./a.node')")
     assert thrown.value.value.get("code") == "ERR_NOT_SUPPORTED_YET"
-    assert f"{app.root}/{file}" in thrown.value.message
+    assert f"{app.root}/a.node" in thrown.value.message
 
 
 @pytest.mark.parametrize("name", ["main.mjs", "esm/main.js"])

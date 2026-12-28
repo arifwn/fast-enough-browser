@@ -1,0 +1,423 @@
+{
+ "importing": [
+  {
+   "name": "named exports",
+   "main": "main.mjs",
+   "files": {
+    "main.mjs": [
+     "import d, { a, b, 'c-d' as cd } from './c.cjs';",
+     "import * as ns from './c.cjs';",
+     "console.log(a, b, cd, d.a, ns);"
+    ],
+    "c.cjs": [
+     "exports.a = 1; exports.b = 2; exports[\"c-d\"] = 3;"
+    ]
+   },
+   "stdout": "1 2 3 1 [Module: null prototype] {\n  a: 1,\n  b: 2,\n  'c-d': 3,\n  default: { a: 1, b: 2, 'c-d': 3 },\n  'module.exports': { a: 1, b: 2, 'c-d': 3 }\n}\n"
+  },
+  {
+   "name": "reexport chain",
+   "main": "main.mjs",
+   "files": {
+    "main.mjs": [
+     "import * as ns from './a.cjs'; console.log(ns);"
+    ],
+    "a.cjs": [
+     "module.exports = require('./b');"
+    ],
+    "b.js": [
+     "module.exports = require('./c.cjs');"
+    ],
+    "c.cjs": [
+     "module.exports = require('./d');"
+    ],
+    "d.js": [
+     "exports.deep = 4; exports.er = 5;"
+    ]
+   },
+   "stdout": "[Module: null prototype] {\n  deep: 4,\n  default: { deep: 4, er: 5 },\n  er: 5,\n  'module.exports': { deep: 4, er: 5 }\n}\n"
+  },
+  {
+   "name": "reexport cycle",
+   "main": "main.mjs",
+   "files": {
+    "main.mjs": [
+     "import * as ns from './a.cjs'; console.log(ns);"
+    ],
+    "a.cjs": [
+     "exports.a = 1; module.exports = require('./b.cjs');"
+    ],
+    "b.cjs": [
+     "exports.b = 2; module.exports = require('./a.cjs');"
+    ]
+   },
+   "stdout": "[Module: null prototype] {\n  a: 1,\n  b: undefined,\n  default: { a: 1 },\n  'module.exports': { a: 1 }\n}\n"
+  },
+  {
+   "name": "babel and typescript star exports",
+   "main": "main.mjs",
+   "files": {
+    "main.mjs": [
+     "import * as ns from './a.cjs'; console.log(ns);"
+    ],
+    "a.cjs": [
+     "\"use strict\";",
+     "Object.defineProperty(exports, '__esModule', { value: true });",
+     "var _b = require('./b.cjs');",
+     "Object.keys(_b).forEach(function (k) {",
+     "  if (k === 'default' || k === '__esModule') return;",
+     "  Object.defineProperty(exports, k, { enumerable: true, get: function () { return _b[k]; } });",
+     "});",
+     "__exportStar(require('./c.cjs'), exports);",
+     "function __exportStar(m, to) { for (var p in m) to[p] = m[p]; }"
+    ],
+    "b.cjs": [
+     "exports.fromB = 1;"
+    ],
+    "c.cjs": [
+     "exports.fromC = 2;"
+    ]
+   },
+   "stdout": "[Module: null prototype] {\n  __esModule: true,\n  default: { fromB: [Getter], fromC: 2 },\n  fromB: 1,\n  fromC: 2,\n  'module.exports': { fromB: [Getter], fromC: 2 }\n}\n"
+  },
+  {
+   "name": "__esModule with a default",
+   "main": "main.mjs",
+   "files": {
+    "main.mjs": [
+     "import d, * as ns from './c.cjs';",
+     "import { default as e } from './c.cjs';",
+     "console.log(d, e === d, ns);"
+    ],
+    "c.cjs": [
+     "Object.defineProperty(exports, '__esModule', { value: true });",
+     "exports.default = 'the default'; exports.x = 1;"
+    ]
+   },
+   "stdout": "{ default: 'the default', x: 1 } true [Module: null prototype] {\n  __esModule: true,\n  default: { default: 'the default', x: 1 },\n  'module.exports': { default: 'the default', x: 1 },\n  x: 1\n}\n"
+  },
+  {
+   "name": "exports changed after loading",
+   "main": "main.mjs",
+   "files": {
+    "main.mjs": [
+     "import d, { a } from './c.cjs';",
+     "import * as ns from './c.cjs';",
+     "d.change();",
+     "setTimeout(() => console.log(a, ns.a, d.a, ns.late), 5);"
+    ],
+    "c.cjs": [
+     "exports.a = 1;",
+     "exports.change = () => { exports.a = 2; exports.late = 3; };",
+     "if (false) exports.late = 0;"
+    ]
+   },
+   "stdout": "1 1 2 undefined\n"
+  },
+  {
+   "name": "a getter that throws and a name never set",
+   "main": "main.mjs",
+   "files": {
+    "main.mjs": [
+     "import * as ns from './c.cjs'; console.log(ns);"
+    ],
+    "c.cjs": [
+     "Object.defineProperty(exports, 'bad', { enumerable: true, get: function () { return q.p; } });",
+     "if (false) exports.never = 1;"
+    ]
+   },
+   "stdout": "[Module: null prototype] {\n  bad: undefined,\n  default: { bad: [Getter] },\n  'module.exports': { bad: [Getter] },\n  never: undefined\n}\n"
+  },
+  {
+   "name": "module.exports is not an object",
+   "main": "main.mjs",
+   "files": {
+    "main.mjs": [
+     "import d, * as ns from './c.cjs'; console.log(d, ns);"
+    ],
+    "c.cjs": [
+     "exports.a = 1; module.exports = 'text';"
+    ]
+   },
+   "stdout": "text [Module: null prototype] {\n  a: undefined,\n  default: 'text',\n  'module.exports': 'text'\n}\n"
+  },
+  {
+   "name": "a module required first",
+   "main": "main.mjs",
+   "files": {
+    "main.mjs": [
+     "import { createRequire } from 'node:module';",
+     "const require = createRequire(import.meta.url);",
+     "const first = require('./c.cjs');",
+     "const ns = await import('./c.cjs');",
+     "console.log(ns.default === first, ns.a);"
+    ],
+    "c.cjs": [
+     "console.log('once'); exports.a = 1;"
+    ]
+   },
+   "stdout": "once\ntrue 1\n"
+  }
+ ],
+ "requiring": [
+  {
+   "name": "the namespace",
+   "main": "main.js",
+   "files": {
+    "main.js": [
+     "const a = require('./a.mjs');",
+     "console.log(a, Object.keys(a), a === require('./a.mjs'));",
+     "import('./a.mjs').then((ns) => console.log(ns === a, ns, ns.a === a.a));",
+     "console.log(module.children.length, require.cache[require.resolve('./a.mjs')].exports === a);",
+     "console.log(require.cache[require.resolve('./a.mjs')].loaded);"
+    ],
+    "a.mjs": [
+     "export const a = {}; export default 'd';"
+    ]
+   },
+   "stdout": "[Module: null prototype] { __esModule: true, a: {}, default: 'd' } [ '__esModule', 'a', 'default' ] true\n1 true\ntrue\nfalse [Module: null prototype] { a: {}, default: 'd' } true\n"
+  },
+  {
+   "name": "__esModule and module.exports",
+   "main": "main.js",
+   "files": {
+    "main.js": [
+     "console.log(require('./none.mjs'), require('./own.mjs'));",
+     "console.log(require('./def.mjs'), require('./def.mjs').__esModule);",
+     "console.log(require('./as.mjs'), require('./zero.mjs'));",
+     "console.log(require('./typed/t.js'));"
+    ],
+    "none.mjs": [
+     "export const n = 1;"
+    ],
+    "own.mjs": [
+     "export default 1; export const __esModule = false;"
+    ],
+    "def.mjs": [
+     "export default function f() {}; export const q = 2;"
+    ],
+    "as.mjs": [
+     "export default 1; const x = { y: 2 }; export { x as \"module.exports\" };"
+    ],
+    "zero.mjs": [
+     "const v = 0; export { v as \"module.exports\" };"
+    ],
+    "typed/package.json": [
+     "{\"type\": \"module\"}"
+    ],
+    "typed/t.js": [
+     "export const t = 2;"
+    ]
+   },
+   "stdout": "[Module: null prototype] { n: 1 } [Module: null prototype] { __esModule: false, default: 1 }\n[Module: null prototype] {\n  __esModule: true,\n  default: [Function: f],\n  q: 2\n} true\n{ y: 2 } 0\n[Module: null prototype] { t: 2 }\n"
+  },
+  {
+   "name": "bindings stay live",
+   "main": "main.js",
+   "files": {
+    "main.js": [
+     "const a = require('./a.mjs'), b = require('./b.mjs');",
+     "console.log(a.n, b.n); a.up(); b.up(); console.log(a.n, b.n, b.default);"
+    ],
+    "a.mjs": [
+     "export let n = 1; export function up() { n++; }"
+    ],
+    "b.mjs": [
+     "export let n = 1; export function up() { n++; } export default 0;"
+    ]
+   },
+   "stdout": "1 1\n2 2 0\n"
+  },
+  {
+   "name": "a graph of both kinds",
+   "main": "main.js",
+   "files": {
+    "main.js": [
+     "console.log(require('./a.mjs').all);"
+    ],
+    "a.mjs": [
+     "import b from './b.cjs';",
+     "import { c } from './c.mjs';",
+     "import d from './d.json' with { type: 'json' };",
+     "import { join } from 'node:path';",
+     "console.log('a');",
+     "export const all = [b, c, d.d, join('x', 'y')].join();"
+    ],
+    "b.cjs": [
+     "console.log('b'); module.exports = require('./e.mjs').e;"
+    ],
+    "c.mjs": [
+     "console.log('c'); export const c = 'C';"
+    ],
+    "d.json": [
+     "{\"d\": \"D\"}"
+    ],
+    "e.mjs": [
+     "console.log('e'); export const e = 'E';"
+    ]
+   },
+   "stdout": "b\ne\nc\na\nE,C,D,x/y\n"
+  },
+  {
+   "name": "errors",
+   "main": "main.js",
+   "files": {
+    "main.js": [
+     "const attempt = (name) => {",
+     "  try {",
+     "    console.log(name, require(name));",
+     "  } catch (e) {",
+     "    const message = e.message.split(__dirname).join(\"<dir>\");",
+     "    console.log(name, e.constructor.name, e.code, message);",
+     "  }",
+     "};",
+     "attempt('./bad.mjs');",
+     "attempt('./bad.mjs');",
+     "attempt('./missing.mjs');",
+     "attempt('./export.mjs');",
+     "attempt('./json.mjs');",
+     "let first, second;",
+     "try { require('./bad.mjs'); } catch (e) { first = e; }",
+     "try { require('./bad.mjs'); } catch (e) { second = e; }",
+     "console.log(first === second, Object.keys(require.cache).length, module.children.length);"
+    ],
+    "bad.mjs": [
+     "console.log('bad runs'); throw new TypeError('boom');"
+    ],
+    "export.mjs": [
+     "import { nope } from './empty.mjs';"
+    ],
+    "empty.mjs": [
+     ""
+    ],
+    "json.mjs": [
+     "import d from './d.json';"
+    ],
+    "d.json": [
+     "{}"
+    ]
+   },
+   "stdout": "bad runs\n./bad.mjs TypeError undefined boom\n./bad.mjs TypeError undefined boom\n./missing.mjs Error MODULE_NOT_FOUND Cannot find module './missing.mjs'\nRequire stack:\n- <dir>/main.js\n./export.mjs SyntaxError undefined The requested module './empty.mjs' does not provide an export named 'nope'\n./json.mjs TypeError ERR_IMPORT_ATTRIBUTE_MISSING Module \"file://<dir>/d.json\" needs an import attribute of \"type: json\"\ntrue 1 0\n"
+  },
+  {
+   "name": "top-level await",
+   "main": "main.js",
+   "files": {
+    "main.js": [
+     "const attempt = (name) => {",
+     "  try {",
+     "    console.log(name, require(name));",
+     "  } catch (e) {",
+     "    const message = e.message.split(__dirname).join(\"<dir>\");",
+     "    console.log(name, e.constructor.name, e.code, message);",
+     "  }",
+     "};",
+     "attempt('./tla.mjs');",
+     "attempt('./parent.mjs');",
+     "attempt('./tla.mjs');",
+     "console.log(Object.keys(require.cache).length);"
+    ],
+    "tla.mjs": [
+     "await 0; export const a = 1;"
+    ],
+    "parent.mjs": [
+     "import './tla.mjs'; export const b = 2;"
+    ]
+   },
+   "stdout": "./tla.mjs Error ERR_REQUIRE_ASYNC_MODULE require() cannot be used on an ESM graph with top-level await. Use import() instead. To see where the top-level await comes from, use --experimental-print-required-tla.\nRequired module: <dir>/tla.mjs\nRequire stack:\n- <dir>/main.js\n./parent.mjs Error ERR_REQUIRE_ASYNC_MODULE require() cannot be used on an ESM graph with top-level await. Use import() instead. To see where the top-level await comes from, use --experimental-print-required-tla.\nRequired module: <dir>/parent.mjs\nRequire stack:\n- <dir>/main.js\n./tla.mjs Error ERR_REQUIRE_ASYNC_MODULE require() cannot be used on an ESM graph with top-level await. Use import() instead. To see where the top-level await comes from, use --experimental-print-required-tla.\nRequired module: <dir>/tla.mjs\nRequire stack:\n- <dir>/main.js\n1\n"
+  },
+  {
+   "name": "cycles",
+   "main": "main.js",
+   "files": {
+    "main.js": [
+     "const attempt = (name) => {",
+     "  try {",
+     "    console.log(name, require(name));",
+     "  } catch (e) {",
+     "    const message = e.message.split(__dirname).join(\"<dir>\");",
+     "    console.log(name, e.constructor.name, e.code, message);",
+     "  }",
+     "};",
+     "attempt('./through-cjs.mjs');",
+     "attempt('./through-import.mjs');",
+     "attempt('./deep.mjs');",
+     "attempt('./own.mjs');"
+    ],
+    "through-cjs.mjs": [
+     "import './back.cjs'; export const a = 1;"
+    ],
+    "back.cjs": [
+     "const attempt = (name) => {",
+     "  try {",
+     "    console.log(name, require(name));",
+     "  } catch (e) {",
+     "    const message = e.message.split(__dirname).join(\"<dir>\");",
+     "    console.log(name, e.constructor.name, e.code, message);",
+     "  }",
+     "};",
+     "attempt('./through-cjs.mjs');"
+    ],
+    "through-import.mjs": [
+     "import './through-import.cjs'; export const a = 1;"
+    ],
+    "through-import.cjs": [
+     "require('./through-import.mjs');"
+    ],
+    "deep.mjs": [
+     "import './mid.mjs'; export const k = 1;"
+    ],
+    "mid.mjs": [
+     "import './deep.cjs';"
+    ],
+    "deep.cjs": [
+     "const attempt = (name) => {",
+     "  try {",
+     "    console.log(name, require(name));",
+     "  } catch (e) {",
+     "    const message = e.message.split(__dirname).join(\"<dir>\");",
+     "    console.log(name, e.constructor.name, e.code, message);",
+     "  }",
+     "};",
+     "attempt('./mid.mjs'); attempt('./deep.mjs');"
+    ],
+    "own.mjs": [
+     "import { createRequire } from 'node:module';",
+     "export const own = 1;",
+     "const require = createRequire(import.meta.url);",
+     "try { require('./own.mjs'); } catch (e) { console.log(e.code); }"
+    ]
+   },
+   "stdout": "./through-cjs.mjs Error ERR_REQUIRE_CYCLE_MODULE Cannot require() ES Module <dir>/through-cjs.mjs in a cycle. (from <dir>/main.js)\n./through-cjs.mjs [Module: null prototype] { a: 1 }\n./through-import.mjs Error ERR_REQUIRE_CYCLE_MODULE Cannot require() ES Module <dir>/through-import.mjs in a cycle. (from <dir>/main.js)\n./mid.mjs Error ERR_REQUIRE_CYCLE_MODULE Cannot require() ES Module <dir>/mid.mjs in a cycle. (from <dir>/deep.cjs) A cycle involving require(esm) is not allowed to maintain invariants mandated by the ECMAScript specification. Try making at least part of the dependency in the graph lazily loaded.\n./deep.mjs Error ERR_REQUIRE_CYCLE_MODULE Cannot require() ES Module <dir>/deep.mjs in a cycle. (from <dir>/main.js)\n./deep.mjs [Module: null prototype] { k: 1 }\nERR_REQUIRE_CYCLE_MODULE\n./own.mjs [Module: null prototype] { own: 1 }\n"
+  },
+  {
+   "name": "a cycle in the main ES module",
+   "main": "main.mjs",
+   "files": {
+    "main.mjs": [
+     "import './c.cjs'; export const k = 1;"
+    ],
+    "c.cjs": [
+     "try { require('./main.mjs'); } catch (e) { console.log(e.code); }"
+    ]
+   },
+   "stdout": "ERR_REQUIRE_CYCLE_MODULE\n"
+  },
+  {
+   "name": "required while the graph waits for it",
+   "main": "main.mjs",
+   "files": {
+    "main.mjs": [
+     "import './c.cjs'; import './f.mjs'; console.log('main');"
+    ],
+    "c.cjs": [
+     "console.log('c', require('./f.mjs'));"
+    ],
+    "f.mjs": [
+     "console.log('f'); export const q = 1;"
+    ]
+   },
+   "stdout": "f\nc [Module: null prototype] { q: 1 }\nmain\n"
+  }
+ ]
+}

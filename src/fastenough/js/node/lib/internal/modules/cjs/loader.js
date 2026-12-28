@@ -14,6 +14,7 @@ const ReflectApply = Reflect.apply;
 const ObjectCreate = Object.create;
 const ObjectDefineProperty = Object.defineProperty;
 const ObjectKeys = Object.keys;
+const ObjectHasOwn = Object.hasOwn;
 const ArrayIsArray = Array.isArray;
 const JSONParse = JSON.parse;
 const DecodeURIComponent = decodeURIComponent;
@@ -22,9 +23,12 @@ const { push, splice, indexOf, join, slice: arraySlice } = Array.prototype;
 const { startsWith, endsWith, slice, split, lastIndexOf } = String.prototype;
 const StringIndexOf = String.prototype.indexOf;
 const { get: parentOf, set: setParent } = WeakMap.prototype;
+const { add: addTo, has: isIn } = WeakSet.prototype;
 const call = (fn, self, ...args) => ReflectApply(fn, self, args);
 
 const parents = new WeakMap();
+// The modules that are ES modules.
+const esModules = new WeakSet();
 // The main module, once the program has one.
 let mainModule;
 
@@ -106,6 +110,15 @@ Module._resolveLookupPaths = (request, parent) => {
     : Module._nodeModulePaths(directoryOf(parent));
 };
 
+// The files that required `module`, the nearest first, as far as they go.
+function requireStack(module) {
+  const stack = [];
+  for (let at = module; at; at = call(parentOf, parents, at)) {
+    call(push, stack, at.filename || at.id);
+  }
+  return stack;
+}
+
 // The error of a failed resolution, made where the parent chain is known.
 function resolveError(failure, parent) {
   const { code, props } = failure;
@@ -113,10 +126,7 @@ function resolveError(failure, parent) {
     return new codes[code](failure.message);
   }
   let { message } = failure;
-  const stack = [];
-  for (let at = parent; at; at = call(parentOf, parents, at)) {
-    call(push, stack, at.filename || at.id);
-  }
+  const stack = requireStack(parent);
   if (failure.stack && stack.length) {
     message += `\nRequire stack:\n- ${call(join, stack, '\n- ')}`;
   }
@@ -173,6 +183,7 @@ Module._load = function _load(request, parent, isMain) {
   if (isBuiltin(filename)) return requireBuiltin(filename);
   const cached = Module._cache[filename];
   if (cached !== undefined) {
+    if (cached.loaded === false) checkCycle(cached, parent);
     addChild(parent, cached);
     return cached.exports;
   }
@@ -195,6 +206,53 @@ Module._load = function _load(request, parent, isMain) {
   }
   return module.exports;
 };
+
+// A `require` of a module that is not finished. CommonJS modules see what it
+// has exported so far, an ES module cannot be seen like that.
+function checkCycle(module, parent) {
+  if (call(isIn, esModules, module)) {
+    const from = call(parentOf, parents, module);
+    throw new codes.ERR_REQUIRE_CYCLE_MODULE(
+      `Cannot require() ES Module ${module.filename} in a cycle.` +
+      (from ? ` (from ${from.filename || from.id})` : ''));
+  }
+  // Without a parent it is an ES module that imports it, on its way.
+  if (parent === null) {
+    throw new codes.ERR_REQUIRE_CYCLE_MODULE(
+      `Cannot import CommonJS Module ${module.filename} in a cycle.`);
+  }
+}
+
+// `require()` of an ES module: `exports` is its namespace, or its
+// "module.exports" export.
+function requireESModule(module, filename) {
+  call(addTo, esModules, module);
+  const namespace = binding.requireModule(filename);
+  const parent = call(parentOf, parents, module);
+  if (namespace === 'async') {
+    const stack = requireStack(parent);
+    const error = new codes.ERR_REQUIRE_ASYNC_MODULE(
+      'require() cannot be used on an ESM graph with top-level await. Use ' +
+      'import() instead. To see where the top-level await comes from, use ' +
+      '--experimental-print-required-tla.\n' +
+      `Required module: ${filename}` +
+      (stack.length ? `\nRequire stack:\n- ${call(join, stack, '\n- ')}` : ''));
+    ObjectDefineProperty(error, 'requireStack', {
+      configurable: true, writable: true, value: stack,
+    });
+    throw error;
+  }
+  if (namespace === 'cycle') {
+    const from = parent ? ` (from ${parent.filename || parent.id})` : '';
+    throw new codes.ERR_REQUIRE_CYCLE_MODULE(
+      `Cannot require() ES Module ${filename} in a cycle.${from} A cycle ` +
+      'involving require(esm) is not allowed to maintain invariants ' +
+      'mandated by the ECMAScript specification. Try making at least part ' +
+      'of the dependency in the graph lazily loaded.');
+  }
+  module.exports = ObjectHasOwn(namespace, 'module.exports')
+    ? namespace['module.exports'] : namespace;
+}
 
 function extensionOf(filename) {
   const name = call(slice, filename, call(lastIndexOf, filename, '/') + 1);
@@ -254,9 +312,10 @@ Module.prototype._compile = function _compile(content, filename) {
 };
 
 Module._extensions['.js'] = function js(module, filename) {
+  // `format` first, which reports a broken package.json.
   if (binding.format(filename) === 'module') {
-    throw new codes.ERR_NOT_SUPPORTED_YET(
-      `require() of an ES module (${filename})`);
+    requireESModule(module, filename);
+    return;
   }
   module._compile(binding.readFile(filename), filename);
 };
