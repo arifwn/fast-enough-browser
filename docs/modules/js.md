@@ -339,6 +339,8 @@ ES2025 modules, with import attributes, JSON modules, `import()` and top-level `
 | `interpreter/dynamic_import.py` | `import()`: `EvaluateImportCall`, the referrer and `ContinueDynamicImport` |
 | `api_modules.py` | the `js.api` handles and the adapter from `HostHooks` |
 
+`js.api.Realm.compile_function(parameters, body, url=)` makes a function from a body parsed by itself (`parser.parse_function_body`), so no body can close the function and no wrapper shifts its lines and columns; `js.node` compiles CommonJS files with it.
+
 **Records.** A source text record holds its requests (specifier and attributes, without repeats), import entries and the three kinds of export entry, and `cx.script` in its code is a `ModuleScript`, a `ScriptRecord` with the module, so stack frames, template objects and `import.meta` work as for scripts. A synthetic record has its environment from the start, so a host may set its exports at any time, and runs its evaluation steps once and keeps the result.
 
 **Imports are live** because an import binding is a `Binding` whose `value` reads the exporter's binding (`ImportBinding`), looked up on each read since in a cycle the exporter's environment does not exist yet when the import is made. The evaluator reads `binding.value` as for any declarative binding, and the binding is not mutable, so assigning is a `TypeError`.
@@ -576,6 +578,27 @@ Differences from Node:
 - Each `require` resolves again (only `package.json` files are cached), so a file removed after it was first required no longer resolves.
 - About 1,250 `require` calls can be nested before the `RangeError` (each takes several of the 10,000 JS frames).
 - The loader takes the intrinsics it needs when it is first loaded, which may be after a program changed them, and `requireBuiltin` uses `Map.prototype` methods.
+
+### CommonJS and ES modules together
+
+Both directions follow Node 26.15.0. `tests/data/js-node/interop/` holds the programs, what Node prints for them, and the scripts that remake it.
+
+**`import` of a CommonJS file** gives `default` (which is `module.exports`, also under `__esModule`), `module.exports` and the names found in the source. The names are read once, when the module is evaluated; later changes to the exports are not seen. `js/node/cjs_lexer.py` finds them without running the file, as Node's lexer (merve, the successor of `cjs-module-lexer`) does: the assignments, `Object.defineProperty` forms and reexports that Babel, TypeScript, esbuild and hand-written packages use, with the same quirks (a differential run over about 2,600 files of npm packages and random input gave the same result). It is a single pass over the text with no parse tree: a 9 MB file takes about 0.5 s, and 5 MB of dense punctuation written to be slow up to 3 s.
+
+**`require()` of an ES module** (`.mjs`, or `.js` under `"type": "module"`) loads, links and evaluates its graph through the ES module loader, all at once, in `bindings/modules.py`. It gives the namespace object, or the value of its `"module.exports"` export when it has one. A namespace with a `default` export and no `__esModule` export comes as a second namespace that adds `__esModule: true`, with live bindings, as in Node. `require.cache` and `module.children` hold these modules like any other. A graph with top-level `await` is `ERR_REQUIRE_ASYNC_MODULE`, and a `require` of a module that is being linked or evaluated, or an `import` of a CommonJS file that is still being required, is `ERR_REQUIRE_CYCLE_MODULE`.
+
+A `require` of an ES module runs the module from a host function, so a chain of them (a CommonJS file requires an ES module that imports a CommonJS file that requires the next) nests host calls. The 17th link throws `RangeError: Too many nested calls from host code`; Node has no such limit.
+
+Differences from Node:
+
+- Top-level `await` is found by running the graph, not before: the dependencies, and the module up to its first `await`, have run when `ERR_REQUIRE_ASYNC_MODULE` is thrown, and the rest runs later, with a rejection there left unreported. Node runs nothing.
+- A module with top-level `await` (or one importing it) that `import` has already finished evaluating can be required here, unless `require` met it earlier; Node still throws `ERR_REQUIRE_ASYNC_MODULE`.
+- While `import()` of a module is still evaluating, `require` of it is `ERR_REQUIRE_ASYNC_MODULE`; Node may say `ERR_REQUIRE_ESM_RACE_CONDITION` while it is still loading, which cannot happen here since loading is synchronous.
+- ES module syntax is not detected: a `.js` file without `"type": "module"` is CommonJS, and so is a file with another or no extension.
+- The message of the cycle through an `import` of a CommonJS file names the file only (Node: the specifier and the importer), and it is thrown when the importer is evaluated, not when it is linked.
+- When a CommonJS file that `import` is evaluating requires an ES module that imports that file back, Node throws `ERR_REQUIRE_CYCLE_MODULE`; here the require succeeds and the ES module sees `undefined` as the file's exports.
+- `--experimental-print-required-tla` does not exist, although the message of `ERR_REQUIRE_ASYNC_MODULE` names it, as Node's does.
+- A `SyntaxError` of a required ES module has our parser's message, and stack traces name the loader's own frames differently.
 
 ## js.node: runtime, console and process
 
